@@ -70,7 +70,7 @@ data class ComputedHolding(
     val includeInInvestment: Boolean,
     val quantityScaled: Long,
     val costBasisNativeMinor: Long,
-    val costBasisBaseMinor: Long,
+    val costBasisBaseMinor: Long?,
     val avgCostUnitPriceScaled: Long,
     val marketPriceScaled: Long?,
     val prevClosePriceScaled: Long?,
@@ -444,8 +444,30 @@ object LedgerEngine {
             }
 
             val orderedEntries = entries.sortedBy { effectiveOrderIndex[it.eventId] ?: Int.MAX_VALUE }
+            val fxMicros = resolveFxToBase(asset.currency)
+            val isSameCurrency = asset.currency.equals(baseCurrency, ignoreCase = true)
+            val missingFx = !isSameCurrency && fxMicros == null
+
+            // Gate #12 (Zero 1:1 FX Fallback):
+            // A same-currency default `txFxRateMicros == 1_000_000` (e.g. CNY trade recorded on a CNY-base
+            // device) MUST NEVER be treated as a 1:1 cross-currency FX rate when viewed under a different
+            // `baseCurrency` (e.g. USD) with no valid FX snapshot!
+            fun resolveEffectiveStepFx(peTxFxMicros: Long): Long? = when {
+                isSameCurrency -> MoneyMath.FX_SCALE
+                peTxFxMicros > 0L && peTxFxMicros != MoneyMath.FX_SCALE -> peTxFxMicros
+                fxMicros != null && fxMicros > 0L -> fxMicros
+                else -> null
+            }
+
+            val allStepsHaveBaseFx = isSameCurrency || orderedEntries.all { resolveEffectiveStepFx(it.txFxRateMicros) != null }
+            val simBaseCurrency = if (allStepsHaveBaseFx) baseCurrency else asset.currency
             val steps = orderedEntries.map { pe ->
                 val evt = effectiveEventMap[pe.eventId]!!
+                val stepFx = if (allStepsHaveBaseFx) {
+                    resolveEffectiveStepFx(pe.txFxRateMicros) ?: MoneyMath.FX_SCALE
+                } else {
+                    MoneyMath.FX_SCALE
+                }
                 WacStepInput(
                     id = pe.id,
                     businessDate = evt.businessDate,
@@ -455,12 +477,12 @@ object LedgerEngine {
                     grossAmountMinor = kotlin.math.abs(pe.grossAmountMinor),
                     feeMinor = pe.feeMinor,
                     taxMinor = pe.taxMinor,
-                    txFxRateMicros = pe.txFxRateMicros,
+                    txFxRateMicros = stepFx,
                     splitRatioMicros = pe.splitRatioMicros,
                 )
             }
 
-            val sim = simulatePositionBucket(asset.currency, baseCurrency, steps)
+            val sim = simulatePositionBucket(asset.currency, simBaseCurrency, steps)
             val isQuarantined = sim is WacSimulationResult.OversellError
             val finalState = when (sim) {
                 is WacSimulationResult.Ok -> sim.finalState
@@ -470,9 +492,15 @@ object LedgerEngine {
                 }
             } ?: continue
 
-            totalRealizedBase += finalState.realizedPricePnlBaseMinor + finalState.realizedFxPnlBaseMinor
-            totalDividendInterestBase += finalState.dividendGrossBaseMinor
-            totalFeesTaxBase += finalState.uncapitalizedFeeBaseMinor
+            val costBasisBaseOrNull: Long? = if (allStepsHaveBaseFx) finalState.costBasisBaseMinor else null
+            val realizedPriceBase = if (allStepsHaveBaseFx) finalState.realizedPricePnlBaseMinor else 0L
+            val realizedFxBase = if (allStepsHaveBaseFx) finalState.realizedFxPnlBaseMinor else 0L
+            val dividendGrossBase = if (allStepsHaveBaseFx) finalState.dividendGrossBaseMinor else 0L
+            val uncapFeeBase = if (allStepsHaveBaseFx) finalState.uncapitalizedFeeBaseMinor else 0L
+
+            totalRealizedBase += realizedPriceBase + realizedFxBase
+            totalDividendInterestBase += dividendGrossBase
+            totalFeesTaxBase += uncapFeeBase
 
             if (finalState.qtyScaled <= 0L) continue
 
@@ -491,10 +519,8 @@ object LedgerEngine {
 
             val priceScaled = resolvedQuotePrice.first
             val prevCloseScaled = resolvedQuotePrice.second
-            val fxMicros = resolveFxToBase(asset.currency)
 
             val missingPrice = priceScaled == null || priceScaled <= 0L
-            val missingFx = !asset.currency.equals(baseCurrency, ignoreCase = true) && fxMicros == null
 
             if (missingPrice) missingPriceSymbols.add(asset.symbol)
             if (missingFx) missingFxCurrencies.add(asset.currency)
@@ -510,7 +536,11 @@ object LedgerEngine {
                 null
             }
 
-            val unrealizedBase = mvBase?.let { it - finalState.costBasisBaseMinor }
+            val unrealizedBase = if (mvBase != null && costBasisBaseOrNull != null) {
+                mvBase - costBasisBaseOrNull
+            } else {
+                null
+            }
             val unrealizedPriceBase = if (mvNative != null && !missingFx) {
                 MoneyMath.convertCurrencyMinor(
                     mvNative - finalState.costBasisNativeMinor,
@@ -526,7 +556,11 @@ object LedgerEngine {
             } else {
                 null
             }
-            val returnBps = unrealizedBase?.let { MoneyMath.calcReturnBps(it, finalState.costBasisBaseMinor) }
+            val returnBps = if (unrealizedBase != null && costBasisBaseOrNull != null) {
+                MoneyMath.calcReturnBps(unrealizedBase, costBasisBaseOrNull)
+            } else {
+                null
+            }
 
             val dailyPnlBase = if (!missingPrice && prevCloseScaled != null && prevCloseScaled > 0L && !missingFx) {
                 val prevMvNative = MoneyMath.calcGrossMinor(finalState.qtyScaled, prevCloseScaled, asset.currency)
@@ -564,7 +598,7 @@ object LedgerEngine {
                 includeInInvestment = inInvestment,
                 quantityScaled = finalState.qtyScaled,
                 costBasisNativeMinor = finalState.costBasisNativeMinor,
-                costBasisBaseMinor = finalState.costBasisBaseMinor,
+                costBasisBaseMinor = costBasisBaseOrNull,
                 avgCostUnitPriceScaled = finalState.avgCostUnitPriceScaled,
                 marketPriceScaled = priceScaled,
                 prevClosePriceScaled = prevCloseScaled,
@@ -575,10 +609,10 @@ object LedgerEngine {
                 unrealizedFxPnlBaseMinor = unrealizedFxBase,
                 returnBps = returnBps,
                 dailyPnlBaseMinor = dailyPnlBase,
-                realizedPricePnlBaseMinor = finalState.realizedPricePnlBaseMinor,
-                realizedFxPnlBaseMinor = finalState.realizedFxPnlBaseMinor,
-                dividendGrossBaseMinor = finalState.dividendGrossBaseMinor,
-                uncapitalizedFeeBaseMinor = finalState.uncapitalizedFeeBaseMinor,
+                realizedPricePnlBaseMinor = realizedPriceBase,
+                realizedFxPnlBaseMinor = realizedFxBase,
+                dividendGrossBaseMinor = dividendGrossBase,
+                uncapitalizedFeeBaseMinor = uncapFeeBase,
                 missingPrice = missingPrice,
                 missingFx = missingFx,
                 quarantined = isQuarantined,
@@ -603,7 +637,15 @@ object LedgerEngine {
                 cashFrozen[key] = (cashFrozen[key] ?: 0L) + kotlin.math.abs(ce.amountDeltaMinor)
             }
             if (ce.entryRole in setOf("deposit_withdraw", "contribution_redemption")) {
-                netExternalInflowBase += ce.baseAmountMinor
+                val inflowFx = when {
+                    ce.currency.equals(baseCurrency, ignoreCase = true) -> MoneyMath.FX_SCALE
+                    ce.txFxRateMicros > 0L && ce.txFxRateMicros != MoneyMath.FX_SCALE -> ce.txFxRateMicros
+                    else -> resolveFxToBase(ce.currency)
+                }
+                val convertedInflow = MoneyMath.convertCurrencyMinor(ce.amountDeltaMinor, ce.currency, baseCurrency, inflowFx)
+                if (convertedInflow != null) {
+                    netExternalInflowBase += convertedInflow
+                }
             }
         }
 
@@ -679,7 +721,7 @@ object LedgerEngine {
             scope = scope,
             asOfDate = asOfDate,
             baseCurrency = baseCurrency,
-            holdings = computedHoldings.sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor },
+            holdings = computedHoldings.sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor ?: Long.MIN_VALUE },
             cashBuckets = computedCash,
             totalHoldingsMarketValueBaseMinor = totalHoldingsMvBase,
             totalCashBaseMinor = totalCashBase,

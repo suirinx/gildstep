@@ -26,7 +26,7 @@ import kotlinx.serialization.json.Json
 data class AssetClassHoldingGroup(
     val assetClass: String,
     val holdings: List<ComputedHolding>,
-    val subtotalBaseMinor: Long,
+    val subtotalBaseMinor: Long?,
     val expanded: Boolean = true,
 )
 
@@ -183,11 +183,11 @@ class HoldingsViewModel(
                         AssetClassHoldingGroup(
                             assetClass = cls,
                             holdings = list,
-                            subtotalBaseMinor = list.sumOf { it.marketValueBaseMinor ?: it.costBasisBaseMinor },
+                            subtotalBaseMinor = computeGroupSubtotalBaseMinor(list),
                             expanded = cls !in collapsedClasses,
                         )
                     }
-                    .sortedByDescending { it.subtotalBaseMinor }
+                    .sortedByDescending { it.subtotalBaseMinor ?: Long.MIN_VALUE }
 
                 HoldingsUiState(
                     isLoading = false,
@@ -200,6 +200,21 @@ class HoldingsViewModel(
                 )
             }
             _uiState.value = next
+        }
+    }
+
+    companion object {
+        /**
+         * Gate #12 (Zero 1:1 FX Fallback):
+         * Computes base-currency group subtotal strictly from valid `marketValueBaseMinor` figures.
+         * Returns `null` when ANY holding in the group has `missingFx` OR when no holding has a
+         * valid market valuation in `baseCurrency` (NEVER falls back to raw `costBasisBaseMinor`).
+         */
+        fun computeGroupSubtotalBaseMinor(holdings: List<ComputedHolding>): Long? {
+            if (holdings.isEmpty()) return null
+            if (holdings.any { it.missingFx }) return null
+            val valued = holdings.mapNotNull { it.marketValueBaseMinor }
+            return if (valued.isEmpty()) null else valued.sum()
         }
     }
 }

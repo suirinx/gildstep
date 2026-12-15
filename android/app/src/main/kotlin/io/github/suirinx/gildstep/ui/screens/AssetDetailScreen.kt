@@ -126,7 +126,7 @@ fun AssetDetailScreen(
             item {
                 SectionCard(borderColor = colors.accentBorder) {
                     MaskedAmountText(
-                        amountMinor = holding.marketValueBaseMinor ?: holding.costBasisBaseMinor,
+                        amountMinor = holding.marketValueBaseMinor ?: if (holding.missingFx) null else holding.costBasisBaseMinor,
                         currency = baseCurrency,
                         privacyMasked = privacyMasked,
                         style = GildstepType.heroAmount,

@@ -20,12 +20,14 @@ import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AssetRecord
 import io.github.suirinx.gildstep.model.CashEntryRecord
+import io.github.suirinx.gildstep.model.FxSnapshotRecord
 import io.github.suirinx.gildstep.model.LedgerEventRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.model.PositionEntryRecord
 import io.github.suirinx.gildstep.model.QuoteHistoryRecord
 import io.github.suirinx.gildstep.model.QuoteSnapshotRecord
 import io.github.suirinx.gildstep.model.TrackingMode
+import io.github.suirinx.gildstep.viewmodel.HoldingsViewModel
 import java.io.File
 import java.math.BigInteger
 import kotlinx.serialization.json.Json
@@ -639,6 +641,134 @@ class FinancialGoldenVectorTest {
         assertEquals(11, health.checks.size)
         val backupCheck = health.checks.first { it.id == HealthCheckId.BACKUP_STALE_OR_MISSING }
         assertEquals(HealthSeverity.WARN, backupCheck.severity)
+    }
+
+    @Test
+    fun crossCurrencyHoldingUnderUsdWithNoFxNeverFabricatesOneToOne() {
+        val now = "2026-12-16T00:00:00Z"
+        val brokerAcc = AccountRecord(
+            id = "acc-cn",
+            name = "CN Broker",
+            accountType = AccountType.BROKER,
+            defaultCurrency = "CNY",
+            defaultTrackingMode = TrackingMode.TRANSACTIONS_FULL,
+            isLiquidCash = true,
+            includeInInvestment = true,
+            groupId = "grp-inv",
+            createdAt = now,
+            updatedAt = now,
+        )
+        val bseAsset = AssetRecord(
+            id = "ast-920001",
+            instrumentId = "inst-920001",
+            accountId = "acc-cn",
+            groupId = "grp-inv",
+            symbol = "920001",
+            market = "CN_A",
+            assetClass = "equity_cn",
+            name = "920001",
+            currency = "CNY",
+            quoteUnit = "share",
+            includeInInvestment = true,
+            createdAt = now,
+            updatedAt = now,
+        )
+        val buyEvt = LedgerEventRecord(
+            id = "evt-buy-920001",
+            eventType = "BUY",
+            businessDate = "2026-12-16",
+            operationHash = "a".repeat(64),
+            recordedAtUtc = now,
+            source = "sync",
+            contentFingerprint = "fp-920001",
+        )
+        // Recorded on a CNY-base Desktop with same-currency default txFxRateMicros = 1_000_000
+        val pos = PositionEntryRecord(
+            id = "pos-920001",
+            eventId = "evt-buy-920001",
+            assetId = "ast-920001",
+            instrumentId = "inst-920001",
+            accountId = "acc-cn",
+            groupIdSnapshot = "grp-inv",
+            includeInInvestmentSnapshot = true,
+            quantityDeltaScaled = 100L * MoneyMath.QTY_SCALE,
+            unitPriceScaled = 12_340_000L, // ¥12.34 CNY
+            grossAmountMinor = 123_400L, // ¥1,234.00 CNY
+            currency = "CNY",
+            txFxRateMicros = MoneyMath.FX_SCALE,
+            baseAmountMinor = 123_400L,
+        )
+
+        // 1. Viewed under baseCurrency="USD" with empty quotes & empty fxSnapshots -> MUST NOT fabricate $1,234.00!
+        val missingFxSummary = LedgerEngine.computePortfolioSummary(
+            scope = PortfolioScope.NET_WORTH,
+            asOfDate = "2026-12-16",
+            baseCurrency = "USD",
+            accounts = listOf(brokerAcc),
+            assets = listOf(bseAsset),
+            events = listOf(buyEvt),
+            positionEntries = listOf(pos),
+            cashEntries = emptyList(),
+            quoteSnapshots = emptyMap(),
+            fxSnapshots = emptyMap(),
+        )
+        assertEquals(1, missingFxSummary.holdings.size)
+        val h = missingFxSummary.holdings.single()
+        assertTrue("Cross-currency holding without FX MUST flag missingFx=true", h.missingFx)
+        assertTrue(h.missingPrice)
+        assertNull("marketValueBaseMinor MUST be null when FX/price missing", h.marketValueBaseMinor)
+        assertNull("costBasisBaseMinor MUST be null (NEVER 1:1 $1,234.00!)", h.costBasisBaseMinor)
+        assertEquals("Native CNY cost basis preserved exactly", 123_400L, h.costBasisNativeMinor)
+        assertEquals("Native avg cost preserved exactly", 12_340_000L, h.avgCostUnitPriceScaled)
+        assertTrue("CNY" in missingFxSummary.missingFxCurrencies)
+        assertNull(
+            "Holdings group subtotal MUST be null when FX/price missing (NEVER $1,234.00!)",
+            HoldingsViewModel.computeGroupSubtotalBaseMinor(missingFxSummary.holdings),
+        )
+
+        // 2. Once quote (¥13.00) AND real CNY/USD FX (0.140000) arrive, USD valuation computes cleanly ($182.00)
+        val valuedSummary = LedgerEngine.computePortfolioSummary(
+            scope = PortfolioScope.NET_WORTH,
+            asOfDate = "2026-12-16",
+            baseCurrency = "USD",
+            accounts = listOf(brokerAcc),
+            assets = listOf(bseAsset),
+            events = listOf(buyEvt),
+            positionEntries = listOf(pos),
+            cashEntries = emptyList(),
+            quoteSnapshots = mapOf(
+                "inst-920001" to QuoteSnapshotRecord(
+                    instrumentId = "inst-920001",
+                    source = "test",
+                    originalSymbol = "920001",
+                    market = "CN_A",
+                    currency = "CNY",
+                    priceUnit = "share",
+                    priceScaled = 13_000_000L,
+                    marketTradeDate = "2026-12-16",
+                    observedAt = now,
+                    firstAvailableAt = now,
+                    fetchedAt = now,
+                ),
+            ),
+            fxSnapshots = mapOf(
+                "CNY/USD" to FxSnapshotRecord(
+                    pair = "CNY/USD",
+                    fromCurrency = "CNY",
+                    toCurrency = "USD",
+                    rateMicros = 140_000L,
+                    source = "test",
+                    observedAt = now,
+                    firstAvailableAt = now,
+                    fetchedAt = now,
+                ),
+            ),
+        )
+        val vh = valuedSummary.holdings.single()
+        assertFalse(vh.missingFx)
+        assertFalse(vh.missingPrice)
+        assertEquals(18_200L, vh.marketValueBaseMinor) // 100 * 13.00 * 0.14 = $182.00
+        assertEquals(18_200L, HoldingsViewModel.computeGroupSubtotalBaseMinor(valuedSummary.holdings))
     }
 
     private fun parseWacSteps(arr: JsonArray): List<WacStepInput> = arr.map { el ->

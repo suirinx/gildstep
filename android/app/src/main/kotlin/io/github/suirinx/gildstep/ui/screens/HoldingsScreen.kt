@@ -182,13 +182,22 @@ fun HoldingsScreen(
                             backgroundColor = colors.elevated,
                         )
                     }
-                    MaskedAmountText(
-                        amountMinor = group.subtotalBaseMinor,
-                        currency = state.baseCurrency,
-                        privacyMasked = privacyMasked,
-                        style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.inkPrimary,
-                    )
+                    if (group.subtotalBaseMinor == null) {
+                        Text(
+                            text = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "--",
+                            style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkMuted,
+                            maxLines = 1,
+                        )
+                    } else {
+                        MaskedAmountText(
+                            amountMinor = group.subtotalBaseMinor,
+                            currency = state.baseCurrency,
+                            privacyMasked = privacyMasked,
+                            style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkPrimary,
+                        )
+                    }
                 }
 
                 if (group.expanded) {
@@ -298,7 +307,14 @@ private fun HoldingCompactRow(
         }
         Spacer(modifier = Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
-            if (holding.missingPrice || holding.marketValueBaseMinor == null) {
+            if (holding.missingFx && !holding.missingPrice) {
+                val isZh = io.github.suirinx.gildstep.ui.isChineseLocale()
+                StatusPill(
+                    text = if (isZh) "缺少汇率" else "FX Pending",
+                    color = colors.statusWarn,
+                    backgroundColor = colors.statusWarnSoft,
+                )
+            } else if (holding.missingPrice || holding.marketValueBaseMinor == null) {
                 StatusPill(
                     text = stringResource(R.string.holdings_missing_price),
                     color = colors.statusWarn,

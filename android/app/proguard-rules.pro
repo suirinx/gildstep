@@ -2,7 +2,7 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# Preserve kotlinx.serialization generated serializers for models, security, importer & widget
+# Preserve kotlinx.serialization generated serializers for models, security, importer, sync, market & widget
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
@@ -30,6 +30,27 @@
     *** Companion;
 }
 -keepclasseswithmembers class io.github.suirinx.gildstep.security.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class io.github.suirinx.gildstep.sync.**$$serializer { *; }
+-keepclassmembers class io.github.suirinx.gildstep.sync.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.suirinx.gildstep.sync.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class io.github.suirinx.gildstep.market.**$$serializer { *; }
+-keepclassmembers class io.github.suirinx.gildstep.market.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.suirinx.gildstep.market.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class io.github.suirinx.gildstep.viewmodel.**$$serializer { *; }
+-keepclassmembers class io.github.suirinx.gildstep.viewmodel.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.suirinx.gildstep.viewmodel.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class io.github.suirinx.gildstep.widget.**$$serializer { *; }
@@ -60,11 +81,18 @@
 }
 -keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
 
-# BouncyCastle lightweight crypto (SCrypt, Ed25519, X25519)
+# BouncyCastle lightweight crypto (SCrypt, HKDF, Ed25519, X25519)
 -keep class org.bouncycastle.crypto.generators.SCrypt { *; }
+-keep class org.bouncycastle.crypto.generators.HKDFBytesGenerator { *; }
 -keep class org.bouncycastle.crypto.digests.SHA256Digest { *; }
 -keep class org.bouncycastle.crypto.macs.HMac { *; }
+-keep class org.bouncycastle.math.ec.rfc7748.X25519 { *; }
+-keep class org.bouncycastle.math.ec.rfc8032.Ed25519 { *; }
 -dontwarn org.bouncycastle.**
+
+# ZXing QR scanner
+-keep class com.google.zxing.** { *; }
+-dontwarn com.google.zxing.**
 
 # ML Kit bundled zero-GMS offline Chinese text recognition
 -dontwarn com.google.mlkit.**

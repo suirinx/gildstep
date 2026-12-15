@@ -67,6 +67,7 @@ import io.github.suirinx.gildstep.ui.screens.LedgerScreen
 import io.github.suirinx.gildstep.ui.screens.OnboardingScreen
 import io.github.suirinx.gildstep.ui.screens.OverviewScreen
 import io.github.suirinx.gildstep.ui.screens.PlanScreen
+import io.github.suirinx.gildstep.ui.screens.QrScannerScreen
 import io.github.suirinx.gildstep.ui.screens.QuickRecordSheet
 import io.github.suirinx.gildstep.ui.screens.RecoveryScreen
 import io.github.suirinx.gildstep.ui.screens.ReturnsScreen
@@ -104,6 +105,7 @@ enum class SecondaryOverlay {
     DATA_HEALTH,
     IMPORT_OCR,
     SYNC,
+    QR_SCANNER,
     CONFLICTS,
     SETTINGS,
 }
@@ -287,6 +289,18 @@ fun GildstepApp(
                     viewModel = syncVm,
                     onBack = { overlay = SecondaryOverlay.NONE },
                     onOpenConflicts = { overlay = SecondaryOverlay.CONFLICTS },
+                    onOpenQrScanner = { overlay = SecondaryOverlay.QR_SCANNER },
+                )
+                return@GildstepTheme
+            }
+
+            SecondaryOverlay.QR_SCANNER -> {
+                QrScannerScreen(
+                    onBack = { overlay = SecondaryOverlay.SYNC },
+                    onUriCaptured = { rawUri ->
+                        syncVm.startQrPairing(rawUri)
+                        overlay = SecondaryOverlay.SYNC
+                    },
                 )
                 return@GildstepTheme
             }

@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.viewmodel
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
 import io.github.suirinx.gildstep.crypto.AndroidKeystoreSecretCipher
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
@@ -14,13 +15,28 @@ import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
 import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
 import io.github.suirinx.gildstep.domain.importer.OcrEngine
+import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
+import io.github.suirinx.gildstep.market.MarketQuoteService
+import io.github.suirinx.gildstep.market.QuoteBatchRefreshReport
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.VaultStateMode
 import io.github.suirinx.gildstep.security.DeviceLockManager
+import io.github.suirinx.gildstep.security.KeystoreResult
 import io.github.suirinx.gildstep.security.KeystoreVaultKeyWrapper
 import io.github.suirinx.gildstep.security.PinEnvelopeStorage
+import io.github.suirinx.gildstep.sync.SyncCoordinator
+import io.github.suirinx.gildstep.sync.conflicts.ConflictResolver
+import io.github.suirinx.gildstep.sync.merge.MergeEngine
+import io.github.suirinx.gildstep.sync.operations.OperationStore
+import io.github.suirinx.gildstep.sync.pairing.DevicePairingManager
+import io.github.suirinx.gildstep.sync.protocol.DeviceIdentityKeys
+import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
+import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
+import io.github.suirinx.gildstep.sync.transports.GoogleDriveOAuthManager
+import io.github.suirinx.gildstep.sync.transports.SharedPrefsGoogleDriveSecretStore
 import io.github.suirinx.gildstep.widget.WidgetSafeStatus
 import io.github.suirinx.gildstep.widget.WidgetSnapshotStore
+import io.github.suirinx.gildstep.worker.SyncExecutionLock
 import java.io.File
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -30,6 +46,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 private class SharedPrefsPinStorage(
     private val prefs: SharedPreferences,
@@ -48,10 +66,17 @@ private class SharedPrefsPinStorage(
     }
 }
 
+@Serializable
+private data class PersistedDeviceIdentityBlob(
+    val ed25519SeedB64: String,
+    val x25519PrivB64: String,
+)
+
 /**
  * Process-scoped dependency container replacing the monolithic `GildstepViewModel`.
  * Wires SQLite WAL helpers, Fail-Closed `CorruptionRecoveryGuard`, typed repositories,
- * `DeviceLockManager`, and lazy zero-GMS `OcrEngine`.
+ * `DeviceLockManager`, lazy zero-GMS `OcrEngine`, Operation Log v1 Peer Sync Engine,
+ * Google Drive OAuth PKCE manager, and Independent Real-Time Quotes & FX Engine.
  */
 class GildstepAppContainer(
     val appContext: Context,
@@ -62,6 +87,7 @@ class GildstepAppContainer(
     pinStorageOverride: PinEnvelopeStorage? = null,
 ) {
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val json = Json { ignoreUnknownKeys = true }
 
     val recoveryGuard = CorruptionRecoveryGuard(
         context = appContext,
@@ -116,6 +142,14 @@ class GildstepAppContainer(
         }
     }
 
+    val operationStore: OperationStore by lazy {
+        OperationStore(ledgerDbHelper, recoveryGuard)
+    }
+
+    val pairingManager: DevicePairingManager by lazy {
+        DevicePairingManager(operationStore, recoveryGuard, ledgerDbHelper)
+    }
+
     val keyWrapper = KeystoreVaultKeyWrapper(secretCipher)
 
     private val pinStorage: PinEnvelopeStorage = pinStorageOverride ?: SharedPrefsPinStorage(
@@ -123,6 +157,22 @@ class GildstepAppContainer(
     )
 
     val lockManager = DeviceLockManager(keyWrapper, pinStorage)
+
+    val googleDriveOAuth: GoogleDriveOAuthManager by lazy {
+        GoogleDriveOAuthManager(
+            keyWrapper = keyWrapper,
+            secretStore = SharedPrefsGoogleDriveSecretStore(
+                appContext.getSharedPreferences("gildstep_gdrive_oauth_v1", Context.MODE_PRIVATE),
+            ),
+        )
+    }
+
+    val marketQuoteService: MarketQuoteService by lazy {
+        MarketQuoteService(
+            marketCacheDbHelper = marketCacheDbHelper,
+            onCacheUpdated = { ledgerRepo.notifyChanged() },
+        )
+    }
 
     /** Lazy zero-GMS OCR engine (ML Kit model is NEVER loaded during app cold start). */
     val ocrEngine: OcrEngine by lazy { OcrEngine() }
@@ -133,12 +183,166 @@ class GildstepAppContainer(
     private val _bootReady = MutableStateFlow(false)
     val bootReady: StateFlow<Boolean> = _bootReady.asStateFlow()
 
+    @Volatile
+    private var cachedDeviceIdentity: DeviceIdentityKeys? = null
+
+    @Volatile
+    private var cachedVaultKeyManager: VaultKeyManager? = null
+
+    val localDeviceDisplayName: String
+        get() = listOfNotNull(Build.MANUFACTURER, Build.MODEL)
+            .joinToString(" ")
+            .trim()
+            .ifBlank { "Android Device" }
+
     fun togglePrivacyMask() {
         _privacyMasked.value = !_privacyMasked.value
     }
 
     fun setPrivacyMasked(masked: Boolean) {
         _privacyMasked.value = masked
+    }
+
+    fun createMergeEngine(ledgerId: String): MergeEngine =
+        MergeEngine(operationStore = operationStore, ledgerId = ledgerId)
+
+    fun createConflictResolver(ledgerId: String): ConflictResolver =
+        ConflictResolver(
+            operationStore = operationStore,
+            syncStateRepo = syncStateRepo,
+            mergeEngine = createMergeEngine(ledgerId),
+        )
+
+    fun createSyncCoordinator(ledgerId: String): SyncCoordinator =
+        SyncCoordinator(
+            ledgerId = ledgerId,
+            operationStore = operationStore,
+            mergeEngine = createMergeEngine(ledgerId),
+            syncStateRepo = syncStateRepo,
+            recoveryGuard = recoveryGuard,
+            lockManager = lockManager,
+            executionMutex = SyncExecutionLock.mutex,
+        )
+
+    /**
+     * Loads or generates the local Android device's permanent Ed25519 + X25519 identity,
+     * wrapped strictly through Android Keystore (NEVER written to disk in plaintext).
+     */
+    fun getOrCreateLocalDeviceIdentity(): DeviceIdentityKeys {
+        cachedDeviceIdentity?.let { return it }
+        synchronized(this) {
+            cachedDeviceIdentity?.let { return it }
+            val prefs = appContext.getSharedPreferences("gildstep_device_identity_v1", Context.MODE_PRIVATE)
+            val existingWrapped = prefs.getString("identity_wrapped_b64", null)
+            if (existingWrapped != null) {
+                val unwrapped = keyWrapper.unwrapSecretString(existingWrapped)
+                if (unwrapped is KeystoreResult.Ok) {
+                    val blob = runCatching {
+                        json.decodeFromString(PersistedDeviceIdentityBlob.serializer(), unwrapped.value)
+                    }.getOrNull()
+                    if (blob != null) {
+                        val loaded = SyncCrypto.deriveDeviceIdentityKeys(
+                            ed25519SeedRaw = SyncCrypto.b64Decode(blob.ed25519SeedB64),
+                            x25519PrivRaw = SyncCrypto.b64Decode(blob.x25519PrivB64),
+                        )
+                        cachedDeviceIdentity = loaded
+                        return loaded
+                    }
+                }
+            }
+            val fresh = SyncCrypto.generateDeviceIdentityKeys()
+            val blobJson = json.encodeToString(
+                PersistedDeviceIdentityBlob.serializer(),
+                PersistedDeviceIdentityBlob(
+                    ed25519SeedB64 = SyncCrypto.b64Encode(fresh.ed25519SeedRaw),
+                    x25519PrivB64 = SyncCrypto.b64Encode(fresh.x25519PrivateKeyRaw),
+                ),
+            )
+            val wrapped = keyWrapper.wrapSecretString(blobJson)
+            if (wrapped is KeystoreResult.Ok) {
+                prefs.edit().putString("identity_wrapped_b64", wrapped.value).apply()
+            }
+            cachedDeviceIdentity = fresh
+            return fresh
+        }
+    }
+
+    /**
+     * Loads or initializes an in-memory [VaultKeyManager] backed by Keystore-wrapped `vault_key_ring`.
+     */
+    fun getOrInitializeVaultKeyManager(ledgerId: String): VaultKeyManager {
+        cachedVaultKeyManager?.let { return it }
+        synchronized(this) {
+            cachedVaultKeyManager?.let { return it }
+            val mgr = VaultKeyManager(ledgerId = ledgerId)
+            val db = ledgerDbHelper.readableDatabase
+            var loadedAny = false
+            db.rawQuery(
+                "SELECT key_epoch, wrapped_master_key_b64, is_active FROM vault_key_ring WHERE ledger_id = ? ORDER BY key_epoch ASC",
+                arrayOf(ledgerId),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    val epoch = c.getInt(0)
+                    val wrappedB64 = c.getString(1)
+                    val isActive = c.getInt(2) == 1
+                    val unwrapped = keyWrapper.unwrapMasterKey(wrappedB64)
+                    if (unwrapped is KeystoreResult.Ok) {
+                        mgr.setMasterKey(epoch, unwrapped.value, makeActive = isActive)
+                        unwrapped.value.fill(0)
+                        loadedAny = true
+                    }
+                }
+            }
+            if (!loadedAny && !recoveryGuard.isWriteBlocked) {
+                val freshKey = keyWrapper.generateRandomMasterKey()
+                try {
+                    mgr.setMasterKey(1, freshKey, makeActive = true)
+                    val wrapped = keyWrapper.wrapMasterKey(freshKey)
+                    if (wrapped is KeystoreResult.Ok) {
+                        operationStore.saveWrappedKeyRingEntry(
+                            keyEpoch = 1,
+                            ledgerId = ledgerId,
+                            wrappedMasterKeyB64 = wrapped.value,
+                            wrapMechanism = "android_keystore",
+                            masterKeyFingerprintSha256 = SyncCrypto.sha256Hex(freshKey),
+                            isActive = true,
+                        )
+                    }
+                } finally {
+                    freshKey.fill(0)
+                }
+            }
+            cachedVaultKeyManager = mgr
+            return mgr
+        }
+    }
+
+    /**
+     * Refreshes real-time quotes & FX rates independently on Android for all held instruments
+     * and foreign currencies using [marketQuoteService].
+     */
+    suspend fun refreshAllMarketQuotes(): QuoteBatchRefreshReport {
+        val prefs = preferencesRepo.preferences.value
+        val assets = accountRepo.listAssets()
+        val instruments = assets
+            .filter { it.market !in setOf("CASH_FI", "NON_STANDARD") && it.symbol.isNotBlank() }
+            .map { asset ->
+                InstrumentIdentityResolver.resolve(
+                    symbol = asset.symbol,
+                    market = asset.market,
+                    assetType = if (asset.assetClass == "etf") "etf" else null,
+                    currencyOverride = asset.currency,
+                )
+            }
+            .distinctBy { it.identityKey }
+
+        val currencies = (assets.map { it.currency } + accountRepo.listAccounts().map { it.defaultCurrency })
+            .map { it.uppercase() }
+            .distinct()
+            .filter { it != prefs.baseCurrency.uppercase() }
+        val fxPairs = currencies.map { it to prefs.baseCurrency.uppercase() }
+
+        return marketQuoteService.refreshBatch(instruments = instruments, fxPairs = fxPairs)
     }
 
     /**
@@ -218,6 +422,8 @@ class GildstepAppContainer(
     }
 
     fun close() {
+        cachedVaultKeyManager?.wipeAll()
+        cachedVaultKeyManager = null
         runCatching { ledgerDbHelper.close() }
         runCatching { marketCacheDbHelper.close() }
     }

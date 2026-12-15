@@ -25,6 +25,7 @@ enum class OverviewCurvePeriod {
 
 data class OverviewUiState(
     val isLoading: Boolean = true,
+    val isRefreshingQuotes: Boolean = false,
     val scope: PortfolioScope = PortfolioScope.INVESTMENT,
     val selectedPeriod: OverviewCurvePeriod = OverviewCurvePeriod.YTD,
     val accountCount: Int = 0,
@@ -69,6 +70,16 @@ class OverviewViewModel(
 
     fun setPeriod(period: OverviewCurvePeriod) {
         _uiState.value = _uiState.value.copy(selectedPeriod = period)
+    }
+
+    fun refreshLiveQuotes() {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            _uiState.value = _uiState.value.copy(isRefreshingQuotes = true)
+            runCatching { container.refreshAllMarketQuotes() }
+            _uiState.value = _uiState.value.copy(isRefreshingQuotes = false)
+            refresh()
+        }
     }
 
     fun refresh() {

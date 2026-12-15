@@ -7,16 +7,27 @@ import io.github.suirinx.gildstep.model.SyncConflictRecord
 import io.github.suirinx.gildstep.model.SyncCursorRecord
 import io.github.suirinx.gildstep.model.SyncTransportConfigRecord
 import io.github.suirinx.gildstep.model.TrustedDeviceRecord
+import io.github.suirinx.gildstep.security.KeystoreResult
+import io.github.suirinx.gildstep.sync.NetworkPolicies
+import io.github.suirinx.gildstep.sync.NetworkPolicyId
+import io.github.suirinx.gildstep.sync.conflicts.ConflictResolutionChoice
+import io.github.suirinx.gildstep.sync.pairing.DevicePairingQrPayload
+import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
+import io.github.suirinx.gildstep.sync.transports.PairingInitiateResult
+import io.github.suirinx.gildstep.sync.transports.TailscaleTransport
+import java.net.URI
 import java.time.Instant
-import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 
 data class SyncUiState(
     val isLoading: Boolean = true,
+    val isSyncing: Boolean = false,
     val ledgerIdShort: String = "",
     val pendingOutboxCount: Int = 0,
     val openConflicts: List<SyncConflictRecord> = emptyList(),
@@ -25,13 +36,15 @@ data class SyncUiState(
     val cursors: List<SyncCursorRecord> = emptyList(),
     val syncAndOAuthLockedByKeystore: Boolean = false,
     val googleDriveClientConfigured: Boolean = false,
+    val pendingSasCode: String? = null,
+    val pendingPeerEndpoint: String? = null,
     val lastBackupAt: String? = null,
     val statusNotice: String? = null,
 )
 
 /**
- * Task-scoped ViewModel for Multi-Device Sync, Conflict Resolution, Trusted Devices,
- * and Local/Portable Backup (ready to connect Peer Sync Coordinator in Task 12 & GDrive/Tailscale in Tasks 14–15).
+ * Task-scoped ViewModel for Multi-Device Sync (Tailscale / LAN / WebDAV / SAF / Google Drive),
+ * Zero-Secret QR + 6-Digit SAS Pairing, 1-Click Conflict Resolution, and Automatic Local Backups.
  */
 class SyncViewModel(
     private val container: GildstepAppContainer,
@@ -39,6 +52,10 @@ class SyncViewModel(
 
     private val _uiState = MutableStateFlow(SyncUiState())
     val uiState: StateFlow<SyncUiState> = _uiState.asStateFlow()
+
+    private var activePairingQr: DevicePairingQrPayload? = null
+    private var activePairingTransport: DirectHttpTransport? = null
+    private var activePairingInit: PairingInitiateResult? = null
 
     init {
         viewModelScope.launch {
@@ -48,14 +65,196 @@ class SyncViewModel(
         }
     }
 
+    /**
+     * Step 1 of QR/SAS Pairing: parses zero-secret `gildstep://pair/v1?...` URI, selects the best
+     * Tailscale or LAN endpoint, connects to `/v1/handshake` (`pair`), and surfaces the 6-digit SAS code.
+     */
+    fun startQrPairing(rawQrUri: String) {
+        viewModelScope.launch {
+            if (container.lockManager.state.value.syncAndOAuthLocked) {
+                _uiState.value = _uiState.value.copy(statusNotice = "KEYSTORE_LOCKED")
+                return@launch
+            }
+            _uiState.value = _uiState.value.copy(isSyncing = true, statusNotice = null)
+            runCatching {
+                val qr = container.pairingManager.parseZeroSecretQrPayload(rawQrUri)
+                val endpoint = qr.candidateAddresses.firstOrNull()
+                    ?: error("QR pairing payload contains no candidate addresses")
+                val host = URI(endpoint).host.orEmpty().lowercase()
+                val isTailscale = host.endsWith(".ts.net") || NetworkPolicies.isTailscaleCgnatOrUla(host)
+                val transport = if (isTailscale) {
+                    TailscaleTransport(rawBaseUrl = endpoint)
+                } else {
+                    DirectHttpTransport(id = "lan", policy = NetworkPolicyId.LOCAL_LAN_POLICY, rawBaseUrl = endpoint)
+                }
+                val identity = container.getOrCreateLocalDeviceIdentity()
+                val initiated = transport.initiatePairing(qr, identity, container.localDeviceDisplayName)
+                activePairingQr = qr
+                activePairingTransport = transport
+                activePairingInit = initiated
+                initiated to endpoint
+            }.onSuccess { (initiated, endpoint) ->
+                _uiState.value = _uiState.value.copy(
+                    isSyncing = false,
+                    pendingSasCode = initiated.sasCode,
+                    pendingPeerEndpoint = endpoint,
+                    statusNotice = "SAS_READY",
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isSyncing = false,
+                    pendingSasCode = null,
+                    statusNotice = err.message ?: "Pairing failed",
+                )
+            }
+        }
+    }
+
+    /**
+     * Step 2 of QR/SAS Pairing: after both screens confirm the identical 6-digit SAS code,
+     * retrieves Desktop's encrypted `VaultBootstrapPayload`, installs `vault_key_ring` & `trusted_devices`,
+     * and saves the peer endpoint for daily QR-free sync.
+     */
+    fun confirmSasAndCompletePairing() {
+        viewModelScope.launch {
+            val qr = activePairingQr ?: return@launch
+            val transport = activePairingTransport ?: return@launch
+            val initiated = activePairingInit ?: return@launch
+            val endpoint = _uiState.value.pendingPeerEndpoint ?: return@launch
+
+            _uiState.value = _uiState.value.copy(isSyncing = true)
+            runCatching {
+                val identity = container.getOrCreateLocalDeviceIdentity()
+                val (_, bootstrap) = transport.completePairingAfterSasConfirm(
+                    qr = qr,
+                    localIdentity = identity,
+                    localDisplayName = container.localDeviceDisplayName,
+                    initiated = initiated,
+                )
+                val keyManager = container.getOrInitializeVaultKeyManager(bootstrap.ledgerId)
+                container.pairingManager.applyPairingBootstrap(
+                    bootstrap = bootstrap,
+                    localIdentity = identity,
+                    localDisplayName = container.localDeviceDisplayName,
+                    keyManager = keyManager,
+                    wrapMasterKeyForStorage = { rawKey ->
+                        when (val res = container.keyWrapper.wrapMasterKey(rawKey)) {
+                            is KeystoreResult.Ok -> res.value to "android_keystore"
+                            is KeystoreResult.Unavailable -> error("Keystore unavailable: ${res.reason}")
+                        }
+                    },
+                )
+                val cfgJson = buildJsonObject {
+                    put("endpointUrl", JsonPrimitive(endpoint))
+                    put("peerEd25519PubB64", JsonPrimitive(bootstrap.serverDevice.ed25519PublicKeyB64))
+                    put("serverDeviceId", JsonPrimitive(bootstrap.serverDevice.deviceId))
+                }.toString()
+                container.syncStateRepo.upsertTransportConfig(
+                    SyncTransportConfigRecord(
+                        transportId = transport.id,
+                        enabled = true,
+                        configJson = cfgJson,
+                        lastSyncAt = Instant.now().toString(),
+                        lastStatus = "paired",
+                        updatedAt = Instant.now().toString(),
+                    ),
+                )
+                transport.disconnect()
+            }.onSuccess {
+                activePairingQr = null
+                activePairingTransport = null
+                activePairingInit = null
+                _uiState.value = _uiState.value.copy(
+                    isSyncing = false,
+                    pendingSasCode = null,
+                    pendingPeerEndpoint = null,
+                    statusNotice = "PAIRING_COMPLETE",
+                )
+                refresh()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isSyncing = false,
+                    statusNotice = err.message ?: "SAS confirmation failed",
+                )
+            }
+        }
+    }
+
+    fun cancelPendingPairing() {
+        viewModelScope.launch {
+            runCatching { activePairingTransport?.disconnect() }
+            activePairingQr = null
+            activePairingTransport = null
+            activePairingInit = null
+            _uiState.value = _uiState.value.copy(pendingSasCode = null, pendingPeerEndpoint = null)
+        }
+    }
+
+    fun syncDirectPeerNow(endpointUrl: String, isTailscale: Boolean) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            _uiState.value = _uiState.value.copy(isSyncing = true, statusNotice = null)
+            runCatching {
+                val ledgerId = container.ledgerRepo.getLedgerId()
+                    ?: container.ledgerRepo.initializeFreshVaultIdentity()
+                val identity = container.getOrCreateLocalDeviceIdentity()
+                val keyManager = container.getOrInitializeVaultKeyManager(ledgerId)
+                val transport = if (isTailscale) {
+                    TailscaleTransport(rawBaseUrl = endpointUrl)
+                } else {
+                    DirectHttpTransport(id = "lan", policy = NetworkPolicyId.LOCAL_LAN_POLICY, rawBaseUrl = endpointUrl)
+                }
+                val coordinator = container.createSyncCoordinator(ledgerId)
+                coordinator.syncWithTransport(transport, identity, keyManager)
+            }.onSuccess { summary ->
+                _uiState.value = _uiState.value.copy(
+                    isSyncing = false,
+                    statusNotice = if (summary.succeeded) {
+                        "SYNC_OK:+${summary.appliedOps}/↑${summary.uploadedOps}"
+                    } else {
+                        summary.errorMessage ?: summary.errorCode ?: "SYNC_FAILED"
+                    },
+                )
+                refresh()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isSyncing = false,
+                    statusNotice = err.message ?: "SYNC_FAILED",
+                )
+            }
+        }
+    }
+
+    fun saveByoGoogleDriveClientId(clientId: String) {
+        viewModelScope.launch {
+            runCatching {
+                container.googleDriveOAuth.setByoClientId(clientId)
+            }.onSuccess {
+                _uiState.value = _uiState.value.copy(statusNotice = "GDRIVE_BYO_SAVED")
+                refresh()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(statusNotice = err.message)
+            }
+        }
+    }
+
     fun resolveConflictOneClick(conflictId: String, choice: String) {
         viewModelScope.launch {
             runCatching {
-                val resOpId = "op-resolve-${UUID.randomUUID().toString().take(10)}"
-                container.syncStateRepo.resolveConflict(
-                    conflictId = conflictId,
-                    decisionJson = """{"choice":"$choice","resolvedAt":"${Instant.now()}"}""",
-                    resolutionOpId = resOpId,
+                val conflict = _uiState.value.openConflicts.firstOrNull { it.conflictId == conflictId }
+                    ?: error("Conflict not found")
+                val ledgerId = container.ledgerRepo.getLedgerId()
+                    ?: container.ledgerRepo.initializeFreshVaultIdentity()
+                val identity = container.getOrCreateLocalDeviceIdentity()
+                val keyManager = container.getOrInitializeVaultKeyManager(ledgerId)
+                val parsedChoice = runCatching { ConflictResolutionChoice.valueOf(choice) }
+                    .getOrDefault(ConflictResolutionChoice.KEEP_LOCAL)
+                container.createConflictResolver(ledgerId).resolveOneClick(
+                    conflict = conflict,
+                    choice = parsedChoice,
+                    ledgerId = ledgerId,
+                    keyEpoch = keyManager.activeKeyEpoch,
+                    localIdentity = identity,
                 )
             }.onSuccess {
                 _uiState.value = _uiState.value.copy(statusNotice = "CONFLICT_RESOLVED")
@@ -91,8 +290,10 @@ class SyncViewModel(
             if (container.recoveryGuard.isWriteBlocked) return@launch
             val ledgerId = container.ledgerRepo.getLedgerId().orEmpty()
             val prefs = container.preferencesRepo.preferences.value
+            val prev = _uiState.value
             _uiState.value = SyncUiState(
                 isLoading = false,
+                isSyncing = prev.isSyncing,
                 ledgerIdShort = ledgerId.take(8),
                 pendingOutboxCount = container.syncStateRepo.countPendingOutbox(),
                 openConflicts = container.syncStateRepo.listOpenConflicts(),
@@ -100,9 +301,11 @@ class SyncViewModel(
                 transportConfigs = container.syncStateRepo.listTransportConfigs(),
                 cursors = container.syncStateRepo.listCursors(),
                 syncAndOAuthLockedByKeystore = container.lockManager.state.value.syncAndOAuthLocked,
-                googleDriveClientConfigured = false, // Honest prebuilt disclosure until build-injected
+                googleDriveClientConfigured = container.googleDriveOAuth.isClientIdConfigured,
+                pendingSasCode = prev.pendingSasCode,
+                pendingPeerEndpoint = prev.pendingPeerEndpoint,
                 lastBackupAt = prefs.lastBackupAt,
-                statusNotice = _uiState.value.statusNotice,
+                statusNotice = prev.statusNotice,
             )
         }
     }

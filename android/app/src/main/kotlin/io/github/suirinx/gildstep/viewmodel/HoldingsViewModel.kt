@@ -85,6 +85,14 @@ class HoldingsViewModel(
         refresh()
     }
 
+    fun refreshLiveQuotes() {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching { container.refreshAllMarketQuotes() }
+            refresh()
+        }
+    }
+
     fun openAssetDetail(holding: ComputedHolding) {
         viewModelScope.launch {
             val detail = withContext(Dispatchers.Default) {

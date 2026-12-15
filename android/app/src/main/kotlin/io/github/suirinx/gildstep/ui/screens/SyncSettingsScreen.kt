@@ -19,12 +19,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -32,6 +35,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -54,6 +58,9 @@ import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.SyncViewModel
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,10 +68,20 @@ fun SyncSettingsScreen(
     viewModel: SyncViewModel,
     onBack: () -> Unit,
     onOpenConflicts: () -> Unit,
+    onOpenQrScanner: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     var moreOptionsExpanded by rememberSaveable { mutableStateOf(false) }
+
+    val pairedPeerConfig = state.transportConfigs.firstOrNull {
+        it.transportId == "tailscale" || it.transportId == "lan"
+    }
+    val pairedEndpoint = pairedPeerConfig?.let { cfg ->
+        runCatching {
+            Json.parseToJsonElement(cfg.configJson).jsonObject["endpointUrl"]?.jsonPrimitive?.content
+        }.getOrNull()
+    }
 
     Scaffold(
         modifier = Modifier
@@ -81,7 +98,7 @@ fun SyncSettingsScreen(
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
                         Icon(
-                            imageVector = Icons.Rounded.ArrowBack,
+                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = stringResource(R.string.action_back),
                             tint = colors.inkPrimary,
                         )
@@ -123,6 +140,64 @@ fun SyncSettingsScreen(
                 }
             }
 
+            // Active 6-digit SAS Pairing Confirmation Card
+            state.pendingSasCode?.let { sas ->
+                item {
+                    SectionCard(
+                        title = "Verify 6-Digit Pairing Code",
+                        subtitle = state.pendingPeerEndpoint.orEmpty(),
+                        borderColor = colors.accent,
+                    ) {
+                        Text(
+                            text = sas.chunked(3).joinToString(" "),
+                            style = GildstepType.heroAmount,
+                            color = colors.accent,
+                            modifier = Modifier.testTag("text_pairing_sas_code"),
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Confirm that this 6-digit code matches Desktop Gildstep before trusting this device.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            OutlinedButton(
+                                onClick = { viewModel.cancelPendingPairing() },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.borderStrong),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                            ) {
+                                Text("Cancel")
+                            }
+                            Button(
+                                onClick = { viewModel.confirmSasAndCompletePairing() },
+                                enabled = !state.isSyncing,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_confirm_sas"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = colors.onAccent,
+                                ),
+                            ) {
+                                Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Confirm Match")
+                            }
+                        }
+                    }
+                }
+            }
+
             // Open Conflicts Entry
             if (state.openConflicts.isNotEmpty()) {
                 item {
@@ -159,7 +234,7 @@ fun SyncSettingsScreen(
                 }
             }
 
-            // Primary Recommended: Tailscale Direct E2EE Peer Sync
+            // Primary Recommended: Tailscale Direct E2EE Peer Sync + QR Pairing
             item {
                 SectionCard(
                     title = stringResource(R.string.sync_tailscale_title),
@@ -178,6 +253,59 @@ fun SyncSettingsScreen(
                         style = GildstepType.tabularLabel,
                         color = colors.inkMuted,
                     )
+                    state.statusNotice?.let { notice ->
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.sageAccent,
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Button(
+                            onClick = onOpenQrScanner,
+                            enabled = !state.syncAndOAuthLockedByKeystore && !state.isSyncing,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_sync_qr_pair"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.QrCodeScanner, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(stringResource(R.string.qr_scanner_title), maxLines = 1)
+                        }
+                        if (!pairedEndpoint.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.syncDirectPeerNow(
+                                        endpointUrl = pairedEndpoint,
+                                        isTailscale = pairedPeerConfig.transportId == "tailscale",
+                                    )
+                                },
+                                enabled = !state.syncAndOAuthLockedByKeystore && !state.isSyncing,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_sync_peer_now"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.borderStrong),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                            ) {
+                                Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sync Now", maxLines = 1)
+                            }
+                        }
+                    }
                 }
             }
 
@@ -228,7 +356,7 @@ fun SyncSettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = "• LAN Direct Peer Sync (mDNS / QR Pairing)\n" +
-                                "• WebDAV Encrypted Object Store (HTTPS)\n" +
+                                "• WebDAV Encrypted Object Store (HTTPS, RFC 9110 ETag)\n" +
                                 "• Synced Folder (SAF DocumentTree / Portable .gsbackup)",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,

@@ -40,6 +40,14 @@ android {
         versionCode = 10000
         versionName = "1.0.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        // Optional build-time Google Drive Android OAuth Client ID (NEVER embeds a secret or Desktop Client ID).
+        val gdriveClientIdAndroid = (
+            System.getenv("GDRIVE_OAUTH_CLIENT_ID_ANDROID")
+                ?: project.findProperty("GDRIVE_OAUTH_CLIENT_ID_ANDROID")?.toString()
+                ?: ""
+            ).trim().replace("\"", "")
+        buildConfigField("String", "GDRIVE_OAUTH_CLIENT_ID_ANDROID", "\"$gdriveClientIdAndroid\"")
     }
 
     signingConfigs {

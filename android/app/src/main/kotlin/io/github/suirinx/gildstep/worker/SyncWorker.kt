@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep.worker
 
 import android.content.Context
+import android.net.Uri
 import androidx.glance.appwidget.updateAll
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -11,22 +12,27 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
-import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
-import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.data.database.VaultBootState
-import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
 import io.github.suirinx.gildstep.model.VaultStateMode
+import io.github.suirinx.gildstep.sync.NetworkPolicyId
+import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
+import io.github.suirinx.gildstep.sync.transports.GoogleDriveTransport
+import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
+import io.github.suirinx.gildstep.sync.transports.TailscaleTransport
+import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.widget.GildstepGlanceWidget
 import io.github.suirinx.gildstep.widget.WidgetSafeStatus
 import io.github.suirinx.gildstep.widget.WidgetSnapshotStore
 import java.time.Instant
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /**
- * Shared process-wide concurrency lock preventing foreground writes and background WorkManager
- * runs from racing (eliminates P0-03).
+ * Shared process-wide concurrency lock preventing foreground writes/sync and background WorkManager
+ * runs from racing (eliminates P0-03). Shared directly with `SyncCoordinator.executionMutex`.
  */
 object SyncExecutionLock {
     val mutex: Mutex = Mutex()
@@ -36,7 +42,9 @@ object SyncExecutionLock {
  * Unique WorkManager background sync & safe-widget refresh worker (Spec §5.3 #4).
  *
  * - Uses `ExistingWorkPolicy.KEEP` / `ExistingPeriodicWorkPolicy.KEEP` and shared [SyncExecutionLock].
- * - Inspects [CorruptionRecoveryGuard] first — NEVER mutates a corrupted database.
+ * - Inspects [GildstepAppContainer.recoveryGuard] first — NEVER mutates a corrupted database.
+ * - Executes enabled transports through `SyncCoordinator` (under the same mutex) ONLY when
+ *   Keystore is healthy and vault is healthy.
  * - Never writes plaintext financial figures to widgets or notifications.
  * - Honest background cadence: minimum 15-minute WorkManager interval, default 6 hours when enabled.
  */
@@ -45,9 +53,11 @@ class SyncWorker(
     params: WorkerParameters,
 ) : CoroutineWorker(appContext, params) {
 
-    override suspend fun doWork(): Result = SyncExecutionLock.mutex.withLock {
-        val guard = CorruptionRecoveryGuard(applicationContext)
-        val boot = guard.inspectAtStartup()
+    private val json = Json { ignoreUnknownKeys = true }
+
+    override suspend fun doWork(): Result {
+        val container = GildstepAppContainer.getInstance(applicationContext)
+        val boot = container.recoveryGuard.inspectAtStartup()
 
         when (boot) {
             is VaultBootState.CorruptedReadOnly -> {
@@ -71,24 +81,52 @@ class SyncWorker(
             }
 
             is VaultBootState.HealthyExisting -> {
-                val helper = GildstepLedgerDbHelper(applicationContext)
-                try {
-                    val syncRepo = SyncStateRepository(helper, guard)
-                    val pendingOutbox = syncRepo.countPendingOutbox()
-                    val openConflicts = syncRepo.listOpenConflicts().size
-                    val mode = if (pendingOutbox > 0) VaultStateMode.UNSYNCED else VaultStateMode.READY
-                    WidgetSnapshotStore.saveSafeStatus(
-                        applicationContext,
-                        WidgetSafeStatus(
-                            stateMode = mode,
-                            pendingOutboxCount = pendingOutbox,
-                            openConflictCount = openConflicts,
-                            updatedAt = Instant.now().toString(),
-                        ),
-                    )
-                } finally {
-                    helper.close()
+                val ledgerId = runCatching { container.ledgerRepo.getLedgerId() }.getOrNull()
+                if (!ledgerId.isNullOrBlank() && !container.lockManager.state.value.syncAndOAuthLocked) {
+                    val coordinator = container.createSyncCoordinator(ledgerId)
+                    val identity = runCatching { container.getOrCreateLocalDeviceIdentity() }.getOrNull()
+                    val keyManager = runCatching { container.getOrInitializeVaultKeyManager(ledgerId) }.getOrNull()
+                    if (identity != null && keyManager != null) {
+                        val configs = runCatching { container.syncStateRepo.listTransportConfigs() }
+                            .getOrDefault(emptyList())
+                            .filter { it.enabled }
+                        for (cfg in configs) {
+                            val cfgObj = runCatching { json.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
+                            val endpoint = cfgObj?.get("endpointUrl")?.jsonPrimitive?.content
+                            val safTree = cfgObj?.get("treeUri")?.jsonPrimitive?.content
+                            val peerPub = cfgObj?.get("peerEd25519PubB64")?.jsonPrimitive?.content
+                            val transport = runCatching {
+                                when (cfg.transportId) {
+                                    "tailscale" -> endpoint?.let { TailscaleTransport(it, peerServerEd25519PublicKeyB64 = peerPub) }
+                                    "lan" -> endpoint?.let { DirectHttpTransport("lan", NetworkPolicyId.LOCAL_LAN_POLICY, it, peerServerEd25519PublicKeyB64 = peerPub) }
+                                    "google_drive" -> if (container.googleDriveOAuth.isClientIdConfigured && container.googleDriveOAuth.loadTokens() != null) {
+                                        GoogleDriveTransport(ledgerId, container.googleDriveOAuth)
+                                    } else {
+                                        null
+                                    }
+                                    "folder_saf" -> safTree?.let { SafFolderTransport(applicationContext, Uri.parse(it), ledgerId) }
+                                    else -> null
+                                }
+                            }.getOrNull()
+                            if (transport != null) {
+                                coordinator.syncWithTransport(transport, identity, keyManager)
+                            }
+                        }
+                    }
                 }
+
+                val pendingOutbox = runCatching { container.syncStateRepo.countPendingOutbox() }.getOrDefault(0)
+                val openConflicts = runCatching { container.syncStateRepo.listOpenConflicts().size }.getOrDefault(0)
+                val mode = if (pendingOutbox > 0) VaultStateMode.UNSYNCED else VaultStateMode.READY
+                WidgetSnapshotStore.saveSafeStatus(
+                    applicationContext,
+                    WidgetSafeStatus(
+                        stateMode = mode,
+                        pendingOutboxCount = pendingOutbox,
+                        openConflictCount = openConflicts,
+                        updatedAt = Instant.now().toString(),
+                    ),
+                )
             }
         }
 
@@ -97,7 +135,7 @@ class SyncWorker(
         } catch (_: Exception) {
             // No pinned widget instance
         }
-        Result.success()
+        return Result.success()
     }
 }
 

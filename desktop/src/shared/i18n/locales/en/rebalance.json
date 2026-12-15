@@ -1,0 +1,343 @@
+{
+  "toast": {
+    "saved": "Target allocation saved",
+    "saveError": "Could not save the target allocation",
+    "externalAmount": "Enter a valid contribution amount.",
+    "dimensionError": "Could not simulate rebalancing by dimension",
+    "invalidAmount": "Check the cash amount and minimum trade size.",
+    "simulationError": "Simulation failed",
+    "checkInput": "Check the simulation inputs and ledger data, then try again.",
+    "copiedMasked": "Markdown checklist copied with all amounts hidden.",
+    "copied": "Markdown checklist copied to the clipboard.",
+    "clipboardError": "Could not copy the checklist. Check clipboard permissions."
+  },
+  "empty": {
+    "title": "No investments to rebalance",
+    "hint": "Rebalancing includes securities, funds, gold, crypto and cash in your investment portfolio. It excludes real estate and credit card debt."
+  },
+  "title": "Rebalancing Lab",
+  "scope": {
+    "portfolio": "Investments only",
+    "hint": "Personal Net Worth is selected. Rebalancing excludes real estate and credit cards.",
+    "switch": "Excludes real estate and cards · Switch to Investments",
+    "group": "Investment group",
+    "all": "All investment groups"
+  },
+  "funding": {
+    "title": "Source of funds",
+    "portfolio": "Use portfolio cash",
+    "unchanged": "· Portfolio value stays the same",
+    "external": "Add new funds",
+    "increase": "New contributions increase portfolio value",
+    "hint": "Using existing cash keeps portfolio value unchanged.",
+    "deployable": "Available to invest",
+    "limit": "Up to",
+    "available": "Settled cash",
+    "reserved": "Bill reserve",
+    "amount": "New contribution ({{currency}})"
+  },
+  "mode": {
+    "title": "Rebalance by",
+    "classes": "Asset class",
+    "holdings": "Holding",
+    "dimension": "Custom dimension"
+  },
+  "strategy": {
+    "title": "Strategy",
+    "buyOnly": "Buy only",
+    "full": "Full rebalance (buy and sell)",
+    "dimension": "Choose an allocation dimension",
+    "noDimension": "No allocation dimensions",
+    "templates": "Select an allocation template"
+  },
+  "weights": {
+    "title": "Target weights (must total 100.00%)",
+    "normalize": "Normalize",
+    "threshold": "Drift threshold (%)",
+    "sum": "Total {{total}}",
+    "slider": "Target weight slider for {{label}}",
+    "percent": "Target weight percentage for {{label}}",
+    "lot": "Lot {{size}} · Fee {{fee}} bps",
+    "minimum": "Minimum trade ({{currency}})"
+  },
+  "saving": "Saving…",
+  "save": "Save targets",
+  "running": "Simulating…",
+  "run": "Run simulation",
+  "results": {
+    "title": "Simulated Trades & Rounding Check",
+    "check": "After rounding, purchases + estimated fees + bill reserves ≤ available cash.",
+    "empty": "No simulation yet",
+    "hint": "Choose a funding source and rebalancing mode, then set target weights totaling 100%. Select “Run simulation” to see proposed orders. Run it again if inputs or ledger data change.",
+    "value": "Value before → after",
+    "cash": "Cash used / remaining",
+    "fees": "Estimated fees",
+    "reserve": "Bill reserve check",
+    "incomplete": "Incomplete valuations",
+    "safe": "Reserve covered",
+    "tight": "Reserve shortfall",
+    "shortfall": "A payment account is overdrawn or cash is below the bill reserve. Export is blocked. Use a full rebalance to cover the gap with sales, or transfer cash to the payment account.",
+    "missing": "Some holdings{{symbols}} are missing current quotes or exchange rates. Export is blocked to prevent orders based on zero valuations. Update the data and run the simulation again."
+  },
+  "export": {
+    "copy": "Copy Markdown checklist",
+    "valuationHint": "Export unavailable. Some holdings are missing quotes or exchange rates.",
+    "reserveHint": "Cover overdrawn accounts and bill reserve shortfalls before exporting.",
+    "valuation": "Missing valuations · Export blocked",
+    "reserve": "Low bill reserve · Export blocked"
+  },
+  "dimension": {
+    "empty": "No simulation for this dimension yet",
+    "hint": "Choose an allocation dimension and set target weights totaling 100% for its leaf nodes. Select “Run simulation” to account for minimum lots and bill reserves.",
+    "name": "Dimension",
+    "cash": "Cash after bill reserves",
+    "trades": "Suggested whole-lot trades",
+    "afterRounding": "Drift after rounding",
+    "node": "Node",
+    "current": "Current weight",
+    "target": "Target weight",
+    "drift": "Current drift",
+    "residual": "Residual drift",
+    "unreachable": "Some targets could not be reached. {{reason}}",
+    "gap": "Gap ({{currency}})"
+  },
+  "trades": {
+    "asset": "Security",
+    "side": "Side",
+    "target": "Target node",
+    "lots": "Rounded quantity",
+    "amount": "Suggested amount",
+    "fee": "Est. fees",
+    "reason": "Reason",
+    "empty": "No whole-lot trades meet the current constraints.",
+    "buy": "Buy",
+    "sell": "Sell",
+    "hold": "Hold"
+  },
+  "orders": {
+    "target": "Security / Class",
+    "action": "Action",
+    "weights": "Current / Target",
+    "drift": "Drift",
+    "quantity": "Suggested quantity",
+    "note": "Notes",
+    "ok": "OK"
+  },
+  "tabs": {
+    "simulator": "Rebalancing Simulator",
+    "attribution": "Annual Attribution & Tax",
+    "xray": "X-Ray & Correlation"
+  },
+  "attribution": {
+    "title": "Annual Return Attribution & Tax Summary",
+    "subtitle": "Price vs FX decomposition, FIFO realized P&L by market, US 30-day wash sale check, and rebalance execution progress.",
+    "loading": "Computing attribution report…",
+    "refresh": "Refresh",
+    "exportCsv": "Export CSV",
+    "copyMarkdown": "Copy Markdown",
+    "periodLabel": "Period",
+    "period": {
+      "currentYear": "{{year}} YTD",
+      "previousYear": "FY {{year}}",
+      "trailing12m": "Trailing 12M",
+      "allTime": "All Time"
+    },
+    "rangeBadge": "{{start}} to {{end}}",
+    "privacyBadge": "Privacy masked",
+    "reconciled": "Waterfall reconciled",
+    "incompleteValuation": "Incomplete valuation",
+    "unexplainedResidual": "Unexplained residual",
+    "incompleteAndUnexplained": "Incomplete valuation / Unexplained residual",
+    "incompleteNotice": "This period has incomplete valuations or an unexplained residual. The reconciled badge is withheld until data is complete.",
+    "incompleteMissingFx": "Currencies missing historical FX: {{currencies}}",
+    "incompleteMissingPrice": "Holdings missing valuation: {{symbols}}",
+    "empty": {
+      "title": "No attribution data yet",
+      "description": "Record holdings, snapshots, or trades to inspect return attribution, FX effects, and realized P&L."
+    },
+    "toast": {
+      "csvExported": "Attribution CSV downloaded.",
+      "csvExportedMasked": "Attribution CSV downloaded with all monetary amounts masked.",
+      "mdCopied": "Attribution Markdown report copied to clipboard.",
+      "mdCopiedMasked": "Attribution Markdown copied with all monetary amounts masked.",
+      "clipboardError": "Could not copy Markdown report. Check clipboard permissions."
+    },
+    "kpi": {
+      "totalGain": "Total Investment Gain",
+      "endNetWorth": "End Net Worth",
+      "netFlow": "Net Flow",
+      "twr": "Time-Weighted Return (TWR)",
+      "twrHint": "Pure strategy performance",
+      "xirr": "Money-Weighted (XIRR)",
+      "xirrHint": "Annualized investor return",
+      "timingGap": "Timing Gap (XIRR - TWR)",
+      "timingPositive": "Cashflow timing added return",
+      "timingNegative": "Cashflow timing lagged strategy",
+      "timingNeutral": "Insufficient span or snapshots",
+      "na": "N/A"
+    },
+    "waterfall": {
+      "title": "Return Attribution Decomposition",
+      "subtitle": "Exact sum of market price, FX currency impact, dividends & interest, fees & tax drag, and reconciliation residual.",
+      "marketPrice": "Market Price",
+      "fxCurrency": "FX Currency",
+      "dividendInterest": "Dividends & Interest",
+      "feesAndTax": "Fees & Tax Drag",
+      "residual": "Residual",
+      "valueLabel": "Contribution"
+    },
+    "fx": {
+      "title": "Multi-Currency FX Breakdown",
+      "empty": "No non-base currency holdings or foreign cash exposure in this period.",
+      "currency": "Currency",
+      "avgExposure": "Avg Exposure",
+      "rateMove": "Start -> End FX",
+      "fxChange": "FX Return",
+      "fxGain": "FX Contribution"
+    },
+    "realized": {
+      "title": "Realized P&L (FIFO) & Tax Summary by Market",
+      "empty": "No closed lots, dividends, or market-attributed fees recorded in this period.",
+      "market": "Market",
+      "lots": "Closed Lots",
+      "shortTerm": "Short-Term (<=365d)",
+      "longTerm": "Long-Term (>365d)",
+      "totalPnl": "Realized P&L",
+      "grossDiv": "Gross Dividends",
+      "wht": "Withholding Tax",
+      "fees": "Fees",
+      "totalRow": "Total",
+      "estUsWht": "Informational US dividend withholding estimate ({{rate}} on untaxed US dividends):",
+      "markets": {
+        "CN_A": "CN A-Share / Funds",
+        "HK": "Hong Kong (HK)",
+        "US": "United States (US)",
+        "JP": "Japan (JP)",
+        "KR": "South Korea (KR)",
+        "OTHER": "Other Markets"
+      }
+    },
+    "washSale": {
+      "title": "US 30-Day Wash Sale Flags",
+      "countBadge": "{{count}} flagged",
+      "cleanBadge": "No flags",
+      "empty": "No US 30-day wash sale windows detected for realized loss lots in this period.",
+      "symbol": "Symbol",
+      "saleDate": "Loss Sale",
+      "replacementDate": "Replacement Buy",
+      "daysApart": "Window",
+      "affectedQty": "Affected Qty",
+      "realizedLoss": "Realized Loss",
+      "disallowedLoss": "Est. Disallowed",
+      "disclaimerTitle": "Informational Only — Not Tax Advice"
+    },
+    "rebalance": {
+      "title": "Rebalance Execution Progress",
+      "alignmentScore": "Alignment Score",
+      "maxDrift": "Max |Drift|",
+      "recentTrades": "Recent Trades ({{days}}d)",
+      "bucket": "Bucket",
+      "currentTarget": "Current / Target",
+      "drift": "Drift",
+      "status": "Status",
+      "suggestedDelta": "Suggested Delta",
+      "tradesCount": "Trades",
+      "emptyTitle": "No saved rebalance targets",
+      "emptyHint": "Save target weights in the Rebalancing Simulator tab to track execution progress and alignment score.",
+      "configureCta": "Open Rebalancing Simulator",
+      "statusLabel": {
+        "on_target": "On Target",
+        "needs_buy": "Needs Buy",
+        "needs_trim": "Needs Trim",
+        "in_progress": "In Progress"
+      }
+    }
+  },
+  "correlation": {
+    "avgBadge": "Avg r = {{value}}",
+    "cornerLabel": "Holding",
+    "emptyHint": "Sync historical prices for at least two liquid positions with 10+ overlapping trading days to inspect correlations.",
+    "emptyTitle": "At least 2 liquid holdings needed",
+    "highPairsBadge": "{{count}} high-corr pair(s) (r >= 0.75)",
+    "insufficientTooltip": "Insufficient overlap ({{overlap}}/{{min}} days)",
+    "legendDecorrelated": "Negative (<= -0.15)",
+    "legendHigh": "High (>= 0.75)",
+    "legendMissing": "-- Insufficient overlap",
+    "legendModerate": "Moderate (0.45–0.74)",
+    "subtitle": "Pairwise Pearson correlation across top liquid holdings using >= {{days}} real overlapping quote days (-- when insufficient data).",
+    "title": "Core Holdings Correlation Matrix"
+  },
+  "feesDrag": {
+    "brokerageFees": "Brokerage & Platform Fees",
+    "byAccount": "By Account",
+    "byAsset": "By Asset",
+    "colAccount": "Account",
+    "colAsset": "Asset",
+    "colEvents": "Events",
+    "colFees": "Fees",
+    "colTaxes": "Taxes",
+    "colTotal": "Total Drag",
+    "dragPctLabel": "Drag % of Gross Gain",
+    "emptyBreakdown": "No explicit brokerage fees or taxes recorded in this scope yet.",
+    "portfolioBpsHint": "{{bps}} bps of portfolio value",
+    "subtitle": "Explicit brokerage fees, stamp duty, and withholding taxes aggregated across active ledger entries.",
+    "taxesWithheld": "Taxes & Stamp Duty",
+    "title": "Cumulative Fees & Tax Drag",
+    "totalFriction": "Total Fees & Taxes ({{currency}})"
+  },
+  "xray": {
+    "checks": {
+      "cash_buffer_30d": {
+        "descCashPct": "Liquid cash is {{coverage}}% of total assets with no 30-day obligations due (target >=5%).",
+        "descObligations": "Available cash covers {{coverage}}x of upcoming 30-day obligations (target >=1.5x).",
+        "title": "30-Day Cash Buffer"
+      },
+      "high_fee_drag": {
+        "desc": "Cumulative explicit brokerage fees and taxes equal {{display}} friction drag.",
+        "title": "Fees & Tax Drag"
+      },
+      "missing_fx_rates": {
+        "desc": "{{count}} currency/currencies missing live FX conversion ({{currencies}}).",
+        "descOk": "All portfolio currencies have valid FX rates.",
+        "title": "Missing FX Rates"
+      },
+      "single_currency_concentration": {
+        "desc": "Top currency {{currency}} accounts for {{weightPct}}% of assets (warn >75%, fail >90%).",
+        "title": "Single Currency Exposure"
+      },
+      "single_holding_concentration": {
+        "desc": "Largest non-cash holding {{topSymbol}} is {{weightPct}}% of total assets (warn >=20%, fail >35%).",
+        "title": "Single Holding Concentration"
+      },
+      "stale_quotes": {
+        "desc": "{{count}} auto-quoted holding(s) have missing or stale market prices.",
+        "title": "Stale or Missing Quotes"
+      },
+      "upcoming_obligations_pressure": {
+        "desc": "30-day obligations equal {{pressurePct}}% of available cash ({{overdueCount}} overdue).",
+        "title": "Upcoming Obligations Pressure"
+      },
+      "wash_sale_risk": {
+        "desc": "{{count}} US holding(s) have a loss sale within 30 days of a replacement buy.",
+        "title": "US 30-Day Wash Sale Risk"
+      }
+    },
+    "emptyHint": "Run a check once holdings and balances are loaded to inspect concentration, FX, quote freshness, and fee drag.",
+    "emptyTitle": "Calculating Portfolio X-Ray…",
+    "failCounter": "{{count}} Issues",
+    "fixAction": "Inspect & Fix",
+    "gradeAction": "Action Recommended",
+    "gradeAttention": "Needs Routine Attention",
+    "gradeHealthy": "Healthy Portfolio Structure",
+    "passCounter": "{{count}} Passed",
+    "scoreFormulaHint": "Transparent score computed strictly from your local ledger, quotes, FX rates, and upcoming obligations.",
+    "scoreLabel": "Health Score",
+    "statusFail": "Fail",
+    "statusPass": "Pass",
+    "statusWarn": "Warn",
+    "subtitle": "8 deterministic portfolio hygiene checks. Click any warning or issue to jump directly to the fix.",
+    "title": "Portfolio X-Ray Health Check",
+    "viewAction": "Inspect",
+    "warnCounter": "{{count}} Watch"
+  }
+}

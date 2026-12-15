@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a Security Vulnerability / 报告安全漏洞（私密通道）
+    url: https://github.com/suirinx/gildstep/security/advisories/new
+    about: Please use GitHub Private Vulnerability Reporting instead of public issues. See SECURITY.md for our security boundaries.
+  - name: Security Policy & Privacy Boundaries / 安全策略与隐私边界
+    url: https://github.com/suirinx/gildstep/blob/main/SECURITY.md
+    about: Read SECURITY.md and PRIVACY.md before sharing logs or troubleshooting sync/backup issues.

@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Network Security Configuration Invariant:
+  Android's network_security_config <domain> elements do NOT support RFC1918 IPv4 CIDR ranges
+  (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16) required for opt-in LAN Wi-Fi Sync
+  (http://<lanIp>:19455) and opt-in local NAS HTTP WebDAV.
+  Therefore, base-config enables OS-level cleartext transport while trust-anchors remain strictly
+  system CAs ONLY, AND our Kotlin OkHttp StrictTransportSecurityInterceptor in SyncTransports.kt
+  enforces FAIL-CLOSED HTTPS for every public host, allowing HTTP ONLY for verified RFC1918 or
+  loopback hosts (explicitly blocking link-local 169.254.0.0/16 and fe80::/10, and disabling all
+  HTTP/SSL redirects). Enforced by SyncTransportsMockWebServerTest.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

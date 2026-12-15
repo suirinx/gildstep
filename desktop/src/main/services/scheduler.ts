@@ -1,0 +1,470 @@
+import type {
+  CardStatementRecord,
+  CreditCardRecord,
+  DbHealthState,
+  ObligationInstanceRecord,
+  RecurringObligationRecord,
+  StatementRemainingInfo,
+  WriteGateState
+} from '../../shared/types/domain'
+import { diffDaysIso } from '../../shared/engine/obligations'
+import type { PrivacyNotifier, SafeNotificationCategory } from './notifier'
+
+export interface SchedulerGuardView {
+  getDbHealth: () => DbHealthState
+  getWriteGate: () => WriteGateState
+  isLocked: () => boolean
+  runWrite?: <T>(fn: () => Promise<T> | T) => Promise<T>
+}
+
+export interface DueReminderCandidate {
+  targetKey: string
+  triggerKey: string
+  category: SafeNotificationCategory
+}
+
+export interface ObligationReminderScanInput {
+  cards: readonly CreditCardRecord[]
+  statementsWithRemaining: readonly StatementRemainingInfo[]
+  recurringObligations: readonly RecurringObligationRecord[]
+  obligationInstances: readonly ObligationInstanceRecord[]
+  nowIso: string
+  defaultTimeZone?: string
+}
+
+function getLocalDateAndHhmmInTimezone(
+  nowDate: Date,
+  timeZone: string
+): { isoDate: string; hhmm: string } {
+  const formatWithTz = (tz: string): { isoDate: string; hhmm: string } => {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: tz,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(nowDate)
+
+    const year = parts.find((p) => p.type === 'year')?.value ?? '1970'
+    const month = parts.find((p) => p.type === 'month')?.value ?? '01'
+    const day = parts.find((p) => p.type === 'day')?.value ?? '01'
+    const rawHour = parts.find((p) => p.type === 'hour')?.value ?? '00'
+    const hour = rawHour === '24' ? '00' : rawHour.padStart(2, '0')
+    const minute = (parts.find((p) => p.type === 'minute')?.value ?? '00').padStart(2, '0')
+    return {
+      isoDate: `${year}-${month}-${day}`,
+      hhmm: `${hour}:${minute}`
+    }
+  }
+
+  try {
+    return formatWithTz(timeZone)
+  } catch {
+    return formatWithTz('Asia/Shanghai')
+  }
+}
+
+function parseRemindDaysJson(rawJson: string): number[] {
+  try {
+    const parsed = JSON.parse(rawJson) as unknown
+    if (Array.isArray(parsed)) {
+      return parsed.filter(
+        (n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 0
+      )
+    }
+  } catch {
+    // Fallback
+  }
+  return [3, 1, 0]
+}
+
+/**
+ * Evaluates due & overdue credit card statements and recurring obligation instances
+ * strictly honoring each card's `calendarTz` and `remindTimeHhmm` (Invariant:).
+ * Only dispatches reminders once local clock reaches `remindTimeHhmm`, preventing early morning
+ * launches from burning the daily deduplication key ahead of schedule.
+ */
+export function scanDueObligationRemindersPure(
+  input: ObligationReminderScanInput
+): DueReminderCandidate[] {
+  const nowDate = new Date(input.nowIso)
+  if (Number.isNaN(nowDate.getTime())) return []
+
+  const defaultTz = input.defaultTimeZone ?? 'Asia/Shanghai'
+  const candidates: DueReminderCandidate[] = []
+
+  const cardsById = new Map(input.cards.map((c) => [c.id, c]))
+  for (const st of input.statementsWithRemaining) {
+    if (st.remainingMinor <= 0) continue
+    const card = cardsById.get(st.cardId)
+    if (!card || !card.active) continue
+
+    const tz = card.calendarTz || defaultTz
+    const { isoDate: cardTodayIso, hhmm: cardNowHhmm } = getLocalDateAndHhmmInTimezone(nowDate, tz)
+    const remindTime = card.remindTimeHhmm || '09:00'
+    if (cardNowHhmm < remindTime) {
+      // Not yet reached configured reminder clock time in card's timezone — do NOT fire or consume dedupe key
+      continue
+    }
+
+    const daysUntilDue = diffDaysIso(cardTodayIso, st.dueDate)
+    if (daysUntilDue < 0) {
+      candidates.push({
+        targetKey: `card_statement:${st.statementId}`,
+        triggerKey: `${cardTodayIso}:overdue`,
+        category: 'obligation_overdue'
+      })
+      continue
+    }
+
+    const remindDays = parseRemindDaysJson(card.remindDaysJson)
+    if (remindDays.includes(daysUntilDue)) {
+      candidates.push({
+        targetKey: `card_statement:${st.statementId}`,
+        triggerKey: `${st.dueDate}:T-${daysUntilDue}`,
+        category: 'obligation_due'
+      })
+    }
+  }
+
+  const { isoDate: defaultTodayIso, hhmm: defaultNowHhmm } = getLocalDateAndHhmmInTimezone(
+    nowDate,
+    defaultTz
+  )
+  const recurringById = new Map(input.recurringObligations.map((r) => [r.id, r]))
+  for (const inst of input.obligationInstances) {
+    if (inst.status === 'paid' || inst.status === 'skipped') continue
+    const rule = recurringById.get(inst.obligationId)
+    if (!rule || !rule.active) continue
+
+    const remindTime = rule.remindTimeHhmm || '09:00'
+    if (defaultNowHhmm < remindTime) {
+      continue
+    }
+
+    const daysUntilDue = diffDaysIso(defaultTodayIso, inst.dueDate)
+    if (daysUntilDue < 0) {
+      candidates.push({
+        targetKey: `obligation_instance:${inst.id}`,
+        triggerKey: `${defaultTodayIso}:overdue`,
+        category: 'obligation_overdue'
+      })
+      continue
+    }
+
+    const remindDays = parseRemindDaysJson(rule.remindDaysJson)
+    if (remindDays.includes(daysUntilDue)) {
+      candidates.push({
+        targetKey: `obligation_instance:${inst.id}`,
+        triggerKey: `${inst.dueDate}:T-${daysUntilDue}`,
+        category: 'obligation_due'
+      })
+    }
+  }
+
+  return candidates
+}
+
+// Re-export unused type marker cleanly for callers
+export type _CardStatementTypeAnchor = CardStatementRecord
+
+export interface ReminderDedupeStore {
+  hasDispatched: (targetKey: string, triggerKey: string) => Promise<boolean> | boolean
+  recordDispatched: (
+    targetKey: string,
+    triggerKey: string,
+    channel: 'os_notification' | 'in_app',
+    dispatchedAtIso: string
+  ) => Promise<void> | void
+}
+
+export class InMemoryReminderDedupeStore implements ReminderDedupeStore {
+  private readonly keys = new Set<string>()
+
+  private static makeKey(targetKey: string, triggerKey: string): string {
+    return `${targetKey}\u0000${triggerKey}`
+  }
+
+  public hasDispatched(targetKey: string, triggerKey: string): boolean {
+    return this.keys.has(InMemoryReminderDedupeStore.makeKey(targetKey, triggerKey))
+  }
+
+  public recordDispatched(
+    targetKey: string,
+    triggerKey: string,
+    _channel: 'os_notification' | 'in_app',
+    _dispatchedAtIso: string
+  ): void {
+    this.keys.add(InMemoryReminderDedupeStore.makeKey(targetKey, triggerKey))
+  }
+}
+
+export interface BackgroundSchedulerOptions {
+  guard: SchedulerGuardView
+  notifier: PrivacyNotifier
+  dedupeStore: ReminderDedupeStore
+  onRefreshQuotes: () => Promise<void>
+  onScanDueReminders: (nowIso: string) => Promise<DueReminderCandidate[]>
+  onEvaluateAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  onEnsureDailySnapshot?: (nowIso: string) => Promise<void> | void
+  /**
+   * Optional weekday market-close desktop reminder check (v0.7).
+   * STRICTLY notification-only (NEVER runs local agent CLI automatically) and only fires when unlocked.
+   */
+  onCheckMarketCloseReminder?: (
+    nowIso: string
+  ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
+  quoteIntervalMinutes?: number
+  reminderIntervalMinutes?: number
+  nowProvider?: () => number
+  setIntervalFn?: typeof setInterval
+  clearIntervalFn?: typeof clearInterval
+}
+
+export interface SchedulerTickResult {
+  skipped: boolean
+  reason?: 'paused' | 'locked' | 'db_unhealthy' | 'write_gate_closed' | 'already_running'
+  dispatchedCount?: number
+}
+
+/**
+ * Periodic quote refresh & due-bill / alert catch-up scheduler (Spec §4.3, §5.1, §5.2).
+ * - Deduplicates dispatches by `(targetKey, triggerKey)` across app restarts & sleep wakeups.
+ * - Automatically pauses/skips whenever `dbHealth !== 'healthy'`, `writeGate !== 'open'`, or explicitly paused (e.g., proxy switch).
+ */
+export class BackgroundScheduler {
+  private readonly guard: SchedulerGuardView
+  private readonly notifier: PrivacyNotifier
+  private readonly dedupeStore: ReminderDedupeStore
+  private readonly onRefreshQuotes: () => Promise<void>
+  private readonly onScanDueReminders: (nowIso: string) => Promise<DueReminderCandidate[]>
+  private readonly onEvaluateAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  private readonly onEnsureDailySnapshot?: (nowIso: string) => Promise<void> | void
+  private readonly onCheckMarketCloseReminder?: (
+    nowIso: string
+  ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
+  private readonly nowProvider: () => number
+  private readonly setIntervalFn: typeof setInterval
+  private readonly clearIntervalFn: typeof clearInterval
+
+  private quoteIntervalMinutes: number
+  private readonly reminderIntervalMinutes: number
+  private quoteTimer: ReturnType<typeof setInterval> | null = null
+  private reminderTimer: ReturnType<typeof setInterval> | null = null
+  private started = false
+  private paused = false
+  private quoteTickInFlight = false
+  private reminderScanInFlight = false
+
+  constructor(options: BackgroundSchedulerOptions) {
+    this.guard = options.guard
+    this.notifier = options.notifier
+    this.dedupeStore = options.dedupeStore
+    this.onRefreshQuotes = options.onRefreshQuotes
+    this.onScanDueReminders = options.onScanDueReminders
+    this.onEvaluateAlerts = options.onEvaluateAlerts
+    this.onEnsureDailySnapshot = options.onEnsureDailySnapshot
+    this.onCheckMarketCloseReminder = options.onCheckMarketCloseReminder
+    this.quoteIntervalMinutes = Math.max(1, options.quoteIntervalMinutes ?? 5)
+    this.reminderIntervalMinutes = Math.max(1, options.reminderIntervalMinutes ?? 15)
+    this.nowProvider = options.nowProvider ?? (() => Date.now())
+    this.setIntervalFn = options.setIntervalFn ?? setInterval
+    this.clearIntervalFn = options.clearIntervalFn ?? clearInterval
+  }
+
+  public isPaused(): boolean {
+    return this.paused
+  }
+
+  public pause(): void {
+    this.paused = true
+  }
+
+  public resume(): void {
+    this.paused = false
+  }
+
+  public start(): void {
+    if (this.started) return
+    this.started = true
+    this.scheduleTimers()
+  }
+
+  public stop(): void {
+    this.started = false
+    if (this.quoteTimer !== null) {
+      this.clearIntervalFn(this.quoteTimer)
+      this.quoteTimer = null
+    }
+    if (this.reminderTimer !== null) {
+      this.clearIntervalFn(this.reminderTimer)
+      this.reminderTimer = null
+    }
+  }
+
+  public updateQuoteInterval(minutes: number): void {
+    const normalized = Math.max(1, Math.min(1440, Math.floor(minutes)))
+    if (normalized === this.quoteIntervalMinutes) return
+    this.quoteIntervalMinutes = normalized
+    if (this.started) {
+      if (this.quoteTimer !== null) {
+        this.clearIntervalFn(this.quoteTimer)
+        this.quoteTimer = null
+      }
+      this.quoteTimer = this.setIntervalFn(() => {
+        void this.runQuoteRefreshTick()
+      }, this.quoteIntervalMinutes * 60_000)
+    }
+  }
+
+  private scheduleTimers(): void {
+    this.quoteTimer = this.setIntervalFn(() => {
+      void this.runQuoteRefreshTick()
+    }, this.quoteIntervalMinutes * 60_000)
+
+    this.reminderTimer = this.setIntervalFn(() => {
+      void this.runCatchUpScan()
+    }, this.reminderIntervalMinutes * 60_000)
+  }
+
+  private checkRunnable(): SchedulerTickResult | null {
+    if (this.paused) {
+      return { skipped: true, reason: 'paused' }
+    }
+    if (this.guard.getDbHealth() !== 'healthy') {
+      return { skipped: true, reason: 'db_unhealthy' }
+    }
+    if (this.guard.getWriteGate() !== 'open') {
+      return { skipped: true, reason: 'write_gate_closed' }
+    }
+    return null
+  }
+
+  public async runQuoteRefreshTick(): Promise<SchedulerTickResult> {
+    const blocked = this.checkRunnable()
+    if (blocked) return blocked
+    if (this.guard.isLocked()) {
+      return { skipped: true, reason: 'locked' }
+    }
+    if (this.quoteTickInFlight) {
+      return { skipped: true, reason: 'already_running' }
+    }
+
+    this.quoteTickInFlight = true
+    try {
+      await this.onRefreshQuotes()
+      return { skipped: false }
+    } finally {
+      this.quoteTickInFlight = false
+    }
+  }
+
+  /**
+   * Scans due/overdue obligations & alerts after app launch, periodic ticks, or system sleep resume.
+   * Deduplicates strictly by `(targetKey, triggerKey)` and sends privacy-safe OS notifications.
+   */
+  public async runCatchUpScan(): Promise<SchedulerTickResult> {
+    const blocked = this.checkRunnable()
+    if (blocked) return blocked
+    if (this.reminderScanInFlight) {
+      return { skipped: true, reason: 'already_running' }
+    }
+
+    this.reminderScanInFlight = true
+    try {
+      const nowIso = new Date(this.nowProvider()).toISOString()
+
+      // Invariant: Ensure today's daily portfolio snapshot exists during startup/periodic/resume catch-up
+      if (this.onEnsureDailySnapshot) {
+        await this.onEnsureDailySnapshot(nowIso)
+      }
+
+      const candidates: DueReminderCandidate[] = []
+
+      const dueItems = await this.onScanDueReminders(nowIso)
+      candidates.push(...dueItems)
+
+      if (this.onEvaluateAlerts) {
+        const alertItems = await this.onEvaluateAlerts(nowIso)
+        candidates.push(...alertItems)
+      }
+
+      if (this.onCheckMarketCloseReminder && !this.guard.isLocked()) {
+        const closeReminder = await this.onCheckMarketCloseReminder(nowIso)
+        if (closeReminder) {
+          candidates.push(closeReminder)
+        }
+      }
+
+      // Filter unseen (targetKey, triggerKey) pairs; also dedupe within the same batch
+      const batchSeen = new Set<string>()
+      const unseen: DueReminderCandidate[] = []
+      for (const item of candidates) {
+        const batchKey = `${item.targetKey}\u0000${item.triggerKey}`
+        if (batchSeen.has(batchKey)) continue
+        batchSeen.add(batchKey)
+
+        const already = await this.dedupeStore.hasDispatched(item.targetKey, item.triggerKey)
+        if (!already) {
+          unseen.push(item)
+        }
+      }
+
+      if (unseen.length === 0) {
+        return { skipped: false, dispatchedCount: 0 }
+      }
+
+      // Re-check health/writeGate right before recording dispatches & notifying
+      const recheck = this.checkRunnable()
+      if (recheck) return recheck
+
+      // Group notifications by category to avoid spamming multiple OS popups at once
+      const grouped = new Map<SafeNotificationCategory, DueReminderCandidate[]>()
+      for (const item of unseen) {
+        const list = grouped.get(item.category) ?? []
+        list.push(item)
+        grouped.set(item.category, list)
+      }
+
+      let dispatchedCount = 0
+      const persistDispatch = async (
+        items: DueReminderCandidate[],
+        channel: 'os_notification' | 'in_app'
+      ): Promise<void> => {
+        const writeTask = async (): Promise<void> => {
+          for (const item of items) {
+            await this.dedupeStore.recordDispatched(
+              item.targetKey,
+              item.triggerKey,
+              channel,
+              nowIso
+            )
+          }
+        }
+        if (this.guard.runWrite) {
+          await this.guard.runWrite(writeTask)
+        } else {
+          await writeTask()
+        }
+      }
+
+      for (const [category, items] of grouped.entries()) {
+        const res = this.notifier.notify({
+          category,
+          itemCount: items.length
+        })
+        const channel: 'os_notification' | 'in_app' = res.dispatched
+          ? 'os_notification'
+          : 'in_app'
+        await persistDispatch(items, channel)
+        dispatchedCount += items.length
+      }
+
+      return { skipped: false, dispatchedCount }
+    } finally {
+      this.reminderScanInFlight = false
+    }
+  }
+}

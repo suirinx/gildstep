@@ -1,0 +1,11 @@
+{
+  "defaultGroup": "默认投资组合",
+  "otherAssets": "个人非投资资产",
+  "unclassified": "未分类",
+  "overweight": "超配 {{name}}（当前 {{current}}% > 目标 {{target}}%）",
+  "shortfall": "可用资金不足（已扣除账单预留），无法补齐低配目标节点",
+  "noAsset": "目标节点「{{name}}」缺少已映射且有有效行情的可交易标的",
+  "lotSize": "目标节点「{{name}}」受最小交易单位（一手）或资金上限约束，存在残余偏离",
+  "underweight": "补齐低配 {{name}}（当前 {{current}}% < 目标 {{target}}%）",
+  "drift": "受整手交易、手续费或可部署现金上限限制，调仓后最大残余偏离约 {{percent}}%"
+}

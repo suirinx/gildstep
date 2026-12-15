@@ -1,0 +1,176 @@
+#!/usr/bin/env node
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const REPO_ROOT = path.resolve(__dirname, '..')
+
+const SKIP_DIRS = new Set([
+  '.git',
+  'node_modules',
+  'out',
+  'release',
+  'dist',
+  'coverage',
+  '.gradle',
+  '.kotlin',
+  'build',
+  '.cxx'
+])
+
+const BINARY_EXTS = new Set([
+  '.png', '.jpg', '.jpeg', '.webp', '.ico', '.gif', '.bmp',
+  '.jar', '.zip', '.tar', '.gz', '.apk', '.aab',
+  '.woff', '.woff2', '.ttf', '.otf',
+  '.exe', '.dll', '.so', '.pdf'
+])
+
+// Build legacy / competitor / policy patterns dynamically so the scanner itself stays clean.
+const tok = (...parts) => parts.join('')
+
+const FORBIDDEN_FILE_PATTERNS = [
+  { name: 'database-file', re: /\.(db|db-wal|db-shm|sqlite|sqlite3)$/i },
+  { name: 'keystore-or-private-key', re: /\.(keystore|jks|p12|pfx|p8|pem|key|mobileprovision)$/i },
+  { name: 'encrypted-archive-or-op', re: /\.(gsbackup|gsop|gsdelta|gsproj|gsdraft)$/i },
+  { name: 'legacy-archive', re: new RegExp(`\\.(${tok('hf', 'backup')}|${tok('hf', 'draft')}|${tok('hf', 'proj')}|${tok('hf', 'delta')}|${tok('fv', 'backup')}|${tok('fv', 'delta')})$`, 'i') },
+  { name: 'runtime-secret-file', re: /(^|\/)(sync-secrets\.enc\.json|ocr-byok\.bin|credentials\.json|secrets\.json|keystore\.properties|signing\.properties|\.env(\..+)?)$/i },
+  { name: 'legacy-policy-doc', re: new RegExp(tok('CODE_', 'SIGNING_', 'POLICY\\.md$'), 'i') },
+  { name: 'legacy-brand-filename', re: new RegExp(`(${tok('heng', 'folio')}|${tok('folio', 'vault')}|${tok('kin', 'mint')})`, 'i') }
+]
+
+const FORBIDDEN_CONTENT_RULES = [
+  // Legacy brands & archive extensions
+  { name: 'legacy-brand-en', re: new RegExp(tok('heng', 'folio'), 'i') },
+  { name: 'legacy-brand-zh', re: new RegExp(tok('\u8861', '\u7b56')) },
+  { name: 'legacy-brand-fv', re: new RegExp(tok('folio', 'vault'), 'i') },
+  { name: 'legacy-brand-km', re: new RegExp(tok('kin', 'mint'), 'i') },
+  { name: 'legacy-ext-hf', re: new RegExp(`\\.${tok('hf', '(?:backup|draft|proj|delta)')}`, 'i') },
+  { name: 'legacy-magic-hf', re: new RegExp(`\\b${tok('HF', '(?:BACKUP|DRAFT|PROJ|DELTA)')}\\b`) },
+  { name: 'legacy-ext-fv', re: new RegExp(`\\.${tok('fv', '(?:backup|delta)')}`, 'i') },
+  { name: 'legacy-agent-dir', re: new RegExp(`\\b(?:${tok('hf', '-agent-')}|${tok('fv', '-agent-')})`, 'i') },
+
+  // Code signing / commercial signing policy & vendors
+  { name: 'prohibited-signing-policy', re: new RegExp(tok('code', '[\\s_-]?sign(?:ing|ed)'), 'i') },
+  { name: 'prohibited-signing-cert', re: new RegExp(tok('signing', '[\\s_-]?cert(?:ificate)?s?'), 'i') },
+  { name: 'prohibited-signing-doc', re: new RegExp(tok('CODE_', 'SIGNING_', 'POLICY'), 'i') },
+  { name: 'prohibited-signing-script', re: new RegExp(tok('windows-release-', 'signing'), 'i') },
+  { name: 'prohibited-authenticode', re: new RegExp(tok('authenti', 'code'), 'i') },
+  { name: 'prohibited-signing-vendor', re: new RegExp(`\\b(${tok('sign', 'path')}|${tok('cer', 'tum')}|${tok('simply', 'sign')}|${tok('ssl', 'com')}|${tok('smart', 'screen')})\\b`, 'i') },
+  { name: 'prohibited-signing-env', re: new RegExp(tok('WINDOWS_', 'SIGNING_'), 'i') },
+
+  // Competitor names (word-bounded)
+  {
+    name: 'competitor-name',
+    re: new RegExp(
+      `\\b(${tok('ghost', 'folio')}|${tok('qian', 'ji')}|${tok('bean', 'count')}|${tok('fire', 'fly')}[\\s_-]?iii|${tok('actual', 'budget')}|${tok('ku', 'bera')}|${tok('share', 'sight')}|${tok('par', 'qet')}|${tok('get', 'quin')}|${tok('wealth', 'front')}|${tok('personal ', 'capital')}|${tok('mint', '\\.com')}|${tok('yn', 'ab')})\\b`,
+      'i'
+    )
+  },
+  {
+    name: 'competitor-name-zh',
+    re: new RegExp(`(${tok('\u968f\u624b', '\u8bb0')}|${tok('\u6316', '\u8d22')}|${tok('\u6709\u77e5', '\u6709\u884c')}|${tok('\u94b1', '\u8ff9')}|${tok('\u4e14', '\u6162')})`)
+  },
+  { name: 'competitor-portfolio-performance', re: new RegExp(`\\b${tok('Portfolio ', 'Performance')}\\b`) },
+
+  // Internal model / harness codenames
+  { name: 'internal-codename', re: new RegExp(`\\b(${tok('gpt-6', '\\.3-astra')}|${tok('consult-', 'astra')}|${tok('as', 'tra')}|${tok('gpt-', '6')})\\b`, 'i') },
+
+  // Secrets & private keys (real PEM key payloads are checked multiline below)
+  { name: 'github-token', re: /\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/ },
+  { name: 'google-api-or-oauth-secret', re: /\b(?:AIza[0-9A-Za-z_-]{35}|GOCSPX-[A-Za-z0-9_-]{20,})\b/ },
+  { name: 'openai-or-slack-secret', re: /\b(?:sk-[A-Za-z0-9]{24,}|xox[baprs]-[0-9A-Za-z-]{10,})\b/ },
+
+  // Hardcoded personal local machine paths
+  { name: 'local-machine-path', re: /(?:[A-Za-z]:\\Users\\(?!<|user\b|username\b|example\b|alice\b|bob\b|test\b)[^\\\s"'`<>]+\\|\/Users\/(?!<|user\b|username\b|example\b|alice\b|bob\b|test\b)[^/\s"'`<>]+\/)/i }
+]
+
+function walkFiles(dir, relBase = '', acc = []) {
+  const entries = fs.readdirSync(dir, { withFileTypes: true })
+  for (const entry of entries) {
+    const rel = relBase ? `${relBase}/${entry.name}` : entry.name
+    if (entry.isDirectory()) {
+      if (SKIP_DIRS.has(entry.name)) continue
+      walkFiles(path.join(dir, entry.name), rel, acc)
+    } else if (entry.isFile()) {
+      acc.push({ rel, full: path.join(dir, entry.name) })
+    }
+  }
+  return acc
+}
+
+function main() {
+  const files = walkFiles(REPO_ROOT)
+  const violations = []
+
+  for (const { rel, full } of files) {
+    // 1. Check filename rules for all non-ignored files
+    for (const rule of FORBIDDEN_FILE_PATTERNS) {
+      if (rule.re.test(rel)) {
+        violations.push({ rel, line: 0, rule: `file:${rule.name}`, snippet: rel })
+      }
+    }
+
+    // 2. Skip binary files and scanner itself for text scanning
+    const ext = path.extname(rel).toLowerCase()
+    if (BINARY_EXTS.has(ext)) continue
+    if (rel === 'scripts/check-clean-room.mjs') continue
+
+    let raw
+    try {
+      raw = fs.readFileSync(full, 'utf8')
+    } catch {
+      continue
+    }
+
+    // For third-party license text and package-lock.json, inspect only the header lines
+    // so third-party upstream license notices are preserved verbatim.
+    let lines = raw.split(/\r?\n/)
+    if (rel === 'desktop/THIRD-PARTY-LICENSES.txt') {
+      lines = lines.slice(0, 5)
+    } else if (rel === 'desktop/package-lock.json') {
+      lines = lines.slice(0, 15)
+    }
+
+    if (rel !== 'desktop/THIRD-PARTY-LICENSES.txt' && rel !== 'desktop/package-lock.json') {
+      const pemRe = /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{24,}/
+      if (pemRe.test(raw)) {
+        violations.push({
+          rel,
+          line: 1,
+          rule: 'private-key-block',
+          snippet: 'PEM private key material detected'
+        })
+      }
+    }
+
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i]
+      for (const rule of FORBIDDEN_CONTENT_RULES) {
+        if (rule.re.test(line)) {
+          violations.push({
+            rel,
+            line: i + 1,
+            rule: rule.name,
+            snippet: line.trim().slice(0, 140)
+          })
+        }
+      }
+    }
+  }
+
+  if (violations.length > 0) {
+    console.error(`[check-clean-room] FAILED: ${violations.length} violation(s) found:\n`)
+    for (const v of violations.slice(0, 50)) {
+      console.error(`  - ${v.rel}:${v.line} [${v.rule}] ${v.snippet}`)
+    }
+    if (violations.length > 50) {
+      console.error(`  ... and ${violations.length - 50} more violation(s).`)
+    }
+    process.exit(1)
+  }
+
+  console.log(`[check-clean-room] PASS (${files.length} files scanned, 0 violations).`)
+}
+
+main()

@@ -1,0 +1,50 @@
+{
+  "name": "gildstep",
+  "productName": "Gildstep",
+  "version": "1.0.0",
+  "private": true,
+  "license": "MIT",
+  "author": "Gildstep Contributors",
+  "description": "星阶 · Gildstep — Local-first Personal Multi-Market Wealth & Investment Portfolio App",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "electron-vite dev",
+    "build": "electron-vite build",
+    "preview": "electron-vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:eval": "vitest run tests/v150-agent-stream-eval.test.ts",
+    "icon:generate": "node scripts/generate-icon.mjs",
+    "pack:dir": "npm run build && electron-builder --win --dir",
+    "dist:win": "npm run build && electron-builder --win",
+    "smoke:packaged": "node scripts/smoke-packaged-electron.mjs",
+    "test:e2e:packaged": "node scripts/e2e-packaged-electron.mjs"
+  },
+  "dependencies": {
+    "i18next": "^27.2.12",
+    "react-i18next": "^18.0.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electron/fuses": "^1.8.0",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "electron": "45.7.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "lucide-react": "^1.89.0",
+    "playwright-core": "^1.66.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "recharts": "^3.11.3",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.8.3",
+    "vite": "^8.4.2",
+    "vitest": "^5.1.2",
+    "zustand": "^5.1.0"
+  }
+}

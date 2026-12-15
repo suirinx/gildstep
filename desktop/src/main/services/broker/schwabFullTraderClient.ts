@@ -1,0 +1,1074 @@
+// Official Charles Schwab Trader & Market Data API Client (v1.9.1).
+// Strictly allows ONLY `https://api.schwabapi.com` (fail-closed SSRF guard, zero redirects,
+// default port 443 only, zero embedded credentials).
+// Reuses DPAPI-encrypted OAuth 2.0 tokens via an internal token provider (`BrokerSyncService`).
+// NEVER logs or exposes access/refresh tokens in return values or error messages.
+
+import { APP_USER_AGENT } from '../../appVersion'
+import type {
+  BrokerLiveAccountSummary,
+  BrokerLiveOptionPosition,
+  BrokerLiveOrderSide,
+  BrokerLiveOrderStatus,
+  BrokerLiveOrderTif,
+  BrokerLiveOrderType,
+  BrokerLivePosition,
+  BrokerLiveQuote,
+  BrokerLiveWorkingOrder,
+  BrokerOptionChainContract,
+  BrokerOptionChainSnapshot,
+  BrokerOrderIntentInput,
+  BrokerOrderWhatIfPreview,
+  CurrencyCode,
+  GetBrokerOptionChainInput
+} from '../../../shared/types/domain'
+import {
+  classifyOptionDteBucket,
+  convertMinorToBaseMinor
+} from '../../../shared/engine/brokerLiveAnalytics'
+import {
+  computeOptionDteDays,
+  normalizeBrokerCurrency,
+  parseOccOptionSymbol
+} from '../../../shared/engine/brokerSyncParsers'
+import { QTY_SCALE, currencyMinorFactor } from '../../../shared/engine/money'
+import type { ElectronSessionLike } from '../quotes/sessionClient'
+
+export const SCHWAB_OFFICIAL_API_HOST = 'api.schwabapi.com' as const
+export const SCHWAB_OFFICIAL_API_ORIGIN = 'https://api.schwabapi.com' as const
+
+const MAX_SCHWAB_RESPONSE_BYTES = 15 * 1024 * 1024 // 15 MiB
+const DEFAULT_SCHWAB_TIMEOUT_MS = 20_000
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
+const SAFE_SCHWAB_SEGMENT_PATTERN = /^[A-Za-z0-9._~-]{1,256}$/
+
+export type SchwabTraderErrorCode =
+  | 'SSRF_BLOCKED'
+  | 'VALIDATION_ERROR'
+  | 'BROKER_NOT_CONFIGURED'
+  | 'BROKER_API_ERROR'
+
+export class SchwabFullTraderError extends Error {
+  public readonly code: SchwabTraderErrorCode
+
+  constructor(code: SchwabTraderErrorCode, message: string, cause?: unknown) {
+    super(message)
+    this.name = 'SchwabFullTraderError'
+    this.code = code
+    if (cause !== undefined) {
+      ;(this as { cause?: unknown }).cause = cause
+    }
+  }
+}
+
+export interface SchwabTokenProvider {
+  getValidSchwabAccessToken: (options?: {
+    forceRefresh?: boolean
+  }) => Promise<{
+    accessToken: string
+    expiresAt: string | null
+    accountHash: string | null
+  }>
+  getSchwabAccountHash: () => string | null
+}
+
+export interface SchwabFetchResponseLike {
+  ok: boolean
+  status: number
+  headers?: { get: (name: string) => string | null } | Headers
+  text: () => Promise<string>
+}
+
+export type SchwabFetchFn = (
+  url: string,
+  init: {
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+    headers?: Record<string, string>
+    body?: string
+    redirect: 'manual'
+    signal?: AbortSignal
+  }
+) => Promise<SchwabFetchResponseLike>
+
+export interface SchwabFullTraderClientOptions {
+  tokenProvider: SchwabTokenProvider
+  session?: ElectronSessionLike | null
+  fetchImpl?: SchwabFetchFn
+  timeoutMs?: number
+  nowProvider?: () => Date
+}
+
+export interface SchwabOrderSubmissionReceipt {
+  orderId: string
+  status: string
+  message: string
+}
+
+/**
+ * Validates that every Charles Schwab Trader / Market Data API URL strictly targets
+ * `https://api.schwabapi.com` on default HTTPS port 443 with zero embedded credentials.
+ */
+export function validateSchwabOfficialApiUrl(rawUrl: string): URL {
+  const trimmed = rawUrl.trim()
+  if (trimmed.length === 0) {
+    throw new SchwabFullTraderError('SSRF_BLOCKED', 'Charles Schwab API URL cannot be empty')
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new SchwabFullTraderError('SSRF_BLOCKED', 'Invalid Charles Schwab API URL')
+  }
+
+  if (parsed.protocol !== 'https:') {
+    throw new SchwabFullTraderError(
+      'SSRF_BLOCKED',
+      `Charles Schwab API requires https://, got "${parsed.protocol}"`
+    )
+  }
+
+  if (parsed.username !== '' || parsed.password !== '') {
+    throw new SchwabFullTraderError(
+      'SSRF_BLOCKED',
+      'Embedded credentials in Charles Schwab API URL are forbidden'
+    )
+  }
+
+  if (parsed.port !== '') {
+    throw new SchwabFullTraderError(
+      'SSRF_BLOCKED',
+      `Custom port "${parsed.port}" is forbidden for Charles Schwab API`
+    )
+  }
+
+  const host = parsed.hostname.toLowerCase()
+  if (host !== SCHWAB_OFFICIAL_API_HOST) {
+    throw new SchwabFullTraderError(
+      'SSRF_BLOCKED',
+      `Host "${host}" rejected; strictly ${SCHWAB_OFFICIAL_API_HOST} is permitted`
+    )
+  }
+
+  return parsed
+}
+
+function assertSafeSchwabSegment(value: string, label: string): string {
+  const trimmed = value.trim()
+  if (!SAFE_SCHWAB_SEGMENT_PATTERN.test(trimmed)) {
+    throw new SchwabFullTraderError(
+      'VALIDATION_ERROR',
+      `Invalid Charles Schwab ${label}: forbidden characters or invalid length`
+    )
+  }
+  return trimmed
+}
+
+function asRecord(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === 'object' && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null
+}
+
+function toFiniteNumber(val: unknown): number | null {
+  if (typeof val === 'number' && Number.isFinite(val)) return val
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/[$,%\s,]/g, '').trim()
+    if (!cleaned) return null
+    const n = Number(cleaned)
+    return Number.isFinite(n) ? n : null
+  }
+  return null
+}
+
+function toMinor(major: number, currency: CurrencyCode): number {
+  if (!Number.isFinite(major)) return 0
+  return Math.round(major * currencyMinorFactor(currency))
+}
+
+function mapSchwabOrderType(orderType: BrokerLiveOrderType): string {
+  switch (orderType) {
+    case 'MKT':
+      return 'MARKET'
+    case 'LMT':
+      return 'LIMIT'
+    case 'STP':
+      return 'STOP'
+    case 'STP_LMT':
+      return 'STOP_LIMIT'
+  }
+}
+
+function normalizeSchwabOrderType(raw: string | undefined): BrokerLiveOrderType {
+  const upper = (raw ?? '').trim().toUpperCase()
+  if (upper === 'MARKET' || upper === 'MKT') return 'MKT'
+  if (upper === 'STOP' || upper === 'STP') return 'STP'
+  if (upper === 'STOP_LIMIT' || upper === 'STP_LMT') return 'STP_LMT'
+  return 'LMT'
+}
+
+function mapSchwabDuration(tif: BrokerLiveOrderTif): string {
+  switch (tif) {
+    case 'GTC':
+      return 'GOOD_TILL_CANCEL'
+    case 'IOC':
+      return 'IMMEDIATE_OR_CANCEL'
+    case 'DAY':
+    default:
+      return 'DAY'
+  }
+}
+
+function normalizeSchwabDuration(raw: string | undefined): BrokerLiveOrderTif {
+  const upper = (raw ?? '').trim().toUpperCase()
+  if (upper === 'GOOD_TILL_CANCEL' || upper === 'GTC') return 'GTC'
+  if (upper === 'IMMEDIATE_OR_CANCEL' || upper === 'IOC' || upper === 'FILL_OR_KILL') return 'IOC'
+  return 'DAY'
+}
+
+function normalizeSchwabOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
+  const upper = (raw ?? '').trim().toUpperCase()
+  if (upper.includes('CANCEL')) return 'CANCELLED'
+  if (upper.includes('REJECT') || upper === 'EXPIRED') return 'REJECTED'
+  if (upper === 'FILLED') return 'FILLED'
+  if (upper.includes('PARTIAL')) return 'PARTIALLY_FILLED'
+  if (upper.includes('PENDING')) return 'PENDING_SUBMIT'
+  return 'WORKING'
+}
+
+function buildSchwabEquityOrderBody(intent: BrokerOrderIntentInput): Record<string, unknown> {
+  const symbol = intent.symbol.trim().toUpperCase()
+  const side: BrokerLiveOrderSide = intent.side ?? (intent.action === 'SELL' ? 'SELL' : 'BUY')
+  const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
+  const tif: BrokerLiveOrderTif = intent.tif ?? 'DAY'
+  const quantity = intent.quantity ?? 0
+
+  return {
+    orderType: mapSchwabOrderType(orderType),
+    session: 'NORMAL',
+    duration: mapSchwabDuration(tif),
+    orderStrategyType: 'SINGLE',
+    ...(intent.limitPrice !== undefined && intent.limitPrice !== null
+      ? { price: Number(intent.limitPrice.toFixed(4)) }
+      : {}),
+    ...(intent.stopPrice !== undefined && intent.stopPrice !== null
+      ? { stopPrice: Number(intent.stopPrice.toFixed(4)) }
+      : {}),
+    orderLegCollection: [
+      {
+        instruction: side === 'SELL' ? 'SELL' : 'BUY',
+        quantity,
+        instrument: {
+          symbol,
+          assetType: 'EQUITY'
+        }
+      }
+    ]
+  }
+}
+
+export class SchwabFullTraderClient {
+  private readonly tokenProvider: SchwabTokenProvider
+  private readonly session: ElectronSessionLike | null
+  private readonly fetchImpl: SchwabFetchFn | null
+  private readonly timeoutMs: number
+  private readonly nowProvider: () => Date
+  private readonly activeControllers = new Set<AbortController>()
+
+  constructor(options: SchwabFullTraderClientOptions) {
+    this.tokenProvider = options.tokenProvider
+    this.session = options.session ?? null
+    this.fetchImpl = options.fetchImpl ?? null
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_SCHWAB_TIMEOUT_MS
+    this.nowProvider = options.nowProvider ?? (() => new Date())
+  }
+
+  public abortAllInFlight(): void {
+    for (const ctrl of [...this.activeControllers]) {
+      ctrl.abort()
+    }
+    this.activeControllers.clear()
+  }
+
+  private getFetchFn(): SchwabFetchFn {
+    if (this.fetchImpl) return this.fetchImpl
+    if (this.session) {
+      return (u, opts) =>
+        this.session!.fetch(u, opts as Parameters<ElectronSessionLike['fetch']>[1])
+    }
+    return (u, opts) => globalThis.fetch(u, opts)
+  }
+
+  private async requestAuthedJson<T = unknown>(
+    urlOrPath: string,
+    init: {
+      method: 'GET' | 'POST' | 'PUT' | 'DELETE'
+      body?: unknown
+    }
+  ): Promise<{ status: number; ok: boolean; data: T; headers: Record<string, string | null> }> {
+    const rawUrl = urlOrPath.startsWith('http')
+      ? urlOrPath
+      : `${SCHWAB_OFFICIAL_API_ORIGIN}${urlOrPath.startsWith('/') ? urlOrPath : `/${urlOrPath}`}`
+    const validatedUrl = validateSchwabOfficialApiUrl(rawUrl)
+
+    const tokenInfo = await this.tokenProvider.getValidSchwabAccessToken()
+    const bodyString = init.body !== undefined ? JSON.stringify(init.body) : undefined
+
+    const executeOnce = async (accessToken: string) => {
+      const controller = new AbortController()
+      this.activeControllers.add(controller)
+      const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+      try {
+        const res = await this.getFetchFn()(validatedUrl.toString(), {
+          method: init.method,
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+            'User-Agent': APP_USER_AGENT,
+            ...(bodyString !== undefined ? { 'Content-Type': 'application/json' } : {})
+          },
+          ...(bodyString !== undefined ? { body: bodyString } : {}),
+          redirect: 'manual',
+          signal: controller.signal
+        })
+
+        if (REDIRECT_STATUS_CODES.has(res.status)) {
+          throw new SchwabFullTraderError(
+            'SSRF_BLOCKED',
+            `Blocked HTTP ${res.status} redirect on Charles Schwab official API endpoint`
+          )
+        }
+
+        const text = await res.text()
+        if (Buffer.byteLength(text, 'utf-8') > MAX_SCHWAB_RESPONSE_BYTES) {
+          throw new SchwabFullTraderError(
+            'BROKER_API_ERROR',
+            `Charles Schwab API response exceeded ${MAX_SCHWAB_RESPONSE_BYTES} bytes`
+          )
+        }
+
+        let parsed: unknown = null
+        if (text.trim().length > 0) {
+          try {
+            parsed = JSON.parse(text)
+          } catch {
+            parsed = { raw: text.slice(0, 500) }
+          }
+        }
+
+        const location =
+          res.headers?.get('location') ?? res.headers?.get('Location') ?? null
+        return {
+          status: res.status,
+          ok: res.ok,
+          data: parsed as T,
+          headers: { location }
+        }
+      } catch (err) {
+        if (err instanceof SchwabFullTraderError) throw err
+        throw new SchwabFullTraderError(
+          'BROKER_API_ERROR',
+          `Charles Schwab API request failed (${validatedUrl.pathname}): ${err instanceof Error ? err.message : 'network error'}`,
+          err
+        )
+      } finally {
+        clearTimeout(timer)
+        this.activeControllers.delete(controller)
+      }
+    }
+
+    let first = await executeOnce(tokenInfo.accessToken)
+    if (first.status === 401) {
+      const refreshed = await this.tokenProvider.getValidSchwabAccessToken({ forceRefresh: true })
+      first = await executeOnce(refreshed.accessToken)
+    }
+    return first
+  }
+
+  public async getAccountsAndPositions(options?: {
+    baseCurrency?: CurrencyCode
+    fxRatesToBase?: Readonly<Record<string, number>>
+  }): Promise<{
+    accounts: BrokerLiveAccountSummary[]
+    positions: BrokerLivePosition[]
+    optionPositions: BrokerLiveOptionPosition[]
+    resolvedAccountHashes: string[]
+  }> {
+    const baseCurrency = options?.baseCurrency ?? 'USD'
+    const fxRatesToBase = options?.fxRatesToBase ?? { USD: 1 }
+    const now = this.nowProvider()
+    const nowIso = now.toISOString()
+
+    // Fetch accountNumbers mapping if available so accountHash is known cleanly
+    const numberToHash = new Map<string, string>()
+    try {
+      const numRes = await this.requestAuthedJson<unknown>('/trader/v1/accounts/accountNumbers', {
+        method: 'GET'
+      })
+      if (numRes.ok && Array.isArray(numRes.data)) {
+        for (const item of numRes.data) {
+          const rec = asRecord(item)
+          if (typeof rec?.accountNumber === 'string' && typeof rec?.hashValue === 'string') {
+            numberToHash.set(rec.accountNumber.trim(), rec.hashValue.trim())
+          }
+        }
+      }
+    } catch {
+      // Non-fatal; fall back to accountHash from config or securitiesAccount record
+    }
+
+    const res = await this.requestAuthedJson<unknown>('/trader/v1/accounts?fields=positions', {
+      method: 'GET'
+    })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab accounts/positions fetch failed with HTTP ${res.status}`
+      )
+    }
+
+    const rawAccounts = Array.isArray(res.data)
+      ? res.data
+      : res.data && typeof res.data === 'object'
+        ? [res.data]
+        : []
+
+    const accounts: BrokerLiveAccountSummary[] = []
+    const positions: BrokerLivePosition[] = []
+    const optionPositions: BrokerLiveOptionPosition[] = []
+    const resolvedAccountHashes: string[] = []
+    const configuredHash = this.tokenProvider.getSchwabAccountHash()
+
+    for (const rawItem of rawAccounts) {
+      const wrapper = asRecord(rawItem)
+      if (!wrapper) continue
+      const secAcct = asRecord(wrapper.securitiesAccount) ?? wrapper
+      const accountNumber = String(secAcct.accountNumber ?? 'SCHWAB').trim()
+      const hashValue =
+        (typeof wrapper.hashValue === 'string' && wrapper.hashValue.trim()) ||
+        (typeof secAcct.hashValue === 'string' && secAcct.hashValue.trim()) ||
+        numberToHash.get(accountNumber) ||
+        configuredHash ||
+        accountNumber
+
+      if (SAFE_SCHWAB_SEGMENT_PATTERN.test(hashValue)) {
+        resolvedAccountHashes.push(hashValue)
+      }
+
+      const balances = asRecord(secAcct.currentBalances) ?? asRecord(secAcct.initialBalances) ?? {}
+      const currency: CurrencyCode =
+        normalizeBrokerCurrency(String(balances.currency ?? 'USD'), 'USD') ?? 'USD'
+      const netLiq =
+        toFiniteNumber(balances.liquidationValue) ?? toFiniteNumber(balances.equity) ?? 0
+      const cash =
+        toFiniteNumber(balances.cashBalance) ??
+        toFiniteNumber(balances.totalCash) ??
+        toFiniteNumber(balances.availableFunds) ??
+        0
+      const buyingPower =
+        toFiniteNumber(balances.buyingPower) ??
+        toFiniteNumber(balances.buyingPowerNonMarginableTrade) ??
+        cash
+      const equityWithLoan = toFiniteNumber(balances.equity) ?? netLiq
+      const maintMargin = toFiniteNumber(balances.maintenanceRequirement) ?? 0
+      const initMargin = toFiniteNumber(balances.initialBalance) ?? maintMargin
+      const excessLiq =
+        toFiniteNumber(balances.availableFunds) ?? Math.max(0, equityWithLoan - maintMargin)
+
+      let acctUnrealizedPnl = 0
+      const rawPositions = Array.isArray(secAcct.positions) ? secAcct.positions : []
+
+      for (const rawPos of rawPositions) {
+        const pos = asRecord(rawPos)
+        if (!pos) continue
+        const inst = asRecord(pos.instrument) ?? {}
+        const assetType = String(inst.assetType ?? 'EQUITY').toUpperCase()
+        const longQty = toFiniteNumber(pos.longQuantity) ?? 0
+        const shortQty = toFiniteNumber(pos.shortQuantity) ?? 0
+        const qty = longQty - shortQty
+        if (qty === 0) continue
+
+        const symbol = String(inst.symbol ?? '').trim().toUpperCase()
+        if (!symbol) continue
+        const posCurrency: CurrencyCode =
+          normalizeBrokerCurrency(String(inst.currency ?? currency), currency) ?? currency
+        const marketValue = toFiniteNumber(pos.marketValue) ?? 0
+        const avgPrice = toFiniteNumber(pos.averagePrice) ?? 0
+        const unrealizedPnl =
+          toFiniteNumber(pos.longOpenProfitLoss) ??
+          toFiniteNumber(pos.shortOpenProfitLoss) ??
+          toFiniteNumber(pos.currentDayProfitLoss) ??
+          (marketValue - qty * avgPrice)
+        acctUnrealizedPnl += unrealizedPnl
+
+        const mvMinor = toMinor(marketValue, posCurrency)
+        const mvBaseMinor = convertMinorToBaseMinor(
+          mvMinor,
+          posCurrency,
+          baseCurrency,
+          fxRatesToBase
+        )
+        const pnlMinor = toMinor(unrealizedPnl, posCurrency)
+        const pnlBaseMinor = convertMinorToBaseMinor(
+          pnlMinor,
+          posCurrency,
+          baseCurrency,
+          fxRatesToBase
+        )
+
+        if (assetType === 'OPTION') {
+          const parsedOcc = parseOccOptionSymbol(symbol)
+          const putCallRaw = String(inst.putCall ?? parsedOcc?.putCall ?? 'CALL').toUpperCase()
+          const putCall: 'CALL' | 'PUT' = putCallRaw === 'PUT' || putCallRaw === 'P' ? 'PUT' : 'CALL'
+          const underlyingSymbol = String(
+            inst.underlyingSymbol ?? parsedOcc?.underlyingSymbol ?? symbol.split(' ')[0] ?? symbol
+          )
+            .trim()
+            .toUpperCase()
+          const strike =
+            toFiniteNumber(inst.strikePrice) ??
+            (parsedOcc ? parsedOcc.strikeMinor / currencyMinorFactor(posCurrency) : 0)
+          const expirationDate =
+            (typeof inst.maturityDate === 'string' ? inst.maturityDate.slice(0, 10) : null) ??
+            parsedOcc?.expirationDate ??
+            now.toISOString().slice(0, 10)
+          const dteDays = Math.max(0, computeOptionDteDays(expirationDate, now) ?? 0)
+          const contracts = Math.abs(qty)
+          const costBasisMinor = toMinor(contracts * avgPrice * 100, posCurrency)
+
+          optionPositions.push({
+            id: `schwab:${hashValue}:opt:${symbol}`,
+            provider: 'schwab',
+            accountId: hashValue,
+            brokerSymbol: symbol,
+            underlyingSymbol,
+            putCall,
+            side: qty < 0 ? 'SHORT' : 'LONG',
+            strike,
+            strikeMinor: toMinor(strike, posCurrency),
+            expirationDate,
+            dteDays,
+            dteBucket: classifyOptionDteBucket(dteDays),
+            contracts,
+            currency: posCurrency,
+            marketPrice: contracts > 0 ? Math.abs(marketValue) / (contracts * 100) : avgPrice,
+            marketValueMinor: mvMinor,
+            marketValueBaseMinor: mvBaseMinor,
+            costBasisMinor,
+            unrealizedPnlMinor: pnlMinor,
+            unrealizedPnlBaseMinor: pnlBaseMinor,
+            delta: toFiniteNumber(pos.delta),
+            gamma: toFiniteNumber(pos.gamma),
+            theta: toFiniteNumber(pos.theta),
+            vega: toFiniteNumber(pos.vega),
+            impliedVolatility: toFiniteNumber(pos.volatility)
+          })
+          continue
+        }
+
+        const marketPrice = qty !== 0 ? Math.abs(marketValue / qty) : avgPrice
+        const costBasisMajor = Math.abs(qty) * avgPrice
+        const costBasisMinor = toMinor(costBasisMajor, posCurrency)
+        const costBasisBaseMinor = convertMinorToBaseMinor(
+          costBasisMinor,
+          posCurrency,
+          baseCurrency,
+          fxRatesToBase
+        )
+        const unrealizedPnlPct =
+          costBasisMinor > 0 ? Math.round((pnlMinor / costBasisMinor) * 10_000) / 100 : 0
+        const isEtf =
+          assetType === 'ETF' ||
+          assetType === 'COLLECTIVE_INVESTMENT' ||
+          String(inst.description ?? '').toUpperCase().includes('ETF')
+
+        positions.push({
+          id: `schwab:${hashValue}:${symbol}`,
+          provider: 'schwab',
+          accountId: hashValue,
+          symbol,
+          name: String(inst.description ?? symbol),
+          market: 'US',
+          assetClass: isEtf ? 'etf' : assetType === 'MUTUAL_FUND' ? 'mutual_fund' : 'equity_us',
+          sector: String(inst.sector ?? (isEtf ? 'Broad Market ETF' : 'US Equity')),
+          currency: posCurrency,
+          quantity: qty,
+          quantityScaled: Math.round(qty * QTY_SCALE),
+          avgCostPrice: avgPrice,
+          marketPrice,
+          marketValueMinor: mvMinor,
+          marketValueBaseMinor: mvBaseMinor,
+          costBasisMinor,
+          costBasisBaseMinor,
+          unrealizedPnlMinor: pnlMinor,
+          unrealizedPnlBaseMinor: pnlBaseMinor,
+          unrealizedPnlPct,
+          dayPnlMinor:
+            toFiniteNumber(pos.currentDayProfitLoss) !== null
+              ? toMinor(toFiniteNumber(pos.currentDayProfitLoss)!, posCurrency)
+              : null,
+          weightPct: 0,
+          isOption: false
+        })
+      }
+
+      const marginUtilizationPct =
+        netLiq > 0 ? Math.round((maintMargin / netLiq) * 10_000) / 100 : 0
+      const maskedAlias =
+        accountNumber.length > 4
+          ? `Schwab ***${accountNumber.slice(-4)}`
+          : `Schwab ${accountNumber}`
+
+      accounts.push({
+        provider: 'schwab',
+        accountId: hashValue,
+        accountAlias: maskedAlias,
+        accountType: String(secAcct.type ?? 'INDIVIDUAL'),
+        currency,
+        netLiquidationMinor: toMinor(netLiq, currency),
+        cashBalanceMinor: toMinor(cash, currency),
+        buyingPowerMinor: toMinor(buyingPower, currency),
+        equityWithLoanMinor: toMinor(equityWithLoan, currency),
+        maintenanceMarginMinor: toMinor(maintMargin, currency),
+        initialMarginMinor: toMinor(initMargin, currency),
+        excessLiquidityMinor: toMinor(excessLiq, currency),
+        unrealizedPnlMinor: toMinor(acctUnrealizedPnl, currency),
+        realizedPnlMinor: 0,
+        marginUtilizationPct,
+        updatedAt: nowIso
+      })
+    }
+
+    return { accounts, positions, optionPositions, resolvedAccountHashes }
+  }
+
+  public async getAccountTransactions(
+    accountHash: string,
+    options?: { startDate?: string; endDate?: string; types?: string }
+  ): Promise<unknown[]> {
+    const safeHash = assertSafeSchwabSegment(accountHash, 'accountHash')
+    const nowMs = this.nowProvider().getTime()
+    const endDate = options?.endDate ?? new Date(nowMs).toISOString()
+    const startDate = options?.startDate ?? new Date(nowMs - 60 * 86_400_000).toISOString()
+    const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}/trader/v1/accounts/${encodeURIComponent(safeHash)}/transactions`)
+    url.searchParams.set('startDate', startDate)
+    url.searchParams.set('endDate', endDate)
+    if (options?.types) {
+      url.searchParams.set('types', options.types)
+    }
+
+    const res = await this.requestAuthedJson<unknown>(url.toString(), { method: 'GET' })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab transactions fetch failed with HTTP ${res.status}`
+      )
+    }
+    return Array.isArray(res.data) ? res.data : []
+  }
+
+  public async getLiveOrders(
+    accountHash?: string | null,
+    options?: { fromEnteredTime?: string; toEnteredTime?: string; status?: string }
+  ): Promise<BrokerLiveWorkingOrder[]> {
+    const nowMs = this.nowProvider().getTime()
+    const fromEnteredTime =
+      options?.fromEnteredTime ?? new Date(nowMs - 30 * 86_400_000).toISOString()
+    const toEnteredTime = options?.toEnteredTime ?? new Date(nowMs + 86_400_000).toISOString()
+
+    const resolvedHash = accountHash?.trim() || this.tokenProvider.getSchwabAccountHash()
+    const basePath = resolvedHash
+      ? `/trader/v1/accounts/${encodeURIComponent(assertSafeSchwabSegment(resolvedHash, 'accountHash'))}/orders`
+      : '/trader/v1/orders'
+
+    const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}${basePath}`)
+    url.searchParams.set('fromEnteredTime', fromEnteredTime)
+    url.searchParams.set('toEnteredTime', toEnteredTime)
+    if (options?.status) {
+      url.searchParams.set('status', options.status)
+    }
+
+    const res = await this.requestAuthedJson<unknown>(url.toString(), { method: 'GET' })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab live orders fetch failed with HTTP ${res.status}`
+      )
+    }
+
+    const rows = Array.isArray(res.data) ? res.data : []
+    const nowIso = this.nowProvider().toISOString()
+    const orders: BrokerLiveWorkingOrder[] = []
+
+    for (const raw of rows) {
+      const row = asRecord(raw)
+      if (!row) continue
+      const orderId = String(row.orderId ?? '').trim()
+      const legs = Array.isArray(row.orderLegCollection) ? row.orderLegCollection : []
+      const firstLeg = asRecord(legs[0]) ?? {}
+      const inst = asRecord(firstLeg.instrument) ?? {}
+      const symbol = String(inst.symbol ?? '').trim().toUpperCase()
+      if (!orderId || !symbol) continue
+
+      const instruction = String(firstLeg.instruction ?? 'BUY').toUpperCase()
+      const side: BrokerLiveOrderSide = instruction.includes('SELL') ? 'SELL' : 'BUY'
+      const qty = toFiniteNumber(row.quantity) ?? toFiniteNumber(firstLeg.quantity) ?? 0
+      const filled = toFiniteNumber(row.filledQuantity) ?? 0
+      const remaining = toFiniteNumber(row.remainingQuantity) ?? Math.max(0, qty - filled)
+      const status = normalizeSchwabOrderStatus(
+        typeof row.status === 'string' ? row.status : undefined
+      )
+
+      orders.push({
+        orderId,
+        provider: 'schwab',
+        accountId: resolvedHash ?? String(row.accountNumber ?? 'SCHWAB'),
+        symbol,
+        side,
+        orderType: normalizeSchwabOrderType(
+          typeof row.orderType === 'string' ? row.orderType : undefined
+        ),
+        tif: normalizeSchwabDuration(
+          typeof row.duration === 'string' ? row.duration : undefined
+        ),
+        quantity: qty,
+        filledQuantity: filled,
+        remainingQuantity: remaining,
+        limitPrice: toFiniteNumber(row.price),
+        stopPrice: toFiniteNumber(row.stopPrice),
+        currency: 'USD',
+        status,
+        submittedAt: typeof row.enteredTime === 'string' ? row.enteredTime : nowIso,
+        updatedAt: typeof row.closeTime === 'string' ? row.closeTime : nowIso,
+        description: `${side} ${qty} ${symbol} ${String(row.orderType ?? 'LIMIT')}`
+      })
+    }
+
+    return orders
+  }
+
+  public async getLiveQuotes(symbols: string[]): Promise<BrokerLiveQuote[]> {
+    const cleaned = Array.from(
+      new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean))
+    )
+    if (cleaned.length === 0) return []
+
+    const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}/marketdata/v1/quotes`)
+    url.searchParams.set('symbols', cleaned.join(','))
+    url.searchParams.set('fields', 'quote,reference')
+
+    const res = await this.requestAuthedJson<Record<string, unknown>>(url.toString(), {
+      method: 'GET'
+    })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab live quotes fetch failed with HTTP ${res.status}`
+      )
+    }
+
+    const root = asRecord(res.data) ?? {}
+    const quotedAt = this.nowProvider().toISOString()
+    const quotes: BrokerLiveQuote[] = []
+
+    for (const [key, value] of Object.entries(root)) {
+      const entry = asRecord(value)
+      if (!entry) continue
+      const q = asRecord(entry.quote) ?? entry
+      quotes.push({
+        provider: 'schwab',
+        symbol: key.trim().toUpperCase(),
+        currency: 'USD',
+        lastPrice: toFiniteNumber(q.lastPrice) ?? toFiniteNumber(q.mark),
+        bidPrice: toFiniteNumber(q.bidPrice),
+        askPrice: toFiniteNumber(q.askPrice),
+        change: toFiniteNumber(q.netChange),
+        changePct: toFiniteNumber(q.netPercentChange),
+        volume: toFiniteNumber(q.totalVolume),
+        high: toFiniteNumber(q.highPrice),
+        low: toFiniteNumber(q.lowPrice),
+        close: toFiniteNumber(q.closePrice),
+        quotedAt,
+        delayed: entry.realtime === false
+      })
+    }
+
+    return quotes
+  }
+
+  public async getOptionChain(input: GetBrokerOptionChainInput): Promise<BrokerOptionChainSnapshot> {
+    const symbol = input.symbol.trim().toUpperCase()
+    if (!symbol) {
+      throw new SchwabFullTraderError('VALIDATION_ERROR', 'Option chain symbol is required')
+    }
+
+    const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}/marketdata/v1/chains`)
+    url.searchParams.set('symbol', symbol)
+    url.searchParams.set('contractType', input.contractType ?? 'ALL')
+    url.searchParams.set('strikeCount', String(Math.max(1, Math.min(20, input.strikeCount ?? 8))))
+    url.searchParams.set('includeUnderlyingQuote', 'TRUE')
+    if (input.fromDate) url.searchParams.set('fromDate', input.fromDate)
+    if (input.toDate) url.searchParams.set('toDate', input.toDate)
+
+    const res = await this.requestAuthedJson<Record<string, unknown>>(url.toString(), {
+      method: 'GET'
+    })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab option chain fetch failed with HTTP ${res.status}`
+      )
+    }
+
+    const root = asRecord(res.data) ?? {}
+    const now = this.nowProvider()
+    const underlyingPrice = toFiniteNumber(root.underlyingPrice)
+    const expirationSet = new Set<string>()
+
+    const extractMap = (
+      rawMap: unknown,
+      putCall: 'CALL' | 'PUT'
+    ): BrokerOptionChainContract[] => {
+      const mapRec = asRecord(rawMap)
+      if (!mapRec) return []
+      const contracts: BrokerOptionChainContract[] = []
+      for (const [expKey, strikesVal] of Object.entries(mapRec)) {
+        const expDate = expKey.split(':')[0]?.trim() || now.toISOString().slice(0, 10)
+        expirationSet.add(expDate)
+        const strikesRec = asRecord(strikesVal)
+        if (!strikesRec) continue
+        for (const [strikeKey, listVal] of Object.entries(strikesRec)) {
+          const list = Array.isArray(listVal) ? listVal : []
+          for (const rawContract of list) {
+            const c = asRecord(rawContract)
+            if (!c) continue
+            const strike = toFiniteNumber(c.strikePrice) ?? toFiniteNumber(strikeKey) ?? 0
+            const dte =
+              toFiniteNumber(c.daysToExpiration) ??
+              Math.max(0, computeOptionDteDays(expDate, now) ?? 0)
+            const rawIv = toFiniteNumber(c.volatility)
+            const impliedVolatility =
+              rawIv !== null ? (rawIv > 5 ? rawIv / 100 : rawIv) : null
+            contracts.push({
+              contractSymbol: String(c.symbol ?? `${symbol}_${expDate}_${putCall}_${strike}`),
+              underlyingSymbol: symbol,
+              putCall,
+              expirationDate: expDate,
+              dteDays: Math.max(0, Math.round(dte)),
+              strike,
+              bid: toFiniteNumber(c.bid),
+              ask: toFiniteNumber(c.ask),
+              last: toFiniteNumber(c.last),
+              mark: toFiniteNumber(c.mark),
+              volume: toFiniteNumber(c.totalVolume),
+              openInterest: toFiniteNumber(c.openInterest),
+              delta: toFiniteNumber(c.delta),
+              gamma: toFiniteNumber(c.gamma),
+              theta: toFiniteNumber(c.theta),
+              vega: toFiniteNumber(c.vega),
+              impliedVolatility,
+              inTheMoney: c.inTheMoney === true
+            })
+          }
+        }
+      }
+      return contracts
+    }
+
+    const calls = extractMap(root.callExpDateMap, 'CALL')
+    const puts = extractMap(root.putExpDateMap, 'PUT')
+
+    return {
+      provider: 'schwab',
+      underlyingSymbol: symbol,
+      underlyingPrice,
+      currency: 'USD',
+      fetchedAt: now.toISOString(),
+      expirations: Array.from(expirationSet).sort(),
+      calls,
+      puts,
+      mode: 'real'
+    }
+  }
+
+  public async previewOrder(
+    accountHash: string,
+    intent: BrokerOrderIntentInput
+  ): Promise<BrokerOrderWhatIfPreview> {
+    const safeHash = assertSafeSchwabSegment(accountHash, 'accountHash')
+    const body = buildSchwabEquityOrderBody(intent)
+    const res = await this.requestAuthedJson<Record<string, unknown>>(
+      `/trader/v1/accounts/${encodeURIComponent(safeHash)}/previewOrder`,
+      {
+        method: 'POST',
+        body
+      }
+    )
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab previewOrder failed with HTTP ${res.status}`
+      )
+    }
+
+    const root = asRecord(res.data) ?? {}
+    const orderBalance = asRecord(root.orderBalance) ?? {}
+    const commissionAndFee = asRecord(root.commissionAndFee) ?? {}
+    const commissionRec = asRecord(commissionAndFee.commission) ?? {}
+    const feeRec = asRecord(commissionAndFee.fee) ?? {}
+    const orderStrategy = asRecord(root.orderStrategy) ?? {}
+    const orderValidation = asRecord(root.orderValidationResult) ?? {}
+
+    const currency: CurrencyCode = intent.currency ?? 'USD'
+    const quantity = intent.quantity ?? 0
+    const side: BrokerLiveOrderSide = intent.side ?? (intent.action === 'SELL' ? 'SELL' : 'BUY')
+    const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
+    const tif: BrokerLiveOrderTif = intent.tif ?? 'DAY'
+
+    const orderValueMajor =
+      toFiniteNumber(orderBalance.orderValue) ??
+      quantity * (intent.limitPrice ?? intent.stopPrice ?? 0)
+    const commissionMajor =
+      (toFiniteNumber(commissionRec.commissionLegs) ?? 0) +
+      (toFiniteNumber(feeRec.feeLegs) ?? 0) +
+      (toFiniteNumber(orderBalance.projectedCommission) ?? 0)
+    const marginChangeMajor = toFiniteNumber(orderBalance.projectedInitialMarginChange)
+    const buyingPowerAfterMajor = toFiniteNumber(orderBalance.projectedAvailableFund)
+    const estimatedPrice =
+      quantity > 0 && orderValueMajor > 0
+        ? Math.round((orderValueMajor / quantity) * 10_000) / 10_000
+        : toFiniteNumber(orderStrategy.price) ?? intent.limitPrice ?? intent.stopPrice ?? 0
+
+    const warnings: string[] = []
+    for (const key of ['warns', 'rejects', 'alerts']) {
+      const list = orderValidation[key]
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          const rec = asRecord(item)
+          if (typeof rec?.message === 'string' && rec.message.trim()) {
+            warnings.push(rec.message.trim())
+          }
+        }
+      }
+    }
+
+    return {
+      provider: 'schwab',
+      accountId: safeHash,
+      action: intent.action,
+      symbol: intent.symbol.trim().toUpperCase(),
+      side,
+      quantity,
+      orderType,
+      limitPrice: intent.limitPrice ?? null,
+      stopPrice: intent.stopPrice ?? null,
+      tif,
+      currency,
+      estimatedPrice,
+      estimatedAmountMinor: toMinor(orderValueMajor, currency),
+      estimatedCommissionMinor: toMinor(commissionMajor, currency),
+      estimatedTotalCostMinor: toMinor(orderValueMajor + commissionMajor, currency),
+      marginImpactMinor:
+        marginChangeMajor !== null ? toMinor(marginChangeMajor, currency) : null,
+      equityWithLoanChangeMinor: null,
+      buyingPowerAfterMinor:
+        buyingPowerAfterMajor !== null ? toMinor(buyingPowerAfterMajor, currency) : null,
+      currentPositionWeightPct: 0,
+      postTradePositionWeightPct: 0,
+      weightDeltaPct: 0,
+      warnings,
+      previewedAt: this.nowProvider().toISOString(),
+      mode: 'real',
+      source: 'schwab_preview'
+    }
+  }
+
+  public async placeOrder(
+    accountHash: string,
+    intent: BrokerOrderIntentInput
+  ): Promise<SchwabOrderSubmissionReceipt> {
+    const safeHash = assertSafeSchwabSegment(accountHash, 'accountHash')
+    const body = buildSchwabEquityOrderBody(intent)
+    const res = await this.requestAuthedJson<Record<string, unknown>>(
+      `/trader/v1/accounts/${encodeURIComponent(safeHash)}/orders`,
+      {
+        method: 'POST',
+        body
+      }
+    )
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab placeOrder failed with HTTP ${res.status}`
+      )
+    }
+
+    const location = res.headers.location ?? ''
+    const orderIdFromLocation = location.split('/').filter(Boolean).pop() ?? ''
+    const rec = asRecord(res.data)
+    const orderId =
+      orderIdFromLocation ||
+      (typeof rec?.orderId === 'string' || typeof rec?.orderId === 'number'
+        ? String(rec.orderId)
+        : 'SCHWAB-SUBMITTED')
+
+    return {
+      orderId,
+      status: 'WORKING',
+      message: 'Order submitted to Charles Schwab Trader API'
+    }
+  }
+
+  public async replaceOrder(
+    accountHash: string,
+    orderId: string,
+    intent: BrokerOrderIntentInput
+  ): Promise<SchwabOrderSubmissionReceipt> {
+    const safeHash = assertSafeSchwabSegment(accountHash, 'accountHash')
+    const safeOrderId = assertSafeSchwabSegment(orderId, 'orderId')
+    const body = buildSchwabEquityOrderBody(intent)
+    const res = await this.requestAuthedJson<Record<string, unknown>>(
+      `/trader/v1/accounts/${encodeURIComponent(safeHash)}/orders/${encodeURIComponent(safeOrderId)}`,
+      {
+        method: 'PUT',
+        body
+      }
+    )
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab replaceOrder failed for ${safeOrderId} with HTTP ${res.status}`
+      )
+    }
+    const location = res.headers.location ?? ''
+    const newId = location.split('/').filter(Boolean).pop() || safeOrderId
+    return {
+      orderId: newId,
+      status: 'REPLACED',
+      message: `Order ${safeOrderId} replacement submitted to Charles Schwab Trader API`
+    }
+  }
+
+  public async cancelOrder(
+    accountHash: string,
+    orderId: string
+  ): Promise<SchwabOrderSubmissionReceipt> {
+    const safeHash = assertSafeSchwabSegment(accountHash, 'accountHash')
+    const safeOrderId = assertSafeSchwabSegment(orderId, 'orderId')
+    const res = await this.requestAuthedJson<Record<string, unknown>>(
+      `/trader/v1/accounts/${encodeURIComponent(safeHash)}/orders/${encodeURIComponent(safeOrderId)}`,
+      { method: 'DELETE' }
+    )
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab cancelOrder failed for ${safeOrderId} with HTTP ${res.status}`
+      )
+    }
+    return {
+      orderId: safeOrderId,
+      status: 'CANCELLED',
+      message: `Cancellation submitted for Charles Schwab order ${safeOrderId}`
+    }
+  }
+}

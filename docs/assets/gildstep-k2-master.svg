@@ -1,0 +1,150 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="星阶 · Gildstep K2 Icon">
+  <defs>
+    <!-- Deep matte pine-charcoal squircle surface (#14191B base with subtle studio sheen) -->
+    <radialGradient id="k2BgSheen" cx="62%" cy="22%" r="82%" fx="65%" fy="18%">
+      <stop offset="0%" stop-color="#283437" />
+      <stop offset="42%" stop-color="#1A2225" />
+      <stop offset="78%" stop-color="#14191B" />
+      <stop offset="100%" stop-color="#0E1214" />
+    </radialGradient>
+
+    <linearGradient id="k2RimLight" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#DCE8EA" stop-opacity="0.28" />
+      <stop offset="45%" stop-color="#D6B872" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#8A9BA0" stop-opacity="0.22" />
+    </linearGradient>
+
+    <!-- Satin champagne-brass metallic gradient (#D6B872) for open vault ring -->
+    <linearGradient id="k2BrassRing" x1="18%" y1="8%" x2="82%" y2="92%">
+      <stop offset="0%" stop-color="#F2DEAA" />
+      <stop offset="28%" stop-color="#E4CA89" />
+      <stop offset="56%" stop-color="#D6B872" />
+      <stop offset="82%" stop-color="#B99652" />
+      <stop offset="100%" stop-color="#DFC482" />
+    </linearGradient>
+
+    <linearGradient id="k2BrassBevel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFF5D6" stop-opacity="0.65" />
+      <stop offset="48%" stop-color="#D6B872" stop-opacity="0" />
+      <stop offset="100%" stop-color="#6F5624" stop-opacity="0.55" />
+    </linearGradient>
+
+    <!-- Left stepped bar: sage-emerald (#75B89A) -->
+    <linearGradient id="k2BarSage" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#9AD5BA" />
+      <stop offset="48%" stop-color="#75B89A" />
+      <stop offset="100%" stop-color="#538F75" />
+    </linearGradient>
+
+    <!-- Middle stepped bar: warm ivory (#F0EBDD) -->
+    <linearGradient id="k2BarIvory" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#FCF9F2" />
+      <stop offset="52%" stop-color="#F0EBDD" />
+      <stop offset="100%" stop-color="#CEC6B2" />
+    </linearGradient>
+
+    <!-- Right stepped bar: brushed warm champagne brass (#D6B872) -->
+    <linearGradient id="k2BarBrass" x1="15%" y1="0%" x2="85%" y2="100%">
+      <stop offset="0%" stop-color="#F2DC9F" />
+      <stop offset="50%" stop-color="#D6B872" />
+      <stop offset="100%" stop-color="#AF8B47" />
+    </linearGradient>
+
+    <!-- Glowing emerald-gold 4-pointed star spark -->
+    <radialGradient id="k2StarHalo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#B7F0CF" stop-opacity="0.55" />
+      <stop offset="45%" stop-color="#D6B872" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#D6B872" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="k2StarFill" cx="46%" cy="44%" r="58%">
+      <stop offset="0%" stop-color="#FFFDF5" />
+      <stop offset="38%" stop-color="#C8F2D6" />
+      <stop offset="76%" stop-color="#E7CE8A" />
+      <stop offset="100%" stop-color="#D6B872" />
+    </radialGradient>
+
+    <filter id="k2DropShadow" x="-15%" y="-15%" width="130%" height="135%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#050809" flood-opacity="0.62" />
+    </filter>
+
+    <filter id="k2StarGlow" x="-45%" y="-45%" width="190%" height="190%">
+      <feDropShadow dx="0" dy="0" stdDeviation="14" flood-color="#B7F0CF" flood-opacity="0.55" />
+    </filter>
+  </defs>
+
+  <!-- Base Squircle Surface (#14191B) -->
+  <g id="k2-squircle-bg">
+    <rect x="16" y="16" width="992" height="992" rx="232" ry="232" fill="#14191B" />
+    <rect x="16" y="16" width="992" height="992" rx="232" ry="232" fill="url(#k2BgSheen)" />
+    <rect x="20" y="20" width="984" height="984" rx="228" ry="228" fill="none" stroke="url(#k2RimLight)" stroke-width="6" />
+  </g>
+
+  <!-- Symmetric Satin Champagne-Brass Open Vault Ring (#D6B872) with 12h & 6h vertical openings -->
+  <g id="k2-vault-ring" filter="url(#k2DropShadow)">
+    <!-- Left C-Arc (concentric at 512,512: outer R=342, inner R=284, vertical gap half-width=20, corner fillet=10) -->
+    <path
+      d="M 482.00 171.32
+         A 342 342 0 0 0 482.00 852.68
+         Q 492.00 853.41 492.00 843.41
+         L 492.00 805.30
+         Q 492.00 795.30 482.00 794.41
+         A 284 284 0 0 1 482.00 229.59
+         Q 492.00 228.70 492.00 218.70
+         L 492.00 180.59
+         Q 492.00 170.59 482.00 171.32 Z"
+      fill="url(#k2BrassRing)"
+      stroke="url(#k2BrassBevel)"
+      stroke-width="3"
+      stroke-linejoin="round"
+    />
+    <!-- Right C-Arc (exact mirror across x=512, concentric at 512,512) -->
+    <path
+      d="M 542.00 171.32
+         A 342 342 0 0 1 542.00 852.68
+         Q 532.00 853.41 532.00 843.41
+         L 532.00 805.30
+         Q 532.00 795.30 542.00 794.41
+         A 284 284 0 0 0 542.00 229.59
+         Q 532.00 228.70 532.00 218.70
+         L 532.00 180.59
+         Q 532.00 170.59 542.00 171.32 Z"
+      fill="url(#k2BrassRing)"
+      stroke="url(#k2BrassBevel)"
+      stroke-width="3"
+      stroke-linejoin="round"
+    />
+  </g>
+
+  <!-- Three Ascending Stepped Rounded Bars (星阶) -->
+  <g id="k2-stepped-bars" filter="url(#k2DropShadow)">
+    <!-- Step 1: Sage-Emerald (#75B89A) -->
+    <rect x="357" y="530" width="82" height="168" rx="41" ry="41" fill="url(#k2BarSage)" />
+    <rect x="359" y="532" width="78" height="164" rx="39" ry="39" fill="none" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="2" />
+
+    <!-- Step 2: Warm Ivory (#F0EBDD) -->
+    <rect x="471" y="470" width="82" height="228" rx="41" ry="41" fill="url(#k2BarIvory)" />
+    <rect x="473" y="472" width="78" height="224" rx="39" ry="39" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="2" />
+
+    <!-- Step 3: Warm Champagne Brass (#D6B872) -->
+    <rect x="585" y="410" width="82" height="288" rx="41" ry="41" fill="url(#k2BarBrass)" />
+    <rect x="587" y="412" width="78" height="284" rx="39" ry="39" fill="none" stroke="#FFF4D2" stroke-opacity="0.28" stroke-width="2" />
+  </g>
+
+  <!-- Glowing Emerald-Gold 4-Pointed Star Spark above Step 3 -->
+  <g id="k2-star-spark">
+    <circle cx="626" cy="338" r="78" fill="url(#k2StarHalo)" />
+    <path
+      filter="url(#k2StarGlow)"
+      d="M 626 284
+         C 630 315, 643 333, 678 338
+         C 643 343, 630 361, 626 392
+         C 622 361, 609 343, 574 338
+         C 609 333, 622 315, 626 284 Z"
+      fill="url(#k2StarFill)"
+      stroke="#FFF9E6"
+      stroke-opacity="0.45"
+      stroke-width="2"
+    />
+  </g>
+</svg>

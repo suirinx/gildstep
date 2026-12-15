@@ -1,0 +1,550 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  CheckCircle2,
+  EyeOff,
+  RefreshCw,
+  RotateCcw,
+  ShieldCheck,
+  Stethoscope,
+  Wrench
+} from 'lucide-react'
+import type {
+  CurrencyCode,
+  HealthCenterCategory,
+  HealthCenterIssue,
+  HealthCenterSeverity
+} from '@shared/types/domain'
+import { formatMoney, useLedgerText } from '../../i18n'
+import { useAppStore } from '../../stores/useAppStore'
+import { Badge } from '../common/Badge'
+import { Dialog } from '../common/Dialog'
+import { EmptyState } from '../common/EmptyState'
+
+export type HealthCenterTabId = 'all' | HealthCenterCategory | 'dismissed'
+
+export interface HealthCenterModalProps {
+  open?: boolean
+  onClose?: () => void
+  initialTab?: HealthCenterTabId
+}
+
+const HEALTH_ISSUE_FALLBACKS: Record<string, string> = {
+  'healthCenter.issue.missingPrice.title': 'Missing quote for {{symbol}}',
+  'healthCenter.issue.missingPrice.message':
+    '{{name}} ({{symbol}}) has no cached price yet; refresh quotes or set a manual price.',
+  'healthCenter.issue.stalePrice.title': 'Stale quote for {{symbol}}',
+  'healthCenter.issue.stalePrice.message':
+    '{{name}} ({{symbol}}) quote is {{days}} day(s) old; refresh quotes to update valuation.',
+  'healthCenter.issue.missingFx.title': 'Missing FX rate for {{pair}}',
+  'healthCenter.issue.missingFx.message':
+    'No active FX rate for {{pair}}; multi-currency valuation for {{currency}} is incomplete.',
+  'healthCenter.issue.staleFx.title': 'Stale FX rate for {{pair}}',
+  'healthCenter.issue.staleFx.message':
+    'FX rate {{pair}} is {{days}} day(s) old; refresh FX rates for accurate base conversion.',
+  'healthCenter.issue.unmatchedTransfer.title':
+    'Unmatched transfer: {{fromAccount}} -> {{toAccount}}',
+  'healthCenter.issue.unmatchedTransfer.message':
+    'Detected {{amountDisplay}} ({{dayGap}}d gap, {{confidenceScore}}% match) that may distort net external cashflow.',
+  'healthCenter.issue.negativeCash.title': 'Negative cash balance in {{accountName}}',
+  'healthCenter.issue.negativeCash.message':
+    '{{accountName}} ({{currency}}) shows {{balanceDisplay}}; check for missing deposits or linked trades.',
+  'healthCenter.issue.cashDiscrepancy.title': 'Cash checkpoint discrepancy in {{accountName}}',
+  'healthCenter.issue.cashDiscrepancy.message':
+    '{{accountName}} ({{currency}}) differs from latest checkpoint by {{discrepancyDisplay}}.',
+  'healthCenter.issue.archivedAccountBalance.title': 'Archived account retains balance: {{accountName}}',
+  'healthCenter.issue.archivedAccountBalance.message':
+    'Archived account {{accountName}} still has a non-zero {{currency}} balance.',
+  'healthCenter.issue.xray.single_holding_concentration.title': 'High single-holding concentration',
+  'healthCenter.issue.xray.single_holding_concentration.message':
+    'Largest single holding weight is {{metricDisplay}}.',
+  'healthCenter.issue.xray.single_currency_concentration.title': 'High single-currency exposure',
+  'healthCenter.issue.xray.single_currency_concentration.message':
+    'Largest currency exposure is {{metricDisplay}}.',
+  'healthCenter.issue.xray.cash_buffer_30d.title': '30-day cash buffer below target',
+  'healthCenter.issue.xray.cash_buffer_30d.message':
+    'Current 30-day obligation coverage is {{metricDisplay}}.',
+  'healthCenter.issue.xray.missing_fx_rates.title': 'Missing FX rates in X-Ray',
+  'healthCenter.issue.xray.missing_fx_rates.message':
+    'Missing FX rates affecting {{metricDisplay}} currency pair(s).',
+  'healthCenter.issue.xray.stale_quotes.title': 'Stale quotes detected in X-Ray',
+  'healthCenter.issue.xray.stale_quotes.message':
+    'Stale valuation detected on {{metricDisplay}} holding(s).',
+  'healthCenter.issue.xray.high_fee_drag.title': 'Elevated fee & tax drag',
+  'healthCenter.issue.xray.high_fee_drag.message':
+    'Estimated friction drag is {{metricDisplay}}.',
+  'healthCenter.issue.xray.wash_sale_risk.title': 'Potential wash-sale overlap',
+  'healthCenter.issue.xray.wash_sale_risk.message':
+    'Flagged {{metricDisplay}} potential wash-sale event(s).',
+  'healthCenter.issue.xray.upcoming_obligations_pressure.title': 'Upcoming obligation cash pressure',
+  'healthCenter.issue.xray.upcoming_obligations_pressure.message':
+    'Upcoming obligations represent {{metricDisplay}} of liquid cash.'
+}
+
+function severityDotColor(severity: HealthCenterSeverity): string {
+  if (severity === 'critical') return 'var(--status-danger)'
+  if (severity === 'warn') return 'var(--status-warn)'
+  return 'var(--accent)'
+}
+
+export function HealthCenterModal({
+  open: openProp,
+  onClose,
+  initialTab = 'all'
+}: HealthCenterModalProps) {
+  const { t } = useTranslation('shell')
+  const ledgerText = useLedgerText()
+  const activeModal = useAppStore((s) => s.activeModal)
+  const closeModal = useAppStore((s) => s.closeModal)
+  const privacyBlur = useAppStore((s) => s.security.privacyBlur)
+  const healthCenter = useAppStore((s) => s.healthCenter)
+  const loadingHealthCenter = useAppStore((s) => s.loadingHealthCenter)
+  const refreshingQuotes = useAppStore((s) => s.refreshingQuotes)
+  const loadHealthCenter = useAppStore((s) => s.loadHealthCenter)
+  const dismissHealthIssue = useAppStore((s) => s.dismissHealthIssue)
+  const restoreHealthIssue = useAppStore((s) => s.restoreHealthIssue)
+  const refreshQuotesNow = useAppStore((s) => s.refreshQuotesNow)
+  const openModal = useAppStore((s) => s.openModal)
+  const openDataDoctor = useAppStore((s) => s.openDataDoctor)
+  const navigateToViewTab = useAppStore((s) => s.navigateToViewTab)
+
+  const isOpen = openProp ?? activeModal === 'health_center'
+  const handleClose = onClose ?? closeModal
+
+  const [activeTab, setActiveTab] = useState<HealthCenterTabId>(initialTab)
+  const [busyIssueId, setBusyIssueId] = useState<string | null>(null)
+  const wasOpenRef = useRef(false)
+
+  useEffect(() => {
+    const wasOpen = wasOpenRef.current
+    wasOpenRef.current = isOpen
+    if (!isOpen || wasOpen) return
+    setActiveTab(initialTab)
+    void loadHealthCenter()
+  }, [initialTab, isOpen, loadHealthCenter])
+
+  const allIssues = healthCenter?.issues ?? []
+  const filteredIssues = useMemo(() => {
+    if (activeTab === 'dismissed') {
+      return allIssues.filter((issue) => issue.dismissed)
+    }
+    const activeOnly = allIssues.filter((issue) => !issue.dismissed)
+    if (activeTab === 'all') return activeOnly
+    return activeOnly.filter((issue) => issue.category === activeTab)
+  }, [activeTab, allIssues])
+
+  const categoryLabel = (category: HealthCenterCategory): string => {
+    switch (category) {
+      case 'prices':
+        return t('healthCenter.tabPrices', { defaultValue: 'Prices' })
+      case 'fx':
+        return t('healthCenter.tabFx', { defaultValue: 'FX' })
+      case 'transfers':
+        return t('healthCenter.tabTransfers', { defaultValue: 'Transfers' })
+      case 'accounts':
+        return t('healthCenter.tabAccounts', { defaultValue: 'Accounts' })
+      case 'xray':
+        return t('healthCenter.tabXray', { defaultValue: 'X-Ray' })
+    }
+  }
+
+  const tabs: ReadonlyArray<{ id: HealthCenterTabId; label: string; count: number }> = [
+    {
+      id: 'all',
+      label: t('healthCenter.tabAll', { defaultValue: 'All' }),
+      count: healthCenter?.totalActiveCount ?? 0
+    },
+    {
+      id: 'prices',
+      label: t('healthCenter.tabPrices', { defaultValue: 'Prices' }),
+      count: healthCenter?.countsByCategory.prices ?? 0
+    },
+    {
+      id: 'fx',
+      label: t('healthCenter.tabFx', { defaultValue: 'FX' }),
+      count: healthCenter?.countsByCategory.fx ?? 0
+    },
+    {
+      id: 'transfers',
+      label: t('healthCenter.tabTransfers', { defaultValue: 'Transfers' }),
+      count: healthCenter?.countsByCategory.transfers ?? 0
+    },
+    {
+      id: 'accounts',
+      label: t('healthCenter.tabAccounts', { defaultValue: 'Accounts' }),
+      count: healthCenter?.countsByCategory.accounts ?? 0
+    },
+    {
+      id: 'xray',
+      label: t('healthCenter.tabXray', { defaultValue: 'X-Ray' }),
+      count: healthCenter?.countsByCategory.xray ?? 0
+    },
+    {
+      id: 'dismissed',
+      label: t('healthCenter.tabDismissed', { defaultValue: 'Dismissed' }),
+      count: healthCenter?.dismissedCount ?? 0
+    }
+  ]
+
+  const formatIssueParams = (issue: HealthCenterIssue): Record<string, string | number> => {
+    const raw = issue.params ?? {}
+    const cur = (typeof raw.currency === 'string' ? raw.currency : 'CNY') as CurrencyCode
+    const sanitized: Record<string, string | number> = { ...raw }
+
+    if (typeof raw.accountName === 'string') {
+      sanitized.accountName = privacyBlur ? '••••••' : ledgerText(raw.accountName)
+    }
+    if (typeof raw.fromAccount === 'string') {
+      sanitized.fromAccount = privacyBlur ? '••••••' : ledgerText(raw.fromAccount)
+    }
+    if (typeof raw.toAccount === 'string') {
+      sanitized.toAccount = privacyBlur ? '••••••' : ledgerText(raw.toAccount)
+    }
+    if (typeof raw.amountMinor === 'number') {
+      sanitized.amountDisplay = privacyBlur ? '••••••' : formatMoney(raw.amountMinor, cur)
+    }
+    if (typeof raw.balanceMinor === 'number') {
+      sanitized.balanceDisplay = privacyBlur ? '••••••' : formatMoney(raw.balanceMinor, cur)
+    }
+    if (typeof raw.discrepancyMinor === 'number') {
+      sanitized.discrepancyDisplay = privacyBlur
+        ? '••••••'
+        : formatMoney(raw.discrepancyMinor, cur, { showSign: true })
+    }
+    return sanitized
+  }
+
+  const fixActionLabel = (issue: HealthCenterIssue): string => {
+    switch (issue.fixAction.type) {
+      case 'refresh_quotes':
+        return t('healthCenter.fixRefreshQuotes', { defaultValue: 'Refresh Quotes' })
+      case 'refresh_fx':
+        return t('healthCenter.fixRefreshFx', { defaultValue: 'Refresh FX' })
+      case 'open_transfer_review':
+        return t('healthCenter.fixReviewTransfers', { defaultValue: 'Review Transfers' })
+      case 'open_accounts':
+        return t('healthCenter.fixOpenAccounts', { defaultValue: 'Inspect Account' })
+      case 'open_xray':
+        return t('healthCenter.fixOpenXray', { defaultValue: 'Open X-Ray' })
+      default:
+        return t('healthCenter.fixInspect', { defaultValue: 'Fix Now' })
+    }
+  }
+
+  const handleRunFix = async (issue: HealthCenterIssue) => {
+    const action = issue.fixAction
+    switch (action.type) {
+      case 'refresh_quotes':
+      case 'refresh_fx':
+        await refreshQuotesNow()
+        await loadHealthCenter()
+        break
+      case 'open_transfer_review':
+        openModal('transfer_review')
+        break
+      case 'open_xray':
+        handleClose()
+        navigateToViewTab(action.targetView ?? 'rebalance', action.targetTab ?? 'xray')
+        break
+      case 'open_accounts':
+        handleClose()
+        navigateToViewTab(action.targetView ?? 'holdings', action.targetTab ?? 'accounts')
+        break
+      case 'open_settings':
+      case 'navigate':
+        handleClose()
+        navigateToViewTab(action.targetView ?? 'settings', action.targetTab ?? 'doctor')
+        break
+    }
+  }
+
+  const handleDismiss = async (issueId: string) => {
+    if (busyIssueId) return
+    setBusyIssueId(issueId)
+    try {
+      await dismissHealthIssue(issueId)
+    } finally {
+      setBusyIssueId(null)
+    }
+  }
+
+  const handleRestore = async (issueId: string) => {
+    if (busyIssueId) return
+    setBusyIssueId(issueId)
+    try {
+      await restoreHealthIssue(issueId)
+    } finally {
+      setBusyIssueId(null)
+    }
+  }
+
+  return (
+    <Dialog
+      open={isOpen}
+      onClose={handleClose}
+      title={t('healthCenter.title', { defaultValue: 'Data & Portfolio Health Center' })}
+      description={t('healthCenter.description', {
+        defaultValue:
+          'Unified actionable checklist across market prices, FX rates, unmatched transfers, accounts, and Portfolio X-Ray.'
+      })}
+      widthClass="max-w-[740px]"
+      footer={
+        <div className="flex w-full flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            data-testid="health-center-open-doctor-btn"
+            onClick={() => {
+              handleClose()
+              openDataDoctor()
+            }}
+            className="fv-btn"
+          >
+            <Stethoscope size={13} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+            <span>
+              {t('healthCenter.openSystemDoctorBtn', {
+                defaultValue: 'System Diagnostics (Data Doctor)'
+              })}
+            </span>
+          </button>
+
+          <button type="button" onClick={handleClose} className="fv-btn fv-btn-primary">
+            {t('window.close')}
+          </button>
+        </div>
+      }
+    >
+      <div data-testid="health-center-modal" className="flex flex-col gap-3.5">
+        {/* Summary & Rescan Bar */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[var(--radius-md)] border px-3.5 py-2.5"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)'
+          }}
+        >
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <ShieldCheck size={14} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
+            <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {t('healthCenter.activeSummary', {
+                count: healthCenter?.totalActiveCount ?? 0,
+                defaultValue: '{{count}} active issue(s)'
+              })}
+            </span>
+            {(healthCenter?.criticalCount ?? 0) > 0 ? (
+              <Badge tone="danger">
+                {t('healthCenter.criticalBadge', {
+                  count: healthCenter?.criticalCount ?? 0,
+                  defaultValue: '{{count}} critical'
+                })}
+              </Badge>
+            ) : null}
+            {(healthCenter?.warnCount ?? 0) > 0 ? (
+              <Badge tone="warn">
+                {t('healthCenter.warnBadge', {
+                  count: healthCenter?.warnCount ?? 0,
+                  defaultValue: '{{count}} warning'
+                })}
+              </Badge>
+            ) : null}
+            {(healthCenter?.dismissedCount ?? 0) > 0 ? (
+              <Badge tone="neutral">
+                {t('healthCenter.dismissedBadge', {
+                  count: healthCenter?.dismissedCount ?? 0,
+                  defaultValue: '{{count}} dismissed'
+                })}
+              </Badge>
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            data-testid="health-center-refresh-btn"
+            disabled={loadingHealthCenter}
+            onClick={() => void loadHealthCenter()}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <RefreshCw
+              size={12}
+              strokeWidth={1.85}
+              className={loadingHealthCenter ? 'fv-spin' : ''}
+            />
+            <span>
+              {loadingHealthCenter
+                ? t('healthCenter.refreshingBtn', { defaultValue: 'Checking…' })
+                : t('healthCenter.refreshBtn', { defaultValue: 'Re-check' })}
+            </span>
+          </button>
+        </div>
+
+        {/* Category Filter Tabs */}
+        <div
+          role="tablist"
+          aria-label={t('healthCenter.tabsAria', { defaultValue: 'Health issue categories' })}
+          className="fv-segmented flex flex-wrap gap-0.5"
+        >
+          {tabs.map((tab) => {
+            const active = activeTab === tab.id
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                data-testid={`health-center-tab-${tab.id}`}
+                aria-selected={active}
+                data-active={active ? 'true' : undefined}
+                onClick={() => setActiveTab(tab.id)}
+                className="fv-segmented-btn !h-7 !px-2.5 !text-[11.5px]"
+              >
+                <span>{tab.label}</span>
+                {tab.count > 0 ? (
+                  <span
+                    className="ml-1 rounded-full px-1.5 py-[1px] font-mono-num text-[10px]"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                      color: active ? 'var(--accent)' : 'var(--ink-muted)'
+                    }}
+                  >
+                    {tab.count}
+                  </span>
+                ) : null}
+              </button>
+            )
+          })}
+        </div>
+
+        {/* Issue List */}
+        {filteredIssues.length === 0 ? (
+          <div className="py-5">
+            <EmptyState
+              compact
+              icon={<CheckCircle2 size={20} strokeWidth={1.75} style={{ color: 'var(--status-ok)' }} />}
+              title={
+                activeTab === 'dismissed'
+                  ? t('healthCenter.emptyDismissedTitle', {
+                      defaultValue: 'No dismissed issues'
+                    })
+                  : t('healthCenter.emptyAllClearTitle', {
+                      defaultValue: 'Everything looks healthy'
+                    })
+              }
+              description={
+                activeTab === 'dismissed'
+                  ? t('healthCenter.emptyDismissedDesc', {
+                      defaultValue: 'Issues you dismiss will appear here and can be restored anytime.'
+                    })
+                  : t('healthCenter.emptyAllClearDesc', {
+                      defaultValue:
+                        'Quotes, FX rates, account balances, transfers, and X-Ray checks have no unresolved alerts in this category.'
+                    })
+              }
+            />
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {filteredIssues.map((issue) => {
+              const safeParams = formatIssueParams(issue)
+              const titleText = t(issue.titleKey, {
+                ...safeParams,
+                defaultValue: HEALTH_ISSUE_FALLBACKS[issue.titleKey] ?? issue.titleKey
+              })
+              const messageText = t(issue.messageKey, {
+                ...safeParams,
+                defaultValue: HEALTH_ISSUE_FALLBACKS[issue.messageKey] ?? issue.messageKey
+              })
+              const isBusy = busyIssueId === issue.id || loadingHealthCenter
+              return (
+                <div
+                  key={issue.id}
+                  data-testid={`health-issue-row-${issue.id}`}
+                  data-severity={issue.severity}
+                  data-category={issue.category}
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-[var(--radius-md)] border p-3"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-hairline)'
+                  }}
+                >
+                  <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                    <span
+                      aria-hidden="true"
+                      className="mt-1.5 h-2 w-2 shrink-0 rounded-full"
+                      style={{ backgroundColor: severityDotColor(issue.severity) }}
+                    />
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="text-[12.5px] font-semibold"
+                          style={{ color: 'var(--ink-primary)' }}
+                        >
+                          {titleText}
+                        </span>
+                        <Badge tone="neutral">{categoryLabel(issue.category)}</Badge>
+                        {issue.params.days !== undefined ? (
+                          <Badge tone="warn">
+                            {t('healthCenter.daysCountBadge', {
+                              days: issue.params.days,
+                              defaultValue: '{{days}}d'
+                            })}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <p
+                        className="m-0 text-[11.5px] leading-relaxed"
+                        style={{ color: 'var(--ink-secondary)' }}
+                      >
+                        {messageText}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {!issue.dismissed ? (
+                      <>
+                        <button
+                          type="button"
+                          data-testid={`health-issue-fix-${issue.id}`}
+                          disabled={
+                            isBusy ||
+                            (refreshingQuotes &&
+                              (issue.fixAction.type === 'refresh_quotes' ||
+                                issue.fixAction.type === 'refresh_fx'))
+                          }
+                          onClick={() => void handleRunFix(issue)}
+                          className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+                        >
+                          <Wrench size={11.5} strokeWidth={1.85} />
+                          <span>{fixActionLabel(issue)}</span>
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`health-issue-dismiss-${issue.id}`}
+                          disabled={isBusy}
+                          onClick={() => void handleDismiss(issue.id)}
+                          className="fv-btn fv-btn-ghost !h-7 !px-2 !text-[11.5px]"
+                        >
+                          <EyeOff size={11.5} strokeWidth={1.8} />
+                          <span>{t('healthCenter.dismissBtn', { defaultValue: 'Dismiss' })}</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        data-testid={`health-issue-restore-${issue.id}`}
+                        disabled={isBusy}
+                        onClick={() => void handleRestore(issue.id)}
+                        className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                      >
+                        <RotateCcw size={11.5} strokeWidth={1.85} />
+                        <span>{t('healthCenter.restoreBtn', { defaultValue: 'Restore' })}</span>
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </Dialog>
+  )
+}

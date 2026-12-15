@@ -1,0 +1,343 @@
+{
+  "toast": {
+    "saved": "目标配比方案已保存",
+    "saveError": "保存配比失败",
+    "externalAmount": "请输入有效的外部注入资金金额",
+    "dimensionError": "自定义维度再平衡测算失败",
+    "invalidAmount": "请输入有效的资金金额或最小调仓门槛",
+    "simulationError": "模拟测算失败",
+    "checkInput": "测算参数或账本数据异常，请核对后重试",
+    "copiedMasked": "已复制脱敏版 Markdown 调仓清单（所有金额已掩码）",
+    "copied": "已复制 Markdown 调仓清单到剪贴板",
+    "clipboardError": "写入剪贴板失败，请检查系统剪贴板权限"
+  },
+  "empty": {
+    "title": "当前投资组合暂无可再平衡资产",
+    "hint": "再平衡实验室仅核算纳入「纯金融投资组合」的证券、基金、黄金、加密与组合现金（自动隔离房产与信用卡负债）。"
+  },
+  "title": "再平衡实验室",
+  "scope": {
+    "portfolio": "仅限纯金融投资组合",
+    "hint": "当前顶栏处于全口径个人净资产视角，再平衡自动隔离房产与信用卡",
+    "switch": "已自动排除房产与信用卡 · 切换顶栏至投资视角",
+    "group": "目标投资分组",
+    "all": "全部纯金融投资组合"
+  },
+  "funding": {
+    "title": "调仓资金来源（组合内现金或外部入金）",
+    "portfolio": "部署组合内现有可投现金",
+    "unchanged": "· 组合总值不变",
+    "external": "注入组合外新增资金",
+    "increase": "外部新本金注入 · 组合总值增加",
+    "hint": "动用内部现金不会虚增组合总值。",
+    "deployable": "可部署上限",
+    "limit": "上限",
+    "available": "组合已结算现金",
+    "reserved": "账单预留",
+    "amount": "组合外新增投入金额 ({{currency}})"
+  },
+  "mode": {
+    "title": "再平衡粒度模式",
+    "classes": "大类配置",
+    "holdings": "单标的精细",
+    "dimension": "按自定义维度再平衡"
+  },
+  "strategy": {
+    "title": "调仓策略",
+    "buyOnly": "零卖出增量补仓",
+    "full": "存量全面调仓（含卖出）",
+    "dimension": "选择目标守恒维度（单维度约束测算）",
+    "noDimension": "暂无守恒分类维度",
+    "templates": "内置大类模板（点击套用）"
+  },
+  "weights": {
+    "title": "目标权重设置（总和必须等于 100.00%）",
+    "normalize": "归一化",
+    "threshold": "偏离触发阈值 (%)",
+    "sum": "合计 {{total}}",
+    "slider": "{{label}}目标权重滑块",
+    "percent": "{{label}}目标权重百分比",
+    "lot": "一手 {{size}} · 费率 {{fee}} bps",
+    "minimum": "最小调仓金额 ({{currency}})"
+  },
+  "saving": "保存中…",
+  "save": "保存目标配比",
+  "running": "测算中…",
+  "run": "运行模拟测算",
+  "results": {
+    "title": "模拟调仓方案与取整复核",
+    "check": "取整后自动复核：总买入额 + 预估费用 + 账单预留 ≤ 可用现金",
+    "empty": "尚未运行模拟测算",
+    "hint": "在左侧确认资金来源、调仓粒度与目标权重（合计 100%），点击「运行模拟测算」生成可执行挂单清单。参数或账本数据变更后需重新测算。",
+    "value": "调仓前 → 后总值",
+    "cash": "预计动用 / 零头留存",
+    "fees": "预估交易费用",
+    "reserve": "账单预留复核",
+    "incomplete": "估值不完整",
+    "safe": "不挤占预留",
+    "tight": "预留资金紧张",
+    "shortfall": "当前组合现金不足以覆盖窗口内必还账单预留或存在负现金账户透支，已拦截可执行买入清单导出。请先通过「存量全面调仓」卖出补足缺口或向扣款账户转入资金。",
+    "missing": "检测到范围内存在缺少最新行情或即期汇率的非零持仓{{symbols}}，为避免按零估值误导下单，已拦截可执行买入清单导出。请先补齐行情或汇率后重新测算。"
+  },
+  "export": {
+    "copy": "复制 Markdown 调仓清单",
+    "valuationHint": "存在缺失行情或汇率的非零持仓，已禁止导出可执行买入清单",
+    "reserveHint": "存在账单预留缺口或透支现金账户，请先补足必还账单资金后再导出执行清单",
+    "valuation": "持仓估值缺失 · 禁止导出",
+    "reserve": "账单预留不足 · 禁止导出"
+  },
+  "dimension": {
+    "empty": "尚未运行自定义维度再平衡测算",
+    "hint": "选择目标守恒维度并设置各叶子节点目标占比（合计 100%），点击「运行模拟测算」生成受最小交易手数与账单预留约束的调仓建议。",
+    "name": "测算维度",
+    "cash": "受账单预留约束可部署资金",
+    "trades": "整手约束建议笔数",
+    "afterRounding": "取整后剩余偏离：",
+    "node": "维度节点",
+    "current": "当前权重",
+    "target": "目标权重",
+    "drift": "当前偏离",
+    "residual": "残差偏离",
+    "unreachable": "目标不可完全达标原因：{{reason}}",
+    "gap": "资金缺口 ({{currency}})"
+  },
+  "trades": {
+    "asset": "标的",
+    "side": "方向",
+    "target": "目标节点",
+    "lots": "整手建议数量",
+    "amount": "建议金额",
+    "fee": "预估费用",
+    "reason": "说明",
+    "empty": "当前约束条件下暂无可执行整手交易建议。",
+    "buy": "买入",
+    "sell": "卖出",
+    "hold": "持有"
+  },
+  "orders": {
+    "target": "标的 / 大类",
+    "action": "操作",
+    "weights": "当前 / 目标",
+    "drift": "偏离",
+    "quantity": "建议数量",
+    "note": "备注",
+    "ok": "正常"
+  },
+  "tabs": {
+    "simulator": "再平衡测算",
+    "attribution": "年度归因与税务摘要",
+    "xray": "组合 X-Ray 与相关性"
+  },
+  "attribution": {
+    "title": "年度收益归因与税务摘要",
+    "subtitle": "价格与汇率贡献拆解、分市场 FIFO 已实现盈亏、美股 30 天洗售提醒与再平衡执行进度。",
+    "loading": "正在测算年度收益归因报告…",
+    "refresh": "刷新",
+    "exportCsv": "导出 CSV",
+    "copyMarkdown": "复制 Markdown",
+    "periodLabel": "统计周期",
+    "period": {
+      "currentYear": "{{year}} 年至今",
+      "previousYear": "{{year}} 年度",
+      "trailing12m": "近 12 个月",
+      "allTime": "全周期"
+    },
+    "rangeBadge": "{{start}} 至 {{end}}",
+    "privacyBadge": "隐私掩码已开启",
+    "reconciled": "归因瀑布已精确对平",
+    "incompleteValuation": "估值不完整",
+    "unexplainedResidual": "存在未解释残差",
+    "incompleteAndUnexplained": "估值不完整 / 存在未解释残差",
+    "incompleteNotice": "当前周期存在估值缺失或未解释残差，已暂停显示精确对平标记并保留真实风险提示。",
+    "incompleteMissingFx": "缺失历史汇率币种：{{currencies}}",
+    "incompleteMissingPrice": "缺失估值标的：{{symbols}}",
+    "empty": {
+      "title": "暂无收益归因数据",
+      "description": "录入持仓、每日净值快照或交易流水后，即可查看价格/汇率拆解、已实现盈亏与洗售提醒。"
+    },
+    "toast": {
+      "csvExported": "年度归因 CSV 报告已导出。",
+      "csvExportedMasked": "已导出脱敏版 CSV 报告（所有金额已掩码为 ***）。",
+      "mdCopied": "已复制年度归因 Markdown 报告到剪贴板。",
+      "mdCopiedMasked": "已复制脱敏版 Markdown 报告（所有金额已掩码为 ***）。",
+      "clipboardError": "写入剪贴板失败，请检查系统剪贴板权限。"
+    },
+    "kpi": {
+      "totalGain": "总投资收益",
+      "endNetWorth": "期末净资产",
+      "netFlow": "净外部资金流",
+      "twr": "时间加权收益率 (TWR)",
+      "twrHint": "剔除资金进出的纯策略表现",
+      "xirr": "资金加权年化 (XIRR)",
+      "xirrHint": "投资人真实年化资金回报",
+      "timingGap": "择时与资金流差值 (XIRR - TWR)",
+      "timingPositive": "资金申赎时机带来正向增强",
+      "timingNegative": "资金申赎时机落后于策略本身",
+      "timingNeutral": "样本周期或净值快照尚不充分",
+      "na": "暂无"
+    },
+    "waterfall": {
+      "title": "收益归因五项拆解",
+      "subtitle": "市场价格涨跌、汇率波动、股息利息、费用与预扣税以及对账残差五项之和严格等于总投资收益。",
+      "marketPrice": "市场价格贡献",
+      "fxCurrency": "汇率波动贡献",
+      "dividendInterest": "股息与利息收入",
+      "feesAndTax": "费用与税费拖累",
+      "residual": "对账残差项",
+      "valueLabel": "贡献额"
+    },
+    "fx": {
+      "title": "多币种汇率归因明细",
+      "empty": "本统计周期内无非基准货币持仓或外币现金敞口。",
+      "currency": "币种",
+      "avgExposure": "平均敞口",
+      "rateMove": "期初 -> 期末汇率",
+      "fxChange": "汇率涨跌幅",
+      "fxGain": "汇率收益贡献"
+    },
+    "realized": {
+      "title": "分市场已实现盈亏（FIFO）与股息税费",
+      "empty": "本统计周期内暂无已平仓批次、股息分红或市场税费流水。",
+      "market": "市场",
+      "lots": "平仓批次",
+      "shortTerm": "短期盈亏 (<=365天)",
+      "longTerm": "长期盈亏 (>365天)",
+      "totalPnl": "已实现总盈亏",
+      "grossDiv": "税前股息",
+      "wht": "显式预扣税",
+      "fees": "手续费",
+      "totalRow": "合计",
+      "estUsWht": "美股未记录显式扣税股息的参考预扣税估算（税率 {{rate}}）：",
+      "markets": {
+        "CN_A": "A股及境内基金",
+        "HK": "港股 (HK)",
+        "US": "美股 (US)",
+        "JP": "日股 (JP)",
+        "KR": "韩股 (KR)",
+        "OTHER": "其他市场"
+      }
+    },
+    "washSale": {
+      "title": "美股 30 天洗售（Wash Sale）提醒",
+      "countBadge": "检出 {{count}} 笔",
+      "cleanBadge": "未触发",
+      "empty": "本周期内已实现亏损的美股平仓批次未检测到 30 天洗售窗口。",
+      "symbol": "代码",
+      "saleDate": "亏损卖出日",
+      "replacementDate": "替代买入日",
+      "daysApart": "间隔窗口",
+      "affectedQty": "涉及股数",
+      "realizedLoss": "已实现亏损",
+      "disallowedLoss": "预估递延亏损",
+      "disclaimerTitle": "仅供参考 — 不构成税务建议"
+    },
+    "rebalance": {
+      "title": "再平衡执行进度清单",
+      "alignmentScore": "配置对齐评分",
+      "maxDrift": "最大绝对偏离",
+      "recentTrades": "近期调仓 ({{days}}天)",
+      "bucket": "资产桶",
+      "currentTarget": "当前 / 目标权重",
+      "drift": "偏离度",
+      "status": "执行状态",
+      "suggestedDelta": "建议调仓额",
+      "tradesCount": "调仓笔数",
+      "emptyTitle": "尚未保存目标配置方案",
+      "emptyHint": "请先在「再平衡测算」页签中保存目标权重，即可实时追踪各资产桶对齐评分与执行状态。",
+      "configureCta": "前往再平衡测算",
+      "statusLabel": {
+        "on_target": "已达标",
+        "needs_buy": "待补仓",
+        "needs_trim": "待减仓",
+        "in_progress": "调仓中"
+      }
+    }
+  },
+  "correlation": {
+    "avgBadge": "平均相关 r = {{value}}",
+    "cornerLabel": "核心持仓",
+    "emptyHint": "请先同步至少两只流动持仓的历史行情（至少 10 个真实重叠交易日）以计算相关性矩阵。",
+    "emptyTitle": "至少需要 2 只流动持仓",
+    "highPairsBadge": "{{count}} 组高相关持仓 (r >= 0.75)",
+    "insufficientTooltip": "重叠样本不足（{{overlap}}/{{min}} 天）",
+    "legendDecorrelated": "负相关 / 分散 (<= -0.15)",
+    "legendHigh": "高度正相关 (>= 0.75)",
+    "legendMissing": "-- 重叠样本不足",
+    "legendModerate": "中度正相关 (0.45–0.74)",
+    "subtitle": "基于真实历史收盘价（至少 {{days}} 个重叠交易日）计算前 8 大流动持仓两两皮尔逊相关系数，样本不足显示 --。",
+    "title": "核心持仓相关性热力矩阵"
+  },
+  "feesDrag": {
+    "brokerageFees": "券商佣金与平台费",
+    "byAccount": "按账户",
+    "byAsset": "按标的",
+    "colAccount": "账户",
+    "colAsset": "标的",
+    "colEvents": "笔数",
+    "colFees": "佣金/费用",
+    "colTaxes": "税费",
+    "colTotal": "合计费税拖累",
+    "dragPctLabel": "占毛收益拖累比例",
+    "emptyBreakdown": "当前范围内暂无显性佣金或税费记录。",
+    "portfolioBpsHint": "占组合总市值 {{bps}} bps",
+    "subtitle": "汇总所有有效账本记录中的显性券商佣金、印花税与预扣税。",
+    "taxesWithheld": "印花税与预扣税",
+    "title": "累计费税拖累",
+    "totalFriction": "累计费税总额 ({{currency}})"
+  },
+  "xray": {
+    "checks": {
+      "cash_buffer_30d": {
+        "descCashPct": "未来 30 天无待付账单，当前流动现金占总资产 {{coverage}}%（建议 >=5%）。",
+        "descObligations": "当前可用现金覆盖未来 30 天刚性账单 {{coverage}} 倍（建议 >=1.5 倍）。",
+        "title": "30 天现金安全垫"
+      },
+      "high_fee_drag": {
+        "desc": "累计显性佣金与税费造成 {{display}} 的收益拖累。",
+        "title": "费税拖累检查"
+      },
+      "missing_fx_rates": {
+        "desc": "{{count}} 种币种缺少汇率换算（{{currencies}}）。",
+        "descOk": "全部币种汇率完整，无需手动补充",
+        "title": "缺失汇率检查"
+      },
+      "single_currency_concentration": {
+        "desc": "最大单一币种 {{currency}} 占比 {{weightPct}}%（>75% 提示，>90% 告警）。",
+        "title": "单一币种集中度"
+      },
+      "single_holding_concentration": {
+        "desc": "最大单一非现金持仓 {{topSymbol}} 占比 {{weightPct}}%（>=20% 提示，>35% 告警）。",
+        "title": "单一持仓集中度"
+      },
+      "stale_quotes": {
+        "desc": "{{count}} 只自动行情持仓存在缺失或过期价格。",
+        "title": "行情新鲜度检查"
+      },
+      "upcoming_obligations_pressure": {
+        "desc": "未来 30 天刚性账单占可用现金 {{pressurePct}}%（{{overdueCount}} 笔已逾期）。",
+        "title": "近期账单资金压力"
+      },
+      "wash_sale_risk": {
+        "desc": "{{count}} 只美股持仓在亏损卖出前后 30 天内存在回补买入（潜在洗售风险）。",
+        "title": "美股 30 天洗售风险"
+      }
+    },
+    "emptyHint": "持仓与余额加载后点击刷新，即可体检集中度、汇率、行情新鲜度与费税拖累。",
+    "emptyTitle": "正在计算组合 X-Ray 体检…",
+    "failCounter": "{{count}} 项需处理",
+    "fixAction": "前往处理",
+    "gradeAction": "建议尽快优化",
+    "gradeAttention": "存在关注项",
+    "gradeHealthy": "组合结构健康",
+    "passCounter": "{{count}} 项通过",
+    "scoreFormulaHint": "评分完全基于本地真实账本、行情、汇率与近期账单确定性计算。",
+    "scoreLabel": "健康评分",
+    "statusFail": "需处理",
+    "statusPass": "通过",
+    "statusWarn": "关注",
+    "subtitle": "8 项确定性组合健康体检，点击任意关注或异常项可直达对应页面修复。",
+    "title": "组合 X-Ray 健康体检",
+    "viewAction": "查看",
+    "warnCounter": "{{count}} 项关注"
+  }
+}

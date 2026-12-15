@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Android 13+ themed monochrome K2 emblem (strictly inside 66dp safe zone [21, 87]) -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 51.37 24.12 A 30 30 0 0 0 51.37 83.88 Q 52.25 83.95 52.25 83.07 L 52.25 79.73 Q 52.25 78.85 51.37 78.77 A 24.91 24.91 0 0 1 51.37 29.23 Q 52.25 29.15 52.25 28.27 L 52.25 24.93 Q 52.25 24.05 51.37 24.12 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 56.63 24.12 A 30 30 0 0 1 56.63 83.88 Q 55.75 83.95 55.75 83.07 L 55.75 79.73 Q 55.75 78.85 56.63 78.77 A 24.91 24.91 0 0 0 56.63 29.23 Q 55.75 29.15 55.75 28.27 L 55.75 24.93 Q 55.75 24.05 56.63 24.12 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 40.4 59.18 A 3.6 3.6 0 0 1 47.6 59.18 L 47.6 66.72 A 3.6 3.6 0 0 1 40.4 66.72 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 50.4 53.92 A 3.6 3.6 0 0 1 57.6 53.92 L 57.6 66.72 A 3.6 3.6 0 0 1 50.4 66.72 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 60.4 48.65 A 3.6 3.6 0 0 1 67.6 48.65 L 67.6 66.72 A 3.6 3.6 0 0 1 60.4 66.72 Z" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M 64 34 C 64.35 36.72 65.49 38.3 68.56 38.74 C 65.49 39.18 64.35 40.75 64 43.47 C 63.65 40.75 62.51 39.18 59.44 38.74 C 62.51 38.3 63.65 36.72 64 34 Z" />
+</vector>

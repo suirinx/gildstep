@@ -1,0 +1,332 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 品牌与应用 -->
+    <string name="app_name">星阶 · Gildstep</string>
+    <string name="app_tagline">本地优先加密财富随行终端</string>
+    <string name="mode_demo_badge">示范</string>
+    <string name="mode_real_badge">真实</string>
+    <string name="mode_demo_full">示范预览组合</string>
+    <string name="mode_real_full">已配对真实金库</string>
+
+    <!-- 底部导航标签 -->
+    <string name="nav_overview">总览</string>
+    <string name="nav_holdings">持仓</string>
+    <string name="nav_plan">规划</string>
+    <string name="nav_record">记账</string>
+    <string name="nav_sync">同步</string>
+
+    <!-- 通用操作与标签 -->
+    <string name="action_sync_now">立即同步</string>
+    <string name="action_save">保存</string>
+    <string name="action_cancel">取消</string>
+    <string name="action_confirm">确认</string>
+    <string name="action_back">返回</string>
+    <string name="action_close">关闭</string>
+    <string name="action_edit">编辑</string>
+    <string name="action_reverse">冲销</string>
+    <string name="action_parse">解析</string>
+    <string name="action_apply">应用</string>
+    <string name="action_retry">重试</string>
+    <string name="action_unlock">解锁金库</string>
+    <string name="action_reset_vault">重置本地金库</string>
+    <string name="action_dismiss">忽略</string>
+    <string name="cd_toggle_privacy">切换隐私脱敏</string>
+    <string name="cd_previous_month">上个月</string>
+    <string name="cd_next_month">下个月</string>
+    <string name="cd_expand_group">展开或收起分组</string>
+    <string name="cd_toggle_secret_visibility">切换密码显示</string>
+    <string name="cd_widget_toggle_privacy">切换小组件隐私脱敏</string>
+
+    <!-- 隐私、安全与损坏恢复 -->
+    <string name="privacy_masked_active">隐私脱敏已开启</string>
+    <string name="privacy_visible">金额明文可见</string>
+    <string name="corrupted_banner_title">金库只读恢复模式</string>
+    <string name="corrupted_banner_body">检测到以下文件完整性异常：%1$s。原始文件已完好保留，所有写入已暂停。</string>
+    <string name="corrupted_dialog_step1_title">重置损坏的本地金库？</string>
+    <string name="corrupted_dialog_step1_body">受影响文件：%1$s。\n\n星阶已完整保留原始损坏文件。重置将清空本机缓存状态、已保存凭据与本地未同步草稿，并恢复至示范模式。您的桌面端主账本不受任何影响。</string>
+    <string name="corrupted_dialog_step1_continue">继续至最终确认</string>
+    <string name="corrupted_dialog_step2_title">最终二次确认</string>
+    <string name="corrupted_dialog_step2_checkbox">我已知晓本机损坏文件与未同步草稿将被永久清除，并确认继续重置。</string>
+    <string name="corrupted_dialog_step2_confirm">永久重置本地金库</string>
+
+    <string name="biometric_lock_title">星阶金库已锁定</string>
+    <string name="biometric_lock_subtitle">请通过生物识别或设备锁屏验证以查看加密财富视图。</string>
+    <string name="biometric_prompt_title">解锁星阶金库</string>
+    <string name="biometric_prompt_subtitle">验证您的身份以访问本地财富数据</string>
+    <string name="biometric_unavailable_fallback">设备未设置锁屏验证，点击直接解锁</string>
+
+    <!-- 桌面端人工审阅提示 -->
+    <string name="pending_desktop_review_notice">待桌面端人工审阅确认后合入主账本</string>
+    <string name="pending_review_banner_title">加密草稿队列（需桌面端人工审阅）</string>
+    <string name="pending_review_banner_body">手机端新增、编辑与冲销均存为不可变加密 .gsdraft 文件，绝不静默篡改主账本，须在桌面端确认后入账。</string>
+    <string name="badge_pending_sync">待同步</string>
+    <string name="badge_pending_edit">待编辑</string>
+    <string name="badge_pending_reversal">待冲销</string>
+    <string name="badge_pending_count">%1$d 条待审阅</string>
+
+    <!-- 同步状态徽章 -->
+    <string name="sync_chip_demo">示范</string>
+    <string name="sync_chip_syncing">同步中</string>
+    <string name="sync_chip_revision">r%1$d</string>
+    <string name="sync_chip_not_synced">未同步</string>
+    <string name="sync_chip_conflict">版本冲突</string>
+    <string name="sync_chip_error">同步异常</string>
+
+    <!-- 总览页 -->
+    <string name="overview_net_worth">总净资产</string>
+    <string name="overview_as_of">截至 %1$s</string>
+    <string name="overview_daily_change">日盈亏</string>
+    <string name="overview_stale_tag">非最新</string>
+    <string name="overview_investable_cash">真实可投资现金</string>
+    <string name="overview_investable_cash_sub">已扣除冻结资金、信用卡待还及 %1$d 天内刚性支出</string>
+    <string name="overview_total_assets">总资产</string>
+    <string name="overview_total_liabilities">总负债</string>
+    <string name="overview_portfolio_value">投资持仓市值</string>
+    <string name="overview_liquid_cash">现金总额</string>
+
+    <!-- 金融图表 -->
+    <string name="chart_performance_title">净值走势曲线</string>
+    <string name="chart_range_1m">1月</string>
+    <string name="chart_range_3m">3月</string>
+    <string name="chart_range_ytd">今年</string>
+    <string name="chart_range_1y">1年</string>
+    <string name="chart_min_label">低 %1$s</string>
+    <string name="chart_max_label">高 %1$s</string>
+    <string name="chart_scrub_hint">滑动或点击曲线查看当日净值</string>
+    <string name="chart_empty">当前投影暂无历史净值序列</string>
+
+    <string name="calendar_title">收益日历</string>
+    <string name="calendar_mode_monthly">月度日历</string>
+    <string name="calendar_mode_yearly">年度柱状</string>
+    <string name="calendar_win_loss">%1$d盈 / %2$d亏</string>
+    <string name="calendar_tap_hint">点击日期格或月度柱查看盈亏详情</string>
+    <string name="calendar_mon">一</string>
+    <string name="calendar_tue">二</string>
+    <string name="calendar_wed">三</string>
+    <string name="calendar_thu">四</string>
+    <string name="calendar_fri">五</string>
+    <string name="calendar_sat">六</string>
+    <string name="calendar_sun">日</string>
+
+    <string name="attribution_title">年度收益归因</string>
+    <string name="attribution_reconciled">已对平</string>
+    <string name="attribution_unreconciled">未对平</string>
+    <string name="attribution_market_price">价格与市值变动</string>
+    <string name="attribution_dividends">分红与利息</string>
+    <string name="attribution_fx">汇率影响</string>
+    <string name="attribution_fees_tax">费用与税费</string>
+    <string name="attribution_net_pnl">净收益（%1$s）</string>
+
+    <!-- 持仓页 -->
+    <string name="holdings_subtab_positions">持仓明细</string>
+    <string name="holdings_subtab_insights">结构洞察</string>
+    <string name="holdings_subtab_activities">交易流水</string>
+    <string name="holdings_subtab_watchlist">自选观察</string>
+    <string name="holdings_view_flat">平铺</string>
+    <string name="holdings_view_grouped">分组</string>
+    <string name="holdings_count_label">共 %1$d 项持仓</string>
+    <string name="holdings_qty_label">份额 %1$s</string>
+    <string name="holdings_avg_cost_label">均价 %1$s</string>
+    <string name="holdings_group_summary">%1$d 项 · %2$s</string>
+    <string name="holdings_empty">当前快照暂无持仓</string>
+
+    <string name="asset_class_etf">指数 ETF</string>
+    <string name="asset_class_equity_cn">A股权益</string>
+    <string name="asset_class_equity_us">美股权益</string>
+    <string name="asset_class_equity_hk">港股权益</string>
+    <string name="asset_class_fixed_income">固定收益</string>
+    <string name="asset_class_gold">黄金与商品</string>
+    <string name="asset_class_cash">现金与货基</string>
+    <string name="asset_class_other">其他资产</string>
+
+    <string name="insights_concentration_title">组合集中度</string>
+    <string name="insights_gauge_asset_class">资产大类</string>
+    <string name="insights_gauge_currency">计价币种</string>
+    <string name="insights_gauge_account">托管账户</string>
+    <string name="insights_heatmap_title">持仓盈亏热力图</string>
+    <string name="insights_heatmap_subtitle">面积代表仓位占比，色阶代表浮动收益率</string>
+    <string name="insights_fx_title">汇率快照</string>
+
+    <string name="activities_empty">当前投影暂无近期流水</string>
+    <string name="activities_fee_tax">费用 %1$s · 税费 %2$s</string>
+    <string name="watchlist_empty">暂无自选标的</string>
+
+    <!-- 规划页 -->
+    <string name="plan_obligations_title">未来 30 天刚性支出与账单</string>
+    <string name="plan_obligations_empty">未来 30 天暂无待缴账单或周期支出</string>
+    <string name="plan_obligation_card">信用卡账单</string>
+    <string name="plan_obligation_recurring">周期支出</string>
+    <string name="plan_obligation_overdue">已逾期</string>
+    <string name="plan_obligation_due">到期日 %1$s</string>
+
+    <string name="plan_goals_title">财富目标进度</string>
+    <string name="plan_goals_empty">暂未设定财富目标</string>
+    <string name="plan_goal_target_date">目标日 %1$s</string>
+    <string name="plan_goal_progress_pair">%1$s / %2$s</string>
+
+    <string name="plan_xray_title">组合 X 光体检</string>
+    <string name="plan_xray_score_unit">/ 100</string>
+    <string name="plan_xray_passed">通过 %1$d / %2$d 项检查</string>
+    <string name="plan_xray_no_warnings">所有组合健康度检查均已通过</string>
+
+    <string name="plan_research_title">AI 投研简报</string>
+    <string name="plan_research_disclaimer">仅供参考 — 简报已严格脱敏，不含任何个人金额与账户信息，不构成投资建议。</string>
+    <string name="plan_research_empty">当前投影暂无投研简报</string>
+    <string name="stance_constructive">偏积极</string>
+    <string name="stance_neutral">中性观察</string>
+    <string name="stance_cautious">审慎防御</string>
+
+    <!-- 快捷记账页 -->
+    <string name="record_title">快捷记账</string>
+    <string name="record_mode_tx">交易</string>
+    <string name="record_mode_cf">资金流</string>
+    <string name="record_mode_note">笔记</string>
+    <string name="record_mode_edit_banner">正在编辑流水 %1$s</string>
+    <string name="record_mode_reverse_banner">正在冲销流水 %1$s</string>
+
+    <string name="record_nl_title">一句话离线解析</string>
+    <string name="record_nl_placeholder">例如：今天买入 510300 1000股 4.02元</string>
+    <string name="record_nl_confidence">已解析（匹配度 %1$d%%），请核对下方表单</string>
+
+    <string name="field_event_type">事件类型</string>
+    <string name="field_symbol">标的代码</string>
+    <string name="field_market">市场</string>
+    <string name="field_quantity">数量 / 股数</string>
+    <string name="field_unit_price">成交单价</string>
+    <string name="field_amount">发生金额</string>
+    <string name="field_currency">币种</string>
+    <string name="field_fee">手续费</string>
+    <string name="field_tax">税费</string>
+    <string name="field_account">所属账户</string>
+    <string name="field_date">日期（YYYY-MM-DD）</string>
+    <string name="field_note">备注</string>
+    <string name="field_reason">编辑 / 冲销原因</string>
+
+    <string name="event_type_buy">买入</string>
+    <string name="event_type_sell">卖出</string>
+    <string name="event_type_dividend">分红</string>
+    <string name="event_type_interest">利息</string>
+    <string name="event_type_fee">费用</string>
+    <string name="event_type_deposit">转入</string>
+    <string name="event_type_withdraw">转出</string>
+    <string name="event_type_contribution">定投追加</string>
+    <string name="event_type_redemption">赎回</string>
+
+    <string name="record_submit_tx">入队加密交易草稿</string>
+    <string name="record_submit_cf">入队加密资金流草稿</string>
+    <string name="record_submit_note">入队加密复盘笔记</string>
+    <string name="record_submit_edit">入队流水编辑草稿</string>
+    <string name="record_submit_reverse">入队流水冲销草稿</string>
+    <string name="record_err_date">请输入合法日期（YYYY-MM-DD）</string>
+    <string name="record_err_amount">请输入大于 0 的金额</string>
+    <string name="record_err_note_required">请输入笔记正文内容</string>
+    <string name="record_err_reason_required">冲销流水必须填写原因说明</string>
+    <string name="record_queued_success">草稿已本地入队 — 等待桌面端人工审阅确认</string>
+
+    <!-- 同步与设置页 -->
+    <string name="sync_title">同步与偏好设置</string>
+    <string name="sync_mode_section">组合工作模式</string>
+    <string name="sync_status_card_title">桌面端同步状态</string>
+    <string name="sync_last_revision">当前修订版本 r%1$d</string>
+    <string name="sync_last_time">上次同步：%1$s</string>
+    <string name="sync_never_synced">尚未完成同步</string>
+    <string name="sync_paired_device">已配对桌面端：%1$s</string>
+    <string name="sync_not_paired">尚未配对桌面端金库</string>
+    <string name="sync_scan_qr">扫码配对桌面端</string>
+    <string name="sync_conflict_title">同版本哈希冲突（r%1$d）</string>
+    <string name="sync_conflict_body">远端投影哈希（%1$s）与本地缓存哈希（%2$s）不一致。仅在确认桌面端重新生成了该版本后覆盖刷新。</string>
+    <string name="sync_conflict_confirm">确认并刷新投影</string>
+
+    <string name="sync_channels_title">三通道端到端同步</string>
+    <string name="channel_lan_title">局域网 Wi-Fi 一键同步</string>
+    <string name="channel_lan_desc">同局域网高速直连，使用一次性会话令牌加密传输</string>
+    <string name="channel_lan_url_label">局域网地址：%1$s</string>
+    <string name="channel_lan_unconfigured">请扫描桌面端局域网二维码完成绑定</string>
+    <string name="channel_lan_token_saved">会话令牌已加密存于 Android Keystore</string>
+    <string name="channel_lan_token_missing">缺少会话令牌</string>
+    <string name="channel_lan_token_hint">手动输入局域网会话令牌（可选）</string>
+
+    <string name="channel_webdav_title">HTTPS WebDAV 同步</string>
+    <string name="channel_webdav_desc">通过自有 WebDAV 网盘端到端密文同步</string>
+    <string name="channel_webdav_unconfigured">请扫描桌面端 WebDAV 配对二维码</string>
+    <string name="channel_webdav_target">%1$s%2$s（%3$s）</string>
+    <string name="channel_webdav_username">WebDAV 用户名</string>
+    <string name="channel_webdav_password">WebDAV 密码</string>
+    <string name="channel_webdav_password_saved">密码已加密保存</string>
+    <string name="channel_webdav_save_creds">保存 WebDAV 凭据</string>
+
+    <string name="channel_saf_title">SAF 同步文件夹</string>
+    <string name="channel_saf_desc">授权本机同步目录（如 Syncthing / Nextcloud / 网盘同步文件夹）</string>
+    <string name="channel_saf_bound">已绑定目录：%1$s</string>
+    <string name="channel_saf_unbound">尚未选择同步文件夹</string>
+    <string name="channel_saf_pick">选择同步文件夹</string>
+    <string name="channel_active_badge">当前通道</string>
+
+    <string name="passphrase_card_title">端到端同步口令</string>
+    <string name="passphrase_card_notice">基于零信任原则，同步口令绝不写入二维码。口令仅通过 Android Keystore 硬件加密保存在本机。</string>
+    <string name="passphrase_input_label">同步口令（至少 6 位）</string>
+    <string name="passphrase_saved_badge">已存入 Keystore</string>
+    <string name="passphrase_missing_badge">未设置</string>
+    <string name="passphrase_save_btn">保存同步口令</string>
+
+    <string name="drafts_queue_title">待审阅草稿队列（%1$d）</string>
+    <string name="drafts_queue_empty">当前无待同步草稿</string>
+    <string name="drafts_queue_footer">当桌面端人工审阅入账并发布新版本 r(N+1) 后，对应草稿会自动清理。</string>
+    <string name="draft_status_local">本地已入队</string>
+    <string name="draft_status_uploaded">已上传 · 待桌面端审阅</string>
+    <string name="draft_status_failed">上传失败</string>
+
+    <string name="appearance_card_title">外观与涨跌配色</string>
+    <string name="appearance_theme_mode">明暗模式</string>
+    <string name="theme_mode_system">跟随系统</string>
+    <string name="theme_mode_dark">暗色曜石</string>
+    <string name="theme_mode_light">浅色温纸</string>
+    <string name="appearance_preset">经典色板</string>
+    <string name="preset_n1_brass">N1 曜金</string>
+    <string name="preset_n2_slate">N2 铂灰</string>
+    <string name="preset_k1_lavender">K1 薰墨</string>
+    <string name="preset_k2_stone">K2 温石</string>
+    <string name="appearance_pnl">涨跌色习惯</string>
+    <string name="pnl_cn_red_up">红涨绿跌</string>
+    <string name="pnl_intl_green_up">绿涨红跌</string>
+    <string name="pnl_kr_red_blue">红涨蓝跌</string>
+    <string name="appearance_language">界面语言</string>
+    <string name="lang_zh_cn">简体中文</string>
+    <string name="lang_en">English</string>
+
+    <string name="security_card_title">安全与后台提醒</string>
+    <string name="security_default_privacy_title">启动默认隐私脱敏</string>
+    <string name="security_default_privacy_desc">打开应用与切换后台任务卡片时隐藏全部金额数字</string>
+    <string name="security_biometric_title">生物识别应用锁</string>
+    <string name="security_biometric_desc">打开应用时需验证指纹、面容或设备锁屏密码</string>
+    <string name="security_bg_reminder_title">克制后台同步与账单提醒</string>
+    <string name="security_bg_reminder_desc">默认关闭。仅在联网且电量充足时每 6 小时静默检查一次。</string>
+    <string name="footer_device_id">设备标识：%1$s · v2.0.0 · 零 GMS 离线金库</string>
+
+    <!-- 二维码扫描页 -->
+    <string name="qr_scanner_title">扫描桌面端配对码</string>
+    <string name="qr_scanner_hint">将镜头对准桌面端星阶“移动端同步”页面展示的配对二维码</string>
+    <string name="qr_permission_title">需要相机权限</string>
+    <string name="qr_permission_body">授予相机权限以扫描桌面端配对二维码，或直接在下方粘贴配对链接。</string>
+    <string name="qr_permission_grant">授予相机权限</string>
+    <string name="qr_manual_title">手动粘贴配对链接（模拟器备用）</string>
+    <string name="qr_manual_placeholder">gildstep://pair/v1?channel=…</string>
+    <string name="qr_manual_apply">应用配对链接</string>
+    <string name="qr_invalid_uri">配对链接必须以 gildstep://pair/v1 开头</string>
+
+    <!-- 桌面小组件 -->
+    <string name="widget_description">隐私优先的净资产、日收益率与同步状态桌面微件</string>
+    <string name="widget_label_net_worth">总净资产</string>
+    <string name="widget_tap_open">点击进入星阶</string>
+    <string name="widget_as_of">截至 %1$s</string>
+
+    <!-- 兼容占位键 -->
+    <string name="placeholder_core_ready">核心加密、同步与金库引擎就绪</string>
+    <string name="placeholder_demo_mode">示范组合运行中</string>
+    <string name="placeholder_real_mode">已配对真实组合</string>
+    <string name="placeholder_privacy_masked">隐私脱敏已开启</string>
+    <string name="placeholder_privacy_visible">金额明文可见</string>
+    <string name="placeholder_toggle_privacy">切换隐私脱敏</string>
+    <string name="placeholder_sync_now">立即同步</string>
+    <string name="placeholder_corrupted_banner">检测到本地金库文件损坏，已进入只读恢复模式并保留原始文件。</string>
+</resources>

@@ -1,0 +1,11 @@
+{
+  "defaultGroup": "Default Portfolio",
+  "otherAssets": "Other Personal Assets",
+  "unclassified": "Unclassified",
+  "overweight": "Reduce {{name}} (current {{current}}% > target {{target}}%).",
+  "shortfall": "Cash after bill reserves cannot cover the underweight allocations.",
+  "noAsset": "No tradable asset with a valid quote is assigned to {{name}}.",
+  "lotSize": "The minimum lot size or funding limit leaves a gap for {{name}}.",
+  "underweight": "Add to {{name}} (current {{current}}% < target {{target}}%).",
+  "drift": "Lot sizes, fees or cash limits leave maximum drift of about {{percent}}% after rebalancing."
+}

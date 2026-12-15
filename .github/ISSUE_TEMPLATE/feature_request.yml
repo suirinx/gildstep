@@ -1,0 +1,56 @@
+name: Feature Request / 功能建议
+description: Propose a new capability or enhancement for 星阶 · Gildstep / 提出新功能或体验改进建议
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > Gildstep is a **local-first personal** wealth & portfolio workbench (no mandatory cloud accounts, no brokerage execution, no investment advice).
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation / 使用场景与痛点
+      description: What personal wealth tracking or portfolio analysis workflow is currently difficult or missing?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution / 期望方案
+      description: Describe the desired behavior, UX, or calculation logic.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Feature Category / 功能分类
+      options:
+        - Ledger & Multi-Market Accounting / 账本与多市场记账
+        - Analytics, Risk & Attribution / 收益归因、风控与诊断
+        - Decision Workbench & Local MCP / 决策工作台与本机 MCP
+        - Obligations & Cashflow / 信用卡与现金流
+        - Privacy, Backup & Sync / 隐私、备份与跨设备同步
+        - UI/UX & Keyboard Ergonomics / 界面与快捷键体验
+        - Docs & Community / 文档与生态
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered / 替代方案（可选）
+      description: Any workarounds or alternative designs you have considered.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: alignment
+    attributes:
+      label: Scope Alignment / 边界确认
+      options:
+        - label: This proposal respects Gildstep's local-first, privacy-first, personal-only (non-brokerage, non-advisory) design principles. / 该建议符合星阶本地优先、隐私优先、个人资产管理（非券商下单、非投顾）的设计定位。
+          required: true

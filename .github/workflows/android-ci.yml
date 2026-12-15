@@ -1,0 +1,68 @@
+name: Gildstep Android CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gildstep-android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Clean-Room, Lint, Unit Tests, 16KB ELF & APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Guard sensitive tracked files
+        shell: pwsh
+        run: ./desktop/scripts/guard-sensitive-files.ps1
+
+      - name: Test sensitive file guard
+        shell: pwsh
+        run: ./desktop/tests/release/guard-sensitive-files.ps1
+
+      - name: Run clean-room and icon verification
+        run: |
+          node scripts/check-clean-room.mjs
+          node scripts/verify-icons.mjs
+
+      - name: Setup Temurin JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Run Android Lint, Unit Tests & Assemble APKs
+        working-directory: android
+        run: sh ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease assembleDebugAndroidTest --max-workers=2 --stacktrace
+
+      - name: Verify 16 KB ELF alignment on Release APK
+        run: python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Upload Android CI Artifacts & Lint Report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gildstep-android-ci
+          if-no-files-found: warn
+          retention-days: 7
+          path: |
+            android/app/build/outputs/apk/debug/app-debug.apk
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/reports/lint-results-debug.html
+            android/app/build/reports/lint-results-debug.xml

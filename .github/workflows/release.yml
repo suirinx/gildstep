@@ -1,0 +1,378 @@
+name: Gildstep Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: gildstep-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build, Test & Package Windows EXE
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      manifest_sha256: ${{ steps.verify.outputs.manifest_sha256 }}
+    defaults:
+      run:
+        working-directory: desktop
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Guard sensitive tracked files
+        working-directory: ${{ github.workspace }}
+        run: ./desktop/scripts/guard-sensitive-files.ps1
+
+      - name: Test sensitive file guard
+        working-directory: ${{ github.workspace }}
+        run: ./desktop/tests/release/guard-sensitive-files.ps1
+
+      - name: Setup Node.js 24 (matches Electron 45 runtime)
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: desktop/package-lock.json
+
+      - name: Run clean-room and icon verification
+        working-directory: ${{ github.workspace }}
+        run: |
+          node scripts/check-clean-room.mjs
+          node scripts/verify-icons.mjs
+
+      - name: Cache Electron & electron-builder binaries
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: ${{ runner.os }}-electron-builder-${{ hashFiles('desktop/package-lock.json') }}
+          restore-keys: |
+            ${{ runner.os }}-electron-builder-
+
+      - name: Read & Verify Package Version
+        id: meta
+        run: |
+          $version = (node -p "require('./package.json').version").Trim()
+          if ($version -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
+            throw "Expected a numeric X.Y.Z version in desktop/package.json"
+          }
+          if ($env:GITHUB_REF -like 'refs/tags/*' -and $env:GITHUB_REF_NAME -cne "v$version") {
+            throw "Release tag '$($env:GITHUB_REF_NAME)' does not match desktop/package.json version 'v$version'."
+          }
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$version"
+          Write-Output "Verified package version: v$version"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run full Vitest suite
+        run: npm run test
+
+      - name: Build & Package Windows NSIS + Portable EXE
+        run: npm run dist:win
+
+      - name: Run Packaged Electron Smoke Gate (Step 0/1 SQLite, WAL, Session & Schema)
+        working-directory: ${{ github.workspace }}
+        run: npm --prefix desktop run smoke:packaged -- --timeout-ms 60000
+
+      - name: Run Electron Business E2E Suite (Playwright)
+        working-directory: ${{ github.workspace }}
+        run: npm --prefix desktop run test:e2e:packaged -- --timeout-ms 60000
+
+      - name: Verify Windows downloads and generate SHA-256 checksums
+        id: verify
+        env:
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          $version = $env:PKG_VERSION
+          $setup = Join-Path ".\release" "Gildstep-Setup-$version.exe"
+          $portable = Join-Path ".\release" "Gildstep-$version-portable.exe"
+          if (-not (Test-Path -LiteralPath $setup)) { throw "Missing NSIS installer: $setup" }
+          if (-not (Test-Path -LiteralPath $portable)) { throw "Missing Portable executable: $portable" }
+          $files = @((Get-Item -LiteralPath $setup), (Get-Item -LiteralPath $portable))
+          $lines = foreach ($f in $files) {
+            $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($f.Name)"
+          }
+          $manifest = ".\release\SHA256SUMS.txt"
+          Set-Content -LiteralPath $manifest -Value (($lines -join "`n") + "`n") -Encoding utf8NoBOM -NoNewline
+          $digest = (Get-FileHash -LiteralPath $manifest -Algorithm SHA256).Hash.ToLowerInvariant()
+          Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value "manifest_sha256=$digest"
+          Get-Content -LiteralPath $manifest
+
+      - name: Attest final Windows downloads and checksum manifest
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          create-storage-record: false
+          subject-path: |
+            desktop/release/Gildstep-Setup-${{ steps.meta.outputs.version }}.exe
+            desktop/release/Gildstep-${{ steps.meta.outputs.version }}-portable.exe
+            desktop/release/SHA256SUMS.txt
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gildstep-windows-release
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            desktop/release/Gildstep-Setup-${{ steps.meta.outputs.version }}.exe
+            desktop/release/Gildstep-${{ steps.meta.outputs.version }}-portable.exe
+            desktop/release/SHA256SUMS.txt
+          retention-days: 7
+
+  build-android:
+    name: Build, Test & Package Android APK
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      android_manifest_sha256: ${{ steps.package.outputs.android_manifest_sha256 }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Guard sensitive tracked files
+        shell: pwsh
+        run: ./desktop/scripts/guard-sensitive-files.ps1
+
+      - name: Run clean-room and icon verification
+        run: |
+          node scripts/check-clean-room.mjs
+          node scripts/verify-icons.mjs
+
+      - name: Verify Android versionName matches Desktop & Tag
+        id: meta
+        run: |
+          set -euo pipefail
+          desktop_version=$(node -p "require('./desktop/package.json').version")
+          android_version=$(node -e "
+            const fs = require('node:fs');
+            const text = fs.readFileSync('android/app/build.gradle.kts', 'utf8');
+            const m = text.match(/versionName\s*=\s*\"([0-9]+\.[0-9]+\.[0-9]+)\"/);
+            if (!m) { console.error('Could not parse versionName in android/app/build.gradle.kts'); process.exit(1); }
+            console.log(m[1]);
+          ")
+          if [[ "$android_version" != "$desktop_version" ]]; then
+            echo "Android versionName ($android_version) does not match desktop/package.json ($desktop_version)." >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/* && "${GITHUB_REF_NAME}" != "v${android_version}" ]]; then
+            echo "Release tag '${GITHUB_REF_NAME}' does not match Android versionName 'v${android_version}'." >&2
+            exit 1
+          fi
+          echo "version=${android_version}" >> "$GITHUB_OUTPUT"
+          echo "Verified Android versionName: v${android_version}"
+
+      - name: Setup Temurin JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+
+      - name: Run Android Lint, Unit Tests & Assemble Release APK
+        working-directory: android
+        run: sh ./gradlew lintDebug testDebugUnitTest assembleRelease --stacktrace
+
+      - name: Verify 16 KB ELF alignment on Release APK
+        run: python3 scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-release.apk
+
+      - name: Stage Android APK and Generate SHA-256 Manifest
+        id: package
+        env:
+          PKG_VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p android-release
+          apk_src="android/app/build/outputs/apk/release/app-release.apk"
+          apk_dest="android-release/Gildstep-Android-${PKG_VERSION}.apk"
+          test -f "$apk_src"
+          cp "$apk_src" "$apk_dest"
+          (
+            cd android-release
+            sha256sum "Gildstep-Android-${PKG_VERSION}.apk" > ANDROID-SHA256SUMS.txt
+          )
+          manifest_sha=$(sha256sum android-release/ANDROID-SHA256SUMS.txt | awk '{print $1}')
+          echo "android_manifest_sha256=${manifest_sha}" >> "$GITHUB_OUTPUT"
+          cat android-release/ANDROID-SHA256SUMS.txt
+
+      - name: Attest Android Release APK
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          create-storage-record: false
+          subject-path: android-release/Gildstep-Android-${{ steps.meta.outputs.version }}.apk
+
+      - name: Upload Android Release Artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gildstep-android-release
+          compression-level: 0
+          if-no-files-found: error
+          path: |
+            android-release/Gildstep-Android-${{ steps.meta.outputs.version }}.apk
+            android-release/ANDROID-SHA256SUMS.txt
+          retention-days: 7
+
+  release:
+    name: Publish GitHub Release
+    needs: [build, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+
+    steps:
+      - name: Checkout repository (for CHANGELOG release notes)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download Verified Windows Build Artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gildstep-windows-release
+          path: release-artifacts-win
+
+      - name: Download Verified Android Build Artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: gildstep-android-release
+          path: release-artifacts-android
+
+      - name: Verify All Artifacts & Merge Unified SHA256SUMS.txt
+        env:
+          PKG_VERSION: ${{ needs.build.outputs.version }}
+          ANDROID_VERSION: ${{ needs.build-android.outputs.version }}
+          WIN_MANIFEST_SHA256: ${{ needs.build.outputs.manifest_sha256 }}
+          ANDROID_MANIFEST_SHA256: ${{ needs.build-android.outputs.android_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          if [[ "$PKG_VERSION" != "$ANDROID_VERSION" ]]; then
+            echo "Mismatched versions: Windows=${PKG_VERSION} vs Android=${ANDROID_VERSION}" >&2
+            exit 1
+          fi
+          [[ "$WIN_MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
+          [[ "$ANDROID_MANIFEST_SHA256" =~ ^[a-f0-9]{64}$ ]]
+
+          (
+            cd release-artifacts-win
+            test -f "Gildstep-Setup-${PKG_VERSION}.exe"
+            test -f "Gildstep-${PKG_VERSION}-portable.exe"
+            test -f "SHA256SUMS.txt"
+            printf '%s  SHA256SUMS.txt\n' "$WIN_MANIFEST_SHA256" | sha256sum -c -
+            sha256sum -c SHA256SUMS.txt
+          )
+
+          (
+            cd release-artifacts-android
+            test -f "Gildstep-Android-${PKG_VERSION}.apk"
+            test -f "ANDROID-SHA256SUMS.txt"
+            printf '%s  ANDROID-SHA256SUMS.txt\n' "$ANDROID_MANIFEST_SHA256" | sha256sum -c -
+            sha256sum -c ANDROID-SHA256SUMS.txt
+          )
+
+          mkdir -p release-artifacts
+          cp "release-artifacts-win/Gildstep-Setup-${PKG_VERSION}.exe" release-artifacts/
+          cp "release-artifacts-win/Gildstep-${PKG_VERSION}-portable.exe" release-artifacts/
+          cp "release-artifacts-android/Gildstep-Android-${PKG_VERSION}.apk" release-artifacts/
+          cat release-artifacts-win/SHA256SUMS.txt release-artifacts-android/ANDROID-SHA256SUMS.txt > release-artifacts/SHA256SUMS.txt
+
+          (
+            cd release-artifacts
+            sha256sum -c SHA256SUMS.txt
+          )
+          cat release-artifacts/SHA256SUMS.txt
+
+      - name: Attest Unified SHA256SUMS.txt Manifest
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          create-storage-record: false
+          subject-path: release-artifacts/SHA256SUMS.txt
+
+      - name: Prepare Release Notes from Changelog
+        id: notice
+        env:
+          PKG_VERSION: ${{ needs.build.outputs.version }}
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERIFY_LINE="> **Verification:** Verify SHA-256 checksums for all Windows & Android downloads against [\`SHA256SUMS.txt\`](https://github.com/${REPO}/releases/download/${REF_NAME}/SHA256SUMS.txt) and inspect [GitHub Build Provenance Attestations](https://github.com/${REPO}/attestations)."
+
+          node - "$PKG_VERSION" "$VERIFY_LINE" <<'EOF'
+          const fs = require('node:fs')
+          const version = process.argv[2]
+          const verifyLine = process.argv[3]
+          const changelog = fs.existsSync('CHANGELOG.md') ? fs.readFileSync('CHANGELOG.md', 'utf8') : ''
+          const headerRe = new RegExp(`^## \\[${version.replace(/\./g, '\\.')}\\][^\\r\\n]*`, 'm')
+          const match = headerRe.exec(changelog)
+          let section = ''
+          if (match) {
+            const start = match.index + match[0].length
+            const rest = changelog.slice(start)
+            const nextHeader = rest.search(/^## \[/m)
+            section = (nextHeader === -1 ? rest : rest.slice(0, nextHeader)).trim()
+          }
+          if (!section) {
+            section = `Release **星阶 · Gildstep v${version}** for Windows x64 & Android (see [CHANGELOG.md](CHANGELOG.md) for full details).`
+          }
+          const body = [
+            `### What's New in v${version} · 本版本核心更新`,
+            '',
+            section,
+            '',
+            '### Included Artifacts · 包含产物',
+            `- \`Gildstep-Setup-${version}.exe\` — Windows x64 NSIS Installer (\`%APPDATA%\\Gildstep\`)`,
+            `- \`Gildstep-${version}-portable.exe\` — Windows x64 Portable Executable`,
+            `- \`Gildstep-Android-${version}.apk\` — Native Offline-First Android APK (Android 8.0+ / API 26+, R8 minified, Zero-GMS, 16 KB page aligned)`,
+            '- `SHA256SUMS.txt` — Unified SHA-256 Checksums for Windows & Android binaries',
+            '',
+            '---',
+            verifyLine
+          ].join('\n')
+          fs.writeFileSync('release-notes.md', body + '\n', 'utf8')
+          EOF
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
+        with:
+          name: "星阶 · Gildstep ${{ github.ref_name }}"
+          generate_release_notes: false
+          body_path: release-notes.md
+          files: |
+            release-artifacts/Gildstep-Setup-${{ needs.build.outputs.version }}.exe
+            release-artifacts/Gildstep-${{ needs.build.outputs.version }}-portable.exe
+            release-artifacts/Gildstep-Android-${{ needs.build.outputs.version }}.apk
+            release-artifacts/SHA256SUMS.txt

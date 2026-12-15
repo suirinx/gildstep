@@ -1,0 +1,93 @@
+name: Bug Report / 缺陷反馈
+description: Report a reproducible bug in 星阶 · Gildstep / 提交可复现的问题反馈
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        > **Privacy Reminder / 隐私提醒**
+        > NEVER attach real `.db` / `.gsbackup` files, API keys, WebDAV passwords, or unmasked personal financial screenshots.
+        > 请勿上传真实账本文件、密钥或未打码的个人真实资产截图；建议使用内置 **Demo 演示账本** 或开启一键隐私脱敏（`P`）后复现截图。
+
+  - type: input
+    id: version
+    attributes:
+      label: Gildstep Version / 软件版本
+      description: e.g. v0.7.0 (NSIS Setup / Portable EXE / from source)
+      placeholder: v0.7.0 (Portable EXE)
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: OS & Display Scaling / 操作系统与缩放比例
+      description: e.g. Windows 11 24H2, 125% DPI
+      placeholder: Windows 11 24H2, 100%
+    validations:
+      required: true
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Area / 涉及模块
+      options:
+        - Overview & Analytics / 资产概览与分析
+        - Holdings & Ledger / 持仓、账户与流水
+        - Rebalance Lab / 再平衡实验室
+        - Obligations & Cashflow / 信用卡与账单
+        - Journal & Alerts / 交易复盘与预警
+        - Market Intel & Decision Workbench / 市场情报与决策工作台
+        - Backup, Sync & Security / 备份、同步与安全锁
+        - Local MCP & Agent Integration / 本机只读 MCP 与 Agent 集成
+        - Packaging & Startup / 安装包与启动
+        - Other / 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: What Happened? / 问题描述
+      description: A clear and concise description of the bug.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce / 复现步骤
+      description: Ideally reproduced using the Demo Ledger (demo.db) or synthetic numbers.
+      placeholder: |
+        1. Switch to Demo Ledger
+        2. Go to '...'
+        3. Click '...'
+        4. Observe error
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior / 预期行为
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Sanitized Error Message or Screenshot / 脱敏后的报错信息或截图
+      description: Remove any personal file paths, account numbers, tokens, or real balances before pasting.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: privacy_check
+    attributes:
+      label: Privacy & Safety Check / 提交前隐私确认
+      options:
+        - label: I confirm this report contains NO real `.db`/`.gsbackup` files, credentials, API keys, or unmasked personal financial data. / 我确认本反馈不含真实账本、密钥或未脱敏的个人真实财务数据。
+          required: true

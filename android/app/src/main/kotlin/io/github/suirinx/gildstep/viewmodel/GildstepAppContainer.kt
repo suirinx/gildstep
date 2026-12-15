@@ -208,7 +208,13 @@ class GildstepAppContainer(
     }
 
     fun createMergeEngine(ledgerId: String): MergeEngine =
-        MergeEngine(operationStore = operationStore, ledgerId = ledgerId)
+        MergeEngine(
+            operationStore = operationStore,
+            ledgerId = ledgerId,
+            onOperationsEvaluated = { allOps, eval ->
+                ledgerRepo.materializeEvaluatedOperationsSync(allOps, eval)
+            },
+        )
 
     fun createConflictResolver(ledgerId: String): ConflictResolver =
         ConflictResolver(
@@ -273,11 +279,12 @@ class GildstepAppContainer(
 
     /**
      * Loads or initializes an in-memory [VaultKeyManager] backed by Keystore-wrapped `vault_key_ring`.
+     * Strictly re-binds whenever [ledgerId] changes (e.g. after pairing adopts Desktop's authoritative ledgerId).
      */
     fun getOrInitializeVaultKeyManager(ledgerId: String): VaultKeyManager {
-        cachedVaultKeyManager?.let { return it }
+        cachedVaultKeyManager?.takeIf { it.ledgerId == ledgerId }?.let { return it }
         synchronized(this) {
-            cachedVaultKeyManager?.let { return it }
+            cachedVaultKeyManager?.takeIf { it.ledgerId == ledgerId }?.let { return it }
             val mgr = VaultKeyManager(ledgerId = ledgerId)
             val db = ledgerDbHelper.readableDatabase
             var loadedAny = false
@@ -318,6 +325,22 @@ class GildstepAppContainer(
             }
             cachedVaultKeyManager = mgr
             return mgr
+        }
+    }
+
+    /**
+     * Creates a fresh [VaultKeyManager] bound to a newly paired authoritative [ledgerId]
+     * prior to installing Desktop's bootstrap key ring (never generates a stray random key).
+     */
+    fun createVaultKeyManagerForBootstrap(ledgerId: String): VaultKeyManager =
+        VaultKeyManager(ledgerId = ledgerId)
+
+    /**
+     * Installs an adopted [VaultKeyManager] after pairing bootstrap succeeds and clears any stale cache.
+     */
+    fun installAdoptedVaultKeyManager(keyManager: VaultKeyManager) {
+        synchronized(this) {
+            cachedVaultKeyManager = keyManager
         }
     }
 

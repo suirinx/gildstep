@@ -155,8 +155,9 @@ fun QrScannerScreen(
                 ) {
                     CameraXQrPreview(
                         onQrDetected = { raw ->
-                            if (raw.startsWith("gildstep://pair/v1", ignoreCase = true)) {
-                                onUriCaptured(raw)
+                            val trimmed = raw.trim()
+                            if (trimmed.startsWith("gildstep://pair/v1", ignoreCase = true) || trimmed.startsWith("{")) {
+                                onUriCaptured(trimmed)
                             }
                         },
                         modifier = Modifier.fillMaxSize(),
@@ -253,7 +254,7 @@ fun QrScannerScreen(
                 Button(
                     onClick = {
                         val trimmed = manualUri.trim()
-                        if (!trimmed.startsWith("gildstep://pair/v1", ignoreCase = true)) {
+                        if (!trimmed.startsWith("gildstep://pair/v1", ignoreCase = true) && !trimmed.startsWith("{")) {
                             manualError = invalidUriMsg
                         } else {
                             onUriCaptured(trimmed)

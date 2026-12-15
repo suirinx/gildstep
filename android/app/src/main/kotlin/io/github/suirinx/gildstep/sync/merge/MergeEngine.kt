@@ -81,6 +81,7 @@ data class IngestMergeOutcome(
 class MergeEngine(
     private val operationStore: OperationStore,
     private val ledgerId: String,
+    private val onOperationsEvaluated: ((allOps: List<WireLedgerOperation>, evaluation: MergeEvaluationState) -> Unit)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -178,6 +179,8 @@ class MergeEngine(
                 ),
             )
         }
+
+        onOperationsEvaluated?.invoke(allOps, eval)
 
         return IngestMergeOutcome(
             appliedOperationIds = incoming.map { it.operationId }.filter { it in eval.appliedOperationIds },
@@ -524,7 +527,9 @@ class MergeEngine(
             }
 
             // Position & Cash simulation (Case #3: Concurrent Oversell with order-independent baseline rollback!)
-            val instKey = op.payload.stringField("instrumentIdentityKey") ?: op.payload.stringField("symbol")
+            val instKey = op.payload.stringField("instrumentIdentityKey")
+                ?: op.payload.stringField("instrumentId")
+                ?: op.payload.stringField("symbol")
             val currency = op.payload.stringField("currency") ?: "CNY"
             val qtyScaled = op.payload.stringField("quantity")?.let {
                 (MoneyMath.parseScaledQty(it) as? MoneyParseResult.Ok)?.value
@@ -568,7 +573,11 @@ class MergeEngine(
                                 .filter {
                                     it.opType == "SELL" &&
                                         it.payload.stringField("accountId") == accId &&
-                                        (it.payload.stringField("instrumentIdentityKey") ?: it.payload.stringField("symbol")) == instKey
+                                        (
+                                            it.payload.stringField("instrumentIdentityKey")
+                                                ?: it.payload.stringField("instrumentId")
+                                                ?: it.payload.stringField("symbol")
+                                            ) == instKey
                                 }
                                 .map { it.operationId }
                             val cid = deterministicConflictId("concurrent_oversell", "position:$bucketKey", involvedSells)

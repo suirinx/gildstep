@@ -44,31 +44,35 @@ class AccountRepository(
         val now = Instant.now().toString()
         db.beginTransaction()
         try {
-            insertGroupIfAbsent(
-                db = db,
-                id = DEFAULT_INVESTMENT_GROUP_ID,
-                name = "投资资产",
-                scope = "investment",
-                color = "#D6B872",
-                sortOrder = 0,
-                isDefault = true,
-                now = now,
-            )
-            insertGroupIfAbsent(
-                db = db,
-                id = DEFAULT_NET_WORTH_GROUP_ID,
-                name = "生活与负债",
-                scope = "net_worth_only",
-                color = "#75B89A",
-                sortOrder = 1,
-                isDefault = false,
-                now = now,
-            )
+            ensureDefaultGroupsInTx(db, now)
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()
         }
         listGroups()
+    }
+
+    internal fun ensureDefaultGroupsInTx(db: SQLiteDatabase, now: String) {
+        insertGroupIfAbsent(
+            db = db,
+            id = DEFAULT_INVESTMENT_GROUP_ID,
+            name = "投资资产",
+            scope = "investment",
+            color = "#D6B872",
+            sortOrder = 0,
+            isDefault = true,
+            now = now,
+        )
+        insertGroupIfAbsent(
+            db = db,
+            id = DEFAULT_NET_WORTH_GROUP_ID,
+            name = "生活与负债",
+            scope = "net_worth_only",
+            color = "#75B89A",
+            sortOrder = 1,
+            isDefault = false,
+            now = now,
+        )
     }
 
     suspend fun listGroups(): List<PortfolioGroupRecord> = withContext(Dispatchers.IO) {

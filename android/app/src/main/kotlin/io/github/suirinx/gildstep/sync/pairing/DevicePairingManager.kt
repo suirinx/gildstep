@@ -1,5 +1,7 @@
 package io.github.suirinx.gildstep.sync.pairing
 
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
@@ -145,6 +147,12 @@ class DevicePairingManager(
 
     /**
      * Installs decrypted [VaultBootstrapPayload] after both devices visually confirmed the 6-digit SAS code.
+     *
+     * Atomically inside one SQLite transaction:
+     * 1. Adopts `bootstrap.ledgerId`, `active_key_epoch`, `local_actor_id`, and admin revocation metadata in `app_meta`
+     * 2. Cleans stale unpaired `trusted_devices` / `vault_key_ring` rows belonging to a prior local `ledger_id`
+     * 3. Installs all `bootstrap.keyRing` epochs into [keyManager] and `vault_key_ring`
+     * 4. Registers both the peer server device and this Android device in `trusted_devices` under `bootstrap.ledgerId`
      */
     fun applyPairingBootstrap(
         bootstrap: VaultBootstrapPayload,
@@ -153,62 +161,109 @@ class DevicePairingManager(
         keyManager: VaultKeyManager,
         wrapMasterKeyForStorage: (ByteArray) -> Pair<String, String>, // -> (wrappedB64, wrapMechanism)
     ) {
-        val now = Instant.now().toString()
-        // 1. Install all keyRing epochs into memory & SQLite vault_key_ring
-        for (entry in bootstrap.keyRing) {
-            val rawKey = SyncCrypto.b64Decode(entry.masterKeyBase64)
-            try {
-                keyManager.setMasterKey(entry.keyEpoch, rawKey, makeActive = entry.keyEpoch == bootstrap.activeKeyEpoch)
-                val (wrappedB64, mechanism) = wrapMasterKeyForStorage(rawKey)
-                operationStore.saveWrappedKeyRingEntry(
-                    keyEpoch = entry.keyEpoch,
-                    ledgerId = bootstrap.ledgerId,
-                    wrappedMasterKeyB64 = wrappedB64,
-                    wrapMechanism = mechanism,
-                    masterKeyFingerprintSha256 = SyncCrypto.sha256Hex(rawKey),
-                    rotatedByActorId = bootstrap.serverDevice.deviceId,
-                    isActive = entry.keyEpoch == bootstrap.activeKeyEpoch,
-                )
-            } finally {
-                rawKey.fill(0)
-            }
+        recoveryGuard.ensureWritable()
+        require(keyManager.ledgerId == bootstrap.ledgerId) {
+            "VaultKeyManager ledgerId (${keyManager.ledgerId}) must match bootstrap.ledgerId (${bootstrap.ledgerId})"
         }
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
 
-        // 2. Register peer server device permanently in trusted_devices
-        operationStore.registerTrustedDevice(
-            TrustedDeviceRecord(
-                deviceId = bootstrap.serverDevice.deviceId,
-                ledgerId = bootstrap.ledgerId,
-                displayName = bootstrap.serverDevice.displayName,
-                platform = bootstrap.serverDevice.platform,
-                ed25519PublicKeyB64 = bootstrap.serverDevice.ed25519PublicKeyB64,
-                x25519PublicKeyB64 = bootstrap.serverDevice.x25519PublicKeyB64,
-                currentActorEpoch = 1,
-                minKeyEpoch = 1,
-                maxKeyEpoch = bootstrap.activeKeyEpoch,
-                status = "active",
-                pairedAt = now,
-                lastSeenAt = now,
-            ),
-        )
+        db.beginTransaction()
+        try {
+            // 1. Adopt authoritative paired ledger identity & revocation metadata in app_meta
+            setMetaInTx(db, "ledger_id", bootstrap.ledgerId, now)
+            setMetaInTx(db, "active_key_epoch", bootstrap.activeKeyEpoch.coerceAtLeast(1).toString(), now)
+            setMetaInTx(db, "local_actor_id", localIdentity.deviceId, now)
+            setMetaIfAbsentInTx(db, "local_actor_epoch", "1", now)
+            bootstrap.adminRevocationPublicKeyB64?.takeIf { it.isNotBlank() }?.let {
+                setMetaInTx(db, "admin_revocation_public_key_b64", it, now)
+            }
+            bootstrap.adminRevocationSaltB64?.takeIf { it.isNotBlank() }?.let {
+                setMetaInTx(db, "admin_revocation_salt_b64", it, now)
+            }
 
-        // 3. Ensure local Android device itself is recorded in trusted_devices
-        operationStore.registerTrustedDevice(
-            TrustedDeviceRecord(
-                deviceId = localIdentity.deviceId,
-                ledgerId = bootstrap.ledgerId,
-                displayName = localDisplayName,
-                platform = "android",
-                ed25519PublicKeyB64 = SyncCrypto.b64Encode(localIdentity.ed25519PublicKeyRaw),
-                x25519PublicKeyB64 = SyncCrypto.b64Encode(localIdentity.x25519PublicKeyRaw),
-                currentActorEpoch = 1,
-                minKeyEpoch = 1,
-                maxKeyEpoch = bootstrap.activeKeyEpoch,
-                status = "active",
-                pairedAt = now,
-                lastSeenAt = now,
-            ),
-        )
+            // 2. Clean any stale unpaired rows tied to a previous temporary local ledger_id
+            db.delete("trusted_devices", "ledger_id != ?", arrayOf(bootstrap.ledgerId))
+            db.delete("vault_key_ring", "ledger_id != ?", arrayOf(bootstrap.ledgerId))
+
+            // 3. Install all keyRing epochs into memory & SQLite vault_key_ring
+            for (entry in bootstrap.keyRing) {
+                val rawKey = SyncCrypto.b64Decode(entry.masterKeyBase64)
+                try {
+                    keyManager.setMasterKey(entry.keyEpoch, rawKey, makeActive = entry.keyEpoch == bootstrap.activeKeyEpoch)
+                    val (wrappedB64, mechanism) = wrapMasterKeyForStorage(rawKey)
+                    operationStore.saveWrappedKeyRingEntry(
+                        keyEpoch = entry.keyEpoch,
+                        ledgerId = bootstrap.ledgerId,
+                        wrappedMasterKeyB64 = wrappedB64,
+                        wrapMechanism = mechanism,
+                        masterKeyFingerprintSha256 = SyncCrypto.sha256Hex(rawKey),
+                        rotatedByActorId = bootstrap.serverDevice.deviceId,
+                        isActive = entry.keyEpoch == bootstrap.activeKeyEpoch,
+                    )
+                } finally {
+                    rawKey.fill(0)
+                }
+            }
+
+            // 4. Register peer server device permanently in trusted_devices
+            operationStore.registerTrustedDevice(
+                TrustedDeviceRecord(
+                    deviceId = bootstrap.serverDevice.deviceId,
+                    ledgerId = bootstrap.ledgerId,
+                    displayName = bootstrap.serverDevice.displayName,
+                    platform = bootstrap.serverDevice.platform,
+                    ed25519PublicKeyB64 = bootstrap.serverDevice.ed25519PublicKeyB64,
+                    x25519PublicKeyB64 = bootstrap.serverDevice.x25519PublicKeyB64,
+                    currentActorEpoch = 1,
+                    minKeyEpoch = 1,
+                    maxKeyEpoch = bootstrap.activeKeyEpoch,
+                    status = "active",
+                    pairedAt = now,
+                    lastSeenAt = now,
+                ),
+            )
+
+            // 5. Ensure local Android device itself is recorded in trusted_devices under bootstrap.ledgerId
+            operationStore.registerTrustedDevice(
+                TrustedDeviceRecord(
+                    deviceId = localIdentity.deviceId,
+                    ledgerId = bootstrap.ledgerId,
+                    displayName = localDisplayName,
+                    platform = "android",
+                    ed25519PublicKeyB64 = SyncCrypto.b64Encode(localIdentity.ed25519PublicKeyRaw),
+                    x25519PublicKeyB64 = SyncCrypto.b64Encode(localIdentity.x25519PublicKeyRaw),
+                    currentActorEpoch = 1,
+                    minKeyEpoch = 1,
+                    maxKeyEpoch = bootstrap.activeKeyEpoch,
+                    status = "active",
+                    pairedAt = now,
+                    lastSeenAt = now,
+                ),
+            )
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun setMetaInTx(db: SQLiteDatabase, key: String, value: String, now: String) {
+        val cv = ContentValues().apply {
+            put("key", key)
+            put("value_json", "\"$value\"")
+            put("updated_at", now)
+        }
+        db.insertWithOnConflict("app_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun setMetaIfAbsentInTx(db: SQLiteDatabase, key: String, value: String, now: String) {
+        val cv = ContentValues().apply {
+            put("key", key)
+            put("value_json", "\"$value\"")
+            put("updated_at", now)
+        }
+        db.insertWithOnConflict("app_meta", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
     }
 
     /**

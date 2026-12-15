@@ -2,10 +2,16 @@ package io.github.suirinx.gildstep
 
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
+import io.github.suirinx.gildstep.crypto.InMemorySecretCipher
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
+import io.github.suirinx.gildstep.data.database.MarketCacheDbHelper
+import io.github.suirinx.gildstep.data.repositories.AccountRepository
+import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
+import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.model.TrustedDeviceRecord
+import io.github.suirinx.gildstep.security.InMemoryPinEnvelopeStorage
 import io.github.suirinx.gildstep.sync.SyncCoordinator
 import io.github.suirinx.gildstep.sync.conflicts.ConflictResolutionChoice
 import io.github.suirinx.gildstep.sync.conflicts.ConflictResolver
@@ -15,12 +21,16 @@ import io.github.suirinx.gildstep.sync.operations.OperationStore
 import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
 import io.github.suirinx.gildstep.sync.pairing.DevicePairingManager
 import io.github.suirinx.gildstep.sync.pairing.DualVaultAdoptionChoice
+import io.github.suirinx.gildstep.sync.pairing.VaultBootstrapKeyRingEntry
+import io.github.suirinx.gildstep.sync.pairing.VaultBootstrapPayload
+import io.github.suirinx.gildstep.sync.pairing.VaultBootstrapServerDevice
 import io.github.suirinx.gildstep.sync.protocol.DeviceIdentityKeys
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectKind
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectRef
 import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
+import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import java.io.File
 import java.time.Instant
 import java.util.UUID
@@ -135,6 +145,7 @@ class SyncMergeAndCoordinatorTest {
         batchIndex: Int? = null,
         prevHash: String = "0".repeat(64),
         opId: String = "op-${actor.deviceId.take(4)}-$seq-${UUID.randomUUID().toString().take(4)}",
+        entityType: String = "ledger_event",
     ): WireLedgerOperation {
         val unsigned = WireLedgerOperation(
             operationId = opId,
@@ -152,7 +163,7 @@ class SyncMergeAndCoordinatorTest {
             businessDate = businessDate,
             rulesVersion = 1,
             opType = opType,
-            entityType = "ledger_event",
+            entityType = entityType,
             entityId = entityId,
             payload = payload,
             recordedAtUtc = "2026-12-16T04:00:00.000Z",
@@ -446,5 +457,193 @@ class SyncMergeAndCoordinatorTest {
         val results = jobs.awaitAll()
         assertEquals(1, maxConcurrent.get())
         assertTrue(results.all { it.succeeded })
+    }
+
+    @Test
+    fun pairingBootstrapPersistsLedgerIdAndRebindsKeyManager(): Unit = runBlocking {
+        val tag = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "pair-$tag.db",
+            cacheDbName = "pair-c-$tag.db",
+            secretCipher = InMemorySecretCipher(),
+            pinStorageOverride = InMemoryPinEnvelopeStorage(),
+        )
+        try {
+            val oldLocalLedgerId = container.ledgerRepo.initializeFreshVaultIdentity()
+            val oldKm = container.getOrInitializeVaultKeyManager(oldLocalLedgerId)
+            assertEquals(oldLocalLedgerId, oldKm.ledgerId)
+
+            val desktopIdentity = SyncCrypto.generateDeviceIdentityKeys()
+            val desktopLedgerId = "b56f64ee" + "c".repeat(56)
+            val desktopMasterKey = SyncCrypto.randomBytes(32)
+            val bootstrap = VaultBootstrapPayload(
+                ledgerId = desktopLedgerId,
+                adminRevocationPublicKeyB64 = SyncCrypto.b64Encode(SyncCrypto.randomBytes(32)),
+                adminRevocationSaltB64 = SyncCrypto.b64Encode(SyncCrypto.randomBytes(16)),
+                activeKeyEpoch = 1,
+                keyRing = listOf(VaultBootstrapKeyRingEntry(1, SyncCrypto.b64Encode(desktopMasterKey))),
+                serverDevice = VaultBootstrapServerDevice(
+                    deviceId = desktopIdentity.deviceId,
+                    displayName = "Desktop-L3-Verifier",
+                    platform = "windows",
+                    ed25519PublicKeyB64 = SyncCrypto.b64Encode(desktopIdentity.ed25519PublicKeyRaw),
+                    x25519PublicKeyB64 = SyncCrypto.b64Encode(desktopIdentity.x25519PublicKeyRaw),
+                ),
+            )
+            val localIdentity = container.getOrCreateLocalDeviceIdentity()
+            val adoptedKm = container.createVaultKeyManagerForBootstrap(desktopLedgerId)
+            container.pairingManager.applyPairingBootstrap(
+                bootstrap = bootstrap,
+                localIdentity = localIdentity,
+                localDisplayName = "Pixel-Test",
+                keyManager = adoptedKm,
+                wrapMasterKeyForStorage = { rawKey ->
+                    val res = container.keyWrapper.wrapMasterKey(rawKey)
+                    (res as io.github.suirinx.gildstep.security.KeystoreResult.Ok).value to "android_keystore"
+                },
+            )
+            container.installAdoptedVaultKeyManager(adoptedKm)
+
+            // 1. app_meta ledger_id strictly matches Desktop's bootstrap.ledgerId (prevents 403 LEDGER_MISMATCH!)
+            assertEquals(desktopLedgerId, container.ledgerRepo.getLedgerId())
+            // 2. Trusted devices cleaned of old ledgerId and contain exactly Desktop + local Android under desktopLedgerId
+            val devices = container.syncStateRepo.listTrustedDevices()
+            assertEquals(2, devices.size)
+            assertTrue(devices.all { it.ledgerId == desktopLedgerId })
+            // 3. Cached VaultKeyManager re-bound to desktopLedgerId and decrypts Desktop GSOP1 packets cleanly!
+            val reloadedKm = container.getOrInitializeVaultKeyManager(desktopLedgerId)
+            assertEquals(desktopLedgerId, reloadedKm.ledgerId)
+            val desktopKm = VaultKeyManager(desktopLedgerId).apply { setMasterKey(1, desktopMasterKey, makeActive = true) }
+            val packet = desktopKm.encodePacket("op_batch", """{"operations":[]}""".toByteArray(Charsets.UTF_8))
+            val decoded = reloadedKm.decodePacket(packet.packet)
+            assertEquals("op_batch", decoded.header.kind)
+        } finally {
+            container.close()
+        }
+        Unit
+    }
+
+    @Test
+    fun remoteDesktopOpsMaterializeIntoAccountsHoldingsCashAndLedger(): Unit = runBlocking {
+        val tag = UUID.randomUUID().toString().take(6)
+        val cacheHelper = MarketCacheDbHelper(context, dbName = "mat-c-$tag.db")
+        val accountRepo = AccountRepository(dbHelper, guard)
+        val ledgerRepo = LedgerRepository(dbHelper, cacheHelper, accountRepo, guard)
+        val wiredMergeEngine = MergeEngine(
+            operationStore = opStore,
+            ledgerId = ledgerId,
+            onOperationsEvaluated = { allOps, eval ->
+                ledgerRepo.materializeEvaluatedOperationsSync(allOps, eval)
+            },
+        )
+        try {
+            val accId = "acc-desktop-interop-1"
+            val opAcc = signedOp(
+                actor = deviceA,
+                seq = 1L,
+                opType = "ACCOUNT_CREATE",
+                entityId = accId,
+                payload = buildJsonObject {
+                    put("accountId", JsonPrimitive(accId))
+                    put("name", JsonPrimitive("Desktop Broker"))
+                    put("accountType", JsonPrimitive("broker"))
+                    put("defaultCurrency", JsonPrimitive("CNY"))
+                },
+                entityType = "account",
+            )
+            val opBuyBse = signedOp(
+                actor = deviceA,
+                seq = 2L,
+                opType = "BUY",
+                entityId = "evt-desktop-buy-920001",
+                payload = buildJsonObject {
+                    put("accountId", JsonPrimitive(accId))
+                    put("instrumentId", JsonPrimitive("920001.BJ"))
+                    put("quantity", JsonPrimitive("100.00000000"))
+                    put("unitPrice", JsonPrimitive("12.340000"))
+                    put("grossAmount", JsonPrimitive("1234.00"))
+                    put("fee", JsonPrimitive("5.00"))
+                    put("tax", JsonPrimitive("0.00"))
+                    put("currency", JsonPrimitive("CNY"))
+                },
+                prevHash = opAcc.operationHash,
+            )
+            val opDepJpy = signedOp(
+                actor = deviceA,
+                seq = 3L,
+                opType = "DEPOSIT",
+                entityId = "evt-desktop-dep-jpy",
+                payload = buildJsonObject {
+                    put("accountId", JsonPrimitive(accId))
+                    put("grossAmount", JsonPrimitive("150000"))
+                    put("currency", JsonPrimitive("JPY"))
+                },
+                prevHash = opBuyBse.operationHash,
+            )
+            val opDepKrw = signedOp(
+                actor = deviceA,
+                seq = 4L,
+                opType = "DEPOSIT",
+                entityId = "evt-desktop-dep-krw",
+                payload = buildJsonObject {
+                    put("accountId", JsonPrimitive(accId))
+                    put("grossAmount", JsonPrimitive("2500000"))
+                    put("currency", JsonPrimitive("KRW"))
+                },
+                prevHash = opDepJpy.operationHash,
+            )
+
+            val outcome = wiredMergeEngine.ingestOperations(listOf(opAcc, opBuyBse, opDepJpy, opDepKrw), transportId = "lan")
+            assertEquals(4, outcome.appliedOperationIds.size)
+
+            // 1. Account materialized
+            val accounts = accountRepo.listAccounts()
+            assertEquals(1, accounts.size)
+            assertEquals("Desktop Broker", accounts.first().name)
+
+            // 2. BSE 920001.BJ instrument + 100 @ 12.34 CNY holding materialized
+            val instruments = accountRepo.listInstruments()
+            assertEquals(1, instruments.size)
+            assertEquals("CN_A", instruments.first().market)
+            assertEquals("BJ", instruments.first().exchange)
+            assertEquals("920001", instruments.first().standardSymbol)
+
+            val positions = ledgerRepo.listAllPositionEntries()
+            assertEquals(1, positions.size)
+            assertEquals(100L * MoneyMath.QTY_SCALE, positions.first().quantityDeltaScaled)
+            assertEquals(12_340_000L, positions.first().unitPriceScaled)
+            assertEquals(123_400L, positions.first().grossAmountMinor)
+
+            // 3. Zero-decimal JPY (150000) & KRW (2500000) cash deposits materialized cleanly
+            val cashEntries = ledgerRepo.listAllCashEntries()
+            assertTrue(cashEntries.any { it.currency == "JPY" && it.amountDeltaMinor == 150_000L })
+            assertTrue(cashEntries.any { it.currency == "KRW" && it.amountDeltaMinor == 2_500_000L })
+
+            // 4. Activity feed renders all 3 economic events cleanly and re-ingest is strictly idempotent!
+            assertEquals(3, ledgerRepo.queryActivityPage(limit = 20).size)
+            wiredMergeEngine.ingestOperations(listOf(opAcc, opBuyBse, opDepJpy, opDepKrw), transportId = "lan")
+            assertEquals(3, ledgerRepo.queryActivityPage(limit = 20).size)
+            assertEquals(1, ledgerRepo.listAllPositionEntries().size)
+
+            // 5. Remote REVERSAL marks the target event materialized_status = 'reversed'
+            val opRev = signedOp(
+                actor = deviceA,
+                seq = 5L,
+                opType = "REVERSAL",
+                entityId = "evt-desktop-rev-krw",
+                payload = buildJsonObject {
+                    put("reversesEventId", JsonPrimitive("evt-desktop-dep-krw"))
+                    put("reason", JsonPrimitive("Desktop reversal test"))
+                },
+                prevHash = opDepKrw.operationHash,
+            )
+            wiredMergeEngine.ingestOperations(listOf(opRev), transportId = "lan")
+            val krwEvent = ledgerRepo.listAllEvents().first { it.id == "evt-desktop-dep-krw" }
+            assertEquals("reversed", krwEvent.materializedStatus)
+        } finally {
+            cacheHelper.close()
+        }
+        Unit
     }
 }

@@ -275,9 +275,25 @@ class SyncTransportsMockWebServerTest {
         assertEquals("ckpt-99", pulledId)
         assertArrayEquals(cpBytes, pulledBytes)
 
-        // Permanent session + bidirectional sync round
+        // Permanent session + bidirectional sync round with matching pinned server Ed25519 key
         val syncOutcome = transport.runDirectBidirectionalSync(ledgerId, clientIdentity, opStore, mergeEngine, keyManager)
         assertEquals("lan", syncOutcome.transportId)
+
+        // Mismatched pinned server Ed25519 public key MUST fail-closed with AUTH_REQUIRED!
+        val wrongServerKey = SyncCrypto.b64Encode(SyncCrypto.generateDeviceIdentityKeys().ed25519PublicKeyRaw)
+        val pinnedWrongTransport = DirectHttpTransport(
+            id = "lan",
+            policy = NetworkPolicyId.LOCAL_LAN_POLICY,
+            rawBaseUrl = server.url("/").toString().trimEnd('/'),
+            peerServerEd25519PublicKeyB64 = wrongServerKey,
+            validationOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+        )
+        try {
+            pinnedWrongTransport.openPermanentSession(ledgerId, clientIdentity)
+            fail("Mismatched pinned server Ed25519 key MUST be rejected")
+        } catch (e: SyncTransportException) {
+            assertEquals(SyncTransportErrorCode.AUTH_REQUIRED, e.code)
+        }
         dbHelper.close()
     }
 

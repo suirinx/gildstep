@@ -22,8 +22,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 data class SyncUiState(
     val isLoading: Boolean = true,
@@ -52,6 +55,8 @@ class SyncViewModel(
 
     private val _uiState = MutableStateFlow(SyncUiState())
     val uiState: StateFlow<SyncUiState> = _uiState.asStateFlow()
+
+    private val json = Json { ignoreUnknownKeys = true }
 
     private var activePairingQr: DevicePairingQrPayload? = null
     private var activePairingTransport: DirectHttpTransport? = null
@@ -131,7 +136,7 @@ class SyncViewModel(
                     localDisplayName = container.localDeviceDisplayName,
                     initiated = initiated,
                 )
-                val keyManager = container.getOrInitializeVaultKeyManager(bootstrap.ledgerId)
+                val keyManager = container.createVaultKeyManagerForBootstrap(bootstrap.ledgerId)
                 container.pairingManager.applyPairingBootstrap(
                     bootstrap = bootstrap,
                     localIdentity = identity,
@@ -144,6 +149,7 @@ class SyncViewModel(
                         }
                     },
                 )
+                container.installAdoptedVaultKeyManager(keyManager)
                 val cfgJson = buildJsonObject {
                     put("endpointUrl", JsonPrimitive(endpoint))
                     put("peerEd25519PubB64", JsonPrimitive(bootstrap.serverDevice.ed25519PublicKeyB64))
@@ -160,6 +166,7 @@ class SyncViewModel(
                     ),
                 )
                 transport.disconnect()
+                container.ledgerRepo.notifyChanged()
             }.onSuccess {
                 activePairingQr = null
                 activePairingTransport = null
@@ -199,10 +206,24 @@ class SyncViewModel(
                     ?: container.ledgerRepo.initializeFreshVaultIdentity()
                 val identity = container.getOrCreateLocalDeviceIdentity()
                 val keyManager = container.getOrInitializeVaultKeyManager(ledgerId)
+                val transportId = if (isTailscale) "tailscale" else "lan"
+                val pinnedPub = resolvePinnedPeerEd25519PubB64(
+                    transportId = transportId,
+                    endpointUrl = endpointUrl,
+                    localDeviceId = identity.deviceId,
+                )
                 val transport = if (isTailscale) {
-                    TailscaleTransport(rawBaseUrl = endpointUrl)
+                    TailscaleTransport(
+                        rawBaseUrl = endpointUrl,
+                        peerServerEd25519PublicKeyB64 = pinnedPub,
+                    )
                 } else {
-                    DirectHttpTransport(id = "lan", policy = NetworkPolicyId.LOCAL_LAN_POLICY, rawBaseUrl = endpointUrl)
+                    DirectHttpTransport(
+                        id = "lan",
+                        policy = NetworkPolicyId.LOCAL_LAN_POLICY,
+                        rawBaseUrl = endpointUrl,
+                        peerServerEd25519PublicKeyB64 = pinnedPub,
+                    )
                 }
                 val coordinator = container.createSyncCoordinator(ledgerId)
                 coordinator.syncWithTransport(transport, identity, keyManager)
@@ -283,6 +304,34 @@ class SyncViewModel(
                 _uiState.value = _uiState.value.copy(statusNotice = err.message)
             }
         }
+    }
+
+    private suspend fun resolvePinnedPeerEd25519PubB64(
+        transportId: String,
+        endpointUrl: String,
+        localDeviceId: String,
+    ): String? {
+        val normalizedEndpoint = endpointUrl.trim().trimEnd('/')
+        val configs = runCatching { container.syncStateRepo.listTransportConfigs() }.getOrDefault(emptyList())
+        val matchingCfg = configs.firstOrNull { cfg ->
+            val obj = runCatching { json.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
+            val cfgUrl = obj?.get("endpointUrl")?.jsonPrimitive?.content?.trim()?.trimEnd('/')
+            cfgUrl == normalizedEndpoint
+        } ?: configs.firstOrNull { it.transportId == transportId }
+
+        val cfgObj = matchingCfg?.let { cfg ->
+            runCatching { json.parseToJsonElement(cfg.configJson).jsonObject }.getOrNull()
+        }
+        val directPub = cfgObj?.get("peerEd25519PubB64")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        if (directPub != null) return directPub
+
+        val activePeers = runCatching { container.syncStateRepo.listTrustedDevices() }.getOrDefault(emptyList())
+            .filter { it.status == "active" && it.deviceId != localDeviceId }
+        val serverDevId = cfgObj?.get("serverDeviceId")?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+        if (serverDevId != null) {
+            activePeers.firstOrNull { it.deviceId == serverDevId }?.ed25519PublicKeyB64?.let { return it }
+        }
+        return activePeers.singleOrNull()?.ed25519PublicKeyB64
     }
 
     fun refresh() {

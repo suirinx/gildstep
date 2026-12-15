@@ -8,6 +8,7 @@ import io.github.suirinx.gildstep.data.database.MarketCacheDbHelper
 import io.github.suirinx.gildstep.domain.ledger.IntradayOrdering
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.model.ActivityPageItem
 import io.github.suirinx.gildstep.model.AlertRuleRecord
 import io.github.suirinx.gildstep.model.CashCheckpointRecord
@@ -27,7 +28,9 @@ import io.github.suirinx.gildstep.model.QuoteHistoryRecord
 import io.github.suirinx.gildstep.model.QuoteSnapshotRecord
 import io.github.suirinx.gildstep.model.RebalanceTargetRecord
 import io.github.suirinx.gildstep.model.WatchlistItemRecord
+import io.github.suirinx.gildstep.sync.merge.MergeEvaluationState
 import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
+import io.github.suirinx.gildstep.sync.operations.stringField
 import io.github.suirinx.gildstep.sync.protocol.DeviceIdentityKeys
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
@@ -42,9 +45,12 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
 private data class SingleOpOutboxEnvelope(
@@ -494,6 +500,445 @@ class LedgerRepository(
         } finally {
             db.endTransaction()
         }
+    }
+
+    /**
+     * Deterministically and idempotently materializes applied remote/synced operations from
+     * `MergeEngine` into local SQLite ledger projection tables (`accounts`, `instruments`, `assets`,
+     * `ledger_events`, `position_entries`, `cash_entries`, `holdings_snapshots`) so Overview,
+     * Holdings, Ledger, and Returns immediately render synced multi-device holdings and cash.
+     */
+    fun materializeEvaluatedOperationsSync(
+        allOps: List<WireLedgerOperation>,
+        evaluation: MergeEvaluationState,
+    ) {
+        if (recoveryGuard.isWriteBlocked) return
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val opById = allOps.associateBy { it.operationId }
+        val orderedApplied = buildList {
+            val seen = linkedSetOf<String>()
+            for (id in evaluation.orderedOperationIds) {
+                if (id in evaluation.appliedOperationIds && seen.add(id)) {
+                    opById[id]?.let { add(it) }
+                }
+            }
+            for (op in allOps) {
+                if (op.operationId in evaluation.appliedOperationIds && seen.add(op.operationId)) {
+                    add(op)
+                }
+            }
+        }
+
+        var mutated = false
+        db.beginTransaction()
+        try {
+            accountRepo.ensureDefaultGroupsInTx(db, now)
+
+            // Pass 1: Structural account ops (ACCOUNT_CREATE / ACCOUNT_UPDATE / ACCOUNT_ARCHIVE)
+            for (op in orderedApplied) {
+                when (op.opType.uppercase()) {
+                    "ACCOUNT_CREATE", "ACCOUNT_UPDATE" -> {
+                        if (upsertSyncedAccountInTx(db, op, now)) mutated = true
+                    }
+                    "ACCOUNT_ARCHIVE" -> {
+                        val accId = op.payload.stringField("accountId") ?: op.entityId
+                        if (accId.isNotBlank()) {
+                            val cv = ContentValues().apply {
+                                put("archived", 1)
+                                put("updated_at", now)
+                            }
+                            if (db.update("accounts", cv, "id = ?", arrayOf(accId)) > 0) mutated = true
+                        }
+                    }
+                }
+            }
+
+            // Pass 2: Economic ops (idempotently skips any op already materialized by source_operation_id)
+            for (op in orderedApplied) {
+                val opType = op.opType.trim().uppercase()
+                if (opType !in MATERIALIZABLE_ECONOMIC_OP_TYPES) continue
+                if (eventExistsForSourceOpInTx(db, op.operationId)) continue
+
+                if (opType == "REVERSAL") {
+                    val targetEventId = op.payload.stringField("reversesEventId") ?: op.entityId
+                    val revEventId = op.entityId.takeIf { it.isNotBlank() && !eventIdExistsInTx(db, it) }
+                        ?: "evt-sync-rev-${op.operationId.take(12)}"
+                    val targetExists = targetEventId.isNotBlank() && eventIdExistsInTx(db, targetEventId)
+                    val revCv = ContentValues().apply {
+                        put("id", revEventId)
+                        put("source_operation_id", op.operationId)
+                        put("event_type", "REVERSAL")
+                        put("business_date", op.businessDate)
+                        put("intraday_sequence", op.intradaySequence)
+                        put("op_priority_rank", IntradayOrdering.priorityRank("REVERSAL"))
+                        put("operation_hash", op.operationHash)
+                        put("recorded_at_utc", op.recordedAtUtc)
+                        put("reverses_event_id", if (targetExists) targetEventId else null)
+                        put("batch_id", op.batchId)
+                        put("source", "sync")
+                        put("content_fingerprint", "rev|sync|$targetEventId|${op.operationId.take(8)}")
+                        put("note", op.payload.stringField("reason") ?: op.payload.stringField("note"))
+                        put("materialized_status", "active")
+                    }
+                    db.insertWithOnConflict("ledger_events", null, revCv, SQLiteDatabase.CONFLICT_IGNORE)
+                    if (targetExists) {
+                        val upd = ContentValues().apply { put("materialized_status", "reversed") }
+                        db.update("ledger_events", upd, "id = ?", arrayOf(targetEventId))
+                    }
+                    mutated = true
+                    continue
+                }
+
+                val accId = op.payload.stringField("accountId") ?: continue
+                val currencyRaw = op.payload.stringField("currency")?.trim()?.uppercase()
+                val currency = if (currencyRaw != null && currencyRaw in GildstepConstants.SUPPORTED_CURRENCIES) {
+                    currencyRaw
+                } else {
+                    readAccountInTx(db, accId)?.defaultCurrency ?: "CNY"
+                }
+
+                val account = readAccountInTx(db, accId) ?: ensureSyncedPlaceholderAccountInTx(
+                    db = db,
+                    accountId = accId,
+                    nameHint = op.payload.stringField("accountName"),
+                    currency = currency,
+                    now = now,
+                )
+
+                val qtyScaled = (op.payload.stringField("quantity") ?: op.payload.stringField("quantityDelta"))
+                    ?.let { (MoneyMath.parseScaledQty(it, allowNegative = true) as? MoneyParseResult.Ok)?.value }
+                    ?: 0L
+                val unitPriceScaled = op.payload.stringField("unitPrice")
+                    ?.let { (MoneyMath.parseScaledPrice(it) as? MoneyParseResult.Ok)?.value }
+                    ?: 0L
+                val parsedGross = (op.payload.stringField("grossAmount") ?: op.payload.stringField("amount"))
+                    ?.let { (MoneyMath.parseMinorUnits(it, currency, allowNegative = true) as? MoneyParseResult.Ok)?.value }
+                val resolvedGross = when {
+                    parsedGross != null && parsedGross != 0L -> parsedGross
+                    qtyScaled != 0L && unitPriceScaled > 0L ->
+                        MoneyMath.calcGrossMinor(kotlin.math.abs(qtyScaled), unitPriceScaled, currency)
+                    else -> parsedGross ?: 0L
+                }
+                val feeMinor = op.payload.stringField("fee")
+                    ?.let { (MoneyMath.parseMinorUnits(it, currency) as? MoneyParseResult.Ok)?.value }
+                    ?: 0L
+                val taxMinor = op.payload.stringField("tax")
+                    ?.let { (MoneyMath.parseMinorUnits(it, currency) as? MoneyParseResult.Ok)?.value }
+                    ?: 0L
+                val txFxRateMicros = op.payload.stringField("txFxRate")
+                    ?.let { (MoneyMath.parseFxMicros(it) as? MoneyParseResult.Ok)?.value }
+                    ?.takeIf { it > 0L }
+                    ?: MoneyMath.FX_SCALE
+                val splitRatioMicros = op.payload.stringField("splitRatio")
+                    ?.let { (MoneyMath.parseFxMicros(it) as? MoneyParseResult.Ok)?.value }
+                    ?.takeIf { it > 0L }
+                val note = op.payload.stringField("note") ?: op.payload.stringField("memo")
+                val settleCash = op.payload["settleCashAutomatically"]?.jsonPrimitive?.booleanOrNull ?: true
+
+                val resolvedInstrumentIdentity = resolveInstrumentFromRemotePayload(op.payload, currency)
+                val instrumentAsset = resolvedInstrumentIdentity?.let { identityRes ->
+                    val displayName = op.payload.stringField("assetName")
+                        ?: op.payload.stringField("name")
+                        ?: identityRes.displaySymbol
+                    val inst = accountRepo.upsertInstrumentInTx(
+                        db = db,
+                        resolved = identityRes,
+                        name = displayName,
+                        assetClass = identityRes.defaultAssetClass,
+                        now = now,
+                    )
+                    val asset = accountRepo.upsertAssetInTx(
+                        db = db,
+                        instrument = inst,
+                        account = account,
+                        name = displayName,
+                        assetClass = inst.assetClass,
+                        includeInInvestment = account.includeInInvestment && inst.assetClass !in setOf("real_estate", "liability"),
+                        trackingModeOverride = null,
+                        now = now,
+                    )
+                    inst to asset
+                }
+
+                val eventId = op.entityId.takeIf { it.isNotBlank() && !eventIdExistsInTx(db, it) }
+                    ?: "evt-sync-${op.operationId.take(12)}"
+                val fingerprint = buildContentFingerprint(
+                    accountId = account.id,
+                    businessDate = op.businessDate,
+                    eventType = opType,
+                    symbol = instrumentAsset?.first?.standardSymbol ?: "",
+                    quantityScaled = kotlin.math.abs(qtyScaled),
+                    unitPriceScaled = unitPriceScaled,
+                    grossAmountMinor = resolvedGross,
+                    currency = currency,
+                    feeMinor = feeMinor,
+                    taxMinor = taxMinor,
+                )
+                val evtCv = ContentValues().apply {
+                    put("id", eventId)
+                    put("source_operation_id", op.operationId)
+                    put("event_type", mapToLedgerEventType(opType))
+                    put("business_date", op.businessDate)
+                    put("intraday_sequence", op.intradaySequence)
+                    put("op_priority_rank", IntradayOrdering.priorityRank(opType))
+                    put("operation_hash", op.operationHash)
+                    put("recorded_at_utc", op.recordedAtUtc)
+                    put("batch_id", op.batchId)
+                    put("source", "sync")
+                    put("institution_code", op.payload.stringField("institutionCode"))
+                    put("external_account_ref", op.payload.stringField("externalAccountRef"))
+                    put("broker_order_id", op.payload.stringField("brokerOrderId") ?: op.payload.stringField("externalTxId"))
+                    put("content_fingerprint", fingerprint)
+                    put("note", note)
+                    put("materialized_status", "active")
+                }
+                db.insertOrThrow("ledger_events", null, evtCv)
+
+                val absGross = kotlin.math.abs(resolvedGross)
+                val baseAmount = MoneyMath.convertCurrencyMinor(absGross, currency, "CNY", txFxRateMicros) ?: absGross
+
+                if (instrumentAsset != null && opType in POSITION_OP_TYPES) {
+                    val (inst, asset) = instrumentAsset
+                    val signedQty = if (opType in setOf("SELL", "REDEMPTION")) {
+                        -kotlin.math.abs(qtyScaled)
+                    } else {
+                        kotlin.math.abs(qtyScaled)
+                    }
+                    val posCv = ContentValues().apply {
+                        put("id", "pos-sync-${op.operationId.take(12)}")
+                        put("event_id", eventId)
+                        put("asset_id", asset.id)
+                        put("instrument_id", inst.id)
+                        put("account_id", account.id)
+                        put("group_id_snapshot", account.groupId)
+                        put("include_in_investment_snapshot", if (asset.includeInInvestment) 1 else 0)
+                        put("quantity_delta_scaled", signedQty)
+                        put("unit_price_scaled", kotlin.math.abs(unitPriceScaled))
+                        put("gross_amount_minor", absGross)
+                        put("fee_minor", feeMinor)
+                        put("tax_minor", taxMinor)
+                        put("currency", currency)
+                        put("tx_fx_rate_micros", txFxRateMicros)
+                        put("base_amount_minor", baseAmount)
+                        put("split_ratio_micros", splitRatioMicros)
+                        put("pending_status", if (opType == "FUND_SUBSCRIBE_PENDING") "pending_confirm" else "settled")
+                    }
+                    db.insertOrThrow("position_entries", null, posCv)
+
+                    if (opType in setOf("OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT")) {
+                        val snapCv = ContentValues().apply {
+                            put("id", "hsnap-sync-${op.operationId.take(12)}")
+                            put("source_operation_id", op.operationId)
+                            put("event_id", eventId)
+                            put("account_id", account.id)
+                            put("asset_id", asset.id)
+                            put("instrument_id", inst.id)
+                            put("as_of_date", op.businessDate)
+                            put("quantity_scaled", kotlin.math.abs(qtyScaled))
+                            put("cost_basis_minor", absGross + feeMinor + taxMinor)
+                            put("market_value_minor", absGross)
+                            put("currency", currency)
+                            put("tx_fx_rate_micros", txFxRateMicros)
+                            put("is_opening_snapshot", 1)
+                            put("overlap_calibrated", 0)
+                            put("note", note)
+                            put("created_at", now)
+                            put("updated_at", now)
+                        }
+                        db.insertOrThrow("holdings_snapshots", null, snapCv)
+                    }
+                }
+
+                val cashDeltaAndRole = computeCashDeltaAndRole(opType, resolvedGross, feeMinor, taxMinor, settleCash)
+                if (cashDeltaAndRole != null) {
+                    val (cashDelta, entryRole) = cashDeltaAndRole
+                    val cashBase = MoneyMath.convertCurrencyMinor(cashDelta, currency, "CNY", txFxRateMicros) ?: cashDelta
+                    val cashCv = ContentValues().apply {
+                        put("id", "cash-sync-${op.operationId.take(12)}")
+                        put("event_id", eventId)
+                        put("account_id", account.id)
+                        put("group_id_snapshot", account.groupId)
+                        put("include_in_investment_snapshot", if (account.includeInInvestment) 1 else 0)
+                        put("currency", currency)
+                        put("amount_delta_minor", cashDelta)
+                        put("tx_fx_rate_micros", txFxRateMicros)
+                        put("base_amount_minor", cashBase)
+                        put("settlement_status", "settled")
+                        put("entry_role", entryRole)
+                    }
+                    db.insertOrThrow("cash_entries", null, cashCv)
+                }
+
+                mutated = true
+            }
+
+            // Pass 3: Propagate quarantine status & non-economic LWW field updates to materialized ledger_events
+            for (qOpId in evaluation.quarantinedOperationIds) {
+                val cv = ContentValues().apply { put("materialized_status", "quarantined") }
+                if (db.update("ledger_events", cv, "source_operation_id = ? AND materialized_status != 'quarantined'", arrayOf(qOpId)) > 0) {
+                    mutated = true
+                }
+            }
+            for ((entityId, fields) in evaluation.nonEconomicFieldsByEntity) {
+                val updatedNote = fields["note"] ?: fields["memo"] ?: continue
+                val cv = ContentValues().apply { put("note", updatedNote) }
+                if (db.update("ledger_events", cv, "id = ?", arrayOf(entityId)) > 0) {
+                    mutated = true
+                }
+            }
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+
+        if (mutated) {
+            notifyChanged()
+        }
+    }
+
+    private fun upsertSyncedAccountInTx(
+        db: SQLiteDatabase,
+        op: WireLedgerOperation,
+        now: String,
+    ): Boolean {
+        val accId = op.payload.stringField("accountId") ?: op.entityId
+        if (accId.isBlank()) return false
+        val existing = readAccountInTx(db, accId)
+        val name = op.payload.stringField("name")
+            ?: op.payload.stringField("accountName")
+            ?: existing?.name
+            ?: accId
+        val institution = op.payload.stringField("institution") ?: existing?.institution ?: ""
+        val accountType = (op.payload.stringField("accountType") ?: op.payload.stringField("type"))
+            ?.let { io.github.suirinx.gildstep.model.AccountType.fromDb(it) }
+            ?: existing?.accountType
+            ?: io.github.suirinx.gildstep.model.AccountType.BROKER
+        val rawCcy = (op.payload.stringField("defaultCurrency") ?: op.payload.stringField("currency"))?.trim()?.uppercase()
+        val defaultCurrency = if (rawCcy != null && rawCcy in GildstepConstants.SUPPORTED_CURRENCIES) {
+            rawCcy
+        } else {
+            existing?.defaultCurrency ?: "CNY"
+        }
+        val trackingMode = (op.payload.stringField("defaultTrackingMode") ?: op.payload.stringField("trackingMode"))
+            ?.let { io.github.suirinx.gildstep.model.TrackingMode.fromDb(it) }
+            ?: existing?.defaultTrackingMode
+            ?: io.github.suirinx.gildstep.model.TrackingMode.TRANSACTIONS_FULL
+        val includeInInvestment = op.payload["includeInInvestment"]?.jsonPrimitive?.booleanOrNull
+            ?: existing?.includeInInvestment
+            ?: (accountType != io.github.suirinx.gildstep.model.AccountType.CREDIT_CARD)
+        val isLiquidCash = op.payload["isLiquidCash"]?.jsonPrimitive?.booleanOrNull
+            ?: existing?.isLiquidCash
+            ?: (accountType in setOf(
+                io.github.suirinx.gildstep.model.AccountType.BANK,
+                io.github.suirinx.gildstep.model.AccountType.BROKER,
+                io.github.suirinx.gildstep.model.AccountType.CASH_WALLET,
+            ))
+        val archived = op.payload["archived"]?.jsonPrimitive?.booleanOrNull ?: existing?.archived ?: false
+        val notes = op.payload.stringField("notes") ?: op.payload.stringField("note") ?: existing?.notes
+        val groupId = if (includeInInvestment) {
+            AccountRepository.DEFAULT_INVESTMENT_GROUP_ID
+        } else {
+            AccountRepository.DEFAULT_NET_WORTH_GROUP_ID
+        }
+
+        val cv = ContentValues().apply {
+            put("id", accId)
+            put("name", name)
+            put("institution", institution)
+            put("account_type", accountType.dbValue)
+            put("default_currency", defaultCurrency)
+            put("default_tracking_mode", trackingMode.dbValue)
+            put("is_liquid_cash", if (isLiquidCash) 1 else 0)
+            put("include_in_investment", if (includeInInvestment) 1 else 0)
+            put("group_id", groupId)
+            put("notes", notes)
+            put("archived", if (archived) 1 else 0)
+            put("created_at", existing?.createdAt ?: op.recordedAtUtc.ifBlank { now })
+            put("updated_at", now)
+        }
+        if (existing == null) {
+            db.insertWithOnConflict("accounts", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        } else {
+            db.update("accounts", cv, "id = ?", arrayOf(accId))
+        }
+        return true
+    }
+
+    private fun ensureSyncedPlaceholderAccountInTx(
+        db: SQLiteDatabase,
+        accountId: String,
+        nameHint: String?,
+        currency: String,
+        now: String,
+    ): io.github.suirinx.gildstep.model.AccountRecord {
+        val displayName = nameHint?.trim()?.takeIf { it.isNotEmpty() } ?: accountId
+        val cv = ContentValues().apply {
+            put("id", accountId)
+            put("name", displayName)
+            put("institution", "")
+            put("account_type", io.github.suirinx.gildstep.model.AccountType.BROKER.dbValue)
+            put("default_currency", currency)
+            put("default_tracking_mode", io.github.suirinx.gildstep.model.TrackingMode.TRANSACTIONS_FULL.dbValue)
+            put("is_liquid_cash", 1)
+            put("include_in_investment", 1)
+            put("group_id", AccountRepository.DEFAULT_INVESTMENT_GROUP_ID)
+            put("notes", null as String?)
+            put("archived", 0)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        db.insertWithOnConflict("accounts", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        return readAccountInTx(db, accountId)!!
+    }
+
+    private fun eventExistsForSourceOpInTx(db: SQLiteDatabase, operationId: String): Boolean =
+        db.rawQuery("SELECT 1 FROM ledger_events WHERE source_operation_id = ? LIMIT 1", arrayOf(operationId)).use {
+            it.moveToFirst()
+        }
+
+    private fun eventIdExistsInTx(db: SQLiteDatabase, eventId: String): Boolean =
+        db.rawQuery("SELECT 1 FROM ledger_events WHERE id = ? LIMIT 1", arrayOf(eventId)).use {
+            it.moveToFirst()
+        }
+
+    private fun resolveInstrumentFromRemotePayload(
+        payload: JsonObject,
+        currency: String,
+    ): io.github.suirinx.gildstep.domain.money.InstrumentIdentity? {
+        val rawKey = payload.stringField("instrumentIdentityKey")
+            ?: payload.stringField("instrumentId")
+            ?: payload.stringField("symbol")
+            ?: return null
+        val trimmed = rawKey.trim()
+        if (trimmed.isEmpty()) return null
+
+        // Canonical 4-field identity key: "<MARKET>:<EXCHANGE>:<ASSET_TYPE>:<SYMBOL>" (e.g. "CN_A:BJ:stock:920001")
+        val colonParts = trimmed.split(':')
+        if (colonParts.size >= 4) {
+            val mkt = colonParts[0].trim().uppercase()
+            val assetType = colonParts[2].trim().lowercase().takeIf { it.isNotEmpty() }
+            val sym = colonParts.drop(3).joinToString(":").trim()
+            if (sym.isNotEmpty()) {
+                return InstrumentIdentityResolver.resolve(
+                    symbol = sym,
+                    market = mkt,
+                    assetType = assetType,
+                    currencyOverride = currency,
+                )
+            }
+        }
+
+        val explicitMarket = payload.stringField("market")?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedMarket = explicitMarket ?: inferMarketFromSymbol(trimmed)
+        val assetType = payload.stringField("assetType") ?: payload.stringField("assetClass")
+        return InstrumentIdentityResolver.resolve(
+            symbol = trimmed,
+            market = resolvedMarket,
+            assetType = assetType,
+            currencyOverride = currency,
+        )
     }
 
     private fun writeOperationInTx(
@@ -1826,10 +2271,11 @@ class LedgerRepository(
     private fun inferMarketFromSymbol(symbol: String): String {
         val s = symbol.trim().uppercase()
         return when {
-            Regex("^(?:51|52|56|58|15|16)\\d{4}$").matches(s) -> "CN_ETF"
-            Regex("^(?:60|68|00|30|920|83|87|43)\\d{3,4}$").matches(s) && s.length == 6 -> "CN_A"
+            Regex("^(?:51|52|56|58|15|16)\\d{4}(?:\\.(?:SH|SZ|SS))?$").matches(s) -> "CN_ETF"
+            Regex("^(?:60|68|00|30|920|83|87|43)\\d{3,4}(?:\\.(?:SH|SZ|SS|BJ))?$").matches(s) -> "CN_A"
+            s.endsWith(".SH") || s.endsWith(".SZ") || s.endsWith(".SS") || s.endsWith(".BJ") -> "CN_A"
             Regex("^0\\d{4}$").matches(s) || s.endsWith(".HK") -> "HK"
-            s.endsWith(".T") -> "JP"
+            s.endsWith(".T") || s.endsWith(".JP") -> "JP"
             s.endsWith(".KS") || s.endsWith(".KQ") -> "KR"
             s.contains("AU99") -> "GOLD_CN"
             s.startsWith("XAU") -> "GOLD_INTL"
@@ -1842,6 +2288,15 @@ class LedgerRepository(
             "BUY", "SELL", "DIVIDEND", "INTEREST", "DRIP", "SPLIT", "CORPORATE_ACTION",
             "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT", "LEGACY_MATCHED",
             "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REDEMPTION",
+        )
+
+        private val MATERIALIZABLE_ECONOMIC_OP_TYPES = setOf(
+            "BUY", "SELL", "DIVIDEND", "INTEREST", "DIVIDEND_TAX_ADJUSTMENT", "DRIP", "FEE",
+            "SPLIT", "CORPORATE_ACTION", "TRANSFER_INTERNAL", "TRANSFER_EXTERNAL",
+            "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT", "LEGACY_MATCHED",
+            "DEPOSIT", "WITHDRAW", "CONTRIBUTION", "REDEMPTION", "VALUATION",
+            "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REPAYMENT", "CALIBRATION",
+            "ADJUSTMENT", "REVERSAL",
         )
 
         private val RNG = SecureRandom()

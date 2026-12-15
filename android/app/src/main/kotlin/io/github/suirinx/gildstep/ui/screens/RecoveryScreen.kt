@@ -56,6 +56,8 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.VaultBootState
 import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedRecoveryReason
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import java.io.File
 import java.util.UUID
@@ -76,6 +78,7 @@ fun RecoveryScreen(
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isZh = isChineseLocale()
 
     var statusNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var showArchiveConfirmDialog by rememberSaveable { mutableStateOf(false) }
@@ -94,7 +97,7 @@ fun RecoveryScreen(
                 recoveryGuard.restoreFromVerifiedStagingFile(tmp)
                 onRecoveredOrReset()
             } catch (e: Exception) {
-                statusNotice = e.message ?: "Restore verification failed"
+                statusNotice = e.message ?: if (isZh) "备份文件校验未通过" else "Backup file verification failed"
             } finally {
                 tmp.delete()
             }
@@ -141,7 +144,7 @@ fun RecoveryScreen(
                         color = colors.inkPrimary,
                     )
                     Text(
-                        text = corruptedState.reasonCode,
+                        text = localizedRecoveryReason(corruptedState.reasonCode, isZh),
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.statusWarn,
                     )
@@ -168,7 +171,11 @@ fun RecoveryScreen(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = corruptedState.detailMessage,
+                    text = if (isZh) {
+                        "建议先导出原始诊断副本或从已有备份恢复；切勿强行覆盖原始数据。"
+                    } else {
+                        "Export a diagnostic copy or restore from a verified backup first; original files remain untouched."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkMuted,
                 )
@@ -180,7 +187,11 @@ fun RecoveryScreen(
                         runCatching {
                             val exportDir = File(context.filesDir, "diagnostics/export-${System.currentTimeMillis()}")
                             val files = recoveryGuard.exportDiagnosticCopy(exportDir)
-                            "Exported ${files.size} diagnostic file(s) to ${exportDir.name}"
+                            if (isZh) {
+                                "已导出 ${files.size} 份只读诊断文件至 ${exportDir.name}"
+                            } else {
+                                "Exported ${files.size} diagnostic file(s) to ${exportDir.name}"
+                            }
                         }.onSuccess { msg -> statusNotice = msg }
                             .onFailure { err -> statusNotice = err.message }
                     }

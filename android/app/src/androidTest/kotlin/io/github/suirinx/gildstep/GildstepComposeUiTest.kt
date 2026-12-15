@@ -24,6 +24,7 @@ import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
+import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -34,12 +35,30 @@ class GildstepComposeUiTest {
     @get:Rule
     val composeRule = createAndroidComposeRule<ComponentActivity>()
 
+    private val createdContainers = mutableListOf<GildstepAppContainer>()
+    private val createdDbNames = mutableListOf<String>()
+
+    @After
+    fun tearDown() {
+        val ctx = composeRule.activity.applicationContext
+        for (c in createdContainers) {
+            runCatching { c.close() }
+        }
+        createdContainers.clear()
+        for (name in createdDbNames) {
+            runCatching { ctx.deleteDatabase(name) }
+        }
+        createdDbNames.clear()
+    }
+
     private fun createIsolatedContainer(
         corruptOrOrphanWal: Boolean = false,
         prepopulateCanary: Boolean = false,
     ): GildstepAppContainer {
         val dbName = "ui_test_${UUID.randomUUID().toString().take(8)}.db"
         val cacheName = "ui_cache_$dbName"
+        createdDbNames += dbName
+        createdDbNames += cacheName
         val dbDir = File(composeRule.activity.cacheDir, "ui-db-${UUID.randomUUID()}").apply { mkdirs() }
         if (corruptOrOrphanWal) {
             File(dbDir, "$dbName-wal").writeText("orphan-wal-data-preserve")
@@ -52,6 +71,7 @@ class GildstepComposeUiTest {
             secretCipher = InMemorySecretCipher(),
             pinStorageOverride = InMemoryPinEnvelopeStorage(),
         )
+        createdContainers += container
         runBlocking {
             if (prepopulateCanary) {
                 container.ledgerRepo.initializeFreshVaultIdentity()
@@ -87,17 +107,17 @@ class GildstepComposeUiTest {
         composeRule.onNodeWithTag("screen_onboarding").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_onboard_create_new").performScrollTo().performClick()
 
-        // Step 2: 5 smart-default preferences
-        composeRule.waitUntil(3_000L) {
-            runCatching { composeRule.onNodeWithTag("btn_onboard_step2_next").assertIsDisplayed(); true }.getOrDefault(false)
+        // Step 2: 5 smart-default preferences (wait for node to enter tree, then scroll into view)
+        composeRule.waitUntil(5_000L) {
+            runCatching { composeRule.onNodeWithTag("btn_onboard_step2_next").assertExists(); true }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("btn_onboard_step2_next").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_onboard_step2_next").performScrollTo().assertIsDisplayed().performClick()
 
         // Step 3: Skip directly into empty dashboard
-        composeRule.waitUntil(3_000L) {
-            runCatching { composeRule.onNodeWithTag("btn_onboard_skip").assertIsDisplayed(); true }.getOrDefault(false)
+        composeRule.waitUntil(5_000L) {
+            runCatching { composeRule.onNodeWithTag("btn_onboard_skip").assertExists(); true }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("btn_onboard_skip").performScrollTo().performClick()
+        composeRule.onNodeWithTag("btn_onboard_skip").performScrollTo().assertIsDisplayed().performClick()
 
         // Verify all 5 labeled tabs navigate cleanly
         composeRule.waitUntil(3_000L) {

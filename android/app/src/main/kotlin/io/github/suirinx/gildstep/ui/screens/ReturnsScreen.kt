@@ -31,6 +31,8 @@ import io.github.suirinx.gildstep.ui.components.ReturnAttributionWaterfallCard
 import io.github.suirinx.gildstep.ui.components.ReturnCalendarSection
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedAttributionBucket
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.ReturnsViewModel
@@ -42,6 +44,7 @@ fun ReturnsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
 
     LazyColumn(
         modifier = Modifier
@@ -120,7 +123,11 @@ fun ReturnsScreen(
                 if (xirrHidden != null) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = xirrHidden.explanationEn ?: xirrHidden.explanationZh.orEmpty(),
+                        text = if (isZh) {
+                            xirrHidden.explanationZh ?: xirrHidden.explanationEn.orEmpty()
+                        } else {
+                            xirrHidden.explanationEn ?: xirrHidden.explanationZh.orEmpty()
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkMuted,
                     )
@@ -144,18 +151,23 @@ fun ReturnsScreen(
             state.selectedDrilldownBucketKey?.let { selectedKey ->
                 val bucket = wf.buckets.firstOrNull { it.key == selectedKey }
                 if (bucket != null) {
+                    val count = bucket.drilldownEventIds.size
                     item {
                         SectionCard(
-                            title = selectedKey.replace('_', ' ').uppercase(),
-                            subtitle = "${bucket.drilldownEventIds.size} linked ledger event(s)",
+                            title = localizedAttributionBucket(selectedKey, isZh),
+                            subtitle = if (isZh) "关联 $count 笔账本流水" else "$count linked ledger record(s)",
                         ) {
                             Text(
-                                text = if (bucket.drilldownEventIds.isEmpty()) {
-                                    "No contributing events in this bucket yet."
+                                text = if (count == 0) {
+                                    if (isZh) "该收益分项暂无关联流水。" else "No contributing entries in this bucket yet."
                                 } else {
-                                    bucket.drilldownEventIds.take(6).joinToString(" · ")
+                                    if (isZh) {
+                                        "共包含 $count 笔相关记录，可在“流水”页按类型或日期查看明细。"
+                                    } else {
+                                        "$count related entries contribute to this bucket. View full details in the Ledger tab."
+                                    }
                                 },
-                                style = GildstepType.tabularLabel,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkSecondary,
                             )
                         }

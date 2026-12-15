@@ -65,6 +65,7 @@ data class LocalBackupReceipt(
 class CorruptionRecoveryGuard(
     private val context: Context,
     private val dbName: String = GildstepConstants.LEDGER_DB_NAME,
+    private val cacheDbName: String = GildstepConstants.MARKET_CACHE_DB_NAME,
     private val databaseDirOverride: File? = null,
     private val appFilesDirOverride: File? = null,
     private val cacheDirOverride: File? = null,
@@ -369,12 +370,15 @@ class CorruptionRecoveryGuard(
         val traces = mutableListOf<File>()
         if (dbDir.isDirectory) {
             val files = dbDir.listFiles() ?: emptyArray()
+            val dbBase = dbName.removeSuffix(".db")
             for (file in files) {
                 val name = file.name
-                // Ignore strictly unrelated Android system WorkManager DBs and our rebuildable market cache
-                if (name.startsWith(GildstepConstants.MARKET_CACHE_DB_NAME) ||
+                // Ignore strictly unrelated Android/SDK DBs and our rebuildable market cache
+                if (name.startsWith(cacheDbName) ||
+                    name.startsWith(GildstepConstants.MARKET_CACHE_DB_NAME) ||
                     name.startsWith("androidx.work.") ||
-                    name.startsWith("google_app_measurement")
+                    name.startsWith("google_app_measurement") ||
+                    name.startsWith("com.google.android.datatransport")
                 ) {
                     continue
                 }
@@ -382,14 +386,15 @@ class CorruptionRecoveryGuard(
                     name == "$dbName-wal" ||
                     name == "$dbName-shm" ||
                     name == "$dbName-journal" ||
-                    name.startsWith(dbName) ||
+                    name.startsWith("$dbName.") ||
+                    name.startsWith("$dbName-") ||
+                    (dbBase.isNotEmpty() && name.startsWith("${dbBase}_")) ||
+                    (dbName == GildstepConstants.LEDGER_DB_NAME && name.startsWith("gildstep_ledger")) ||
                     name.endsWith(".gsop") ||
+                    name.endsWith(".gsbackup") ||
                     name.endsWith(".gsbackup.staging") ||
-                    name.startsWith("recovery-") ||
-                    name.endsWith(".db") ||
-                    name.endsWith(".db-wal") ||
-                    name.endsWith(".db-shm") ||
-                    name.endsWith(".sqlite")
+                    name.endsWith(".sqlite.bak") ||
+                    name.startsWith("recovery-")
                 if (isLedgerTrace) {
                     traces += file
                 }

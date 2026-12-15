@@ -27,6 +27,10 @@ import io.github.suirinx.gildstep.model.QuoteHistoryRecord
 import io.github.suirinx.gildstep.model.QuoteSnapshotRecord
 import io.github.suirinx.gildstep.model.RebalanceTargetRecord
 import io.github.suirinx.gildstep.model.WatchlistItemRecord
+import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
+import io.github.suirinx.gildstep.sync.protocol.DeviceIdentityKeys
+import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
+import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
@@ -36,6 +40,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+
+@Serializable
+private data class SingleOpOutboxEnvelope(
+    val operations: List<WireLedgerOperation>,
+)
 
 data class RecordEconomicEventInput(
     val accountId: String,
@@ -87,7 +101,34 @@ class LedgerRepository(
     private val accountRepo: AccountRepository,
     private val recoveryGuard: CorruptionRecoveryGuard,
     private val outboxEncryptor: ((ByteArray) -> ByteArray)? = null,
+    private val identityProvider: (() -> DeviceIdentityKeys)? = null,
+    private val keyManagerProvider: ((String) -> VaultKeyManager)? = null,
+    private val localDisplayName: String = "Android Device",
 ) {
+    private val json = Json {
+        encodeDefaults = true
+        ignoreUnknownKeys = true
+    }
+
+    private val fallbackIdentity: DeviceIdentityKeys by lazy {
+        SyncCrypto.generateDeviceIdentityKeys()
+    }
+
+    private val fallbackKeyManagers = LinkedHashMap<String, VaultKeyManager>()
+
+    private fun resolveIdentity(): DeviceIdentityKeys =
+        identityProvider?.invoke() ?: fallbackIdentity
+
+    @Synchronized
+    private fun resolveKeyManager(ledgerId: String): VaultKeyManager {
+        keyManagerProvider?.let { return it(ledgerId) }
+        return fallbackKeyManagers.getOrPut(ledgerId) {
+            VaultKeyManager(ledgerId).apply {
+                setMasterKey(1, SyncCrypto.randomBytes(32), makeActive = true)
+            }
+        }
+    }
+
     private val _revisionFlow = MutableStateFlow(0L)
     val revisionFlow: StateFlow<Long> = _revisionFlow.asStateFlow()
 
@@ -96,18 +137,21 @@ class LedgerRepository(
     }
 
     /**
-     * Initializes local vault identity metadata (`ledger_id`, `local_actor_id`, `local_actor_epoch=1`)
-     * inside `app_meta` without creating ANY demo accounts or fake assets.
+     * Initializes local vault identity metadata (`ledger_id`, `local_actor_id` = Ed25519 deviceId,
+     * `local_actor_epoch=1`) inside `app_meta` and registers this device in `trusted_devices`
+     * without creating ANY demo accounts or fake assets.
      */
     suspend fun initializeFreshVaultIdentity(): String = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         accountRepo.ensureDefaultGroups()
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
+        val identity = resolveIdentity()
         val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
-        getOrCreateMeta(db, "local_actor_id", now) { randomHex(32) }
+        setMetaInTx(db, "local_actor_id", identity.deviceId, now)
         getOrCreateMeta(db, "local_actor_epoch", now) { "1" }
         getOrCreateMeta(db, "active_key_epoch", now) { "1" }
+        ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch = 1, now = now)
         notifyChanged()
         ledgerId
     }
@@ -120,7 +164,8 @@ class LedgerRepository(
     }
 
     /**
-     * Commits a single economic operation and projects all materialized ledger tables atomically.
+     * Commits a single economic operation and projects all materialized ledger tables atomically,
+     * signing with local Ed25519 [DeviceIdentityKeys] and encrypting the `sync_outbox` packet via `GSOP1`.
      * Supports an optional [simulateCrashBeforeCommit] hook for durability rollback tests.
      */
     suspend fun writeOperationAndProject(
@@ -128,239 +173,30 @@ class LedgerRepository(
         simulateCrashBeforeCommit: Boolean = false,
     ): CommittedOperationReceipt = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
-        val account = accountRepo.getAccountById(input.accountId)
-            ?: throw IllegalArgumentException("Unknown account: ${input.accountId}")
-
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
-        val opType = input.eventType.trim().uppercase()
+        val identity = resolveIdentity()
 
         db.beginTransaction()
         try {
             val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
-            val actorId = getOrCreateMeta(db, "local_actor_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
             val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
-            val keyEpoch = getOrCreateMeta(db, "active_key_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                .coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
 
-            val (prevSeq, prevHash) = readActorHeadInTx(db, actorId, actorEpoch)
-            val nextSeq = prevSeq + 1L
-            val opId = UUID.randomUUID().toString()
-            val eventId = "evt-${UUID.randomUUID().toString().take(12)}"
-            val hlc = "$now-0000-${actorId.take(8)}"
-
-            val resolvedGross = if (input.grossAmountMinor > 0L) {
-                input.grossAmountMinor
-            } else if (input.quantityScaled > 0L && input.unitPriceScaled > 0L) {
-                MoneyMath.calcGrossMinor(input.quantityScaled, input.unitPriceScaled, input.currency)
-            } else {
-                0L
-            }
-
-            // Resolve instrument & asset when symbol is provided
-            val instrumentAsset = if (!input.symbol.isNullOrBlank()) {
-                val mkt = input.market?.takeIf { it.isNotBlank() } ?: inferMarketFromSymbol(input.symbol)
-                val identity = InstrumentIdentityResolver.resolve(
-                    symbol = input.symbol,
-                    market = mkt,
-                    assetType = input.assetType,
-                    currencyOverride = input.currency,
-                )
-                val inst = accountRepo.upsertInstrumentInTx(
-                    db = db,
-                    resolved = identity,
-                    name = input.assetName?.takeIf { it.isNotBlank() } ?: identity.displaySymbol,
-                    assetClass = identity.defaultAssetClass,
-                    now = now,
-                )
-                val asset = accountRepo.upsertAssetInTx(
-                    db = db,
-                    instrument = inst,
-                    account = account,
-                    name = input.assetName?.takeIf { it.isNotBlank() } ?: inst.name,
-                    assetClass = inst.assetClass,
-                    includeInInvestment = account.includeInInvestment && inst.assetClass !in setOf("real_estate", "liability"),
-                    trackingModeOverride = null,
-                    now = now,
-                )
-                inst to asset
-            } else {
-                null
-            }
-
-            val payloadCanonical = buildCanonicalOpPayload(
-                accountId = account.id,
-                opType = opType,
-                businessDate = input.businessDate,
-                currency = input.currency,
-                instrumentKey = instrumentAsset?.first?.identityKey,
-                quantityScaled = input.quantityScaled,
-                unitPriceScaled = input.unitPriceScaled,
-                grossAmountMinor = resolvedGross,
-                feeMinor = input.feeMinor,
-                taxMinor = input.taxMinor,
-                txFxRateMicros = input.txFxRateMicros,
-                note = input.note,
+            val receipt = writeOperationInTx(
+                db = db,
+                input = input,
+                ledgerId = ledgerId,
+                identity = identity,
+                keyManager = keyManager,
+                actorEpoch = actorEpoch,
+                keyEpoch = keyEpoch,
+                now = now,
             )
-
-            val hashInput = "$ledgerId|$actorId|$actorEpoch|$nextSeq|$prevHash|$opType|${input.businessDate}|$payloadCanonical"
-            val opHash = sha256Hex(hashInput.toByteArray(Charsets.UTF_8))
-
-            // 1. Insert immutable ledger_operations row
-            val opCv = ContentValues().apply {
-                put("operation_id", opId)
-                put("protocol_version", GildstepConstants.SYNC_PROTOCOL_VERSION)
-                put("ledger_id", ledgerId)
-                put("key_epoch", keyEpoch)
-                put("actor_id", actorId)
-                put("actor_epoch", actorEpoch)
-                put("actor_seq", nextSeq)
-                put("dependencies_json", "{}")
-                put("hlc", hlc)
-                put("batch_id", input.batchId)
-                put("batch_size", input.batchSize)
-                put("batch_index", input.batchIndex)
-                put("business_date", input.businessDate)
-                put("intraday_sequence", input.intradaySequence)
-                put("rules_version", GildstepConstants.RULES_VERSION)
-                put("op_type", opType)
-                put("entity_type", "ledger_event")
-                put("entity_id", eventId)
-                put("payload_json", payloadCanonical)
-                put("recorded_at_utc", now)
-                put("previous_hash", prevHash)
-                put("operation_hash", opHash)
-                put("actor_signature_b64", "local-pending-sig")
-                put("apply_status", "applied")
-            }
-            db.insertOrThrow("ledger_operations", null, opCv)
-
-            // 2. Materialize ledger_events
-            val fingerprint = buildContentFingerprint(
-                accountId = account.id,
-                businessDate = input.businessDate,
-                eventType = opType,
-                symbol = instrumentAsset?.first?.standardSymbol ?: "",
-                quantityScaled = input.quantityScaled,
-                unitPriceScaled = input.unitPriceScaled,
-                grossAmountMinor = resolvedGross,
-                currency = input.currency,
-                feeMinor = input.feeMinor,
-                taxMinor = input.taxMinor,
-            )
-            val evtCv = ContentValues().apply {
-                put("id", eventId)
-                put("source_operation_id", opId)
-                put("event_type", mapToLedgerEventType(opType))
-                put("business_date", input.businessDate)
-                put("intraday_sequence", input.intradaySequence)
-                put("op_priority_rank", IntradayOrdering.priorityRank(opType))
-                put("operation_hash", opHash)
-                put("recorded_at_utc", now)
-                put("batch_id", input.batchId)
-                put("source", input.source)
-                put("institution_code", input.institutionCode)
-                put("external_account_ref", input.externalAccountRef)
-                put("broker_order_id", input.brokerOrderId)
-                put("content_fingerprint", fingerprint)
-                put("note", input.note)
-                put("materialized_status", "active")
-            }
-            db.insertOrThrow("ledger_events", null, evtCv)
-
-            // 3. Materialize position_entries & holdings_snapshots when applicable
-            val baseAmount = MoneyMath.convertCurrencyMinor(resolvedGross, input.currency, "CNY", input.txFxRateMicros)
-                ?: resolvedGross
-
-            if (instrumentAsset != null && opType in POSITION_OP_TYPES) {
-                val (inst, asset) = instrumentAsset
-                val signedQty = if (opType in setOf("SELL", "REDEMPTION")) -kotlin.math.abs(input.quantityScaled) else kotlin.math.abs(input.quantityScaled)
-                val posCv = ContentValues().apply {
-                    put("id", "pos-${UUID.randomUUID().toString().take(12)}")
-                    put("event_id", eventId)
-                    put("asset_id", asset.id)
-                    put("instrument_id", inst.id)
-                    put("account_id", account.id)
-                    put("group_id_snapshot", account.groupId)
-                    put("include_in_investment_snapshot", if (asset.includeInInvestment) 1 else 0)
-                    put("quantity_delta_scaled", signedQty)
-                    put("unit_price_scaled", kotlin.math.abs(input.unitPriceScaled))
-                    put("gross_amount_minor", resolvedGross)
-                    put("fee_minor", input.feeMinor)
-                    put("tax_minor", input.taxMinor)
-                    put("currency", input.currency)
-                    put("tx_fx_rate_micros", input.txFxRateMicros)
-                    put("base_amount_minor", baseAmount)
-                    put("split_ratio_micros", input.splitRatioMicros)
-                    put("pending_status", if (opType == "FUND_SUBSCRIBE_PENDING") "pending_confirm" else "settled")
-                }
-                db.insertOrThrow("position_entries", null, posCv)
-
-                if (opType in setOf("OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT")) {
-                    val snapCv = ContentValues().apply {
-                        put("id", "hsnap-${UUID.randomUUID().toString().take(12)}")
-                        put("source_operation_id", opId)
-                        put("event_id", eventId)
-                        put("account_id", account.id)
-                        put("asset_id", asset.id)
-                        put("instrument_id", inst.id)
-                        put("as_of_date", input.businessDate)
-                        put("quantity_scaled", kotlin.math.abs(input.quantityScaled))
-                        put("cost_basis_minor", resolvedGross + input.feeMinor + input.taxMinor)
-                        put("market_value_minor", resolvedGross)
-                        put("currency", input.currency)
-                        put("tx_fx_rate_micros", input.txFxRateMicros)
-                        put("is_opening_snapshot", 1)
-                        put("overlap_calibrated", 0)
-                        put("note", input.note)
-                        put("created_at", now)
-                        put("updated_at", now)
-                    }
-                    db.insertOrThrow("holdings_snapshots", null, snapCv)
-                }
-            }
-
-            // 4. Materialize cash_entries
-            val cashDeltaAndRole = computeCashDeltaAndRole(opType, resolvedGross, input.feeMinor, input.taxMinor, input.settleCashAutomatically)
-            if (cashDeltaAndRole != null) {
-                val (cashDelta, entryRole) = cashDeltaAndRole
-                val cashBase = MoneyMath.convertCurrencyMinor(cashDelta, input.currency, "CNY", input.txFxRateMicros)
-                    ?: cashDelta
-                val cashCv = ContentValues().apply {
-                    put("id", "cash-${UUID.randomUUID().toString().take(12)}")
-                    put("event_id", eventId)
-                    put("account_id", account.id)
-                    put("group_id_snapshot", account.groupId)
-                    put("include_in_investment_snapshot", if (account.includeInInvestment) 1 else 0)
-                    put("currency", input.currency)
-                    put("amount_delta_minor", cashDelta)
-                    put("tx_fx_rate_micros", input.txFxRateMicros)
-                    put("base_amount_minor", cashBase)
-                    put("settlement_status", "settled")
-                    put("entry_role", entryRole)
-                }
-                db.insertOrThrow("cash_entries", null, cashCv)
-            }
-
-            // 5. Enqueue encrypted sync_outbox packet (NEVER plaintext on disk when encryptor attached!)
-            val rawOutboxPayload = payloadCanonical.toByteArray(Charsets.UTF_8)
-            val blobBytes = outboxEncryptor?.invoke(rawOutboxPayload) ?: run {
-                // Opaque hashed envelope placeholder until SyncCrypto (Task 12) wraps with GSOP1 key
-                ("GSOP1-PENDING:" + opHash).toByteArray(Charsets.UTF_8)
-            }
-            val outboxCv = ContentValues().apply {
-                put("id", "out-${UUID.randomUUID().toString().take(12)}")
-                put("operation_id", opId)
-                put("batch_id", input.batchId)
-                put("key_epoch", keyEpoch)
-                put("packet_hash", sha256Hex(blobBytes))
-                put("encrypted_blob", blobBytes)
-                put("byte_length", blobBytes.size)
-                put("state", "queued")
-                put("retry_count", 0)
-                put("created_at", now)
-                put("updated_at", now)
-            }
-            db.insertOrThrow("sync_outbox", null, outboxCv)
 
             if (simulateCrashBeforeCommit) {
                 throw RuntimeException("Simulated process crash prior to SQLite WAL commit")
@@ -368,19 +204,133 @@ class LedgerRepository(
 
             db.setTransactionSuccessful()
             notifyChanged()
-            CommittedOperationReceipt(
-                operationId = opId,
-                eventId = eventId,
-                operationHash = opHash,
-                actorSeq = nextSeq,
-            )
+            receipt
         } finally {
             db.endTransaction()
         }
     }
 
     /**
-     * Records an atomic two-legged cross-account transfer sharing one `batchId` inside a single SQLite transaction.
+     * Atomically commits a backfilled historical trade AND calibrates the overlapping opening snapshot
+     * (`holdings_snapshots`, `position_entries`, plus signed `CALIBRATION` operation + `GSOP1` outbox)
+     * inside ONE SQLite WAL transaction so shares are NEVER double-counted (Review Focus #4).
+     */
+    suspend fun writeBackfillWithOverlapCalibration(
+        input: RecordEconomicEventInput,
+        overlappingSnapshot: HoldingsSnapshotRecord,
+        calibratedResidualQtyScaled: Long,
+        calibratedResidualCostMinor: Long?,
+    ): CommittedOperationReceipt = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        require(calibratedResidualQtyScaled >= 0L) { "Calibrated residual snapshot quantity cannot be negative" }
+
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
+
+        db.beginTransaction()
+        try {
+            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
+            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                .coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+            // 1. Write the backfilled trade operation & projections
+            val tradeReceipt = writeOperationInTx(
+                db = db,
+                input = input,
+                ledgerId = ledgerId,
+                identity = identity,
+                keyManager = keyManager,
+                actorEpoch = actorEpoch,
+                keyEpoch = keyEpoch,
+                now = now,
+            )
+
+            // 2. Calibrate the overlapping opening snapshot in holdings_snapshots + position_entries
+            val safeResidualCost = (calibratedResidualCostMinor ?: 0L).coerceAtLeast(0L)
+            val snapUpd = ContentValues().apply {
+                put("quantity_scaled", calibratedResidualQtyScaled)
+                put("cost_basis_minor", safeResidualCost)
+                put("market_value_minor", safeResidualCost)
+                put("overlap_calibrated", 1)
+                put("updated_at", now)
+            }
+            db.update("holdings_snapshots", snapUpd, "id = ?", arrayOf(overlappingSnapshot.id))
+
+            val snapEventId = overlappingSnapshot.eventId
+            if (!snapEventId.isNullOrBlank()) {
+                if (calibratedResidualQtyScaled == 0L) {
+                    val evtUpd = ContentValues().apply { put("materialized_status", "reversed") }
+                    db.update("ledger_events", evtUpd, "id = ?", arrayOf(snapEventId))
+                } else {
+                    val unitPriceResidual = if (safeResidualCost > 0L) {
+                        MoneyMath.calcAvgUnitPriceScaled(safeResidualCost, calibratedResidualQtyScaled, overlappingSnapshot.currency)
+                    } else {
+                        0L
+                    }
+                    val residualBase = MoneyMath.convertCurrencyMinor(
+                        safeResidualCost,
+                        overlappingSnapshot.currency,
+                        "CNY",
+                        overlappingSnapshot.txFxRateMicros,
+                    ) ?: safeResidualCost
+                    val posUpd = ContentValues().apply {
+                        put("quantity_delta_scaled", calibratedResidualQtyScaled)
+                        put("unit_price_scaled", unitPriceResidual)
+                        put("gross_amount_minor", safeResidualCost)
+                        put("fee_minor", 0L)
+                        put("tax_minor", 0L)
+                        put("base_amount_minor", residualBase)
+                    }
+                    db.update("position_entries", posUpd, "event_id = ?", arrayOf(snapEventId))
+                }
+            }
+
+            // 3. Record a signed CALIBRATION audit operation into ledger_operations + GSOP1 sync_outbox
+            val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
+            val calSeq = prevSeq + 1L
+            val calOpId = UUID.randomUUID().toString()
+            val calPayloadObj = buildJsonObject {
+                put("accountId", JsonPrimitive(overlappingSnapshot.accountId))
+                put("backfillOperationId", JsonPrimitive(tradeReceipt.operationId))
+                put("calibratedResidualCost", JsonPrimitive(MoneyMath.formatCanonicalMinor(safeResidualCost, overlappingSnapshot.currency)))
+                put("calibratedResidualQuantity", JsonPrimitive(MoneyMath.formatCanonicalQty(calibratedResidualQtyScaled)))
+                put("currency", JsonPrimitive(overlappingSnapshot.currency))
+                put("snapshotId", JsonPrimitive(overlappingSnapshot.id))
+                if (!snapEventId.isNullOrBlank()) put("targetEventId", JsonPrimitive(snapEventId))
+            }
+            val signedCalOp = buildSignedWireOperation(
+                opId = calOpId,
+                ledgerId = ledgerId,
+                keyEpoch = keyEpoch,
+                identity = identity,
+                actorEpoch = actorEpoch,
+                actorSeq = calSeq,
+                businessDate = overlappingSnapshot.asOfDate,
+                opType = "CALIBRATION",
+                entityType = "holdings_snapshot",
+                entityId = overlappingSnapshot.id,
+                payloadObj = calPayloadObj,
+                recordedAtUtc = now,
+                previousHash = prevHash,
+            )
+            insertWireOperationAndOutboxInTx(db, signedCalOp, keyManager, now)
+
+            db.setTransactionSuccessful()
+            notifyChanged()
+            tradeReceipt
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Records an atomic two-legged cross-account transfer sharing one `batchId` inside ONE SINGLE
+     * SQLite WAL transaction (Gate #05 & Gate #11).
      */
     suspend fun recordAtomicTransfer(
         fromAccountId: String,
@@ -392,46 +342,89 @@ class LedgerRepository(
         toAmountMinor: Long = fromAmountMinor,
         feeMinor: Long = 0L,
         note: String? = null,
+        simulateCrashOnSecondLeg: Boolean = false,
     ): String = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
         val batchId = UUID.randomUUID().toString()
-        writeOperationAndProject(
-            RecordEconomicEventInput(
-                accountId = fromAccountId,
-                eventType = "TRANSFER_INTERNAL",
-                businessDate = businessDate,
-                currency = fromCurrency,
-                grossAmountMinor = -kotlin.math.abs(fromAmountMinor),
-                feeMinor = feeMinor,
-                note = note,
-                batchId = batchId,
-                batchSize = 2,
-                batchIndex = 0,
-            ),
-        )
-        writeOperationAndProject(
-            RecordEconomicEventInput(
-                accountId = toAccountId,
-                eventType = "TRANSFER_INTERNAL",
-                businessDate = businessDate,
-                currency = toCurrency,
-                grossAmountMinor = kotlin.math.abs(toAmountMinor),
-                note = note,
-                batchId = batchId,
-                batchSize = 2,
-                batchIndex = 1,
-            ),
-        )
-        batchId
+
+        db.beginTransaction()
+        try {
+            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
+            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                .coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+            writeOperationInTx(
+                db = db,
+                input = RecordEconomicEventInput(
+                    accountId = fromAccountId,
+                    eventType = "TRANSFER_INTERNAL",
+                    businessDate = businessDate,
+                    currency = fromCurrency,
+                    grossAmountMinor = -kotlin.math.abs(fromAmountMinor),
+                    feeMinor = feeMinor,
+                    note = note,
+                    batchId = batchId,
+                    batchSize = 2,
+                    batchIndex = 0,
+                ),
+                ledgerId = ledgerId,
+                identity = identity,
+                keyManager = keyManager,
+                actorEpoch = actorEpoch,
+                keyEpoch = keyEpoch,
+                now = now,
+            )
+
+            if (simulateCrashOnSecondLeg) {
+                throw RuntimeException("Simulated crash on second transfer leg before atomic commit")
+            }
+
+            writeOperationInTx(
+                db = db,
+                input = RecordEconomicEventInput(
+                    accountId = toAccountId,
+                    eventType = "TRANSFER_INTERNAL",
+                    businessDate = businessDate,
+                    currency = toCurrency,
+                    grossAmountMinor = kotlin.math.abs(toAmountMinor),
+                    note = note,
+                    batchId = batchId,
+                    batchSize = 2,
+                    batchIndex = 1,
+                ),
+                ledgerId = ledgerId,
+                identity = identity,
+                keyManager = keyManager,
+                actorEpoch = actorEpoch,
+                keyEpoch = keyEpoch,
+                now = now,
+            )
+
+            db.setTransactionSuccessful()
+            notifyChanged()
+            batchId
+        } finally {
+            db.endTransaction()
+        }
     }
 
     /**
-     * Idempotently reverses a prior ledger event via an immutable `REVERSAL` operation (Gate #10).
+     * Idempotently reverses a prior ledger event via a signed immutable `REVERSAL` operation
+     * AND enqueues its `GSOP1`-encrypted packet into `sync_outbox` inside one transaction (Gate #10).
      */
     suspend fun reverseEvent(targetEventId: String, reason: String): CommittedOperationReceipt = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
+        val identity = resolveIdentity()
+
         db.beginTransaction()
         try {
             val targetDate = db.rawQuery(
@@ -443,39 +436,38 @@ class LedgerRepository(
             }
 
             val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
-            val actorId = getOrCreateMeta(db, "local_actor_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
             val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
-            val keyEpoch = getOrCreateMeta(db, "active_key_epoch", now) { "1" }.toIntOrNull() ?: 1
-            val (prevSeq, prevHash) = readActorHeadInTx(db, actorId, actorEpoch)
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                .coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+            val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
             val nextSeq = prevSeq + 1L
             val opId = UUID.randomUUID().toString()
             val revEventId = "evt-rev-${UUID.randomUUID().toString().take(10)}"
-            val payload = """{"reason":${escapeJson(reason)},"reversesEventId":${escapeJson(targetEventId)}}"""
-            val opHash = sha256Hex("$ledgerId|$actorId|$actorEpoch|$nextSeq|$prevHash|REVERSAL|$payload".toByteArray(Charsets.UTF_8))
-
-            val opCv = ContentValues().apply {
-                put("operation_id", opId)
-                put("protocol_version", GildstepConstants.SYNC_PROTOCOL_VERSION)
-                put("ledger_id", ledgerId)
-                put("key_epoch", keyEpoch)
-                put("actor_id", actorId)
-                put("actor_epoch", actorEpoch)
-                put("actor_seq", nextSeq)
-                put("dependencies_json", "{}")
-                put("hlc", "$now-0000-${actorId.take(8)}")
-                put("business_date", targetDate.first)
-                put("rules_version", GildstepConstants.RULES_VERSION)
-                put("op_type", "REVERSAL")
-                put("entity_type", "ledger_event")
-                put("entity_id", revEventId)
-                put("payload_json", payload)
-                put("recorded_at_utc", now)
-                put("previous_hash", prevHash)
-                put("operation_hash", opHash)
-                put("actor_signature_b64", "local-pending-sig")
-                put("apply_status", "applied")
+            val payloadObj = buildJsonObject {
+                put("reason", JsonPrimitive(reason))
+                put("reversesEventId", JsonPrimitive(targetEventId))
             }
-            db.insertOrThrow("ledger_operations", null, opCv)
+
+            val signedOp = buildSignedWireOperation(
+                opId = opId,
+                ledgerId = ledgerId,
+                keyEpoch = keyEpoch,
+                identity = identity,
+                actorEpoch = actorEpoch,
+                actorSeq = nextSeq,
+                businessDate = targetDate.first,
+                opType = "REVERSAL",
+                entityType = "ledger_event",
+                entityId = revEventId,
+                payloadObj = payloadObj,
+                recordedAtUtc = now,
+                previousHash = prevHash,
+            )
+            insertWireOperationAndOutboxInTx(db, signedOp, keyManager, now)
 
             val evtCv = ContentValues().apply {
                 put("id", revEventId)
@@ -483,7 +475,7 @@ class LedgerRepository(
                 put("event_type", "REVERSAL")
                 put("business_date", targetDate.first)
                 put("op_priority_rank", IntradayOrdering.priorityRank("REVERSAL"))
-                put("operation_hash", opHash)
+                put("operation_hash", signedOp.operationHash)
                 put("recorded_at_utc", now)
                 put("reverses_event_id", targetEventId)
                 put("source", "manual")
@@ -493,17 +485,400 @@ class LedgerRepository(
             }
             db.insertOrThrow("ledger_events", null, evtCv)
 
-            // Mark target event as reversed in materialized view
             val upd = ContentValues().apply { put("materialized_status", "reversed") }
             db.update("ledger_events", upd, "id = ?", arrayOf(targetEventId))
 
             db.setTransactionSuccessful()
             notifyChanged()
-            CommittedOperationReceipt(opId, revEventId, opHash, nextSeq)
+            CommittedOperationReceipt(opId, revEventId, signedOp.operationHash, nextSeq)
         } finally {
             db.endTransaction()
         }
     }
+
+    private fun writeOperationInTx(
+        db: SQLiteDatabase,
+        input: RecordEconomicEventInput,
+        ledgerId: String,
+        identity: DeviceIdentityKeys,
+        keyManager: VaultKeyManager,
+        actorEpoch: Int,
+        keyEpoch: Int,
+        now: String,
+    ): CommittedOperationReceipt {
+        val account = readAccountInTx(db, input.accountId)
+            ?: throw IllegalArgumentException("Unknown account: ${input.accountId}")
+        val opType = input.eventType.trim().uppercase()
+
+        val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
+        val nextSeq = prevSeq + 1L
+        val opId = UUID.randomUUID().toString()
+        val eventId = "evt-${UUID.randomUUID().toString().take(12)}"
+
+        val resolvedGross = if (input.grossAmountMinor != 0L) {
+            input.grossAmountMinor
+        } else if (input.quantityScaled > 0L && input.unitPriceScaled > 0L) {
+            MoneyMath.calcGrossMinor(input.quantityScaled, input.unitPriceScaled, input.currency)
+        } else {
+            0L
+        }
+
+        val instrumentAsset = if (!input.symbol.isNullOrBlank()) {
+            val mkt = input.market?.takeIf { it.isNotBlank() } ?: inferMarketFromSymbol(input.symbol)
+            val identityRes = InstrumentIdentityResolver.resolve(
+                symbol = input.symbol,
+                market = mkt,
+                assetType = input.assetType,
+                currencyOverride = input.currency,
+            )
+            val inst = accountRepo.upsertInstrumentInTx(
+                db = db,
+                resolved = identityRes,
+                name = input.assetName?.takeIf { it.isNotBlank() } ?: identityRes.displaySymbol,
+                assetClass = identityRes.defaultAssetClass,
+                now = now,
+            )
+            val asset = accountRepo.upsertAssetInTx(
+                db = db,
+                instrument = inst,
+                account = account,
+                name = input.assetName?.takeIf { it.isNotBlank() } ?: inst.name,
+                assetClass = inst.assetClass,
+                includeInInvestment = account.includeInInvestment && inst.assetClass !in setOf("real_estate", "liability"),
+                trackingModeOverride = null,
+                now = now,
+            )
+            inst to asset
+        } else {
+            null
+        }
+
+        val payloadCanonical = buildCanonicalOpPayload(
+            accountId = account.id,
+            opType = opType,
+            businessDate = input.businessDate,
+            currency = input.currency,
+            instrumentKey = instrumentAsset?.first?.identityKey,
+            quantityScaled = input.quantityScaled,
+            unitPriceScaled = input.unitPriceScaled,
+            grossAmountMinor = resolvedGross,
+            feeMinor = input.feeMinor,
+            taxMinor = input.taxMinor,
+            txFxRateMicros = input.txFxRateMicros,
+            note = input.note,
+        )
+        val payloadObj = json.parseToJsonElement(payloadCanonical).jsonObject
+
+        val signedOp = buildSignedWireOperation(
+            opId = opId,
+            ledgerId = ledgerId,
+            keyEpoch = keyEpoch,
+            identity = identity,
+            actorEpoch = actorEpoch,
+            actorSeq = nextSeq,
+            businessDate = input.businessDate,
+            opType = opType,
+            entityType = "ledger_event",
+            entityId = eventId,
+            payloadObj = payloadObj,
+            recordedAtUtc = now,
+            previousHash = prevHash,
+            batchId = input.batchId,
+            batchSize = input.batchSize,
+            batchIndex = input.batchIndex,
+            intradaySequence = input.intradaySequence,
+        )
+
+        // 1. Insert immutable signed ledger_operations row + GSOP1 sync_outbox row
+        insertWireOperationAndOutboxInTx(db, signedOp, keyManager, now)
+
+        // 2. Materialize ledger_events
+        val fingerprint = buildContentFingerprint(
+            accountId = account.id,
+            businessDate = input.businessDate,
+            eventType = opType,
+            symbol = instrumentAsset?.first?.standardSymbol ?: "",
+            quantityScaled = input.quantityScaled,
+            unitPriceScaled = input.unitPriceScaled,
+            grossAmountMinor = resolvedGross,
+            currency = input.currency,
+            feeMinor = input.feeMinor,
+            taxMinor = input.taxMinor,
+        )
+        val evtCv = ContentValues().apply {
+            put("id", eventId)
+            put("source_operation_id", opId)
+            put("event_type", mapToLedgerEventType(opType))
+            put("business_date", input.businessDate)
+            put("intraday_sequence", input.intradaySequence)
+            put("op_priority_rank", IntradayOrdering.priorityRank(opType))
+            put("operation_hash", signedOp.operationHash)
+            put("recorded_at_utc", now)
+            put("batch_id", input.batchId)
+            put("source", input.source)
+            put("institution_code", input.institutionCode)
+            put("external_account_ref", input.externalAccountRef)
+            put("broker_order_id", input.brokerOrderId)
+            put("content_fingerprint", fingerprint)
+            put("note", input.note)
+            put("materialized_status", "active")
+        }
+        db.insertOrThrow("ledger_events", null, evtCv)
+
+        // 3. Materialize position_entries & holdings_snapshots when applicable
+        val absGross = kotlin.math.abs(resolvedGross)
+        val baseAmount = MoneyMath.convertCurrencyMinor(absGross, input.currency, "CNY", input.txFxRateMicros)
+            ?: absGross
+
+        if (instrumentAsset != null && opType in POSITION_OP_TYPES) {
+            val (inst, asset) = instrumentAsset
+            val signedQty = if (opType in setOf("SELL", "REDEMPTION")) -kotlin.math.abs(input.quantityScaled) else kotlin.math.abs(input.quantityScaled)
+            val posCv = ContentValues().apply {
+                put("id", "pos-${UUID.randomUUID().toString().take(12)}")
+                put("event_id", eventId)
+                put("asset_id", asset.id)
+                put("instrument_id", inst.id)
+                put("account_id", account.id)
+                put("group_id_snapshot", account.groupId)
+                put("include_in_investment_snapshot", if (asset.includeInInvestment) 1 else 0)
+                put("quantity_delta_scaled", signedQty)
+                put("unit_price_scaled", kotlin.math.abs(input.unitPriceScaled))
+                put("gross_amount_minor", absGross)
+                put("fee_minor", input.feeMinor)
+                put("tax_minor", input.taxMinor)
+                put("currency", input.currency)
+                put("tx_fx_rate_micros", input.txFxRateMicros)
+                put("base_amount_minor", baseAmount)
+                put("split_ratio_micros", input.splitRatioMicros)
+                put("pending_status", if (opType == "FUND_SUBSCRIBE_PENDING") "pending_confirm" else "settled")
+            }
+            db.insertOrThrow("position_entries", null, posCv)
+
+            if (opType in setOf("OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT")) {
+                val snapCv = ContentValues().apply {
+                    put("id", "hsnap-${UUID.randomUUID().toString().take(12)}")
+                    put("source_operation_id", opId)
+                    put("event_id", eventId)
+                    put("account_id", account.id)
+                    put("asset_id", asset.id)
+                    put("instrument_id", inst.id)
+                    put("as_of_date", input.businessDate)
+                    put("quantity_scaled", kotlin.math.abs(input.quantityScaled))
+                    put("cost_basis_minor", absGross + input.feeMinor + input.taxMinor)
+                    put("market_value_minor", absGross)
+                    put("currency", input.currency)
+                    put("tx_fx_rate_micros", input.txFxRateMicros)
+                    put("is_opening_snapshot", 1)
+                    put("overlap_calibrated", 0)
+                    put("note", input.note)
+                    put("created_at", now)
+                    put("updated_at", now)
+                }
+                db.insertOrThrow("holdings_snapshots", null, snapCv)
+            }
+        }
+
+        // 4. Materialize cash_entries
+        val cashDeltaAndRole = computeCashDeltaAndRole(opType, resolvedGross, input.feeMinor, input.taxMinor, input.settleCashAutomatically)
+        if (cashDeltaAndRole != null) {
+            val (cashDelta, entryRole) = cashDeltaAndRole
+            val cashBase = MoneyMath.convertCurrencyMinor(cashDelta, input.currency, "CNY", input.txFxRateMicros)
+                ?: cashDelta
+            val cashCv = ContentValues().apply {
+                put("id", "cash-${UUID.randomUUID().toString().take(12)}")
+                put("event_id", eventId)
+                put("account_id", account.id)
+                put("group_id_snapshot", account.groupId)
+                put("include_in_investment_snapshot", if (account.includeInInvestment) 1 else 0)
+                put("currency", input.currency)
+                put("amount_delta_minor", cashDelta)
+                put("tx_fx_rate_micros", input.txFxRateMicros)
+                put("base_amount_minor", cashBase)
+                put("settlement_status", "settled")
+                put("entry_role", entryRole)
+            }
+            db.insertOrThrow("cash_entries", null, cashCv)
+        }
+
+        return CommittedOperationReceipt(
+            operationId = opId,
+            eventId = eventId,
+            operationHash = signedOp.operationHash,
+            actorSeq = nextSeq,
+        )
+    }
+
+    private fun buildSignedWireOperation(
+        opId: String,
+        ledgerId: String,
+        keyEpoch: Int,
+        identity: DeviceIdentityKeys,
+        actorEpoch: Int,
+        actorSeq: Long,
+        businessDate: String,
+        opType: String,
+        entityType: String,
+        entityId: String,
+        payloadObj: kotlinx.serialization.json.JsonObject,
+        recordedAtUtc: String,
+        previousHash: String,
+        batchId: String? = null,
+        batchSize: Int? = null,
+        batchIndex: Int? = null,
+        intradaySequence: Int? = null,
+    ): WireLedgerOperation {
+        val hlc = "$recordedAtUtc-0000-${identity.deviceId.take(8)}"
+        val unsigned = WireLedgerOperation(
+            operationId = opId,
+            protocolVersion = GildstepConstants.SYNC_PROTOCOL_VERSION,
+            ledgerId = ledgerId,
+            keyEpoch = keyEpoch,
+            actorId = identity.deviceId,
+            actorEpoch = actorEpoch,
+            actorSequence = actorSeq,
+            dependencies = emptyMap(),
+            hlc = hlc,
+            batchId = batchId,
+            batchSize = batchSize,
+            batchIndex = batchIndex,
+            baseVersion = null,
+            businessDate = businessDate,
+            intradaySequence = intradaySequence,
+            rulesVersion = GildstepConstants.RULES_VERSION,
+            opType = opType,
+            entityType = entityType,
+            entityId = entityId,
+            payload = payloadObj,
+            recordedAtUtc = recordedAtUtc,
+            previousHash = previousHash,
+            operationHash = "0".repeat(64),
+            actorSignatureB64 = "",
+        )
+        val opHash = SyncCrypto.computeOperationHash(unsigned.toBodyWithoutHashOrSig())
+        val sigB64 = SyncCrypto.signOperationHash(opHash, identity.ed25519SeedRaw)
+        return unsigned.copy(operationHash = opHash, actorSignatureB64 = sigB64)
+    }
+
+    private fun insertWireOperationAndOutboxInTx(
+        db: SQLiteDatabase,
+        signedOp: WireLedgerOperation,
+        keyManager: VaultKeyManager,
+        now: String,
+    ) {
+        val opCv = ContentValues().apply {
+            put("operation_id", signedOp.operationId)
+            put("protocol_version", signedOp.protocolVersion)
+            put("ledger_id", signedOp.ledgerId)
+            put("key_epoch", signedOp.keyEpoch)
+            put("actor_id", signedOp.actorId)
+            put("actor_epoch", signedOp.actorEpoch)
+            put("actor_seq", signedOp.actorSequence)
+            put("dependencies_json", "{}")
+            put("hlc", signedOp.hlc)
+            put("batch_id", signedOp.batchId)
+            put("batch_size", signedOp.batchSize)
+            put("batch_index", signedOp.batchIndex)
+            put("business_date", signedOp.businessDate)
+            put("intraday_sequence", signedOp.intradaySequence)
+            put("rules_version", signedOp.rulesVersion)
+            put("op_type", signedOp.opType)
+            put("entity_type", signedOp.entityType)
+            put("entity_id", signedOp.entityId)
+            put("payload_json", signedOp.payload.toString())
+            put("recorded_at_utc", signedOp.recordedAtUtc)
+            put("previous_hash", signedOp.previousHash)
+            put("operation_hash", signedOp.operationHash)
+            put("actor_signature_b64", signedOp.actorSignatureB64)
+            put("apply_status", "applied")
+        }
+        db.insertOrThrow("ledger_operations", null, opCv)
+
+        val envelopeBytes = json.encodeToString(
+            SingleOpOutboxEnvelope.serializer(),
+            SingleOpOutboxEnvelope(listOf(signedOp)),
+        ).toByteArray(Charsets.UTF_8)
+        val blobBytes = outboxEncryptor?.invoke(envelopeBytes)
+            ?: keyManager.encodePacket(
+                kind = "op_batch",
+                plaintext = envelopeBytes,
+                keyEpoch = signedOp.keyEpoch,
+                compression = "gzip",
+            ).packet
+
+        val outboxCv = ContentValues().apply {
+            put("id", "out-${UUID.randomUUID().toString().take(12)}")
+            put("operation_id", signedOp.operationId)
+            put("batch_id", signedOp.batchId)
+            put("key_epoch", signedOp.keyEpoch)
+            put("packet_hash", SyncCrypto.sha256Hex(blobBytes))
+            put("encrypted_blob", blobBytes)
+            put("byte_length", blobBytes.size)
+            put("state", "queued")
+            put("retry_count", 0)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        db.insertOrThrow("sync_outbox", null, outboxCv)
+    }
+
+    private fun ensureLocalTrustedDeviceInTx(
+        db: SQLiteDatabase,
+        ledgerId: String,
+        identity: DeviceIdentityKeys,
+        keyEpoch: Int,
+        now: String,
+    ) {
+        val cv = ContentValues().apply {
+            put("device_id", identity.deviceId)
+            put("ledger_id", ledgerId)
+            put("display_name", localDisplayName)
+            put("platform", "android")
+            put("ed25519_public_key_b64", SyncCrypto.b64Encode(identity.ed25519PublicKeyRaw))
+            put("x25519_public_key_b64", SyncCrypto.b64Encode(identity.x25519PublicKeyRaw))
+            put("current_actor_epoch", 1)
+            put("min_key_epoch", 1)
+            put("max_key_epoch", keyEpoch)
+            put("status", "active")
+            put("paired_at", now)
+            put("last_seen_at", now)
+        }
+        db.insertWithOnConflict("trusted_devices", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+    }
+
+    private fun setMetaInTx(db: SQLiteDatabase, key: String, value: String, now: String) {
+        val cv = ContentValues().apply {
+            put("key", key)
+            put("value_json", "\"$value\"")
+            put("updated_at", now)
+        }
+        db.insertWithOnConflict("app_meta", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    private fun readAccountInTx(db: SQLiteDatabase, accountId: String): io.github.suirinx.gildstep.model.AccountRecord? =
+        db.rawQuery(
+            """
+            SELECT id, name, institution, account_type, default_currency, default_tracking_mode,
+                   is_liquid_cash, include_in_investment, group_id, notes, archived, created_at, updated_at
+            FROM accounts WHERE id = ?
+            """.trimIndent(),
+            arrayOf(accountId),
+        ).use { c ->
+            if (!c.moveToFirst()) null else io.github.suirinx.gildstep.model.AccountRecord(
+                id = c.getString(0),
+                name = c.getString(1),
+                institution = c.getString(2),
+                accountType = io.github.suirinx.gildstep.model.AccountType.fromDb(c.getString(3)),
+                defaultCurrency = c.getString(4),
+                defaultTrackingMode = io.github.suirinx.gildstep.model.TrackingMode.fromDb(c.getString(5)),
+                isLiquidCash = c.getInt(6) == 1,
+                includeInInvestment = c.getInt(7) == 1,
+                groupId = c.getString(8),
+                notes = if (c.isNull(9)) null else c.getString(9),
+                archived = c.getInt(10) == 1,
+                createdAt = c.getString(11),
+                updatedAt = c.getString(12),
+            )
+        }
 
     /**
      * Paginated activity query capable of smooth scrolling across 100,000+ ledger rows.

@@ -121,7 +121,7 @@ fun DataHealthScreen(
                                 )
                             }
                             StatusPill(
-                                text = "${report.totalCount} Checks",
+                                text = if (isZh) "${report.totalCount} 项检查" else "${report.totalCount} Checks",
                                 color = colors.accent,
                                 backgroundColor = colors.accentSoft,
                             )

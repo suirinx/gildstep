@@ -3,7 +3,6 @@ package io.github.suirinx.gildstep.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -50,11 +49,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedDeviceStatus
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.SyncViewModel
@@ -72,6 +74,7 @@ fun SyncSettingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
     var moreOptionsExpanded by rememberSaveable { mutableStateOf(false) }
 
     val pairedPeerConfig = state.transportConfigs.firstOrNull {
@@ -144,7 +147,7 @@ fun SyncSettingsScreen(
             state.pendingSasCode?.let { sas ->
                 item {
                     SectionCard(
-                        title = "Verify 6-Digit Pairing Code",
+                        title = if (isZh) "核对 6 位配对验证码" else "Verify 6-Digit Pairing Code",
                         subtitle = state.pendingPeerEndpoint.orEmpty(),
                         borderColor = colors.accent,
                     ) {
@@ -156,7 +159,11 @@ fun SyncSettingsScreen(
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Confirm that this 6-digit code matches Desktop Gildstep before trusting this device.",
+                            text = if (isZh) {
+                                "请确认手机与电脑端显示完全一致的 6 位数字后再信任此设备。"
+                            } else {
+                                "Confirm that this 6-digit code matches Gildstep on your computer before trusting this device."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -174,7 +181,7 @@ fun SyncSettingsScreen(
                                 border = BorderStroke(1.dp, colors.borderStrong),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                             ) {
-                                Text("Cancel")
+                                Text(stringResource(R.string.action_cancel))
                             }
                             Button(
                                 onClick = { viewModel.confirmSasAndCompletePairing() },
@@ -191,7 +198,7 @@ fun SyncSettingsScreen(
                             ) {
                                 Icon(Icons.Rounded.CheckCircle, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Confirm Match")
+                                Text(if (isZh) "确认一致" else "Confirm Match", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
@@ -236,27 +243,37 @@ fun SyncSettingsScreen(
 
             // Primary Recommended: Tailscale Direct E2EE Peer Sync + QR Pairing
             item {
+                val pendingLabel = if (state.pendingOutboxCount > 0) {
+                    if (isZh) "待同步 ${state.pendingOutboxCount} 条" else "${state.pendingOutboxCount} Local Pending"
+                } else {
+                    if (isZh) "已就绪" else "Ready"
+                }
                 SectionCard(
                     title = stringResource(R.string.sync_tailscale_title),
                     subtitle = stringResource(R.string.sync_tailscale_desc),
                     borderColor = colors.accentBorder,
                     trailing = {
                         StatusPill(
-                            text = if (state.pendingOutboxCount > 0) "${state.pendingOutboxCount} Pending" else "Ready",
+                            text = pendingLabel,
                             color = colors.accent,
                             backgroundColor = colors.accentSoft,
                         )
                     },
                 ) {
+                    val ledgerLabel = if (isZh) {
+                        "账本编号：${state.ledgerIdShort.ifBlank { "本机" }} · 待同步变动：${state.pendingOutboxCount}"
+                    } else {
+                        "Ledger: ${state.ledgerIdShort.ifBlank { "Local" }} · Pending local changes: ${state.pendingOutboxCount}"
+                    }
                     Text(
-                        text = "Ledger ID: ${state.ledgerIdShort.ifBlank { "Local" }} · Outbox: ${state.pendingOutboxCount}",
+                        text = ledgerLabel,
                         style = GildstepType.tabularLabel,
                         color = colors.inkMuted,
                     )
                     state.statusNotice?.let { notice ->
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = notice,
+                            text = localizedSyncNotice(notice, isZh),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.sageAccent,
                         )
@@ -281,7 +298,11 @@ fun SyncSettingsScreen(
                         ) {
                             Icon(Icons.Rounded.QrCodeScanner, null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text(stringResource(R.string.qr_scanner_title), maxLines = 1)
+                            Text(
+                                text = stringResource(R.string.qr_scanner_title),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                         if (!pairedEndpoint.isNullOrBlank()) {
                             OutlinedButton(
@@ -302,7 +323,11 @@ fun SyncSettingsScreen(
                             ) {
                                 Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Sync Now", maxLines = 1)
+                                Text(
+                                    text = if (isZh) "立即同步" else "Sync Now",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }
@@ -315,7 +340,11 @@ fun SyncSettingsScreen(
                     title = stringResource(R.string.sync_gdrive_title),
                     trailing = {
                         StatusPill(
-                            text = if (state.googleDriveClientConfigured) "Configured" else "Self-Build OAuth",
+                            text = if (state.googleDriveClientConfigured) {
+                                if (isZh) "已配置" else "Configured"
+                            } else {
+                                if (isZh) "自建授权" else "Self-Build Auth"
+                            },
                             color = if (state.googleDriveClientConfigured) colors.statusOk else colors.inkSecondary,
                             backgroundColor = if (state.googleDriveClientConfigured) colors.statusOkSoft else colors.elevated,
                         )
@@ -329,7 +358,7 @@ fun SyncSettingsScreen(
                 }
             }
 
-            // Collapsible More Sync Options (LAN · WebDAV · SAF Folder)
+            // Collapsible More Sync Options (Plain-language, zero protocol jargon)
             item {
                 SectionCard {
                     Row(
@@ -355,9 +384,15 @@ fun SyncSettingsScreen(
                     if (moreOptionsExpanded) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "• LAN Direct Peer Sync (mDNS / QR Pairing)\n" +
-                                "• WebDAV Encrypted Object Store (HTTPS, RFC 9110 ETag)\n" +
-                                "• Synced Folder (SAF DocumentTree / Portable .gsbackup)",
+                            text = if (isZh) {
+                                "• 局域网直连同步（同一 Wi-Fi 下扫码配对）\n" +
+                                    "• 私人网盘加密同步（支持 HTTPS WebDAV 服务）\n" +
+                                    "• 同步文件夹与便携加密备份文件"
+                            } else {
+                                "• Local Wi-Fi Direct Sync (QR pairing on the same network)\n" +
+                                    "• Private Cloud Encrypted Sync (HTTPS WebDAV servers)\n" +
+                                    "• Shared Sync Folder & Portable Encrypted Backups"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
@@ -367,24 +402,39 @@ fun SyncSettingsScreen(
 
             // Trusted Paired Devices
             item {
-                SectionCard(title = "Trusted Devices (${state.trustedDevices.size})") {
+                SectionCard(
+                    title = if (isZh) "已信任设备（${state.trustedDevices.size}）" else "Trusted Devices (${state.trustedDevices.size})",
+                ) {
                     if (state.trustedDevices.isEmpty()) {
                         Text(
-                            text = "No paired devices yet. Pair with Desktop Gildstep via QR code or Tailscale.",
+                            text = if (isZh) {
+                                "暂未配对其他设备，可通过扫码或 Tailscale 与电脑端星阶建立永久加密配对。"
+                            } else {
+                                "No paired devices yet. Pair with Gildstep on your computer via QR code or Tailscale."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
                     } else {
                         state.trustedDevices.forEach { dev ->
+                            val platformName = when (dev.platform.lowercase()) {
+                                "windows" -> "Windows"
+                                "macos" -> "macOS"
+                                "android" -> "Android"
+                                "ios" -> "iOS"
+                                "linux" -> "Linux"
+                                else -> dev.platform
+                            }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text("${dev.displayName} (${dev.platform})", color = colors.inkPrimary)
+                                Text("${dev.displayName} ($platformName)", color = colors.inkPrimary)
                                 StatusPill(
-                                    text = dev.status,
+                                    text = localizedDeviceStatus(dev.status, isZh),
                                     color = if (dev.status == "active") colors.statusOk else colors.inkMuted,
                                     backgroundColor = if (dev.status == "active") colors.statusOkSoft else colors.elevated,
                                 )
@@ -396,9 +446,14 @@ fun SyncSettingsScreen(
 
             // Manual Local Backup Trigger
             item {
+                val lastBackupLabel = if (state.lastBackupAt.isNullOrBlank()) {
+                    if (isZh) "上次备份：暂无" else "Last backup: Never"
+                } else {
+                    if (isZh) "上次备份：${state.lastBackupAt}" else "Last backup: ${state.lastBackupAt}"
+                }
                 SectionCard(
                     title = stringResource(R.string.settings_backups),
-                    subtitle = "Last backup: ${state.lastBackupAt ?: "Never"}",
+                    subtitle = lastBackupLabel,
                 ) {
                     Button(
                         onClick = { viewModel.triggerLocalAutoBackup() },
@@ -420,4 +475,14 @@ fun SyncSettingsScreen(
             }
         }
     }
+}
+
+private fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
+    raw == "BACKUP_SAVED" -> if (isZh) "已完成本机加密快照备份。" else "Local snapshot backup saved."
+    raw == "PAIRING_COMPLETE" -> if (isZh) "设备配对完成，后续同步无需再次扫码。" else "Device paired permanently. Future syncs need no QR code."
+    raw == "SAS_READY" -> if (isZh) "请核对上方 6 位验证码是否与电脑端一致。" else "Compare the 6-digit code above with your computer."
+    raw == "CONFLICT_RESOLVED" -> if (isZh) "冲突已处理并重新计算账本。" else "Conflict resolved and ledger updated."
+    raw == "KEYSTORE_LOCKED" -> if (isZh) "硬件密钥库不可用，同步已锁定保护。" else "Hardware keystore unavailable; sync remains locked."
+    raw.startsWith("SYNC_OK:") -> if (isZh) "同步完成。" else "Sync completed."
+    else -> raw
 }

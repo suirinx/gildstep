@@ -92,6 +92,7 @@ class GildstepAppContainer(
     val recoveryGuard = CorruptionRecoveryGuard(
         context = appContext,
         dbName = dbName,
+        cacheDbName = cacheDbName,
         databaseDirOverride = databaseDirOverride,
     )
 
@@ -133,6 +134,9 @@ class GildstepAppContainer(
             marketCacheDbHelper = marketCacheDbHelper,
             accountRepo = accountRepo,
             recoveryGuard = recoveryGuard,
+            identityProvider = { getOrCreateLocalDeviceIdentity() },
+            keyManagerProvider = { lid -> getOrInitializeVaultKeyManager(lid) },
+            localDisplayName = localDeviceDisplayName,
         )
     }
 

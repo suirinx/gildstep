@@ -56,6 +56,10 @@ import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedAlertRuleKind
+import io.github.suirinx.gildstep.ui.localizedEventType
+import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.AssetDetailState
@@ -71,6 +75,7 @@ fun AssetDetailScreen(
     onAddAlert: (kind: String, priceScaled: Long) -> Unit,
 ) {
     val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
     val holding = detail.holding
     var showAlertDialog by rememberSaveable { mutableStateOf(false) }
     var alertKind by rememberSaveable { mutableStateOf("price_above") }
@@ -140,11 +145,11 @@ fun AssetDetailScreen(
                         value = PrivacyFormatters.formatQuantityScaled(holding.quantityScaled, privacyMasked),
                     )
                     KeyValueLine(
-                        label = "Avg Cost",
+                        label = if (isZh) "持仓均价" else "Avg Cost",
                         value = PrivacyFormatters.formatPriceScaled(holding.avgCostUnitPriceScaled, holding.currency, privacyMasked),
                     )
                     KeyValueLine(
-                        label = "Market Price",
+                        label = if (isZh) "最新市价" else "Market Price",
                         value = PrivacyFormatters.formatPriceScaled(holding.marketPriceScaled, holding.currency, privacyMasked),
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -163,7 +168,7 @@ fun AssetDetailScreen(
                                 contentColor = colors.onAccent,
                             ),
                         ) {
-                            Text("BUY")
+                            Text(localizedEventType("BUY", isZh))
                         }
                         OutlinedButton(
                             onClick = { onQuickAction("SELL") },
@@ -174,7 +179,7 @@ fun AssetDetailScreen(
                             border = BorderStroke(1.dp, colors.borderStrong),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         ) {
-                            Text("SELL")
+                            Text(localizedEventType("SELL", isZh))
                         }
                         OutlinedButton(
                             onClick = { onQuickAction("DIVIDEND") },
@@ -185,7 +190,7 @@ fun AssetDetailScreen(
                             border = BorderStroke(1.dp, colors.borderStrong),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         ) {
-                            Text("DIV")
+                            Text(localizedEventType("DIVIDEND", isZh))
                         }
                     }
                 }
@@ -233,14 +238,14 @@ fun AssetDetailScreen(
                 ) {
                     if (detail.alertRules.isEmpty()) {
                         Text(
-                            text = "No price alerts configured.",
+                            text = if (isZh) "暂未设置价格提醒。" else "No price alerts configured.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
                     } else {
                         detail.alertRules.forEach { rule ->
                             KeyValueLine(
-                                label = rule.kind,
+                                label = localizedAlertRuleKind(rule.kind, isZh),
                                 value = PrivacyFormatters.formatPriceScaled(rule.thresholdValue, holding.currency, privacyMasked),
                             )
                         }
@@ -266,7 +271,7 @@ fun AssetDetailScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${item.event.eventType} · ${item.event.businessDate}",
+                                text = "${localizedEventType(item.event.eventType, isZh)} · ${item.event.businessDate}",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.inkPrimary,
                             )
@@ -299,12 +304,19 @@ fun AssetDetailScreen(
                         items = listOf("price_above", "price_below"),
                         selectedItem = alertKind,
                         onSelect = { alertKind = it },
-                        labelProvider = { if (it == "price_above") ">= Above" else "<= Below" },
+                        labelProvider = {
+                            if (it == "price_above") {
+                                if (isZh) "高于或等于" else "At or Above"
+                            } else {
+                                if (isZh) "低于或等于" else "At or Below"
+                            }
+                        },
                     )
                     OutlinedTextField(
                         value = alertPriceText,
                         onValueChange = { alertPriceText = it },
                         label = { Text(stringResource(R.string.field_unit_price)) },
+                        visualTransformation = sensitiveInputVisualTransformation(privacyMasked),
                         singleLine = true,
                         colors = gildstepFieldColors(),
                         modifier = Modifier.fillMaxWidth(),

@@ -39,6 +39,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
@@ -48,6 +50,11 @@ import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedAccountType
+import io.github.suirinx.gildstep.ui.localizedEventType
+import io.github.suirinx.gildstep.ui.localizedOverlapAction
+import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.viewmodel.QuickRecordViewModel
 
@@ -65,10 +72,13 @@ private val RECORD_ACTION_TYPES = listOf(
 @Composable
 fun QuickRecordSheet(
     viewModel: QuickRecordViewModel,
+    privacyMasked: Boolean = false,
     onOpenImportOcr: () -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
+    val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
     val needsSymbol = state.eventType in setOf("BUY", "SELL", "DIVIDEND", "OPENING_POSITION")
 
     LazyColumn(
@@ -127,29 +137,43 @@ fun QuickRecordSheet(
                     onClick = onOpenImportOcr,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("btn_quick_record_ocr"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     border = BorderStroke(1.dp, colors.accentBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                 ) {
                     Icon(Icons.Rounded.DocumentScanner, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.record_shortcut_ocr), maxLines = 1)
+                    Text(
+                        text = stringResource(R.string.record_shortcut_ocr),
+                        maxLines = 2,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
                 }
                 OutlinedButton(
                     onClick = onOpenImportOcr,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 48.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("btn_quick_record_csv"),
                     shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     border = BorderStroke(1.dp, colors.borderStrong),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                 ) {
                     Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(stringResource(R.string.record_shortcut_csv), maxLines = 1)
+                    Text(
+                        text = stringResource(R.string.record_shortcut_csv),
+                        maxLines = 2,
+                        softWrap = true,
+                        overflow = TextOverflow.Ellipsis,
+                        textAlign = TextAlign.Center,
+                    )
                 }
             }
         }
@@ -166,6 +190,7 @@ fun QuickRecordSheet(
                         value = state.nlSentence,
                         onValueChange = { text -> viewModel.updateField { it.copy(nlSentence = text) } },
                         placeholder = { Text(stringResource(R.string.record_nl_hint)) },
+                        visualTransformation = sensitiveTransformation,
                         singleLine = true,
                         colors = gildstepFieldColors(),
                         modifier = Modifier
@@ -214,7 +239,7 @@ fun QuickRecordSheet(
                         items = listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE),
                         selectedItem = state.inlineAccountType,
                         onSelect = { t -> viewModel.updateField { it.copy(inlineAccountType = t) } },
-                        labelProvider = { it.name },
+                        labelProvider = { localizedAccountType(it, isZh) },
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
@@ -241,7 +266,7 @@ fun QuickRecordSheet(
                     items = RECORD_ACTION_TYPES,
                     selectedItem = state.eventType,
                     onSelect = { ev -> viewModel.updateField { it.copy(eventType = ev) } },
-                    labelProvider = { it },
+                    labelProvider = { localizedEventType(it, isZh) },
                 )
 
                 if (state.accounts.isNotEmpty()) {
@@ -265,7 +290,7 @@ fun QuickRecordSheet(
                 if (state.eventType == "TRANSFER_INTERNAL" && state.accounts.size >= 2) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = "Destination Account",
+                        text = if (isZh) "转入账户" else "Destination Account",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )
@@ -315,6 +340,7 @@ fun QuickRecordSheet(
                             value = state.quantityText,
                             onValueChange = { q -> viewModel.updateField { it.copy(quantityText = q) } },
                             label = { Text(stringResource(R.string.field_quantity)) },
+                            visualTransformation = sensitiveTransformation,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             colors = gildstepFieldColors(),
@@ -326,6 +352,7 @@ fun QuickRecordSheet(
                             value = state.unitPriceText,
                             onValueChange = { p -> viewModel.updateField { it.copy(unitPriceText = p) } },
                             label = { Text(stringResource(R.string.field_unit_price)) },
+                            visualTransformation = sensitiveTransformation,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             colors = gildstepFieldColors(),
@@ -341,6 +368,7 @@ fun QuickRecordSheet(
                     value = state.amountText,
                     onValueChange = { a -> viewModel.updateField { it.copy(amountText = a) } },
                     label = { Text(stringResource(R.string.field_amount)) },
+                    visualTransformation = sensitiveTransformation,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     colors = gildstepFieldColors(),
@@ -358,6 +386,7 @@ fun QuickRecordSheet(
                         value = state.feeText,
                         onValueChange = { f -> viewModel.updateField { it.copy(feeText = f) } },
                         label = { Text(stringResource(R.string.field_fee)) },
+                        visualTransformation = sensitiveTransformation,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         colors = gildstepFieldColors(),
@@ -367,6 +396,7 @@ fun QuickRecordSheet(
                         value = state.taxText,
                         onValueChange = { t -> viewModel.updateField { it.copy(taxText = t) } },
                         label = { Text(stringResource(R.string.field_tax)) },
+                        visualTransformation = sensitiveTransformation,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         colors = gildstepFieldColors(),
@@ -399,6 +429,7 @@ fun QuickRecordSheet(
                         value = state.note,
                         onValueChange = { n -> viewModel.updateField { it.copy(note = n) } },
                         label = { Text(stringResource(R.string.field_note)) },
+                        visualTransformation = sensitiveTransformation,
                         singleLine = true,
                         colors = gildstepFieldColors(),
                         modifier = Modifier.weight(1f),
@@ -460,10 +491,20 @@ fun QuickRecordSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
+                    val snapQtyLabel = if (isZh) "期初快照数量" else "Opening Snapshot Qty"
+                    val deltaLabel = if (isZh) "本次补录变动" else "Backfill Quantity"
+                    val residualLabel = if (isZh) "校准后剩余期初" else "Calibrated Residual Opening"
+                    val actionLabel = if (isZh) "处理方式" else "Calibration"
+                    val lines = buildString {
+                        append("$snapQtyLabel: ${PrivacyFormatters.formatQuantityScaled(preview.snapshotQtyBeforeScaled, privacyMasked)}\n")
+                        append("$deltaLabel: ${PrivacyFormatters.formatQuantityScaled(preview.backfilledNetQtyDeltaScaled, privacyMasked)}\n")
+                        preview.calibratedResidualOpeningQtyScaled?.let { res ->
+                            append("$residualLabel: ${PrivacyFormatters.formatQuantityScaled(res, privacyMasked)}\n")
+                        }
+                        append("$actionLabel: ${localizedOverlapAction(preview.recommendedAction, isZh)}")
+                    }
                     Text(
-                        text = "Snapshot Qty: ${PrivacyFormatters.formatQuantityScaled(preview.snapshotQtyBeforeScaled, false)}\n" +
-                            "Backfill Delta: ${PrivacyFormatters.formatQuantityScaled(preview.backfilledNetQtyDeltaScaled, false)}\n" +
-                            "Action: ${preview.recommendedAction}",
+                        text = lines,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkPrimary,
                     )

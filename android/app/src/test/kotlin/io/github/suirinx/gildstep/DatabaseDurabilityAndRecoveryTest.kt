@@ -12,15 +12,28 @@ import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
 import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
+import io.github.suirinx.gildstep.domain.ledger.CandidateBackfillTrade
+import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
+import io.github.suirinx.gildstep.domain.ledger.OpeningSnapshotAnchor
+import io.github.suirinx.gildstep.domain.ledger.OverlapDetector
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
+import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.model.TrackingMode
+import io.github.suirinx.gildstep.sync.operations.OperationStore
+import io.github.suirinx.gildstep.sync.operations.OperationValidationContext
+import io.github.suirinx.gildstep.sync.operations.OperationValidationResult
+import io.github.suirinx.gildstep.sync.operations.OperationValidator
+import io.github.suirinx.gildstep.sync.operations.TrustedDeviceAuthInfo
+import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
+import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
 import java.io.File
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
@@ -290,6 +303,251 @@ class DatabaseDurabilityAndRecoveryTest {
         assertEquals(1, (restoredState as VaultBootState.HealthyExisting).eventCount)
 
         shortRoot.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun unrelatedSdkDbsDoNotTrapWhileLedgerOrphansStillTrap(): Unit = runBlocking {
+        val isolatedDir = File(context.cacheDir, "sdk-db-${UUID.randomUUID().toString().take(6)}").apply { mkdirs() }
+        val dbName = "gildstep_ledger.db"
+        val customCache = "ui_cache_test.db"
+        File(isolatedDir, customCache).writeText("cache")
+        File(isolatedDir, "$customCache-wal").writeText("cache-wal")
+        File(isolatedDir, "com.google.android.datatransport.events").writeText("sdk-db")
+        File(isolatedDir, "mlkit_transport.db").writeText("sdk-db")
+
+        val guard = CorruptionRecoveryGuard(
+            context = context,
+            dbName = dbName,
+            cacheDbName = customCache,
+            databaseDirOverride = isolatedDir,
+            appFilesDirOverride = File(isolatedDir, "files").apply { mkdirs() },
+            cacheDirOverride = File(isolatedDir, "cache").apply { mkdirs() },
+        )
+        assertEquals(VaultBootState.CleanNeedsOnboarding, guard.inspectAtStartup())
+
+        // Adding a ledger orphan artifact STILL strictly traps into CorruptedReadOnly!
+        File(isolatedDir, "gildstep_ledger.db-wal").writeText("orphan-ledger-wal")
+        val bootWithOrphan = guard.inspectAtStartup()
+        assertTrue(bootWithOrphan is VaultBootState.CorruptedReadOnly)
+        assertEquals("ORPHAN_LEDGER_FILES", (bootWithOrphan as VaultBootState.CorruptedReadOnly).reasonCode)
+
+        isolatedDir.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun localOpsPassValidatorGsop1AndAtomicTransferRollsBack(): Unit = runBlocking {
+        val dbName = uniqueDbName()
+        val cacheName = "cache_$dbName"
+        val shortCache = File(System.getProperty("java.io.tmpdir"), "gs-v-${UUID.randomUUID().toString().take(6)}").apply { mkdirs() }
+        val guard = CorruptionRecoveryGuard(context, dbName = dbName, cacheDbName = cacheName, cacheDirOverride = shortCache)
+        val helper = GildstepLedgerDbHelper(context, dbName = dbName)
+        val cacheHelper = MarketCacheDbHelper(context, dbName = cacheName)
+        val accountRepo = AccountRepository(helper, guard)
+        val localIdentity = SyncCrypto.generateDeviceIdentityKeys()
+        val keyManagers = mutableMapOf<String, VaultKeyManager>()
+        val ledgerRepo = LedgerRepository(
+            dbHelper = helper,
+            marketCacheDbHelper = cacheHelper,
+            accountRepo = accountRepo,
+            recoveryGuard = guard,
+            identityProvider = { localIdentity },
+            keyManagerProvider = { lid ->
+                keyManagers.getOrPut(lid) {
+                    VaultKeyManager(lid).apply { setMasterKey(1, SyncCrypto.randomBytes(32), makeActive = true) }
+                }
+            },
+            localDisplayName = "Pixel Interop",
+        )
+        val opStore = OperationStore(helper, guard)
+        val syncRepo = SyncStateRepository(helper, guard)
+
+        val ledgerId = ledgerRepo.initializeFreshVaultIdentity()
+        val accA = accountRepo.createAccount("Broker A", AccountType.BROKER, "CNY")
+        val accB = accountRepo.createAccount("Bank B", AccountType.BANK, "CNY")
+
+        // 1. Write BUY, atomic 2-leg TRANSFER_INTERNAL, and REVERSAL
+        val buyReceipt = ledgerRepo.writeOperationAndProject(
+            RecordEconomicEventInput(
+                accountId = accA.id,
+                eventType = "BUY",
+                businessDate = "2026-12-16",
+                currency = "CNY",
+                symbol = "920001",
+                market = "CN_A",
+                quantityScaled = 100L * MoneyMath.QTY_SCALE,
+                unitPriceScaled = 12_340_000L,
+                grossAmountMinor = 123_400L,
+                feeMinor = 500L,
+            ),
+        )
+        ledgerRepo.recordAtomicTransfer(
+            fromAccountId = accA.id,
+            toAccountId = accB.id,
+            businessDate = "2026-12-16",
+            fromCurrency = "CNY",
+            fromAmountMinor = 50_000L,
+        )
+        ledgerRepo.reverseEvent(buyReceipt.eventId, "Test reversal")
+
+        // 2. Verify ALL 4 local operations (BUY + 2 transfer legs + REVERSAL) pass strict OperationValidator!
+        val allOps = opStore.listAllOperations()
+        assertEquals(4, allOps.size)
+        val trustedMap = opStore.listTrustedDevices(activeOnly = true).associate { dev ->
+            dev.deviceId to TrustedDeviceAuthInfo(
+                deviceId = dev.deviceId,
+                ed25519PublicKeyRaw = SyncCrypto.b64Decode(dev.ed25519PublicKeyB64),
+                status = dev.status,
+                maxKeyEpoch = dev.maxKeyEpoch,
+            )
+        }
+        assertTrue(localIdentity.deviceId in trustedMap)
+        for (op in allOps) {
+            val res = OperationValidator.validate(
+                op = op,
+                ctx = OperationValidationContext(expectedLedgerId = ledgerId, trustedDevices = trustedMap),
+            )
+            assertEquals("Op ${op.opType} must pass strict OperationValidator", OperationValidationResult.Valid, res)
+        }
+
+        // 3. Verify ALL 4 sync_outbox rows are REAL GSOP1 encrypted packets (NOT GSOP1-PENDING placeholder!)
+        assertEquals(4, syncRepo.countPendingOutbox())
+        val km = keyManagers.getValue(ledgerId)
+        helper.readableDatabase.rawQuery("SELECT encrypted_blob FROM sync_outbox", null).use { c ->
+            var count = 0
+            while (c.moveToNext()) {
+                val blob = c.getBlob(0)
+                assertEquals("GSOP1", String(blob, 0, 5, Charsets.US_ASCII))
+                val decoded = km.decodePacket(blob)
+                assertEquals("op_batch", decoded.header.kind)
+                assertTrue(String(decoded.plaintext, Charsets.UTF_8).contains(ledgerId))
+                count += 1
+            }
+            assertEquals(4, count)
+        }
+
+        // 4. Verify single-transaction atomic transfer rollback when leg 2 fails!
+        try {
+            ledgerRepo.recordAtomicTransfer(
+                fromAccountId = accA.id,
+                toAccountId = accB.id,
+                businessDate = "2026-12-16",
+                fromCurrency = "CNY",
+                fromAmountMinor = 25_000L,
+                simulateCrashOnSecondLeg = true,
+            )
+            fail("Expected simulated crash on leg 2")
+        } catch (_: RuntimeException) {
+            // expected
+        }
+        assertEquals("Failed atomic transfer MUST leave zero partial ops", 4, opStore.listAllOperations().size)
+
+        helper.close()
+        cacheHelper.close()
+        shortCache.deleteRecursively()
+        Unit
+    }
+
+    @Test
+    fun overlapCalibrationReducesOpeningSnapshotAtomically(): Unit = runBlocking {
+        val dbName = uniqueDbName()
+        val cacheName = "cache_$dbName"
+        val shortCache = File(System.getProperty("java.io.tmpdir"), "gs-o-${UUID.randomUUID().toString().take(6)}").apply { mkdirs() }
+        val guard = CorruptionRecoveryGuard(context, dbName = dbName, cacheDbName = cacheName, cacheDirOverride = shortCache)
+        val helper = GildstepLedgerDbHelper(context, dbName = dbName)
+        val cacheHelper = MarketCacheDbHelper(context, dbName = cacheName)
+        val accountRepo = AccountRepository(helper, guard)
+        val ledgerRepo = LedgerRepository(helper, cacheHelper, accountRepo, guard)
+
+        ledgerRepo.initializeFreshVaultIdentity()
+        val acc = accountRepo.createAccount("Broker CN", AccountType.BROKER, "CNY")
+
+        // Record opening snapshot: 100 shares @ 100.00 CNY (total cost 10,000.00 CNY) as of 2026-06-15
+        ledgerRepo.writeOperationAndProject(
+            RecordEconomicEventInput(
+                accountId = acc.id,
+                eventType = "OPENING_POSITION",
+                businessDate = "2026-06-15",
+                currency = "CNY",
+                symbol = "510300",
+                market = "CN_ETF",
+                quantityScaled = 100L * MoneyMath.QTY_SCALE,
+                unitPriceScaled = 100_000_000L,
+                grossAmountMinor = 1_000_000L,
+            ),
+        )
+
+        val inst = accountRepo.listInstruments().first()
+        val anchor = ledgerRepo.listOpeningSnapshots(acc.id, inst.id).first()
+        assertFalse(anchor.overlapCalibrated)
+
+        // Backfill historical BUY of 40 shares @ 90.00 CNY (total 3,600.00 CNY) on 2026-06-01 (<= as_of_date)
+        val preview = OverlapDetector.previewBackfill(
+            snapshot = OpeningSnapshotAnchor(
+                accountId = anchor.accountId,
+                instrumentKey = inst.identityKey,
+                asOfDate = anchor.asOfDate,
+                quantityScaled = anchor.quantityScaled,
+                costBasisMinor = anchor.costBasisMinor,
+                currency = anchor.currency,
+            ),
+            trade = CandidateBackfillTrade(
+                opType = "BUY",
+                businessDate = "2026-06-01",
+                quantityScaled = 40L * MoneyMath.QTY_SCALE,
+                grossAmountMinor = 360_000L,
+                feeMinor = 0L,
+                taxMinor = 0L,
+                currency = "CNY",
+            ),
+        )
+        assertTrue(preview.overlapDetected)
+        assertEquals(60L * MoneyMath.QTY_SCALE, preview.calibratedResidualOpeningQtyScaled)
+        assertEquals(640_000L, preview.calibratedResidualOpeningCostMinor)
+
+        ledgerRepo.writeBackfillWithOverlapCalibration(
+            input = RecordEconomicEventInput(
+                accountId = acc.id,
+                eventType = "BUY",
+                businessDate = "2026-06-01",
+                currency = "CNY",
+                symbol = "510300",
+                market = "CN_ETF",
+                quantityScaled = 40L * MoneyMath.QTY_SCALE,
+                unitPriceScaled = 90_000_000L,
+                grossAmountMinor = 360_000L,
+            ),
+            overlappingSnapshot = anchor,
+            calibratedResidualQtyScaled = preview.calibratedResidualOpeningQtyScaled!!,
+            calibratedResidualCostMinor = preview.calibratedResidualOpeningCostMinor,
+        )
+
+        // Snapshot updated & marked calibrated
+        val calibratedAnchor = ledgerRepo.listOpeningSnapshots(acc.id, inst.id).first()
+        assertTrue(calibratedAnchor.overlapCalibrated)
+        assertEquals(60L * MoneyMath.QTY_SCALE, calibratedAnchor.quantityScaled)
+
+        // LedgerEngine totals MUST stay EXACTLY 100 shares & 10,000.00 CNY (ZERO double-counting!)
+        val summary = LedgerEngine.computePortfolioSummary(
+            scope = PortfolioScope.INVESTMENT,
+            asOfDate = "2026-06-20",
+            baseCurrency = "CNY",
+            accounts = accountRepo.listAccounts(),
+            assets = accountRepo.listAssets(),
+            events = ledgerRepo.listAllEvents(),
+            positionEntries = ledgerRepo.listAllPositionEntries(),
+            cashEntries = ledgerRepo.listAllCashEntries(),
+            quoteSnapshots = emptyMap(),
+            fxSnapshots = emptyMap(),
+        )
+        val holding = summary.holdings.single()
+        assertEquals(100L * MoneyMath.QTY_SCALE, holding.quantityScaled)
+        assertEquals(1_000_000L, holding.costBasisNativeMinor)
+
+        helper.close()
+        cacheHelper.close()
+        shortCache.deleteRecursively()
         Unit
     }
 }

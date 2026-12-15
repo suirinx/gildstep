@@ -71,6 +71,8 @@ import io.github.suirinx.gildstep.ui.components.GildstepBrandMark
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedAccountType
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.viewmodel.OnboardingViewModel
 import java.io.File
@@ -100,7 +102,8 @@ fun OnboardingScreen(
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val isZh = state.locale == AppLocale.ZH_CN
+    val isZh = isChineseLocale()
+    val effectiveLocale = if (isZh) AppLocale.ZH_CN else AppLocale.EN
 
     var restoreMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -179,14 +182,14 @@ fun OnboardingScreen(
                 }
                 TextButton(
                     onClick = {
-                        val next = if (state.locale == AppLocale.ZH_CN) AppLocale.EN else AppLocale.ZH_CN
+                        val next = if (isZh) AppLocale.EN else AppLocale.ZH_CN
                         viewModel.setLocale(next)
                         onApplyLocale(next)
                     },
                     modifier = Modifier.heightIn(min = 48.dp),
                 ) {
                     Text(
-                        text = if (state.locale == AppLocale.ZH_CN) "English" else "简体中文",
+                        text = if (isZh) "English" else "简体中文",
                         color = colors.accent,
                     )
                 }
@@ -297,7 +300,7 @@ fun OnboardingScreen(
                     SectionCard(title = if (isZh) "1. 显示语言" else "1. Language") {
                         SegmentedPillBar(
                             items = AppLocale.entries,
-                            selectedItem = state.locale,
+                            selectedItem = effectiveLocale,
                             onSelect = {
                                 viewModel.setLocale(it)
                                 onApplyLocale(it)
@@ -322,9 +325,9 @@ fun OnboardingScreen(
                             onSelect = { viewModel.setColorConvention(it) },
                             labelProvider = { c ->
                                 when (c) {
-                                    ColorConvention.CN_RED_UP -> if (isZh) "红涨绿跌" else "Red Up / Green Down"
-                                    ColorConvention.INTL_GREEN_UP -> if (isZh) "绿涨红跌" else "Green Up / Red Down"
-                                    ColorConvention.KR_RED_BLUE -> if (isZh) "红涨蓝跌" else "Red Up / Blue Down"
+                                    ColorConvention.CN_RED_UP -> if (isZh) "红涨绿跌" else "Red ↑ / Green ↓"
+                                    ColorConvention.INTL_GREEN_UP -> if (isZh) "绿涨红跌" else "Green ↑ / Red ↓"
+                                    ColorConvention.KR_RED_BLUE -> if (isZh) "红涨蓝跌" else "Red ↑ / Blue ↓"
                                 }
                             },
                         )
@@ -560,12 +563,4 @@ private fun OnboardingTaskCard(
     }
 }
 
-internal fun accountTypeLabel(type: AccountType, isZh: Boolean): String = when (type) {
-    AccountType.BROKER -> if (isZh) "券商" else "Broker"
-    AccountType.FUND_PLATFORM -> if (isZh) "基金平台" else "Fund"
-    AccountType.BANK -> if (isZh) "银行" else "Bank"
-    AccountType.CRYPTO_EXCHANGE -> if (isZh) "加密账户" else "Crypto"
-    AccountType.CREDIT_CARD -> if (isZh) "信用卡" else "Credit Card"
-    AccountType.CASH_WALLET -> if (isZh) "现金钱包" else "Cash"
-    AccountType.OTHER -> if (isZh) "其他" else "Other"
-}
+internal fun accountTypeLabel(type: AccountType, isZh: Boolean): String = localizedAccountType(type, isZh)

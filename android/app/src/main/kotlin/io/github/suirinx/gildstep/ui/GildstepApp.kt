@@ -251,7 +251,7 @@ fun GildstepApp(
             SecondaryOverlay.DATA_HEALTH -> {
                 DataHealthScreen(
                     viewModel = planVm,
-                    isZh = prefs.locale == AppLocale.ZH_CN,
+                    isZh = isChineseLocale(),
                     onBack = { overlay = SecondaryOverlay.NONE },
                     onOpenConflicts = { overlay = SecondaryOverlay.CONFLICTS },
                     onOpenSync = { overlay = SecondaryOverlay.SYNC },
@@ -263,6 +263,7 @@ fun GildstepApp(
                 ImportAndOcrScreen(
                     viewModel = importOcrVm,
                     accounts = quickRecordVm.uiState.collectAsStateWithLifecycle().value.accounts,
+                    privacyMasked = privacyMasked,
                     onBack = { overlay = SecondaryOverlay.NONE },
                     onSendCandidateToQuickRecord = { candidate ->
                         quickRecordVm.prefillFromCandidate(
@@ -308,6 +309,7 @@ fun GildstepApp(
             SecondaryOverlay.CONFLICTS -> {
                 ConflictResolutionScreen(
                     viewModel = syncVm,
+                    privacyMasked = privacyMasked,
                     onBack = { overlay = SecondaryOverlay.SYNC },
                 )
                 return@GildstepTheme
@@ -451,11 +453,16 @@ fun GildstepApp(
                             alwaysShowLabel = true,
                             modifier = Modifier.testTag(tab.tag),
                             icon = {
-                                Icon(
-                                    imageVector = tab.icon,
-                                    contentDescription = stringResource(tab.labelRes),
-                                    modifier = Modifier.size(if (isCenterAdd) 28.dp else 22.dp),
-                                )
+                                Box(
+                                    modifier = Modifier.size(24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = tab.icon,
+                                        contentDescription = stringResource(tab.labelRes),
+                                        modifier = Modifier.size(if (isCenterAdd) 24.dp else 22.dp),
+                                    )
+                                }
                             },
                             label = {
                                 Text(
@@ -503,6 +510,7 @@ fun GildstepApp(
 
                     PrimaryTab.RECORD -> QuickRecordSheet(
                         viewModel = quickRecordVm,
+                        privacyMasked = privacyMasked,
                         onOpenImportOcr = { overlay = SecondaryOverlay.IMPORT_OCR },
                     )
 

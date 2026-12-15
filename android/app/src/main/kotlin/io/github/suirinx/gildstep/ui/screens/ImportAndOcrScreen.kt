@@ -53,6 +53,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.importer.BuiltinCsvPresetId
 import io.github.suirinx.gildstep.domain.importer.OcrCandidateRecord
 import io.github.suirinx.gildstep.model.AccountRecord
@@ -60,6 +61,12 @@ import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedCsvPreset
+import io.github.suirinx.gildstep.ui.localizedCsvPresetById
+import io.github.suirinx.gildstep.ui.localizedEventType
+import io.github.suirinx.gildstep.ui.localizedOcrConfidence
+import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.ImportOcrViewModel
@@ -69,12 +76,15 @@ import io.github.suirinx.gildstep.viewmodel.ImportOcrViewModel
 fun ImportAndOcrScreen(
     viewModel: ImportOcrViewModel,
     accounts: List<AccountRecord>,
+    privacyMasked: Boolean = false,
     onBack: () -> Unit,
     onSendCandidateToQuickRecord: (OcrCandidateRecord) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
+    val isZh = isChineseLocale()
+    val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
     var selectedAccountId by rememberSaveable(accounts.size) {
         mutableStateOf(accounts.firstOrNull()?.id.orEmpty())
@@ -153,7 +163,11 @@ fun ImportAndOcrScreen(
             item {
                 SectionCard(
                     title = stringResource(R.string.import_ocr_card_title),
-                    subtitle = "100% on-device recognition. Results open in Quick Record for Confirm-Once review.",
+                    subtitle = if (isZh) {
+                        "全部在本机离线识别，识别结果自动填入“记一笔”确认后再入账。"
+                    } else {
+                        "Recognized entirely on-device. Results open in Quick Record for one-tap review."
+                    },
                 ) {
                     if (state.isProcessingOcr) {
                         LinearProgressIndicator(
@@ -187,7 +201,11 @@ fun ImportAndOcrScreen(
             item {
                 SectionCard(
                     title = stringResource(R.string.import_csv_card_title),
-                    subtitle = "Futu · Tiger · IBKR · Charles Schwab · Eastmoney · Tonghuashun · CN Broker (GB18030) · Tiantian · Alipay · OKX · Binance",
+                    subtitle = if (isZh) {
+                        "富途 · 老虎 · 盈透 · 嘉信 · 东方财富 · 同花顺 · A股交割单 · 天天基金 · 支付宝 · OKX · 币安"
+                    } else {
+                        "Futu · Tiger · IBKR · Schwab · Eastmoney · Tonghuashun · CN Broker · Tiantian · Alipay · OKX · Binance"
+                    },
                 ) {
                     OutlinedButton(
                         onClick = { csvPicker.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*")) },
@@ -218,7 +236,7 @@ fun ImportAndOcrScreen(
                                     )
                                 }
                             },
-                            labelProvider = { it.id },
+                            labelProvider = { localizedCsvPreset(it, isZh) },
                         )
                     }
                 }
@@ -230,6 +248,7 @@ fun ImportAndOcrScreen(
                     OutlinedTextField(
                         value = pasteInput,
                         onValueChange = { pasteInput = it },
+                        visualTransformation = sensitiveTransformation,
                         minLines = 3,
                         maxLines = 6,
                         colors = gildstepFieldColors(),
@@ -282,7 +301,11 @@ fun ImportAndOcrScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = "Imported $count record(s) into local SQLite WAL with automatic pre-import backup.",
+                            text = if (isZh) {
+                                "已安全导入 $count 条记录，并自动保存了导入前本地备份。"
+                            } else {
+                                "Imported $count record(s) into your local ledger with an automatic pre-import backup."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkPrimary,
                             modifier = Modifier.padding(12.dp),
@@ -295,12 +318,14 @@ fun ImportAndOcrScreen(
             if (state.ocrCandidates.isNotEmpty()) {
                 item {
                     Text(
-                        text = "Recognized Candidates (Tap to Confirm in Quick Record)",
+                        text = if (isZh) "已识别记录（点击进入“记一笔”确认）" else "Recognized Entries (Tap to Confirm in Quick Record)",
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.accent,
                     )
                 }
                 items(state.ocrCandidates, key = { "${it.rowIndex}-${it.symbol}-${it.rawLine}" }) { candidate ->
+                    val qtyDisplay = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (candidate.quantityText ?: "-")
+                    val priceDisplay = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (candidate.priceText ?: "-")
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = colors.card,
@@ -318,18 +343,22 @@ fun ImportAndOcrScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "${candidate.eventType} · ${candidate.symbol ?: candidate.name} (${candidate.currency})",
+                                    text = "${localizedEventType(candidate.eventType, isZh)} · ${candidate.symbol ?: candidate.name} (${candidate.currency})",
                                     style = MaterialTheme.typography.titleSmall,
                                     color = colors.inkPrimary,
                                 )
                                 Text(
-                                    text = "${candidate.businessDate} · Qty ${candidate.quantityText ?: "-"} · Price ${candidate.priceText ?: "-"}",
+                                    text = if (isZh) {
+                                        "${candidate.businessDate} · 数量 $qtyDisplay · 单价 $priceDisplay"
+                                    } else {
+                                        "${candidate.businessDate} · Qty $qtyDisplay · Price $priceDisplay"
+                                    },
                                     style = GildstepType.tabularLabel,
                                     color = colors.inkSecondary,
                                 )
                             }
                             StatusPill(
-                                text = candidate.confidence,
+                                text = localizedOcrConfidence(candidate.confidence, isZh),
                                 color = colors.accent,
                                 backgroundColor = colors.accentSoft,
                             )
@@ -342,13 +371,25 @@ fun ImportAndOcrScreen(
             state.csvPreview?.let { preview ->
                 item {
                     SectionCard(
-                        title = "Preview: ${preview.usedPresetId}",
-                        subtitle = "${preview.importableCount} new · ${preview.duplicateCount} duplicates · ${preview.rejectedRows.size} rejected",
+                        title = if (isZh) {
+                            "导入预览：${localizedCsvPresetById(preview.usedPresetId, true)}"
+                        } else {
+                            "Preview: ${localizedCsvPresetById(preview.usedPresetId, false)}"
+                        },
+                        subtitle = if (isZh) {
+                            "新增 ${preview.importableCount} 条 · 重复 ${preview.duplicateCount} 条 · 异常 ${preview.rejectedRows.size} 条"
+                        } else {
+                            "${preview.importableCount} new · ${preview.duplicateCount} duplicate · ${preview.rejectedRows.size} skipped"
+                        },
                         borderColor = colors.accentBorder,
                     ) {
                         if (preview.isDuplicateFile) {
                             Text(
-                                text = "Warning: This exact file hash was already imported earlier.",
+                                text = if (isZh) {
+                                    "提示：该账单文件此前已导入过，重复记录已自动跳过。"
+                                } else {
+                                    "Notice: This exact statement file was already imported earlier; duplicate rows are skipped."
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.statusWarn,
                             )
@@ -363,13 +404,13 @@ fun ImportAndOcrScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = "${item.row.businessDate} ${item.row.eventType} ${item.row.symbol ?: ""}",
+                                    text = "${item.row.businessDate} · ${localizedEventType(item.row.eventType, isZh)} · ${item.row.symbol ?: ""}".trimEnd(' ', '·'),
                                     style = GildstepType.tabularLabel,
                                     color = if (item.isDuplicate) colors.inkMuted else colors.inkPrimary,
                                     modifier = Modifier.weight(1f),
                                 )
                                 if (item.isDuplicate) {
-                                    StatusPill("DUP", colors.statusWarn, colors.statusWarnSoft)
+                                    StatusPill(if (isZh) "重复" else "Duplicate", colors.statusWarn, colors.statusWarnSoft)
                                 } else {
                                     Text(item.row.currency, style = GildstepType.tabularLabel, color = colors.accent)
                                 }

@@ -55,6 +55,8 @@ import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedEventType
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.LedgerViewModel
@@ -82,6 +84,7 @@ fun LedgerScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
 
     LazyColumn(
         modifier = Modifier
@@ -109,7 +112,7 @@ fun LedgerScreen(
                 items = LEDGER_FILTERS,
                 selectedItem = state.eventTypeFilter,
                 onSelect = { viewModel.setEventTypeFilter(it) },
-                labelProvider = { filter -> filter ?: stringResource(R.string.chart_range_all) },
+                labelProvider = { filter -> filter?.let { localizedEventType(it, isZh) } ?: stringResource(R.string.chart_range_all) },
             )
         }
 
@@ -129,6 +132,7 @@ fun LedgerScreen(
             LedgerCompactCard(
                 item = item,
                 privacyMasked = privacyMasked,
+                isZh = isZh,
                 onClick = { viewModel.selectItem(item) },
             )
         }
@@ -162,8 +166,9 @@ fun LedgerScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    val typeLabel = localizedEventType(detail.event.eventType, isZh)
                     Text(
-                        text = detail.symbol?.let { "$it · ${detail.event.eventType}" } ?: detail.event.eventType,
+                        text = detail.symbol?.let { "$it · $typeLabel" } ?: typeLabel,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.inkPrimary,
                         modifier = Modifier.weight(1f),
@@ -233,7 +238,10 @@ fun LedgerScreen(
                         )
                     }
                     detail.event.note?.takeIf { it.isNotBlank() }?.let { n ->
-                        DetailLine(stringResource(R.string.field_note), n)
+                        DetailLine(
+                            stringResource(R.string.field_note),
+                            PrivacyFormatters.maskSensitiveText(n, privacyMasked),
+                        )
                     }
                 }
             },
@@ -250,9 +258,11 @@ fun LedgerScreen(
 private fun LedgerCompactCard(
     item: ActivityPageItem,
     privacyMasked: Boolean,
+    isZh: Boolean,
     onClick: () -> Unit,
 ) {
     val colors = GildstepThemeTokens.colors
+    val localizedType = localizedEventType(item.event.eventType, isZh)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -275,7 +285,7 @@ private fun LedgerCompactCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = item.assetName ?: item.symbol ?: item.event.eventType,
+                        text = item.assetName ?: item.symbol ?: localizedType,
                         style = MaterialTheme.typography.titleSmall,
                         color = if (item.isReversed) colors.inkMuted else colors.inkPrimary,
                         maxLines = 1,
@@ -291,7 +301,7 @@ private fun LedgerCompactCard(
                 }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = "${item.event.businessDate} · ${item.event.eventType} · ${item.accountName}",
+                    text = "${item.event.businessDate} · $localizedType · ${item.accountName}",
                     style = GildstepType.tabularLabel,
                     color = colors.inkMuted,
                     maxLines = 1,

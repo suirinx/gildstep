@@ -15,6 +15,7 @@ import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
+import io.github.suirinx.gildstep.model.HoldingsSnapshotRecord
 import io.github.suirinx.gildstep.model.TrackingMode
 import java.time.LocalDate
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -46,6 +47,7 @@ data class QuickRecordFormState(
     val lastCommittedEventId: String? = null,
     val showUndoBanner: Boolean = false,
     val pendingOverlapPreview: OverlapCalibrationPreview? = null,
+    val pendingOverlapSnapshot: HoldingsSnapshotRecord? = null,
     // Inline minimal account creation (no blocking wall when 0 accounts exist)
     val inlineAccountName: String = "",
     val inlineAccountType: AccountType = AccountType.BROKER,
@@ -184,7 +186,7 @@ class QuickRecordViewModel(
     }
 
     fun dismissOverlapPreview() {
-        _uiState.value = _uiState.value.copy(pendingOverlapPreview = null)
+        _uiState.value = _uiState.value.copy(pendingOverlapPreview = null, pendingOverlapSnapshot = null)
     }
 
     fun submit(confirmOverlapCalibration: Boolean = false) {
@@ -295,13 +297,15 @@ class QuickRecordViewModel(
             }
 
             // Check as_of_date overlap against any existing opening snapshot (Review Focus #4!)
+            val overlapTargetSnapshot = cur.pendingOverlapSnapshot
+            val overlapTargetPreview = cur.pendingOverlapPreview
             if (!confirmOverlapCalibration && opType in setOf("BUY", "SELL") && cur.symbol.isNotBlank()) {
                 val resolved = InstrumentIdentityResolver.resolve(cur.symbol.trim(), cur.market)
                 val instruments = container.accountRepo.listInstruments()
                 val existingInst = instruments.firstOrNull { it.identityKey == resolved.identityKey }
                 if (existingInst != null) {
                     val snapshots = container.ledgerRepo.listOpeningSnapshots(accountId, existingInst.id)
-                    val anchor = snapshots.firstOrNull()
+                    val anchor = snapshots.firstOrNull { it.quantityScaled > 0L }
                     if (anchor != null) {
                         val preview = OverlapDetector.previewBackfill(
                             snapshot = OpeningSnapshotAnchor(
@@ -323,14 +327,34 @@ class QuickRecordViewModel(
                             ),
                         )
                         if (preview.overlapDetected) {
-                            _uiState.value = cur.copy(pendingOverlapPreview = preview)
+                            _uiState.value = cur.copy(
+                                pendingOverlapPreview = preview,
+                                pendingOverlapSnapshot = anchor,
+                            )
                             return@launch
                         }
                     }
                 }
             }
 
-            _uiState.value = cur.copy(isSubmitting = true, validationError = null, pendingOverlapPreview = null)
+            if (confirmOverlapCalibration && overlapTargetPreview?.exceedsSnapshotQty == true) {
+                _uiState.value = cur.copy(
+                    pendingOverlapPreview = null,
+                    pendingOverlapSnapshot = null,
+                    validationError = localizedMsg(
+                        "Backfilled buy quantity exceeds the opening snapshot. Update the opening snapshot or add the missing sell first.",
+                        "补录买入数量大于期初快照数量，请先调整期初快照或补录中间卖出记录。",
+                    ),
+                )
+                return@launch
+            }
+
+            _uiState.value = cur.copy(
+                isSubmitting = true,
+                validationError = null,
+                pendingOverlapPreview = null,
+                pendingOverlapSnapshot = null,
+            )
 
             runCatching {
                 if (opType == "TRANSFER_INTERNAL") {
@@ -348,24 +372,35 @@ class QuickRecordViewModel(
                         note = cur.note.takeIf { it.isNotBlank() },
                     )
                 } else {
-                    val receipt = container.ledgerRepo.writeOperationAndProject(
-                        RecordEconomicEventInput(
-                            accountId = accountId,
-                            eventType = opType,
-                            businessDate = cur.businessDate.trim(),
-                            currency = cur.currency,
-                            symbol = cur.symbol.trim().takeIf { it.isNotEmpty() },
-                            market = cur.market,
-                            assetName = cur.assetName.trim().takeIf { it.isNotEmpty() },
-                            quantityScaled = qtyScaled,
-                            unitPriceScaled = priceScaled,
-                            grossAmountMinor = grossMinor,
-                            feeMinor = feeMinor,
-                            taxMinor = taxMinor,
-                            source = if (cur.nlConfidencePct != null) "nl" else "manual",
-                            note = cur.note.trim().takeIf { it.isNotEmpty() },
-                        ),
+                    val eventInput = RecordEconomicEventInput(
+                        accountId = accountId,
+                        eventType = opType,
+                        businessDate = cur.businessDate.trim(),
+                        currency = cur.currency,
+                        symbol = cur.symbol.trim().takeIf { it.isNotEmpty() },
+                        market = cur.market,
+                        assetName = cur.assetName.trim().takeIf { it.isNotEmpty() },
+                        quantityScaled = qtyScaled,
+                        unitPriceScaled = priceScaled,
+                        grossAmountMinor = grossMinor,
+                        feeMinor = feeMinor,
+                        taxMinor = taxMinor,
+                        source = if (cur.nlConfidencePct != null) "nl" else "manual",
+                        note = cur.note.trim().takeIf { it.isNotEmpty() },
                     )
+                    val receipt = if (confirmOverlapCalibration &&
+                        overlapTargetSnapshot != null &&
+                        overlapTargetPreview?.calibratedResidualOpeningQtyScaled != null
+                    ) {
+                        container.ledgerRepo.writeBackfillWithOverlapCalibration(
+                            input = eventInput,
+                            overlappingSnapshot = overlapTargetSnapshot,
+                            calibratedResidualQtyScaled = overlapTargetPreview.calibratedResidualOpeningQtyScaled,
+                            calibratedResidualCostMinor = overlapTargetPreview.calibratedResidualOpeningCostMinor,
+                        )
+                    } else {
+                        container.ledgerRepo.writeOperationAndProject(eventInput)
+                    }
                     receipt.eventId
                 }
             }.onSuccess { committedId ->

@@ -206,7 +206,7 @@ object OperationValidator {
                 return OperationValidationResult.Rejected("INVALID_CURRENCY", "other", "Unsupported currency '$ccy'")
             }
             payload.stringField("grossAmount")?.let { g ->
-                if (MoneyMath.parseMinorUnits(g, ccy, allowNegative = op.opType == "ADJUSTMENT") !is MoneyParseResult.Ok) {
+                if (MoneyMath.parseMinorUnits(g, ccy, allowNegative = op.opType == "ADJUSTMENT" || op.opType == "TRANSFER_INTERNAL") !is MoneyParseResult.Ok) {
                     return OperationValidationResult.Rejected("INVALID_AMOUNT", "other", "Invalid minor precision for currency $ccy")
                 }
             }

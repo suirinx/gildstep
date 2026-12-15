@@ -57,6 +57,11 @@ import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.formatTargetWeightsHumanReadable
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedDcaFrequency
+import io.github.suirinx.gildstep.ui.localizedTargetLevel
+import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.PlanViewModel
@@ -72,6 +77,7 @@ fun PlanScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
     var showAddGoalDialog by rememberSaveable { mutableStateOf(false) }
     var goalName by rememberSaveable { mutableStateOf("") }
     var goalAmount by rememberSaveable { mutableStateOf("") }
@@ -165,7 +171,7 @@ fun PlanScreen(
                 ) {
                     if (state.goals.isEmpty()) {
                         Text(
-                            text = "No goals yet. Tap + to create a financial target.",
+                            text = if (isZh) "暂无财务目标，点击右上角 + 添加目标。" else "No goals yet. Tap + to create a financial target.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -198,7 +204,7 @@ fun PlanScreen(
                 SectionCard(title = stringResource(R.string.plan_dca_section)) {
                     if (state.dcaPlans.isEmpty()) {
                         Text(
-                            text = "No recurring investment plans configured.",
+                            text = if (isZh) "暂无定投计划。" else "No recurring investment plans configured.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -210,7 +216,14 @@ fun PlanScreen(
                                     .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("${plan.frequency} · Next ${plan.nextRunDate}", color = colors.inkPrimary)
+                                Text(
+                                    text = if (isZh) {
+                                        "${localizedDcaFrequency(plan.frequency, true)} · 下次 ${plan.nextRunDate}"
+                                    } else {
+                                        "${localizedDcaFrequency(plan.frequency, false)} · Next ${plan.nextRunDate}"
+                                    },
+                                    color = colors.inkPrimary,
+                                )
                                 MaskedAmountText(
                                     amountMinor = plan.amountMinor,
                                     currency = plan.currency,
@@ -228,7 +241,7 @@ fun PlanScreen(
                 SectionCard(title = stringResource(R.string.plan_obligations_section)) {
                     if (state.obligations.isEmpty()) {
                         Text(
-                            text = "No recurring bills or obligations added.",
+                            text = if (isZh) "暂无固定账单或定期支出。" else "No recurring bills or obligations added.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -240,7 +253,10 @@ fun PlanScreen(
                                     .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Text("${ob.name} (Day ${ob.dayOfMonth})", color = colors.inkPrimary)
+                                Text(
+                                    text = if (isZh) "${ob.name}（每月 ${ob.dayOfMonth} 日）" else "${ob.name} (Day ${ob.dayOfMonth})",
+                                    color = colors.inkPrimary,
+                                )
                                 MaskedAmountText(
                                     amountMinor = ob.amountMinor,
                                     currency = ob.currency,
@@ -258,7 +274,7 @@ fun PlanScreen(
                 SectionCard(title = stringResource(R.string.plan_rebalance_section)) {
                     if (state.rebalanceTargets.isEmpty()) {
                         Text(
-                            text = "Set an asset-class target allocation to track portfolio drift.",
+                            text = if (isZh) "设置资产大类目标比例，自动提醒持仓偏离。" else "Set an asset-class target allocation to track portfolio drift.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -277,7 +293,7 @@ fun PlanScreen(
                             border = BorderStroke(1.dp, colors.accentBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                         ) {
-                            Text("Apply Balanced 70/30 Template")
+                            Text(if (isZh) "一键应用 70/30 均衡配置模板" else "Apply Balanced 70/30 Template")
                         }
                     } else {
                         state.rebalanceTargets.forEach { target ->
@@ -290,12 +306,12 @@ fun PlanScreen(
                             ) {
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "${target.templateName ?: "Custom"} (${target.targetLevel})",
+                                        text = "${target.templateName ?: if (isZh) "自定义配置" else "Custom"} · ${localizedTargetLevel(target.targetLevel, isZh)}",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = colors.inkPrimary,
                                     )
                                     Text(
-                                        text = target.targetWeightsJson,
+                                        text = formatTargetWeightsHumanReadable(target.targetWeightsJson, isZh),
                                         style = GildstepType.tabularLabel,
                                         color = colors.inkMuted,
                                     )
@@ -323,7 +339,7 @@ fun PlanScreen(
                     OutlinedTextField(
                         value = goalName,
                         onValueChange = { goalName = it },
-                        label = { Text("Goal Name") },
+                        label = { Text(if (isZh) "目标名称" else "Goal Name") },
                         singleLine = true,
                         colors = gildstepFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
@@ -332,6 +348,7 @@ fun PlanScreen(
                         value = goalAmount,
                         onValueChange = { goalAmount = it },
                         label = { Text(stringResource(R.string.field_amount)) },
+                        visualTransformation = sensitiveInputVisualTransformation(privacyMasked),
                         singleLine = true,
                         colors = gildstepFieldColors(),
                         modifier = Modifier.fillMaxWidth(),

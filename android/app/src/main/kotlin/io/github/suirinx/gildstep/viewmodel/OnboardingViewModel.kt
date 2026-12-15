@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import androidx.appcompat.app.AppCompatDelegate
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.model.AccountType
@@ -8,16 +9,23 @@ import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
 import java.time.ZoneId
+import java.util.Locale
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+private fun detectInitialAppLocale(): AppLocale {
+    val appLocales = runCatching { AppCompatDelegate.getApplicationLocales() }.getOrNull()
+    val effective = if (appLocales != null && !appLocales.isEmpty) appLocales[0] else Locale.getDefault()
+    return if (effective?.language.equals("zh", ignoreCase = true)) AppLocale.ZH_CN else AppLocale.EN
+}
+
 data class OnboardingUiState(
     val step: Int = 1, // 1 = Start, 2 = 5 Smart-Default Preferences, 3 = First Asset (skippable)
-    val locale: AppLocale = AppLocale.ZH_CN,
-    val baseCurrency: String = "CNY",
-    val colorConvention: ColorConvention = ColorConvention.CN_RED_UP,
+    val locale: AppLocale = detectInitialAppLocale(),
+    val baseCurrency: String = if (detectInitialAppLocale() == AppLocale.ZH_CN) "CNY" else "USD",
+    val colorConvention: ColorConvention = if (detectInitialAppLocale() == AppLocale.ZH_CN) ColorConvention.CN_RED_UP else ColorConvention.INTL_GREEN_UP,
     val themeMode: ThemeMode = ThemeMode.DARK,
     val valuationTimezone: String = runCatching { ZoneId.systemDefault().id }.getOrDefault("Asia/Shanghai"),
     val isBusy: Boolean = false,

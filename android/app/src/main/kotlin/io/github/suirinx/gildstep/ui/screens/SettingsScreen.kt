@@ -60,6 +60,8 @@ import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedThemeMode
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.viewmodel.SettingsViewModel
 
@@ -74,7 +76,8 @@ fun SettingsScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
     val colors = GildstepThemeTokens.colors
-    val isZh = prefs.locale == AppLocale.ZH_CN
+    val isZh = isChineseLocale()
+    val effectiveLocale = if (isZh) AppLocale.ZH_CN else AppLocale.EN
 
     var newPin by rememberSaveable { mutableStateOf("") }
 
@@ -114,16 +117,16 @@ fun SettingsScreen(
             // Appearance & Display
             item {
                 SectionCard(title = stringResource(R.string.settings_appearance)) {
-                    Text("Theme Mode", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                    Text(if (isZh) "明暗模式" else "Theme Mode", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
                     Spacer(modifier = Modifier.height(6.dp))
                     SegmentedPillBar(
                         items = ThemeMode.entries,
                         selectedItem = prefs.themeMode,
                         onSelect = { viewModel.setThemeMode(it) },
-                        labelProvider = { it.name },
+                        labelProvider = { localizedThemeMode(it, isZh) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("Color Palette", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                    Text(if (isZh) "配色方案" else "Color Palette", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
                     Spacer(modifier = Modifier.height(6.dp))
                     SegmentedPillBar(
                         items = AppThemePreset.entries,
@@ -131,15 +134,15 @@ fun SettingsScreen(
                         onSelect = { viewModel.setThemePreset(it) },
                         labelProvider = { preset ->
                             when (preset) {
-                                AppThemePreset.K2_CHAMPAGNE -> if (isZh) "松烟香槟" else "K2 Champagne"
-                                AppThemePreset.N2_SLATE -> if (isZh) "星夜石板" else "N2 Slate"
-                                AppThemePreset.K1_LAVENDER -> if (isZh) "霜紫" else "K1 Lavender"
-                                AppThemePreset.K2_STONE -> if (isZh) "暖岩" else "K2 Stone"
+                                AppThemePreset.K2_CHAMPAGNE -> if (isZh) "松烟香槟" else "Champagne"
+                                AppThemePreset.N2_SLATE -> if (isZh) "星夜石板" else "Slate"
+                                AppThemePreset.K1_LAVENDER -> if (isZh) "霜紫" else "Lavender"
+                                AppThemePreset.K2_STONE -> if (isZh) "暖岩" else "Warm Stone"
                             }
                         },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("P&L Color Convention", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                    Text(if (isZh) "涨跌色习惯" else "P&L Color Convention", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
                     Spacer(modifier = Modifier.height(6.dp))
                     SegmentedPillBar(
                         items = ColorConvention.entries,
@@ -147,23 +150,23 @@ fun SettingsScreen(
                         onSelect = { viewModel.setColorConvention(it) },
                         labelProvider = { c ->
                             when (c) {
-                                ColorConvention.CN_RED_UP -> if (isZh) "红涨绿跌" else "CN Red Up"
-                                ColorConvention.INTL_GREEN_UP -> if (isZh) "绿涨红跌" else "Intl Green Up"
-                                ColorConvention.KR_RED_BLUE -> if (isZh) "红涨蓝跌" else "KR Red/Blue"
+                                ColorConvention.CN_RED_UP -> if (isZh) "红涨绿跌" else "Red Up / Green Down"
+                                ColorConvention.INTL_GREEN_UP -> if (isZh) "绿涨红跌" else "Green Up / Red Down"
+                                ColorConvention.KR_RED_BLUE -> if (isZh) "红涨蓝跌" else "Red Up / Blue Down"
                             }
                         },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("Language", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                    Text(if (isZh) "显示语言" else "Language", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
                     Spacer(modifier = Modifier.height(6.dp))
                     SegmentedPillBar(
                         items = AppLocale.entries,
-                        selectedItem = prefs.locale,
+                        selectedItem = effectiveLocale,
                         onSelect = { viewModel.setLocale(it, onApplyLocale) },
                         labelProvider = { if (it == AppLocale.ZH_CN) "简体中文" else "English" },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text("Base Currency", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                    Text(if (isZh) "主记账币种" else "Base Currency", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
                     Spacer(modifier = Modifier.height(6.dp))
                     SegmentedPillBar(
                         items = GildstepConstants.SUPPORTED_CURRENCIES,
@@ -211,7 +214,13 @@ fun SettingsScreen(
                             contentColor = colors.onAccent,
                         ),
                     ) {
-                        Text(if (prefs.pinLockEnabled) "Update Local PIN" else "Enable Local PIN")
+                        Text(
+                            text = if (prefs.pinLockEnabled) {
+                                if (isZh) "更新本机 PIN 码" else "Update Local PIN"
+                            } else {
+                                if (isZh) "启用本机 PIN 码" else "Enable Local PIN"
+                            },
+                        )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -250,7 +259,7 @@ fun SettingsScreen(
                 SectionCard(title = stringResource(R.string.settings_accounts)) {
                     if (state.accounts.isEmpty()) {
                         Text(
-                            text = "No accounts created yet.",
+                            text = if (isZh) "暂未创建账户。" else "No accounts created yet.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -295,7 +304,11 @@ fun SettingsScreen(
             item {
                 SectionCard(title = stringResource(R.string.settings_backups)) {
                     Text(
-                        text = "Retained automatic snapshots: ${state.autoBackupCount}",
+                        text = if (isZh) {
+                            "已保留本地自动快照：${state.autoBackupCount} 份"
+                        } else {
+                            "Retained automatic snapshots: ${state.autoBackupCount}"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )

@@ -1,6 +1,7 @@
 import type { LocalePreference, LocaleState } from '../i18n/types'
 import type {
   AccountRecord,
+  AccountTrackingMode,
   AgentGuardrailConsistency,
   AgentPrivacyMode,
   AgentProviderId,
@@ -434,6 +435,7 @@ export type IpcErrorCode =
   | 'OVERSELL_ERROR'
   | 'OVERPAYMENT_ERROR'
   | 'PROFILE_MISMATCH'
+  | 'DEMO_DISABLED'
   | 'STALE_GENERATION'
   | 'INVALID_PREVIEW_TOKEN'
   | 'INVALID_FILE_HANDLE'
@@ -928,6 +930,7 @@ export interface UpsertAccountInput {
   institution: string
   accountType: AccountRecord['accountType']
   defaultCurrency: CurrencyCode
+  defaultTrackingMode?: AccountTrackingMode
   isLiquidCash: boolean
   includeInInvestment: boolean
   groupId: string

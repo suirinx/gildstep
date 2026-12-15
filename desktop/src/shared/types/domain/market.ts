@@ -701,14 +701,24 @@ export const INSTRUMENT_TYPES = [
   'fund',
   'gold',
   'crypto',
+  'cash',
+  'bond',
   'other'
 ] as const
 
 export type InstrumentType = (typeof INSTRUMENT_TYPES)[number]
 
+export type ProviderSymbolMap = Readonly<Record<string, string>>
+
 export interface InstrumentIdentity {
   market: Market
   exchange: string
+  standardSymbol: string
+  assetType: InstrumentType
+  currency: CurrencyCode
+  quoteUnit: PriceUnit
+  tradingTimezone: string
+  providerSymbolMap: ProviderSymbolMap
   instrumentType: InstrumentType
   canonicalSymbol: string
   displaySymbol: string

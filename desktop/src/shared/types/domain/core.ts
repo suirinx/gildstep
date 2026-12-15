@@ -52,7 +52,7 @@ export function isNonInvestmentAssetClass(assetClass: AssetClass): boolean {
   return assetClass === 'real_estate' || assetClass === 'liability'
 }
 
-export const CURRENT_SCHEMA_VERSION = 11 as const
+export const CURRENT_SCHEMA_VERSION = 1 as const
 
 export const ALL_GROUP_SCOPE_KEY = 'ALL' as const
 
@@ -63,6 +63,18 @@ export type PriceUnit = (typeof PRICE_UNITS)[number]
 export const QUOTE_MODES = ['auto', 'manual'] as const
 
 export type QuoteMode = (typeof QUOTE_MODES)[number]
+
+export const SYNC_PROTOCOL_VERSION = 1 as const
+
+export const RULES_VERSION = 1 as const
+
+export const ACCOUNT_TRACKING_MODES = [
+  'balance_only',
+  'holdings_snapshot',
+  'transactions_full'
+] as const
+
+export type AccountTrackingMode = (typeof ACCOUNT_TRACKING_MODES)[number]
 
 export const TRACKING_MODES = ['ledger', 'calibration'] as const
 

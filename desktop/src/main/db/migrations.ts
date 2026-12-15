@@ -2,6 +2,8 @@ import crypto from 'node:crypto'
 import path from 'node:path'
 import {
   CURRENT_SCHEMA_VERSION,
+  RULES_VERSION,
+  SYNC_PROTOCOL_VERSION,
   DEFAULT_APP_SETTINGS,
   type AppSettings,
   type AssetClass,
@@ -835,6 +837,10 @@ export function initializeFreshDatabase(
     )
     upsertMeta.run(META_KEYS.APP_ID, JSON.stringify(APP_ID), nowIso)
     upsertMeta.run(META_KEYS.SCHEMA_VERSION, JSON.stringify(CURRENT_SCHEMA_VERSION), nowIso)
+    upsertMeta.run(META_KEYS.SYNC_PROTOCOL_VERSION, JSON.stringify(SYNC_PROTOCOL_VERSION), nowIso)
+    upsertMeta.run(META_KEYS.RULES_VERSION, JSON.stringify(RULES_VERSION), nowIso)
+    upsertMeta.run(META_KEYS.LEDGER_ID, JSON.stringify(crypto.randomBytes(32).toString('hex')), nowIso)
+    upsertMeta.run(META_KEYS.VALUATION_TIMEZONE, JSON.stringify('Asia/Shanghai'), nowIso)
     upsertMeta.run(META_KEYS.PROFILE, JSON.stringify(options.profile), nowIso)
     upsertMeta.run(META_KEYS.BASE_CURRENCY, JSON.stringify(baseCurrency), nowIso)
     upsertMeta.run(META_KEYS.SETTINGS, JSON.stringify(initialSettings), nowIso)

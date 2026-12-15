@@ -1,20 +1,49 @@
-// Pure deterministic Unified Instrument Identity engine for Gildstep v1.1.0 (P1-14 & P1-29).
-// Explicitly separates exchange + instrumentType (`index` vs `stock`/`etf`/`fund`/`gold`/`crypto`)
-// so identical numeric codes across exchanges or asset types (e.g. CN_A index 000922 vs stock 000922)
-// never collide, while renderer & main share identical equivalence semantics (e.g. 7203.T === 7203).
+// Pure deterministic 8-Field Unified Instrument Identity engine for Gildstep v1.0.0.
+// Explicitly separates (market, exchange, standardSymbol, assetType, currency, quoteUnit,
+// tradingTimezone, providerSymbolMap) so identical numeric codes across exchanges or asset types
+// (e.g. CN_A index 000922 vs stock 000922) never collide, BSE 920xxx/8xxxxx/43xxxx uniquely map
+// to BJ (never SH), and Desktop TS & Android Kotlin share 100% identical identity semantics.
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import type { InstrumentIdentity, InstrumentType, Market } from '../types/domain'
+import type {
+  CurrencyCode,
+  InstrumentIdentity,
+  InstrumentType,
+  Market,
+  PriceUnit,
+  ProviderSymbolMap
+} from '../types/domain'
 import { INSTRUMENT_TYPES } from '../types/domain'
 
 export { INSTRUMENT_TYPES }
-export type { InstrumentIdentity, InstrumentType }
+export type { InstrumentIdentity, InstrumentType, ProviderSymbolMap }
 
 export interface NormalizeInstrumentIdentityInput {
   symbol: string
   market: Market
   instrumentType?: InstrumentType
+  assetType?: InstrumentType
   isIndex?: boolean
+  currency?: CurrencyCode
+  quoteUnit?: PriceUnit
+}
+
+const COINGECKO_SYMBOL_MAP: Readonly<Record<string, string>> = {
+  BTC: 'bitcoin',
+  ETH: 'ethereum',
+  SOL: 'solana',
+  BNB: 'binancecoin',
+  XRP: 'ripple',
+  USDT: 'tether',
+  USDC: 'usd-coin',
+  DOGE: 'dogecoin',
+  ADA: 'cardano',
+  TON: 'the-open-network',
+  SUI: 'sui',
+  AVAX: 'avalanche-2',
+  LINK: 'chainlink',
+  DOT: 'polkadot',
+  LTC: 'litecoin'
 }
 
 function extractExplicitCnExchange(upper: string): 'SH' | 'SZ' | 'BJ' | null {
@@ -32,16 +61,16 @@ function stripCnExchangeAffixes(upper: string): string {
   return upper
 }
 
-function inferCnExchange(code: string, instrumentType: InstrumentType): 'SH' | 'SZ' | 'BJ' {
-  if (instrumentType === 'index') {
+export function inferCnExchange(code: string, assetType: InstrumentType): 'SH' | 'SZ' | 'BJ' {
+  if (assetType === 'index') {
     if (code.startsWith('399')) return 'SZ'
     if (code.startsWith('899')) return 'BJ'
     // CSI / SSE indices (`000001`, `000300`, `000905`, `000922`, `000688`, `000852`, `93xxxx`, etc.)
     return 'SH'
   }
-  // Beijing Stock Exchange (43xxxx, 83xxxx, 87xxxx, 88xxxx, 920xxx)
+  // Beijing Stock Exchange (43xxxx, 83xxxx, 87xxxx, 88xxxx, 920xxx) MUST be checked before /^[569]/!
   if (/^(?:4|8|92)/.test(code)) return 'BJ'
-  // Shanghai Stock Exchange stocks & ETFs (5xxxxx, 6xxxxx, 900xxx)
+  // Shanghai Stock Exchange stocks, ETFs & B-shares (5xxxxx, 6xxxxx, 900xxx)
   if (/^[569]/.test(code)) return 'SH'
   // Shenzhen Stock Exchange stocks & ETFs (0xxxxx, 1xxxxx, 2xxxxx, 3xxxxx)
   return 'SZ'
@@ -62,51 +91,87 @@ function normalizeHkDigits(rawCore: string): string {
 function buildIdentityKey(
   market: Market,
   exchange: string,
-  instrumentType: InstrumentType,
-  canonicalSymbol: string
+  assetType: InstrumentType,
+  standardSymbol: string
 ): string {
-  return `${market}:${exchange}:${instrumentType}:${canonicalSymbol}`
+  return `${market}:${exchange}:${assetType}:${standardSymbol}`
+}
+
+function buildIdentityRecord(params: {
+  market: Market
+  exchange: string
+  standardSymbol: string
+  assetType: InstrumentType
+  currency: CurrencyCode
+  quoteUnit: PriceUnit
+  tradingTimezone: string
+  providerSymbolMap: ProviderSymbolMap
+  displaySymbol?: string
+}): InstrumentIdentity {
+  const displaySymbol = params.displaySymbol ?? params.standardSymbol
+  return {
+    market: params.market,
+    exchange: params.exchange,
+    standardSymbol: params.standardSymbol,
+    assetType: params.assetType,
+    currency: params.currency,
+    quoteUnit: params.quoteUnit,
+    tradingTimezone: params.tradingTimezone,
+    providerSymbolMap: params.providerSymbolMap,
+    instrumentType: params.assetType,
+    canonicalSymbol: params.standardSymbol,
+    displaySymbol,
+    identityKey: buildIdentityKey(
+      params.market,
+      params.exchange,
+      params.assetType,
+      params.standardSymbol
+    )
+  }
 }
 
 /**
- * Normalizes any market-qualified instrument descriptor into a canonical `InstrumentIdentity`
- * whose `identityKey` is strictly `${market}:${exchange}:${instrumentType}:${canonicalSymbol}`.
- *
- * Guarantees:
- * - CN index vs stock separation: `000922` (`isIndex=true` -> `CN_A:SH:index:000922`) never
- *   collides with `000922` (`isIndex=false` -> `CN_A:SZ:stock:000922`).
- * - JP equivalence: `'7203.T'` and `'7203'` both normalize to `canonicalSymbol='7203'`,
- *   `displaySymbol='7203.T'`, `exchange='TSE'`, `identityKey='JP:TSE:stock:7203'`.
- * - KR exchange separation: `'005930.KS'` -> `exchange='KRX'`, `'247540.KQ'` -> `exchange='KOSDAQ'`.
- * - HK 5-digit zero padding (`'700'` / `'0700.HK'` -> `'00700'`).
- * - US uppercase class dot preservation (`'brk.b'` / `'BRK-B'` / `'US.BRK.B'` -> `'BRK.B'`).
+ * Normalizes any market-qualified instrument descriptor into the canonical 8-field `InstrumentIdentity`
+ * whose `identityKey` is strictly `${market}:${exchange}:${assetType}:${standardSymbol}`.
  */
 export function normalizeInstrumentIdentity(
   input: NormalizeInstrumentIdentityInput
 ): InstrumentIdentity {
   const market = input.market
   const raw = input.symbol.trim().toUpperCase()
-  const isIndex =
-    input.isIndex === true || input.instrumentType === 'index' || raw.startsWith('^')
+  const explicitType = input.assetType ?? input.instrumentType
+  const isIndex = input.isIndex === true || explicitType === 'index' || raw.startsWith('^')
 
   switch (market) {
     case 'CN_A':
     case 'CN_ETF': {
       const explicitExchange = extractExplicitCnExchange(raw)
-      const canonicalSymbol = stripCnExchangeAffixes(raw)
-      const instrumentType: InstrumentType = isIndex
+      const standardSymbol = stripCnExchangeAffixes(raw)
+      const assetType: InstrumentType = isIndex
         ? 'index'
-        : (input.instrumentType ?? (market === 'CN_ETF' ? 'etf' : 'stock'))
-      const exchange = explicitExchange ?? inferCnExchange(canonicalSymbol, instrumentType)
-      const displaySymbol = canonicalSymbol
-      return {
+        : (explicitType ?? (market === 'CN_ETF' ? 'etf' : 'stock'))
+      const exchange = explicitExchange ?? inferCnExchange(standardSymbol, assetType)
+      const eastmoneyPrefix = exchange === 'SH' ? '1' : '0'
+      const tencentPrefix = exchange.toLowerCase()
+      const yahooSuffix = exchange === 'SH' ? '.SS' : exchange === 'BJ' ? '.BJ' : '.SZ'
+      const providerSymbolMap: Record<string, string> =
+        standardSymbol.length > 0
+          ? {
+              eastmoney: `${eastmoneyPrefix}.${standardSymbol}`,
+              tencent: `${tencentPrefix}${standardSymbol}`,
+              yahoo: `${standardSymbol}${yahooSuffix}`
+            }
+          : {}
+      return buildIdentityRecord({
         market,
         exchange,
-        instrumentType,
-        canonicalSymbol,
-        displaySymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, canonicalSymbol)
-      }
+        standardSymbol,
+        assetType,
+        currency: input.currency ?? 'CNY',
+        quoteUnit: input.quoteUnit ?? 'share',
+        tradingTimezone: 'Asia/Shanghai',
+        providerSymbolMap
+      })
     }
 
     case 'CN_OTC_FUND': {
@@ -118,31 +183,34 @@ export function normalizeInstrumentIdentity(
       } else if (core.endsWith('.OF')) {
         core = core.slice(0, -3)
       }
-      const canonicalSymbol = /^\d{1,6}$/.test(core) ? core.padStart(6, '0') : core
-      const instrumentType: InstrumentType = isIndex ? 'index' : (input.instrumentType ?? 'fund')
-      const exchange = 'CN_OTC'
-      return {
+      const standardSymbol = /^\d{1,6}$/.test(core) ? core.padStart(6, '0') : core
+      const assetType: InstrumentType = isIndex ? 'index' : (explicitType ?? 'fund')
+      return buildIdentityRecord({
         market,
-        exchange,
-        instrumentType,
-        canonicalSymbol,
-        displaySymbol: canonicalSymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, canonicalSymbol)
-      }
+        exchange: 'CN_OTC',
+        standardSymbol,
+        assetType,
+        currency: input.currency ?? 'CNY',
+        quoteUnit: input.quoteUnit ?? 'unit_nav',
+        tradingTimezone: 'Asia/Shanghai',
+        providerSymbolMap:
+          standardSymbol.length > 0 ? { eastmoney_otc_nav: standardSymbol } : {}
+      })
     }
 
     case 'HK': {
       const exchange = 'HKEX'
       if (isIndex) {
-        const canonicalSymbol = raw
-        return {
+        return buildIdentityRecord({
           market,
           exchange,
-          instrumentType: 'index',
-          canonicalSymbol,
-          displaySymbol: canonicalSymbol,
-          identityKey: buildIdentityKey(market, exchange, 'index', canonicalSymbol)
-        }
+          standardSymbol: raw,
+          assetType: 'index',
+          currency: input.currency ?? 'HKD',
+          quoteUnit: input.quoteUnit ?? 'share',
+          tradingTimezone: 'Asia/Hong_Kong',
+          providerSymbolMap: raw.length > 0 ? { yahoo: raw } : {}
+        })
       }
       let core = raw
       if (core.startsWith('HK.') || core.startsWith('HK:')) {
@@ -152,61 +220,79 @@ export function normalizeInstrumentIdentity(
       } else if (core.endsWith('.HK')) {
         core = core.slice(0, -3)
       }
-      const canonicalSymbol = normalizeHkDigits(core)
-      const instrumentType: InstrumentType = input.instrumentType ?? 'stock'
-      return {
+      const standardSymbol = normalizeHkDigits(core)
+      const trimmedHk = standardSymbol.replace(/^0+/, '')
+      const yahooHk = `${(trimmedHk.length > 0 ? trimmedHk : '0').padStart(4, '0')}.HK`
+      return buildIdentityRecord({
         market,
         exchange,
-        instrumentType,
-        canonicalSymbol,
-        displaySymbol: canonicalSymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, canonicalSymbol)
-      }
+        standardSymbol,
+        assetType: explicitType ?? 'stock',
+        currency: input.currency ?? 'HKD',
+        quoteUnit: input.quoteUnit ?? 'share',
+        tradingTimezone: 'Asia/Hong_Kong',
+        providerSymbolMap:
+          standardSymbol.length > 0
+            ? {
+                eastmoney: `116.${standardSymbol}`,
+                tencent: `hk${standardSymbol}`,
+                yahoo: yahooHk
+              }
+            : {}
+      })
     }
 
     case 'US': {
       const exchange = 'US'
       if (isIndex) {
-        const canonicalSymbol = raw
-        return {
+        return buildIdentityRecord({
           market,
           exchange,
-          instrumentType: 'index',
-          canonicalSymbol,
-          displaySymbol: canonicalSymbol,
-          identityKey: buildIdentityKey(market, exchange, 'index', canonicalSymbol)
-        }
+          standardSymbol: raw,
+          assetType: 'index',
+          currency: input.currency ?? 'USD',
+          quoteUnit: input.quoteUnit ?? 'share',
+          tradingTimezone: 'America/New_York',
+          providerSymbolMap: raw.length > 0 ? { yahoo: raw } : {}
+        })
       }
       // Strip only explicit delimited US prefix/exchange suffix — never strip "US" from USO/USB!
       let core = raw.replace(/^US[.:]/, '').replace(/\.(?:US|OQ|N|AM|P|K)$/, '')
-      // Normalize single-letter share-class hyphen (e.g. BRK-B -> BRK.B)
       const classHyphenMatch = /^([A-Z]{1,4})-([A-Z])$/.exec(core)
       if (classHyphenMatch) {
         core = `${classHyphenMatch[1]}.${classHyphenMatch[2]}`
       }
-      const instrumentType: InstrumentType = input.instrumentType ?? 'stock'
-      return {
+      return buildIdentityRecord({
         market,
         exchange,
-        instrumentType,
-        canonicalSymbol: core,
-        displaySymbol: core,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, core)
-      }
+        standardSymbol: core,
+        assetType: explicitType ?? 'stock',
+        currency: input.currency ?? 'USD',
+        quoteUnit: input.quoteUnit ?? 'share',
+        tradingTimezone: 'America/New_York',
+        providerSymbolMap:
+          core.length > 0
+            ? {
+                tencent: `us${core}`,
+                yahoo: core.replace(/\./g, '-')
+              }
+            : {}
+      })
     }
 
     case 'JP': {
       const exchange = 'TSE'
       if (isIndex) {
-        const canonicalSymbol = raw
-        return {
+        return buildIdentityRecord({
           market,
           exchange,
-          instrumentType: 'index',
-          canonicalSymbol,
-          displaySymbol: canonicalSymbol,
-          identityKey: buildIdentityKey(market, exchange, 'index', canonicalSymbol)
-        }
+          standardSymbol: raw,
+          assetType: 'index',
+          currency: input.currency ?? 'JPY',
+          quoteUnit: input.quoteUnit ?? 'share',
+          tradingTimezone: 'Asia/Tokyo',
+          providerSymbolMap: raw.length > 0 ? { yahoo: raw } : {}
+        })
       }
       let core = raw.replace(/^(?:JP|TYO|TSE)[.:]/, '')
       if (core.endsWith('.T')) {
@@ -214,30 +300,33 @@ export function normalizeInstrumentIdentity(
       } else if (core.endsWith('.JP')) {
         core = core.slice(0, -3)
       }
-      const instrumentType: InstrumentType = input.instrumentType ?? 'stock'
       const displaySymbol = core.length > 0 ? `${core}.T` : ''
-      return {
+      return buildIdentityRecord({
         market,
         exchange,
-        instrumentType,
-        canonicalSymbol: core,
-        displaySymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, core)
-      }
+        standardSymbol: core,
+        assetType: explicitType ?? 'stock',
+        currency: input.currency ?? 'JPY',
+        quoteUnit: input.quoteUnit ?? 'share',
+        tradingTimezone: 'Asia/Tokyo',
+        providerSymbolMap: displaySymbol.length > 0 ? { yahoo: displaySymbol } : {},
+        displaySymbol
+      })
     }
 
     case 'KR': {
       if (isIndex) {
-        const canonicalSymbol = raw
-        const exchange = canonicalSymbol.startsWith('^KQ') ? 'KOSDAQ' : 'KRX'
-        return {
+        const exchange = raw.startsWith('^KQ') ? 'KOSDAQ' : 'KRX'
+        return buildIdentityRecord({
           market,
           exchange,
-          instrumentType: 'index',
-          canonicalSymbol,
-          displaySymbol: canonicalSymbol,
-          identityKey: buildIdentityKey(market, exchange, 'index', canonicalSymbol)
-        }
+          standardSymbol: raw,
+          assetType: 'index',
+          currency: input.currency ?? 'KRW',
+          quoteUnit: input.quoteUnit ?? 'share',
+          tradingTimezone: 'Asia/Seoul',
+          providerSymbolMap: raw.length > 0 ? { yahoo: raw } : {}
+        })
       }
       let explicitExchange: 'KRX' | 'KOSDAQ' | null = null
       let core = raw
@@ -254,155 +343,186 @@ export function normalizeInstrumentIdentity(
 
       let exchange: 'KRX' | 'KOSDAQ' = explicitExchange ?? 'KRX'
       const suffixMatch = /^(\d{1,6})\.(KS|KQ)$/.exec(core)
-      let canonicalSymbol: string
+      let standardSymbol: string
       if (suffixMatch) {
-        canonicalSymbol = suffixMatch[1].padStart(6, '0')
+        standardSymbol = suffixMatch[1].padStart(6, '0')
         exchange = suffixMatch[2] === 'KQ' ? 'KOSDAQ' : 'KRX'
       } else if (/^\d{1,6}$/.test(core)) {
-        canonicalSymbol = core.padStart(6, '0')
+        standardSymbol = core.padStart(6, '0')
       } else if (core.endsWith('.KQ')) {
-        canonicalSymbol = core.slice(0, -3)
+        standardSymbol = core.slice(0, -3)
         exchange = 'KOSDAQ'
       } else if (core.endsWith('.KS')) {
-        canonicalSymbol = core.slice(0, -3)
+        standardSymbol = core.slice(0, -3)
         exchange = 'KRX'
       } else {
-        canonicalSymbol = core
+        standardSymbol = core
       }
 
-      const instrumentType: InstrumentType = input.instrumentType ?? 'stock'
       const suffix = exchange === 'KOSDAQ' ? '.KQ' : '.KS'
-      const displaySymbol = canonicalSymbol.length > 0 ? `${canonicalSymbol}${suffix}` : ''
-      return {
+      const displaySymbol = standardSymbol.length > 0 ? `${standardSymbol}${suffix}` : ''
+      return buildIdentityRecord({
         market,
         exchange,
-        instrumentType,
-        canonicalSymbol,
-        displaySymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, canonicalSymbol)
-      }
+        standardSymbol,
+        assetType: explicitType ?? 'stock',
+        currency: input.currency ?? 'KRW',
+        quoteUnit: input.quoteUnit ?? 'share',
+        tradingTimezone: 'Asia/Seoul',
+        providerSymbolMap: displaySymbol.length > 0 ? { yahoo: displaySymbol } : {},
+        displaySymbol
+      })
     }
 
     case 'GOLD_CN': {
       const compact = raw.replace(/^SGE[_.:-]/, '').replace(/\s+/g, '')
-      const canonicalSymbol =
+      const standardSymbol =
         compact === 'AU9999' || compact === 'AU99.99'
           ? 'AU99.99'
           : compact === 'AU9995' || compact === 'AU99.95'
             ? 'AU99.95'
             : compact
-      const instrumentType: InstrumentType = isIndex ? 'index' : (input.instrumentType ?? 'gold')
-      const exchange = 'SGE'
-      return {
+      const eastmoneyGold =
+        standardSymbol === 'AU99.99'
+          ? '118.AU9999'
+          : standardSymbol === 'AU99.95'
+            ? '118.AU9995'
+            : `118.${standardSymbol.replace('.', '')}`
+      return buildIdentityRecord({
         market,
-        exchange,
-        instrumentType,
-        canonicalSymbol,
-        displaySymbol: canonicalSymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, canonicalSymbol)
-      }
+        exchange: 'SGE',
+        standardSymbol,
+        assetType: isIndex ? 'index' : (explicitType ?? 'gold'),
+        currency: 'CNY',
+        quoteUnit: 'gram',
+        tradingTimezone: 'Asia/Shanghai',
+        providerSymbolMap: standardSymbol.length > 0 ? { eastmoney: eastmoneyGold } : {}
+      })
     }
 
     case 'GOLD_INTL': {
       const compact = raw.replace(/=X$/, '').replace(/[/\-_]/g, '')
-      const canonicalSymbol = compact === 'XAU' || compact === 'XAUUSD' ? 'XAU' : compact
-      const instrumentType: InstrumentType = isIndex ? 'index' : (input.instrumentType ?? 'gold')
-      const exchange = 'LBMA'
-      return {
+      const standardSymbol = compact === 'XAU' || compact === 'XAUUSD' ? 'XAU' : compact
+      return buildIdentityRecord({
         market,
-        exchange,
-        instrumentType,
-        canonicalSymbol,
-        displaySymbol: canonicalSymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, canonicalSymbol)
-      }
+        exchange: 'LBMA',
+        standardSymbol,
+        assetType: isIndex ? 'index' : (explicitType ?? 'gold'),
+        currency: 'USD',
+        quoteUnit: 'oz',
+        tradingTimezone: 'UTC',
+        providerSymbolMap:
+          standardSymbol === 'XAU'
+            ? { eastmoney: '122.XAU', yahoo: 'XAUUSD=X' }
+            : standardSymbol.length > 0
+              ? { yahoo: standardSymbol }
+              : {}
+      })
     }
 
     case 'CRYPTO': {
-      const canonicalSymbol = raw.replace(/[-/_](?:USDT|USDC|USD)$/, '').trim()
-      const instrumentType: InstrumentType = isIndex ? 'index' : (input.instrumentType ?? 'crypto')
-      const exchange = 'CRYPTO'
-      return {
-        market,
-        exchange,
-        instrumentType,
-        canonicalSymbol,
-        displaySymbol: canonicalSymbol,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, canonicalSymbol)
+      const quoteSuffixMatch = /[-/_](USDT|USDC|USD)$/.exec(raw)
+      const quoteDenom = quoteSuffixMatch?.[1] ?? 'USDT'
+      const standardSymbol = raw.replace(/[-/_](?:USDT|USDC|USD)$/, '').trim()
+      const providerMap: Record<string, string> = {}
+      if (standardSymbol.length > 0) {
+        providerMap.okx = `${standardSymbol}-${quoteDenom}`
+        if (quoteDenom !== 'USD') {
+          providerMap.binance = `${standardSymbol}${quoteDenom}`
+        }
+        const gecko = COINGECKO_SYMBOL_MAP[standardSymbol]
+        if (gecko) {
+          providerMap.coingecko = gecko
+        }
       }
+      return buildIdentityRecord({
+        market,
+        exchange: 'CRYPTO',
+        standardSymbol,
+        assetType: isIndex ? 'index' : (explicitType ?? 'crypto'),
+        currency: input.currency ?? 'USD',
+        quoteUnit: input.quoteUnit ?? 'coin',
+        tradingTimezone: 'UTC',
+        providerSymbolMap: providerMap
+      })
     }
 
-    case 'CASH_FI':
+    case 'CASH_FI': {
+      return buildIdentityRecord({
+        market,
+        exchange: 'CASH_FI',
+        standardSymbol: raw,
+        assetType: isIndex ? 'index' : (explicitType ?? 'cash'),
+        currency: input.currency ?? 'CNY',
+        quoteUnit: input.quoteUnit ?? 'fiat',
+        tradingTimezone: 'UTC',
+        providerSymbolMap: {}
+      })
+    }
+
     case 'NON_STANDARD':
     default: {
-      const instrumentType: InstrumentType = isIndex ? 'index' : (input.instrumentType ?? 'other')
-      const exchange = market
-      return {
+      return buildIdentityRecord({
         market,
-        exchange,
-        instrumentType,
-        canonicalSymbol: raw,
-        displaySymbol: raw,
-        identityKey: buildIdentityKey(market, exchange, instrumentType, raw)
-      }
+        exchange: market,
+        standardSymbol: raw,
+        assetType: isIndex ? 'index' : (explicitType ?? 'other'),
+        currency: input.currency ?? 'CNY',
+        quoteUnit: input.quoteUnit ?? 'share',
+        tradingTimezone: 'UTC',
+        providerSymbolMap: {}
+      })
     }
   }
 }
 
-/**
- * Shared equivalence check across renderer and main process (P1-29):
- * e.g. `7203.T` === `7203` on JP, `700` === `00700.HK` on HK, `brk.b` === `BRK-B` on US,
- * while CN index `000922` (`isIndex: true`) NEVER matches CN stock `000922` (`isIndex: false`).
- */
 export function areSameInstrument(
   a: NormalizeInstrumentIdentityInput,
   b: NormalizeInstrumentIdentityInput
 ): boolean {
   const idA = normalizeInstrumentIdentity(a)
   const idB = normalizeInstrumentIdentity(b)
-  return idA.canonicalSymbol.length > 0 && idA.identityKey === idB.identityKey
+  return idA.standardSymbol.length > 0 && idA.identityKey === idB.identityKey
 }
 
-/**
- * Helper to derive EastMoney `secid` directly from a normalized CN / SGE `InstrumentIdentity`,
- * ensuring CN indices (`1.000922`) and SZ stocks (`0.000922`) can never collide upstream.
- */
 export function buildEastMoneySecidFromIdentity(identity: InstrumentIdentity): string | null {
-  if (identity.canonicalSymbol.length === 0) return null
+  if (identity.providerSymbolMap.eastmoney) {
+    return identity.providerSymbolMap.eastmoney
+  }
+  if (identity.standardSymbol.length === 0) return null
   if (identity.market === 'CN_A' || identity.market === 'CN_ETF') {
-    if (identity.exchange === 'SH') return `1.${identity.canonicalSymbol}`
+    if (identity.exchange === 'SH') return `1.${identity.standardSymbol}`
     if (identity.exchange === 'SZ' || identity.exchange === 'BJ') {
-      return `0.${identity.canonicalSymbol}`
+      return `0.${identity.standardSymbol}`
     }
   }
   if (identity.market === 'GOLD_CN') {
-    if (identity.canonicalSymbol === 'AU99.99') return '118.AU9999'
-    if (identity.canonicalSymbol === 'AU99.95') return '118.AU9995'
+    if (identity.standardSymbol === 'AU99.99') return '118.AU9999'
+    if (identity.standardSymbol === 'AU99.95') return '118.AU9995'
   }
   return null
 }
 
-/**
- * Helper to derive Yahoo Finance ticker format from a normalized `InstrumentIdentity`.
- */
 export function buildYahooSymbolFromIdentity(identity: InstrumentIdentity): string {
-  if (identity.instrumentType === 'index' && identity.canonicalSymbol.startsWith('^')) {
-    return identity.canonicalSymbol
+  if (identity.providerSymbolMap.yahoo) {
+    return identity.providerSymbolMap.yahoo
+  }
+  if (identity.assetType === 'index' && identity.standardSymbol.startsWith('^')) {
+    return identity.standardSymbol
   }
   switch (identity.market) {
     case 'JP':
-      return identity.displaySymbol
     case 'KR':
       return identity.displaySymbol
     case 'HK': {
-      const trimmed = identity.canonicalSymbol.replace(/^0+/, '')
+      const trimmed = identity.standardSymbol.replace(/^0+/, '')
       const fourDigit = (trimmed.length > 0 ? trimmed : '0').padStart(4, '0')
       return `${fourDigit}.HK`
     }
     case 'US':
-      return identity.canonicalSymbol.replace(/\./g, '-')
+      return identity.standardSymbol.replace(/\./g, '-')
     case 'GOLD_INTL':
-      return identity.canonicalSymbol === 'XAU' ? 'XAUUSD=X' : identity.canonicalSymbol
+      return identity.standardSymbol === 'XAU' ? 'XAUUSD=X' : identity.standardSymbol
     default:
       return identity.displaySymbol
   }

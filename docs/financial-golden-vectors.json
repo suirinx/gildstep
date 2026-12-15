@@ -1,0 +1,1585 @@
+{
+  "specVersion": "1.0.0",
+  "rulesVersion": 1,
+  "description": "Gildstep v1.0.0 cross-language deterministic financial kernel golden test vectors (TypeScript & Kotlin must pass 100%).",
+  "constants": {
+    "QTY_SCALE": 100000000,
+    "QTY_DECIMALS": 8,
+    "PRICE_SCALE": 1000000,
+    "PRICE_DECIMALS": 6,
+    "FX_SCALE": 1000000,
+    "FX_DECIMALS": 6,
+    "BPS_SCALE": 10000,
+    "roundingMode": "HALF_EVEN",
+    "currencyMinorDecimals": {
+      "CNY": 2,
+      "USD": 2,
+      "HKD": 2,
+      "EUR": 2,
+      "GBP": 2,
+      "SGD": 2,
+      "JPY": 0,
+      "KRW": 0
+    },
+    "currencyMinorFactors": {
+      "CNY": 100,
+      "USD": 100,
+      "HKD": 100,
+      "EUR": 100,
+      "GBP": 100,
+      "SGD": 100,
+      "JPY": 1,
+      "KRW": 1
+    }
+  },
+  "scalingAndRoundTrip": [
+    {
+      "id": "price-12.34-roundtrip",
+      "kind": "price",
+      "input": "12.34",
+      "scale": 1000000,
+      "decimals": 6,
+      "expectedScaled": 12340000,
+      "expectedCanonicalWire": "12.340000",
+      "expectedDisplay": "12.34",
+      "notes": "Pins Gate #14 and P0-01 (PRICE_SCALE = 1e6, never 1e8)"
+    },
+    {
+      "id": "price-min-positive-tick",
+      "kind": "price",
+      "input": "0.000001",
+      "scale": 1000000,
+      "decimals": 6,
+      "expectedScaled": 1,
+      "expectedCanonicalWire": "0.000001",
+      "expectedDisplay": "0.000001"
+    },
+    {
+      "id": "price-high-precision-6dp",
+      "kind": "price",
+      "input": "999999.123456",
+      "scale": 1000000,
+      "decimals": 6,
+      "expectedScaled": 999999123456,
+      "expectedCanonicalWire": "999999.123456",
+      "expectedDisplay": "999999.123456"
+    },
+    {
+      "id": "price-trailing-zeros-normalized",
+      "kind": "price",
+      "input": "12.34000000",
+      "scale": 1000000,
+      "decimals": 6,
+      "expectedScaled": 12340000,
+      "expectedCanonicalWire": "12.340000",
+      "expectedDisplay": "12.34",
+      "notes": "Exact value has <=6 significant fractional digits; trailing zeros allowed"
+    },
+    {
+      "id": "qty-100-shares",
+      "kind": "quantity",
+      "input": "100",
+      "scale": 100000000,
+      "decimals": 8,
+      "expectedScaled": 10000000000,
+      "expectedCanonicalWire": "100.00000000"
+    },
+    {
+      "id": "qty-1-satoshi",
+      "kind": "quantity",
+      "input": "0.00000001",
+      "scale": 100000000,
+      "decimals": 8,
+      "expectedScaled": 1,
+      "expectedCanonicalWire": "0.00000001"
+    },
+    {
+      "id": "qty-btc-fractional",
+      "kind": "quantity",
+      "input": "1.23456789",
+      "scale": 100000000,
+      "decimals": 8,
+      "expectedScaled": 123456789,
+      "expectedCanonicalWire": "1.23456789"
+    },
+    {
+      "id": "fx-usd-cny-6dp",
+      "kind": "fx",
+      "input": "7.234567",
+      "scale": 1000000,
+      "decimals": 6,
+      "expectedScaled": 7234567,
+      "expectedCanonicalWire": "7.234567"
+    },
+    {
+      "id": "fx-jpy-per-100-normalization-exact",
+      "kind": "fx_per_100_normalization",
+      "pair": "JPY/CNY",
+      "rawPer100Quote": "4.8523",
+      "divisor": 100,
+      "expectedFxMicros": 48523,
+      "expectedCanonicalWire": "0.048523",
+      "notes": "Pins FX Redline #6: JPY/100 quote explicitly normalized to per-1 JPY micros"
+    },
+    {
+      "id": "fx-jpy-per-100-normalization-half-even",
+      "kind": "fx_per_100_normalization",
+      "pair": "JPY/CNY",
+      "rawPer100Quote": "4.85235",
+      "divisor": 100,
+      "expectedFxMicros": 48524,
+      "expectedCanonicalWire": "0.048524"
+    }
+  ],
+  "precisionRejection": [
+    {
+      "id": "reject-price-7-decimals-micro",
+      "field": "price",
+      "rawInput": "0.0000001",
+      "expectedErrorCode": "PRECISION_EXCEEDED",
+      "forbiddenSubstringsInLocalizedError": [
+        "0.0000001",
+        "0000001"
+      ]
+    },
+    {
+      "id": "reject-price-7-decimals-scientific",
+      "field": "price",
+      "rawInput": "1e-7",
+      "expectedErrorCode": "PRECISION_EXCEEDED",
+      "forbiddenSubstringsInLocalizedError": [
+        "1e-7"
+      ]
+    },
+    {
+      "id": "reject-price-7-decimals-canary",
+      "field": "price",
+      "rawInput": "8362517.1234567",
+      "expectedErrorCode": "PRECISION_EXCEEDED",
+      "forbiddenSubstringsInLocalizedError": [
+        "8362517",
+        "1234567"
+      ],
+      "notes": "Pins Privacy Blur zero-digit-leak contract with canary 8362517"
+    },
+    {
+      "id": "reject-jpy-decimal-paste-formatted",
+      "field": "minor_amount",
+      "currency": "JPY",
+      "rawInput": "¥1,234.56 ",
+      "sanitizedInput": "1234.56",
+      "expectedErrorCode": "PRECISION_EXCEEDED",
+      "forbiddenSubstringsInLocalizedError": [
+        "1234",
+        "56"
+      ],
+      "notes": "Pins Review Focus #5: formatted currency paste into 0-decimal JPY rejects fractional digits with zero-digit-leak copy"
+    },
+    {
+      "id": "reject-krw-decimal-canary",
+      "field": "minor_amount",
+      "currency": "KRW",
+      "rawInput": "₩8,362,517.5",
+      "sanitizedInput": "8362517.5",
+      "expectedErrorCode": "PRECISION_EXCEEDED",
+      "forbiddenSubstringsInLocalizedError": [
+        "8362517"
+      ]
+    },
+    {
+      "id": "accept-jpy-paste-sanitized-integer",
+      "field": "minor_amount",
+      "currency": "JPY",
+      "rawInput": "JP¥15,000 ",
+      "sanitizedInput": "15000",
+      "expectedOk": true,
+      "expectedMinor": 15000,
+      "expectedCanonicalWire": "15000"
+    },
+    {
+      "id": "accept-krw-paste-sanitized-integer",
+      "field": "minor_amount",
+      "currency": "KRW",
+      "rawInput": "₩72,500",
+      "sanitizedInput": "72500",
+      "expectedOk": true,
+      "expectedMinor": 72500,
+      "expectedCanonicalWire": "72500"
+    }
+  ],
+  "halfEvenMulDiv": [
+    {
+      "id": "tie-pos-0.5",
+      "a": "1",
+      "b": "1",
+      "denom": "2",
+      "expected": "0"
+    },
+    {
+      "id": "tie-pos-1.5",
+      "a": "3",
+      "b": "1",
+      "denom": "2",
+      "expected": "2"
+    },
+    {
+      "id": "tie-pos-2.5",
+      "a": "5",
+      "b": "1",
+      "denom": "2",
+      "expected": "2"
+    },
+    {
+      "id": "tie-pos-3.5",
+      "a": "7",
+      "b": "1",
+      "denom": "2",
+      "expected": "4"
+    },
+    {
+      "id": "tie-neg-0.5",
+      "a": "-1",
+      "b": "1",
+      "denom": "2",
+      "expected": "0"
+    },
+    {
+      "id": "tie-neg-1.5",
+      "a": "-3",
+      "b": "1",
+      "denom": "2",
+      "expected": "-2"
+    },
+    {
+      "id": "tie-neg-2.5",
+      "a": "-5",
+      "b": "1",
+      "denom": "2",
+      "expected": "-2"
+    },
+    {
+      "id": "tie-neg-3.5",
+      "a": "-7",
+      "b": "1",
+      "denom": "2",
+      "expected": "-4"
+    },
+    {
+      "id": "non-tie-up",
+      "a": "5",
+      "b": "1",
+      "denom": "3",
+      "expected": "2"
+    },
+    {
+      "id": "non-tie-down",
+      "a": "4",
+      "b": "1",
+      "denom": "3",
+      "expected": "1"
+    },
+    {
+      "id": "neg-denom",
+      "a": "7",
+      "b": "1",
+      "denom": "-2",
+      "expected": "-4"
+    },
+    {
+      "id": "large-bigint-no-float-drift",
+      "a": "500000000000",
+      "b": "138889",
+      "denom": "1000000",
+      "expected": "69444500000"
+    }
+  ],
+  "grossAndFeeRounding": [
+    {
+      "id": "gross-cny-12.34-x-100",
+      "qtyScaled": 10000000000,
+      "unitPriceScaled": 12340000,
+      "currency": "CNY",
+      "expectedGrossMinor": 123400,
+      "expectedGrossCanonical": "1234.00"
+    },
+    {
+      "id": "gross-jpy-0-decimal",
+      "qtyScaled": 10000000000,
+      "unitPriceScaled": 2543000000,
+      "currency": "JPY",
+      "expectedGrossMinor": 254300,
+      "expectedGrossCanonical": "254300",
+      "notes": "Pins Gate #15: JPY 0-decimal gross is 254300, NEVER 25430000"
+    },
+    {
+      "id": "gross-krw-0-decimal",
+      "qtyScaled": 1000000000,
+      "unitPriceScaled": 72500000000,
+      "currency": "KRW",
+      "expectedGrossMinor": 725000,
+      "expectedGrossCanonical": "725000"
+    },
+    {
+      "id": "gross-half-even-0.5-cent-to-0",
+      "qtyScaled": 100000000,
+      "unitPriceScaled": 5000,
+      "currency": "USD",
+      "expectedGrossMinor": 0,
+      "expectedGrossCanonical": "0.00"
+    },
+    {
+      "id": "gross-half-even-1.5-cent-to-2",
+      "qtyScaled": 100000000,
+      "unitPriceScaled": 15000,
+      "currency": "USD",
+      "expectedGrossMinor": 2,
+      "expectedGrossCanonical": "0.02"
+    },
+    {
+      "id": "gross-half-even-2.5-cent-to-2",
+      "qtyScaled": 100000000,
+      "unitPriceScaled": 25000,
+      "currency": "USD",
+      "expectedGrossMinor": 2,
+      "expectedGrossCanonical": "0.02"
+    },
+    {
+      "id": "gross-half-even-3.5-cent-to-4",
+      "qtyScaled": 100000000,
+      "unitPriceScaled": 35000,
+      "currency": "USD",
+      "expectedGrossMinor": 4,
+      "expectedGrossCanonical": "0.04"
+    },
+    {
+      "id": "fee-bps-half-even-2.5-to-2",
+      "kind": "fee",
+      "grossMinor": 1000,
+      "feeBps": 25,
+      "expectedFeeMinor": 2
+    },
+    {
+      "id": "fee-bps-half-even-7.5-to-8",
+      "kind": "fee",
+      "grossMinor": 3000,
+      "feeBps": 25,
+      "expectedFeeMinor": 8
+    }
+  ],
+  "currencyConversions": [
+    {
+      "id": "jpy-to-cny-factor-1-to-100",
+      "amountMinor": 10000,
+      "fromCurrency": "JPY",
+      "toCurrency": "CNY",
+      "fxRateMicros": 48523,
+      "expectedMinor": 48523,
+      "expectedCanonical": "485.23"
+    },
+    {
+      "id": "cny-to-jpy-factor-100-to-1",
+      "amountMinor": 48523,
+      "fromCurrency": "CNY",
+      "toCurrency": "JPY",
+      "fxRateMicros": 20608800,
+      "expectedMinor": 10000,
+      "expectedCanonical": "10000"
+    },
+    {
+      "id": "krw-to-usd-factor-1-to-100",
+      "amountMinor": 1350000,
+      "fromCurrency": "KRW",
+      "toCurrency": "USD",
+      "fxRateMicros": 740,
+      "expectedMinor": 99900,
+      "expectedCanonical": "999.00"
+    },
+    {
+      "id": "usd-to-cny-large-50m-cny-no-overflow",
+      "amountMinor": 5000000000,
+      "fromCurrency": "CNY",
+      "toCurrency": "USD",
+      "fxRateMicros": 138889,
+      "expectedMinor": 694445000,
+      "expectedCanonical": "6944450.00"
+    },
+    {
+      "id": "identity-same-currency",
+      "amountMinor": 123456,
+      "fromCurrency": "USD",
+      "toCurrency": "USD",
+      "fxRateMicros": 1000000,
+      "expectedMinor": 123456,
+      "expectedCanonical": "1234.56"
+    }
+  ],
+  "instrumentIdentityVectors": [
+    {
+      "id": "cn-bse-920001-bare",
+      "input": {
+        "symbol": "920001",
+        "market": "CN_A"
+      },
+      "expected": {
+        "market": "CN_A",
+        "exchange": "BJ",
+        "standardSymbol": "920001",
+        "assetType": "stock",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "0.920001",
+          "tencent": "bj920001",
+          "yahoo": "920001.BJ"
+        },
+        "displaySymbol": "920001",
+        "identityKey": "CN_A:BJ:stock:920001"
+      },
+      "notes": "Pins BSE 920xxx fix: must map to BJ (never SH)"
+    },
+    {
+      "id": "cn-bse-920118-variants",
+      "equivalentInputs": [
+        {
+          "symbol": "920118",
+          "market": "CN_A"
+        },
+        {
+          "symbol": "BJ920118",
+          "market": "CN_A"
+        },
+        {
+          "symbol": "bj.920118",
+          "market": "CN_A"
+        },
+        {
+          "symbol": "920118.BJ",
+          "market": "CN_A"
+        }
+      ],
+      "expected": {
+        "market": "CN_A",
+        "exchange": "BJ",
+        "standardSymbol": "920118",
+        "assetType": "stock",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "0.920118",
+          "tencent": "bj920118",
+          "yahoo": "920118.BJ"
+        },
+        "displaySymbol": "920118",
+        "identityKey": "CN_A:BJ:stock:920118"
+      }
+    },
+    {
+      "id": "cn-bse-830799",
+      "input": {
+        "symbol": "830799",
+        "market": "CN_A"
+      },
+      "expected": {
+        "market": "CN_A",
+        "exchange": "BJ",
+        "standardSymbol": "830799",
+        "assetType": "stock",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "0.830799",
+          "tencent": "bj830799",
+          "yahoo": "830799.BJ"
+        },
+        "displaySymbol": "830799",
+        "identityKey": "CN_A:BJ:stock:830799"
+      }
+    },
+    {
+      "id": "cn-bse-430047",
+      "input": {
+        "symbol": "430047",
+        "market": "CN_A"
+      },
+      "expected": {
+        "market": "CN_A",
+        "exchange": "BJ",
+        "standardSymbol": "430047",
+        "assetType": "stock",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "0.430047",
+          "tencent": "bj430047",
+          "yahoo": "430047.BJ"
+        },
+        "displaySymbol": "430047",
+        "identityKey": "CN_A:BJ:stock:430047"
+      }
+    },
+    {
+      "id": "cn-sh-bshare-900901",
+      "input": {
+        "symbol": "900901",
+        "market": "CN_A"
+      },
+      "expected": {
+        "market": "CN_A",
+        "exchange": "SH",
+        "standardSymbol": "900901",
+        "assetType": "stock",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "1.900901",
+          "tencent": "sh900901",
+          "yahoo": "900901.SS"
+        },
+        "displaySymbol": "900901",
+        "identityKey": "CN_A:SH:stock:900901"
+      },
+      "notes": "SSE B-shares 900xxx remain SH while BSE 920xxx map to BJ"
+    },
+    {
+      "id": "cn-sh-600519",
+      "input": {
+        "symbol": "SH600519",
+        "market": "CN_A"
+      },
+      "expected": {
+        "market": "CN_A",
+        "exchange": "SH",
+        "standardSymbol": "600519",
+        "assetType": "stock",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "1.600519",
+          "tencent": "sh600519",
+          "yahoo": "600519.SS"
+        },
+        "displaySymbol": "600519",
+        "identityKey": "CN_A:SH:stock:600519"
+      }
+    },
+    {
+      "id": "cn-sz-000858",
+      "input": {
+        "symbol": "000858.SZ",
+        "market": "CN_A"
+      },
+      "expected": {
+        "market": "CN_A",
+        "exchange": "SZ",
+        "standardSymbol": "000858",
+        "assetType": "stock",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "0.000858",
+          "tencent": "sz000858",
+          "yahoo": "000858.SZ"
+        },
+        "displaySymbol": "000858",
+        "identityKey": "CN_A:SZ:stock:000858"
+      }
+    },
+    {
+      "id": "cn-index-000922-vs-stock-collision-guard",
+      "input": {
+        "symbol": "000922",
+        "market": "CN_A",
+        "assetType": "index",
+        "isIndex": true
+      },
+      "expected": {
+        "market": "CN_A",
+        "exchange": "SH",
+        "standardSymbol": "000922",
+        "assetType": "index",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "1.000922",
+          "tencent": "sh000922",
+          "yahoo": "000922.SS"
+        },
+        "displaySymbol": "000922",
+        "identityKey": "CN_A:SH:index:000922"
+      },
+      "mustNotMatch": {
+        "symbol": "000922",
+        "market": "CN_A",
+        "assetType": "stock",
+        "isIndex": false
+      }
+    },
+    {
+      "id": "cn-etf-510300",
+      "input": {
+        "symbol": "510300",
+        "market": "CN_ETF"
+      },
+      "expected": {
+        "market": "CN_ETF",
+        "exchange": "SH",
+        "standardSymbol": "510300",
+        "assetType": "etf",
+        "currency": "CNY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "1.510300",
+          "tencent": "sh510300",
+          "yahoo": "510300.SS"
+        },
+        "displaySymbol": "510300",
+        "identityKey": "CN_ETF:SH:etf:510300"
+      }
+    },
+    {
+      "id": "cn-otc-fund-110011",
+      "equivalentInputs": [
+        {
+          "symbol": "110011",
+          "market": "CN_OTC_FUND"
+        },
+        {
+          "symbol": "OF.110011",
+          "market": "CN_OTC_FUND"
+        },
+        {
+          "symbol": "110011.OF",
+          "market": "CN_OTC_FUND"
+        }
+      ],
+      "expected": {
+        "market": "CN_OTC_FUND",
+        "exchange": "CN_OTC",
+        "standardSymbol": "110011",
+        "assetType": "fund",
+        "currency": "CNY",
+        "quoteUnit": "unit_nav",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney_otc_nav": "110011"
+        },
+        "displaySymbol": "110011",
+        "identityKey": "CN_OTC_FUND:CN_OTC:fund:110011"
+      }
+    },
+    {
+      "id": "hk-00700-zero-pad",
+      "equivalentInputs": [
+        {
+          "symbol": "700",
+          "market": "HK"
+        },
+        {
+          "symbol": "0700.HK",
+          "market": "HK"
+        },
+        {
+          "symbol": "HK00700",
+          "market": "HK"
+        }
+      ],
+      "expected": {
+        "market": "HK",
+        "exchange": "HKEX",
+        "standardSymbol": "00700",
+        "assetType": "stock",
+        "currency": "HKD",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Hong_Kong",
+        "providerSymbolMap": {
+          "eastmoney": "116.00700",
+          "tencent": "hk00700",
+          "yahoo": "0700.HK"
+        },
+        "displaySymbol": "00700",
+        "identityKey": "HK:HKEX:stock:00700"
+      }
+    },
+    {
+      "id": "us-brk-b-share-class",
+      "equivalentInputs": [
+        {
+          "symbol": "brk.b",
+          "market": "US"
+        },
+        {
+          "symbol": "BRK-B",
+          "market": "US"
+        },
+        {
+          "symbol": "US.BRK.B",
+          "market": "US"
+        }
+      ],
+      "expected": {
+        "market": "US",
+        "exchange": "US",
+        "standardSymbol": "BRK.B",
+        "assetType": "stock",
+        "currency": "USD",
+        "quoteUnit": "share",
+        "tradingTimezone": "America/New_York",
+        "providerSymbolMap": {
+          "tencent": "usBRK.B",
+          "yahoo": "BRK-B"
+        },
+        "displaySymbol": "BRK.B",
+        "identityKey": "US:US:stock:BRK.B"
+      }
+    },
+    {
+      "id": "us-uso-prefix-guard",
+      "input": {
+        "symbol": "USO",
+        "market": "US"
+      },
+      "expected": {
+        "market": "US",
+        "exchange": "US",
+        "standardSymbol": "USO",
+        "assetType": "stock",
+        "currency": "USD",
+        "quoteUnit": "share",
+        "tradingTimezone": "America/New_York",
+        "providerSymbolMap": {
+          "tencent": "usUSO",
+          "yahoo": "USO"
+        },
+        "displaySymbol": "USO",
+        "identityKey": "US:US:stock:USO"
+      }
+    },
+    {
+      "id": "jp-7203-toyota",
+      "equivalentInputs": [
+        {
+          "symbol": "7203.T",
+          "market": "JP"
+        },
+        {
+          "symbol": "7203",
+          "market": "JP"
+        },
+        {
+          "symbol": "TSE:7203",
+          "market": "JP"
+        }
+      ],
+      "expected": {
+        "market": "JP",
+        "exchange": "TSE",
+        "standardSymbol": "7203",
+        "assetType": "stock",
+        "currency": "JPY",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Tokyo",
+        "providerSymbolMap": {
+          "yahoo": "7203.T"
+        },
+        "displaySymbol": "7203.T",
+        "identityKey": "JP:TSE:stock:7203"
+      }
+    },
+    {
+      "id": "kr-krx-vs-kosdaq",
+      "input": {
+        "symbol": "005930.KS",
+        "market": "KR"
+      },
+      "expected": {
+        "market": "KR",
+        "exchange": "KRX",
+        "standardSymbol": "005930",
+        "assetType": "stock",
+        "currency": "KRW",
+        "quoteUnit": "share",
+        "tradingTimezone": "Asia/Seoul",
+        "providerSymbolMap": {
+          "yahoo": "005930.KS"
+        },
+        "displaySymbol": "005930.KS",
+        "identityKey": "KR:KRX:stock:005930"
+      },
+      "companionKosdaq": {
+        "input": {
+          "symbol": "247540.KQ",
+          "market": "KR"
+        },
+        "expected": {
+          "market": "KR",
+          "exchange": "KOSDAQ",
+          "standardSymbol": "247540",
+          "assetType": "stock",
+          "currency": "KRW",
+          "quoteUnit": "share",
+          "tradingTimezone": "Asia/Seoul",
+          "providerSymbolMap": {
+            "yahoo": "247540.KQ"
+          },
+          "displaySymbol": "247540.KQ",
+          "identityKey": "KR:KOSDAQ:stock:247540"
+        }
+      }
+    },
+    {
+      "id": "gold-cn-sge-cny-gram",
+      "equivalentInputs": [
+        {
+          "symbol": "AU9999",
+          "market": "GOLD_CN"
+        },
+        {
+          "symbol": "AU99.99",
+          "market": "GOLD_CN"
+        },
+        {
+          "symbol": "SGE_AU99.99",
+          "market": "GOLD_CN"
+        }
+      ],
+      "expected": {
+        "market": "GOLD_CN",
+        "exchange": "SGE",
+        "standardSymbol": "AU99.99",
+        "assetType": "gold",
+        "currency": "CNY",
+        "quoteUnit": "gram",
+        "tradingTimezone": "Asia/Shanghai",
+        "providerSymbolMap": {
+          "eastmoney": "118.AU9999"
+        },
+        "displaySymbol": "AU99.99",
+        "identityKey": "GOLD_CN:SGE:gold:AU99.99"
+      }
+    },
+    {
+      "id": "gold-intl-lbma-usd-oz",
+      "equivalentInputs": [
+        {
+          "symbol": "XAU",
+          "market": "GOLD_INTL"
+        },
+        {
+          "symbol": "XAUUSD=X",
+          "market": "GOLD_INTL"
+        }
+      ],
+      "expected": {
+        "market": "GOLD_INTL",
+        "exchange": "LBMA",
+        "standardSymbol": "XAU",
+        "assetType": "gold",
+        "currency": "USD",
+        "quoteUnit": "oz",
+        "tradingTimezone": "UTC",
+        "providerSymbolMap": {
+          "eastmoney": "122.XAU",
+          "yahoo": "XAUUSD=X"
+        },
+        "displaySymbol": "XAU",
+        "identityKey": "GOLD_INTL:LBMA:gold:XAU"
+      }
+    },
+    {
+      "id": "crypto-btc",
+      "input": {
+        "symbol": "BTC-USDT",
+        "market": "CRYPTO"
+      },
+      "expected": {
+        "market": "CRYPTO",
+        "exchange": "CRYPTO",
+        "standardSymbol": "BTC",
+        "assetType": "crypto",
+        "currency": "USD",
+        "quoteUnit": "coin",
+        "tradingTimezone": "UTC",
+        "providerSymbolMap": {
+          "okx": "BTC-USDT",
+          "binance": "BTCUSDT",
+          "coingecko": "bitcoin"
+        },
+        "displaySymbol": "BTC",
+        "identityKey": "CRYPTO:CRYPTO:crypto:BTC"
+      }
+    }
+  ],
+  "intradayOrdering": {
+    "priorityRanks": {
+      "CORPORATE_ACTION": 10,
+      "SPLIT": 10,
+      "OPENING_SNAPSHOT": 20,
+      "OPENING_POSITION": 20,
+      "LEGACY_MATCHED": 20,
+      "TRANSFER_EXTERNAL": 20,
+      "DEPOSIT": 20,
+      "BUY": 20,
+      "CONTRIBUTION": 20,
+      "FUND_SUBSCRIBE_PENDING": 20,
+      "FUND_SUBSCRIBE_CONFIRM": 20,
+      "TRANSFER_INTERNAL": 20,
+      "DIVIDEND": 30,
+      "INTEREST": 30,
+      "DRIP": 30,
+      "DIVIDEND_TAX_ADJUSTMENT": 30,
+      "SELL": 40,
+      "WITHDRAW": 40,
+      "REDEMPTION": 40,
+      "REPAYMENT": 40,
+      "FEE": 50,
+      "ADJUSTMENT": 50,
+      "VALUATION": 50,
+      "CALIBRATION": 50,
+      "REVERSAL": 50
+    },
+    "rulesSummary": [
+      "1. businessDate ASC (YYYY-MM-DD)",
+      "2. Causal partial order via dependencies version vector & same-(actorId, actorEpoch) actorSequence",
+      "3. Optional explicit intradaySequence ASC (non-null precedes null)",
+      "4. Deterministic financial opType rank (SPLIT/CORPORATE_ACTION=10 < OPENING/DEPOSIT/BUY=20 < DIVIDEND/INTEREST=30 < SELL/WITHDRAW=40 < FEE/ADJUSTMENT=50)",
+      "5. Clock-free final tie-breaker: operationHash ASC (lowercase 64-char SHA-256 hex)"
+    ],
+    "cases": [
+      {
+        "id": "same-day-rank-with-skewed-clocks",
+        "operations": [
+          {
+            "operationId": "op-fee",
+            "actorId": "devA",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "FEE",
+            "recordedAtUtc": "2026-03-15T01:00:00.000Z",
+            "operationHash": "32d6e581cb29c7a7ee7606c345f9db18471802840d66d7038585cc8a614c178f"
+          },
+          {
+            "operationId": "op-sell",
+            "actorId": "devB",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "SELL",
+            "recordedAtUtc": "2026-03-15T02:00:00.000Z",
+            "operationHash": "c3ea6b5eeefceb4f889e09f977c7d6273bb10d6bd7e963f12cdbce29448fb81f"
+          },
+          {
+            "operationId": "op-div",
+            "actorId": "devC",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "DIVIDEND",
+            "recordedAtUtc": "2026-03-15T03:00:00.000Z",
+            "operationHash": "08528d3689568b2d8e3093bdf2e0f971d1cc162474ef48333ff7b5a0c762279d"
+          },
+          {
+            "operationId": "op-buy",
+            "actorId": "devD",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "BUY",
+            "recordedAtUtc": "2026-03-17T23:59:59.000Z",
+            "operationHash": "8c85daa8079a7c127f26acaff58ee42ebb7090369623ef9ebff31ec48ac5c4d4"
+          },
+          {
+            "operationId": "op-split",
+            "actorId": "devE",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "SPLIT",
+            "recordedAtUtc": "2026-03-20T12:00:00.000Z",
+            "operationHash": "aa6d2f435a368b543048d79db0859e49df4dfb0fc5a37942486e823e5620e87d"
+          }
+        ],
+        "expectedOrder": [
+          "op-split",
+          "op-buy",
+          "op-div",
+          "op-sell",
+          "op-fee"
+        ],
+        "notes": "Wall clocks are deliberately inverted by up to 5 days; order depends strictly on opType rank (Gate #23)"
+      },
+      {
+        "id": "causal-dependency-overrides-rank",
+        "operations": [
+          {
+            "operationId": "op-buy-after-sell",
+            "actorId": "devB",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {
+              "devA:1": 1
+            },
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "BUY",
+            "recordedAtUtc": "2026-03-14T00:00:00.000Z",
+            "operationHash": "0000000000000000000000000000000000000000000000000000000000000001"
+          },
+          {
+            "operationId": "op-sell-causal-parent",
+            "actorId": "devA",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "SELL",
+            "recordedAtUtc": "2026-03-19T00:00:00.000Z",
+            "operationHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        ],
+        "expectedOrder": [
+          "op-sell-causal-parent",
+          "op-buy-after-sell"
+        ],
+        "notes": "Causal edge SELL -> BUY takes precedence over default opType rank and operationHash"
+      },
+      {
+        "id": "explicit-intraday-sequence-overrides-rank",
+        "operations": [
+          {
+            "operationId": "op-buy-seq-2",
+            "actorId": "devB",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": 2,
+            "opType": "BUY",
+            "recordedAtUtc": "2026-03-15T01:00:00.000Z",
+            "operationHash": "0000000000000000000000000000000000000000000000000000000000000000"
+          },
+          {
+            "operationId": "op-sell-seq-1",
+            "actorId": "devA",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": 1,
+            "opType": "SELL",
+            "recordedAtUtc": "2026-03-15T23:00:00.000Z",
+            "operationHash": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+          }
+        ],
+        "expectedOrder": [
+          "op-sell-seq-1",
+          "op-buy-seq-2"
+        ],
+        "notes": "Explicit user intradaySequence (1 < 2) overrides default opType rank"
+      },
+      {
+        "id": "hash-tiebreaker-with-skewed-clocks",
+        "operations": [
+          {
+            "operationId": "op-buy-hash-high",
+            "actorId": "devA",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "BUY",
+            "recordedAtUtc": "2026-03-10T00:00:00.000Z",
+            "operationHash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+          },
+          {
+            "operationId": "op-buy-hash-low",
+            "actorId": "devB",
+            "actorEpoch": 1,
+            "actorSequence": 1,
+            "dependencies": {},
+            "businessDate": "2026-03-15",
+            "intradaySequence": null,
+            "opType": "BUY",
+            "recordedAtUtc": "2026-03-25T00:00:00.000Z",
+            "operationHash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+          }
+        ],
+        "expectedOrder": [
+          "op-buy-hash-low",
+          "op-buy-hash-high"
+        ],
+        "notes": "Concurrent same-type ops without causal edge or intradaySequence sort by operationHash ASC"
+      }
+    ]
+  },
+  "ledgerAccounting": {
+    "wacCnyWithSplitAndFullClose": {
+      "currency": "CNY",
+      "baseCurrency": "CNY",
+      "steps": [
+        {
+          "id": "buy-1",
+          "businessDate": "2026-01-05",
+          "opType": "BUY",
+          "quantityScaled": 10000000000,
+          "unitPriceScaled": 10000000,
+          "feeMinor": 500,
+          "taxMinor": 0,
+          "txFxRateMicros": 1000000
+        },
+        {
+          "id": "buy-2",
+          "businessDate": "2026-01-10",
+          "opType": "BUY",
+          "quantityScaled": 20000000000,
+          "unitPriceScaled": 12340000,
+          "feeMinor": 1000,
+          "taxMinor": 0,
+          "txFxRateMicros": 1000000
+        },
+        {
+          "id": "sell-partial",
+          "businessDate": "2026-02-01",
+          "opType": "SELL",
+          "quantityScaled": 10000000000,
+          "unitPriceScaled": 15000000,
+          "feeMinor": 500,
+          "taxMinor": 150,
+          "txFxRateMicros": 1000000
+        },
+        {
+          "id": "split-2-for-1",
+          "businessDate": "2026-03-01",
+          "opType": "SPLIT",
+          "splitRatioMicros": 2000000
+        },
+        {
+          "id": "sell-full-close",
+          "businessDate": "2026-04-01",
+          "opType": "SELL",
+          "quantityScaled": 40000000000,
+          "unitPriceScaled": 8000000,
+          "feeMinor": 1000,
+          "taxMinor": 320,
+          "txFxRateMicros": 1000000
+        }
+      ],
+      "expected": {
+        "ok": true,
+        "checkpoints": [
+          {
+            "afterStepId": "buy-1",
+            "qtyScaled": 10000000000,
+            "costBasisNativeMinor": 100500,
+            "costBasisBaseMinor": 100500,
+            "avgCostUnitPriceScaled": 10050000,
+            "realizedPricePnlBaseMinor": 0,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 0,
+            "netRealizedPnlBaseMinor": 0
+          },
+          {
+            "afterStepId": "buy-2",
+            "qtyScaled": 30000000000,
+            "costBasisNativeMinor": 348300,
+            "costBasisBaseMinor": 348300,
+            "avgCostUnitPriceScaled": 11610000,
+            "realizedPricePnlBaseMinor": 0,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 0,
+            "netRealizedPnlBaseMinor": 0
+          },
+          {
+            "afterStepId": "sell-partial",
+            "qtyScaled": 20000000000,
+            "costBasisNativeMinor": 232200,
+            "costBasisBaseMinor": 232200,
+            "avgCostUnitPriceScaled": 11610000,
+            "realizedPricePnlBaseMinor": 33900,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 650,
+            "netRealizedPnlBaseMinor": 33250
+          },
+          {
+            "afterStepId": "split-2-for-1",
+            "qtyScaled": 40000000000,
+            "costBasisNativeMinor": 232200,
+            "costBasisBaseMinor": 232200,
+            "avgCostUnitPriceScaled": 5805000,
+            "realizedPricePnlBaseMinor": 33900,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 650,
+            "netRealizedPnlBaseMinor": 33250
+          },
+          {
+            "afterStepId": "sell-full-close",
+            "qtyScaled": 0,
+            "costBasisNativeMinor": 0,
+            "costBasisBaseMinor": 0,
+            "avgCostUnitPriceScaled": 0,
+            "realizedPricePnlBaseMinor": 121700,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 1970,
+            "netRealizedPnlBaseMinor": 119730
+          }
+        ]
+      }
+    },
+    "wacUsdInCnyPriceAndFxAttribution": {
+      "currency": "USD",
+      "baseCurrency": "CNY",
+      "steps": [
+        {
+          "id": "buy-us-1",
+          "businessDate": "2026-01-15",
+          "opType": "BUY",
+          "quantityScaled": 1000000000,
+          "unitPriceScaled": 150000000,
+          "feeMinor": 100,
+          "taxMinor": 0,
+          "txFxRateMicros": 7000000
+        },
+        {
+          "id": "div-us-1",
+          "businessDate": "2026-02-15",
+          "opType": "DIVIDEND",
+          "grossAmountMinor": 500,
+          "taxMinor": 50,
+          "feeMinor": 0,
+          "txFxRateMicros": 7100000
+        },
+        {
+          "id": "sell-us-partial",
+          "businessDate": "2026-03-15",
+          "opType": "SELL",
+          "quantityScaled": 500000000,
+          "unitPriceScaled": 180000000,
+          "feeMinor": 100,
+          "taxMinor": 0,
+          "txFxRateMicros": 7200000
+        }
+      ],
+      "expected": {
+        "ok": true,
+        "checkpoints": [
+          {
+            "afterStepId": "buy-us-1",
+            "qtyScaled": 1000000000,
+            "costBasisNativeMinor": 150100,
+            "costBasisBaseMinor": 1050700,
+            "avgCostUnitPriceScaled": 150100000,
+            "realizedPricePnlBaseMinor": 0,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 0,
+            "netRealizedPnlBaseMinor": 0
+          },
+          {
+            "afterStepId": "div-us-1",
+            "qtyScaled": 1000000000,
+            "costBasisNativeMinor": 150100,
+            "costBasisBaseMinor": 1050700,
+            "avgCostUnitPriceScaled": 150100000,
+            "realizedPricePnlBaseMinor": 0,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 3550,
+            "uncapitalizedFeeBaseMinor": 355,
+            "netRealizedPnlBaseMinor": 3195
+          },
+          {
+            "afterStepId": "sell-us-partial",
+            "qtyScaled": 500000000,
+            "costBasisNativeMinor": 75050,
+            "costBasisBaseMinor": 525350,
+            "avgCostUnitPriceScaled": 150100000,
+            "realizedPricePnlBaseMinor": 107640,
+            "realizedFxPnlBaseMinor": 15010,
+            "dividendGrossBaseMinor": 3550,
+            "uncapitalizedFeeBaseMinor": 1075,
+            "netRealizedPnlBaseMinor": 125125
+          }
+        ]
+      }
+    },
+    "wacJpyZeroDecimalInCny": {
+      "currency": "JPY",
+      "baseCurrency": "CNY",
+      "steps": [
+        {
+          "id": "buy-jp-1",
+          "businessDate": "2026-01-20",
+          "opType": "BUY",
+          "quantityScaled": 10000000000,
+          "unitPriceScaled": 2500000000,
+          "feeMinor": 500,
+          "taxMinor": 0,
+          "txFxRateMicros": 48000
+        },
+        {
+          "id": "sell-jp-full",
+          "businessDate": "2026-02-20",
+          "opType": "SELL",
+          "quantityScaled": 10000000000,
+          "unitPriceScaled": 2800000000,
+          "feeMinor": 500,
+          "taxMinor": 0,
+          "txFxRateMicros": 50000
+        }
+      ],
+      "expected": {
+        "ok": true,
+        "checkpoints": [
+          {
+            "afterStepId": "buy-jp-1",
+            "qtyScaled": 10000000000,
+            "costBasisNativeMinor": 250500,
+            "costBasisBaseMinor": 1202400,
+            "avgCostUnitPriceScaled": 2505000000,
+            "realizedPricePnlBaseMinor": 0,
+            "realizedFxPnlBaseMinor": 0,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 0,
+            "netRealizedPnlBaseMinor": 0
+          },
+          {
+            "afterStepId": "sell-jp-full",
+            "qtyScaled": 0,
+            "costBasisNativeMinor": 0,
+            "costBasisBaseMinor": 0,
+            "avgCostUnitPriceScaled": 0,
+            "realizedPricePnlBaseMinor": 147500,
+            "realizedFxPnlBaseMinor": 50100,
+            "dividendGrossBaseMinor": 0,
+            "uncapitalizedFeeBaseMinor": 2500,
+            "netRealizedPnlBaseMinor": 195100
+          }
+        ]
+      }
+    },
+    "oversellDetectionAndQuarantine": {
+      "currency": "CNY",
+      "baseCurrency": "CNY",
+      "steps": [
+        {
+          "id": "buy-100",
+          "businessDate": "2026-01-10",
+          "opType": "BUY",
+          "quantityScaled": 10000000000,
+          "unitPriceScaled": 12340000,
+          "feeMinor": 0,
+          "taxMinor": 0,
+          "txFxRateMicros": 1000000
+        },
+        {
+          "id": "sell-devA-70",
+          "businessDate": "2026-01-12",
+          "opType": "SELL",
+          "quantityScaled": 7000000000,
+          "unitPriceScaled": 13000000,
+          "feeMinor": 0,
+          "taxMinor": 0,
+          "txFxRateMicros": 1000000
+        },
+        {
+          "id": "sell-devB-60",
+          "businessDate": "2026-01-12",
+          "opType": "SELL",
+          "quantityScaled": 6000000000,
+          "unitPriceScaled": 13100000,
+          "feeMinor": 0,
+          "taxMinor": 0,
+          "txFxRateMicros": 1000000
+        }
+      ],
+      "expected": {
+        "ok": false,
+        "errorCode": "OVERSELL_ERROR",
+        "failedStepId": "sell-devB-60",
+        "availableQtyScaled": 3000000000,
+        "attemptedSellQtyScaled": 6000000000,
+        "mustNotClampToZero": true,
+        "mustPreserveBothOriginalOps": true,
+        "quarantineBucketType": "position",
+        "unrelatedBucketsUnaffected": true
+      },
+      "notes": "Pins Gate #09 & P0-05: concurrent offline sells totaling 130 > 100 trigger OVERSELL_ERROR & position bucket quarantine"
+    },
+    "concurrentReversalIdempotency": {
+      "currency": "CNY",
+      "baseCurrency": "CNY",
+      "initialOp": {
+        "id": "op-buy-50",
+        "opType": "BUY",
+        "quantityScaled": 5000000000,
+        "unitPriceScaled": 12340000,
+        "grossAmountMinor": 61700,
+        "feeMinor": 100
+      },
+      "concurrentReversals": [
+        {
+          "id": "op-rev-devA",
+          "reversesOpId": "op-buy-50",
+          "actorId": "devA"
+        },
+        {
+          "id": "op-rev-devB",
+          "reversesOpId": "op-buy-50",
+          "actorId": "devB"
+        }
+      ],
+      "expectedFinalQtyScaled": 0,
+      "expectedNetCashDeltaMinor": 0,
+      "expectedEffectiveReversalCount": 1,
+      "notes": "Pins Gate #10 & Conflict Case #8: dual concurrent reversals cancel the economic effect strictly once"
+    }
+  },
+  "overlapCalibration": [
+    {
+      "id": "backfill-buy-before-as-of-date-within-snapshot",
+      "snapshot": {
+        "accountId": "acc-broker-1",
+        "instrumentKey": "CN_A:SH:stock:600519",
+        "asOfDate": "2026-06-01",
+        "quantityScaled": 20000000000,
+        "costBasisMinor": 30000000,
+        "currency": "CNY"
+      },
+      "candidateTrade": {
+        "opType": "BUY",
+        "businessDate": "2026-05-15",
+        "quantityScaled": 8000000000,
+        "grossAmountMinor": 11500000,
+        "feeMinor": 5000,
+        "taxMinor": 0,
+        "currency": "CNY"
+      },
+      "expectedPreview": {
+        "overlapDetected": true,
+        "exceedsSnapshotQty": false,
+        "snapshotQtyBeforeScaled": 20000000000,
+        "backfilledNetQtyDeltaScaled": 8000000000,
+        "naiveDoubleCountQtyScaled": 28000000000,
+        "calibratedResidualOpeningQtyScaled": 12000000000,
+        "calibratedResidualOpeningCostMinor": 18495000,
+        "resultingAsOfQtyIfIncludedInSnapshotScaled": 20000000000,
+        "resultingAsOfCostIfIncludedInSnapshotMinor": 30000000,
+        "mustNeverSilentlyDoubleCount": true
+      }
+    },
+    {
+      "id": "backfill-buy-on-exact-as-of-date",
+      "snapshot": {
+        "accountId": "acc-broker-1",
+        "instrumentKey": "CN_A:BJ:stock:920001",
+        "asOfDate": "2026-06-01",
+        "quantityScaled": 10000000000,
+        "costBasisMinor": 123400,
+        "currency": "CNY"
+      },
+      "candidateTrade": {
+        "opType": "BUY",
+        "businessDate": "2026-06-01",
+        "quantityScaled": 15000000000,
+        "grossAmountMinor": 185100,
+        "feeMinor": 0,
+        "taxMinor": 0,
+        "currency": "CNY"
+      },
+      "expectedPreview": {
+        "overlapDetected": true,
+        "exceedsSnapshotQty": true,
+        "excessQtyScaled": 5000000000,
+        "calibratedResidualOpeningQtyScaled": null,
+        "recommendedAction": "RECONCILE_MISSING_SELL_OR_UPDATE_SNAPSHOT"
+      }
+    },
+    {
+      "id": "trade-strictly-after-as-of-date-no-overlap",
+      "snapshot": {
+        "accountId": "acc-broker-1",
+        "instrumentKey": "CN_A:SH:stock:600519",
+        "asOfDate": "2026-06-01",
+        "quantityScaled": 20000000000,
+        "costBasisMinor": 30000000,
+        "currency": "CNY"
+      },
+      "candidateTrade": {
+        "opType": "BUY",
+        "businessDate": "2026-06-02",
+        "quantityScaled": 5000000000,
+        "grossAmountMinor": 7600000,
+        "feeMinor": 2000,
+        "taxMinor": 0,
+        "currency": "CNY"
+      },
+      "expectedPreview": {
+        "overlapDetected": false,
+        "resultingQtyAfterTradeScaled": 25000000000,
+        "resultingCostAfterTradeMinor": 37602000
+      }
+    }
+  ],
+  "valuationAndReturnsPolicies": {
+    "xirrHiddenOnIncompleteSnapshotHistory": {
+      "accountTrackingMode": "holdings_snapshot",
+      "hasCompleteExternalCashflowHistory": false,
+      "expectedXirrAvailable": false,
+      "expectedXirrBps": null,
+      "expectedReasonCode": "INCOMPLETE_CASHFLOW_HISTORY"
+    },
+    "missingFxNeverFallsBackToOneToOne": {
+      "holdingCurrency": "USD",
+      "baseCurrency": "CNY",
+      "fxRateMicros": null,
+      "expectedValuationBaseMinor": null,
+      "expectedStatus": "MISSING_FX",
+      "mustNeverUseFallbackRateOne": true,
+      "notes": "Pins Gate #12 & FX Redline #5"
+    },
+    "noLookAheadBiasHistoricalValuation": {
+      "valuationDate": "2026-05-10",
+      "observations": [
+        {
+          "tradeDate": "2026-05-09",
+          "priceScaled": 12340000,
+          "firstAvailableAt": "2026-05-09T15:05:00+08:00"
+        },
+        {
+          "tradeDate": "2026-05-10",
+          "priceScaled": 13000000,
+          "firstAvailableAt": "2026-05-11T09:00:00+08:00"
+        }
+      ],
+      "asOfTimestampUtc": "2026-05-10T23:59:59Z",
+      "expectedSelectedPriceScaled": 12340000,
+      "expectedSelectedTradeDate": "2026-05-09",
+      "notes": "Pins FX/Quote Redline #8: observation whose firstAvailableAt is after target valuation timestamp is excluded"
+    }
+  }
+}

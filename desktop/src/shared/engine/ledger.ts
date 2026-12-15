@@ -2447,3 +2447,149 @@ export function extractExternalCashflows(
   }
   return items
 }
+
+
+// ---------------------------------------------------------------------------
+// 4. Operation Log v1 Canonical Serialization & Immutable Builders (Task 4)
+// ---------------------------------------------------------------------------
+
+export function canonicalSortValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalSortValue)
+  }
+  if (value !== null && typeof value === 'object') {
+    const src = value as Record<string, unknown>
+    const out: Record<string, unknown> = {}
+    const keys = Object.keys(src).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    for (const k of keys) {
+      if (src[k] !== undefined) {
+        out[k] = canonicalSortValue(src[k])
+      }
+    }
+    return out
+  }
+  return value
+}
+
+/**
+ * RFC 8785 / JCS-compatible recursive sorted-key JSON serialization with zero extra whitespace.
+ * Guarantees byte-identical operationHash across Desktop TypeScript and Android Kotlin.
+ */
+export function canonicalJsonStringify(value: unknown): string {
+  return JSON.stringify(canonicalSortValue(value))
+}
+
+export interface ImmutableLedgerOperation {
+  protocolVersion: 1
+  ledgerId: string
+  operationId: string
+  keyEpoch: number
+  actorId: string
+  actorEpoch: number
+  actorSequence: number
+  dependencies: Record<string, number>
+  hlc: string
+  batchId: string | null
+  batchSize?: number | null
+  batchIndex?: number | null
+  baseVersion: string | null
+  businessDate: string
+  intradaySequence: number | null
+  rulesVersion: 1
+  opType: string
+  entityType: string
+  entityId: string
+  payload: Record<string, unknown>
+  recordedAtUtc: string
+  previousHash: string
+  operationHash: string
+  actorSignatureB64: string
+}
+
+export interface BuildImmutableOperationParams {
+  ledgerId: string
+  operationId: string
+  keyEpoch?: number
+  actorId: string
+  actorEpoch: number
+  actorSequence: number
+  dependencies?: Record<string, number>
+  hlc: string
+  batchId?: string | null
+  batchSize?: number | null
+  batchIndex?: number | null
+  baseVersion?: string | null
+  businessDate: string
+  intradaySequence?: number | null
+  opType: string
+  entityType: string
+  entityId: string
+  payload: Record<string, unknown>
+  recordedAtUtc: string
+  previousHash: string
+  sha256Hex: (utf8String: string) => string
+  signOperationHash?: (operationHashHex: string) => string
+}
+
+export function buildImmutableOperation(
+  params: BuildImmutableOperationParams
+): ImmutableLedgerOperation {
+  const baseBody: Record<string, unknown> = {
+    protocolVersion: 1,
+    ledgerId: params.ledgerId,
+    operationId: params.operationId,
+    keyEpoch: params.keyEpoch ?? 1,
+    actorId: params.actorId,
+    actorEpoch: params.actorEpoch,
+    actorSequence: params.actorSequence,
+    dependencies: params.dependencies ?? {},
+    hlc: params.hlc,
+    batchId: params.batchId ?? null,
+    baseVersion: params.baseVersion ?? null,
+    businessDate: params.businessDate,
+    intradaySequence: params.intradaySequence ?? null,
+    rulesVersion: 1,
+    opType: params.opType,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    payload: params.payload,
+    recordedAtUtc: params.recordedAtUtc,
+    previousHash: params.previousHash
+  }
+  if (params.batchSize !== undefined && params.batchSize !== null) {
+    baseBody.batchSize = params.batchSize
+  }
+  if (params.batchIndex !== undefined && params.batchIndex !== null) {
+    baseBody.batchIndex = params.batchIndex
+  }
+
+  const operationHash = params.sha256Hex(canonicalJsonStringify(baseBody))
+  const actorSignatureB64 = params.signOperationHash ? params.signOperationHash(operationHash) : ''
+
+  return {
+    protocolVersion: 1,
+    ledgerId: params.ledgerId,
+    operationId: params.operationId,
+    keyEpoch: params.keyEpoch ?? 1,
+    actorId: params.actorId,
+    actorEpoch: params.actorEpoch,
+    actorSequence: params.actorSequence,
+    dependencies: params.dependencies ?? {},
+    hlc: params.hlc,
+    batchId: params.batchId ?? null,
+    ...(params.batchSize !== undefined ? { batchSize: params.batchSize } : {}),
+    ...(params.batchIndex !== undefined ? { batchIndex: params.batchIndex } : {}),
+    baseVersion: params.baseVersion ?? null,
+    businessDate: params.businessDate,
+    intradaySequence: params.intradaySequence ?? null,
+    rulesVersion: 1,
+    opType: params.opType,
+    entityType: params.entityType,
+    entityId: params.entityId,
+    payload: params.payload,
+    recordedAtUtc: params.recordedAtUtc,
+    previousHash: params.previousHash,
+    operationHash,
+    actorSignatureB64
+  }
+}

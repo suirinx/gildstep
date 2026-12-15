@@ -5,6 +5,14 @@ export const APP_ID = 'io.github.suirinx.gildstep' as const
 export const META_KEYS = {
   APP_ID: 'app_id',
   SCHEMA_VERSION: 'schema_version',
+  SYNC_PROTOCOL_VERSION: 'sync_protocol_version',
+  RULES_VERSION: 'rules_version',
+  LEDGER_ID: 'ledger_id',
+  VALUATION_TIMEZONE: 'valuation_timezone',
+  ADMIN_REVOCATION_PUBLIC_KEY_B64: 'admin_revocation_public_key_b64',
+  ADMIN_REVOCATION_SALT_B64: 'admin_revocation_salt_b64',
+  LOCAL_ACTOR_ID: 'local_actor_id',
+  LOCAL_ACTOR_EPOCH: 'local_actor_epoch',
   PROFILE: 'profile',
   BASE_CURRENCY: 'base_currency',
   SETTINGS: 'settings',
@@ -230,6 +238,10 @@ export function buildLedgerEventsTableDdl(tableName = 'ledger_events'): string {
     seq_in_day INTEGER NOT NULL DEFAULT 0,
     reverses_event_id TEXT REFERENCES ledger_events(id),
     transfer_pair_id TEXT,
+    batch_id TEXT,
+    source_operation_id TEXT,
+    operation_hash TEXT,
+    op_priority_rank INTEGER NOT NULL DEFAULT 20,
     related_event_id TEXT REFERENCES ledger_events(id),
     is_special_distribution INTEGER NOT NULL DEFAULT 0 CHECK (is_special_distribution IN (0, 1)),
     tax_unknown INTEGER NOT NULL DEFAULT 0 CHECK (tax_unknown IN (0, 1)),
@@ -737,6 +749,7 @@ export const SCHEMA_V1_DDL_STATEMENTS: readonly string[] = [
       'bank', 'broker', 'fund_platform', 'crypto_exchange', 'credit_card', 'cash_wallet', 'other'
     )),
     default_currency TEXT NOT NULL CHECK (default_currency ${CURRENCY_CHECK}),
+    default_tracking_mode TEXT NOT NULL DEFAULT 'transactions_full' CHECK (default_tracking_mode IN ('balance_only', 'holdings_snapshot', 'transactions_full')),
     is_liquid_cash INTEGER NOT NULL DEFAULT 1 CHECK (is_liquid_cash IN (0, 1)),
     include_in_investment INTEGER NOT NULL DEFAULT 1 CHECK (include_in_investment IN (0, 1)),
     group_id TEXT NOT NULL REFERENCES portfolio_groups(id),
@@ -1133,7 +1146,384 @@ export const SCHEMA_V1_DDL_STATEMENTS: readonly string[] = [
   ...SCHEMA_V11_NEW_TABLE_DDL_STATEMENTS
 ]
 
-export const SCHEMA_LATEST_DDL_STATEMENTS: readonly string[] = SCHEMA_V1_DDL_STATEMENTS
+
+export const SCHEMA_V1_GILDSTEP_EXTRA_TABLES = [
+  'local_preferences',
+  'ledger_operations',
+  'corporate_actions',
+  'holdings_snapshots',
+  'goals',
+  'dca_plans',
+  'obligations',
+  'watchlist',
+  'tags',
+  'entity_tags',
+  'csv_import_presets',
+  'import_batches',
+  'sync_outbox',
+  'sync_inbox',
+  'sync_cursors',
+  'sync_conflicts',
+  'trusted_devices',
+  'vault_key_ring',
+  'sync_checkpoints',
+  'sync_checkpoint_acks',
+  'sync_transport_configs'
+] as const
+
+export const SCHEMA_V1_GILDSTEP_DDL_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS local_preferences (
+    key TEXT PRIMARY KEY,
+    value_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS ledger_operations (
+    operation_id TEXT PRIMARY KEY,
+    protocol_version INTEGER NOT NULL DEFAULT 1 CHECK (protocol_version = 1),
+    ledger_id TEXT NOT NULL,
+    key_epoch INTEGER NOT NULL DEFAULT 1 CHECK (key_epoch >= 1),
+    actor_id TEXT NOT NULL,
+    actor_epoch INTEGER NOT NULL DEFAULT 1 CHECK (actor_epoch >= 1),
+    actor_seq INTEGER NOT NULL CHECK (actor_seq >= 1),
+    dependencies_json TEXT NOT NULL DEFAULT '{}',
+    hlc TEXT NOT NULL,
+    batch_id TEXT,
+    batch_size INTEGER CHECK (batch_size IS NULL OR batch_size >= 1),
+    batch_index INTEGER CHECK (batch_index IS NULL OR batch_index >= 0),
+    base_version TEXT,
+    business_date TEXT NOT NULL,
+    intraday_sequence INTEGER,
+    rules_version INTEGER NOT NULL DEFAULT 1 CHECK (rules_version >= 1),
+    op_type TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    recorded_at_utc TEXT NOT NULL,
+    previous_hash TEXT NOT NULL,
+    operation_hash TEXT NOT NULL UNIQUE,
+    actor_signature_b64 TEXT NOT NULL DEFAULT '',
+    apply_status TEXT NOT NULL DEFAULT 'applied' CHECK (apply_status IN ('pending', 'applied', 'quarantined', 'rejected')),
+    quarantine_conflict_id TEXT,
+    UNIQUE (actor_id, actor_epoch, actor_seq)
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS corporate_actions (
+    id TEXT PRIMARY KEY,
+    source_operation_id TEXT REFERENCES ledger_operations(operation_id),
+    instrument_id TEXT REFERENCES instruments(id),
+    asset_id TEXT REFERENCES assets(id),
+    account_id TEXT REFERENCES accounts(id),
+    action_type TEXT NOT NULL CHECK (action_type IN ('SPLIT', 'REVERSE_SPLIT', 'DIVIDEND', 'STOCK_DIVIDEND', 'SPINOFF', 'BONUS_ISSUE')),
+    ex_date TEXT NOT NULL,
+    record_date TEXT,
+    pay_date TEXT,
+    ratio_numerator TEXT,
+    ratio_denominator TEXT,
+    split_ratio_micros INTEGER CHECK (split_ratio_micros IS NULL OR split_ratio_micros > 0),
+    cash_per_unit_scaled INTEGER CHECK (cash_per_unit_scaled IS NULL OR cash_per_unit_scaled >= 0),
+    currency TEXT CHECK (currency IS NULL OR currency ${CURRENCY_CHECK}),
+    status TEXT NOT NULL DEFAULT 'confirmed' CHECK (status IN ('pending_confirm', 'confirmed', 'reversed')),
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS holdings_snapshots (
+    id TEXT PRIMARY KEY,
+    source_operation_id TEXT REFERENCES ledger_operations(operation_id),
+    event_id TEXT REFERENCES ledger_events(id),
+    account_id TEXT NOT NULL REFERENCES accounts(id),
+    asset_id TEXT NOT NULL REFERENCES assets(id),
+    instrument_id TEXT REFERENCES instruments(id),
+    as_of_date TEXT NOT NULL,
+    quantity_scaled INTEGER NOT NULL CHECK (quantity_scaled >= 0),
+    cost_basis_minor INTEGER,
+    market_value_minor INTEGER,
+    currency TEXT NOT NULL CHECK (currency ${CURRENCY_CHECK}),
+    tx_fx_rate_micros INTEGER NOT NULL DEFAULT 1000000 CHECK (tx_fx_rate_micros > 0),
+    is_opening_snapshot INTEGER NOT NULL DEFAULT 1 CHECK (is_opening_snapshot IN (0, 1)),
+    overlap_calibrated INTEGER NOT NULL DEFAULT 0 CHECK (overlap_calibrated IN (0, 1)),
+    note TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS goals (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL CHECK (category IN ('emergency', 'home', 'education', 'fire', 'custom')),
+    target_amount_minor INTEGER NOT NULL CHECK (target_amount_minor > 0),
+    currency TEXT NOT NULL CHECK (currency ${CURRENCY_CHECK}),
+    target_date TEXT NOT NULL,
+    linked_account_ids_json TEXT NOT NULL DEFAULT '[]',
+    linked_group_id TEXT REFERENCES portfolio_groups(id) ON DELETE SET NULL,
+    monthly_contribution_minor INTEGER NOT NULL DEFAULT 0 CHECK (monthly_contribution_minor >= 0),
+    expected_annual_return_bps INTEGER NOT NULL DEFAULT 600 CHECK (expected_annual_return_bps BETWEEN -2000 AND 5000),
+    notes TEXT,
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS dca_plans (
+    id TEXT PRIMARY KEY,
+    asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+    account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+    currency TEXT NOT NULL CHECK (currency ${CURRENCY_CHECK}),
+    frequency TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly')),
+    day_of_period INTEGER NOT NULL CHECK (day_of_period BETWEEN 1 AND 31),
+    next_run_date TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    note TEXT,
+    last_executed_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS obligations (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('dca', 'fixed_maturity', 'credit_card_bill', 'other_mandatory')),
+    target_asset_id TEXT REFERENCES assets(id),
+    linked_cash_account_id TEXT NOT NULL REFERENCES accounts(id),
+    amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+    currency TEXT NOT NULL CHECK (currency ${CURRENCY_CHECK}),
+    day_of_month INTEGER NOT NULL CHECK (day_of_month BETWEEN 1 AND 31),
+    repay_mode TEXT NOT NULL CHECK (repay_mode IN ('manual', 'auto_debit')),
+    remind_days_json TEXT NOT NULL DEFAULT '[3,1,0]',
+    remind_time_hhmm TEXT NOT NULL DEFAULT '09:00',
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS watchlist (
+    id TEXT PRIMARY KEY,
+    instrument_id TEXT REFERENCES instruments(id),
+    market TEXT NOT NULL CHECK (market ${MARKET_CHECK}),
+    symbol TEXT NOT NULL,
+    name TEXT NOT NULL,
+    currency TEXT NOT NULL CHECK (currency ${CURRENCY_CHECK}),
+    quote_unit TEXT NOT NULL CHECK (quote_unit ${PRICE_UNIT_CHECK}),
+    asset_class TEXT NOT NULL CHECK (asset_class ${ASSET_CLASS_CHECK}),
+    target_buy_price_scaled INTEGER CHECK (target_buy_price_scaled IS NULL OR target_buy_price_scaled > 0),
+    drawdown_from_high_bps INTEGER CHECK (drawdown_from_high_bps IS NULL OR (drawdown_from_high_bps > 0 AND drawdown_from_high_bps < 10000)),
+    high_52w_price_scaled INTEGER CHECK (high_52w_price_scaled IS NULL OR high_52w_price_scaled > 0),
+    thesis_note TEXT,
+    strategy_tag TEXT,
+    alert_rule_id TEXT REFERENCES alert_rules(id) ON DELETE SET NULL,
+    crdt_add_tags_json TEXT NOT NULL DEFAULT '[]',
+    crdt_remove_tags_json TEXT NOT NULL DEFAULT '[]',
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (market, symbol, currency)
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS tags (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    color TEXT NOT NULL DEFAULT '#75B89A',
+    is_deleted INTEGER NOT NULL DEFAULT 0 CHECK (is_deleted IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS entity_tags (
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('ledger_event', 'asset', 'account', 'watchlist')),
+    entity_id TEXT NOT NULL,
+    tag_id TEXT NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+    add_op_id TEXT NOT NULL,
+    remove_op_id TEXT,
+    PRIMARY KEY (entity_type, entity_id, tag_id, add_op_id)
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS csv_import_presets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    broker_code TEXT,
+    delimiter TEXT NOT NULL DEFAULT ',',
+    encoding TEXT NOT NULL DEFAULT 'utf-8',
+    header_row_index INTEGER NOT NULL DEFAULT 0 CHECK (header_row_index >= 0),
+    column_mapping_json TEXT NOT NULL,
+    default_market TEXT CHECK (default_market IS NULL OR default_market ${MARKET_CHECK}),
+    default_currency TEXT CHECK (default_currency IS NULL OR default_currency ${CURRENCY_CHECK}),
+    date_format TEXT NOT NULL DEFAULT 'YYYY-MM-DD',
+    is_builtin INTEGER NOT NULL DEFAULT 0 CHECK (is_builtin IN (0, 1)),
+    archived INTEGER NOT NULL DEFAULT 0 CHECK (archived IN (0, 1)),
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS import_batches (
+    id TEXT PRIMARY KEY,
+    file_sha256 TEXT NOT NULL,
+    preset_id TEXT,
+    row_count INTEGER NOT NULL CHECK (row_count >= 0),
+    imported_count INTEGER NOT NULL CHECK (imported_count >= 0),
+    skipped_duplicate_count INTEGER NOT NULL DEFAULT 0 CHECK (skipped_duplicate_count >= 0),
+    row_hashes_json TEXT NOT NULL DEFAULT '[]',
+    imported_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS sync_outbox (
+    id TEXT PRIMARY KEY,
+    operation_id TEXT NOT NULL UNIQUE REFERENCES ledger_operations(operation_id),
+    batch_id TEXT,
+    key_epoch INTEGER NOT NULL CHECK (key_epoch >= 1),
+    packet_hash TEXT NOT NULL,
+    encrypted_blob BLOB NOT NULL,
+    byte_length INTEGER NOT NULL CHECK (byte_length > 0),
+    state TEXT NOT NULL DEFAULT 'queued' CHECK (state IN ('queued', 'uploading', 'acked', 'failed')),
+    retry_count INTEGER NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    last_error_code TEXT,
+    next_retry_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS sync_inbox (
+    id TEXT PRIMARY KEY,
+    transport_id TEXT NOT NULL,
+    remote_object_ref TEXT NOT NULL,
+    packet_hash TEXT NOT NULL,
+    operation_id TEXT,
+    actor_id TEXT,
+    actor_epoch INTEGER,
+    actor_seq INTEGER,
+    key_epoch INTEGER,
+    batch_id TEXT,
+    encrypted_blob BLOB,
+    processing_state TEXT NOT NULL DEFAULT 'received' CHECK (processing_state IN ('received', 'validated', 'pending', 'applied', 'quarantined', 'rejected')),
+    pending_reason TEXT,
+    error_code TEXT,
+    received_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    UNIQUE (transport_id, remote_object_ref)
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS sync_cursors (
+    transport_id TEXT NOT NULL,
+    remote_actor_id TEXT NOT NULL,
+    remote_actor_epoch INTEGER NOT NULL DEFAULT 1 CHECK (remote_actor_epoch >= 1),
+    received_seq INTEGER NOT NULL DEFAULT 0 CHECK (received_seq >= 0),
+    validated_seq INTEGER NOT NULL DEFAULT 0 CHECK (validated_seq >= 0),
+    applied_seq INTEGER NOT NULL DEFAULT 0 CHECK (applied_seq >= 0),
+    pending_count INTEGER NOT NULL DEFAULT 0 CHECK (pending_count >= 0),
+    acknowledged_seq INTEGER NOT NULL DEFAULT 0 CHECK (acknowledged_seq >= 0),
+    remote_change_token TEXT,
+    last_checkpoint_id TEXT,
+    last_checkpoint_acked_at TEXT,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (transport_id, remote_actor_id, remote_actor_epoch)
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS sync_conflicts (
+    conflict_id TEXT PRIMARY KEY,
+    conflict_kind TEXT NOT NULL CHECK (conflict_kind IN (
+      'broker_order_mismatch', 'concurrent_economic_edit', 'edit_vs_reversal',
+      'concurrent_oversell', 'archived_account_write', 'reconciliation_lock_violation',
+      'unknown_op_type', 'operation_hash_tampering', 'divergent_conflict_resolution',
+      'missing_prerequisite_entity', 'other'
+    )),
+    bucket_type TEXT NOT NULL CHECK (bucket_type IN (
+      'entity', 'position', 'cash', 'account', 'reconciliation_lock', 'security', 'protocol'
+    )),
+    bucket_key TEXT NOT NULL,
+    entity_type TEXT,
+    entity_id TEXT,
+    account_id TEXT,
+    instrument_id TEXT,
+    currency TEXT,
+    baseline_op_id TEXT,
+    conflicting_op_ids_json TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    local_committed_impacted INTEGER NOT NULL DEFAULT 0 CHECK (local_committed_impacted IN (0, 1)),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'escalated', 'resolved')),
+    resolution_op_id TEXT,
+    resolved_decision_json TEXT,
+    detected_at TEXT NOT NULL,
+    resolved_at TEXT
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS trusted_devices (
+    device_id TEXT PRIMARY KEY,
+    ledger_id TEXT NOT NULL,
+    display_name TEXT NOT NULL,
+    platform TEXT NOT NULL CHECK (platform IN ('windows', 'android', 'macos', 'ios', 'linux')),
+    ed25519_public_key_b64 TEXT NOT NULL UNIQUE,
+    x25519_public_key_b64 TEXT NOT NULL UNIQUE,
+    current_actor_epoch INTEGER NOT NULL DEFAULT 1 CHECK (current_actor_epoch >= 1),
+    min_key_epoch INTEGER NOT NULL DEFAULT 1 CHECK (min_key_epoch >= 1),
+    max_key_epoch INTEGER NOT NULL DEFAULT 1 CHECK (max_key_epoch >= 1),
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked')),
+    paired_at TEXT NOT NULL,
+    last_seen_at TEXT,
+    revoked_at TEXT,
+    revocation_op_id TEXT,
+    revocation_signature_b64 TEXT
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS vault_key_ring (
+    key_epoch INTEGER PRIMARY KEY CHECK (key_epoch >= 1),
+    ledger_id TEXT NOT NULL,
+    wrapped_master_key_b64 TEXT NOT NULL,
+    wrap_mechanism TEXT NOT NULL CHECK (wrap_mechanism IN ('dpapi', 'android_keystore', 'passphrase_scrypt', 'x25519_ephemeral')),
+    key_fingerprint_sha256 TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    rotated_by_actor_id TEXT,
+    is_active INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1))
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS sync_checkpoints (
+    checkpoint_id TEXT PRIMARY KEY,
+    ledger_id TEXT NOT NULL,
+    key_epoch INTEGER NOT NULL CHECK (key_epoch >= 1),
+    version_vector_json TEXT NOT NULL,
+    operation_count INTEGER NOT NULL CHECK (operation_count >= 0),
+    covered_chunk_refs_json TEXT NOT NULL DEFAULT '[]',
+    packet_sha256 TEXT NOT NULL,
+    byte_length INTEGER NOT NULL CHECK (byte_length > 0),
+    remote_object_ref TEXT,
+    created_at TEXT NOT NULL
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS sync_checkpoint_acks (
+    checkpoint_id TEXT NOT NULL REFERENCES sync_checkpoints(checkpoint_id) ON DELETE CASCADE,
+    device_id TEXT NOT NULL REFERENCES trusted_devices(device_id) ON DELETE CASCADE,
+    acked_at TEXT NOT NULL,
+    PRIMARY KEY (checkpoint_id, device_id)
+  );`,
+
+  `CREATE TABLE IF NOT EXISTS sync_transport_configs (
+    transport_id TEXT PRIMARY KEY CHECK (transport_id IN ('google_drive', 'tailscale', 'lan', 'webdav', 'folder_saf')),
+    enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+    config_json TEXT NOT NULL DEFAULT '{}',
+    last_sync_at TEXT,
+    last_status TEXT NOT NULL DEFAULT 'idle',
+    last_error_code TEXT,
+    updated_at TEXT NOT NULL
+  );`,
+
+  `CREATE INDEX IF NOT EXISTS idx_ledger_ops_date_order ON ledger_operations(business_date ASC, intraday_sequence ASC, operation_hash ASC);`,
+  `CREATE INDEX IF NOT EXISTS idx_ledger_ops_batch ON ledger_operations(batch_id) WHERE batch_id IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_ledger_ops_entity ON ledger_operations(entity_type, entity_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_corporate_actions_asset_ex ON corporate_actions(asset_id, ex_date DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_holdings_snapshots_lookup ON holdings_snapshots(account_id, asset_id, as_of_date DESC);`,
+  `CREATE INDEX IF NOT EXISTS idx_entity_tags_lookup ON entity_tags(entity_type, entity_id);`,
+  `CREATE INDEX IF NOT EXISTS idx_sync_outbox_state ON sync_outbox(state, next_retry_at);`,
+  `CREATE INDEX IF NOT EXISTS idx_sync_inbox_state ON sync_inbox(processing_state, updated_at);`,
+  `CREATE INDEX IF NOT EXISTS idx_sync_inbox_batch ON sync_inbox(batch_id) WHERE batch_id IS NOT NULL;`,
+  `CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status_bucket ON sync_conflicts(status, bucket_type, bucket_key);`,
+  `CREATE INDEX IF NOT EXISTS idx_trusted_devices_status ON trusted_devices(status);`
+]
+
+export const SCHEMA_LATEST_DDL_STATEMENTS: readonly string[] = [
+  ...SCHEMA_V1_DDL_STATEMENTS,
+  ...SCHEMA_V1_GILDSTEP_DDL_STATEMENTS
+]
 
 /**
  * Tables carrying CURRENCY_CHECK or MARKET_CHECK (plus watchlist_items.latest_quote_source)

@@ -1,6 +1,23 @@
 import type { AppLocale } from '../../../shared/i18n'
 import { getAppLocale } from '../../../shared/i18n/locale'
 import crypto from 'node:crypto'
+import type { AccountTrackingMode } from '../../../shared/types/domain'
+import {
+  buildImmutableOperation,
+  computeStockSplitRatioMicros,
+  type ImmutableLedgerOperation
+} from '../../../shared/engine/ledger'
+import {
+  detectOpeningSnapshotOverlap,
+  type CandidateBackfillTrade,
+  type OpeningSnapshotOverlapPreview
+} from '../../../shared/engine/ordering'
+import {
+  fromFxMicros,
+  fromMinorUnits,
+  fromScaledQty
+} from '../../../shared/engine/money'
+import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import {
   queryBenchmarkPointsMapForRegime,
   queryBenchmarkPulse
@@ -396,12 +413,10 @@ export class PortfolioRepository {
     }
   }
 
-  private nextSeqInDay(eventDate: string): number {
-    const row = this.engine.get<{ next_seq: number }>(
-      'SELECT COALESCE(MAX(seq_in_day), 0) + 1 AS next_seq FROM ledger_events WHERE event_date = ?',
-      eventDate
-    )
-    return row?.next_seq ?? 1
+  private nextSeqInDay(_eventDate: string): number {
+    // P1-01: Local MAX+1 intraday sequencing is disabled; deterministic replay relies on
+    // causal dependencies -> optional explicit intradaySequence -> op priority rank -> operationHash ASC.
+    return 0
   }
 
   private markSnapshotsDirtyFrom(fromDate: string): void {
@@ -574,64 +589,9 @@ export class PortfolioRepository {
    * `split_ratio_micros` so SQL aggregates (e.g. `verifyCandidateDatabase`) and exports
    * match exact multiplicative replay after backdated buys or prior-buy reversals (Hardening:).
    */
-  private syncSplitDeltasForAssets(assetIds: Iterable<string>): void {
-    const updateDelta = this.engine.prepare(
-      'UPDATE position_entries SET quantity_delta_scaled = ? WHERE id = ?'
-    )
-    for (const assetId of assetIds) {
-      const hasActiveSplit = this.engine.get<{ cnt: number }>(
-        `SELECT COUNT(*) AS cnt
-         FROM position_entries pe
-         JOIN ledger_events le ON le.id = pe.event_id
-         WHERE pe.asset_id = ?
-           AND le.event_type = 'SPLIT'
-           AND pe.split_ratio_micros IS NOT NULL
-           AND le.id NOT IN (
-             SELECT reverses_event_id FROM ledger_events
-             WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
-           )`,
-        assetId
-      )
-      if (!hasActiveSplit || hasActiveSplit.cnt === 0) continue
-
-      const rows = this.engine.all<{
-        id: string
-        event_type: LedgerEventRecord['eventType']
-        quantity_delta_scaled: number
-        split_ratio_micros: number | null
-      }>(
-        `SELECT pe.id, le.event_type, pe.quantity_delta_scaled, pe.split_ratio_micros
-         FROM position_entries pe
-         JOIN ledger_events le ON le.id = pe.event_id
-         WHERE pe.asset_id = ?
-           AND pe.pending_status = 'settled'
-           AND le.event_type != 'REVERSAL'
-           AND le.id NOT IN (
-             SELECT reverses_event_id FROM ledger_events
-             WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
-           )
-         ORDER BY le.event_date ASC, le.seq_in_day ASC, le.id ASC, pe.id ASC`,
-        assetId
-      )
-
-      let runningQty = 0n
-      for (const r of rows) {
-        if (r.event_type === 'SPLIT' && r.split_ratio_micros != null && r.split_ratio_micros > 0) {
-          const nextQty = mulDivHalfEven(
-            runningQty,
-            BigInt(r.split_ratio_micros),
-            FX_SCALE_BIGINT
-          )
-          const expectedDelta = toSafeNumber(nextQty - runningQty, 'syncedSplitDelta')
-          if (expectedDelta !== r.quantity_delta_scaled) {
-            updateDelta.run(expectedDelta, r.id)
-          }
-          runningQty = nextQty
-        } else {
-          runningQty += BigInt(r.quantity_delta_scaled)
-        }
-      }
-    }
+  private syncSplitDeltasForAssets(_assetIds: Iterable<string>): void {
+    // P1-01: Historical position_entries are immutable; stock splits live in corporate_actions
+    // and replay multiplicatively from split_ratio_micros without in-place row mutations.
   }
 
   private loadAllLedgerData(): LedgerDataSnapshot {
@@ -639,7 +599,7 @@ export class PortfolioRepository {
   }
 
   private loadAllLedgerDataUncached(): LedgerDataSnapshot {
-    const accounts = this.engine.all<AccountRow>('SELECT * FROM accounts').map(mapAccountRow)
+    const accounts = this.engine.all<AccountRow & { default_tracking_mode?: AccountTrackingMode }>('SELECT * FROM accounts').map((r) => this.mapAccountRowWithTrackingMode(r))
     const assets = this.engine.all<AssetRow>('SELECT * FROM assets').map(mapAssetRow)
     const events = this.engine
       .all<LedgerEventRow>(
@@ -993,62 +953,90 @@ export class PortfolioRepository {
     })
   }
 
+  private mapAccountRowWithTrackingMode(
+    row: AccountRow & { default_tracking_mode?: AccountTrackingMode | null }
+  ): AccountRecord {
+    return {
+      ...mapAccountRow(row),
+      defaultTrackingMode: row.default_tracking_mode ?? 'transactions_full'
+    }
+  }
+
   public listAccounts(options?: { includeArchived?: boolean }): AccountRecord[] {
     const whereSql = options?.includeArchived ? '' : 'WHERE archived = 0'
-    const rows = this.engine.all<AccountRow>(
+    const rows = this.engine.all<AccountRow & { default_tracking_mode?: AccountTrackingMode }>(
       `SELECT * FROM accounts ${whereSql} ORDER BY name ASC, id ASC`
     )
-    return rows.map(mapAccountRow)
+    return rows.map((r) => this.mapAccountRowWithTrackingMode(r))
   }
 
   public getAccountById(id: string): AccountRecord | null {
-    const row = this.engine.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', id)
-    return row ? mapAccountRow(row) : null
+    const row = this.engine.get<AccountRow & { default_tracking_mode?: AccountTrackingMode }>(
+      'SELECT * FROM accounts WHERE id = ?',
+      id
+    )
+    return row ? this.mapAccountRowWithTrackingMode(row) : null
   }
 
   public upsertAccount(input: UpsertAccountInput): AccountRecord {
     return runAtomicWrite(this.engine, this.writeGate, () => {
       const existing = input.id
-        ? this.engine.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', input.id)
+        ? this.engine.get<AccountRow & { default_tracking_mode?: AccountTrackingMode }>(
+            'SELECT * FROM accounts WHERE id = ?',
+            input.id
+          )
         : undefined
+      const trackingMode: AccountTrackingMode =
+        input.defaultTrackingMode ?? existing?.default_tracking_mode ?? 'transactions_full'
       if (existing) {
         this.engine.run(
           `UPDATE accounts
            SET name = ?, institution = ?, account_type = ?, default_currency = ?,
-               is_liquid_cash = ?, include_in_investment = ?, group_id = ?, notes = ?
+               default_tracking_mode = ?, is_liquid_cash = ?, include_in_investment = ?,
+               group_id = ?, notes = ?
            WHERE id = ?`,
           input.name,
           input.institution,
           input.accountType,
           input.defaultCurrency,
+          trackingMode,
           input.isLiquidCash ? 1 : 0,
           input.includeInInvestment ? 1 : 0,
           input.groupId,
           input.notes ?? null,
           existing.id
         )
-        return mapAccountRow(
-          this.engine.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', existing.id)!
+        return this.mapAccountRowWithTrackingMode(
+          this.engine.get<AccountRow & { default_tracking_mode?: AccountTrackingMode }>(
+            'SELECT * FROM accounts WHERE id = ?',
+            existing.id
+          )!
         )
       }
 
       const id = input.id ?? this.idGenerator()
       this.engine.run(
         `INSERT INTO accounts (
-          id, name, institution, account_type, default_currency,
+          id, name, institution, account_type, default_currency, default_tracking_mode,
           is_liquid_cash, include_in_investment, group_id, notes, archived
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
         id,
         input.name,
         input.institution,
         input.accountType,
         input.defaultCurrency,
+        trackingMode,
         input.isLiquidCash ? 1 : 0,
         input.includeInInvestment ? 1 : 0,
         input.groupId,
         input.notes ?? null
       )
-      return mapAccountRow(this.engine.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', id)!)
+      return this.mapAccountRowWithTrackingMode(
+        this.engine.get<AccountRow & { default_tracking_mode?: AccountTrackingMode }>(
+          'SELECT * FROM accounts WHERE id = ?',
+          id
+        )!
+      )
     })
   }
 
@@ -1059,7 +1047,12 @@ export class PortfolioRepository {
         throw new DbEngineError('NOT_FOUND', `Account not found: ${id}`)
       }
       this.engine.run('UPDATE accounts SET archived = ? WHERE id = ?', archived ? 1 : 0, id)
-      return mapAccountRow(this.engine.get<AccountRow>('SELECT * FROM accounts WHERE id = ?', id)!)
+      return this.mapAccountRowWithTrackingMode(
+        this.engine.get<AccountRow & { default_tracking_mode?: AccountTrackingMode }>(
+          'SELECT * FROM accounts WHERE id = ?',
+          id
+        )!
+      )
     })
   }
 
@@ -3262,4 +3255,567 @@ export class PortfolioRepository {
       holdings
     }
   }
+
+  // -------------------------------------------------------------------------
+  // Immutable Operation Log v1 Writers (Task 4 — P1-01 Elimination)
+  // -------------------------------------------------------------------------
+
+  private getOrInitLocalActorMeta(): { ledgerId: string; actorId: string; actorEpoch: number } {
+    const ledgerId =
+      this.readMetaJson<string>(META_KEYS.LEDGER_ID) ??
+      (() => {
+        const fresh = crypto.randomBytes(32).toString('hex')
+        this.engine.run(
+          `INSERT INTO app_meta (key, value_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          META_KEYS.LEDGER_ID,
+          JSON.stringify(fresh),
+          this.nowProvider().toISOString()
+        )
+        return fresh
+      })()
+
+    const actorId =
+      this.readMetaJson<string>(META_KEYS.LOCAL_ACTOR_ID) ??
+      (() => {
+        const fresh = crypto.randomBytes(32).toString('hex')
+        this.engine.run(
+          `INSERT INTO app_meta (key, value_json, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          META_KEYS.LOCAL_ACTOR_ID,
+          JSON.stringify(fresh),
+          this.nowProvider().toISOString()
+        )
+        return fresh
+      })()
+
+    const actorEpoch = this.readMetaJson<number>(META_KEYS.LOCAL_ACTOR_EPOCH) ?? 1
+    return { ledgerId, actorId, actorEpoch }
+  }
+
+  public appendLedgerOperation(input: {
+    businessDate: string
+    opType: string
+    entityType: string
+    entityId: string
+    payload: Record<string, unknown>
+    batchId?: string | null
+    batchSize?: number | null
+    batchIndex?: number | null
+    baseVersion?: string | null
+    intradaySequence?: number | null
+    keyEpoch?: number
+    dependencies?: Record<string, number>
+  }): ImmutableLedgerOperation {
+    const { ledgerId, actorId, actorEpoch } = this.getOrInitLocalActorMeta()
+    const lastRow = this.engine.get<{ actor_seq: number; operation_hash: string }>(
+      `SELECT actor_seq, operation_hash
+       FROM ledger_operations
+       WHERE actor_id = ? AND actor_epoch = ?
+       ORDER BY actor_seq DESC
+       LIMIT 1`,
+      actorId,
+      actorEpoch
+    )
+    const nextSeq = (lastRow?.actor_seq ?? 0) + 1
+    const previousHash = lastRow?.operation_hash ?? '0'.repeat(64)
+    const nowIso = this.nowProvider().toISOString()
+    const hlc = `${nowIso}-0000-${actorId.slice(0, 8)}`
+    const op = buildImmutableOperation({
+      ledgerId,
+      operationId: this.idGenerator(),
+      keyEpoch: input.keyEpoch ?? 1,
+      actorId,
+      actorEpoch,
+      actorSequence: nextSeq,
+      dependencies: input.dependencies ?? {},
+      hlc,
+      batchId: input.batchId ?? null,
+      batchSize: input.batchSize ?? null,
+      batchIndex: input.batchIndex ?? null,
+      baseVersion: input.baseVersion ?? null,
+      businessDate: input.businessDate,
+      intradaySequence: input.intradaySequence ?? null,
+      opType: input.opType,
+      entityType: input.entityType,
+      entityId: input.entityId,
+      payload: input.payload,
+      recordedAtUtc: nowIso,
+      previousHash,
+      sha256Hex: (str) => crypto.createHash('sha256').update(str, 'utf8').digest('hex')
+    })
+
+    this.engine.run(
+      `INSERT INTO ledger_operations (
+        operation_id, protocol_version, ledger_id, key_epoch,
+        actor_id, actor_epoch, actor_seq, dependencies_json, hlc,
+        batch_id, batch_size, batch_index, base_version,
+        business_date, intraday_sequence, rules_version,
+        op_type, entity_type, entity_id, payload_json,
+        recorded_at_utc, previous_hash, operation_hash, actor_signature_b64, apply_status
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'applied')`,
+      op.operationId,
+      op.protocolVersion,
+      op.ledgerId,
+      op.keyEpoch,
+      op.actorId,
+      op.actorEpoch,
+      op.actorSequence,
+      JSON.stringify(op.dependencies),
+      op.hlc,
+      op.batchId,
+      op.batchSize ?? null,
+      op.batchIndex ?? null,
+      op.baseVersion,
+      op.businessDate,
+      op.intradaySequence,
+      op.rulesVersion,
+      op.opType,
+      op.entityType,
+      op.entityId,
+      JSON.stringify(op.payload),
+      op.recordedAtUtc,
+      op.previousHash,
+      op.operationHash,
+      op.actorSignatureB64
+    )
+
+    return op
+  }
+
+  /**
+   * Records an atomic two-legged cross-account / cross-currency cash transfer linked by a shared
+   * `batchId` so multi-transport sync never produces half-legged cash distortion.
+   */
+  public recordAtomicTransfer(input: {
+    businessDate: string
+    sourceAccountId: string
+    targetAccountId: string
+    sourceCurrency: CurrencyCode
+    sourceAmountMinor: number
+    targetCurrency: CurrencyCode
+    targetAmountMinor: number
+    txFxRateMicros?: number
+    note?: string | null
+  }): { batchId: string; eventId: string; operations: [ImmutableLedgerOperation, ImmutableLedgerOperation] } {
+    if (input.sourceAccountId === input.targetAccountId && input.sourceCurrency === input.targetCurrency) {
+      throw new DbEngineError('VALIDATION_ERROR', 'Transfer source and target cannot be identical')
+    }
+    if (input.sourceAmountMinor <= 0 || input.targetAmountMinor <= 0) {
+      throw new DbEngineError('VALIDATION_ERROR', 'Transfer amounts must be positive')
+    }
+
+    return runAtomicWrite(this.engine, this.writeGate, () => {
+      const srcAcc = this.getAccountById(input.sourceAccountId)
+      const dstAcc = this.getAccountById(input.targetAccountId)
+      if (!srcAcc || !dstAcc) {
+        throw new DbEngineError('NOT_FOUND', 'Transfer source or target account not found')
+      }
+
+      const baseCurrency = this.getBaseCurrency()
+      const txFxMicros = input.txFxRateMicros ?? 1_000_000
+      const batchId = this.idGenerator()
+      const eventId = this.idGenerator()
+      const nowIso = this.nowProvider().toISOString()
+
+      const srcBaseMinor =
+        input.sourceCurrency === baseCurrency
+          ? input.sourceAmountMinor
+          : convertMinorCurrency(input.sourceAmountMinor, input.sourceCurrency, baseCurrency, txFxMicros)
+      const dstBaseMinor =
+        input.targetCurrency === baseCurrency
+          ? input.targetAmountMinor
+          : convertMinorCurrency(input.targetAmountMinor, input.targetCurrency, baseCurrency, txFxMicros)
+
+      const outOp = this.appendLedgerOperation({
+        businessDate: input.businessDate,
+        opType: 'TRANSFER_INTERNAL',
+        entityType: 'ledger_event',
+        entityId: eventId,
+        batchId,
+        batchSize: 2,
+        batchIndex: 0,
+        payload: {
+          leg: 'outgoing',
+          accountId: srcAcc.id,
+          counterpartyAccountId: dstAcc.id,
+          currency: input.sourceCurrency,
+          amount: fromMinorUnits(-input.sourceAmountMinor, input.sourceCurrency),
+          txFxRate: fromFxMicros(txFxMicros),
+          note: input.note ?? null
+        }
+      })
+
+      const inOp = this.appendLedgerOperation({
+        businessDate: input.businessDate,
+        opType: 'TRANSFER_INTERNAL',
+        entityType: 'ledger_event',
+        entityId: eventId,
+        batchId,
+        batchSize: 2,
+        batchIndex: 1,
+        payload: {
+          leg: 'incoming',
+          accountId: dstAcc.id,
+          counterpartyAccountId: srcAcc.id,
+          currency: input.targetCurrency,
+          amount: fromMinorUnits(input.targetAmountMinor, input.targetCurrency),
+          txFxRate: fromFxMicros(txFxMicros),
+          note: input.note ?? null
+        }
+      })
+
+      this.engine.run(
+        `INSERT INTO ledger_events (
+          id, event_type, event_date, seq_in_day, reverses_event_id, transfer_pair_id,
+          batch_id, source_operation_id, operation_hash, op_priority_rank,
+          source, content_fingerprint, note, created_at
+        ) VALUES (?, 'TRANSFER_INTERNAL', ?, 0, NULL, ?, ?, ?, ?, 20, 'manual', ?, ?, ?)`,
+        eventId,
+        input.businessDate,
+        batchId,
+        batchId,
+        outOp.operationId,
+        outOp.operationHash,
+        outOp.operationHash.slice(0, 16),
+        input.note ?? null,
+        nowIso
+      )
+
+      this.engine.run(
+        `INSERT INTO cash_entries (
+          id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
+          currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
+          settlement_status, entry_role
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'settled', 'internal_transfer')`,
+        this.idGenerator(),
+        eventId,
+        srcAcc.id,
+        srcAcc.groupId,
+        srcAcc.includeInInvestment ? 1 : 0,
+        input.sourceCurrency,
+        -input.sourceAmountMinor,
+        txFxMicros,
+        -srcBaseMinor
+      )
+
+      this.engine.run(
+        `INSERT INTO cash_entries (
+          id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
+          currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
+          settlement_status, entry_role
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'settled', 'internal_transfer')`,
+        this.idGenerator(),
+        eventId,
+        dstAcc.id,
+        dstAcc.groupId,
+        dstAcc.includeInInvestment ? 1 : 0,
+        input.targetCurrency,
+        input.targetAmountMinor,
+        txFxMicros,
+        dstBaseMinor
+      )
+
+      this.markSnapshotsDirtyFrom(input.businessDate)
+      this.bumpDbLedgerGeneration()
+      return { batchId, eventId, operations: [outOp, inOp] }
+    })
+  }
+
+  /**
+   * Records a stock split as an immutable `corporate_actions` + `ledger_operations` entry
+   * WITHOUT mutating any historical `position_entries` row (P1-01).
+   */
+  public recordCorporateActionSplit(input: {
+    assetId: string
+    exDate: string
+    ratioNumerator: number
+    ratioDenominator: number
+    note?: string | null
+  }): {
+    operation: ImmutableLedgerOperation
+    corporateAction: {
+      id: string
+      assetId: string
+      actionType: 'SPLIT'
+      exDate: string
+      splitRatioMicros: number
+    }
+  } {
+    const splitRatioMicros = computeStockSplitRatioMicros(input.ratioNumerator, input.ratioDenominator)
+    return runAtomicWrite(this.engine, this.writeGate, () => {
+      const asset = this.getAssetById(input.assetId)
+      if (!asset) {
+        throw new DbEngineError('NOT_FOUND', `Asset not found: ${input.assetId}`)
+      }
+      const actionId = this.idGenerator()
+      const nowIso = this.nowProvider().toISOString()
+
+      const operation = this.appendLedgerOperation({
+        businessDate: input.exDate,
+        opType: 'SPLIT',
+        entityType: 'corporate_action',
+        entityId: actionId,
+        payload: {
+          assetId: asset.id,
+          instrumentId: asset.instrumentId ?? null,
+          accountId: asset.accountId,
+          actionType: 'SPLIT',
+          exDate: input.exDate,
+          ratioNumerator: String(input.ratioNumerator),
+          ratioDenominator: String(input.ratioDenominator),
+          splitRatioMicros,
+          note: input.note ?? null
+        }
+      })
+
+      this.engine.run(
+        `INSERT INTO corporate_actions (
+          id, source_operation_id, instrument_id, asset_id, account_id,
+          action_type, ex_date, ratio_numerator, ratio_denominator,
+          split_ratio_micros, currency, status, note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'SPLIT', ?, ?, ?, ?, ?, 'confirmed', ?, ?, ?)`,
+        actionId,
+        operation.operationId,
+        asset.instrumentId ?? null,
+        asset.id,
+        asset.accountId,
+        input.exDate,
+        String(input.ratioNumerator),
+        String(input.ratioDenominator),
+        splitRatioMicros,
+        asset.currency,
+        input.note ?? null,
+        nowIso,
+        nowIso
+      )
+
+      this.markSnapshotsDirtyFrom(input.exDate)
+      this.bumpDbLedgerGeneration()
+      return {
+        operation,
+        corporateAction: {
+          id: actionId,
+          assetId: asset.id,
+          actionType: 'SPLIT',
+          exDate: input.exDate,
+          splitRatioMicros
+        }
+      }
+    })
+  }
+
+  /**
+   * Records an opening holdings snapshot with mandatory `asOfDate` for overlap calibration detection.
+   */
+  public recordOpeningHoldingsSnapshot(input: {
+    accountId: string
+    assetId: string
+    asOfDate: string
+    quantityScaled: number
+    costBasisMinor: number | null
+    marketValueMinor?: number | null
+    currency: CurrencyCode
+    txFxRateMicros?: number
+    note?: string | null
+  }): { id: string; asOfDate: string; operationId: string } {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.asOfDate)) {
+      throw new DbEngineError('VALIDATION_ERROR', 'Opening holdings snapshot requires valid asOfDate (YYYY-MM-DD)')
+    }
+    return runAtomicWrite(this.engine, this.writeGate, () => {
+      const asset = this.getAssetById(input.assetId)
+      if (!asset) throw new DbEngineError('NOT_FOUND', `Asset not found: ${input.assetId}`)
+      const id = this.idGenerator()
+      const nowIso = this.nowProvider().toISOString()
+
+      const op = this.appendLedgerOperation({
+        businessDate: input.asOfDate,
+        opType: 'HOLDINGS_SNAPSHOT_SET',
+        entityType: 'holdings_snapshot',
+        entityId: id,
+        payload: {
+          accountId: input.accountId,
+          assetId: input.assetId,
+          asOfDate: input.asOfDate,
+          quantity: fromScaledQty(input.quantityScaled, false),
+          costBasis:
+            input.costBasisMinor !== null ? fromMinorUnits(input.costBasisMinor, input.currency) : null,
+          currency: input.currency
+        }
+      })
+
+      this.engine.run(
+        `INSERT INTO holdings_snapshots (
+          id, source_operation_id, account_id, asset_id, instrument_id,
+          as_of_date, quantity_scaled, cost_basis_minor, market_value_minor,
+          currency, tx_fx_rate_micros, is_opening_snapshot, overlap_calibrated,
+          note, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`,
+        id,
+        op.operationId,
+        input.accountId,
+        input.assetId,
+        asset.instrumentId ?? null,
+        input.asOfDate,
+        input.quantityScaled,
+        input.costBasisMinor,
+        input.marketValueMinor ?? null,
+        input.currency,
+        input.txFxRateMicros ?? 1_000_000,
+        input.note ?? null,
+        nowIso,
+        nowIso
+      )
+
+      this.markSnapshotsDirtyFrom(input.asOfDate)
+      this.bumpDbLedgerGeneration()
+      return { id, asOfDate: input.asOfDate, operationId: op.operationId }
+    })
+  }
+
+  /**
+   * Checks whether a candidate backfilled trade overlaps an existing opening holdings snapshot
+   * and returns the exact calibration preview before commit (Review Focus #4).
+   */
+  public previewBackfillOverlap(
+    accountId: string,
+    assetId: string,
+    candidateTrade: CandidateBackfillTrade
+  ): OpeningSnapshotOverlapPreview | null {
+    const snap = this.engine.get<{
+      as_of_date: string
+      quantity_scaled: number
+      cost_basis_minor: number | null
+      currency: CurrencyCode
+    }>(
+      `SELECT as_of_date, quantity_scaled, cost_basis_minor, currency
+       FROM holdings_snapshots
+       WHERE account_id = ? AND asset_id = ? AND is_opening_snapshot = 1
+       ORDER BY as_of_date DESC
+       LIMIT 1`,
+      accountId,
+      assetId
+    )
+    if (!snap) return null
+    const asset = this.getAssetById(assetId)
+    const instrumentKey = asset
+      ? normalizeInstrumentIdentity({ symbol: asset.symbol, market: asset.market }).identityKey
+      : assetId
+    return detectOpeningSnapshotOverlap(
+      {
+        accountId,
+        instrumentKey,
+        asOfDate: snap.as_of_date,
+        quantityScaled: snap.quantity_scaled,
+        costBasisMinor: snap.cost_basis_minor ?? 0,
+        currency: snap.currency
+      },
+      candidateTrade
+    )
+  }
+
+  /**
+   * CRDT OR-Set tag add/remove via immutable TAG_ADD / TAG_REMOVE operations (P1-01).
+   */
+  public addEntityTag(
+    entityType: 'ledger_event' | 'asset' | 'account' | 'watchlist',
+    entityId: string,
+    tagName: string
+  ): ImmutableLedgerOperation {
+    const cleaned = tagName.trim()
+    if (!cleaned) throw new DbEngineError('VALIDATION_ERROR', 'Tag name cannot be empty')
+    return runAtomicWrite(this.engine, this.writeGate, () => {
+      const nowIso = this.nowProvider().toISOString()
+      let tagRow = this.engine.get<{ id: string }>('SELECT id FROM tags WHERE name = ?', cleaned)
+      if (!tagRow) {
+        const tagId = this.idGenerator()
+        this.engine.run(
+          'INSERT INTO tags (id, name, created_at, updated_at) VALUES (?, ?, ?, ?)',
+          tagId,
+          cleaned,
+          nowIso,
+          nowIso
+        )
+        tagRow = { id: tagId }
+      }
+      const op = this.appendLedgerOperation({
+        businessDate: nowIso.slice(0, 10),
+        opType: 'TAG_ADD',
+        entityType: 'tag',
+        entityId: `${entityType}:${entityId}:${tagRow.id}`,
+        payload: { entityType, entityId, tagId: tagRow.id, tagName: cleaned }
+      })
+      this.engine.run(
+        `INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id, add_op_id, remove_op_id)
+         VALUES (?, ?, ?, ?, NULL)`,
+        entityType,
+        entityId,
+        tagRow.id,
+        op.operationId
+      )
+      return op
+    })
+  }
+
+  public removeEntityTag(
+    entityType: 'ledger_event' | 'asset' | 'account' | 'watchlist',
+    entityId: string,
+    tagName: string
+  ): ImmutableLedgerOperation | null {
+    const cleaned = tagName.trim()
+    return runAtomicWrite(this.engine, this.writeGate, () => {
+      const tagRow = this.engine.get<{ id: string }>('SELECT id FROM tags WHERE name = ?', cleaned)
+      if (!tagRow) return null
+      const activeAddOps = this.engine.all<{ add_op_id: string }>(
+        `SELECT add_op_id FROM entity_tags
+         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND remove_op_id IS NULL`,
+        entityType,
+        entityId,
+        tagRow.id
+      )
+      if (activeAddOps.length === 0) return null
+      const nowIso = this.nowProvider().toISOString()
+      const op = this.appendLedgerOperation({
+        businessDate: nowIso.slice(0, 10),
+        opType: 'TAG_REMOVE',
+        entityType: 'tag',
+        entityId: `${entityType}:${entityId}:${tagRow.id}`,
+        payload: {
+          entityType,
+          entityId,
+          tagId: tagRow.id,
+          tagName: cleaned,
+          observedAddOpIds: activeAddOps.map((r) => r.add_op_id)
+        }
+      })
+      this.engine.run(
+        `UPDATE entity_tags SET remove_op_id = ?
+         WHERE entity_type = ? AND entity_id = ? AND tag_id = ? AND remove_op_id IS NULL`,
+        op.operationId,
+        entityType,
+        entityId,
+        tagRow.id
+      )
+      return op
+    })
+  }
+
+  public listEntityTags(
+    entityType: 'ledger_event' | 'asset' | 'account' | 'watchlist',
+    entityId: string
+  ): string[] {
+    const rows = this.engine.all<{ name: string }>(
+      `SELECT DISTINCT t.name
+       FROM entity_tags et
+       JOIN tags t ON t.id = et.tag_id
+       WHERE et.entity_type = ? AND et.entity_id = ? AND et.remove_op_id IS NULL AND t.is_deleted = 0
+       ORDER BY t.name ASC`,
+      entityType,
+      entityId
+    )
+    return rows.map((r) => r.name)
+  }
+
 }

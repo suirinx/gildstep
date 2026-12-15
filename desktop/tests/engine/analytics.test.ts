@@ -126,8 +126,8 @@ function makePosition(
 }
 
 describe('Schema v4 Built-in Benchmarks & Zod Contracts', () => {
-  it('keeps CURRENT_SCHEMA_VERSION >= 4 and exposes all 10 built-in benchmarks', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(4)
+  it('keeps CURRENT_SCHEMA_VERSION at canonical v1 and exposes all 10 built-in benchmarks', () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(1)
     expect(BUILTIN_BENCHMARK_DEFINITIONS).toHaveLength(10)
     const ids = BUILTIN_BENCHMARK_DEFINITIONS.map((b) => b.id)
     expect(ids).toEqual([

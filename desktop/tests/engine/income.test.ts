@@ -123,8 +123,8 @@ function makeQuote(assetId: string, price: number, currency: 'USD' | 'CNY' = 'US
 }
 
 describe('Income, Interest, Dividend Tax Adjustment & YoC Engine (v0.4)', () => {
-  it('keeps CURRENT_SCHEMA_VERSION at least 5 (v0.4+)', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(5)
+  it('keeps CURRENT_SCHEMA_VERSION at canonical v1', () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(1)
   })
 
   it('Canonical dividend tax adjustment: gross 100 / tax 10 -> cash +90, net +90; later refund 2 -> cash +92, net +92; supplement 3 -> cash +89, net +89', () => {

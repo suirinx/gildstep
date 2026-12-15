@@ -16,8 +16,8 @@ import {
 } from '../../src/shared/types/domain'
 
 describe('Market Intel & Community Signals Engine', () => {
-  it('requires CURRENT_SCHEMA_VERSION >= 6 for Market Intel & KOL tables', () => {
-    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(6)
+  it('locks CURRENT_SCHEMA_VERSION to canonical v1 with Market Intel & KOL tables included', () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(1)
   })
   it('provides 4 built-in clean/official feeds and 4 built-in public 13F filers', () => {
     expect(BUILTIN_INTEL_FEEDS).toHaveLength(4)

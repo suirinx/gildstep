@@ -302,6 +302,127 @@ export function fromScaledPrice(scaled: number, minDecimals = 2): string {
   })
 }
 
+/**
+ * Sanitizes pasted monetary strings by stripping whitespace, NBSP/zero-width chars,
+ * leading currency symbols (CN¥, JP¥, HK$, US$, S$, ¥, $, €, £, ₩), and thousands separators.
+ */
+export function sanitizeFinancialPasteInput(raw: string): string {
+  return raw
+    .replace(/[\u00A0\u200B-\u200D\uFEFF\s]/g, '')
+    .replace(/^(?:CN¥|JP¥|HK\$|US\$|S\$|[¥$€£₩])/u, '')
+    .replace(/,/g, '')
+}
+
+/**
+ * Strictly parses a decimal input into an exact scaled BigInt WITHOUT silent truncation.
+ * Throws MoneyMathError('PRECISION_EXCEEDED') with ZERO raw input digits in the error message
+ * whenever significant fractional digits exceed `decimals`.
+ */
+export function parseDecimalToScaledBigIntStrict(
+  input: string | number,
+  decimals: number,
+  fieldName = 'value'
+): bigint {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new MoneyMathError('INVALID_INTEGER', 'Decimal precision must be between 0 and 18', fieldName)
+  }
+
+  let raw: string
+  if (typeof input === 'number') {
+    if (!Number.isFinite(input)) {
+      throw new MoneyMathError('INVALID_DECIMAL', 'Non-finite numeric input', fieldName)
+    }
+    raw = Object.is(input, -0) ? '0' : String(input)
+  } else if (typeof input === 'string') {
+    raw = sanitizeFinancialPasteInput(input)
+  } else {
+    throw new MoneyMathError('INVALID_DECIMAL', 'Expected string or number decimal input', fieldName)
+  }
+
+  if (raw.length === 0) {
+    throw new MoneyMathError('INVALID_DECIMAL', 'Empty decimal string', fieldName)
+  }
+
+  const match = /^([+-])?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(raw)
+  if (!match) {
+    throw new MoneyMathError('INVALID_DECIMAL', 'Invalid decimal representation', fieldName)
+  }
+
+  const sign = match[1] === '-' ? -1n : 1n
+  const intPart = match[2] ?? ''
+  const fracPart = match[3] ?? match[4] ?? ''
+  const expPart = match[5] ? Number.parseInt(match[5], 10) : 0
+
+  if (!Number.isSafeInteger(expPart) || Math.abs(expPart) > 100) {
+    throw new MoneyMathError('INVALID_DECIMAL', 'Decimal exponent out of bounds', fieldName)
+  }
+
+  const combinedDigits = `${intPart}${fracPart}`
+  const trimmedDigits = combinedDigits.replace(/^0+/, '')
+  if (trimmedDigits.length === 0) {
+    return 0n
+  }
+
+  const rawMagnitude = BigInt(trimmedDigits)
+  const shift = expPart - fracPart.length + decimals
+
+  if (shift >= 0) {
+    const scaled = sign * rawMagnitude * pow10BigInt(shift)
+    return scaled === 0n ? 0n : scaled
+  }
+
+  const divisor = pow10BigInt(-shift)
+  if (rawMagnitude % divisor !== 0n) {
+    // ZERO raw digits echoed in error message (Privacy Blur zero-digit-leak contract)
+    throw new MoneyMathError('PRECISION_EXCEEDED', 'Input exceeds maximum supported decimal precision', fieldName)
+  }
+
+  const scaled = (sign * rawMagnitude) / divisor
+  return scaled === 0n ? 0n : scaled
+}
+
+/**
+ * Strictly parses a unit price at PRICE_SCALE = 1e6 (max 6 significant fractional digits).
+ * Rejects >6 decimal prices with MoneyMathError('PRECISION_EXCEEDED') and zero raw digits.
+ */
+export function parseStrictScaledPrice(input: string | number): number {
+  const scaled = parseDecimalToScaledBigIntStrict(input, PRICE_DECIMALS, 'unitPrice')
+  return toSafeNumber(scaled, 'scaled price')
+}
+
+/**
+ * Strictly parses a monetary amount in currency minor units (2 dp for CNY/USD/HKD/EUR/GBP/SGD,
+ * 0 dp for JPY/KRW) after sanitizing pasted currency symbols/separators.
+ * Rejects fractional digits on JPY/KRW with MoneyMathError('PRECISION_EXCEEDED') and zero raw digits.
+ */
+export function parseStrictMinorUnits(input: string | number, currency: CurrencyCode): number {
+  const decimals = currencyMinorDecimals(currency)
+  const scaled = parseDecimalToScaledBigIntStrict(input, decimals, 'amount')
+  return toSafeNumber(scaled, 'minor units')
+}
+
+/**
+ * Normalizes a per-100 currency FX quote (e.g., EastMoney JPY/CNY quoted per 100 JPY)
+ * to exact FX_SCALE (1e6) micros per 1 unit using BigInt Banker's rounding (Half-Even).
+ */
+export function normalizePer100FxMicros(
+  rawPer100Quote: string | number,
+  divisor = 100
+): number {
+  if (!Number.isSafeInteger(divisor) || divisor <= 0) {
+    throw new MoneyMathError('INVALID_FX_RATE', 'FX quote divisor must be a positive integer', 'fxDivisor')
+  }
+  const scaled8 = parseDecimalToScaledBigInt(rawPer100Quote, 8)
+  if (scaled8 <= 0n) {
+    throw new MoneyMathError('INVALID_FX_RATE', 'FX quote must be positive', 'fxRateMicros')
+  }
+  const micros = mulDivHalfEven(scaled8, 1n, BigInt(divisor) * 100n)
+  if (micros <= 0n) {
+    throw new MoneyMathError('INVALID_FX_RATE', 'Normalized FX rate must be positive', 'fxRateMicros')
+  }
+  return toSafeNumber(micros, 'fxRateMicros')
+}
+
 export function toFxMicros(decimalStrOrNum: string | number): number {
   const scaled = parseDecimalToScaledBigInt(decimalStrOrNum, FX_DECIMALS)
   return toSafeNumber(scaled, 'fxRateMicros')

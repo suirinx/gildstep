@@ -1,6 +1,7 @@
 // Portfolio accounts, ledger, obligations, rebalance, analytics, attribution, tax, stress & behavior types.
 
 import type {
+  AccountTrackingMode,
   AccountType,
   AppSettings,
   AssetClass,
@@ -264,6 +265,7 @@ export interface AccountRecord {
   institution: string
   accountType: AccountType
   defaultCurrency: CurrencyCode
+  defaultTrackingMode?: AccountTrackingMode
   isLiquidCash: boolean
   includeInInvestment: boolean
   groupId: string

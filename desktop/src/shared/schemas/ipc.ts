@@ -3,6 +3,7 @@ import { containsEmergencyKitSecret } from '../engine/emergencyKit'
 import { validateRepaymentConservation } from '../engine/money'
 import {
   ACCOUNT_TYPES,
+  ACCOUNT_TRACKING_MODES,
   AGENT_PRIVACY_MODES,
   AGENT_PROVIDER_IDS,
   AGENT_TARGET_MODES,
@@ -246,6 +247,7 @@ export const upsertAccountSchema = z.object({
   institution: z.string().trim().min(1).max(80),
   accountType: z.enum(ACCOUNT_TYPES),
   defaultCurrency: currencySchema,
+  defaultTrackingMode: z.enum(ACCOUNT_TRACKING_MODES).optional().default('transactions_full'),
   isLiquidCash: z.boolean(),
   includeInInvestment: z.boolean(),
   groupId: idSchema,

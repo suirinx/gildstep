@@ -1,332 +1,230 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Brand & App -->
+    <!-- Brand -->
     <string name="app_name">Gildstep</string>
-    <string name="app_tagline">Local-First Encrypted Wealth Companion</string>
-    <string name="mode_demo_badge">Demo</string>
-    <string name="mode_real_badge">Vault</string>
-    <string name="mode_demo_full">Demo Preview</string>
-    <string name="mode_real_full">Paired Real Vault</string>
+    <string name="app_tagline">Offline-First Personal Wealth Ledger</string>
 
-    <!-- Navigation Tabs -->
+    <!-- 5-Tab Bottom Navigation (All Labeled) -->
     <string name="nav_overview">Overview</string>
     <string name="nav_holdings">Holdings</string>
-    <string name="nav_plan">Plan</string>
     <string name="nav_record">Record</string>
-    <string name="nav_sync">Sync</string>
+    <string name="nav_ledger">Ledger</string>
+    <string name="nav_returns">Returns</string>
 
-    <!-- Common Actions & Labels -->
-    <string name="action_sync_now">Sync Now</string>
+    <!-- Overflow Menu -->
+    <string name="menu_plan">Plan &amp; Rebalance</string>
+    <string name="menu_data_health">Data Health Center</string>
+    <string name="menu_import_ocr">Import &amp; Scan Slip</string>
+    <string name="menu_sync">Multi-Device Sync</string>
+    <string name="menu_settings">Settings</string>
+    <string name="cd_more_menu">More options</string>
+    <string name="cd_toggle_privacy">Toggle privacy mask</string>
+    <string name="cd_sync_status">Open multi-device sync</string>
+    <string name="cd_previous_month">Previous month</string>
+    <string name="cd_next_month">Next month</string>
+    <string name="cd_expand_group">Expand or collapse asset group</string>
+
+    <!-- Common Actions -->
     <string name="action_save">Save</string>
     <string name="action_cancel">Cancel</string>
     <string name="action_confirm">Confirm</string>
     <string name="action_back">Back</string>
     <string name="action_close">Close</string>
-    <string name="action_edit">Edit</string>
-    <string name="action_reverse">Reverse</string>
+    <string name="action_next">Continue</string>
+    <string name="action_skip">Skip for Now</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_reverse">Reverse Entry</string>
     <string name="action_parse">Parse</string>
-    <string name="action_apply">Apply</string>
-    <string name="action_retry">Retry</string>
-    <string name="action_unlock">Unlock Vault</string>
-    <string name="action_reset_vault">Reset Local Vault</string>
-    <string name="action_dismiss">Dismiss</string>
-    <string name="cd_toggle_privacy">Toggle privacy mask</string>
-    <string name="cd_previous_month">Previous month</string>
-    <string name="cd_next_month">Next month</string>
-    <string name="cd_expand_group">Expand or collapse group</string>
-    <string name="cd_toggle_secret_visibility">Toggle password visibility</string>
-    <string name="cd_widget_toggle_privacy">Toggle widget privacy mask</string>
+    <string name="action_backup_now">Back Up Now</string>
 
-    <!-- Privacy, Security & Vault Recovery -->
-    <string name="privacy_masked_active">Privacy Mask Active</string>
-    <string name="privacy_visible">Amounts Visible</string>
-    <string name="corrupted_banner_title">Vault Read-Only Recovery Mode</string>
-    <string name="corrupted_banner_body">Integrity check failed on: %1$s. Your raw files have been preserved untouched and writes are paused.</string>
-    <string name="corrupted_dialog_step1_title">Reset Corrupted Local Vault?</string>
-    <string name="corrupted_dialog_step1_body">Affected files: %1$s.\n\nGildstep preserved the raw corrupted files intact. Resetting clears local cached state, saved credentials, and unsynced local drafts on this phone, then returns to a clean Demo state. Your Desktop PC ledger is never affected.</string>
-    <string name="corrupted_dialog_step1_continue">Continue to Final Confirm</string>
-    <string name="corrupted_dialog_step2_title">Final Confirmation</string>
-    <string name="corrupted_dialog_step2_checkbox">I understand local corrupted files and unsynced local drafts on this device will be permanently cleared.</string>
-    <string name="corrupted_dialog_step2_confirm">Permanently Reset Vault</string>
+    <!-- 3-Step Zero-Demo Onboarding -->
+    <string name="onboard_step_indicator">Step %1$d of 3</string>
+    <string name="onboard_step1_title">Your Private Wealth Ledger</string>
+    <string name="onboard_step1_subtitle" formatted="false">100% offline-first. No account sign-up, no demo clutter, and zero cloud lock-in.</string>
+    <string name="onboard_create_new">Create My Ledger</string>
+    <string name="onboard_open_restore">Open or Restore Existing Ledger</string>
+    <string name="onboard_privacy_promise">All balances stay on your device by default and are protected with end-to-end encryption whenever you choose to sync or back up.</string>
+    <string name="onboard_step2_title">Quick Preferences</string>
+    <string name="onboard_step2_subtitle">Smart defaults are ready — adjust anytime or continue in one tap.</string>
+    <string name="onboard_field_timezone">Valuation Timezone</string>
+    <string name="onboard_step3_title">Add Your First Asset</string>
+    <string name="onboard_step3_subtitle">Start with what you have right now, or jump straight into your empty dashboard.</string>
+    <string name="onboard_action_add_holding">Add Current Holding</string>
+    <string name="onboard_action_record_trade">Record a Transaction</string>
+    <string name="onboard_action_import_records">Import Broker File or Screenshot</string>
+    <string name="onboard_inline_account_title">Quick Account Setup</string>
+    <string name="onboard_inline_account_name">Account Name (e.g. Main Broker)</string>
 
-    <string name="biometric_lock_title">Gildstep Vault Locked</string>
-    <string name="biometric_lock_subtitle">Authenticate with biometrics or device screen lock to view your encrypted portfolio.</string>
+    <!-- Fail-Closed Lock Screen -->
+    <string name="biometric_lock_title">Gildstep Is Locked</string>
+    <string name="biometric_lock_subtitle">Unlock with biometrics or your local PIN to access your ledger.</string>
     <string name="biometric_prompt_title">Unlock Gildstep</string>
-    <string name="biometric_prompt_subtitle">Verify your identity to access local wealth data</string>
-    <string name="biometric_unavailable_fallback">Device screen lock not enrolled — tap to unlock</string>
+    <string name="biometric_prompt_subtitle">Verify your identity to open your private ledger</string>
+    <string name="lock_use_pin_instead">Use Local PIN</string>
+    <string name="lock_pin_label">Enter Local PIN</string>
+    <string name="lock_pin_unlock_btn">Unlock with PIN</string>
+    <string name="lock_biometric_btn">Unlock with Biometrics</string>
+    <string name="lock_biometric_unavailable_use_pin">Biometrics are unavailable right now. Enter your local PIN to unlock.</string>
+    <string name="lock_biometric_failed_use_pin">Biometric check did not match. Try again or enter your local PIN.</string>
+    <string name="lock_keystore_degraded_banner">Hardware keystore is unavailable. Cloud sync and biometrics stay locked; local offline reading is available after PIN unlock.</string>
 
-    <!-- Pending Desktop Human Review Messaging -->
-    <string name="pending_desktop_review_notice">Pending Desktop PC human review before main ledger commit</string>
-    <string name="pending_review_banner_title">Encrypted Draft Queue (Human Review Required)</string>
-    <string name="pending_review_banner_body">Mobile records, edits, and reversals are saved as immutable encrypted .gsdraft files. Nothing is auto-committed until you review and confirm on Desktop PC.</string>
-    <string name="badge_pending_sync">Pending Sync</string>
-    <string name="badge_pending_edit">Pending Edit</string>
-    <string name="badge_pending_reversal">Pending Reversal</string>
-    <string name="badge_pending_count">%1$d Pending</string>
-
-    <!-- Sync Status Chips -->
-    <string name="sync_chip_demo">Demo</string>
-    <string name="sync_chip_syncing">Syncing</string>
-    <string name="sync_chip_revision">r%1$d</string>
-    <string name="sync_chip_not_synced">Not Synced</string>
-    <string name="sync_chip_conflict">Conflict</string>
-    <string name="sync_chip_error">Sync Error</string>
+    <!-- Fail-Closed Read-Only Recovery Screen -->
+    <string name="recovery_title">Read-Only Recovery Mode</string>
+    <string name="recovery_subtitle">We detected an interrupted or damaged ledger file. Your original files have been preserved untouched and all writes and sync are paused.</string>
+    <string name="recovery_detected_files">Preserved files: %1$s</string>
+    <string name="recovery_export_btn">Export Diagnostic Copy</string>
+    <string name="recovery_restore_btn">Restore from Backup</string>
+    <string name="recovery_archive_reset_btn">Archive Damaged Files &amp; Start Fresh</string>
+    <string name="recovery_confirm_title">Archive Damaged Files &amp; Start Fresh?</string>
+    <string name="recovery_confirm_checkbox">I understand the damaged files will be moved into local quarantine and a new blank ledger will start.</string>
 
     <!-- Overview Screen -->
-    <string name="overview_net_worth">Total Net Worth</string>
-    <string name="overview_as_of">As of %1$s</string>
-    <string name="overview_daily_change">Daily Change</string>
-    <string name="overview_stale_tag">Stale</string>
-    <string name="overview_investable_cash">Real Investable Cash</string>
-    <string name="overview_investable_cash_sub">After frozen funds, unpaid cards &amp; %1$dd obligations</string>
+    <string name="scope_investment">Investments</string>
+    <string name="scope_net_worth">Net Worth</string>
+    <string name="overview_empty_title">Your Ledger Is Ready</string>
+    <string name="overview_empty_body">Add your first holding, record a transaction, or import a broker statement to see your real numbers.</string>
+    <string name="overview_hero_investments">Invested Assets</string>
+    <string name="overview_hero_net_worth">Personal Net Worth</string>
+    <string name="overview_daily_change">Today</string>
+    <string name="overview_investable_cash">True Investable Cash</string>
     <string name="overview_total_assets">Total Assets</string>
     <string name="overview_total_liabilities">Liabilities</string>
-    <string name="overview_portfolio_value">Invested Portfolio</string>
-    <string name="overview_liquid_cash">Total Cash</string>
-
-    <!-- Financial Charts -->
-    <string name="chart_performance_title">Net Worth Curve</string>
+    <string name="overview_liquid_cash">Cash</string>
+    <string name="overview_missing_fx_notice">Some foreign-currency balances are missing FX rates and are never approximated at 1:1.</string>
+    <string name="chart_range_1w">1W</string>
     <string name="chart_range_1m">1M</string>
-    <string name="chart_range_3m">3M</string>
     <string name="chart_range_ytd">YTD</string>
-    <string name="chart_range_1y">1Y</string>
-    <string name="chart_min_label">Low %1$s</string>
-    <string name="chart_max_label">High %1$s</string>
-    <string name="chart_scrub_hint">Drag or tap curve to inspect</string>
-    <string name="chart_empty">No historical series in current projection</string>
+    <string name="chart_range_all">All</string>
+    <string name="chart_performance_title">Asset Trend</string>
+    <string name="chart_empty">Record transactions across multiple dates to view your asset curve.</string>
 
-    <string name="calendar_title">Return Calendar</string>
-    <string name="calendar_mode_monthly">Monthly</string>
-    <string name="calendar_mode_yearly">Yearly</string>
-    <string name="calendar_win_loss">%1$dW / %2$dL</string>
-    <string name="calendar_tap_hint">Tap a day or month bar to inspect P&amp;L</string>
-    <string name="calendar_mon">M</string>
-    <string name="calendar_tue">T</string>
-    <string name="calendar_wed">W</string>
-    <string name="calendar_thu">T</string>
-    <string name="calendar_fri">F</string>
-    <string name="calendar_sat">S</string>
-    <string name="calendar_sun">S</string>
+    <!-- Sync Badge (Plain Language, Zero Jargon) -->
+    <string name="sync_badge_offline">Local Only</string>
+    <string name="sync_badge_syncing">Syncing</string>
+    <string name="sync_badge_synced">Synced</string>
+    <string name="sync_badge_pending">%1$d Local</string>
+    <string name="sync_badge_conflict">Needs Review</string>
+    <string name="sync_badge_error">Sync Paused</string>
+    <string name="sync_badge_locked">Sync Locked</string>
 
-    <string name="attribution_title">YTD Return Attribution</string>
-    <string name="attribution_reconciled">Reconciled</string>
-    <string name="attribution_unreconciled">Unreconciled</string>
-    <string name="attribution_market_price">Price &amp; Market</string>
-    <string name="attribution_dividends">Dividends &amp; Interest</string>
-    <string name="attribution_fx">FX Impact</string>
-    <string name="attribution_fees_tax">Fees &amp; Tax</string>
-    <string name="attribution_net_pnl">Net P&amp;L (%1$s)</string>
+    <!-- Holdings & Asset Detail -->
+    <string name="holdings_title">Holdings</string>
+    <string name="holdings_empty">No active holdings yet. Tap + below to add a holding or trade.</string>
+    <string name="holdings_time_machine">Time Machine</string>
+    <string name="holdings_time_machine_active">Viewing as of %1$s</string>
+    <string name="holdings_time_machine_live">Back to Live</string>
+    <string name="holdings_qty_cost">Qty %1$s · Avg %2$s</string>
+    <string name="holdings_missing_price">Price Pending</string>
+    <string name="detail_etf_lookthrough">ETF Top Holdings</string>
+    <string name="detail_price_alerts">Price Alerts</string>
+    <string name="detail_related_ledger">Related Transactions</string>
 
-    <!-- Holdings Screen -->
-    <string name="holdings_subtab_positions">Positions</string>
-    <string name="holdings_subtab_insights">Insights</string>
-    <string name="holdings_subtab_activities">Activities</string>
-    <string name="holdings_subtab_watchlist">Watchlist</string>
-    <string name="holdings_view_flat">Flat</string>
-    <string name="holdings_view_grouped">Grouped</string>
-    <string name="holdings_count_label">%1$d Positions</string>
-    <string name="holdings_qty_label">Qty %1$s</string>
-    <string name="holdings_avg_cost_label">Avg %1$s</string>
-    <string name="holdings_group_summary">%1$d items · %2$s</string>
-    <string name="holdings_empty">No holdings in current snapshot</string>
-
-    <string name="asset_class_etf">Index ETFs</string>
-    <string name="asset_class_equity_cn">China Equities</string>
+    <!-- Asset Classes -->
+    <string name="asset_class_equity_cn">China A-Shares</string>
+    <string name="asset_class_equity_hk">Hong Kong Equities</string>
     <string name="asset_class_equity_us">US Equities</string>
-    <string name="asset_class_equity_hk">HK Equities</string>
+    <string name="asset_class_equity_global">Global Equities</string>
+    <string name="asset_class_etf">ETFs</string>
+    <string name="asset_class_mutual_fund">Mutual Funds</string>
+    <string name="asset_class_cash">Cash</string>
     <string name="asset_class_fixed_income">Fixed Income</string>
-    <string name="asset_class_gold">Gold &amp; Commodities</string>
-    <string name="asset_class_cash">Cash &amp; Money Market</string>
-    <string name="asset_class_other">Other Assets</string>
+    <string name="asset_class_gold">Gold</string>
+    <string name="asset_class_crypto">Crypto</string>
+    <string name="asset_class_bank_wealth">Bank Wealth</string>
+    <string name="asset_class_real_estate">Real Estate</string>
+    <string name="asset_class_liability">Liabilities</string>
+    <string name="asset_class_other">Other</string>
 
-    <string name="insights_concentration_title">Portfolio Concentration</string>
-    <string name="insights_gauge_asset_class">Asset Class</string>
-    <string name="insights_gauge_currency">Currency</string>
-    <string name="insights_gauge_account">Account</string>
-    <string name="insights_heatmap_title">Holdings P&amp;L Heatmap</string>
-    <string name="insights_heatmap_subtitle">Tile area reflects weight; tint reflects unrealized return</string>
-    <string name="insights_fx_title">FX Snapshot</string>
+    <!-- Ledger Tab -->
+    <string name="ledger_title">Ledger</string>
+    <string name="ledger_search_placeholder">Search symbol, account, or note</string>
+    <string name="ledger_empty">No transactions recorded yet.</string>
+    <string name="ledger_reversed_tag">Reversed</string>
+    <string name="ledger_load_more">Load More</string>
 
-    <string name="activities_empty">No recent activities in this projection</string>
-    <string name="activities_fee_tax">Fee %1$s · Tax %2$s</string>
-    <string name="watchlist_empty">Watchlist is empty</string>
+    <!-- Returns Tab -->
+    <string name="returns_title">Returns</string>
+    <string name="returns_waterfall_title">Where Your Return Came From</string>
+    <string name="returns_contribution">Net Contributions</string>
+    <string name="returns_price">Price Change</string>
+    <string name="returns_dividends">Dividends &amp; Interest</string>
+    <string name="returns_fx">Currency Impact</string>
+    <string name="returns_fees_tax">Fees &amp; Taxes</string>
+    <string name="returns_net_profit">True Profit</string>
+    <string name="returns_twr">Time-Weighted Return</string>
+    <string name="returns_xirr">Annualized Return (XIRR)</string>
+    <string name="returns_calendar_title">Daily Return Calendar</string>
 
-    <!-- Plan Screen -->
-    <string name="plan_obligations_title">Upcoming 30-Day Obligations</string>
-    <string name="plan_obligations_empty">No upcoming bills or obligations in the next 30 days</string>
-    <string name="plan_obligation_card">Credit Card</string>
-    <string name="plan_obligation_recurring">Recurring</string>
-    <string name="plan_obligation_overdue">Overdue</string>
-    <string name="plan_obligation_due">Due %1$s</string>
-
-    <string name="plan_goals_title">Wealth Goals</string>
-    <string name="plan_goals_empty">No wealth goals configured yet</string>
-    <string name="plan_goal_target_date">Target %1$s</string>
-    <string name="plan_goal_progress_pair">%1$s / %2$s</string>
-
-    <string name="plan_xray_title">Portfolio X-Ray</string>
-    <string name="plan_xray_score_unit">/ 100</string>
-    <string name="plan_xray_passed">%1$d / %2$d checks passed</string>
-    <string name="plan_xray_no_warnings">All portfolio health checks passed</string>
-
-    <string name="plan_research_title">AI Research Briefs</string>
-    <string name="plan_research_disclaimer">Reference only — strictly redacted with zero personal amounts or account details. Not financial advice.</string>
-    <string name="plan_research_empty">No research briefs included in this projection</string>
-    <string name="stance_constructive">Constructive</string>
-    <string name="stance_neutral">Neutral</string>
-    <string name="stance_cautious">Cautious</string>
-
-    <!-- Quick Record Screen -->
+    <!-- Quick Record & Import/OCR -->
     <string name="record_title">Quick Record</string>
-    <string name="record_mode_tx">Transaction</string>
-    <string name="record_mode_cf">Cash Flow</string>
-    <string name="record_mode_note">Note</string>
-    <string name="record_mode_edit_banner">Editing Activity %1$s</string>
-    <string name="record_mode_reverse_banner">Reversing Activity %1$s</string>
-
-    <string name="record_nl_title">1-Sentence Offline Entry</string>
-    <string name="record_nl_placeholder">e.g. Buy 1000 shares 510300 at 4.02 CNY</string>
-    <string name="record_nl_confidence">Parsed (%1$d%% match) — review fields below</string>
-
-    <string name="field_event_type">Event Type</string>
-    <string name="field_symbol">Symbol / Ticker</string>
+    <string name="record_nl_hint">Type a sentence (e.g. Buy 100 920001 at 12.34 CNY)</string>
+    <string name="record_shortcut_ocr">Scan Screenshot</string>
+    <string name="record_shortcut_csv">Import File</string>
+    <string name="record_commit_btn">Save to Ledger</string>
+    <string name="record_committed_undo">Saved to local ledger</string>
+    <string name="field_account">Account</string>
+    <string name="field_symbol">Symbol</string>
     <string name="field_market">Market</string>
     <string name="field_quantity">Quantity</string>
     <string name="field_unit_price">Unit Price</string>
     <string name="field_amount">Amount</string>
-    <string name="field_currency">Currency</string>
     <string name="field_fee">Fee</string>
     <string name="field_tax">Tax</string>
-    <string name="field_account">Account</string>
+    <string name="field_currency">Currency</string>
     <string name="field_date">Date (YYYY-MM-DD)</string>
     <string name="field_note">Note</string>
-    <string name="field_reason">Reason for Edit / Reversal</string>
+    <string name="overlap_title">Historical Overlap Detected</string>
+    <string name="overlap_body">This trade is on or before an opening holding snapshot. Calibrating avoids double-counting shares.</string>
 
-    <string name="event_type_buy">Buy</string>
-    <string name="event_type_sell">Sell</string>
-    <string name="event_type_dividend">Dividend</string>
-    <string name="event_type_interest">Interest</string>
-    <string name="event_type_fee">Fee</string>
-    <string name="event_type_deposit">Deposit</string>
-    <string name="event_type_withdraw">Withdraw</string>
-    <string name="event_type_contribution">Contribution</string>
-    <string name="event_type_redemption">Redemption</string>
+    <!-- Plan, Data Health, Sync & Settings -->
+    <string name="plan_title">Plan &amp; Rebalance</string>
+    <string name="plan_goals_section">Goals</string>
+    <string name="plan_dca_section">Recurring Plans (DCA)</string>
+    <string name="plan_obligations_section">Upcoming Bills &amp; Obligations</string>
+    <string name="plan_rebalance_section">Target Allocation &amp; Rebalance</string>
+    <string name="health_title">Data Health Center</string>
+    <string name="health_score_summary">%1$d / %2$d checks healthy</string>
+    <string name="import_title">Offline Import &amp; OCR</string>
+    <string name="import_ocr_card_title">Offline Screenshot Recognition (Zero-GMS)</string>
+    <string name="import_pick_image">Choose Screenshot</string>
+    <string name="import_csv_card_title">Broker CSV / TSV Import</string>
+    <string name="import_pick_csv">Choose CSV / TSV File</string>
+    <string name="import_paste_card_title">Paste Table or Broker Text</string>
+    <string name="import_commit_batch">Import %1$d New Record(s)</string>
+    <string name="sync_screen_title">Multi-Device Sync</string>
+    <string name="sync_tailscale_title">Tailscale Private Direct Sync (Recommended)</string>
+    <string name="sync_tailscale_desc">Direct encrypted sync between phone and computer across any network with permanent device trust.</string>
+    <string name="sync_gdrive_title">Google Drive Encrypted Sync</string>
+    <string name="sync_gdrive_prebuilt_note">This standalone build has no bundled Google Cloud project ID. Use Tailscale, LAN, WebDAV, or a synced folder right away, or build with your own Google Cloud Client ID.</string>
+    <string name="sync_more_options">More Sync Options (LAN · WebDAV · Synced Folder)</string>
+    <string name="sync_conflicts_title">Conflicts Needing Review (%1$d)</string>
+    <string name="settings_title">Settings</string>
+    <string name="settings_appearance">Appearance &amp; Display</string>
+    <string name="settings_security">App Lock &amp; Privacy</string>
+    <string name="settings_accounts">Accounts &amp; Tracking Modes</string>
+    <string name="settings_backups">Local Automatic Backups</string>
+    <string name="footer_version_clean">Gildstep v1.0.0 · Local-First Encrypted Ledger</string>
 
-    <string name="record_submit_tx">Queue Encrypted Transaction Draft</string>
-    <string name="record_submit_cf">Queue Encrypted Cash Flow Draft</string>
-    <string name="record_submit_note">Queue Encrypted Journal Note</string>
-    <string name="record_submit_edit">Queue Activity Edit Draft</string>
-    <string name="record_submit_reverse">Queue Activity Reversal Draft</string>
-    <string name="record_err_date">Enter a valid date in YYYY-MM-DD format</string>
-    <string name="record_err_amount">Enter a positive amount</string>
-    <string name="record_err_note_required">Note content is required</string>
-    <string name="record_err_reason_required">Reason is required for activity reversal</string>
-    <string name="record_queued_success">Draft queued locally — pending Desktop PC human review</string>
+    <!-- Zero-Plaintext Glance Widget -->
+    <string name="widget_description">Privacy-protected Gildstep ledger status widget</string>
+    <string name="widget_privacy_protected_label">Amounts Protected</string>
+    <string name="widget_tap_open">Tap to open Gildstep</string>
+    <string name="widget_state_empty">New Ledger</string>
+    <string name="widget_state_ready">Up to Date</string>
+    <string name="widget_state_locked">Locked</string>
+    <string name="widget_state_recovery">Recovery</string>
+    <string name="widget_state_pending">%1$d Pending</string>
+    <string name="widget_state_conflict">%1$d Review</string>
+    <string name="widget_state_unknown">Offline</string>
 
-    <!-- Sync & Settings Screen -->
-    <string name="sync_title">Sync &amp; Preferences</string>
-    <string name="sync_mode_section">Portfolio Workspace</string>
-    <string name="sync_status_card_title">Desktop Sync Status</string>
-    <string name="sync_last_revision">Revision r%1$d</string>
-    <string name="sync_last_time">Last synced: %1$s</string>
-    <string name="sync_never_synced">Not synced yet</string>
-    <string name="sync_paired_device">Paired Desktop: %1$s</string>
-    <string name="sync_not_paired">No Desktop vault paired yet</string>
-    <string name="sync_scan_qr">Scan Desktop QR</string>
-    <string name="sync_conflict_title">Revision Hash Conflict (r%1$d)</string>
-    <string name="sync_conflict_body">Remote projection hash (%1$s) differs from cached hash (%2$s) for the same revision. Confirm only if Desktop regenerated this revision.</string>
-    <string name="sync_conflict_confirm">Confirm &amp; Refresh Projection</string>
-
-    <string name="sync_channels_title">Sync Channels</string>
-    <string name="channel_lan_title">LAN Wi-Fi 1-Tap Sync</string>
-    <string name="channel_lan_desc">Direct encrypted local Wi-Fi transfer with ephemeral session token</string>
-    <string name="channel_lan_url_label">Endpoint: %1$s</string>
-    <string name="channel_lan_unconfigured">Scan a LAN QR code on Desktop PC to bind local endpoint</string>
-    <string name="channel_lan_token_saved">Session token saved in Android Keystore</string>
-    <string name="channel_lan_token_missing">Session token missing</string>
-    <string name="channel_lan_token_hint">Manual LAN session token (optional)</string>
-
-    <string name="channel_webdav_title">HTTPS WebDAV</string>
-    <string name="channel_webdav_desc">End-to-end encrypted sync via your own WebDAV cloud folder</string>
-    <string name="channel_webdav_unconfigured">Scan a WebDAV pairing QR code on Desktop PC</string>
-    <string name="channel_webdav_target">%1$s%2$s (%3$s)</string>
-    <string name="channel_webdav_username">WebDAV Username</string>
-    <string name="channel_webdav_password">WebDAV Password</string>
-    <string name="channel_webdav_password_saved">Password saved encrypted</string>
-    <string name="channel_webdav_save_creds">Save WebDAV Credentials</string>
-
-    <string name="channel_saf_title">SAF Sync Folder</string>
-    <string name="channel_saf_desc">Pick a local synced directory (e.g. Syncthing / Nextcloud / Drive)</string>
-    <string name="channel_saf_bound">Bound folder: %1$s</string>
-    <string name="channel_saf_unbound">No Android folder selected yet</string>
-    <string name="channel_saf_pick">Choose Sync Folder</string>
-    <string name="channel_active_badge">Active</string>
-
-    <string name="passphrase_card_title">End-to-End Sync Passphrase</string>
-    <string name="passphrase_card_notice">For zero-trust security, your sync passphrase is NEVER embedded in QR codes. It is stored locally encrypted with Android Keystore.</string>
-    <string name="passphrase_input_label">Sync Passphrase (min 6 chars)</string>
-    <string name="passphrase_saved_badge">Saved in Keystore</string>
-    <string name="passphrase_missing_badge">Not Set</string>
-    <string name="passphrase_save_btn">Save Passphrase</string>
-
-    <string name="drafts_queue_title">Pending Drafts Queue (%1$d)</string>
-    <string name="drafts_queue_empty">No pending mobile drafts</string>
-    <string name="drafts_queue_footer">Drafts clear automatically after Desktop PC reviews them and publishes revision r(N+1).</string>
-    <string name="draft_status_local">Queued Local</string>
-    <string name="draft_status_uploaded">Uploaded · Pending PC Review</string>
-    <string name="draft_status_failed">Upload Failed</string>
-
-    <string name="appearance_card_title">Appearance &amp; Conventions</string>
-    <string name="appearance_theme_mode">Theme Mode</string>
-    <string name="theme_mode_system">System</string>
-    <string name="theme_mode_dark">Dark</string>
-    <string name="theme_mode_light">Light</string>
-    <string name="appearance_preset">Signature Palette</string>
-    <string name="preset_n1_brass">N1 Brass</string>
-    <string name="preset_n2_slate">N2 Slate</string>
-    <string name="preset_k1_lavender">K1 Lavender</string>
-    <string name="preset_k2_stone">K2 Stone</string>
-    <string name="appearance_pnl">P&amp;L Color Convention</string>
-    <string name="pnl_cn_red_up">CN Red Up</string>
-    <string name="pnl_intl_green_up">Intl Green Up</string>
-    <string name="pnl_kr_red_blue">KR Red/Blue</string>
-    <string name="appearance_language">Language</string>
-    <string name="lang_zh_cn">简体中文</string>
-    <string name="lang_en">English</string>
-
-    <string name="security_card_title">Security &amp; Automation</string>
-    <string name="security_default_privacy_title">Default Privacy Mask</string>
-    <string name="security_default_privacy_desc">Mask all monetary figures on launch and in app switcher</string>
-    <string name="security_biometric_title">Biometric App Lock</string>
-    <string name="security_biometric_desc">Require fingerprint, face, or device PIN when opening app</string>
-    <string name="security_bg_reminder_title">Polite Background Sync &amp; Bill Check</string>
-    <string name="security_bg_reminder_desc">Off by default. Periodic 6h check only when battery is healthy and connected.</string>
-    <string name="footer_device_id">Device ID: %1$s · v2.0.0 · Zero-GMS Offline Vault</string>
-
-    <!-- QR Scanner Screen -->
-    <string name="qr_scanner_title">Scan Desktop Pairing QR</string>
-    <string name="qr_scanner_hint">Point camera at the QR code shown in Desktop Gildstep Mobile Sync</string>
-    <string name="qr_permission_title">Camera Permission Needed</string>
-    <string name="qr_permission_body">Grant camera access to scan your Desktop pairing QR code, or paste the pairing URI below.</string>
-    <string name="qr_permission_grant">Grant Camera Access</string>
-    <string name="qr_manual_title">Manual Pairing URI Fallback</string>
-    <string name="qr_manual_placeholder">gildstep://pair/v1?channel=…</string>
-    <string name="qr_manual_apply">Apply Pairing URI</string>
-    <string name="qr_invalid_uri">Pairing URI must start with gildstep://pair/v1</string>
-
-    <!-- Home-Screen Glance Widget -->
-    <string name="widget_description">Privacy-first net worth, daily return, and sync freshness summary</string>
-    <string name="widget_label_net_worth">Net Worth</string>
-    <string name="widget_tap_open">Tap to open</string>
-    <string name="widget_as_of">As of %1$s</string>
-
-    <!-- Legacy Placeholder Keys (kept for compatibility with any existing tests) -->
-    <string name="placeholder_core_ready">Core crypto, sync, and vault engine ready</string>
-    <string name="placeholder_demo_mode">Demo Portfolio Active</string>
-    <string name="placeholder_real_mode">Paired Real Portfolio</string>
-    <string name="placeholder_privacy_masked">Privacy Mask Active</string>
-    <string name="placeholder_privacy_visible">Amounts Visible</string>
-    <string name="placeholder_toggle_privacy">Toggle Privacy Mask</string>
-    <string name="placeholder_sync_now">Sync Now</string>
-    <string name="placeholder_corrupted_banner">Local vault integrity check failed. Running in read-only recovery mode; raw files preserved.</string>
+    <!-- QR Pairing Scanner -->
+    <string name="qr_scanner_title">Scan Pairing QR Code</string>
+    <string name="qr_scanner_hint">Point camera at the QR code shown on Desktop Gildstep</string>
+    <string name="qr_permission_title">Camera Access Needed</string>
+    <string name="qr_permission_body">Grant camera permission only when scanning a pairing QR code, or paste the pairing link below.</string>
+    <string name="qr_permission_grant">Allow Camera</string>
+    <string name="qr_manual_title">Paste Pairing Link</string>
+    <string name="qr_manual_placeholder">gildstep://pair/v1?…</string>
+    <string name="qr_manual_apply">Apply Pairing Link</string>
+    <string name="qr_invalid_uri">Pairing link must start with gildstep://pair/v1</string>
 </resources>

@@ -1,0 +1,324 @@
+package io.github.suirinx.gildstep.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Undo
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.model.ActivityPageItem
+import io.github.suirinx.gildstep.ui.components.MaskedAmountText
+import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.components.StatusPill
+import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+import io.github.suirinx.gildstep.ui.theme.GildstepType
+import io.github.suirinx.gildstep.viewmodel.LedgerViewModel
+
+private val LEDGER_FILTERS = listOf<String?>(
+    null,
+    "BUY",
+    "SELL",
+    "DIVIDEND",
+    "DEPOSIT",
+    "WITHDRAW",
+    "TRANSFER_INTERNAL",
+    "OPENING_POSITION",
+)
+
+/**
+ * Paginated Ledger screen with compact 2-line cards (Spec §4.4):
+ * NO giant dual edit/delete buttons on list rows; reversal lives cleanly inside
+ * the tapped item's detail sheet overflow menu.
+ */
+@Composable
+fun LedgerScreen(
+    viewModel: LedgerViewModel,
+    privacyMasked: Boolean,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = GildstepThemeTokens.colors
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("screen_ledger"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        item {
+            OutlinedTextField(
+                value = state.searchQuery,
+                onValueChange = { viewModel.setSearchQuery(it) },
+                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkMuted) },
+                placeholder = { Text(stringResource(R.string.ledger_search_placeholder)) },
+                singleLine = true,
+                colors = gildstepFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("input_ledger_search"),
+            )
+        }
+
+        item {
+            SegmentedPillBar(
+                items = LEDGER_FILTERS,
+                selectedItem = state.eventTypeFilter,
+                onSelect = { viewModel.setEventTypeFilter(it) },
+                labelProvider = { filter -> filter ?: stringResource(R.string.chart_range_all) },
+            )
+        }
+
+        if (!state.isLoading && state.items.isEmpty()) {
+            item {
+                SectionCard {
+                    Text(
+                        text = stringResource(R.string.ledger_empty),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkSecondary,
+                    )
+                }
+            }
+        }
+
+        items(state.items, key = { it.event.id }) { item ->
+            LedgerCompactCard(
+                item = item,
+                privacyMasked = privacyMasked,
+                onClick = { viewModel.selectItem(item) },
+            )
+        }
+
+        if (state.hasMore) {
+            item {
+                OutlinedButton(
+                    onClick = { viewModel.loadNextPage() },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.borderStrong),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                ) {
+                    Text(stringResource(R.string.ledger_load_more))
+                }
+            }
+        }
+    }
+
+    // Detail dialog with overflow menu containing Reversal (append-only safe audit trail)
+    state.selectedItem?.let { detail ->
+        var overflowOpen by remember(detail.event.id) { mutableStateOf(false) }
+        AlertDialog(
+            onDismissRequest = { viewModel.selectItem(null) },
+            containerColor = colors.card,
+            title = {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = detail.symbol?.let { "$it · ${detail.event.eventType}" } ?: detail.event.eventType,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!detail.isReversed && detail.event.eventType != "REVERSAL") {
+                        Box {
+                            IconButton(
+                                onClick = { overflowOpen = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("btn_ledger_detail_overflow"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = stringResource(R.string.cd_more_menu),
+                                    tint = colors.inkPrimary,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = overflowOpen,
+                                onDismissRequest = { overflowOpen = false },
+                                containerColor = colors.elevated,
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text(stringResource(R.string.action_reverse), color = colors.statusDanger) },
+                                    leadingIcon = { Icon(Icons.Rounded.Undo, null, tint = colors.statusDanger) },
+                                    onClick = {
+                                        overflowOpen = false
+                                        viewModel.reverseEvent(detail.event.id, "User reversal from detail menu")
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DetailLine(stringResource(R.string.field_date), detail.event.businessDate)
+                    DetailLine(stringResource(R.string.field_account), detail.accountName)
+                    detail.quantityScaled?.takeIf { it != 0L }?.let { q ->
+                        DetailLine(
+                            stringResource(R.string.field_quantity),
+                            PrivacyFormatters.formatQuantityScaled(q, privacyMasked),
+                        )
+                    }
+                    detail.unitPriceScaled?.takeIf { it > 0L }?.let { p ->
+                        DetailLine(
+                            stringResource(R.string.field_unit_price),
+                            PrivacyFormatters.formatPriceScaled(p, detail.currency, privacyMasked),
+                        )
+                    }
+                    DetailLine(
+                        stringResource(R.string.field_amount),
+                        PrivacyFormatters.formatMinorCurrency(detail.grossAmountMinor, detail.currency, privacyMasked),
+                    )
+                    if (detail.feeMinor > 0L) {
+                        DetailLine(
+                            stringResource(R.string.field_fee),
+                            PrivacyFormatters.formatMinorCurrency(detail.feeMinor, detail.currency, privacyMasked),
+                        )
+                    }
+                    if (detail.taxMinor > 0L) {
+                        DetailLine(
+                            stringResource(R.string.field_tax),
+                            PrivacyFormatters.formatMinorCurrency(detail.taxMinor, detail.currency, privacyMasked),
+                        )
+                    }
+                    detail.event.note?.takeIf { it.isNotBlank() }?.let { n ->
+                        DetailLine(stringResource(R.string.field_note), n)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewModel.selectItem(null) }) {
+                    Text(stringResource(R.string.action_close), color = colors.accent)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun LedgerCompactCard(
+    item: ActivityPageItem,
+    privacyMasked: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 60.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = item.assetName ?: item.symbol ?: item.event.eventType,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (item.isReversed) colors.inkMuted else colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    if (item.isReversed) {
+                        StatusPill(
+                            text = stringResource(R.string.ledger_reversed_tag),
+                            color = colors.inkMuted,
+                            backgroundColor = colors.elevated,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = "${item.event.businessDate} · ${item.event.eventType} · ${item.accountName}",
+                    style = GildstepType.tabularLabel,
+                    color = colors.inkMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Spacer(modifier = Modifier.width(8.dp))
+            MaskedAmountText(
+                amountMinor = if (item.grossAmountMinor != 0L) item.grossAmountMinor else item.cashDeltaMinor,
+                currency = item.currency,
+                privacyMasked = privacyMasked,
+                style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                color = if (item.isReversed) colors.inkMuted else colors.inkPrimary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DetailLine(label: String, value: String) {
+    val colors = GildstepThemeTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
+        Spacer(modifier = Modifier.width(12.dp))
+        Text(text = value, style = GildstepType.tabularLabel, color = colors.inkPrimary)
+    }
+}

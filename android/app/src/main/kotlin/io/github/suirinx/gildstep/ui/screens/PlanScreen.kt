@@ -1,532 +1,378 @@
 package io.github.suirinx.gildstep.ui.screens
 
-import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.CreditCard
-import androidx.compose.material.icons.rounded.EventRepeat
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
-import io.github.suirinx.gildstep.domain.PrivacyFormatters
-import io.github.suirinx.gildstep.model.MobileProjectionGoalSummaryItem
-import io.github.suirinx.gildstep.model.MobileProjectionObligationItem
-import io.github.suirinx.gildstep.model.MobileProjectionResearchBriefItem
-import io.github.suirinx.gildstep.model.MobileProjectionXraySummary
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
+import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
-import io.github.suirinx.gildstep.viewmodel.GildstepUiState
-import kotlin.math.roundToInt
+import io.github.suirinx.gildstep.viewmodel.PlanViewModel
+import java.time.LocalDate
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlanScreen(
-    uiState: GildstepUiState,
-    modifier: Modifier = Modifier,
+    viewModel: PlanViewModel,
+    privacyMasked: Boolean,
+    onBack: () -> Unit,
+    onOpenDataHealth: () -> Unit,
 ) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
-    val base = uiState.portfolio.baseProjection
+    var showAddGoalDialog by rememberSaveable { mutableStateOf(false) }
+    var goalName by rememberSaveable { mutableStateOf("") }
+    var goalAmount by rememberSaveable { mutableStateOf("") }
+    var goalDate by rememberSaveable { mutableStateOf(LocalDate.now().plusYears(3).toString()) }
 
-    LazyColumn(
-        modifier = modifier
+    Scaffold(
+        modifier = Modifier
             .fillMaxSize()
             .testTag("screen_plan"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        item(key = "plan_header") {
-            Text(
-                text = stringResource(R.string.nav_plan),
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.inkPrimary,
-            )
-        }
-
-        // 1. Upcoming 30-Day Obligations / Credit Card Bills
-        item(key = "obligations_card") {
-            ObligationsSectionCard(
-                obligations = base.obligationsUpcoming,
-                privacyMasked = uiState.privacyMasked,
-            )
-        }
-
-        // 2. Wealth Goals Progress
-        item(key = "goals_card") {
-            GoalsSectionCard(
-                goals = base.goalsSummary.orEmpty(),
-                privacyMasked = uiState.privacyMasked,
-            )
-        }
-
-        // 3. Portfolio X-Ray Score Card
-        base.xraySummary?.let { xray ->
-            item(key = "xray_card") {
-                XraySectionCard(xray = xray)
-            }
-        }
-
-        // 4. Redacted AI Research Briefs
-        item(key = "research_card") {
-            ResearchBriefsSectionCard(
-                briefs = base.latestResearchBriefs.orEmpty(),
-            )
-        }
-
-        item(key = "bottom_spacer") {
-            Spacer(modifier = Modifier.height(12.dp))
-        }
-    }
-}
-
-@Composable
-private fun ObligationsSectionCard(
-    obligations: List<MobileProjectionObligationItem>,
-    privacyMasked: Boolean,
-) {
-    val colors = GildstepThemeTokens.colors
-    SectionCard(
-        modifier = Modifier.testTag("card_obligations"),
-        title = stringResource(R.string.plan_obligations_title),
-    ) {
-        if (obligations.isEmpty()) {
-            Text(
-                text = stringResource(R.string.plan_obligations_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkMuted,
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                obligations.forEachIndexed { idx, item ->
-                    if (idx > 0) HorizontalDivider(color = colors.border)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        val isCard = item.kind == "credit_card_statement"
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (item.isOverdue) colors.statusDangerSoft else colors.elevated),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isCard) Icons.Rounded.CreditCard else Icons.Rounded.EventRepeat,
-                                contentDescription = null,
-                                tint = if (item.isOverdue) colors.statusDanger else colors.accent,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.inkPrimary,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.plan_obligation_due, item.dueDate),
-                                    style = GildstepType.tabularLabel,
-                                    color = if (item.isOverdue) colors.statusDanger else colors.inkMuted,
-                                )
-                                StatusPill(
-                                    text = stringResource(
-                                        if (isCard) R.string.plan_obligation_card else R.string.plan_obligation_recurring,
-                                    ),
-                                    color = colors.inkSecondary,
-                                    backgroundColor = colors.elevated,
-                                )
-                                if (item.isOverdue) {
-                                    StatusPill(
-                                        text = stringResource(R.string.plan_obligation_overdue),
-                                        color = colors.statusDanger,
-                                        backgroundColor = colors.statusDangerSoft,
-                                    )
-                                }
-                            }
-                        }
-                        MaskedAmountText(
-                            amountMinor = item.remainingMinor,
-                            currency = item.currency,
-                            privacyMasked = privacyMasked,
-                            style = GildstepType.metricSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (item.isOverdue) colors.statusDanger else colors.inkPrimary,
+        containerColor = colors.canvas,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.canvas,
+                    titleContentColor = colors.inkPrimary,
+                ),
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = colors.inkPrimary,
                         )
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GoalsSectionCard(
-    goals: List<MobileProjectionGoalSummaryItem>,
-    privacyMasked: Boolean,
-) {
-    val colors = GildstepThemeTokens.colors
-    SectionCard(
-        modifier = Modifier.testTag("card_wealth_goals"),
-        title = stringResource(R.string.plan_goals_title),
-    ) {
-        if (goals.isEmpty()) {
-            Text(
-                text = stringResource(R.string.plan_goals_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkMuted,
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                goals.forEach { goal ->
-                    val progress = if (goal.targetMinor > 0L) {
-                        (goal.currentMinor.toFloat() / goal.targetMinor.toFloat()).coerceIn(0f, 1f)
-                    } else {
-                        0f
-                    }
-                    val pct = (progress * 100f).roundToInt()
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.elevated)
-                            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                text = goal.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.inkPrimary,
-                                modifier = Modifier.weight(1f),
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "$pct%",
-                                style = GildstepType.metricSmall.copy(fontWeight = FontWeight.Bold),
-                                color = colors.accent,
-                            )
-                        }
-
-                        // Clean linear progress track
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(8.dp)
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(colors.border),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth(progress)
-                                    .height(8.dp)
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(colors.accent),
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            val curStr = PrivacyFormatters.formatMinorCurrency(goal.currentMinor, goal.currency, privacyMasked)
-                            val tgtStr = PrivacyFormatters.formatMinorCurrency(goal.targetMinor, goal.currency, privacyMasked)
-                            Text(
-                                text = stringResource(R.string.plan_goal_progress_pair, curStr, tgtStr),
-                                style = GildstepType.tabularLabel,
-                                color = colors.inkSecondary,
-                            )
-                            if (!goal.targetDate.isNullOrBlank()) {
-                                Text(
-                                    text = stringResource(R.string.plan_goal_target_date, goal.targetDate),
-                                    style = GildstepType.tabularLabel,
-                                    color = colors.inkMuted,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun XraySectionCard(
-    xray: MobileProjectionXraySummary,
-) {
-    val colors = GildstepThemeTokens.colors
-    val scoreColor = when {
-        xray.score >= 80 -> colors.statusOk
-        xray.score >= 60 -> colors.statusWarn
-        else -> colors.statusDanger
-    }
-
-    SectionCard(
-        modifier = Modifier.testTag("card_xray_score"),
-        title = stringResource(R.string.plan_xray_title),
-        trailing = {
-            StatusPill(
-                text = stringResource(R.string.plan_xray_passed, xray.passedCount, xray.totalCount),
-                color = scoreColor,
-                backgroundColor = scoreColor.copy(alpha = 0.14f),
+                },
+                title = { Text(stringResource(R.string.plan_title)) },
             )
         },
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            Box(
-                modifier = Modifier.size(86.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val strokeW = 9.dp.toPx()
-                    val pad = strokeW / 2f
-                    val arcSize = Size(size.width - strokeW, size.height - strokeW)
-                    drawArc(
-                        color = colors.border,
-                        startAngle = 135f,
-                        sweepAngle = 270f,
-                        useCenter = false,
-                        topLeft = Offset(pad, pad),
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
-                    )
-                    val sweep = (xray.score.coerceIn(0, 100) / 100f) * 270f
-                    drawArc(
-                        color = scoreColor,
-                        startAngle = 135f,
-                        sweepAngle = sweep,
-                        useCenter = false,
-                        topLeft = Offset(pad, pad),
-                        size = arcSize,
-                        style = Stroke(width = strokeW, cap = StrokeCap.Round),
-                    )
-                }
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "${xray.score}",
-                        style = GildstepType.metricValue.copy(fontWeight = FontWeight.Bold),
-                        color = colors.inkPrimary,
-                    )
-                    Text(
-                        text = stringResource(R.string.plan_xray_score_unit),
-                        style = GildstepType.tabularLabel,
-                        color = colors.inkMuted,
-                    )
+            // Shortcut to 11-item Data Health Center
+            item {
+                val report = state.healthReport
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.accentBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onOpenDataHealth),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 60.dp)
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(Icons.Rounded.HealthAndSafety, null, tint = colors.sageAccent)
+                            Column {
+                                Text(
+                                    text = stringResource(R.string.health_title),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = colors.inkPrimary,
+                                )
+                                if (report != null) {
+                                    Text(
+                                        text = stringResource(R.string.health_score_summary, report.passedCount, report.totalCount),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                            }
+                        }
+                        Icon(Icons.Rounded.ChevronRight, null, tint = colors.inkMuted)
+                    }
                 }
             }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (xray.topWarnings.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.plan_xray_no_warnings),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.statusOk,
-                    )
-                } else {
-                    xray.topWarnings.forEach { warn ->
-                        val isHigh = warn.severity.equals("error", ignoreCase = true) ||
-                            warn.severity.equals("high", ignoreCase = true)
-                        val warnColor = if (isHigh) colors.statusDanger else colors.statusWarn
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.Top,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.WarningAmber,
-                                contentDescription = null,
-                                tint = warnColor,
+            // Goals
+            item {
+                SectionCard(
+                    title = stringResource(R.string.plan_goals_section),
+                    trailing = {
+                        IconButton(onClick = { showAddGoalDialog = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent)
+                        }
+                    },
+                ) {
+                    if (state.goals.isEmpty()) {
+                        Text(
+                            text = "No goals yet. Tap + to create a financial target.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    } else {
+                        state.goals.forEachIndexed { idx, goal ->
+                            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(goal.name, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                                    Text(goal.targetDate, style = GildstepType.tabularLabel, color = colors.inkMuted)
+                                }
+                                MaskedAmountText(
+                                    amountMinor = goal.targetAmountMinor,
+                                    currency = goal.currency,
+                                    privacyMasked = privacyMasked,
+                                    style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // DCA Plans
+            item {
+                SectionCard(title = stringResource(R.string.plan_dca_section)) {
+                    if (state.dcaPlans.isEmpty()) {
+                        Text(
+                            text = "No recurring investment plans configured.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    } else {
+                        state.dcaPlans.forEach { plan ->
+                            Row(
                                 modifier = Modifier
-                                    .padding(top = 2.dp)
-                                    .size(16.dp),
-                            )
-                            Text(
-                                text = warn.title,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
-                            )
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("${plan.frequency} · Next ${plan.nextRunDate}", color = colors.inkPrimary)
+                                MaskedAmountText(
+                                    amountMinor = plan.amountMinor,
+                                    currency = plan.currency,
+                                    privacyMasked = privacyMasked,
+                                    style = GildstepType.tableNumber,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Obligations
+            item {
+                SectionCard(title = stringResource(R.string.plan_obligations_section)) {
+                    if (state.obligations.isEmpty()) {
+                        Text(
+                            text = "No recurring bills or obligations added.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    } else {
+                        state.obligations.forEach { ob ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text("${ob.name} (Day ${ob.dayOfMonth})", color = colors.inkPrimary)
+                                MaskedAmountText(
+                                    amountMinor = ob.amountMinor,
+                                    currency = ob.currency,
+                                    privacyMasked = privacyMasked,
+                                    style = GildstepType.tableNumber,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Rebalance Targets (`rebalance_targets`)
+            item {
+                SectionCard(title = stringResource(R.string.plan_rebalance_section)) {
+                    if (state.rebalanceTargets.isEmpty()) {
+                        Text(
+                            text = "Set an asset-class target allocation to track portfolio drift.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.saveRebalanceTarget(
+                                    """{"equity_cn":3500,"equity_us":3500,"fixed_income":2000,"cash":1000}""",
+                                    driftThresholdBps = 500,
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Text("Apply Balanced 70/30 Template")
+                        }
+                    } else {
+                        state.rebalanceTargets.forEach { target ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${target.templateName ?: "Custom"} (${target.targetLevel})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(
+                                        text = target.targetWeightsJson,
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                                StatusPill(
+                                    text = "±${target.driftThresholdBps / 100}%",
+                                    color = colors.accent,
+                                    backgroundColor = colors.accentSoft,
+                                )
+                            }
                         }
                     }
                 }
             }
         }
     }
-}
 
-@Composable
-private fun ResearchBriefsSectionCard(
-    briefs: List<MobileProjectionResearchBriefItem>,
-) {
-    val colors = GildstepThemeTokens.colors
-    SectionCard(
-        modifier = Modifier.testTag("card_research_briefs"),
-        title = stringResource(R.string.plan_research_title),
-    ) {
-        // Explicit reference-only disclaimer
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
-                .background(colors.elevated)
-                .border(1.dp, colors.border, RoundedCornerShape(10.dp))
-                .padding(10.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Info,
-                contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier
-                    .padding(top = 1.dp)
-                    .size(16.dp),
-            )
-            Text(
-                text = stringResource(R.string.plan_research_disclaimer),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.inkMuted,
-            )
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
-
-        if (briefs.isEmpty()) {
-            Text(
-                text = stringResource(R.string.plan_research_empty),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkMuted,
-            )
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                briefs.forEach { brief ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.elevated.copy(alpha = 0.65f))
-                            .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-                            .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (!brief.symbol.isNullOrBlank()) {
-                                    StatusPill(
-                                        text = brief.symbol,
-                                        color = colors.accent,
-                                        backgroundColor = colors.accentSoft,
-                                    )
-                                }
-                                brief.stance?.let { stance ->
-                                    val (labelRes, stColor, stBg) = when (stance.lowercase()) {
-                                        "constructive", "bullish" -> Triple(
-                                            R.string.stance_constructive,
-                                            colors.statusOk,
-                                            colors.statusOkSoft,
-                                        )
-
-                                        "cautious", "defensive", "bearish" -> Triple(
-                                            R.string.stance_cautious,
-                                            colors.statusWarn,
-                                            colors.statusWarnSoft,
-                                        )
-
-                                        else -> Triple(
-                                            R.string.stance_neutral,
-                                            colors.inkSecondary,
-                                            colors.subtle,
-                                        )
-                                    }
-                                    StatusPill(
-                                        text = stringResource(labelRes),
-                                        color = stColor,
-                                        backgroundColor = stBg,
-                                    )
-                                }
-                            }
-                            Text(
-                                text = brief.createdAt.take(10),
-                                style = GildstepType.tabularLabel,
-                                color = colors.inkMuted,
-                            )
-                        }
-
-                        Text(
-                            text = brief.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.inkPrimary,
-                        )
-                        Text(
-                            text = brief.summary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkSecondary,
-                        )
-                    }
+    if (showAddGoalDialog) {
+        AlertDialog(
+            onDismissRequest = { showAddGoalDialog = false },
+            containerColor = colors.card,
+            title = { Text(stringResource(R.string.plan_goals_section), color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = goalName,
+                        onValueChange = { goalName = it },
+                        label = { Text("Goal Name") },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = goalAmount,
+                        onValueChange = { goalAmount = it },
+                        label = { Text(stringResource(R.string.field_amount)) },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = goalDate,
+                        onValueChange = { goalDate = it },
+                        label = { Text(stringResource(R.string.field_date)) },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
                 }
-            }
-        }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val parsed = MoneyMath.parseMinorUnits(goalAmount, state.baseCurrency)
+                        if (goalName.isNotBlank() && parsed is MoneyParseResult.Ok && parsed.value > 0L) {
+                            viewModel.createGoal(
+                                name = goalName,
+                                category = "general",
+                                targetMinor = parsed.value,
+                                currency = state.baseCurrency,
+                                targetDate = goalDate.trim(),
+                            )
+                            goalName = ""
+                            goalAmount = ""
+                            showAddGoalDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddGoalDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
     }
 }

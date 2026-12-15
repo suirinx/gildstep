@@ -89,6 +89,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = false
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
@@ -96,6 +99,9 @@ android {
     }
 
     testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
         managedDevices {
             localDevices {
                 create("pixel6Api35") {
@@ -141,12 +147,13 @@ dependencies {
     implementation(libs.androidx.documentfile)
     implementation(libs.androidx.biometric)
 
-    // Zero-GMS CameraX + ZXing QR scanner dependencies (ready for Wave 2 UI)
+    // Zero-GMS CameraX + ZXing QR scanner + bundled zero-GMS Chinese/English OCR
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.androidx.camera.view)
     implementation(libs.zxing.core)
+    implementation(libs.mlkit.text.recognition.chinese)
 
     // Jetpack Glance App Widgets + WorkManager background sync/reminders
     implementation(libs.androidx.glance.appwidget)
@@ -157,6 +164,8 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 
     testImplementation(libs.junit)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.test.core)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
 

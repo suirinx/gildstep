@@ -1,0 +1,299 @@
+package io.github.suirinx.gildstep.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Restore
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
+import io.github.suirinx.gildstep.data.database.VaultBootState
+import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+import java.io.File
+import java.util.UUID
+import kotlinx.coroutines.launch
+
+/**
+ * Strict Fail-Closed Read-Only Recovery Screen (Spec §4.2 & Review Focus #1):
+ * - Preserves original DB, `-wal`, `-shm`, and any unrecognized ledger traces untouched
+ * - Provides Export Diagnostic Copy, Restore from Backup, and 2-step checkbox-confirmed Archive & Start Fresh
+ * - NEVER silently wipes data or opens first-run onboarding automatically
+ */
+@Composable
+fun RecoveryScreen(
+    corruptedState: VaultBootState.CorruptedReadOnly,
+    recoveryGuard: CorruptionRecoveryGuard,
+    onRecoveredOrReset: () -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var statusNotice by rememberSaveable { mutableStateOf<String?>(null) }
+    var showArchiveConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var confirmChecked by rememberSaveable { mutableStateOf(false) }
+
+    val restorePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val tmp = File(context.cacheDir, "recovery-restore-${UUID.randomUUID()}.db")
+            try {
+                context.contentResolver.openInputStream(uri)?.use { input ->
+                    tmp.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("Cannot read selected backup")
+                recoveryGuard.restoreFromVerifiedStagingFile(tmp)
+                onRecoveredOrReset()
+            } catch (e: Exception) {
+                statusNotice = e.message ?: "Restore verification failed"
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("screen_recovery"),
+        color = colors.canvas,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(CircleShape)
+                        .background(colors.statusWarnSoft)
+                        .border(1.dp, colors.statusWarn.copy(alpha = 0.5f), CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        contentDescription = null,
+                        tint = colors.statusWarn,
+                        modifier = Modifier.size(28.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = stringResource(R.string.recovery_title),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = colors.inkPrimary,
+                    )
+                    Text(
+                        text = corruptedState.reasonCode,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.statusWarn,
+                    )
+                }
+            }
+
+            SectionCard(
+                containerColor = colors.statusWarnSoft,
+                borderColor = colors.statusWarn.copy(alpha = 0.45f),
+            ) {
+                Text(
+                    text = stringResource(R.string.recovery_subtitle),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.inkPrimary,
+                )
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = stringResource(
+                        R.string.recovery_detected_files,
+                        corruptedState.detectedFiles.joinToString(", "),
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = corruptedState.detailMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkMuted,
+                )
+            }
+
+            Button(
+                onClick = {
+                    scope.launch {
+                        runCatching {
+                            val exportDir = File(context.filesDir, "diagnostics/export-${System.currentTimeMillis()}")
+                            val files = recoveryGuard.exportDiagnosticCopy(exportDir)
+                            "Exported ${files.size} diagnostic file(s) to ${exportDir.name}"
+                        }.onSuccess { msg -> statusNotice = msg }
+                            .onFailure { err -> statusNotice = err.message }
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .testTag("btn_recovery_export"),
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = colors.accent,
+                    contentColor = colors.onAccent,
+                ),
+            ) {
+                Icon(Icons.Rounded.Download, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(R.string.recovery_export_btn))
+            }
+
+            OutlinedButton(
+                onClick = { restorePicker.launch(arrayOf("*/*")) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .testTag("btn_recovery_restore"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, colors.accentBorder),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+            ) {
+                Icon(Icons.Rounded.Restore, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(R.string.recovery_restore_btn))
+            }
+
+            OutlinedButton(
+                onClick = {
+                    confirmChecked = false
+                    showArchiveConfirmDialog = true
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+                    .testTag("btn_recovery_archive_reset"),
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.6f)),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
+            ) {
+                Icon(Icons.Rounded.Archive, contentDescription = null)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = stringResource(R.string.recovery_archive_reset_btn))
+            }
+
+            statusNotice?.let { notice ->
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.elevated,
+                    border = BorderStroke(1.dp, colors.border),
+                ) {
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkPrimary,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+        }
+    }
+
+    if (showArchiveConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showArchiveConfirmDialog = false },
+            containerColor = colors.card,
+            title = { Text(stringResource(R.string.recovery_confirm_title), color = colors.inkPrimary) },
+            text = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Checkbox(
+                        checked = confirmChecked,
+                        onCheckedChange = { confirmChecked = it },
+                    )
+                    Text(
+                        text = stringResource(R.string.recovery_confirm_checkbox),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showArchiveConfirmDialog = false
+                        scope.launch {
+                            recoveryGuard.archiveCorruptedAndStartFresh()
+                            onRecoveredOrReset()
+                        }
+                    },
+                    enabled = confirmChecked,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.statusDanger,
+                        contentColor = colors.onAccent,
+                    ),
+                ) {
+                    Text(stringResource(R.string.action_confirm))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showArchiveConfirmDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+}

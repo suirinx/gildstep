@@ -1,8 +1,8 @@
 package io.github.suirinx.gildstep.domain
 
-import io.github.suirinx.gildstep.model.MobileSyncConstants
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import java.math.BigDecimal
-import java.math.RoundingMode
 import java.time.LocalDate
 
 data class ParsedNlDraft(
@@ -25,20 +25,22 @@ data class ParsedNlDraft(
 
 /**
  * 100% offline deterministic Chinese + English single-sentence bookkeeping parser.
- * Zero network calls, zero LLM calls, exact BigDecimal fixed-point arithmetic.
+ * Uses canonical `MoneyMath` scales (`PRICE_SCALE = 1e6`, `QTY_SCALE = 1e8`, JPY/KRW 0-decimal)
+ * and recognizes BSE `920xxx`/`8xxxxx`/`43xxxx` codes as `CN_A`.
  */
 object NlBookkeepingParser {
 
     private val ISO_DATE_RE = Regex("(\\d{4})[-/](\\d{1,2})[-/](\\d{1,2})")
-    private val FEE_RE = Regex("(?:手续费|佣金|费用|fee|commission)\\s*[:：]?\\s*(?:USD|CNY|HKD|EUR|HK\\$|US\\$|\\$|¥|￥)?\\s*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
-    private val TAX_RE = Regex("(?:印花税|税费|税|tax)\\s*[:：]?\\s*(?:USD|CNY|HKD|EUR|HK\\$|US\\$|\\$|¥|￥)?\\s*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
-    private val PRICE_RE = Regex("(?:价格|单价|均价|成交价|每股|at|@|price)\\s*[:：]?\\s*(?:USD|CNY|HKD|EUR|HK\\$|US\\$|\\$|¥|￥)?\\s*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+    private val FEE_RE = Regex("(?:手续费|佣金|费用|fee|commission)\\s*[:：]?\\s*(?:USD|CNY|HKD|EUR|JPY|KRW|HK\\$|US\\$|\\$|¥|￥|₩)?\\s*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+    private val TAX_RE = Regex("(?:印花税|税费|税|tax)\\s*[:：]?\\s*(?:USD|CNY|HKD|EUR|JPY|KRW|HK\\$|US\\$|\\$|¥|￥|₩)?\\s*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
+    private val PRICE_RE = Regex("(?:价格|单价|均价|成交价|每股|at|@|price)\\s*[:：]?\\s*(?:USD|CNY|HKD|EUR|JPY|KRW|HK\\$|US\\$|\\$|¥|￥|₩)?\\s*(\\d+(?:\\.\\d+)?)", RegexOption.IGNORE_CASE)
     private val QTY_UNIT_RE = Regex("(\\d+(?:\\.\\d+)?)\\s*(?:股|份|手|张|克|盎司|shares?|shs?|units?)", RegexOption.IGNORE_CASE)
     private val ACTION_QTY_RE = Regex("(?:买入|买进|加仓|建仓|定投|卖出|减仓|清仓|buy|bought|sell|sold)\\s+(\\d+(?:\\.\\d+)?)(?=\\s+[A-Za-z0-9]{2,6}\\b)", RegexOption.IGNORE_CASE)
-    private val CN_CODE_RE = Regex("(?<![0-9.])((?:51|52|56|58|15|16|60|68|00|30)\\d{4})(?![0-9.])")
+    private val CN_CODE_RE = Regex("(?<![0-9.])((?:51|52|56|58|15|16|60|68|00|30|920\\d|83|87|43)\\d{3,4})(?![0-9.])")
+    private val CN_EXACT6_RE = Regex("(?<![0-9.])((?:51|52|56|58|15|16|60|68|00|30|92|83|87|43)\\d{4})(?![0-9.])")
     private val HK_CODE_RE = Regex("(?<![0-9.])(0\\d{4})(?![0-9.])")
     private val US_TICKER_RE = Regex("\\b([A-Z]{1,5})\\b")
-    private val AMOUNT_TOKEN_RE = Regex("(?:USD|CNY|RMB|HKD|EUR|GBP|JPY|SGD|KRW|HK\\$|US\\$|\\$|¥|￥)?\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(?:万|元|块|美元|美金|港币|港元|人民币|欧元|USD|CNY|RMB|HKD|EUR)?", RegexOption.IGNORE_CASE)
+    private val AMOUNT_TOKEN_RE = Regex("(?:USD|CNY|RMB|HKD|EUR|GBP|JPY|SGD|KRW|HK\\$|US\\$|\\$|¥|￥|₩)?\\s*(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\s*(?:万|元|块|美元|美金|港币|港元|人民币|欧元|日元|韩元|USD|CNY|RMB|HKD|EUR|JPY|KRW)?", RegexOption.IGNORE_CASE)
 
     private val NON_TICKER_WORDS = setOf(
         "BUY", "SELL", "SOLD", "AT", "FOR", "FEE", "TAX", "USD", "CNY", "RMB", "HKD", "EUR",
@@ -65,11 +67,8 @@ object NlBookkeepingParser {
 
         val lower = raw.lowercase()
         val eventDate = extractDate(raw, today)
-
-        // 1. Determine intent & eventType
         val (draftKind, eventType) = classifyIntent(raw, lower)
 
-        // Pure journal note fast path
         if (draftKind == "journal_note_draft") {
             val cleanedNote = raw
                 .replace(Regex("^(?:复盘|笔记|日记|随笔|note|journal)\\s*[:：]?\\s*", RegexOption.IGNORE_CASE), "")
@@ -89,7 +88,6 @@ object NlBookkeepingParser {
             )
         }
 
-        // 2. Strip date & fee/tax segments before scanning symbol/quantity/amount to avoid false matches
         var working = raw
         val feeVal = FEE_RE.find(working)?.let { m ->
             working = working.replaceRange(m.range, " ")
@@ -109,7 +107,6 @@ object NlBookkeepingParser {
 
         val currency = extractCurrency(raw, market, defaultCurrency)
 
-        // Remove matched symbol from working text so numeric codes like 510300 or 00700 aren't parsed as amounts
         var amountScanText = working
         if (symbol != null) {
             amountScanText = amountScanText.replaceFirst(symbol, " ")
@@ -134,18 +131,26 @@ object NlBookkeepingParser {
             }
         }
 
+        val qtyScaled = quantity?.let { (MoneyMath.parseScaledQty(it.toPlainString()) as? MoneyParseResult.Ok)?.value }
+        val priceScaled = unitPrice?.let { (MoneyMath.parseScaledPrice(it.toPlainString()) as? MoneyParseResult.Ok)?.value }
+
         val explicitAmount = extractPrimaryAmount(amountScanText)
         val computedMinor = when {
-            (eventType == "BUY" || eventType == "SELL") && quantity != null && unitPrice != null ->
-                toMinor(quantity.multiply(unitPrice))
-            explicitAmount != null -> toMinor(explicitAmount)
+            (eventType == "BUY" || eventType == "SELL") && qtyScaled != null && priceScaled != null ->
+                MoneyMath.calcGrossMinor(qtyScaled, priceScaled, currency)
+
+            explicitAmount != null ->
+                (MoneyMath.parseMinorUnits(explicitAmount.toPlainString(), currency) as? MoneyParseResult.Ok)?.value ?: 0L
+
             else -> 0L
         }
 
-        val feeMinor = feeVal?.let(::toMinor) ?: 0L
-        val taxMinor = taxVal?.let(::toMinor) ?: 0L
-        val qtyScaled = quantity?.let(::toScaled)
-        val priceScaled = unitPrice?.let(::toScaled)
+        val feeMinor = feeVal?.let {
+            (MoneyMath.parseMinorUnits(it.toPlainString(), currency) as? MoneyParseResult.Ok)?.value
+        } ?: 0L
+        val taxMinor = taxVal?.let {
+            (MoneyMath.parseMinorUnits(it.toPlainString(), currency) as? MoneyParseResult.Ok)?.value
+        } ?: 0L
 
         val confidence = computeConfidence(
             draftKind = draftKind,
@@ -176,7 +181,6 @@ object NlBookkeepingParser {
     }
 
     private fun classifyIntent(raw: String, lower: String): Pair<String, String> {
-        // Explicit note prefix wins first
         if (Regex("^(?:复盘|笔记|日记|随笔|note|journal)\\b", RegexOption.IGNORE_CASE).containsMatchIn(raw) ||
             raw.startsWith("复盘") || raw.startsWith("笔记")
         ) {
@@ -186,7 +190,7 @@ object NlBookkeepingParser {
             containsAny(lower, "卖出", "减仓", "清仓", "sell", "sold") -> "transaction_draft" to "SELL"
             containsAny(lower, "买入", "买进", "加仓", "建仓", "定投", "buy", "bought") -> "transaction_draft" to "BUY"
             containsAny(lower, "分红", "股息", "派息", "dividend") -> "transaction_draft" to "DIVIDEND"
-            containsAny(lower, "利息", "派息", "interest") -> "transaction_draft" to "INTEREST"
+            containsAny(lower, "利息", "interest") -> "transaction_draft" to "INTEREST"
             containsAny(lower, "转出", "取现", "提现", "取出", "withdraw", "withdrawal") -> "cash_flow_draft" to "WITHDRAW"
             containsAny(lower, "转入", "存入", "入金", "充值", "deposit") -> "cash_flow_draft" to "DEPOSIT"
             containsAny(lower, "复盘", "笔记", "note", "journal") -> "journal_note_draft" to "NOTE"
@@ -200,11 +204,7 @@ object NlBookkeepingParser {
             val mo = m.groupValues[2].toIntOrNull()
             val d = m.groupValues[3].toIntOrNull()
             if (y != null && mo != null && d != null) {
-                try {
-                    return LocalDate.of(y, mo, d).toString()
-                } catch (_: Exception) {
-                    // fall through
-                }
+                runCatching { return LocalDate.of(y, mo, d).toString() }
             }
         }
         val lower = raw.lowercase()
@@ -216,7 +216,7 @@ object NlBookkeepingParser {
     }
 
     private fun extractSymbolAndMarket(text: String): Pair<String?, String?> {
-        CN_CODE_RE.find(text)?.let { m ->
+        CN_EXACT6_RE.find(text)?.let { m ->
             val code = m.groupValues[1]
             val market = when {
                 code.startsWith("51") || code.startsWith("52") || code.startsWith("56") ||
@@ -246,7 +246,7 @@ object NlBookkeepingParser {
             raw.contains("英镑") || lower.contains("gbp") || raw.contains('£') -> "GBP"
             raw.contains("日元") || lower.contains("jpy") -> "JPY"
             raw.contains("新元") || raw.contains("坡币") || lower.contains("sgd") -> "SGD"
-            raw.contains("韩元") || lower.contains("krw") -> "KRW"
+            raw.contains("韩元") || lower.contains("krw") || raw.contains('₩') -> "KRW"
             raw.contains("人民币") || raw.contains("元") || raw.contains("块") || lower.contains("cny") || lower.contains("rmb") || raw.contains('¥') || raw.contains('￥') -> "CNY"
             market == "US" -> "USD"
             market == "HK" -> "HKD"
@@ -258,12 +258,12 @@ object NlBookkeepingParser {
     private fun extractPrimaryAmount(text: String): BigDecimal? {
         val matches = AMOUNT_TOKEN_RE.findAll(text).toList()
         if (matches.isEmpty()) return null
-        // Prefer match with currency or unit marker, else take the first positive number
         val prioritized = matches.firstOrNull { m ->
             val v = m.value.lowercase()
             v.contains("万") || v.contains("元") || v.contains("块") || v.contains("$") ||
-                v.contains("¥") || v.contains("￥") || v.contains("usd") || v.contains("cny") ||
-                v.contains("hkd") || v.contains("美元") || v.contains("港币") || v.contains("人民币")
+                v.contains("¥") || v.contains("￥") || v.contains("₩") || v.contains("usd") ||
+                v.contains("cny") || v.contains("hkd") || v.contains("jpy") || v.contains("krw") ||
+                v.contains("美元") || v.contains("港币") || v.contains("人民币") || v.contains("日元") || v.contains("韩元")
         } ?: matches.first()
 
         val num = parseDecimal(prioritized.groupValues[1]) ?: return null
@@ -275,14 +275,6 @@ object NlBookkeepingParser {
     } catch (_: Exception) {
         null
     }
-
-    private fun toMinor(value: BigDecimal): Long =
-        value.multiply(BigDecimal(100)).setScale(0, RoundingMode.HALF_UP).longValueExact()
-
-    private fun toScaled(value: BigDecimal): Long =
-        value.multiply(BigDecimal(MobileSyncConstants.SCALE_QTY_PRICE))
-            .setScale(0, RoundingMode.HALF_UP)
-            .longValueExact()
 
     private fun computeConfidence(
         draftKind: String,

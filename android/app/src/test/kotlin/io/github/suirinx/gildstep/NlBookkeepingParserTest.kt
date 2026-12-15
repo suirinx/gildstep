@@ -12,7 +12,7 @@ class NlBookkeepingParserTest {
     private val fixedToday = LocalDate.of(2026, 12, 15)
 
     @Test
-    fun parsesChineseBuyWithSymbolQuantityPriceAndFee() {
+    fun parsesChineseBuyWithSymbolQuantityPriceAndFeeAt1e6PriceScale() {
         val res = NlBookkeepingParser.parse(
             input = "今天买入 1000 股 510300 价格 4.02 手续费 5 元",
             today = fixedToday,
@@ -23,12 +23,33 @@ class NlBookkeepingParserTest {
         assertEquals("CN_ETF", res.market)
         assertEquals("CNY", res.currency)
         assertEquals(1_000L * 100_000_000L, res.quantityScaled)
-        assertEquals(402_000_000L, res.unitPriceScaled)
+        // P0-01 fixed: PRICE_SCALE = 1e6 -> 4.02 * 1e6 = 4_020_000L
+        assertEquals(4_020_000L, res.unitPriceScaled)
         assertEquals(402_000L, res.amountMinor)
         assertEquals(500L, res.feeMinor)
         assertEquals(0L, res.taxMinor)
         assertEquals("2026-12-15", res.eventDate)
         assertTrue(res.confidence >= 0.9f)
+    }
+
+    @Test
+    fun parsesBse920xxxAndJpyZeroDecimalAccurately() {
+        val bse = NlBookkeepingParser.parse(
+            input = "今天买入 100 股 920001 价格 12.34 元",
+            today = fixedToday,
+        )
+        assertEquals("920001", bse.symbol)
+        assertEquals("CN_A", bse.market)
+        assertEquals(12_340_000L, bse.unitPriceScaled)
+        assertEquals(123_400L, bse.amountMinor)
+
+        val jpy = NlBookkeepingParser.parse(
+            input = "Buy 100 shares 7203.T at 2543 JPY",
+            today = fixedToday,
+        )
+        assertEquals("JPY", jpy.currency)
+        assertEquals(2_543_000_000L, jpy.unitPriceScaled)
+        assertEquals(254_300L, jpy.amountMinor)
     }
 
     @Test
@@ -43,7 +64,7 @@ class NlBookkeepingParserTest {
         assertEquals("HK", res.market)
         assertEquals("HKD", res.currency)
         assertEquals(200L * 100_000_000L, res.quantityScaled)
-        assertEquals(41_250_000_000L, res.unitPriceScaled)
+        assertEquals(412_500_000L, res.unitPriceScaled)
         assertEquals(8_250_000L, res.amountMinor)
         assertEquals(1_800L, res.feeMinor)
         assertEquals(8_250L, res.taxMinor)
@@ -62,7 +83,7 @@ class NlBookkeepingParserTest {
         assertEquals("US", buy.market)
         assertEquals("USD", buy.currency)
         assertEquals(10L * 100_000_000L, buy.quantityScaled)
-        assertEquals(52_040_000_000L, buy.unitPriceScaled)
+        assertEquals(520_400_000L, buy.unitPriceScaled)
         assertEquals(520_400L, buy.amountMinor)
         assertEquals(150L, buy.feeMinor)
 
@@ -76,7 +97,7 @@ class NlBookkeepingParserTest {
         assertEquals("US", sell.market)
         assertEquals("USD", sell.currency)
         assertEquals(5L * 100_000_000L, sell.quantityScaled)
-        assertEquals(43_000_000_000L, sell.unitPriceScaled)
+        assertEquals(430_000_000L, sell.unitPriceScaled)
         assertEquals(215_000L, sell.amountMinor)
         assertEquals(250L, sell.taxMinor)
         assertEquals("2026-12-14", sell.eventDate)

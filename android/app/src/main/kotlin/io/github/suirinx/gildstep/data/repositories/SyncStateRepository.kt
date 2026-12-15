@@ -1,0 +1,240 @@
+package io.github.suirinx.gildstep.data.repositories
+
+import android.content.ContentValues
+import android.database.sqlite.SQLiteDatabase
+import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
+import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
+import io.github.suirinx.gildstep.model.SyncConflictRecord
+import io.github.suirinx.gildstep.model.SyncCursorRecord
+import io.github.suirinx.gildstep.model.SyncTransportConfigRecord
+import io.github.suirinx.gildstep.model.TrustedDeviceRecord
+import java.time.Instant
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+/**
+ * Typed repository for Operation Log v1 sync tables:
+ * `sync_outbox`, `sync_inbox`, 5-state `sync_cursors`, bucket-scoped `sync_conflicts`,
+ * `trusted_devices`, `vault_key_ring`, and `sync_transport_configs`.
+ */
+class SyncStateRepository(
+    private val dbHelper: GildstepLedgerDbHelper,
+    private val recoveryGuard: CorruptionRecoveryGuard,
+    private val onMutated: () -> Unit = {},
+) {
+    suspend fun countPendingOutbox(): Int = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM sync_outbox WHERE state IN ('queued', 'failed')",
+            null,
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    suspend fun upsertCursor(cursor: SyncCursorRecord) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cv = ContentValues().apply {
+            put("transport_id", cursor.transportId)
+            put("remote_actor_id", cursor.remoteActorId)
+            put("remote_actor_epoch", cursor.remoteActorEpoch)
+            put("received_seq", cursor.receivedSeq)
+            put("validated_seq", cursor.validatedSeq)
+            put("applied_seq", cursor.appliedSeq)
+            put("pending_count", cursor.pendingCount)
+            put("acknowledged_seq", cursor.acknowledgedSeq)
+            put("remote_change_token", cursor.remoteChangeToken)
+            put("last_checkpoint_id", cursor.lastCheckpointId)
+            put("last_checkpoint_acked_at", cursor.lastCheckpointAckedAt)
+            put("updated_at", cursor.updatedAt)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict("sync_cursors", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        onMutated()
+    }
+
+    suspend fun listCursors(): List<SyncCursorRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<SyncCursorRecord>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT transport_id, remote_actor_id, remote_actor_epoch, received_seq, validated_seq, applied_seq, pending_count, acknowledged_seq, remote_change_token, last_checkpoint_id, last_checkpoint_acked_at, updated_at FROM sync_cursors",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += SyncCursorRecord(
+                    transportId = c.getString(0),
+                    remoteActorId = c.getString(1),
+                    remoteActorEpoch = c.getInt(2),
+                    receivedSeq = c.getLong(3),
+                    validatedSeq = c.getLong(4),
+                    appliedSeq = c.getLong(5),
+                    pendingCount = c.getInt(6),
+                    acknowledgedSeq = c.getLong(7),
+                    remoteChangeToken = if (c.isNull(8)) null else c.getString(8),
+                    lastCheckpointId = if (c.isNull(9)) null else c.getString(9),
+                    lastCheckpointAckedAt = if (c.isNull(10)) null else c.getString(10),
+                    updatedAt = c.getString(11),
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun upsertConflict(conflict: SyncConflictRecord) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cv = ContentValues().apply {
+            put("conflict_id", conflict.conflictId)
+            put("conflict_kind", conflict.conflictKind)
+            put("bucket_type", conflict.bucketType)
+            put("bucket_key", conflict.bucketKey)
+            put("entity_type", conflict.entityType)
+            put("entity_id", conflict.entityId)
+            put("account_id", conflict.accountId)
+            put("instrument_id", conflict.instrumentId)
+            put("currency", conflict.currency)
+            put("baseline_op_id", conflict.baselineOpId)
+            put("conflicting_op_ids_json", conflict.conflictingOpIdsJson)
+            put("details_json", conflict.detailsJson)
+            put("local_committed_impacted", if (conflict.localCommittedImpacted) 1 else 0)
+            put("status", conflict.status)
+            put("resolution_op_id", conflict.resolutionOpId)
+            put("resolved_decision_json", conflict.resolvedDecisionJson)
+            put("detected_at", conflict.detectedAt)
+            put("resolved_at", conflict.resolvedAt)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict("sync_conflicts", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        onMutated()
+    }
+
+    suspend fun listOpenConflicts(): List<SyncConflictRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<SyncConflictRecord>()
+        dbHelper.readableDatabase.rawQuery(
+            """
+            SELECT conflict_id, conflict_kind, bucket_type, bucket_key, entity_type, entity_id,
+                   account_id, instrument_id, currency, baseline_op_id, conflicting_op_ids_json,
+                   details_json, local_committed_impacted, status, resolution_op_id,
+                   resolved_decision_json, detected_at, resolved_at
+            FROM sync_conflicts
+            WHERE status IN ('open', 'escalated')
+            ORDER BY detected_at DESC
+            """.trimIndent(),
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += SyncConflictRecord(
+                    conflictId = c.getString(0),
+                    conflictKind = c.getString(1),
+                    bucketType = c.getString(2),
+                    bucketKey = c.getString(3),
+                    entityType = if (c.isNull(4)) null else c.getString(4),
+                    entityId = if (c.isNull(5)) null else c.getString(5),
+                    accountId = if (c.isNull(6)) null else c.getString(6),
+                    instrumentId = if (c.isNull(7)) null else c.getString(7),
+                    currency = if (c.isNull(8)) null else c.getString(8),
+                    baselineOpId = if (c.isNull(9)) null else c.getString(9),
+                    conflictingOpIdsJson = c.getString(10),
+                    detailsJson = c.getString(11),
+                    localCommittedImpacted = c.getInt(12) == 1,
+                    status = c.getString(13),
+                    resolutionOpId = if (c.isNull(14)) null else c.getString(14),
+                    resolvedDecisionJson = if (c.isNull(15)) null else c.getString(15),
+                    detectedAt = c.getString(16),
+                    resolvedAt = if (c.isNull(17)) null else c.getString(17),
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun resolveConflict(conflictId: String, decisionJson: String, resolutionOpId: String) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val now = Instant.now().toString()
+        val cv = ContentValues().apply {
+            put("status", "resolved")
+            put("resolution_op_id", resolutionOpId)
+            put("resolved_decision_json", decisionJson)
+            put("resolved_at", now)
+        }
+        dbHelper.writableDatabase.update("sync_conflicts", cv, "conflict_id = ?", arrayOf(conflictId))
+        onMutated()
+    }
+
+    suspend fun upsertTrustedDevice(device: TrustedDeviceRecord) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cv = ContentValues().apply {
+            put("device_id", device.deviceId)
+            put("ledger_id", device.ledgerId)
+            put("display_name", device.displayName)
+            put("platform", device.platform)
+            put("ed25519_public_key_b64", device.ed25519PublicKeyB64)
+            put("x25519_public_key_b64", device.x25519PublicKeyB64)
+            put("current_actor_epoch", device.currentActorEpoch)
+            put("min_key_epoch", device.minKeyEpoch)
+            put("max_key_epoch", device.maxKeyEpoch)
+            put("status", device.status)
+            put("paired_at", device.pairedAt)
+            put("last_seen_at", device.lastSeenAt)
+            put("revoked_at", device.revokedAt)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict("trusted_devices", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        onMutated()
+    }
+
+    suspend fun listTrustedDevices(): List<TrustedDeviceRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<TrustedDeviceRecord>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT device_id, ledger_id, display_name, platform, ed25519_public_key_b64, x25519_public_key_b64, current_actor_epoch, min_key_epoch, max_key_epoch, status, paired_at, last_seen_at, revoked_at FROM trusted_devices ORDER BY paired_at DESC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += TrustedDeviceRecord(
+                    deviceId = c.getString(0),
+                    ledgerId = c.getString(1),
+                    displayName = c.getString(2),
+                    platform = c.getString(3),
+                    ed25519PublicKeyB64 = c.getString(4),
+                    x25519PublicKeyB64 = c.getString(5),
+                    currentActorEpoch = c.getInt(6),
+                    minKeyEpoch = c.getInt(7),
+                    maxKeyEpoch = c.getInt(8),
+                    status = c.getString(9),
+                    pairedAt = c.getString(10),
+                    lastSeenAt = if (c.isNull(11)) null else c.getString(11),
+                    revokedAt = if (c.isNull(12)) null else c.getString(12),
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun upsertTransportConfig(config: SyncTransportConfigRecord) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cv = ContentValues().apply {
+            put("transport_id", config.transportId)
+            put("enabled", if (config.enabled) 1 else 0)
+            put("config_json", config.configJson)
+            put("last_sync_at", config.lastSyncAt)
+            put("last_status", config.lastStatus)
+            put("last_error_code", config.lastErrorCode)
+            put("updated_at", config.updatedAt)
+        }
+        dbHelper.writableDatabase.insertWithOnConflict("sync_transport_configs", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        onMutated()
+    }
+
+    suspend fun listTransportConfigs(): List<SyncTransportConfigRecord> = withContext(Dispatchers.IO) {
+        val out = mutableListOf<SyncTransportConfigRecord>()
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT transport_id, enabled, config_json, last_sync_at, last_status, last_error_code, updated_at FROM sync_transport_configs",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                out += SyncTransportConfigRecord(
+                    transportId = c.getString(0),
+                    enabled = c.getInt(1) == 1,
+                    configJson = c.getString(2),
+                    lastSyncAt = if (c.isNull(3)) null else c.getString(3),
+                    lastStatus = c.getString(4),
+                    lastErrorCode = if (c.isNull(5)) null else c.getString(5),
+                    updatedAt = c.getString(6),
+                )
+            }
+        }
+        out
+    }
+}

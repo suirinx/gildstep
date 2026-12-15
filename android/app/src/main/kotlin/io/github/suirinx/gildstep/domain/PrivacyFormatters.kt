@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.domain
 
+import io.github.suirinx.gildstep.domain.money.MoneyMath
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.text.DecimalFormat
@@ -8,7 +9,7 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Pure deterministic monetary, quantity, price, and BPS formatters with strict
+ * Pure deterministic monetary, quantity (`1e8`), price (`1e6`), and BPS formatters with strict
  * zero-leak privacy masking (`privacyMasked == true` NEVER emits plaintext digits).
  */
 object PrivacyFormatters {
@@ -19,20 +20,10 @@ object PrivacyFormatters {
 
     private val US_SYMBOLS = DecimalFormatSymbols(Locale.US)
 
-    fun currencySymbol(currency: String): String = when (currency.uppercase()) {
-        "CNY" -> "¥"
-        "USD" -> "$"
-        "HKD" -> "HK$"
-        "EUR" -> "€"
-        "GBP" -> "£"
-        "JPY" -> "¥"
-        "SGD" -> "S$"
-        "KRW" -> "₩"
-        else -> "${currency.uppercase()} "
-    }
+    fun currencySymbol(currency: String): String = MoneyMath.currencySymbol(currency)
 
     /**
-     * Formats integer minor units (1/100th of currency unit) with exact BigDecimal arithmetic.
+     * Formats integer minor units respecting currency minor decimals (`0` for JPY/KRW, `2` for CNY/USD/HKD/EUR/GBP/SGD).
      * When [privacyMasked] is true, unconditionally returns [PRIVACY_MASK] with zero numeric leaks.
      */
     fun formatMinorCurrency(
@@ -44,21 +35,25 @@ object PrivacyFormatters {
         if (privacyMasked) return PRIVACY_MASK
         if (amountMinor == null) return PLACEHOLDER_EMPTY
 
+        val decimals = MoneyMath.currencyDecimals(currency)
         val sign = when {
             amountMinor < 0L -> "-"
             signed && amountMinor > 0L -> "+"
             else -> ""
         }
-        val absMinor = if (amountMinor == Long.MIN_VALUE) BigDecimal("92233720368547758.08")
-        else BigDecimal.valueOf(abs(amountMinor), 2)
+        val absMinor = if (amountMinor == Long.MIN_VALUE) {
+            BigDecimal(Long.MIN_VALUE).abs().movePointLeft(decimals)
+        } else {
+            BigDecimal.valueOf(abs(amountMinor), decimals)
+        }
 
-        val formatter = DecimalFormat("#,##0.00", US_SYMBOLS)
+        val pattern = if (decimals == 0) "#,##0" else "#,##0." + "0".repeat(decimals)
+        val formatter = DecimalFormat(pattern, US_SYMBOLS)
         return "$sign${currencySymbol(currency)}${formatter.format(absMinor)}"
     }
 
     /**
-     * Formats 1e8-scaled fixed-point share/unit quantities.
-     * When [privacyMasked] is true, unconditionally returns [PRIVACY_SHORT_MASK].
+     * Formats `1e8`-scaled fixed-point share/unit quantities.
      */
     fun formatQuantityScaled(
         quantityScaled: Long?,
@@ -66,15 +61,14 @@ object PrivacyFormatters {
     ): String {
         if (privacyMasked) return PRIVACY_SHORT_MASK
         if (quantityScaled == null) return PLACEHOLDER_EMPTY
-        val decimal = BigDecimal.valueOf(quantityScaled, 8).stripTrailingZeros()
+        val decimal = BigDecimal.valueOf(quantityScaled, MoneyMath.QTY_DECIMALS).stripTrailingZeros()
         val scale = decimal.scale().coerceIn(0, 4)
         val pattern = if (scale == 0) "#,##0" else "#,##0." + "#".repeat(scale)
         return DecimalFormat(pattern, US_SYMBOLS).format(decimal)
     }
 
     /**
-     * Formats 1e8-scaled fixed-point unit prices.
-     * Supports optional masking when [privacyMasked] is true.
+     * Formats `1e6`-scaled (`PRICE_SCALE`) fixed-point unit prices (fixes P0-01).
      */
     fun formatPriceScaled(
         priceScaled: Long?,
@@ -83,18 +77,18 @@ object PrivacyFormatters {
     ): String {
         if (privacyMasked) return PRIVACY_SHORT_MASK
         if (priceScaled == null) return PLACEHOLDER_EMPTY
-        val decimal = BigDecimal.valueOf(priceScaled, 8)
+        val decimal = BigDecimal.valueOf(priceScaled, MoneyMath.PRICE_DECIMALS)
         val trimmed = decimal.stripTrailingZeros()
-        val displayScale = trimmed.scale().coerceIn(2, 4)
-        val rounded = decimal.setScale(displayScale, RoundingMode.HALF_UP)
-        val pattern = "#,##0." + "0".repeat(displayScale)
+        val minDecimals = if (currency != null && MoneyMath.currencyDecimals(currency) == 0 && trimmed.scale() <= 0) 0 else 2
+        val displayScale = trimmed.scale().coerceIn(minDecimals, 6)
+        val rounded = decimal.setScale(displayScale, RoundingMode.HALF_EVEN)
+        val pattern = if (displayScale == 0) "#,##0" else "#,##0." + "0".repeat(displayScale)
         val prefix = if (currency != null) currencySymbol(currency) else ""
         return "$prefix${DecimalFormat(pattern, US_SYMBOLS).format(rounded)}"
     }
 
     /**
-     * Formats basis points (`100 bps = 1.00%`).
-     * Optionally masked when [maskPercentage] is enabled alongside [privacyMasked].
+     * Formats basis points (`100 bps = 1.00%`) with explicit `+`/`-` direction prefix for colorblind clarity.
      */
     fun formatReturnBps(
         bps: Int?,
@@ -113,9 +107,6 @@ object PrivacyFormatters {
         return "$sign${formatter.format(pct)}%"
     }
 
-    /**
-     * Formats arbitrary sensitive preview text (e.g. copy/export summary or draft amount input preview).
-     */
     fun maskSensitiveText(rawText: String, privacyMasked: Boolean): String =
         if (privacyMasked) PRIVACY_MASK else rawText
 }

@@ -1,130 +1,107 @@
 package io.github.suirinx.gildstep.widget
 
 import android.content.Context
-import io.github.suirinx.gildstep.crypto.AndroidKeystoreSecretCipher
-import io.github.suirinx.gildstep.model.AppMode
 import io.github.suirinx.gildstep.model.ColorConvention
-import io.github.suirinx.gildstep.model.MobileProjectionPayloadV1
-import io.github.suirinx.gildstep.viewmodel.GildstepUiState
+import io.github.suirinx.gildstep.model.VaultStateMode
 import java.io.File
 import java.io.FileOutputStream
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
+/**
+ * Strictly zero-demo, zero-plaintext status payload for [GildstepGlanceWidget].
+ *
+ * SECURITY REDLINE (Gate #26 & Spec §5.3 #6):
+ * NEVER stores monetary balances, holding names, symbols, account names, or sensitive memos
+ * on disk or in widget RemoteViews — guaranteeing zero leak of canary `8362517` across widgets
+ * and notifications.
+ */
 @Serializable
-data class WidgetPortfolioSnapshot(
-    val netWorthBaseMinor: Long,
-    val baseCurrency: String,
-    val dailyChangeRatioBps: Int? = null,
-    val asOfDate: String,
+data class WidgetSafeStatus(
+    val stateMode: VaultStateMode = VaultStateMode.EMPTY,
     val lastSyncedAt: String? = null,
-    val revision: Long = 0L,
-    val isDemo: Boolean = true,
+    val pendingOutboxCount: Int = 0,
+    val openConflictCount: Int = 0,
     val colorConvention: ColorConvention = ColorConvention.CN_RED_UP,
-    val pendingDraftCount: Int = 0,
+    val isDarkTheme: Boolean = true,
+    val updatedAt: String = "",
 )
 
-/**
- * Hardware-encrypted lightweight snapshot store for [GildstepGlanceWidget].
- * Ensures zero plaintext monetary digits ever sit in SharedPreferences or disk.
- */
 object WidgetSnapshotStore {
 
     private const val SNAPSHOT_DIR = "widget"
-    private const val SNAPSHOT_FILE = "widget-snapshot.enc"
+    private const val SNAPSHOT_FILE = "widget-status-safe.json"
 
     private val json = Json {
         encodeDefaults = true
         ignoreUnknownKeys = true
     }
 
-    fun saveFromUiState(context: Context, uiState: GildstepUiState) {
-        val base = uiState.portfolio.baseProjection
-        val snapshot = WidgetPortfolioSnapshot(
-            netWorthBaseMinor = uiState.portfolio.overview.netWorthBaseMinor,
-            baseCurrency = base.displayCurrency.ifBlank { base.baseCurrency },
-            dailyChangeRatioBps = uiState.portfolio.overview.dailyChangeRatioBps,
-            asOfDate = base.asOfDate,
-            lastSyncedAt = uiState.lastSyncedAt,
-            revision = uiState.lastLoadedRevision,
-            isDemo = uiState.mode == AppMode.DEMO,
-            colorConvention = uiState.preferences.colorConvention,
-            pendingDraftCount = uiState.pendingDrafts.size,
-        )
-        save(context, snapshot)
+    fun saveSafeStatus(context: Context, status: WidgetSafeStatus) {
+        saveSafeStatusToDir(File(context.applicationContext.filesDir, SNAPSHOT_DIR), status)
     }
 
-    fun saveFromProjection(
-        context: Context,
-        projection: MobileProjectionPayloadV1,
-        revision: Long,
-        lastSyncedAt: String?,
-        colorConvention: ColorConvention,
-        pendingDraftCount: Int,
-        isDemo: Boolean = false,
-    ) {
-        val snapshot = WidgetPortfolioSnapshot(
-            netWorthBaseMinor = projection.overview.netWorthBaseMinor,
-            baseCurrency = projection.displayCurrency.ifBlank { projection.baseCurrency },
-            dailyChangeRatioBps = projection.overview.dailyChangeRatioBps,
-            asOfDate = projection.asOfDate,
-            lastSyncedAt = lastSyncedAt,
-            revision = revision,
-            isDemo = isDemo,
-            colorConvention = colorConvention,
-            pendingDraftCount = pendingDraftCount,
-        )
-        save(context, snapshot)
-    }
-
-    fun save(context: Context, snapshot: WidgetPortfolioSnapshot) {
+    fun saveSafeStatusToDir(dir: File, status: WidgetSafeStatus) {
         try {
-            val dir = File(context.applicationContext.filesDir, SNAPSHOT_DIR)
             if (!dir.exists()) dir.mkdirs()
             val target = File(dir, SNAPSHOT_FILE)
             val tmp = File(dir, "$SNAPSHOT_FILE.tmp")
-            val plain = json.encodeToString(WidgetPortfolioSnapshot.serializer(), snapshot)
+            val serialized = json.encodeToString(WidgetSafeStatus.serializer(), status)
                 .toByteArray(Charsets.UTF_8)
-            val encrypted = try {
-                AndroidKeystoreSecretCipher().encrypt(plain)
-            } finally {
-                plain.fill(0)
-            }
             FileOutputStream(tmp).use { fos ->
-                fos.write(encrypted)
+                fos.write(serialized)
                 fos.flush()
             }
             if (!tmp.renameTo(target)) {
-                target.writeBytes(encrypted)
+                target.writeBytes(serialized)
                 tmp.delete()
             }
         } catch (_: Exception) {
-            // Best-effort snapshot persistence; never crash main UI or widget
+            // Best-effort safe status update; never crash main UI or widget
         }
     }
 
-    fun readOrDefault(context: Context): WidgetPortfolioSnapshot {
-        try {
-            val file = File(File(context.applicationContext.filesDir, SNAPSHOT_DIR), SNAPSHOT_FILE)
+    fun readSafeStatus(context: Context): WidgetSafeStatus =
+        readSafeStatusFromDir(File(context.applicationContext.filesDir, SNAPSHOT_DIR))
+
+    fun readSafeStatusFromDir(dir: File): WidgetSafeStatus {
+        return try {
+            val file = File(dir, SNAPSHOT_FILE)
             if (file.isFile) {
-                val plain = AndroidKeystoreSecretCipher().decrypt(file.readBytes())
-                val text = plain.toString(Charsets.UTF_8)
-                plain.fill(0)
-                return json.decodeFromString(WidgetPortfolioSnapshot.serializer(), text)
+                json.decodeFromString(WidgetSafeStatus.serializer(), file.readText(Charsets.UTF_8))
+            } else {
+                WidgetSafeStatus(stateMode = VaultStateMode.EMPTY)
             }
         } catch (_: Exception) {
-            // Fall through cleanly to Demo snapshot
+            // P1-03: Never fabricate demo data when cache is absent or unreadable!
+            WidgetSafeStatus(stateMode = VaultStateMode.UNKNOWN)
         }
-        return WidgetPortfolioSnapshot(
-            netWorthBaseMinor = 0L,
-            baseCurrency = "CNY",
-            dailyChangeRatioBps = null,
-            asOfDate = "",
-            lastSyncedAt = null,
-            revision = 0L,
-            isDemo = false,
-            colorConvention = ColorConvention.CN_RED_UP,
-            pendingDraftCount = 0,
-        )
+    }
+
+    /**
+     * Builds a strictly redacted notification body with ZERO monetary amounts or memos (Gate #26).
+     */
+    fun formatZeroPlaintextNotificationBody(
+        isZh: Boolean,
+        pendingOutboxCount: Int,
+        openConflictCount: Int,
+    ): String = when {
+        openConflictCount > 0 -> if (isZh) {
+            "星阶发现 $openConflictCount 项待核对记录，请打开应用查看。"
+        } else {
+            "Gildstep has $openConflictCount item(s) awaiting your review."
+        }
+
+        pendingOutboxCount > 0 -> if (isZh) {
+            "星阶有 $pendingOutboxCount 笔本地记录待同步，打开应用即可完成同步。"
+        } else {
+            "Gildstep has $pendingOutboxCount local change(s) ready to sync."
+        }
+
+        else -> if (isZh) {
+            "星阶本地账本状态正常，所有资产数字均受隐私保护。"
+        } else {
+            "Gildstep local ledger is up to date. All amounts remain private."
+        }
     }
 }

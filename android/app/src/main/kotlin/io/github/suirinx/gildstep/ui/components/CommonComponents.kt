@@ -17,37 +17,36 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.CloudDone
+import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.Fingerprint
-import androidx.compose.material.icons.rounded.GppMaybe
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.PendingActions
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -58,56 +57,116 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
-import io.github.suirinx.gildstep.model.AppMode
-import io.github.suirinx.gildstep.model.StorageHealthState
-import io.github.suirinx.gildstep.model.SyncState
+import io.github.suirinx.gildstep.model.SyncBadgeStatus
+import io.github.suirinx.gildstep.security.DeviceLockState
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 
 @Composable
+fun gildstepFieldColors(): TextFieldColors {
+    val colors = GildstepThemeTokens.colors
+    return OutlinedTextFieldDefaults.colors(
+        focusedBorderColor = colors.accent,
+        unfocusedBorderColor = colors.borderStrong,
+        focusedLabelColor = colors.accent,
+        unfocusedLabelColor = colors.inkSecondary,
+        focusedTextColor = colors.inkPrimary,
+        unfocusedTextColor = colors.inkPrimary,
+        cursorColor = colors.accent,
+        focusedContainerColor = colors.elevated,
+        unfocusedContainerColor = colors.elevated,
+    )
+}
+
+/**
+ * K2 Brand Mark: pine-charcoal squircle + open champagne ring + 3 stepped ascending bars
+ * (sage / warm ivory / champagne) + 4-pointed star spark above the tallest step.
+ * Zero Emoji icons!
+ */
+@Composable
 fun GildstepBrandMark(
     modifier: Modifier = Modifier,
-    size: Dp = 28.dp,
+    size: Dp = 30.dp,
 ) {
     val colors = GildstepThemeTokens.colors
     Canvas(modifier = modifier.size(size)) {
-        val strokeW = this.size.minDimension * 0.10f
-        val pad = strokeW * 0.8f
+        val w = this.size.width
+        val h = this.size.height
+        val cr = w * 0.26f
         drawRoundRect(
-            color = colors.accentSoft,
+            color = Color(0xFF14191B),
             topLeft = Offset.Zero,
             size = this.size,
-            cornerRadius = CornerRadius(this.size.minDimension * 0.26f),
+            cornerRadius = CornerRadius(cr, cr),
         )
+        drawArc(
+            color = Color(0xFFD6B872),
+            startAngle = -50f,
+            sweepAngle = 280f,
+            useCenter = false,
+            topLeft = Offset(w * 0.12f, h * 0.12f),
+            size = Size(w * 0.76f, h * 0.76f),
+            style = Stroke(width = w * 0.065f, cap = StrokeCap.Round),
+        )
+        val barW = w * 0.12f
+        val barCr = CornerRadius(barW * 0.4f, barW * 0.4f)
+        val baseBottom = h * 0.74f
+        // Bar 1 (sage)
         drawRoundRect(
-            color = colors.accent,
-            topLeft = Offset(pad, pad),
-            size = Size(this.size.width - pad * 2, this.size.height - pad * 2),
-            cornerRadius = CornerRadius(this.size.minDimension * 0.22f),
-            style = Stroke(width = strokeW),
+            color = Color(0xFF75B89A),
+            topLeft = Offset(w * 0.28f, baseBottom - h * 0.18f),
+            size = Size(barW, h * 0.18f),
+            cornerRadius = barCr,
         )
-        // Architectural 'H' balance beam motif
-        val leftX = this.size.width * 0.34f
-        val rightX = this.size.width * 0.66f
-        val topY = this.size.height * 0.28f
-        val bottomY = this.size.height * 0.72f
-        val midY = this.size.height * 0.50f
-        drawLine(colors.accent, Offset(leftX, topY), Offset(leftX, bottomY), strokeWidth = strokeW, cap = StrokeCap.Round)
-        drawLine(colors.accent, Offset(rightX, topY), Offset(rightX, bottomY), strokeWidth = strokeW, cap = StrokeCap.Round)
-        drawLine(colors.accent, Offset(leftX, midY), Offset(rightX, midY), strokeWidth = strokeW, cap = StrokeCap.Round)
+        // Bar 2 (warm ivory)
+        drawRoundRect(
+            color = Color(0xFFF0EBDD),
+            topLeft = Offset(w * 0.44f, baseBottom - h * 0.27f),
+            size = Size(barW, h * 0.27f),
+            cornerRadius = barCr,
+        )
+        // Bar 3 (champagne gold)
+        drawRoundRect(
+            color = Color(0xFFD6B872),
+            topLeft = Offset(w * 0.60f, baseBottom - h * 0.37f),
+            size = Size(barW, h * 0.37f),
+            cornerRadius = barCr,
+        )
+        // 4-pointed star spark above the tallest bar
+        val cx = w * 0.66f
+        val cy = h * 0.24f
+        val r = w * 0.09f
+        val inner = r * 0.32f
+        val star = Path().apply {
+            moveTo(cx, cy - r)
+            lineTo(cx + inner, cy - inner)
+            lineTo(cx + r, cy)
+            lineTo(cx + inner, cy + inner)
+            lineTo(cx, cy + r)
+            lineTo(cx - inner, cy + inner)
+            lineTo(cx - r, cy)
+            lineTo(cx - inner, cy - inner)
+            close()
+        }
+        drawPath(star, color = Color(0xFFD6B872))
     }
 }
 
@@ -180,7 +239,7 @@ fun SectionCard(
                                 text = subtitle,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkMuted,
-                                maxLines = 2,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
@@ -197,6 +256,9 @@ fun SectionCard(
     }
 }
 
+/**
+ * Accessible P&L pill with explicit `+`/`-` direction prefix for colorblind users.
+ */
 @Composable
 fun PnlBadge(
     bps: Int?,
@@ -275,21 +337,15 @@ fun <T> SegmentedPillBar(
         items.forEach { item ->
             val selected = item == selectedItem
             val pillModifier = Modifier
-                .heightIn(min = 40.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(if (selected) colors.card else Color.Transparent)
                 .then(
-                    if (selected) {
-                        Modifier.border(1.dp, colors.accentBorder, RoundedCornerShape(9.dp))
-                    } else {
-                        Modifier
-                    },
+                    if (selected) Modifier.border(1.dp, colors.accentBorder, RoundedCornerShape(9.dp)) else Modifier,
                 )
-                .then(
-                    if (itemTestTag != null) Modifier.testTag(itemTestTag(item)) else Modifier,
-                )
+                .then(if (itemTestTag != null) Modifier.testTag(itemTestTag(item)) else Modifier)
                 .clickable(role = Role.Tab) { onSelect(item) }
-                .padding(horizontal = 14.dp, vertical = 8.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
 
             Box(
                 modifier = pillModifier,
@@ -309,75 +365,76 @@ fun <T> SegmentedPillBar(
     }
 }
 
+/**
+ * Top-bar plain-language sync badge (zero jargon like `r12` or `revision`).
+ */
 @Composable
-fun SyncStatusChip(
-    mode: AppMode,
-    syncState: SyncState,
-    lastLoadedRevision: Long,
+fun SyncBadgeChip(
+    status: SyncBadgeStatus,
+    pendingCount: Int,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
 ) {
     val colors = GildstepThemeTokens.colors
-    val (icon, label, fg, bg) = when {
-        mode == AppMode.DEMO -> Quad(
-            Icons.Rounded.Explore,
-            stringResource(R.string.sync_chip_demo),
-            colors.accent,
-            colors.accentSoft,
+    val cd = stringResource(R.string.cd_sync_status)
+    val (icon, label, fg, bg) = when (status) {
+        SyncBadgeStatus.OFFLINE_LOCAL -> Quad(
+            Icons.Rounded.CloudOff,
+            stringResource(R.string.sync_badge_offline),
+            colors.inkSecondary,
+            colors.elevated,
         )
-
-        syncState is SyncState.Syncing -> Quad(
+        SyncBadgeStatus.SYNCING -> Quad(
             Icons.Rounded.Sync,
-            stringResource(R.string.sync_chip_syncing),
+            stringResource(R.string.sync_badge_syncing),
             colors.accent,
             colors.accentSoft,
         )
-
-        syncState is SyncState.RevisionHashConflict -> Quad(
-            Icons.Rounded.WarningAmber,
-            stringResource(R.string.sync_chip_conflict),
-            colors.statusWarn,
-            colors.statusWarnSoft,
-        )
-
-        syncState is SyncState.Error -> Quad(
-            Icons.Rounded.ErrorOutline,
-            stringResource(R.string.sync_chip_error),
-            colors.statusDanger,
-            colors.statusDangerSoft,
-        )
-
-        lastLoadedRevision > 0L -> Quad(
+        SyncBadgeStatus.SYNCED -> Quad(
             Icons.Rounded.CloudDone,
-            stringResource(R.string.sync_chip_revision, lastLoadedRevision),
+            stringResource(R.string.sync_badge_synced),
             colors.statusOk,
             colors.statusOkSoft,
         )
-
-        else -> Quad(
+        SyncBadgeStatus.PENDING_CHANGES -> Quad(
             Icons.Rounded.Sync,
-            stringResource(R.string.sync_chip_not_synced),
-            colors.inkSecondary,
-            colors.elevated,
+            stringResource(R.string.sync_badge_pending, pendingCount),
+            colors.accent,
+            colors.accentSoft,
+        )
+        SyncBadgeStatus.CONFLICT -> Quad(
+            Icons.Rounded.WarningAmber,
+            stringResource(R.string.sync_badge_conflict),
+            colors.statusWarn,
+            colors.statusWarnSoft,
+        )
+        SyncBadgeStatus.ERROR -> Quad(
+            Icons.Rounded.ErrorOutline,
+            stringResource(R.string.sync_badge_error),
+            colors.statusDanger,
+            colors.statusDangerSoft,
+        )
+        SyncBadgeStatus.KEYSTORE_LOCKED -> Quad(
+            Icons.Rounded.Lock,
+            stringResource(R.string.sync_badge_locked),
+            colors.statusWarn,
+            colors.statusWarnSoft,
         )
     }
 
     Row(
         modifier = modifier
+            .heightIn(min = 36.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(1.dp, fg.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .semantics { contentDescription = cd }
+            .clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = fg,
-            modifier = Modifier.size(14.dp),
-        )
+        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
         Text(
             text = label,
             style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
@@ -389,300 +446,6 @@ fun SyncStatusChip(
 }
 
 private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
-
-@Composable
-fun PendingReviewNoticeBanner(
-    pendingCount: Int,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GildstepThemeTokens.colors
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.accentSoft,
-        border = BorderStroke(1.dp, colors.accentBorder),
-    ) {
-        Row(
-            modifier = Modifier.padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.PendingActions,
-                contentDescription = null,
-                tint = colors.accent,
-                modifier = Modifier
-                    .padding(top = 2.dp)
-                    .size(20.dp),
-            )
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.pending_review_banner_title),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.inkPrimary,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (pendingCount > 0) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(colors.accent)
-                                .padding(horizontal = 8.dp, vertical = 2.dp),
-                        ) {
-                            Text(
-                                text = stringResource(R.string.badge_pending_count, pendingCount),
-                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.onAccent,
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = stringResource(R.string.pending_review_banner_body),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.inkSecondary,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-fun CorruptedStorageBanner(
-    health: StorageHealthState.CorruptedReadOnly,
-    onResetConfirmed: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GildstepThemeTokens.colors
-    var dialogStep by rememberSaveable { mutableIntStateOf(0) } // 0 = closed, 1 = warning, 2 = checkbox confirm
-    var confirmChecked by rememberSaveable { mutableStateOf(false) }
-    val filesLabel = health.corruptedFiles.joinToString(", ")
-
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("banner_corrupted_storage"),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.statusDangerSoft,
-        border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.5f)),
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.GppMaybe,
-                    contentDescription = null,
-                    tint = colors.statusDanger,
-                    modifier = Modifier.size(20.dp),
-                )
-                Text(
-                    text = stringResource(R.string.corrupted_banner_title),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.statusDanger,
-                )
-            }
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = stringResource(R.string.corrupted_banner_body, filesLabel),
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.inkPrimary,
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedButton(
-                onClick = {
-                    confirmChecked = false
-                    dialogStep = 1
-                },
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("btn_open_reset_vault"),
-                border = BorderStroke(1.dp, colors.statusDanger),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
-            ) {
-                Text(text = stringResource(R.string.action_reset_vault))
-            }
-        }
-    }
-
-    if (dialogStep == 1) {
-        AlertDialog(
-            onDismissRequest = { dialogStep = 0 },
-            containerColor = colors.card,
-            title = {
-                Text(
-                    text = stringResource(R.string.corrupted_dialog_step1_title),
-                    color = colors.inkPrimary,
-                )
-            },
-            text = {
-                Text(
-                    text = stringResource(R.string.corrupted_dialog_step1_body, filesLabel),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.inkSecondary,
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { dialogStep = 2 },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.statusDanger,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(text = stringResource(R.string.corrupted_dialog_step1_continue))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { dialogStep = 0 },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.action_cancel))
-                }
-            },
-        )
-    } else if (dialogStep == 2) {
-        AlertDialog(
-            onDismissRequest = { dialogStep = 0 },
-            containerColor = colors.card,
-            title = {
-                Text(
-                    text = stringResource(R.string.corrupted_dialog_step2_title),
-                    color = colors.statusDanger,
-                )
-            },
-            text = {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { confirmChecked = !confirmChecked }
-                        .padding(vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Checkbox(
-                        checked = confirmChecked,
-                        onCheckedChange = { confirmChecked = it },
-                        colors = CheckboxDefaults.colors(checkedColor = colors.statusDanger),
-                    )
-                    Text(
-                        text = stringResource(R.string.corrupted_dialog_step2_checkbox),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkPrimary,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        dialogStep = 0
-                        onResetConfirmed()
-                    },
-                    enabled = confirmChecked,
-                    modifier = Modifier.heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.statusDanger,
-                        contentColor = Color.White,
-                    ),
-                ) {
-                    Text(text = stringResource(R.string.corrupted_dialog_step2_confirm))
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { dialogStep = 0 },
-                    modifier = Modifier.heightIn(min = 48.dp),
-                ) {
-                    Text(text = stringResource(R.string.action_cancel))
-                }
-            },
-        )
-    }
-}
-
-@Composable
-fun BiometricLockOverlay(
-    onRequestUnlock: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GildstepThemeTokens.colors
-    Surface(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("overlay_biometric_lock"),
-        color = colors.canvas,
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(72.dp)
-                    .clip(CircleShape)
-                    .background(colors.accentSoft)
-                    .border(1.dp, colors.accentBorder, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Lock,
-                    contentDescription = null,
-                    tint = colors.accent,
-                    modifier = Modifier.size(34.dp),
-                )
-            }
-            Spacer(modifier = Modifier.height(20.dp))
-            Text(
-                text = stringResource(R.string.biometric_lock_title),
-                style = MaterialTheme.typography.headlineSmall,
-                color = colors.inkPrimary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-            Text(
-                text = stringResource(R.string.biometric_lock_subtitle),
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.inkSecondary,
-                textAlign = TextAlign.Center,
-            )
-            Spacer(modifier = Modifier.height(28.dp))
-            Button(
-                onClick = onRequestUnlock,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .testTag("btn_biometric_unlock"),
-                shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.accent,
-                    contentColor = colors.onAccent,
-                ),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Fingerprint,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = stringResource(R.string.action_unlock),
-                    style = MaterialTheme.typography.labelLarge,
-                )
-            }
-        }
-    }
-}
 
 @Composable
 fun StatusPill(
@@ -715,5 +478,156 @@ fun StatusPill(
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
+    }
+}
+
+/**
+ * Strict Fail-Closed Lock Screen Overlay (P0-04 & Gate #21):
+ * - Supports Biometric prompt when Keystore & hardware are available
+ * - Always provides local `scrypt` PIN unlock input
+ * - NEVER offers a bypass button on error/unavailability
+ */
+@Composable
+fun FailClosedLockOverlay(
+    lockState: DeviceLockState,
+    onRequestBiometricUnlock: () -> Unit,
+    onSubmitPin: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GildstepThemeTokens.colors
+    var pinInput by rememberSaveable { mutableStateOf("") }
+
+    Surface(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("overlay_device_lock"),
+        color = colors.canvas,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .imePadding()
+                .verticalScroll(rememberScrollState())
+                .padding(28.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentSoft)
+                    .border(1.dp, colors.accentBorder, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = colors.accent,
+                    modifier = Modifier.size(34.dp),
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+            Text(
+                text = stringResource(R.string.biometric_lock_title),
+                style = MaterialTheme.typography.headlineSmall,
+                color = colors.inkPrimary,
+                textAlign = TextAlign.Center,
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.biometric_lock_subtitle),
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.inkSecondary,
+                textAlign = TextAlign.Center,
+            )
+
+            if (!lockState.keystoreAvailable) {
+                Spacer(modifier = Modifier.height(14.dp))
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.statusWarnSoft,
+                    border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.5f)),
+                ) {
+                    Text(
+                        text = stringResource(R.string.lock_keystore_degraded_banner),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.statusWarn,
+                        modifier = Modifier.padding(12.dp),
+                    )
+                }
+            }
+
+            lockState.lastErrorMessage?.let { err ->
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.statusDanger,
+                    textAlign = TextAlign.Center,
+                )
+            }
+
+            Spacer(modifier = Modifier.height(22.dp))
+
+            if (lockState.pinConfigured) {
+                OutlinedTextField(
+                    value = pinInput,
+                    onValueChange = { pinInput = it },
+                    label = { Text(stringResource(R.string.lock_pin_label)) },
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    singleLine = true,
+                    colors = gildstepFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_lock_pin"),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Button(
+                    onClick = {
+                        onSubmitPin(pinInput)
+                        pinInput = ""
+                    },
+                    enabled = pinInput.length >= 4,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("btn_pin_unlock"),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent,
+                    ),
+                ) {
+                    Text(
+                        text = stringResource(R.string.lock_pin_unlock_btn),
+                        style = MaterialTheme.typography.labelLarge,
+                    )
+                }
+            }
+
+            if (lockState.biometricAllowedNow && lockState.keystoreAvailable) {
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onRequestBiometricUnlock,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 52.dp)
+                        .testTag("btn_biometric_unlock"),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, colors.accentBorder),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Fingerprint,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(text = stringResource(R.string.lock_biometric_btn))
+                }
+            }
+        }
     }
 }

@@ -2,7 +2,7 @@
 -keepattributes SourceFile,LineNumberTable
 -renamesourcefileattribute SourceFile
 
-# Preserve kotlinx.serialization generated serializers for wire, vault & widget models
+# Preserve kotlinx.serialization generated serializers for models, security, importer & widget
 -keepattributes *Annotation*, InnerClasses, Signature
 -dontnote kotlinx.serialization.AnnotationsKt
 -keepclassmembers class kotlinx.serialization.json.** {
@@ -18,11 +18,18 @@
 -keepclasseswithmembers class io.github.suirinx.gildstep.model.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
--keep,includedescriptorclasses class io.github.suirinx.gildstep.storage.**$$serializer { *; }
--keepclassmembers class io.github.suirinx.gildstep.storage.** {
+-keep,includedescriptorclasses class io.github.suirinx.gildstep.domain.**$$serializer { *; }
+-keepclassmembers class io.github.suirinx.gildstep.domain.** {
     *** Companion;
 }
--keepclasseswithmembers class io.github.suirinx.gildstep.storage.** {
+-keepclasseswithmembers class io.github.suirinx.gildstep.domain.** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
+-keep,includedescriptorclasses class io.github.suirinx.gildstep.security.**$$serializer { *; }
+-keepclassmembers class io.github.suirinx.gildstep.security.** {
+    *** Companion;
+}
+-keepclasseswithmembers class io.github.suirinx.gildstep.security.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep,includedescriptorclasses class io.github.suirinx.gildstep.widget.**$$serializer { *; }
@@ -33,16 +40,12 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# Preserve Glance AppWidget receiver, widget class & ActionCallback instantiated via reflection
+# Preserve Glance AppWidget receiver & widget class
 -keep class io.github.suirinx.gildstep.widget.GildstepWidgetReceiver { *; }
 -keep class io.github.suirinx.gildstep.widget.GildstepGlanceWidget { *; }
--keep class io.github.suirinx.gildstep.widget.ToggleWidgetPrivacyAction { *; }
--keep class * extends androidx.glance.appwidget.action.ActionCallback {
-    public <init>();
-}
 
 # Preserve WorkManager CoroutineWorker, Room WorkDatabase & App Startup initializers under R8 full mode
--keep class io.github.suirinx.gildstep.worker.SyncReminderWorker {
+-keep class io.github.suirinx.gildstep.worker.SyncWorker {
     public <init>(android.content.Context, androidx.work.WorkerParameters);
 }
 -keep class * extends androidx.work.ListenableWorker {
@@ -57,11 +60,15 @@
 }
 -keep class androidx.camera.camera2.Camera2Config$DefaultProvider { *; }
 
-# BouncyCastle lightweight crypto (SCrypt)
+# BouncyCastle lightweight crypto (SCrypt, Ed25519, X25519)
 -keep class org.bouncycastle.crypto.generators.SCrypt { *; }
 -keep class org.bouncycastle.crypto.digests.SHA256Digest { *; }
 -keep class org.bouncycastle.crypto.macs.HMac { *; }
 -dontwarn org.bouncycastle.**
+
+# ML Kit bundled zero-GMS offline Chinese text recognition
+-dontwarn com.google.mlkit.**
+-dontwarn com.google.android.gms.**
 
 # OkHttp optional platform integrations
 -dontwarn okhttp3.**

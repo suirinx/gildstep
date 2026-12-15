@@ -1,0 +1,702 @@
+package io.github.suirinx.gildstep.domain.ledger
+
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.domain.money.MoneyMath.toLongExactCompat
+import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.AssetRecord
+import io.github.suirinx.gildstep.model.CashEntryRecord
+import io.github.suirinx.gildstep.model.FxSnapshotRecord
+import io.github.suirinx.gildstep.model.LedgerEventRecord
+import io.github.suirinx.gildstep.model.PortfolioScope
+import io.github.suirinx.gildstep.model.PositionEntryRecord
+import io.github.suirinx.gildstep.model.QuoteHistoryRecord
+import io.github.suirinx.gildstep.model.QuoteSnapshotRecord
+import java.math.BigInteger
+import java.time.Instant
+
+data class WacStepInput(
+    val id: String,
+    val businessDate: String,
+    val opType: String,
+    val quantityScaled: Long = 0L,
+    val unitPriceScaled: Long = 0L,
+    val grossAmountMinor: Long? = null,
+    val feeMinor: Long = 0L,
+    val taxMinor: Long = 0L,
+    val txFxRateMicros: Long = MoneyMath.FX_SCALE,
+    val splitRatioMicros: Long? = null,
+    val reversesStepId: String? = null,
+)
+
+data class WacCheckpoint(
+    val afterStepId: String,
+    val qtyScaled: Long,
+    val costBasisNativeMinor: Long,
+    val costBasisBaseMinor: Long,
+    val avgCostUnitPriceScaled: Long,
+    val realizedPricePnlBaseMinor: Long,
+    val realizedFxPnlBaseMinor: Long,
+    val dividendGrossBaseMinor: Long,
+    val uncapitalizedFeeBaseMinor: Long,
+    val netRealizedPnlBaseMinor: Long,
+)
+
+sealed interface WacSimulationResult {
+    data class Ok(
+        val checkpoints: List<WacCheckpoint>,
+        val finalState: WacCheckpoint?,
+        val effectiveReversalCount: Int = 0,
+    ) : WacSimulationResult
+
+    data class OversellError(
+        val errorCode: String = "OVERSELL_ERROR",
+        val failedStepId: String,
+        val availableQtyScaled: Long,
+        val attemptedSellQtyScaled: Long,
+        val quarantineBucketType: String = "position",
+        val completedCheckpointsBeforeFailure: List<WacCheckpoint>,
+    ) : WacSimulationResult
+}
+
+data class ComputedHolding(
+    val assetId: String,
+    val instrumentId: String,
+    val accountId: String,
+    val symbol: String,
+    val name: String,
+    val market: String,
+    val assetClass: String,
+    val currency: String,
+    val includeInInvestment: Boolean,
+    val quantityScaled: Long,
+    val costBasisNativeMinor: Long,
+    val costBasisBaseMinor: Long,
+    val avgCostUnitPriceScaled: Long,
+    val marketPriceScaled: Long?,
+    val prevClosePriceScaled: Long?,
+    val marketValueNativeMinor: Long?,
+    val marketValueBaseMinor: Long?,
+    val unrealizedPnlBaseMinor: Long?,
+    val unrealizedPricePnlBaseMinor: Long?,
+    val unrealizedFxPnlBaseMinor: Long?,
+    val returnBps: Int?,
+    val dailyPnlBaseMinor: Long?,
+    val realizedPricePnlBaseMinor: Long,
+    val realizedFxPnlBaseMinor: Long,
+    val dividendGrossBaseMinor: Long,
+    val uncapitalizedFeeBaseMinor: Long,
+    val missingPrice: Boolean,
+    val missingFx: Boolean,
+    val quarantined: Boolean = false,
+)
+
+data class ComputedAccountCash(
+    val accountId: String,
+    val accountName: String,
+    val currency: String,
+    val includeInInvestment: Boolean,
+    val isLiquidCash: Boolean,
+    val balanceNativeMinor: Long,
+    val frozenNativeMinor: Long,
+    val availableNativeMinor: Long,
+    val balanceBaseMinor: Long?,
+    val missingFx: Boolean,
+)
+
+data class PortfolioValuationSummary(
+    val scope: PortfolioScope,
+    val asOfDate: String,
+    val baseCurrency: String,
+    val holdings: List<ComputedHolding>,
+    val cashBuckets: List<ComputedAccountCash>,
+    val totalHoldingsMarketValueBaseMinor: Long,
+    val totalCashBaseMinor: Long,
+    val totalAssetsBaseMinor: Long,
+    val totalLiabilitiesBaseMinor: Long,
+    val netWorthBaseMinor: Long,
+    val dailyPnlBaseMinor: Long?,
+    val dailyReturnBps: Int?,
+    val realizedPnlBaseMinor: Long,
+    val unrealizedPnlBaseMinor: Long,
+    val dividendInterestBaseMinor: Long,
+    val feesAndTaxBaseMinor: Long,
+    val netCashInflowBaseMinor: Long,
+    val trueInvestableCashBaseMinor: Long?,
+    val missingPriceSymbols: List<String>,
+    val missingFxCurrencies: List<String>,
+    val quarantinedBucketKeys: Set<String>,
+)
+
+/**
+ * Pure deterministic fixed-scale accounting & valuation engine (eliminates P0-05 `OptimisticProjectionMerger`).
+ *
+ * Computes all 15 independent Android financial calculations using `BigInteger` + `Half-Even`:
+ * 1. Current holdings qty  2. WAC cost basis  3. Market value  4. Realized P&L
+ * 5. Unrealized P&L  6. Dividends & interest  7. Fees & taxes  8. Daily P&L
+ * 9. Net cash inflow/outflow  10. Total assets  11. Net worth (`investment` vs `net_worth` isolated)
+ * 12. True Investable Cash  13-15. Feeds PnL Calendar, TWR/XIRR, Price+FX Attribution & Time Machine.
+ */
+object LedgerEngine {
+
+    /**
+     * Runs deterministic WAC accounting over a single holding bucket's steps.
+     * Supports concurrent reversal idempotency (Gate #10) and strict oversell quarantine (Gate #09).
+     */
+    fun simulatePositionBucket(
+        currency: String,
+        baseCurrency: String,
+        steps: List<WacStepInput>,
+    ): WacSimulationResult {
+        // Gate #10: deduplicate concurrent reversals targeting the same stepId
+        val reversedIds = linkedSetOf<String>()
+        for (step in steps) {
+            if (step.opType.equals("REVERSAL", ignoreCase = true) && !step.reversesStepId.isNullOrBlank()) {
+                reversedIds.add(step.reversesStepId)
+            }
+        }
+        val effectiveReversalCount = reversedIds.size
+
+        var qtyScaled = 0L
+        var costNative = 0L
+        var costBase = 0L
+        var realizedPriceBase = 0L
+        var realizedFxBase = 0L
+        var dividendGrossBase = 0L
+        var uncapFeeBase = 0L
+
+        val checkpoints = mutableListOf<WacCheckpoint>()
+
+        for (step in steps) {
+            val op = step.opType.trim().uppercase()
+            if (op == "REVERSAL") continue
+            if (step.id in reversedIds) continue
+
+            val fxMicros = if (currency.equals(baseCurrency, ignoreCase = true)) {
+                MoneyMath.FX_SCALE
+            } else {
+                step.txFxRateMicros
+            }
+
+            when (op) {
+                "BUY", "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT",
+                "LEGACY_MATCHED", "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_CONFIRM", "DRIP" -> {
+                    val grossNative = step.grossAmountMinor
+                        ?: MoneyMath.calcGrossMinor(step.quantityScaled, step.unitPriceScaled, currency)
+                    val addNative = grossNative + step.feeMinor + step.taxMinor
+                    val addBase = MoneyMath.convertCurrencyMinor(addNative, currency, baseCurrency, fxMicros)
+                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                    qtyScaled += step.quantityScaled
+                    costNative += addNative
+                    costBase += addBase
+                }
+
+                "FUND_SUBSCRIBE_PENDING" -> {
+                    // Redline #7: Pending OTC fund subscription NEVER fabricates confirmed shares
+                }
+
+                "SPLIT", "CORPORATE_ACTION" -> {
+                    val ratio = step.splitRatioMicros ?: MoneyMath.FX_SCALE
+                    if (qtyScaled > 0L && ratio > 0L) {
+                        qtyScaled = MoneyMath.mulDivHalfEven(qtyScaled, ratio, MoneyMath.FX_SCALE)
+                    }
+                }
+
+                "DIVIDEND", "INTEREST" -> {
+                    val grossNative = step.grossAmountMinor ?: 0L
+                    val grossBase = MoneyMath.convertCurrencyMinor(grossNative, currency, baseCurrency, fxMicros)
+                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                    val feeTaxBase = MoneyMath.convertCurrencyMinor(
+                        step.feeMinor + step.taxMinor,
+                        currency,
+                        baseCurrency,
+                        fxMicros,
+                    ) ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                    dividendGrossBase += grossBase
+                    uncapFeeBase += feeTaxBase
+                }
+
+                "DIVIDEND_TAX_ADJUSTMENT", "FEE" -> {
+                    val feeTaxNative = (step.feeMinor + step.taxMinor).takeIf { it > 0L }
+                        ?: (step.grossAmountMinor ?: 0L)
+                    val feeTaxBase = MoneyMath.convertCurrencyMinor(feeTaxNative, currency, baseCurrency, fxMicros)
+                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                    uncapFeeBase += feeTaxBase
+                }
+
+                "SELL", "REDEMPTION" -> {
+                    if (step.quantityScaled > qtyScaled) {
+                        // Gate #09 & P0-05: NEVER clamp to zero; preserve both ops and quarantine bucket!
+                        return WacSimulationResult.OversellError(
+                            failedStepId = step.id,
+                            availableQtyScaled = qtyScaled,
+                            attemptedSellQtyScaled = step.quantityScaled,
+                            completedCheckpointsBeforeFailure = checkpoints.toList(),
+                        )
+                    }
+
+                    val grossNative = step.grossAmountMinor
+                        ?: MoneyMath.calcGrossMinor(step.quantityScaled, step.unitPriceScaled, currency)
+
+                    val isFullClose = step.quantityScaled == qtyScaled
+                    val releasedNative = if (isFullClose) {
+                        costNative
+                    } else {
+                        MoneyMath.mulDivHalfEven(
+                            BigInteger.valueOf(costNative),
+                            BigInteger.valueOf(step.quantityScaled),
+                            BigInteger.valueOf(qtyScaled),
+                        ).toLongExactCompat()
+                    }
+                    val releasedBase = if (isFullClose) {
+                        costBase
+                    } else {
+                        MoneyMath.mulDivHalfEven(
+                            BigInteger.valueOf(costBase),
+                            BigInteger.valueOf(step.quantityScaled),
+                            BigInteger.valueOf(qtyScaled),
+                        ).toLongExactCompat()
+                    }
+
+                    val priceDiffNative = grossNative - releasedNative
+                    val stepPricePnlBase = MoneyMath.convertCurrencyMinor(priceDiffNative, currency, baseCurrency, fxMicros)
+                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                    val releasedCostAtSellFxBase = MoneyMath.convertCurrencyMinor(releasedNative, currency, baseCurrency, fxMicros)
+                        ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+                    val stepFxPnlBase = releasedCostAtSellFxBase - releasedBase
+                    val stepFeeTaxBase = MoneyMath.convertCurrencyMinor(
+                        step.feeMinor + step.taxMinor,
+                        currency,
+                        baseCurrency,
+                        fxMicros,
+                    ) ?: throw IllegalStateException("Missing tx FX rate for ${step.id}")
+
+                    qtyScaled -= step.quantityScaled
+                    costNative -= releasedNative
+                    costBase -= releasedBase
+                    if (qtyScaled == 0L) {
+                        costNative = 0L
+                        costBase = 0L
+                    }
+
+                    realizedPriceBase += stepPricePnlBase
+                    realizedFxBase += stepFxPnlBase
+                    uncapFeeBase += stepFeeTaxBase
+                }
+            }
+
+            val avgCost = if (qtyScaled > 0L) {
+                MoneyMath.calcAvgUnitPriceScaled(costNative, qtyScaled, currency)
+            } else {
+                0L
+            }
+            val netRealized = realizedPriceBase + realizedFxBase + dividendGrossBase - uncapFeeBase
+            checkpoints += WacCheckpoint(
+                afterStepId = step.id,
+                qtyScaled = qtyScaled,
+                costBasisNativeMinor = costNative,
+                costBasisBaseMinor = costBase,
+                avgCostUnitPriceScaled = avgCost,
+                realizedPricePnlBaseMinor = realizedPriceBase,
+                realizedFxPnlBaseMinor = realizedFxBase,
+                dividendGrossBaseMinor = dividendGrossBase,
+                uncapitalizedFeeBaseMinor = uncapFeeBase,
+                netRealizedPnlBaseMinor = netRealized,
+            )
+        }
+
+        return WacSimulationResult.Ok(
+            checkpoints = checkpoints,
+            finalState = checkpoints.lastOrNull(),
+            effectiveReversalCount = effectiveReversalCount,
+        )
+    }
+
+    /**
+     * Redline #8 (No Look-Ahead Bias): selects the latest historical quote for an instrument
+     * whose `marketTradeDate <= valuationDate` AND `firstAvailableAt <= asOfTimestampUtc`.
+     */
+    fun selectHistoricalQuoteNoLookAhead(
+        observations: List<QuoteHistoryRecord>,
+        valuationDate: String,
+        asOfTimestampUtc: String,
+    ): QuoteHistoryRecord? {
+        val cutoffInstant = Instant.parse(asOfTimestampUtc)
+        return observations
+            .asSequence()
+            .filter { obs ->
+                obs.marketTradeDate <= valuationDate &&
+                    runCatching { !Instant.parse(obs.firstAvailableAt).isAfter(cutoffInstant) }
+                        .getOrDefault(false)
+            }
+            .maxWithOrNull(compareBy<QuoteHistoryRecord> { it.marketTradeDate }.thenBy { it.firstAvailableAt })
+    }
+
+    /**
+     * Evaluates a single holding valuation into [baseCurrency] respecting FX Redline #5 (zero 1:1 fallback).
+     */
+    fun evaluateHoldingBaseValue(
+        quantityScaled: Long,
+        priceScaled: Long?,
+        holdingCurrency: String,
+        baseCurrency: String,
+        fxRateMicros: Long?,
+    ): Pair<Long?, String> {
+        if (priceScaled == null || priceScaled <= 0L) return null to "MISSING_PRICE"
+        val nativeMinor = MoneyMath.calcGrossMinor(quantityScaled, priceScaled, holdingCurrency)
+        if (holdingCurrency.equals(baseCurrency, ignoreCase = true)) {
+            return nativeMinor to "OK"
+        }
+        if (fxRateMicros == null || fxRateMicros <= 0L) {
+            return null to "MISSING_FX"
+        }
+        val baseMinor = MoneyMath.convertCurrencyMinor(nativeMinor, holdingCurrency, baseCurrency, fxRateMicros)
+            ?: return null to "MISSING_FX"
+        return baseMinor to "OK"
+    }
+
+    /**
+     * Full portfolio evaluation and Point-in-Time historical replay (`asOfDate` + optional `asOfTimestampUtc`).
+     * Enforces strict `PortfolioScope.INVESTMENT` vs `PortfolioScope.NET_WORTH` isolation.
+     */
+    fun computePortfolioSummary(
+        scope: PortfolioScope,
+        asOfDate: String,
+        baseCurrency: String,
+        accounts: List<AccountRecord>,
+        assets: List<AssetRecord>,
+        events: List<LedgerEventRecord>,
+        positionEntries: List<PositionEntryRecord>,
+        cashEntries: List<CashEntryRecord>,
+        quoteSnapshots: Map<String, QuoteSnapshotRecord>,
+        fxSnapshots: Map<String, FxSnapshotRecord>,
+        unpaidCreditCardBaseMinor: Long = 0L,
+        mandatory30dObligationsBaseMinor: Long = 0L,
+        historicalQuotesByInstrument: Map<String, List<QuoteHistoryRecord>>? = null,
+        asOfTimestampUtc: String? = null,
+    ): PortfolioValuationSummary {
+        val accountMap = accounts.associateBy { it.id }
+        val assetMap = assets.associateBy { it.id }
+
+        // Deduplicate reversed events (Gate #10 idempotent reversals)
+        val activeEvents = events.filter {
+            it.businessDate <= asOfDate && it.materializedStatus != "quarantined"
+        }
+        val reversedEventIds = activeEvents
+            .mapNotNull { if (it.eventType == "REVERSAL") it.reversesEventId else null }
+            .toSet()
+
+        val effectiveEvents = activeEvents
+            .filter { it.eventType != "REVERSAL" && it.id !in reversedEventIds && it.materializedStatus == "active" }
+            .sortedWith(
+                compareBy<LedgerEventRecord>(
+                    { it.businessDate },
+                    { it.intradaySequence ?: Int.MAX_VALUE },
+                    { it.opPriorityRank },
+                    { it.operationHash },
+                ),
+            )
+        val effectiveEventMap = effectiveEvents.associateBy { it.id }
+        val effectiveOrderIndex = effectiveEvents.withIndex().associate { it.value.id to it.index }
+
+        val missingPriceSymbols = linkedSetOf<String>()
+        val missingFxCurrencies = linkedSetOf<String>()
+        val quarantinedBuckets = linkedSetOf<String>()
+
+        fun resolveFxToBase(currency: String): Long? {
+            if (currency.equals(baseCurrency, ignoreCase = true)) return MoneyMath.FX_SCALE
+            val direct = fxSnapshots["${currency.uppercase()}/${baseCurrency.uppercase()}"]?.rateMicros
+            if (direct != null && direct > 0L) return direct
+            val inverse = fxSnapshots["${baseCurrency.uppercase()}/${currency.uppercase()}"]?.rateMicros
+            if (inverse != null && inverse > 0L) {
+                return MoneyMath.mulDivHalfEven(
+                    BigInteger.valueOf(MoneyMath.FX_SCALE),
+                    BigInteger.valueOf(MoneyMath.FX_SCALE),
+                    BigInteger.valueOf(inverse),
+                ).toLongExactCompat()
+            }
+            return null
+        }
+
+        // 1. Replay each (accountId, assetId) position bucket deterministically
+        val posByAsset = positionEntries
+            .filter { it.eventId in effectiveEventMap && it.pendingStatus == "settled" }
+            .groupBy { it.assetId }
+
+        val computedHoldings = mutableListOf<ComputedHolding>()
+        var totalRealizedBase = 0L
+        var totalDividendInterestBase = 0L
+        var totalFeesTaxBase = 0L
+        var totalUnrealizedBase = 0L
+        var totalHoldingsMvBase = 0L
+        var totalLiabilitiesBase = 0L
+        var dailyPnlBaseAccum = 0L
+        var hasAnyDailyPnl = false
+
+        for ((assetId, entries) in posByAsset) {
+            val asset = assetMap[assetId] ?: continue
+            val account = accountMap[asset.accountId] ?: continue
+            val inInvestment = asset.includeInInvestment &&
+                account.includeInInvestment &&
+                asset.assetClass !in setOf("real_estate", "liability")
+
+            if (scope == PortfolioScope.INVESTMENT && !inInvestment) {
+                continue
+            }
+
+            val orderedEntries = entries.sortedBy { effectiveOrderIndex[it.eventId] ?: Int.MAX_VALUE }
+            val steps = orderedEntries.map { pe ->
+                val evt = effectiveEventMap[pe.eventId]!!
+                WacStepInput(
+                    id = pe.id,
+                    businessDate = evt.businessDate,
+                    opType = evt.eventType,
+                    quantityScaled = kotlin.math.abs(pe.quantityDeltaScaled),
+                    unitPriceScaled = pe.unitPriceScaled,
+                    grossAmountMinor = kotlin.math.abs(pe.grossAmountMinor),
+                    feeMinor = pe.feeMinor,
+                    taxMinor = pe.taxMinor,
+                    txFxRateMicros = pe.txFxRateMicros,
+                    splitRatioMicros = pe.splitRatioMicros,
+                )
+            }
+
+            val sim = simulatePositionBucket(asset.currency, baseCurrency, steps)
+            val isQuarantined = sim is WacSimulationResult.OversellError
+            val finalState = when (sim) {
+                is WacSimulationResult.Ok -> sim.finalState
+                is WacSimulationResult.OversellError -> {
+                    quarantinedBuckets.add("position:${asset.accountId}:${asset.instrumentId}")
+                    sim.completedCheckpointsBeforeFailure.lastOrNull()
+                }
+            } ?: continue
+
+            totalRealizedBase += finalState.realizedPricePnlBaseMinor + finalState.realizedFxPnlBaseMinor
+            totalDividendInterestBase += finalState.dividendGrossBaseMinor
+            totalFeesTaxBase += finalState.uncapitalizedFeeBaseMinor
+
+            if (finalState.qtyScaled <= 0L) continue
+
+            // Resolve spot or point-in-time historical price (No Look-Ahead Bias!)
+            val resolvedQuotePrice: Pair<Long?, Long?> = if (historicalQuotesByInstrument != null && asOfTimestampUtc != null) {
+                val hist = selectHistoricalQuoteNoLookAhead(
+                    observations = historicalQuotesByInstrument[asset.instrumentId].orEmpty(),
+                    valuationDate = asOfDate,
+                    asOfTimestampUtc = asOfTimestampUtc,
+                )
+                hist?.priceScaled to hist?.prevCloseScaled
+            } else {
+                val snap = quoteSnapshots[asset.instrumentId]
+                snap?.priceScaled to snap?.prevCloseScaled
+            }
+
+            val priceScaled = resolvedQuotePrice.first
+            val prevCloseScaled = resolvedQuotePrice.second
+            val fxMicros = resolveFxToBase(asset.currency)
+
+            val missingPrice = priceScaled == null || priceScaled <= 0L
+            val missingFx = !asset.currency.equals(baseCurrency, ignoreCase = true) && fxMicros == null
+
+            if (missingPrice) missingPriceSymbols.add(asset.symbol)
+            if (missingFx) missingFxCurrencies.add(asset.currency)
+
+            val mvNative = if (!missingPrice) {
+                MoneyMath.calcGrossMinor(finalState.qtyScaled, priceScaled, asset.currency)
+            } else {
+                null
+            }
+            val mvBase = if (mvNative != null && !missingFx) {
+                MoneyMath.convertCurrencyMinor(mvNative, asset.currency, baseCurrency, fxMicros)
+            } else {
+                null
+            }
+
+            val unrealizedBase = mvBase?.let { it - finalState.costBasisBaseMinor }
+            val unrealizedPriceBase = if (mvNative != null && !missingFx) {
+                MoneyMath.convertCurrencyMinor(
+                    mvNative - finalState.costBasisNativeMinor,
+                    asset.currency,
+                    baseCurrency,
+                    fxMicros,
+                )
+            } else {
+                null
+            }
+            val unrealizedFxBase = if (unrealizedBase != null && unrealizedPriceBase != null) {
+                unrealizedBase - unrealizedPriceBase
+            } else {
+                null
+            }
+            val returnBps = unrealizedBase?.let { MoneyMath.calcReturnBps(it, finalState.costBasisBaseMinor) }
+
+            val dailyPnlBase = if (!missingPrice && prevCloseScaled != null && prevCloseScaled > 0L && !missingFx) {
+                val prevMvNative = MoneyMath.calcGrossMinor(finalState.qtyScaled, prevCloseScaled, asset.currency)
+                val diffNative = mvNative!! - prevMvNative
+                MoneyMath.convertCurrencyMinor(diffNative, asset.currency, baseCurrency, fxMicros)
+            } else {
+                null
+            }
+
+            if (dailyPnlBase != null) {
+                dailyPnlBaseAccum += dailyPnlBase
+                hasAnyDailyPnl = true
+            }
+
+            if (mvBase != null) {
+                if (asset.assetClass == "liability") {
+                    totalLiabilitiesBase += kotlin.math.abs(mvBase)
+                } else {
+                    totalHoldingsMvBase += mvBase
+                }
+            }
+            if (unrealizedBase != null) {
+                totalUnrealizedBase += unrealizedBase
+            }
+
+            computedHoldings += ComputedHolding(
+                assetId = asset.id,
+                instrumentId = asset.instrumentId,
+                accountId = asset.accountId,
+                symbol = asset.symbol,
+                name = asset.name,
+                market = asset.market,
+                assetClass = asset.assetClass,
+                currency = asset.currency,
+                includeInInvestment = inInvestment,
+                quantityScaled = finalState.qtyScaled,
+                costBasisNativeMinor = finalState.costBasisNativeMinor,
+                costBasisBaseMinor = finalState.costBasisBaseMinor,
+                avgCostUnitPriceScaled = finalState.avgCostUnitPriceScaled,
+                marketPriceScaled = priceScaled,
+                prevClosePriceScaled = prevCloseScaled,
+                marketValueNativeMinor = mvNative,
+                marketValueBaseMinor = mvBase,
+                unrealizedPnlBaseMinor = unrealizedBase,
+                unrealizedPricePnlBaseMinor = unrealizedPriceBase,
+                unrealizedFxPnlBaseMinor = unrealizedFxBase,
+                returnBps = returnBps,
+                dailyPnlBaseMinor = dailyPnlBase,
+                realizedPricePnlBaseMinor = finalState.realizedPricePnlBaseMinor,
+                realizedFxPnlBaseMinor = finalState.realizedFxPnlBaseMinor,
+                dividendGrossBaseMinor = finalState.dividendGrossBaseMinor,
+                uncapitalizedFeeBaseMinor = finalState.uncapitalizedFeeBaseMinor,
+                missingPrice = missingPrice,
+                missingFx = missingFx,
+                quarantined = isQuarantined,
+            )
+        }
+
+        // 2. Aggregate multi-currency cash buckets + external cash inflows
+        data class CashKey(val accountId: String, val currency: String)
+        val cashTotals = linkedMapOf<CashKey, Long>()
+        val cashFrozen = linkedMapOf<CashKey, Long>()
+        var netExternalInflowBase = 0L
+
+        for (ce in cashEntries) {
+            if (ce.eventId !in effectiveEventMap) continue
+            val account = accountMap[ce.accountId] ?: continue
+            val inInv = ce.includeInInvestmentSnapshot && account.includeInInvestment
+            if (scope == PortfolioScope.INVESTMENT && !inInv) continue
+
+            val key = CashKey(ce.accountId, ce.currency)
+            cashTotals[key] = (cashTotals[key] ?: 0L) + ce.amountDeltaMinor
+            if (ce.settlementStatus == "frozen") {
+                cashFrozen[key] = (cashFrozen[key] ?: 0L) + kotlin.math.abs(ce.amountDeltaMinor)
+            }
+            if (ce.entryRole in setOf("deposit_withdraw", "contribution_redemption")) {
+                netExternalInflowBase += ce.baseAmountMinor
+            }
+        }
+
+        val computedCash = mutableListOf<ComputedAccountCash>()
+        var totalCashBase = 0L
+        var liquidAvailableCashBase = 0L
+        var cashMissingFx = false
+
+        for ((key, totalNative) in cashTotals) {
+            val account = accountMap[key.accountId] ?: continue
+            val frozenNative = cashFrozen[key] ?: 0L
+            val availableNative = (totalNative - frozenNative).coerceAtLeast(0L)
+            val fxMicros = resolveFxToBase(key.currency)
+            val missingFx = !key.currency.equals(baseCurrency, ignoreCase = true) && fxMicros == null
+            if (missingFx) {
+                missingFxCurrencies.add(key.currency)
+                cashMissingFx = true
+            }
+            val balanceBase = if (!missingFx) {
+                MoneyMath.convertCurrencyMinor(totalNative, key.currency, baseCurrency, fxMicros)
+            } else {
+                null
+            }
+            val availBase = if (!missingFx) {
+                MoneyMath.convertCurrencyMinor(availableNative, key.currency, baseCurrency, fxMicros)
+            } else {
+                null
+            }
+
+            if (balanceBase != null) {
+                if (account.accountType.dbValue == "credit_card" && balanceBase < 0L) {
+                    totalLiabilitiesBase += kotlin.math.abs(balanceBase)
+                } else {
+                    totalCashBase += balanceBase
+                }
+            }
+            if (availBase != null && account.isLiquidCash) {
+                liquidAvailableCashBase += availBase
+            }
+
+            computedCash += ComputedAccountCash(
+                accountId = account.id,
+                accountName = account.name,
+                currency = key.currency,
+                includeInInvestment = account.includeInInvestment,
+                isLiquidCash = account.isLiquidCash,
+                balanceNativeMinor = totalNative,
+                frozenNativeMinor = frozenNative,
+                availableNativeMinor = availableNative,
+                balanceBaseMinor = balanceBase,
+                missingFx = missingFx,
+            )
+        }
+
+        val totalAssets = totalHoldingsMvBase + totalCashBase
+        val netWorth = totalAssets - totalLiabilitiesBase
+        val trueInvestableCash = if (cashMissingFx) {
+            null
+        } else {
+            (liquidAvailableCashBase - unpaidCreditCardBaseMinor - mandatory30dObligationsBaseMinor)
+                .coerceAtLeast(0L)
+        }
+
+        val dailyPnl = if (hasAnyDailyPnl) dailyPnlBaseAccum else null
+        val prevDayNetWorth = dailyPnl?.let { netWorth - it }
+        val dailyReturnBps = if (dailyPnl != null && prevDayNetWorth != null && prevDayNetWorth > 0L) {
+            MoneyMath.calcReturnBps(dailyPnl, prevDayNetWorth)
+        } else {
+            null
+        }
+
+        return PortfolioValuationSummary(
+            scope = scope,
+            asOfDate = asOfDate,
+            baseCurrency = baseCurrency,
+            holdings = computedHoldings.sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor },
+            cashBuckets = computedCash,
+            totalHoldingsMarketValueBaseMinor = totalHoldingsMvBase,
+            totalCashBaseMinor = totalCashBase,
+            totalAssetsBaseMinor = totalAssets,
+            totalLiabilitiesBaseMinor = totalLiabilitiesBase,
+            netWorthBaseMinor = netWorth,
+            dailyPnlBaseMinor = dailyPnl,
+            dailyReturnBps = dailyReturnBps,
+            realizedPnlBaseMinor = totalRealizedBase,
+            unrealizedPnlBaseMinor = totalUnrealizedBase,
+            dividendInterestBaseMinor = totalDividendInterestBase,
+            feesAndTaxBaseMinor = totalFeesTaxBase,
+            netCashInflowBaseMinor = netExternalInflowBase,
+            trueInvestableCashBaseMinor = trueInvestableCash,
+            missingPriceSymbols = missingPriceSymbols.toList(),
+            missingFxCurrencies = missingFxCurrencies.toList(),
+            quarantinedBucketKeys = quarantinedBuckets.toSet(),
+        )
+    }
+}

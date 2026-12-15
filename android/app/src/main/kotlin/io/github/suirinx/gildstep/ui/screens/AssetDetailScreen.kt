@@ -1,0 +1,350 @@
+package io.github.suirinx.gildstep.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddAlert
+import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.domain.money.MoneyParseResult
+import io.github.suirinx.gildstep.ui.components.MaskedAmountText
+import io.github.suirinx.gildstep.ui.components.PnlBadge
+import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+import io.github.suirinx.gildstep.ui.theme.GildstepType
+import io.github.suirinx.gildstep.viewmodel.AssetDetailState
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun AssetDetailScreen(
+    detail: AssetDetailState,
+    baseCurrency: String,
+    privacyMasked: Boolean,
+    onBack: () -> Unit,
+    onQuickAction: (eventType: String) -> Unit,
+    onAddAlert: (kind: String, priceScaled: Long) -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    val holding = detail.holding
+    var showAlertDialog by rememberSaveable { mutableStateOf(false) }
+    var alertKind by rememberSaveable { mutableStateOf("price_above") }
+    var alertPriceText by rememberSaveable { mutableStateOf("") }
+
+    Scaffold(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("screen_asset_detail"),
+        containerColor = colors.canvas,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        topBar = {
+            TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.canvas,
+                    titleContentColor = colors.inkPrimary,
+                ),
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back),
+                            tint = colors.inkPrimary,
+                        )
+                    }
+                },
+                title = {
+                    Column {
+                        Text(holding.name, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            text = "${holding.symbol} · ${holding.market} · ${holding.currency}",
+                            style = GildstepType.tabularLabel,
+                            color = colors.inkMuted,
+                        )
+                    }
+                },
+            )
+        },
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            // Core Position Summary
+            item {
+                SectionCard(borderColor = colors.accentBorder) {
+                    MaskedAmountText(
+                        amountMinor = holding.marketValueBaseMinor ?: holding.costBasisBaseMinor,
+                        currency = baseCurrency,
+                        privacyMasked = privacyMasked,
+                        style = GildstepType.heroAmount,
+                        color = colors.inkPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    PnlBadge(
+                        bps = holding.returnBps,
+                        amountMinor = holding.unrealizedPnlBaseMinor,
+                        currency = baseCurrency,
+                        privacyMasked = privacyMasked,
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    KeyValueLine(
+                        label = stringResource(R.string.field_quantity),
+                        value = PrivacyFormatters.formatQuantityScaled(holding.quantityScaled, privacyMasked),
+                    )
+                    KeyValueLine(
+                        label = "Avg Cost",
+                        value = PrivacyFormatters.formatPriceScaled(holding.avgCostUnitPriceScaled, holding.currency, privacyMasked),
+                    )
+                    KeyValueLine(
+                        label = "Market Price",
+                        value = PrivacyFormatters.formatPriceScaled(holding.marketPriceScaled, holding.currency, privacyMasked),
+                    )
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Button(
+                            onClick = { onQuickAction("BUY") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Text("BUY")
+                        }
+                        OutlinedButton(
+                            onClick = { onQuickAction("SELL") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.borderStrong),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                        ) {
+                            Text("SELL")
+                        }
+                        OutlinedButton(
+                            onClick = { onQuickAction("DIVIDEND") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.borderStrong),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                        ) {
+                            Text("DIV")
+                        }
+                    }
+                }
+            }
+
+            // ETF Lookthrough (`fund_disclosures`)
+            if (detail.etfTopHoldings.isNotEmpty()) {
+                item {
+                    SectionCard(
+                        title = stringResource(R.string.detail_etf_lookthrough),
+                        subtitle = detail.fundDisclosure?.let { "${it.reportPeriod} · ${it.sourceName}" },
+                    ) {
+                        detail.etfTopHoldings.forEachIndexed { idx, h ->
+                            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                            ) {
+                                Text(
+                                    text = "${h.name} (${h.symbol})",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                Text(
+                                    text = PrivacyFormatters.formatReturnBps(h.weightBps).removePrefix("+"),
+                                    style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.accent,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Price Alerts
+            item {
+                SectionCard(
+                    title = stringResource(R.string.detail_price_alerts),
+                    trailing = {
+                        IconButton(onClick = { showAlertDialog = true }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.AddAlert, contentDescription = null, tint = colors.accent)
+                        }
+                    },
+                ) {
+                    if (detail.alertRules.isEmpty()) {
+                        Text(
+                            text = "No price alerts configured.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    } else {
+                        detail.alertRules.forEach { rule ->
+                            KeyValueLine(
+                                label = rule.kind,
+                                value = PrivacyFormatters.formatPriceScaled(rule.thresholdValue, holding.currency, privacyMasked),
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Related Ledger Entries
+            item {
+                Text(
+                    text = stringResource(R.string.detail_related_ledger),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = colors.inkSecondary,
+                )
+            }
+
+            items(detail.relatedEvents, key = { it.event.id }) { item ->
+                SectionCard(contentPadding = PaddingValues(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${item.event.eventType} · ${item.event.businessDate}",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.inkPrimary,
+                            )
+                            Text(
+                                text = item.accountName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                        MaskedAmountText(
+                            amountMinor = item.grossAmountMinor,
+                            currency = item.currency,
+                            privacyMasked = privacyMasked,
+                            style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAlertDialog) {
+        AlertDialog(
+            onDismissRequest = { showAlertDialog = false },
+            containerColor = colors.card,
+            title = { Text(stringResource(R.string.detail_price_alerts), color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SegmentedPillBar(
+                        items = listOf("price_above", "price_below"),
+                        selectedItem = alertKind,
+                        onSelect = { alertKind = it },
+                        labelProvider = { if (it == "price_above") ">= Above" else "<= Below" },
+                    )
+                    OutlinedTextField(
+                        value = alertPriceText,
+                        onValueChange = { alertPriceText = it },
+                        label = { Text(stringResource(R.string.field_unit_price)) },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val parsed = MoneyMath.parseScaledPrice(alertPriceText)
+                        if (parsed is MoneyParseResult.Ok && parsed.value > 0L) {
+                            onAddAlert(alertKind, parsed.value)
+                            alertPriceText = ""
+                            showAlertDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAlertDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun KeyValueLine(label: String, value: String) {
+    val colors = GildstepThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 3.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
+        Text(text = value, style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold), color = colors.inkPrimary)
+    }
+}

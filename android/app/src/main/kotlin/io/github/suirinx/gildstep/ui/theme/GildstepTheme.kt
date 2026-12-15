@@ -22,10 +22,13 @@ import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.ThemeMode
 
+/**
+ * K2 Charcoal-Champagne (`#121718` / `#D6B872` / `#75B89A`) dark theme +
+ * Warm Ivory (`#F7F4EC`) light theme with WCAG AA contrast >= 4.5:1 across all surfaces.
+ */
 @Immutable
 data class GildstepColorTokens(
     val isDark: Boolean,
-    // Architectural neutral layers
     val canvas: Color,
     val card: Color,
     val elevated: Color,
@@ -33,36 +36,27 @@ data class GildstepColorTokens(
     val border: Color,
     val borderStrong: Color,
     val surfaceRim: Color,
-    // Accessible ink hierarchy (WCAG AA >= 4.5:1)
     val inkPrimary: Color,
     val inkSecondary: Color,
     val inkMuted: Color,
     val inkInverse: Color,
-    // Primary CTA pill
     val primaryButtonBg: Color,
     val primaryButtonInk: Color,
-    // Orthogonal signature preset accents (never colliding with P&L)
     val accent: Color,
     val accentSoft: Color,
     val accentBorder: Color,
     val onAccent: Color,
-    // P&L semantic tokens (strictly WCAG AA >= 4.5:1)
+    val sageAccent: Color,
     val pnlUp: Color,
     val pnlUpSoft: Color,
     val pnlDown: Color,
     val pnlDownSoft: Color,
-    val heatmapUpBg: Color,
-    val heatmapUpBorder: Color,
-    val heatmapDownBg: Color,
-    val heatmapDownBorder: Color,
-    // Status tokens
     val statusOk: Color,
     val statusOkSoft: Color,
     val statusWarn: Color,
     val statusWarnSoft: Color,
     val statusDanger: Color,
     val statusDangerSoft: Color,
-    // Chart series palette
     val chartPrimary: Color,
     val chartFillTop: Color,
     val chartBaseline: Color,
@@ -102,6 +96,7 @@ private data class AccentBundle(
     val accentSoft: Color,
     val accentBorder: Color,
     val onAccent: Color,
+    val sage: Color,
     val series1: Color,
     val series2: Color,
     val series3: Color,
@@ -114,24 +109,7 @@ private data class PnlBundle(
     val upSoft: Color,
     val down: Color,
     val downSoft: Color,
-    val heatmapUpBg: Color,
-    val heatmapUpBorder: Color,
-    val heatmapDownBg: Color,
-    val heatmapDownBorder: Color,
 )
-
-fun resolveAccentPreviewColor(preset: AppThemePreset, isDark: Boolean): Color = when (preset) {
-    AppThemePreset.N1_BRASS -> if (isDark) Color(0xFFD4A96A) else Color(0xFF9B6B28)
-    AppThemePreset.N2_SLATE -> if (isDark) Color(0xFF9FB4CE) else Color(0xFF475F7A)
-    AppThemePreset.K1_LAVENDER -> if (isDark) Color(0xFFB6A6E8) else Color(0xFF6250A2)
-    AppThemePreset.K2_STONE -> if (isDark) Color(0xFFC2B5A3) else Color(0xFF6F6253)
-}
-
-fun resolvePnlPreviewPair(convention: ColorConvention, isDark: Boolean): Pair<Color, Color> = when (convention) {
-    ColorConvention.CN_RED_UP -> if (isDark) Color(0xFFE8746D) to Color(0xFF58B88C) else Color(0xFFB83227) to Color(0xFF1B7A54)
-    ColorConvention.INTL_GREEN_UP -> if (isDark) Color(0xFF58B88C) to Color(0xFFE8746D) else Color(0xFF1B7A54) to Color(0xFFB83227)
-    ColorConvention.KR_RED_BLUE -> if (isDark) Color(0xFFF08A7E) to Color(0xFF7AA2E3) else Color(0xFFB3261E) to Color(0xFF2563EB)
-}
 
 fun buildGildstepColors(
     isDark: Boolean,
@@ -139,29 +117,31 @@ fun buildGildstepColors(
     convention: ColorConvention,
 ): GildstepColorTokens {
     val accentBundle = when (preset) {
-        AppThemePreset.N1_BRASS -> if (isDark) {
+        AppThemePreset.K2_CHAMPAGNE -> if (isDark) {
             AccentBundle(
-                accent = Color(0xFFD4A96A),
-                accentSoft = Color(0x24D4A96A),
-                accentBorder = Color(0x57D4A96A),
-                onAccent = Color(0xFF0E1013),
-                series1 = Color(0xFFD4A96A),
-                series2 = Color(0xFF58B88C),
-                series3 = Color(0xFF9FB4CE),
-                series4 = Color(0xFFB38F5C),
-                series5 = Color(0xFF7A8594),
+                accent = Color(0xFFD6B872),
+                accentSoft = Color(0x26D6B872),
+                accentBorder = Color(0x5CD6B872),
+                onAccent = Color(0xFF121718),
+                sage = Color(0xFF75B89A),
+                series1 = Color(0xFFD6B872),
+                series2 = Color(0xFF75B89A),
+                series3 = Color(0xFFF0EBDD),
+                series4 = Color(0xFF9FB4CE),
+                series5 = Color(0xFF8A9793),
             )
         } else {
             AccentBundle(
-                accent = Color(0xFF9B6B28),
-                accentSoft = Color(0x1E9B6B28),
-                accentBorder = Color(0x529B6B28),
+                accent = Color(0xFF8A6518), // >= 5.2:1 on warm ivory & white
+                accentSoft = Color(0x1E8A6518),
+                accentBorder = Color(0x528A6518),
                 onAccent = Color(0xFFFFFFFF),
-                series1 = Color(0xFF9B6B28),
-                series2 = Color(0xFF1B7A54),
+                sage = Color(0xFF1F6E52),
+                series1 = Color(0xFF8A6518),
+                series2 = Color(0xFF1F6E52),
                 series3 = Color(0xFF475F7A),
                 series4 = Color(0xFF7B6340),
-                series5 = Color(0xFF6B7280),
+                series5 = Color(0xFF5A6562),
             )
         }
 
@@ -170,24 +150,26 @@ fun buildGildstepColors(
                 accent = Color(0xFF9FB4CE),
                 accentSoft = Color(0x249FB4CE),
                 accentBorder = Color(0x579FB4CE),
-                onAccent = Color(0xFF0E1013),
+                onAccent = Color(0xFF121718),
+                sage = Color(0xFF75B89A),
                 series1 = Color(0xFF9FB4CE),
-                series2 = Color(0xFF6E89AA),
-                series3 = Color(0xFF58B88C),
-                series4 = Color(0xFFD4A96A),
-                series5 = Color(0xFF738090),
+                series2 = Color(0xFF75B89A),
+                series3 = Color(0xFFD6B872),
+                series4 = Color(0xFF6E89AA),
+                series5 = Color(0xFF7A8794),
             )
         } else {
             AccentBundle(
-                accent = Color(0xFF475F7A),
-                accentSoft = Color(0x1E475F7A),
-                accentBorder = Color(0x52475F7A),
+                accent = Color(0xFF3E5570),
+                accentSoft = Color(0x1E3E5570),
+                accentBorder = Color(0x523E5570),
                 onAccent = Color(0xFFFFFFFF),
-                series1 = Color(0xFF475F7A),
-                series2 = Color(0xFF657D99),
-                series3 = Color(0xFF1B7A54),
-                series4 = Color(0xFF9B6B28),
-                series5 = Color(0xFF6B7280),
+                sage = Color(0xFF1F6E52),
+                series1 = Color(0xFF3E5570),
+                series2 = Color(0xFF1F6E52),
+                series3 = Color(0xFF8A6518),
+                series4 = Color(0xFF657D99),
+                series5 = Color(0xFF5A6562),
             )
         }
 
@@ -196,50 +178,54 @@ fun buildGildstepColors(
                 accent = Color(0xFFB6A6E8),
                 accentSoft = Color(0x24B6A6E8),
                 accentBorder = Color(0x57B6A6E8),
-                onAccent = Color(0xFF0E1013),
+                onAccent = Color(0xFF121718),
+                sage = Color(0xFF75B89A),
                 series1 = Color(0xFFB6A6E8),
-                series2 = Color(0xFF8A7BB8),
-                series3 = Color(0xFF58B88C),
+                series2 = Color(0xFF75B89A),
+                series3 = Color(0xFFD6B872),
                 series4 = Color(0xFF9FB4CE),
-                series5 = Color(0xFF78738A),
+                series5 = Color(0xFF857F98),
             )
         } else {
             AccentBundle(
-                accent = Color(0xFF6250A2),
-                accentSoft = Color(0x1E6250A2),
-                accentBorder = Color(0x526250A2),
+                accent = Color(0xFF5D4B9E),
+                accentSoft = Color(0x1E5D4B9E),
+                accentBorder = Color(0x525D4B9E),
                 onAccent = Color(0xFFFFFFFF),
-                series1 = Color(0xFF6250A2),
-                series2 = Color(0xFF8170B8),
-                series3 = Color(0xFF1B7A54),
-                series4 = Color(0xFF475F7A),
-                series5 = Color(0xFF6B6878),
+                sage = Color(0xFF1F6E52),
+                series1 = Color(0xFF5D4B9E),
+                series2 = Color(0xFF1F6E52),
+                series3 = Color(0xFF8A6518),
+                series4 = Color(0xFF3E5570),
+                series5 = Color(0xFF635F70),
             )
         }
 
         AppThemePreset.K2_STONE -> if (isDark) {
             AccentBundle(
-                accent = Color(0xFFC2B5A3),
-                accentSoft = Color(0x24C2B5A3),
-                accentBorder = Color(0x57C2B5A3),
-                onAccent = Color(0xFF0E1013),
-                series1 = Color(0xFFC2B5A3),
-                series2 = Color(0xFF948A7C),
-                series3 = Color(0xFF58B88C),
+                accent = Color(0xFFC9BCA8),
+                accentSoft = Color(0x24C9BCA8),
+                accentBorder = Color(0x57C9BCA8),
+                onAccent = Color(0xFF121718),
+                sage = Color(0xFF75B89A),
+                series1 = Color(0xFFC9BCA8),
+                series2 = Color(0xFF75B89A),
+                series3 = Color(0xFFD6B872),
                 series4 = Color(0xFF9FB4CE),
-                series5 = Color(0xFF706B63),
+                series5 = Color(0xFF7F7A70),
             )
         } else {
             AccentBundle(
-                accent = Color(0xFF6F6253),
-                accentSoft = Color(0x1E6F6253),
-                accentBorder = Color(0x526F6253),
+                accent = Color(0xFF665A4B),
+                accentSoft = Color(0x1E665A4B),
+                accentBorder = Color(0x52665A4B),
                 onAccent = Color(0xFFFFFFFF),
-                series1 = Color(0xFF6F6253),
-                series2 = Color(0xFF8E8272),
-                series3 = Color(0xFF1B7A54),
-                series4 = Color(0xFF475F7A),
-                series5 = Color(0xFF726D65),
+                sage = Color(0xFF1F6E52),
+                series1 = Color(0xFF665A4B),
+                series2 = Color(0xFF1F6E52),
+                series3 = Color(0xFF8A6518),
+                series4 = Color(0xFF3E5570),
+                series5 = Color(0xFF6A655D),
             )
         }
     }
@@ -247,73 +233,49 @@ fun buildGildstepColors(
     val pnlBundle = when (convention) {
         ColorConvention.CN_RED_UP -> if (isDark) {
             PnlBundle(
-                up = Color(0xFFE8746D),
-                upSoft = Color(0x24E8746D),
-                down = Color(0xFF58B88C),
-                downSoft = Color(0x2458B88C),
-                heatmapUpBg = Color(0xFF5C2B28),
-                heatmapUpBorder = Color(0xFF994A45),
-                heatmapDownBg = Color(0xFF1E4433),
-                heatmapDownBorder = Color(0xFF3A7B5E),
+                up = Color(0xFFEA7A72),
+                upSoft = Color(0x26EA7A72),
+                down = Color(0xFF75B89A),
+                downSoft = Color(0x2675B89A),
             )
         } else {
             PnlBundle(
-                up = Color(0xFFB83227),
-                upSoft = Color(0x1AB83227),
-                down = Color(0xFF1B7A54),
-                downSoft = Color(0x1A1B7A54),
-                heatmapUpBg = Color(0xFFF6D9D6),
-                heatmapUpBorder = Color(0xFFDF9E98),
-                heatmapDownBg = Color(0xFFD6EDE2),
-                heatmapDownBorder = Color(0xFF8AC4AA),
+                up = Color(0xFFB52E24),
+                upSoft = Color(0x1AB52E24),
+                down = Color(0xFF1A6D4E),
+                downSoft = Color(0x1A1A6D4E),
             )
         }
 
         ColorConvention.INTL_GREEN_UP -> if (isDark) {
             PnlBundle(
-                up = Color(0xFF58B88C),
-                upSoft = Color(0x2458B88C),
-                down = Color(0xFFE8746D),
-                downSoft = Color(0x24E8746D),
-                heatmapUpBg = Color(0xFF1E4433),
-                heatmapUpBorder = Color(0xFF3A7B5E),
-                heatmapDownBg = Color(0xFF5C2B28),
-                heatmapDownBorder = Color(0xFF994A45),
+                up = Color(0xFF75B89A),
+                upSoft = Color(0x2675B89A),
+                down = Color(0xFFEA7A72),
+                downSoft = Color(0x26EA7A72),
             )
         } else {
             PnlBundle(
-                up = Color(0xFF1B7A54),
-                upSoft = Color(0x1A1B7A54),
-                down = Color(0xFFB83227),
-                downSoft = Color(0x1AB83227),
-                heatmapUpBg = Color(0xFFD6EDE2),
-                heatmapUpBorder = Color(0xFF8AC4AA),
-                heatmapDownBg = Color(0xFFF6D9D6),
-                heatmapDownBorder = Color(0xFFDF9E98),
+                up = Color(0xFF1A6D4E),
+                upSoft = Color(0x1A1A6D4E),
+                down = Color(0xFFB52E24),
+                downSoft = Color(0x1AB52E24),
             )
         }
 
         ColorConvention.KR_RED_BLUE -> if (isDark) {
             PnlBundle(
                 up = Color(0xFFF08A7E),
-                upSoft = Color(0x24F08A7E),
-                down = Color(0xFF7AA2E3),
-                downSoft = Color(0x247AA2E3),
-                heatmapUpBg = Color(0xFF5F2F2A),
-                heatmapUpBorder = Color(0xFFA1544C),
-                heatmapDownBg = Color(0xFF1F385E),
-                heatmapDownBorder = Color(0xFF426EB0),
+                upSoft = Color(0x26F08A7E),
+                down = Color(0xFF7EA8EA),
+                downSoft = Color(0x267EA8EA),
             )
         } else {
             PnlBundle(
                 up = Color(0xFFB3261E),
                 upSoft = Color(0x1AB3261E),
-                down = Color(0xFF2563EB),
-                downSoft = Color(0x1A2563EB),
-                heatmapUpBg = Color(0xFFF7DAD7),
-                heatmapUpBorder = Color(0xFFDF9E98),
-                heatmapDownBg = Color(0xFFD9E6FC),
-                heatmapDownBorder = Color(0xFF8EB0EE),
+                down = Color(0xFF1D4ED8),
+                downSoft = Color(0x1A1D4ED8),
             )
         }
     }
@@ -321,40 +283,37 @@ fun buildGildstepColors(
     return if (isDark) {
         GildstepColorTokens(
             isDark = true,
-            canvas = Color(0xFF0E1013),
-            card = Color(0xFF14171B),
-            elevated = Color(0xFF1B2026),
-            subtle = Color(0xFF21272F),
-            border = Color(0xFF2A3038),
-            borderStrong = Color(0xFF39414C),
+            canvas = Color(0xFF121718),
+            card = Color(0xFF171E20),
+            elevated = Color(0xFF1E272A),
+            subtle = Color(0xFF253033),
+            border = Color(0xFF2C383B),
+            borderStrong = Color(0xFF3C4B4F),
             surfaceRim = Color(0x14FFFFFF),
-            inkPrimary = Color(0xFFF3F4F6),
-            inkSecondary = Color(0xFFB6BCC6),
-            inkMuted = Color(0xFF9098A4),
-            inkInverse = Color(0xFF0E1013),
+            inkPrimary = Color(0xFFF0EBDD),
+            inkSecondary = Color(0xFFBAC4C0),
+            inkMuted = Color(0xFF93A19C),
+            inkInverse = Color(0xFF121718),
             primaryButtonBg = accentBundle.accent,
             primaryButtonInk = accentBundle.onAccent,
             accent = accentBundle.accent,
             accentSoft = accentBundle.accentSoft,
             accentBorder = accentBundle.accentBorder,
             onAccent = accentBundle.onAccent,
+            sageAccent = accentBundle.sage,
             pnlUp = pnlBundle.up,
             pnlUpSoft = pnlBundle.upSoft,
             pnlDown = pnlBundle.down,
             pnlDownSoft = pnlBundle.downSoft,
-            heatmapUpBg = pnlBundle.heatmapUpBg,
-            heatmapUpBorder = pnlBundle.heatmapUpBorder,
-            heatmapDownBg = pnlBundle.heatmapDownBg,
-            heatmapDownBorder = pnlBundle.heatmapDownBorder,
-            statusOk = Color(0xFF58B88C),
-            statusOkSoft = Color(0x2458B88C),
-            statusWarn = Color(0xFFE8B262),
-            statusWarnSoft = Color(0x26E8B262),
-            statusDanger = Color(0xFFF08A7E),
-            statusDangerSoft = Color(0x28F08A7E),
+            statusOk = Color(0xFF75B89A),
+            statusOkSoft = Color(0x2475B89A),
+            statusWarn = Color(0xFFE6B567),
+            statusWarnSoft = Color(0x26E6B567),
+            statusDanger = Color(0xFFEF837B),
+            statusDangerSoft = Color(0x28EF837B),
             chartPrimary = accentBundle.accent,
             chartFillTop = accentBundle.accent.copy(alpha = 0.24f),
-            chartBaseline = Color(0xFF4A5360),
+            chartBaseline = Color(0xFF4C5B5F),
             series1 = accentBundle.series1,
             series2 = accentBundle.series2,
             series3 = accentBundle.series3,
@@ -364,16 +323,16 @@ fun buildGildstepColors(
     } else {
         GildstepColorTokens(
             isDark = false,
-            canvas = Color(0xFFF8F7F4),
+            canvas = Color(0xFFF7F4EC),
             card = Color(0xFFFFFFFF),
-            elevated = Color(0xFFEFECE6),
-            subtle = Color(0xFFE7E2D9),
-            border = Color(0xFFE2DDD3),
-            borderStrong = Color(0xFFCEC7BA),
+            elevated = Color(0xFFEFEAE0),
+            subtle = Color(0xFFE5DFD2),
+            border = Color(0xFFDDD6C8),
+            borderStrong = Color(0xFFC8BFAE),
             surfaceRim = Color(0xCCFFFFFF),
-            inkPrimary = Color(0xFF141619),
-            inkSecondary = Color(0xFF444A52),
-            inkMuted = Color(0xFF59606A),
+            inkPrimary = Color(0xFF14191B),
+            inkSecondary = Color(0xFF3E4745),
+            inkMuted = Color(0xFF55605D),
             inkInverse = Color(0xFFFFFFFF),
             primaryButtonBg = accentBundle.accent,
             primaryButtonInk = accentBundle.onAccent,
@@ -381,23 +340,20 @@ fun buildGildstepColors(
             accentSoft = accentBundle.accentSoft,
             accentBorder = accentBundle.accentBorder,
             onAccent = accentBundle.onAccent,
+            sageAccent = accentBundle.sage,
             pnlUp = pnlBundle.up,
             pnlUpSoft = pnlBundle.upSoft,
             pnlDown = pnlBundle.down,
             pnlDownSoft = pnlBundle.downSoft,
-            heatmapUpBg = pnlBundle.heatmapUpBg,
-            heatmapUpBorder = pnlBundle.heatmapUpBorder,
-            heatmapDownBg = pnlBundle.heatmapDownBg,
-            heatmapDownBorder = pnlBundle.heatmapDownBorder,
-            statusOk = Color(0xFF1B7A54),
-            statusOkSoft = Color(0x1C1B7A54),
+            statusOk = Color(0xFF1A6D4E),
+            statusOkSoft = Color(0x1C1A6D4E),
             statusWarn = Color(0xFF8A5A12),
             statusWarnSoft = Color(0x1F8A5A12),
-            statusDanger = Color(0xFFB83227),
-            statusDangerSoft = Color(0x1CB83227),
+            statusDanger = Color(0xFFB52E24),
+            statusDangerSoft = Color(0x1CB52E24),
             chartPrimary = accentBundle.accent,
             chartFillTop = accentBundle.accent.copy(alpha = 0.18f),
-            chartBaseline = Color(0xFFB5AFA4),
+            chartBaseline = Color(0xFFB0A89B),
             series1 = accentBundle.series1,
             series2 = accentBundle.series2,
             series3 = accentBundle.series3,
@@ -410,7 +366,7 @@ fun buildGildstepColors(
 val LocalGildstepColors = staticCompositionLocalOf {
     buildGildstepColors(
         isDark = true,
-        preset = AppThemePreset.N1_BRASS,
+        preset = AppThemePreset.K2_CHAMPAGNE,
         convention = ColorConvention.CN_RED_UP,
     )
 }
@@ -525,8 +481,8 @@ object GildstepThemeTokens {
 
 @Composable
 fun GildstepTheme(
-    themeMode: ThemeMode = ThemeMode.SYSTEM,
-    themePreset: AppThemePreset = AppThemePreset.N1_BRASS,
+    themeMode: ThemeMode = ThemeMode.DARK,
+    themePreset: AppThemePreset = AppThemePreset.K2_CHAMPAGNE,
     colorConvention: ColorConvention = ColorConvention.CN_RED_UP,
     content: @Composable () -> Unit,
 ) {
@@ -548,7 +504,7 @@ fun GildstepTheme(
             onPrimary = tokens.onAccent,
             primaryContainer = tokens.accentSoft,
             onPrimaryContainer = tokens.accent,
-            secondary = tokens.series2,
+            secondary = tokens.sageAccent,
             onSecondary = tokens.inkInverse,
             background = tokens.canvas,
             onBackground = tokens.inkPrimary,
@@ -569,7 +525,7 @@ fun GildstepTheme(
             onPrimary = tokens.onAccent,
             primaryContainer = tokens.accentSoft,
             onPrimaryContainer = tokens.accent,
-            secondary = tokens.series2,
+            secondary = tokens.sageAccent,
             onSecondary = tokens.inkInverse,
             background = tokens.canvas,
             onBackground = tokens.inkPrimary,

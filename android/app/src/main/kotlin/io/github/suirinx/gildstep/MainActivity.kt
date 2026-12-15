@@ -6,7 +6,6 @@ import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.biometric.BiometricManager
@@ -19,90 +18,83 @@ import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.ui.GildstepApp
-import io.github.suirinx.gildstep.viewmodel.GildstepViewModel
+import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.widget.GildstepGlanceWidget
-import io.github.suirinx.gildstep.widget.WidgetSnapshotStore
-import io.github.suirinx.gildstep.worker.SyncReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+/**
+ * Main entry activity for 星阶 · Gildstep v1.0.0.
+ *
+ * Security invariants enforced:
+ * - Edge-to-edge layout + predictive back
+ * - `FLAG_SECURE` always enforced while masked, locked, or moving to background / Recents
+ * - Strict Fail-Closed biometrics (P0-04 & Gate #21): errors/unavailable NEVER unlock
+ * - Zero outbound network requests on cold start; ML Kit OCR stays lazy
+ */
 class MainActivity : AppCompatActivity() {
 
-    private val viewModel: GildstepViewModel by viewModels {
-        GildstepViewModel.Factory(applicationContext)
-    }
+    private lateinit var container: GildstepAppContainer
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        // Secure by default on launch until privacy state is observed
         applySecureFlag(true)
-        handlePairingIntent(intent)
+
+        container = GildstepAppContainer.getInstance(applicationContext)
 
         setContent {
-            val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+            val privacyMasked by container.privacyMasked.collectAsStateWithLifecycle()
+            val lockState by container.lockManager.state.collectAsStateWithLifecycle()
+            val revision by container.ledgerRepo.revisionFlow.collectAsStateWithLifecycle()
 
-            LaunchedEffect(uiState.privacyMasked, uiState.isLocked) {
-                applySecureFlag(uiState.privacyMasked || uiState.isLocked)
+            LaunchedEffect(Unit) {
+                container.boot()
             }
 
-            // Refresh encrypted Glance widget snapshot whenever portfolio or preferences update
-            LaunchedEffect(
-                uiState.portfolio.overview.netWorthBaseMinor,
-                uiState.portfolio.overview.dailyChangeRatioBps,
-                uiState.lastLoadedRevision,
-                uiState.lastSyncedAt,
-                uiState.mode,
-                uiState.preferences.colorConvention,
-                uiState.pendingDrafts.size,
-            ) {
+            LaunchedEffect(privacyMasked, lockState.isLocked) {
+                applySecureFlag(privacyMasked || lockState.isLocked)
+            }
+
+            LaunchedEffect(revision, lockState.isLocked) {
                 withContext(Dispatchers.IO) {
-                    WidgetSnapshotStore.saveFromUiState(applicationContext, uiState)
+                    container.refreshSafeWidgetStatusAsync()
                     try {
                         GildstepGlanceWidget().updateAll(applicationContext)
                     } catch (_: Exception) {
-                        // Ignore when no widget instance is pinned
+                        // No widget instance pinned
                     }
                 }
             }
 
             GildstepApp(
-                viewModel = viewModel,
-                onRequestBiometricUnlock = ::triggerBiometricPrompt,
+                container = container,
+                onRequestBiometricUnlock = ::triggerBiometricPromptFailClosed,
                 onApplyLocale = ::applyAppLocale,
-                onUpdateBackgroundReminderSchedule = { enabled ->
-                    SyncReminderScheduler.updateSchedule(applicationContext, enabled)
-                },
             )
         }
     }
 
     override fun onResume() {
         super.onResume()
-        val state = viewModel.uiState.value
-        applySecureFlag(state.privacyMasked || state.isLocked)
-        if (state.isLocked) {
-            triggerBiometricPrompt()
-        }
+        val masked = container.privacyMasked.value
+        val locked = container.lockManager.isLocked
+        applySecureFlag(masked || locked)
     }
 
     override fun onPause() {
-        // Always set FLAG_SECURE before entering background / Android Recents switcher
-        // so OS task switcher snapshots NEVER leak plaintext financial balances.
+        // Always set FLAG_SECURE before Recents switcher captures a snapshot
         applySecureFlag(true)
+        val prefs = container.preferencesRepo.preferences.value
+        if (prefs.biometricLockEnabled || prefs.pinLockEnabled) {
+            container.lockManager.lockApp("App moved to background")
+        }
         super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handlePairingIntent(intent)
-    }
-
-    private fun handlePairingIntent(intent: Intent?) {
-        val data = intent?.dataString ?: return
-        if (data.startsWith("gildstep://pair/v1", ignoreCase = true)) {
-            viewModel.handleIncomingDeepLink(data)
-        }
+        // Reserved for permanent QR pairing deep links in Task 12
     }
 
     private fun applySecureFlag(secure: Boolean) {
@@ -118,21 +110,32 @@ class MainActivity : AppCompatActivity() {
         AppCompatDelegate.setApplicationLocales(targetLocales)
     }
 
-    private fun triggerBiometricPrompt() {
+    /**
+     * STRICT FAIL-CLOSED biometric prompt (fixes P0-04).
+     * NEVER unlocks on unavailable hardware, not-enrolled biometrics, cancellation, or exception.
+     */
+    private fun triggerBiometricPromptFailClosed() {
+        val lockState = container.lockManager.state.value
+        if (!lockState.biometricAllowedNow || !lockState.keystoreAvailable) {
+            container.lockManager.onBiometricUnavailableOrException(
+                getString(R.string.lock_biometric_unavailable_use_pin),
+            )
+            return
+        }
+
         val manager = BiometricManager.from(this)
         val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            BiometricManager.Authenticators.BIOMETRIC_STRONG
         } else {
-            BiometricManager.Authenticators.BIOMETRIC_WEAK or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            BiometricManager.Authenticators.BIOMETRIC_WEAK
         }
 
         val canAuth = manager.canAuthenticate(authenticators)
         if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
-            // Device has no enrolled biometrics or screen lock (e.g. clean emulator):
-            // avoid locking user out permanently when they explicitly tap Unlock.
-            viewModel.unlockWithBiometric()
+            // FAIL-CLOSED: Stay strictly locked and instruct user to use mandatory local PIN.
+            container.lockManager.onBiometricUnavailableOrException(
+                getString(R.string.lock_biometric_unavailable_use_pin),
+            )
             return
         }
 
@@ -142,7 +145,21 @@ class MainActivity : AppCompatActivity() {
             executor,
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                    viewModel.unlockWithBiometric()
+                    container.lockManager.onBiometricPromptOutcome(succeeded = true)
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    container.lockManager.onBiometricPromptOutcome(
+                        succeeded = false,
+                        errorMessage = errString.toString(),
+                    )
+                }
+
+                override fun onAuthenticationFailed() {
+                    container.lockManager.onBiometricPromptOutcome(
+                        succeeded = false,
+                        errorMessage = getString(R.string.lock_biometric_failed_use_pin),
+                    )
                 }
             },
         )
@@ -150,13 +167,17 @@ class MainActivity : AppCompatActivity() {
         val promptInfo = BiometricPrompt.PromptInfo.Builder()
             .setTitle(getString(R.string.biometric_prompt_title))
             .setSubtitle(getString(R.string.biometric_prompt_subtitle))
+            .setNegativeButtonText(getString(R.string.lock_use_pin_instead))
             .setAllowedAuthenticators(authenticators)
             .build()
 
         try {
             prompt.authenticate(promptInfo)
-        } catch (_: Exception) {
-            viewModel.unlockWithBiometric()
+        } catch (e: Exception) {
+            // FAIL-CLOSED: NEVER unlock on exception!
+            container.lockManager.onBiometricUnavailableOrException(
+                getString(R.string.lock_biometric_unavailable_use_pin),
+            )
         }
     }
 }

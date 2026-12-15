@@ -1,0 +1,178 @@
+package io.github.suirinx.gildstep.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.model.PortfolioScope
+import io.github.suirinx.gildstep.ui.components.PnlBadge
+import io.github.suirinx.gildstep.ui.components.ReturnAttributionWaterfallCard
+import io.github.suirinx.gildstep.ui.components.ReturnCalendarSection
+import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+import io.github.suirinx.gildstep.ui.theme.GildstepType
+import io.github.suirinx.gildstep.viewmodel.ReturnsViewModel
+
+@Composable
+fun ReturnsScreen(
+    viewModel: ReturnsViewModel,
+    privacyMasked: Boolean,
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val colors = GildstepThemeTokens.colors
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("screen_returns"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        item {
+            SegmentedPillBar(
+                items = listOf(PortfolioScope.INVESTMENT, PortfolioScope.NET_WORTH),
+                selectedItem = state.scope,
+                onSelect = { viewModel.setScope(it) },
+                labelProvider = { scope ->
+                    when (scope) {
+                        PortfolioScope.INVESTMENT -> stringResource(R.string.scope_investment)
+                        PortfolioScope.NET_WORTH -> stringResource(R.string.scope_net_worth)
+                    }
+                },
+            )
+        }
+
+        // TWR & Cash-Flow-Gated XIRR Card
+        item {
+            SectionCard(title = stringResource(R.string.returns_title)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.elevated,
+                        border = BorderStroke(1.dp, colors.border),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = stringResource(R.string.returns_twr),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            PnlBadge(bps = state.twrBps)
+                        }
+                    }
+
+                    val xirr = state.xirrResult
+                    Surface(
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.elevated,
+                        border = BorderStroke(1.dp, colors.border),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp)) {
+                            Text(
+                                text = stringResource(R.string.returns_xirr),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.inkMuted,
+                            )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            if (xirr != null && xirr.available && xirr.xirrBps != null) {
+                                PnlBadge(bps = xirr.xirrBps)
+                            } else {
+                                Text(
+                                    text = PrivacyFormatters.PLACEHOLDER_EMPTY,
+                                    style = GildstepType.metricSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Plain-language explanation whenever XIRR is hidden for incomplete cash flows
+                val xirrHidden = state.xirrResult?.takeIf { !it.available }
+                if (xirrHidden != null) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = xirrHidden.explanationEn ?: xirrHidden.explanationZh.orEmpty(),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                }
+            }
+        }
+
+        // Plain-Language Return Attribution Waterfall
+        state.waterfall?.let { wf ->
+            item {
+                ReturnAttributionWaterfallCard(
+                    waterfall = wf,
+                    privacyMasked = privacyMasked,
+                    onSelectBucket = { key ->
+                        val next = if (state.selectedDrilldownBucketKey == key) null else key
+                        viewModel.selectDrilldownBucket(next)
+                    },
+                )
+            }
+
+            state.selectedDrilldownBucketKey?.let { selectedKey ->
+                val bucket = wf.buckets.firstOrNull { it.key == selectedKey }
+                if (bucket != null) {
+                    item {
+                        SectionCard(
+                            title = selectedKey.replace('_', ' ').uppercase(),
+                            subtitle = "${bucket.drilldownEventIds.size} linked ledger event(s)",
+                        ) {
+                            Text(
+                                text = if (bucket.drilldownEventIds.isEmpty()) {
+                                    "No contributing events in this bucket yet."
+                                } else {
+                                    bucket.drilldownEventIds.take(6).joinToString(" · ")
+                                },
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Full-History Daily Return Calendar
+        if (state.calendarMonths.isNotEmpty()) {
+            item {
+                ReturnCalendarSection(
+                    months = state.calendarMonths,
+                    currency = state.baseCurrency,
+                    privacyMasked = privacyMasked,
+                )
+            }
+        }
+    }
+}

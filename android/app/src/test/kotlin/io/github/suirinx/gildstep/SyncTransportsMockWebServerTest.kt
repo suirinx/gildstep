@@ -5,12 +5,19 @@ import androidx.test.core.app.ApplicationProvider
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
+import io.github.suirinx.gildstep.data.database.MarketCacheDbHelper
+import io.github.suirinx.gildstep.data.repositories.AccountRepository
+import io.github.suirinx.gildstep.data.repositories.LedgerRepository
+import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
+import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
+import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.security.KeystoreVaultKeyWrapper
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
 import io.github.suirinx.gildstep.sync.merge.MergeEngine
 import io.github.suirinx.gildstep.sync.operations.OperationStore
+import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
 import io.github.suirinx.gildstep.sync.pairing.DevicePairingQrPayload
 import io.github.suirinx.gildstep.sync.pairing.VaultBootstrapKeyRingEntry
 import io.github.suirinx.gildstep.sync.pairing.VaultBootstrapPayload
@@ -36,8 +43,10 @@ import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.mockwebserver.Dispatcher
@@ -574,5 +583,163 @@ class SyncTransportsMockWebServerTest {
         assertArrayEquals(payload, dl.first().bytes)
         assertEquals(1, saf.pruneObjects(found.refs))
         assertTrue(saf.discoverChanges(TransportCursor()).refs.isEmpty())
+    }
+
+    @Test
+    fun wireJsonOmitsNullBatchFieldsAndPushRefusesSilentAck(): Unit = runBlocking {
+        val ctx: Context = ApplicationProvider.getApplicationContext()
+        val dbName = "push-ack-${UUID.randomUUID().toString().take(6)}.db"
+        val cacheName = "push-c-$dbName"
+        val guard = CorruptionRecoveryGuard(ctx, dbName = dbName, cacheDbName = cacheName)
+        val dbHelper = GildstepLedgerDbHelper(ctx, dbName = dbName)
+        val cacheHelper = MarketCacheDbHelper(ctx, dbName = cacheName)
+        val accountRepo = AccountRepository(dbHelper, guard)
+        val syncRepo = SyncStateRepository(dbHelper, guard)
+        val opStore = OperationStore(dbHelper, guard)
+        val clientIdentity = SyncCrypto.generateDeviceIdentityKeys()
+        val serverIdentity = SyncCrypto.generateDeviceIdentityKeys()
+        val masterKey = SyncCrypto.randomBytes(32)
+        val kmByLedger = mutableMapOf<String, VaultKeyManager>()
+        val ledgerRepo = LedgerRepository(
+            dbHelper = dbHelper,
+            marketCacheDbHelper = cacheHelper,
+            accountRepo = accountRepo,
+            recoveryGuard = guard,
+            identityProvider = { clientIdentity },
+            keyManagerProvider = { lid ->
+                kmByLedger.getOrPut(lid) { VaultKeyManager(lid).apply { setMasterKey(1, masterKey, makeActive = true) } }
+            },
+            localDisplayName = "Pixel Push Test",
+        )
+
+        try {
+            val activeLedgerId = ledgerRepo.initializeFreshVaultIdentity()
+            val km = kmByLedger.getOrPut(activeLedgerId) {
+                VaultKeyManager(activeLedgerId).apply { setMasterKey(1, masterKey, makeActive = true) }
+            }
+            val acc = accountRepo.createAccount("Push Broker", AccountType.BROKER, "CNY")
+            ledgerRepo.writeOperationAndProject(
+                RecordEconomicEventInput(
+                    accountId = acc.id,
+                    eventType = "DEPOSIT",
+                    businessDate = "2026-12-16",
+                    currency = "CNY",
+                    grossAmountMinor = 836_251_700L,
+                ),
+            )
+            val op = opStore.listAllOperations().single()
+
+            // 1. Canonical wire JSON omits null batchSize/batchIndex while keeping batchId/baseVersion/intradaySequence null
+            val wireStr = json.encodeToString(WireLedgerOperation.serializer(), op)
+            assertFalse("Wire JSON MUST omit null batchSize", wireStr.contains("\"batchSize\""))
+            assertFalse("Wire JSON MUST omit null batchIndex", wireStr.contains("\"batchIndex\""))
+            assertTrue(wireStr.contains("\"batchId\":null"))
+            assertTrue(wireStr.contains("\"baseVersion\":null"))
+            assertTrue(wireStr.contains("\"intradaySequence\":null"))
+            // Recomputing hash directly from raw wire JSON (exact Desktop OperationValidator.ts behavior) MUST match!
+            val rawWireObj = json.parseToJsonElement(wireStr).jsonObject
+            val stripped = JsonObject(rawWireObj.filterKeys { it != "operationHash" && it != "actorSignatureB64" })
+            assertEquals(op.operationHash, SyncCrypto.computeOperationHash(stripped))
+
+            // Multi-leg batch op STILL includes non-null batchSize & batchIndex and round-trips cleanly
+            val batchOp = op.copy(batchId = "batch-1", batchSize = 2, batchIndex = 0)
+            val batchWireStr = json.encodeToString(WireLedgerOperation.serializer(), batchOp)
+            assertTrue(batchWireStr.contains("\"batchSize\":2"))
+            assertTrue(batchWireStr.contains("\"batchIndex\":0"))
+            val decodedBatchOp = json.decodeFromString(WireLedgerOperation.serializer(), batchWireStr)
+            assertEquals(2, decodedBatchOp.batchSize)
+            assertEquals(0, decodedBatchOp.batchIndex)
+
+            // 2. Verify DirectHttpTransport push ACK behavior against MockWebServer across 3 modes
+            var pushMode = "REJECTED" // REJECTED -> UNCONFIRMED_VECTOR -> ACCEPTED
+            var lastPushedPlaintext = ""
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val reqObj = json.parseToJsonElement(request.body.readUtf8()).jsonObject
+                    return when (request.path) {
+                        "/v1/handshake" -> {
+                            val (_, sEphPub) = SyncCrypto.generateEphemeralX25519()
+                            val unsigned = buildJsonObject {
+                                put("protocolVersion", JsonPrimitive(1))
+                                put("mode", JsonPrimitive("session"))
+                                put("sessionId", JsonPrimitive("sess-push-$pushMode"))
+                                put("serverDeviceId", JsonPrimitive(serverIdentity.deviceId))
+                                put("serverEd25519PubB64", JsonPrimitive(SyncCrypto.b64Encode(serverIdentity.ed25519PublicKeyRaw)))
+                                put("serverEphemeralX25519PubB64", JsonPrimitive(SyncCrypto.b64Encode(sEphPub)))
+                                put("serverNonceB64", JsonPrimitive(SyncCrypto.b64Encode(SyncCrypto.randomBytes(16))))
+                                put("keyEpoch", JsonPrimitive(1))
+                            }
+                            val sig = SyncCrypto.signHandshakeTranscript("gildstep-handshake-resp-v1:", unsigned, serverIdentity.ed25519SeedRaw)
+                            MockResponse().setBody(buildJsonObject { unsigned.forEach { (k, v) -> put(k, v) }; put("signatureB64", JsonPrimitive(sig)) }.toString())
+                        }
+                        "/v1/sync/summary" -> MockResponse().setBody(
+                            """{"missingForServer":[{"actorId":"${op.actorId}","actorEpoch":${op.actorEpoch},"fromSeq":1,"toSeq":1}],"availableForClient":[],"epochBundlesRequired":[],"latestCheckpoint":null}""",
+                        )
+                        "/v1/sync/push" -> {
+                            val bObj = reqObj["batches"]!!.jsonArray.first().jsonObject
+                            val pHash = bObj["packetHash"]!!.jsonPrimitive.content
+                            val pBytes = SyncCrypto.b64Decode(bObj["packetBase64"]!!.jsonPrimitive.content)
+                            lastPushedPlaintext = String(km.decodePacket(pBytes).plaintext, Charsets.UTF_8)
+                            when (pushMode) {
+                                "REJECTED" -> MockResponse().setBody(
+                                    """{"acceptedHashes":[],"duplicateHashes":[],"rejected":[{"packetHash":"$pHash","code":"HASH_MISMATCH"}],"serverReceivedVector":{}}""",
+                                )
+                                "UNCONFIRMED_VECTOR" -> MockResponse().setBody(
+                                    """{"acceptedHashes":["$pHash"],"duplicateHashes":[],"rejected":[],"serverReceivedVector":{}}""",
+                                )
+                                else -> MockResponse().setBody(
+                                    """{"acceptedHashes":["$pHash"],"duplicateHashes":[],"rejected":[],"serverReceivedVector":{"${op.actorId}:${op.actorEpoch}":1}}""",
+                                )
+                            }
+                        }
+                        "/v1/sync/ack" -> MockResponse().setBody("""{"ok":true}""")
+                        else -> MockResponse().setResponseCode(404)
+                    }
+                }
+            }
+
+            val mergeEngine = MergeEngine(opStore, activeLedgerId)
+            val transport = DirectHttpTransport(
+                id = "lan",
+                policy = NetworkPolicyId.LOCAL_LAN_POLICY,
+                rawBaseUrl = server.url("/").toString().trimEnd('/'),
+                peerServerEd25519PublicKeyB64 = SyncCrypto.b64Encode(serverIdentity.ed25519PublicKeyRaw),
+                validationOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            )
+
+            // Subcase A: Rejected batch MUST fail & keep outbox count == 1
+            assertEquals(1, syncRepo.countPendingOutbox())
+            try {
+                transport.runDirectBidirectionalSync(activeLedgerId, clientIdentity, opStore, mergeEngine, km)
+                fail("Rejected push batch MUST throw retryable error")
+            } catch (e: SyncTransportException) {
+                assertEquals(SyncTransportErrorCode.INTEGRITY_ERROR, e.code)
+                assertTrue(e.retryable)
+            }
+            assertEquals("Rejected push MUST NOT ack outbox", 1, syncRepo.countPendingOutbox())
+            assertFalse("Pushed GSOP1 wire JSON MUST omit null batchSize", lastPushedPlaintext.contains("\"batchSize\""))
+            assertFalse("Pushed GSOP1 wire JSON MUST omit null batchIndex", lastPushedPlaintext.contains("\"batchIndex\""))
+
+            // Subcase B: Packet accepted at transport layer but missing from serverReceivedVector MUST fail & keep outbox == 1
+            pushMode = "UNCONFIRMED_VECTOR"
+            try {
+                transport.runDirectBidirectionalSync(activeLedgerId, clientIdentity, opStore, mergeEngine, km)
+                fail("Unconfirmed serverReceivedVector MUST throw retryable error")
+            } catch (e: SyncTransportException) {
+                assertEquals(SyncTransportErrorCode.INTEGRITY_ERROR, e.code)
+                assertTrue(e.retryable)
+            }
+            assertEquals("Unconfirmed push MUST NOT ack outbox", 1, syncRepo.countPendingOutbox())
+
+            // Subcase C: Accepted batch AND confirmed serverReceivedVector succeeds & clears outbox -> 0!
+            pushMode = "ACCEPTED"
+            val okOutcome = transport.runDirectBidirectionalSync(activeLedgerId, clientIdentity, opStore, mergeEngine, km)
+            assertEquals(1, okOutcome.uploadedOps)
+            assertEquals(0, syncRepo.countPendingOutbox())
+        } finally {
+            dbHelper.close()
+            cacheHelper.close()
+        }
+        Unit
     }
 }

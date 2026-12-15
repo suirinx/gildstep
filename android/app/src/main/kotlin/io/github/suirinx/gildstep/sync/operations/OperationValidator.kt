@@ -4,8 +4,13 @@ import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonEncoder
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -13,6 +18,112 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 @Serializable
+private data class WireLedgerOperationSurrogate(
+    val operationId: String,
+    val protocolVersion: Int = 1,
+    val ledgerId: String,
+    val keyEpoch: Int = 1,
+    val actorId: String,
+    val actorEpoch: Int = 1,
+    val actorSequence: Long,
+    val dependencies: Map<String, Long> = emptyMap(),
+    val hlc: String,
+    val batchId: String? = null,
+    val batchSize: Int? = null,
+    val batchIndex: Int? = null,
+    val baseVersion: String? = null,
+    val businessDate: String,
+    val intradaySequence: Int? = null,
+    val rulesVersion: Int = 1,
+    val opType: String,
+    val entityType: String,
+    val entityId: String,
+    val payload: JsonObject,
+    val recordedAtUtc: String,
+    val previousHash: String,
+    val operationHash: String,
+    val actorSignatureB64: String,
+)
+
+/**
+ * Canonical Operation Log v1 wire serializer matching Desktop TS `buildImmutableOperation()`
+ * and `docs/sync-crypto-golden-vectors.json` byte-for-byte:
+ * - Always omits `batchSize` and `batchIndex` when null
+ * - Always preserves `baseVersion: null`, `batchId: null`, `intradaySequence: null`, `dependencies: {}`
+ * - Accepts both omitted and explicit-null `batchSize`/`batchIndex` on deserialization.
+ */
+object WireLedgerOperationSerializer : KSerializer<WireLedgerOperation> {
+    override val descriptor: SerialDescriptor = WireLedgerOperationSurrogate.serializer().descriptor
+
+    override fun serialize(encoder: Encoder, value: WireLedgerOperation) {
+        val jsonEncoder = encoder as? JsonEncoder
+        if (jsonEncoder != null) {
+            jsonEncoder.encodeJsonElement(value.toWireJsonObject())
+        } else {
+            WireLedgerOperationSurrogate.serializer().serialize(
+                encoder,
+                WireLedgerOperationSurrogate(
+                    operationId = value.operationId,
+                    protocolVersion = value.protocolVersion,
+                    ledgerId = value.ledgerId,
+                    keyEpoch = value.keyEpoch,
+                    actorId = value.actorId,
+                    actorEpoch = value.actorEpoch,
+                    actorSequence = value.actorSequence,
+                    dependencies = value.dependencies,
+                    hlc = value.hlc,
+                    batchId = value.batchId,
+                    batchSize = value.batchSize,
+                    batchIndex = value.batchIndex,
+                    baseVersion = value.baseVersion,
+                    businessDate = value.businessDate,
+                    intradaySequence = value.intradaySequence,
+                    rulesVersion = value.rulesVersion,
+                    opType = value.opType,
+                    entityType = value.entityType,
+                    entityId = value.entityId,
+                    payload = value.payload,
+                    recordedAtUtc = value.recordedAtUtc,
+                    previousHash = value.previousHash,
+                    operationHash = value.operationHash,
+                    actorSignatureB64 = value.actorSignatureB64,
+                ),
+            )
+        }
+    }
+
+    override fun deserialize(decoder: Decoder): WireLedgerOperation {
+        val s = WireLedgerOperationSurrogate.serializer().deserialize(decoder)
+        return WireLedgerOperation(
+            operationId = s.operationId,
+            protocolVersion = s.protocolVersion,
+            ledgerId = s.ledgerId,
+            keyEpoch = s.keyEpoch,
+            actorId = s.actorId,
+            actorEpoch = s.actorEpoch,
+            actorSequence = s.actorSequence,
+            dependencies = s.dependencies,
+            hlc = s.hlc,
+            batchId = s.batchId,
+            batchSize = s.batchSize,
+            batchIndex = s.batchIndex,
+            baseVersion = s.baseVersion,
+            businessDate = s.businessDate,
+            intradaySequence = s.intradaySequence,
+            rulesVersion = s.rulesVersion,
+            opType = s.opType,
+            entityType = s.entityType,
+            entityId = s.entityId,
+            payload = s.payload,
+            recordedAtUtc = s.recordedAtUtc,
+            previousHash = s.previousHash,
+            operationHash = s.operationHash,
+            actorSignatureB64 = s.actorSignatureB64,
+        )
+    }
+}
+
+@Serializable(with = WireLedgerOperationSerializer::class)
 data class WireLedgerOperation(
     val operationId: String,
     val protocolVersion: Int = 1,
@@ -63,6 +174,45 @@ data class WireLedgerOperation(
         put("keyEpoch", JsonPrimitive(keyEpoch))
         put("ledgerId", JsonPrimitive(ledgerId))
         put("opType", JsonPrimitive(opType))
+        put("operationId", JsonPrimitive(operationId))
+        put("payload", payload)
+        put("previousHash", JsonPrimitive(previousHash))
+        put("protocolVersion", JsonPrimitive(protocolVersion))
+        put("recordedAtUtc", JsonPrimitive(recordedAtUtc))
+        put("rulesVersion", JsonPrimitive(rulesVersion))
+    }
+
+    /**
+     * Canonical wire JSON object matching [toBodyWithoutHashOrSig] + `actorSignatureB64` + `operationHash`,
+     * strictly omitting null `batchSize` and `batchIndex` while preserving explicit `null` for
+     * `baseVersion`, `batchId`, and `intradaySequence`.
+     */
+    fun toWireJsonObject(): JsonObject = buildJsonObject {
+        put("actorEpoch", JsonPrimitive(actorEpoch))
+        put("actorId", JsonPrimitive(actorId))
+        put("actorSequence", JsonPrimitive(actorSequence))
+        put("actorSignatureB64", JsonPrimitive(actorSignatureB64))
+        put("baseVersion", baseVersion?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("batchId", batchId?.let { JsonPrimitive(it) } ?: JsonNull)
+        if (batchIndex != null) put("batchIndex", JsonPrimitive(batchIndex))
+        if (batchSize != null) put("batchSize", JsonPrimitive(batchSize))
+        put("businessDate", JsonPrimitive(businessDate))
+        put(
+            "dependencies",
+            buildJsonObject {
+                for ((k, v) in dependencies.toSortedMap()) {
+                    put(k, JsonPrimitive(v))
+                }
+            },
+        )
+        put("entityId", JsonPrimitive(entityId))
+        put("entityType", JsonPrimitive(entityType))
+        put("hlc", JsonPrimitive(hlc))
+        put("intradaySequence", intradaySequence?.let { JsonPrimitive(it) } ?: JsonNull)
+        put("keyEpoch", JsonPrimitive(keyEpoch))
+        put("ledgerId", JsonPrimitive(ledgerId))
+        put("opType", JsonPrimitive(opType))
+        put("operationHash", JsonPrimitive(operationHash))
         put("operationId", JsonPrimitive(operationId))
         put("payload", payload)
         put("previousHash", JsonPrimitive(previousHash))

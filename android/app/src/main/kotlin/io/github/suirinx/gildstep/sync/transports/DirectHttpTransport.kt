@@ -35,6 +35,7 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -504,7 +505,7 @@ open class DirectHttpTransport(
                 it.jsonPrimitive.intOrNull
             } ?: emptyList()
 
-            // 2. Push local operations missing on Desktop
+            // 2. Push local operations missing on Desktop (strictly verify pushResp before ACKing outbox!)
             var uploadedOps = 0
             if (missingForServer.isNotEmpty()) {
                 val opsToPush = operationStore.listOperationsByRanges(missingForServer)
@@ -512,7 +513,7 @@ open class DirectHttpTransport(
                     val plain = json.encodeToString(WireOpsEnvelope.serializer(), WireOpsEnvelope(opsToPush))
                         .toByteArray(Charsets.UTF_8)
                     val encoded = keyManager.encodePacket(kind = "op_batch", plaintext = plain, compression = "gzip")
-                    postAuthenticated(
+                    val pushResp = postAuthenticated(
                         "/v1/sync/push",
                         buildJsonObject {
                             put("protocolVersion", JsonPrimitive(1))
@@ -531,8 +532,59 @@ open class DirectHttpTransport(
                             )
                         },
                     )
-                    operationStore.markOutboxAcked(opsToPush.map { it.operationId })
-                    uploadedOps = opsToPush.size
+
+                    val rejectedEntries = (pushResp["rejected"] as? JsonArray).orEmpty()
+                    if (rejectedEntries.isNotEmpty()) {
+                        val codes = rejectedEntries.mapNotNull { el ->
+                            (el as? JsonObject)?.get("code")?.jsonPrimitive?.content
+                        }.ifEmpty { listOf("PUSH_REJECTED") }
+                        throw SyncTransportException(
+                            SyncTransportErrorCode.INTEGRITY_ERROR,
+                            "Peer rejected pushed operation batch: ${codes.joinToString(",")}",
+                            retryable = true,
+                        )
+                    }
+
+                    val acceptedHashes = (pushResp["acceptedHashes"] as? JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.content }
+                        ?.toSet()
+                        .orEmpty()
+                    val duplicateHashes = (pushResp["duplicateHashes"] as? JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.content }
+                        ?.toSet()
+                        .orEmpty()
+                    val packetAcknowledged = encoded.packetSha256 in acceptedHashes || encoded.packetSha256 in duplicateHashes
+                    if (!packetAcknowledged) {
+                        throw SyncTransportException(
+                            SyncTransportErrorCode.INTEGRITY_ERROR,
+                            "Peer did not accept pushed batch ${encoded.packetSha256.take(12)}",
+                            retryable = true,
+                        )
+                    }
+
+                    val serverReceivedVector = pushResp["serverReceivedVector"] as? JsonObject
+                    val confirmedOps = if (serverReceivedVector != null) {
+                        opsToPush.filter { op ->
+                            val key = "${op.actorId}:${op.actorEpoch}"
+                            val serverSeq = serverReceivedVector[key]?.jsonPrimitive?.longOrNull ?: 0L
+                            serverSeq >= op.actorSequence
+                        }
+                    } else {
+                        emptyList()
+                    }
+
+                    if (confirmedOps.isNotEmpty()) {
+                        operationStore.markOutboxAcked(confirmedOps.map { it.operationId })
+                    }
+                    uploadedOps = confirmedOps.size
+
+                    if (confirmedOps.size < opsToPush.size) {
+                        throw SyncTransportException(
+                            SyncTransportErrorCode.INTEGRITY_ERROR,
+                            "Peer confirmed only ${confirmedOps.size}/${opsToPush.size} pushed operations; retaining unconfirmed outbox entries",
+                            retryable = true,
+                        )
+                    }
                 }
             }
 

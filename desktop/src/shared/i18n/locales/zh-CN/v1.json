@@ -1,0 +1,342 @@
+{
+  "nav": {
+    "overview": "总览",
+    "holdings": "持仓",
+    "journal": "流水",
+    "returns": "收益",
+    "plan": "计划",
+    "rebalance": "再平衡实验室",
+    "intel": "市场情报",
+    "alerts": "规则提醒",
+    "short_term": "短线 / 模拟盘",
+    "monogram": "星",
+    "settings": "设置",
+    "brandFull": "星阶 · Gildstep",
+    "brandShort": "星阶",
+    "proTools": "专业工具"
+  },
+  "titlebar": {
+    "syncTitle": "查看多端同步状态与设备管理",
+    "syncConflict": "需核对冲突",
+    "syncConnected": "已连接同步",
+    "syncOffline": "仅本机离线"
+  },
+  "overview": {
+    "restoreGsbackup": "恢复 .gsbackup 备份"
+  },
+  "journal": {
+    "ledgerTab": "交易流水"
+  },
+  "errors": {
+    "demoDisabled": "星阶正式版已移除演示账本，始终直接操作您的本地真实账本。",
+    "demoDisabledToast": "星阶正式版已关闭演示账本，始终直接操作您的本地真实账本",
+    "demoRemoved": "演示模式已移除"
+  },
+  "settings": {
+    "valuationTimezoneUpdated": "估值统计时区已更新为 {{tz}}",
+    "proModeTitle": "专业模式（高级量化、投研与开发者工具）",
+    "proModeOn": "已开启",
+    "proModeOff": "默认关闭（日常精简）",
+    "proModeDesc": "默认关闭时保持“总览 · 持仓 · 流水 · 收益 · 计划”5 项极简导航，并自动收纳再平衡实验室、22 项量化策略与共振评分、180日 K 线 AI 狙击点、多模型研报仲裁、46 工具本地 MCP、IBKR/Schwab 券商接口、市场情报及短线模拟盘（独立 paper.db）；开启后 100% 恢复全部专业能力。",
+    "enableProMode": "开启专业模式",
+    "ledgerHeader": "个人本地账本与估值时区",
+    "ledgerDesc": "100% 本地真实账本存储，支持每日、升级前与批量导入前自动安全备份，绝不包含演示数据。",
+    "valuationTimezone": "估值统计时区",
+    "brokerFoldedTitle": "IBKR / Schwab 券商 API 直连（专业模式）",
+    "brokerFoldedDesc": "日常模式下已收纳以保持简洁；开启「专业模式」后即可使用 IBKR、Schwab 等券商直连同步。",
+    "mcpProHeading": "开发者设置 · 46 工具本地 MCP 服务（分域权限开关与调用活动日志）",
+    "mcpFoldedTitle": "开发者设置 · 46 工具本地 MCP 接口（专业模式）",
+    "mcpFoldedDesc": "默认收纳在专业模式中，开启后即可使用分域开关、只读/读写审批与活动日志。"
+  },
+  "plan": {
+    "title": "财富计划",
+    "subtitle": "管理长期目标、定期定投、信用卡与待付账单，随时进入高级再平衡。",
+    "openRebalance": "高级：资产再平衡",
+    "tabGoals": "目标、定投与额度",
+    "tabObligations": "信用卡与待付账单"
+  },
+  "returns": {
+    "title": "收益与归因",
+    "subtitle": "看清新增投入、价格涨跌、分红、汇率与费用，区分你真正赚到的钱。",
+    "scopeAria": "收益统计口径",
+    "scopeInvestment": "投资资产",
+    "scopeNetWorth": "个人净资产",
+    "refresh": "刷新",
+    "tabWaterfall": "白话收益归因",
+    "tabCalendar": "每日收益日历",
+    "tabAnnual": "年度明细分析",
+    "xirrHiddenNotice": "当前包含“按持仓记录”或“按余额记录”账户，现金流历史尚不完整，已自动隐藏 XIRR 年化收益率以避免误导；待补全完整交易流水后将自动展示。",
+    "emptyTitle": "暂无收益归因数据",
+    "emptyDesc": "记录第一笔持仓或交易后，这里将自动拆解价格涨跌、分红、汇率与费用影响。",
+    "recordEntry": "记一笔",
+    "waterfallTitle": "真实赚到的钱 · 白话归因拆解",
+    "waterfallFormula": "新增投入 + 价格涨跌 + 分红利息 + 汇率影响 − 费用税费 = 真实收益",
+    "missingQuotesBadge": "部分标的缺最新价",
+    "drilldownLedger": "下钻查看流水",
+    "trueProfitLabel": "真实赚到的钱（不含新增投入）",
+    "stepContributions": "新增投入（净转入）",
+    "stepPrice": "+ 价格涨跌",
+    "stepDividends": "+ 分红与利息",
+    "stepFx": "+ 汇率影响",
+    "stepFees": "− 费用与税费"
+  },
+  "healthChecklist": {
+    "missing_price": "缺行情价",
+    "stale_fx": "汇率过期/缺失",
+    "balance_mismatch": "账户余额不匹配",
+    "duplicate_import": "疑似重复导入",
+    "unpaired_transfer": "未配对跨账户转账",
+    "unconfirmed_corporate_action": "未确认拆股/分红",
+    "pending_otc_fund_nav": "场外基金待确认净值",
+    "missing_cost_basis": "缺失成本基础",
+    "sync_conflicts": "同步冲突需核对",
+    "incomplete_backup": "备份未完成/过旧",
+    "database_anomaly": "数据库异常保护"
+  },
+  "trackingMode": {
+    "ariaLabel": "账户记账方式",
+    "heading": "默认记账方式",
+    "overrideHint": "单个标的后续可独立覆盖",
+    "metricsPrefix": "可用指标：",
+    "balance_only": {
+      "title": "按余额记录",
+      "subtitle": "适合银行储蓄卡、活期现金、理财余额",
+      "effort": "极低维护 · 只需定期更新最新余额",
+      "metrics": "总资产、现金储备、余额变动趋势",
+      "xirrNote": "不完整现金流下将自动隐藏 XIRR 年化收益率"
+    },
+    "holdings_snapshot": {
+      "title": "按持仓记录",
+      "subtitle": "适合场外公募基金或快速录入当前持仓",
+      "effort": "轻量维护 · 录入基准日持仓数量与成本",
+      "metrics": "持仓市值、资产分布、当日盈亏、持仓收益",
+      "xirrNote": "仅凭持仓快照时将隐藏 XIRR 并给出白话说明，避免误导"
+    },
+    "transactions_full": {
+      "title": "按交易记录",
+      "subtitle": "适合股票、ETF、港美股及加密资产券商账户",
+      "effort": "精细完整 · 支持手工记一笔、券商 CSV 与截图识别",
+      "metrics": "精准移动加权成本、已实现盈亏、TWR、XIRR 与完整收益归因"
+    }
+  },
+  "overlap": {
+    "title": "检测到历史补录与期初持仓重叠",
+    "description": "你正在补录 {{backfillDate}} 的记录，该日期早于或等于 {{symbol}} 的期初持仓基准日 ({{openingDate}})。为避免重复累加份额，请确认以下校准预览。",
+    "cancelBtn": "取消并返回检查日期",
+    "confirmBtn": "按差额自动校准期初持仓并保存",
+    "warningTitle": "严禁直接简单累加",
+    "warningDesc": "若直接累加，总持仓会被错误放大；校准后将自动扣减期初基准份额，确保基准日后的实际持仓完全准确。",
+    "naiveLabel": "若直接叠加（错误重复）",
+    "finalLabel": "校准后最终持仓（推荐）",
+    "adjustedQtyLabel": "校准后期初基准数量",
+    "adjustedCostLabel": "校准后期初基准成本",
+    "exceedsWarning": "提示：补录数量超过原期初快照数量，期初基准将被归零以保持净持仓一致。"
+  },
+  "onboarding": {
+    "needAccountName": "请先输入账户名称",
+    "createAccountFailed": "创建账户失败",
+    "step1Title": "欢迎使用 星阶 · Gildstep",
+    "step2Title": "基础偏好设置（可 1 秒跳过）",
+    "step3Title": "添加你的第一项资产",
+    "step1Desc": "零示范数据、零注册墙、100% 本地离线优先的个人资产账本。",
+    "step2Desc": "已按你的设备自动预填推荐项，后续随时可在设置页修改。",
+    "step3Desc": "按你的实际场景选择起点；无需先单独建户，可直接在此一步完成。",
+    "pill1": "起点",
+    "pill2": "偏好",
+    "pill3": "首项资产",
+    "toggleLocale": "English",
+    "createLedgerTitle": "新建我的账本",
+    "createLedgerDesc": "从一张干净的个人空白账本开始，无需联网、无需注册账号、无需配置 AI。",
+    "restoreLedgerTitle": "打开 / 恢复已有账本",
+    "restoreLedgerDesc": "从加密 .gsbackup 备份恢复、扫码配对手机端，或连接云端/局域网账本。",
+    "restoreGsbackup": "导入 .gsbackup",
+    "restoreQr": "扫码配对设备",
+    "restoreCloud": "连接云端账本",
+    "localPromise": "本地存储承诺：全部账本默认仅保存在你的电脑本地，绝不要求云账号，冷启动零非预期联网。",
+    "labelLang": "界面语言",
+    "langZh": "简体中文",
+    "labelBaseCurrency": "本位币（统计汇总币种）",
+    "labelColor": "涨跌配色习惯",
+    "colorCnRedUp": "红涨绿跌（A 股习惯）",
+    "colorIntlGreenUp": "绿涨红跌（国际习惯）",
+    "colorKrRedBlue": "红涨蓝跌（日韩习惯）",
+    "labelTheme": "深浅主题",
+    "themeDark": "深邃炭金（K2 深色）",
+    "themeLight": "暖象牙白（浅色）",
+    "themeSystem": "跟随系统",
+    "labelTimezone": "估值时区（按本机自动推荐）",
+    "back": "上一步",
+    "step2Skip": "1 秒跳过",
+    "step2Next": "保存并继续",
+    "taskHoldingTitle": "添加当前持仓",
+    "taskHoldingDesc": "直接填入现有份额与成本",
+    "taskTradeTitle": "记录一笔交易",
+    "taskTradeDesc": "记录买入、卖出或转入",
+    "taskImportTitle": "导入已有记录",
+    "taskImportDesc": "支持主流券商对账单",
+    "inlineAccHeading": "快速建立第一个账户（仅需 3 项，无需卡号）",
+    "inlineAccName": "账户名称 *",
+    "inlineAccPlaceholder": "如：华泰证券 / 招行储蓄卡",
+    "inlineAccType": "账户类型 *",
+    "inlineAccCurrency": "默认币种 *",
+    "accType": {
+      "broker": "证券账户",
+      "bank": "银行账户",
+      "fund_platform": "基金平台",
+      "crypto_exchange": "加密交易账户",
+      "cash_wallet": "现金钱包",
+      "credit_card": "信用卡",
+      "other": "其他账户"
+    },
+    "skipForNow": "稍后再添加",
+    "saving": "正在保存…",
+    "getStarted": "开始记录"
+  },
+  "syncCenter": {
+    "toastSynced": "同步完成：上传 {{uploaded}} 条，应用 {{applied}} 条",
+    "toastPairFirst": "请先配对受信任设备以开始 Tailscale 直连同步",
+    "toastConnectGdriveFirst": "请先连接 Google Drive 或配置自有 OAuth 凭据",
+    "title": "多设备加密同步中心",
+    "e2eeBadge": "端到端加密 · 零明文云端",
+    "conflictCountBtn": "{{count}} 项同步冲突待确认",
+    "conflictCenterBtn": "冲突核对中心",
+    "trustedDevicesBtn": "受信任设备 ({{count}})",
+    "intro": "所有同步记录都在本机先完成端到端加密再传输，云端和中继节点永远无法读取您的账户余额或持仓。日常推荐使用 Tailscale 直连或 Google Drive 私有空间。",
+    "tailscaleTitle": "Tailscale 跨网直连同步",
+    "tailscaleBadge": "推荐 · 极速直连",
+    "tailscaleDesc": "手机与电脑通过您的私有 Tailscale 网络直接双向同步，无需第三方云盘中转，支持扫码与 6 位安全确认码永久配对。",
+    "modeServe": "模式 A：Tailscale Serve HTTPS",
+    "modeDirect": "模式 B：Tailscale 直连 IP",
+    "modeServeHint": "隐私提示：Serve HTTPS 会为设备的 .ts.net 域名申请公开证书（仅包含域名，不含任何账本数据）；如希望隐藏设备名，可切换为模式 B 直连 IP。",
+    "modeDirectHint": "通过 100.x.y.z / fd7a 私有地址直连，应用层全程采用设备公钥双向校验与独立端到端加密。",
+    "thisPc": "本机：{{deviceName}}",
+    "defaultDeviceName": "Windows 桌面端",
+    "pairManageBtn": "扫码配对 / 管理设备",
+    "syncNowBtn": "立即同步",
+    "gdriveTitle": "Google Drive 私有加密同步",
+    "gdriveBadge": "推荐 · 离线随时同步",
+    "gdriveDesc": "默认仅使用应用专属隐藏空间（drive.appdata）保存加密变更包，不会访问您网盘中的任何其他文件，支持离线后自动增量续传。",
+    "gdriveVisibleOptIn": "额外开启可见文件夹导出（drive.file）：允许手动导出加密 .gsbackup 备份到我的云端硬盘",
+    "privacyMaskHint": "隐私遮罩已开启 · 账号与凭据状态已隐藏",
+    "gdriveByoHint": "支持内置同步接入，或随时配置您自己的 Google Cloud OAuth Client ID + Client Secret（Windows DPAPI 加密保存）。",
+    "byoWizardBtn": "自有 OAuth 凭据与迁移向导",
+    "connectSyncBtn": "连接 / 立即同步",
+    "moreOptionsTitle": "更多同步方式（局域网 LAN / HTTPS WebDAV / 本地同步文件夹）",
+    "collapseLabel": "点击收起",
+    "collapsedLabel": "默认折叠"
+  },
+  "gdriveByo": {
+    "steps": {
+      "verify_local": {
+        "title": "1. 校验本机账本完整性",
+        "desc": "检查本机账本健康与未提交变更，确保迁移起点零损坏。"
+      },
+      "export_gsbackup": {
+        "title": "2. 导出 .gsbackup 应急备份",
+        "desc": "先保存一份端到端加密的 .gsbackup 备份文件到本机，确保随时可回滚。"
+      },
+      "apply_credentials": {
+        "title": "3. 写入自有 Client ID 与 Client Secret",
+        "desc": "凭据经 Windows DPAPI 加密后保存在本机，永不以明文落盘或上传。"
+      },
+      "init_fresh_space": {
+        "title": "4. 初始化新的私有应用空间（零误删保护）",
+        "desc": "新的 Google Cloud 项目初始为空，系统绝不会把空云端误判为“删除本机记录”。"
+      },
+      "upload_checkpoint": {
+        "title": "5. 上传全量加密基线并校验回读",
+        "desc": "重新上传完整加密历史并核对校验和，其他设备随后切换到同一凭据即可继续同步。"
+      }
+    },
+    "errBothRequired": "桌面端 Google Drive 自有 OAuth 必须同时填写有效的 Client ID 与 Client Secret。",
+    "errSaveFailed": "保存凭据失败，请检查 Windows 凭据加密服务状态后重试。",
+    "toastComplete": "Google Drive 自有凭据迁移步骤已完成",
+    "title": "Google Drive 自有 OAuth 凭据与安全迁移向导",
+    "description": "使用您自己的 Google Cloud Desktop OAuth 应用同步，数据隔离在您个人的 drive.appdata 空间。",
+    "close": "稍后再说",
+    "finishVerify": "完成迁移并校验",
+    "runStep": "执行第 {{step}} 步并继续",
+    "credsHeading": "Google Cloud Desktop OAuth 凭据（双字段必填）",
+    "clientIdLabel": "OAuth Client ID",
+    "clientSecretLabel": "OAuth Client Secret（桌面端必填）",
+    "driveFileScopeLabel": "同时申请 drive.file 权限用于手动导出可见 .gsbackup 备份（默认关闭，仅用 drive.appdata）",
+    "checklistHeading": "5 步安全迁移向导（切换项目绝不误删本机数据）"
+  },
+  "tailscalePairing": {
+    "toastConfirmed": "新设备配对已确认，双向同步已就绪",
+    "errNeedPassphrase": "撤销设备需要输入您的同步口令以签发吊销并轮换加密轮次。",
+    "errRevokeFailed": "口令校验失败或设备撤销失败",
+    "toastRevoked": "设备已永久撤销，加密轮次已自动升级至 #{{epoch}}",
+    "title": "Tailscale 设备配对与受信任设备管理",
+    "description": "二维码仅含一次性临时公钥与会话地址，绝不包含同步口令或主密钥。",
+    "done": "完成",
+    "step1Heading": "1. 用手机端扫码发起直连配对",
+    "qrMeta": "有效期 5 分钟 · 零密钥二维码",
+    "step2Heading": "2. 核对两台设备的 6 位安全确认码",
+    "step2Desc": "请确认手机与电脑屏幕上显示以下完全一致的 6 位数字，以防中间人冒充：",
+    "sasConfirmedBtn": "已确认安全码 · 设备已信任",
+    "sasConfirmBtn": "两台设备数字一致，确认配对",
+    "nonClobberNotice": "非覆盖安全检查：启用 Tailscale Serve HTTPS 时只会绑定星阶独立端口路径，绝不覆盖您已有的其他 Serve 规则。",
+    "trustedHeading": "永久受信任设备列表",
+    "activeEpochBadge": "当前加密轮次 #{{epoch}}",
+    "emptyDevices": "目前仅包含本机。使用手机端扫码确认 6 位安全码后，已信任设备将显示在此处，并支持随时输入同步口令永久撤销。",
+    "statusRevoked": "已撤销",
+    "statusTrusted": "已信任",
+    "epochRange": "轮次 {{min}}-{{max}}",
+    "revokeBtn": "永久撤销",
+    "revokeHeading": "输入同步口令以永久吊销该设备并立即轮换密钥（轮次 +1）",
+    "passphrasePlaceholder": "请输入同步口令",
+    "confirmRevokeBtn": "确认撤销并轮换密钥",
+    "cancel": "取消"
+  },
+  "conflictCenter": {
+    "kinds": {
+      "broker_order_mismatch": {
+        "title": "同一笔券商成交记录在两台设备上不一致",
+        "hint": "两台设备导入或修改了同一笔订单的数量或价格，请确认哪一份为准。"
+      },
+      "concurrent_economic_edit": {
+        "title": "两台设备同时修改了同一条交易金额或数量",
+        "hint": "系统已隔离这条记录，您的其他账户与持仓不受影响。"
+      },
+      "edit_vs_reversal": {
+        "title": "一台设备修改了记录，另一台设备撤销了它",
+        "hint": "请决定是保留修改后的记录，还是按撤销处理。"
+      },
+      "concurrent_oversell": {
+        "title": "两台设备合计卖出数量超过了可用持仓",
+        "hint": "两笔并发卖出可能导致超卖，请核对实际成交记录。"
+      },
+      "reconciliation_lock_violation": {
+        "title": "远端变更落在了已对账锁定日期之前",
+        "hint": "如需纳入这笔历史补充记录，可选择“解锁对账期并应用”或保持当前对账结果。"
+      },
+      "generic": {
+        "title": "检测到一项需要人工确认的同步冲突",
+        "hint": "仅影响当前相关资产或账户，其他账本数据已照常同步。"
+      }
+    },
+    "toastResolved": "冲突已解决，账本已恢复同步",
+    "toastAdopted": "已自动备份另一份账本（.gsbackup + CSV）并切换主账本",
+    "title": "同步冲突核对中心",
+    "description": "冲突按单笔持仓或单账户严格隔离，其他记录照常同步；您只需一键选择保留哪一版。",
+    "close": "关闭",
+    "dualVaultTitle": "检测到两份互不关联的非空账本 — 请选择主账本",
+    "dualVaultDesc": "为防误混或误删，系统不会静默覆盖。无论您选择哪一份，另一份都会先自动导出加密 .gsbackup 与可读 CSV 备份。",
+    "localVaultLabel": "本机当前账本",
+    "remoteVaultLabel": "远端 / 同步空间账本",
+    "accountsLabel": "账户数：",
+    "entriesLabel": "交易笔数：",
+    "mandatoryBackupNote": "切换前强制自动导出 .gsbackup + CSV 备份",
+    "adopting": "正在备份并采用…",
+    "adoptBtn": "自动备份另一份并采用所选账本",
+    "emptyTitle": "当前没有待处理的同步冲突",
+    "emptyDesc": "所有已同步的账户和持仓记录均保持一致。",
+    "impactsLocal": "涉及本机已保存记录",
+    "isolatedItem": "仅隔离本项",
+    "keepLocal": "保留本机版本",
+    "keepRemote": "采用对端版本",
+    "keepBoth": "两条都保留",
+    "unlockAndApply": "解锁对账期并应用"
+  }
+}

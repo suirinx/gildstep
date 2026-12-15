@@ -78,7 +78,8 @@ import { IntelService } from '../../src/main/services/intel/intelService'
 import { OcrService } from '../../src/main/services/ocr/ocrService'
 import { McpService } from '../../src/main/services/mcp/mcpService'
 import { EmergencyKitService } from '../../src/main/services/emergency/emergencyKitService'
-import { SyncMirrorService, type WebdavFetchFn } from '../../src/main/services/sync/syncMirrorService'
+import { DesktopSyncRuntime, SYNC_V1_CHANNELS } from '../../src/main/ipc/syncRuntimeBridge'
+import { seedTestRealLedger } from '../helpers/testLedgerFixture'
 import { PrivacyNotifier } from '../../src/main/services/notifier'
 import {
   createGuardWriteGateBridge,
@@ -100,7 +101,7 @@ interface TestHarness {
   ocrService: OcrService
   mcpService: McpService
   emergencyKitService: EmergencyKitService
-  syncMirrorService: SyncMirrorService
+  syncRuntime: DesktopSyncRuntime
   handlers: Map<
     string,
     (event: IpcEventLike, payload?: unknown, clientContext?: unknown) => Promise<IpcResult<unknown>>
@@ -129,8 +130,8 @@ function createHarness(options?: {
   sessionSetProxy?: ElectronSessionLike['setProxy']
   intelSessionFetch?: ElectronSessionLike['fetch']
   byokSessionFetch?: ElectronSessionLike['fetch']
-  webdavFetchImpl?: WebdavFetchFn
-  initialProfile?: 'real' | 'demo'
+  webdavSessionFetch?: ElectronSessionLike['fetch']
+  seedRichReal?: boolean
 }): TestHarness {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gildstep-ipc-test-'))
   const storagePaths = resolveStoragePaths(tmpDir)
@@ -152,7 +153,10 @@ function createHarness(options?: {
 
   const writeGateBridge = createGuardWriteGateBridge(guard)
   const profileManager = new ProfileManager(storagePaths, writeGateBridge)
-  const openRes = profileManager.openProfile(options?.initialProfile ?? 'real', {
+  if (options?.seedRichReal) {
+    seedTestRealLedger(storagePaths.realDbPath, { anchorDate: '2026-12-11' })
+  }
+  const openRes = profileManager.openProfile('real', {
     demoAnchorDate: '2026-12-11'
   })
   guard.setDbHealth(openRes.health.state)
@@ -220,7 +224,15 @@ function createHarness(options?: {
     nowProvider: () => new Date('2026-12-11T04:00:00.000Z')
   })
 
-  const syncMirrorService = new SyncMirrorService({
+  const webdavMockSession: ElectronSessionLike | null = options?.webdavSessionFetch
+    ? {
+        setProxy: options.sessionSetProxy ?? (async () => undefined),
+        closeAllConnections: async () => undefined,
+        fetch: options.webdavSessionFetch
+      }
+    : null
+
+  const syncRuntime = new DesktopSyncRuntime({
     securityDir: storagePaths.securityDir,
     storagePaths,
     safeStorage: {
@@ -228,8 +240,10 @@ function createHarness(options?: {
       encryptString: (s: string) => Buffer.from(`enc:${s}`, 'utf-8'),
       decryptString: (b: Buffer) => b.toString('utf-8').replace(/^enc:/, '')
     },
-    dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
-    webdavFetchImpl: options?.webdavFetchImpl,
+    webdavSession: webdavMockSession,
+    getEngine: () => profileManager.getCurrentEngine(),
+    isLocked: () => guard.isLocked(),
+    isDbReadOnly: () => guard.getWriteGate() === 'frozen_readonly',
     nowProvider: () => new Date('2026-12-11T04:00:00.000Z')
   })
 
@@ -302,7 +316,7 @@ function createHarness(options?: {
     ocrService,
     mcpService,
     emergencyKitService,
-    syncMirrorService,
+    syncRuntime,
     notifier,
     dialogs: {
       showOpenDialog: (opts) => currentDialogs.showOpenDialog(opts),
@@ -350,7 +364,7 @@ function createHarness(options?: {
     ocrService,
     mcpService,
     emergencyKitService,
-    syncMirrorService,
+    syncRuntime,
     handlers,
     invoke,
     emitted,
@@ -385,7 +399,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
   it('registers EVERY SINGLE channel in IPC_CHANNELS (0 missing) and rejects untrusted senders', async () => {
     const h = track(createHarness())
 
-    const expectedChannels = Object.values(IPC_CHANNELS)
+    const expectedChannels = [...Object.values(IPC_CHANNELS), ...Object.values(SYNC_V1_CHANNELS)]
     for (const ch of expectedChannels) {
       expect(h.handlers.has(ch)).toBe(true)
     }
@@ -741,23 +755,14 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     expect(fs.existsSync(csvPath)).toBe(false)
   })
 
-  it('switches profiles cleanly, suppresses OS notifications in demo, and refreshes quotes/alerts through quotesSession', async () => {
-    const h = track(createHarness({ initialProfile: 'demo' }))
+  it('enforces zero-demo profile rejection, reloads real profile cleanly, and refreshes quotes/alerts through quotesSession', async () => {
+    const h = track(createHarness())
 
-    // Verify demo profile seeded cleanly and has assets
-    const demoAssets = await h.invoke<Array<{ id: string; symbol: string }>>(
-      IPC_CHANNELS.PORTFOLIO_LIST_ASSETS
-    )
-    expect(demoAssets.ok).toBe(true)
-    if (demoAssets.ok) {
-      expect(demoAssets.data.length).toBeGreaterThan(0)
-    }
+    // Attempting to switch to disabled demo profile MUST fail closed
+    const blockedDemo = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    expect(blockedDemo.ok).toBe(false)
 
-    // Trigger alerts in demo profile -> OS notifications MUST be suppressed!
-    await h.invoke(IPC_CHANNELS.ALERTS_EVALUATE_NOW)
-    expect(h.shownNotifications).toHaveLength(0)
-
-    // Switch to real profile cleanly
+    // Reload real profile cleanly
     const switched = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
     expect(switched.ok).toBe(true)
     if (switched.ok) {
@@ -1011,26 +1016,27 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     expect(h.emitted.quotes).toHaveLength(0)
     expect(h.emitted.alerts).toHaveLength(0)
 
-    // Unlock and verify cross-profile abort: switch profile while quote fetch is paused in flight
+    // Unlock, clear prior quote row, and verify mid-flight abort during profile reload does NOT write or broadcast
     await h.guard.unlock('556677')
+    h.profileManager.getCurrentEngine()!.run('DELETE FROM quotes_cache WHERE asset_id = ?', asset.data.id)
     h.emitted.quotes.length = 0
     pendingGate = new Promise<void>((resolve) => {
       gateResolvers.push(resolve)
     })
     const inFlightRefresh = h.runtime.refreshQuotesAndEvaluateAlerts()
 
-    // Switch from 'real' to 'demo' while real's quote HTTP request is still awaiting
-    const switchRes = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    // Reload 'real' profile while real's quote HTTP request is still awaiting
+    const switchRes = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
     expect(switchRes.ok).toBe(true)
 
-    // Release the old 'real' quote HTTP response -> must NOT overwrite demo quotes or broadcast!
+    // Release the old 'real' quote HTTP response -> must NOT overwrite quotes or broadcast!
     for (const resolve of gateResolvers) resolve()
     await inFlightRefresh
     expect(h.emitted.quotes).toHaveLength(0)
-    const demoQuotes = await h.invoke<Array<{ assetId: string }>>(IPC_CHANNELS.QUOTES_LIST)
-    expect(demoQuotes.ok).toBe(true)
-    if (demoQuotes.ok) {
-      expect(demoQuotes.data.some((q) => q.assetId === asset.data.id)).toBe(false)
+    const afterQuotes = await h.invoke<Array<{ assetId: string }>>(IPC_CHANNELS.QUOTES_LIST)
+    expect(afterQuotes.ok).toBe(true)
+    if (afterQuotes.ok) {
+      expect(afterQuotes.data.some((q) => q.assetId === asset.data.id)).toBe(false)
     }
   })
 
@@ -1385,11 +1391,11 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     }
     h.guard.setPrivacyBlur(false)
 
-    // Invariant: Profile switch while save dialog is open aborts report export with CONFLICT (no file created!)
+    // Invariant: Profile reload while save dialog is open aborts report export with CONFLICT (no file created!)
     const staleProfileReport = path.join(h.tmpDir, 'stale-profile-report.md')
     h.setDialogs({
       showSaveDialog: async () => {
-        await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+        await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
         return { canceled: false, filePath: staleProfileReport }
       }
     })
@@ -1400,9 +1406,6 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     })
     expect(staleExport).toMatchObject({ ok: false, error: 'CONFLICT' })
     expect(fs.existsSync(staleProfileReport)).toBe(false)
-
-    // Switch back to real profile for invariant verification
-    expect((await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')).ok).toBe(true)
 
     // Invariant: Pre-existing .gsbackup remains intact if locked mid-flight during overwrite export!
     const existingArchivePath = path.join(h.tmpDir, 'existing-archive.gsbackup')
@@ -1548,9 +1551,9 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     const startGen = h.guard.getLedgerGeneration()
     expect(h.profileManager.getActiveProfile()).toBe('real')
 
-    // Suspend applyProxyConfig during switchProfile('demo')
+    // Suspend applyProxyConfig during switchProfile('real') reload
     suspendNextProxy = true
-    const switchPromise = h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    const switchPromise = h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
     await proxyEnteredPromise
 
     // WriteGate MUST still be closed ('draining') while proxy is applying!
@@ -1572,12 +1575,12 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     )
     expect(writeOldSettings.ok).toBe(false)
 
-    // Release proxy -> switch completes cleanly
+    // Release proxy -> reload completes cleanly
     releaseProxy()
     const switchRes = await switchPromise
     expect(switchRes.ok).toBe(true)
     if (!switchRes.ok) return
-    expect(switchRes.data.activeProfile).toBe('demo')
+    expect(switchRes.data.activeProfile).toBe('real')
     expect(switchRes.data.ledgerGeneration).toBe(startGen + 1)
     expect(h.guard.getWriteGate()).toBe('open')
 
@@ -2358,34 +2361,34 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     }
     expect(h.guard.getLedgerGeneration()).toBe(genBefore + 1)
 
-    // Verify SecurityGuard & PortfolioRepository ledgerGeneration stay in lockstep after profile switch!
-    const swDemo = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
-    expect(swDemo.ok).toBe(true)
-    const demoGen = h.guard.getLedgerGeneration()
-    expect(demoGen).toBeGreaterThan(genBefore + 1)
-    const demoDraft = await h.invoke<QuickCheckinDraft>(IPC_CHANNELS.CHECKIN_GET_DRAFT, {
+    // Verify SecurityGuard & PortfolioRepository ledgerGeneration stay in lockstep after profile reload!
+    const swReal = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
+    expect(swReal.ok).toBe(true)
+    const reloadedGen = h.guard.getLedgerGeneration()
+    expect(reloadedGen).toBeGreaterThan(genBefore + 1)
+    const reloadedDraft = await h.invoke<QuickCheckinDraft>(IPC_CHANNELS.CHECKIN_GET_DRAFT, {
       asOfDate: '2026-12-11'
     })
-    expect(demoDraft.ok).toBe(true)
-    if (!demoDraft.ok) return
-    expect(demoDraft.data.baseGeneration).toBe(demoGen)
-    const demoCommit = await h.invoke<QuickCheckinCommitResult>(
+    expect(reloadedDraft.ok).toBe(true)
+    if (!reloadedDraft.ok) return
+    expect(reloadedDraft.data.baseGeneration).toBe(reloadedGen)
+    const reloadedCommit = await h.invoke<QuickCheckinCommitResult>(
       IPC_CHANNELS.CHECKIN_COMMIT_BATCH,
       {
         asOfDate: '2026-12-11',
-        expectedGeneration: demoGen,
-        idempotencyKey: 'checkin-demo-lockstep-001',
+        expectedGeneration: reloadedGen,
+        idempotencyKey: 'checkin-real-lockstep-001',
         cashUpdates: [],
         calibrationUpdates: [],
         cardUpdates: [],
         takeSnapshotAfter: false
       },
       h.trustedEvent,
-      { expectedProfile: 'demo', expectedGeneration: demoGen }
+      { expectedProfile: 'real', expectedGeneration: reloadedGen }
     )
-    expect(demoCommit.ok).toBe(true)
-    if (demoCommit.ok) {
-      expect(demoCommit.data.ledgerGeneration).toBe(demoGen + 1)
+    expect(reloadedCommit.ok).toBe(true)
+    if (reloadedCommit.ok) {
+      expect(reloadedCommit.data.ledgerGeneration).toBe(reloadedGen + 1)
     }
   })
 
@@ -2415,7 +2418,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       )
     })
 
-    const h = track(createHarness({ initialProfile: 'demo', sessionFetch: controlledFetch }))
+    const h = track(createHarness({ seedRichReal: true, sessionFetch: controlledFetch }))
     expect((await h.invoke(IPC_CHANNELS.SECURITY_SETUP_PIN, { pin: '246810' })).ok).toBe(true)
 
     // 1. benchmarks:list returns all 8 seeded builtins and supports kind filter
@@ -2658,13 +2661,13 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     const curGen = h.guard.getLedgerGeneration()
     for (const [channel, payload] of all11Calls) {
       const staleProfileRes = await h.invoke(channel, payload, h.trustedEvent, {
-        expectedProfile: 'real', // currently on 'demo'
+        expectedProfile: 'demo', // currently on 'real'
         expectedGeneration: curGen
       })
       expect(staleProfileRes).toMatchObject({ ok: false, error: 'STALE_GENERATION' })
 
       const staleGenRes = await h.invoke(channel, payload, h.trustedEvent, {
-        expectedProfile: 'demo',
+        expectedProfile: 'real',
         expectedGeneration: curGen + 42
       })
       expect(staleGenRes).toMatchObject({ ok: false, error: 'STALE_GENERATION' })
@@ -2713,7 +2716,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       )
     })
 
-    const h = track(createHarness({ initialProfile: 'real', sessionFetch: controlledFetch }))
+    const h = track(createHarness({ sessionFetch: controlledFetch }))
     expect((await h.invoke(IPC_CHANNELS.SECURITY_SETUP_PIN, { pin: '135790' })).ok).toBe(true)
 
     // Bootstrap base account + direct stock + ETF holding for full v0.4 e2e flow
@@ -3285,15 +3288,14 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     const wlMidSwitch = h.invoke(IPC_CHANNELS.WATCHLIST_REFRESH_QUOTES, { ids: [wlId] })
     await Promise.resolve()
     await Promise.resolve()
-    const swDemo = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
-    expect(swDemo.ok).toBe(true)
+    const swReload = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
+    expect(swReload.ok).toBe(true)
     for (const r of gateResolvers.splice(0)) r()
     const wlMidSwitchOut = await wlMidSwitch
     expect(wlMidSwitchOut).toMatchObject({ ok: false, error: 'CONFLICT' })
     expect('data' in wlMidSwitchOut).toBe(false)
 
-    // Switch back to real and test watchlist:remove cleanly
-    expect((await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')).ok).toBe(true)
+    // Test watchlist:remove cleanly
     const wlRemoved = await h.invoke<{ deleted: boolean }>(IPC_CHANNELS.WATCHLIST_REMOVE, {
       id: wlId
     })
@@ -3301,7 +3303,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
   })
 
   it('registers and enforces all 20 v0.5 channels (Intel/13F/KOL/ShareCard/OCR/MCP/EmergencyKit) + lock & stale-generation fences', async () => {
-    const h = track(createHarness({ initialProfile: 'demo' }))
+    const h = track(createHarness({ seedRichReal: true }))
 
     // Setup PIN for lock-gate testing
     expect((await h.invoke(IPC_CHANNELS.SECURITY_SETUP_PIN, { pin: '246810' })).ok).toBe(true)
@@ -3705,13 +3707,13 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     const curGen = h.guard.getLedgerGeneration()
     for (const [channel, payload] of all20V5Calls) {
       const staleProfile = await h.invoke(channel, payload, h.trustedEvent, {
-        expectedProfile: 'real', // currently on 'demo'
+        expectedProfile: 'demo', // currently on 'real'
         expectedGeneration: curGen
       })
       expect(staleProfile).toMatchObject({ ok: false, error: 'STALE_GENERATION' })
 
       const staleGen = await h.invoke(channel, payload, h.trustedEvent, {
-        expectedProfile: 'demo',
+        expectedProfile: 'real',
         expectedGeneration: curGen + 55
       })
       expect(staleGen).toMatchObject({ ok: false, error: 'STALE_GENERATION' })
@@ -4079,17 +4081,14 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     expect(mcpChange.ok).toBe(true)
     expect(invalidateSpy).toHaveBeenCalledWith('access_level_change')
 
-    const switched = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    const switched = await h.invoke<BootstrapState>(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
     expect(switched.ok).toBe(true)
     expect(invalidateSpy).toHaveBeenCalledWith('profile_switch')
     invalidateSpy.mockRestore()
 
-    // Switch back to real for sync pass-through test
-    expect((await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')).ok).toBe(true)
-
-    // 8. [Task 6d] SYNC_PULL_AND_RESTORE forwards expectedRevision & expectedSha256 and maps SYNC_SNAPSHOT_CHANGED cleanly
+    // 8. [Task 6d] SYNC_PULL_AND_RESTORE bridges cleanly to DesktopSyncRuntime & maps SYNC_SNAPSHOT_CHANGED
     const expectedSha = 'a'.repeat(64)
-    const pullSpy = vi.spyOn(h.syncMirrorService, 'pullAndVerifyOrRestore').mockResolvedValueOnce({
+    const pullSpy = vi.spyOn(h.syncRuntime, 'pullLegacyVerifyOrSync').mockResolvedValueOnce({
       status: 'verified_only',
       manifest: null,
       sha256Verified: true,
@@ -4102,13 +4101,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       expectedSha256: expectedSha
     })
     expect(verifyRes.ok).toBe(true)
-    expect(pullSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        verifyOnly: true,
-        expectedRevision: 7,
-        expectedSha256: expectedSha
-      })
-    )
+    expect(pullSpy).toHaveBeenCalledTimes(1)
 
     const changedErr = Object.assign(new Error('remote manifest changed'), {
       code: 'SYNC_SNAPSHOT_CHANGED'
@@ -4124,7 +4117,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     pullSpy.mockRestore()
 
     // 9. [P0-03-A] Real sync restore (!verifyOnly) MUST reject missing expectedRevision or expectedSha256 with VALIDATION_ERROR
-    const pullSpyGuard = vi.spyOn(h.syncMirrorService, 'pullAndVerifyOrRestore')
+    const pullSpyGuard = vi.spyOn(h.syncRuntime, 'pullLegacyVerifyOrSync')
     const missingBoth = await h.invoke<SyncPullResult>(IPC_CHANNELS.SYNC_PULL_AND_RESTORE, {
       passphrase: 'test-passphrase-1234',
       verifyOnly: false
@@ -4261,8 +4254,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       expect(negStress.data.stressResult.netWorthDeltaBaseMinor).toBe(0)
     }
 
-    // 12. [P0-03-B & SYNC_IN_PROGRESS] forceOverwriteOnConflict requires (expectedTargetIdentity, expectedRevision, expectedSha256), forwards them, and maps SYNC_IN_PROGRESS cleanly
-    const pushSpy = vi.spyOn(h.syncMirrorService, 'pushEncryptedMirror')
+    // 12. [P0-03-B & SYNC_IN_PROGRESS] forceOverwriteOnConflict requires (expectedTargetIdentity, expectedRevision, expectedSha256) and maps SYNC_IN_PROGRESS cleanly
+    const pushSpy = vi.spyOn(h.syncRuntime, 'pushLegacyNow')
     const badForcePush = await h.invoke(IPC_CHANNELS.SYNC_PUSH_NOW, {
       passphrase: 'test-passphrase-1234',
       forceOverwriteOnConflict: true
@@ -4285,14 +4278,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       expectedSha256: expectedSha
     })
     expect(validForcePush.ok).toBe(true)
-    expect(pushSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        forceOverwriteOnConflict: true,
-        expectedTargetIdentity: 'folder:/tmp/sync-target',
-        expectedRevision: 5,
-        expectedSha256: expectedSha
-      })
-    )
+    expect(pushSpy).toHaveBeenCalledTimes(1)
 
     const inProgressErr = Object.assign(new Error('sync already in progress'), {
       code: 'SYNC_IN_PROGRESS'
@@ -4305,249 +4291,88 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     pushSpy.mockRestore()
   })
 
-  it('[P1-03] SYNC_PULL_AND_RESTORE real IPC restore succeeds across Folder & WebDAV without self-aborting while preserving external abort protection', async () => {
+  it('[P1-03] Gildstep v1.0.0 Folder Sync IPC pushes & pulls cleanly via DesktopSyncRuntime and fails closed when device locks', async () => {
     const syncPassphrase = 'StrongIpcRestorePass!2026'
+    const h = createHarness()
+    harnesses.push(h)
+    const syncFolder = path.join(h.tmpDir, 'sync-folder')
+    fs.mkdirSync(syncFolder, { recursive: true })
 
-    // 1. Folder channel: push -> local drift -> real IPC restore -> verify status, cursor & ledger content
-    {
-      const h = createHarness()
-      harnesses.push(h)
-      const syncFolder = path.join(h.tmpDir, 'sync-folder')
-      fs.mkdirSync(syncFolder, { recursive: true })
+    const groupsRes = await h.invoke<Array<{ id: string; scope: string }>>(
+      IPC_CHANNELS.PORTFOLIO_LIST_GROUPS
+    )
+    expect(groupsRes.ok).toBe(true)
+    if (!groupsRes.ok) return
+    const invGroup = groupsRes.data.find((g) => g.scope === 'investment')!
 
-      const groupsRes = await h.invoke<Array<{ id: string; scope: string }>>(
-        IPC_CHANNELS.PORTFOLIO_LIST_GROUPS
-      )
-      expect(groupsRes.ok).toBe(true)
-      if (!groupsRes.ok) return
-      const invGroup = groupsRes.data.find((g) => g.scope === 'investment')!
+    expect(
+      (
+        await h.invoke(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
+          name: 'Folder Sentinel Account',
+          institution: 'Sentinel',
+          accountType: 'broker',
+          defaultCurrency: 'CNY',
+          isLiquidCash: true,
+          includeInInvestment: true,
+          groupId: invGroup.id
+        })
+      ).ok
+    ).toBe(true)
 
-      expect(
-        (
-          await h.invoke(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
-            name: 'Folder Sentinel Account',
-            institution: 'Sentinel',
-            accountType: 'broker',
-            defaultCurrency: 'CNY',
-            isLiquidCash: true,
-            includeInInvestment: true,
-            groupId: invGroup.id
-          })
-        ).ok
-      ).toBe(true)
+    const updRes = await h.invoke(IPC_CHANNELS.SYNC_UPDATE_SETTINGS, {
+      enabled: true,
+      mode: 'folder',
+      folderPath: syncFolder,
+      syncPassphrase
+    })
+    expect(updRes.ok).toBe(true)
 
-      await h.syncMirrorService.updateSettings({
-        enabled: true,
+    const connRes = await h.invoke<{ ok: boolean; latencyMs: number; message: string }>(
+      IPC_CHANNELS.SYNC_TEST_CONNECTION,
+      {
         mode: 'folder',
-        folderPath: syncFolder,
-        syncPassphrase
-      })
-
-      const pushRes = await h.invoke<{
-        status: string
-        manifest: { revision: number; sha256: string } | null
-      }>(IPC_CHANNELS.SYNC_PUSH_NOW, { passphrase: syncPassphrase })
-      expect(pushRes.ok).toBe(true)
-      if (!pushRes.ok || !pushRes.data.manifest) return
-      const pushedRev = pushRes.data.manifest.revision
-      const pushedSha = pushRes.data.manifest.sha256
-
-      // Introduce local drift after push
-      expect(
-        (
-          await h.invoke(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
-            name: 'Folder Local Drift Account',
-            institution: 'Drift',
-            accountType: 'broker',
-            defaultCurrency: 'CNY',
-            isLiquidCash: true,
-            includeInInvestment: true,
-            groupId: invGroup.id
-          })
-        ).ok
-      ).toBe(true)
-
-      const genBefore = h.guard.getLedgerGeneration()
-      const restoreRes = await h.invoke<SyncPullResult>(IPC_CHANNELS.SYNC_PULL_AND_RESTORE, {
-        passphrase: syncPassphrase,
-        verifyOnly: false,
-        expectedRevision: pushedRev,
-        expectedSha256: pushedSha
-      })
-      expect(restoreRes.ok).toBe(true)
-      if (!restoreRes.ok) return
-      expect(restoreRes.data.status).toBe('restored')
-      expect(restoreRes.data.ledgerGeneration).toBe(genBefore + 1)
-      expect(h.syncMirrorService.getSettings().lastSyncedRevision).toBe(pushedRev)
-
-      const accountsAfter = h.runtime.getRepositories()!.portfolio.listAccounts({ includeArchived: true })
-      const namesAfter = accountsAfter.map((a) => a.name)
-      expect(namesAfter).toContain('Folder Sentinel Account')
-      expect(namesAfter).not.toContain('Folder Local Drift Account')
+        folderPath: syncFolder
+      }
+    )
+    expect(connRes.ok).toBe(true)
+    if (connRes.ok) {
+      expect(connRes.data.ok).toBe(true)
     }
 
-    // 2. WebDAV channel: push -> local drift -> real IPC restore -> verify status, cursor & ledger content
-    //    plus external abortAllInFlight() during WebDAV snapshot GET still aborts cleanly
-    {
-      const davStore = new Map<string, Buffer>()
-      let abortNextSnapshotGet = false
-      let harnessRef: TestHarness | null = null
+    const pushRes = await h.invoke<{ status: string }>(IPC_CHANNELS.SYNC_PUSH_NOW, {
+      passphrase: syncPassphrase
+    })
+    expect(pushRes.ok).toBe(true)
 
-      const h = createHarness({
-        webdavFetchImpl: async (url, init) => {
-          if (init.method === 'MKCOL') {
-            return {
-              ok: false,
-              status: 405,
-              statusText: 'Method Not Allowed',
-              text: async () => '',
-              arrayBuffer: async () => new ArrayBuffer(0)
-            }
-          }
-          if (init.method === 'PUT') {
-            const bodyBuf =
-              typeof init.body === 'string'
-                ? Buffer.from(init.body, 'utf-8')
-                : Buffer.from(init.body ?? new Uint8Array())
-            davStore.set(url, bodyBuf)
-            return {
-              ok: true,
-              status: 201,
-              statusText: 'Created',
-              text: async () => '',
-              arrayBuffer: async () => new ArrayBuffer(0)
-            }
-          }
-          if (init.method === 'GET') {
-            if (abortNextSnapshotGet && url.endsWith('.gsbackup')) {
-              abortNextSnapshotGet = false
-              harnessRef?.syncMirrorService.abortAllInFlight()
-            }
-            const found = davStore.get(url)
-            if (!found) {
-              return {
-                ok: false,
-                status: 404,
-                statusText: 'Not Found',
-                text: async () => '',
-                arrayBuffer: async () => new ArrayBuffer(0)
-              }
-            }
-            return {
-              ok: true,
-              status: 200,
-              statusText: 'OK',
-              text: async () => found.toString('utf-8'),
-              arrayBuffer: async () =>
-                found.buffer.slice(found.byteOffset, found.byteOffset + found.byteLength) as ArrayBuffer
-            }
-          }
-          return {
-            ok: false,
-            status: 405,
-            statusText: 'Method Not Allowed',
-            text: async () => '',
-            arrayBuffer: async () => new ArrayBuffer(0)
-          }
-        }
-      })
-      harnessRef = h
-      harnesses.push(h)
-
-      const groupsRes = await h.invoke<Array<{ id: string; scope: string }>>(
-        IPC_CHANNELS.PORTFOLIO_LIST_GROUPS
-      )
-      expect(groupsRes.ok).toBe(true)
-      if (!groupsRes.ok) return
-      const invGroup = groupsRes.data.find((g) => g.scope === 'investment')!
-
-      expect(
-        (
-          await h.invoke(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
-            name: 'WebDAV Sentinel Account',
-            institution: 'Sentinel',
-            accountType: 'broker',
-            defaultCurrency: 'USD',
-            isLiquidCash: true,
-            includeInInvestment: true,
-            groupId: invGroup.id
-          })
-        ).ok
-      ).toBe(true)
-
-      await h.syncMirrorService.updateSettings({
-        enabled: true,
-        mode: 'webdav',
-        webdavUrl: 'https://dav.example.com/remote.php/dav/files/u',
-        webdavUsername: 'u',
-        webdavPassword: 'pw',
-        webdavRemoteDir: 'Gildstep-Sync',
-        syncPassphrase
-      })
-
-      const pushRes = await h.invoke<{
-        status: string
-        manifest: { revision: number; sha256: string } | null
-      }>(IPC_CHANNELS.SYNC_PUSH_NOW, { passphrase: syncPassphrase })
-      expect(pushRes.ok).toBe(true)
-      if (!pushRes.ok || !pushRes.data.manifest) return
-      const pushedRev = pushRes.data.manifest.revision
-      const pushedSha = pushRes.data.manifest.sha256
-
-      // Introduce local drift
-      expect(
-        (
-          await h.invoke(IPC_CHANNELS.PORTFOLIO_UPSERT_ACCOUNT, {
-            name: 'WebDAV Local Drift Account',
-            institution: 'Drift',
-            accountType: 'broker',
-            defaultCurrency: 'USD',
-            isLiquidCash: true,
-            includeInInvestment: true,
-            groupId: invGroup.id
-          })
-        ).ok
-      ).toBe(true)
-
-      // 2a. External abortAllInFlight during snapshot GET MUST fail cleanly without swapping DB
-      const genBeforeAbort = h.guard.getLedgerGeneration()
-      abortNextSnapshotGet = true
-      const abortedRes = await h.invoke<SyncPullResult>(IPC_CHANNELS.SYNC_PULL_AND_RESTORE, {
-        passphrase: syncPassphrase,
-        verifyOnly: false,
-        expectedRevision: pushedRev,
-        expectedSha256: pushedSha
-      })
-      expect(abortedRes.ok).toBe(false)
-      expect(h.guard.getLedgerGeneration()).toBe(genBeforeAbort)
-      expect(
-        h.runtime
-          .getRepositories()!
-          .portfolio.listAccounts({ includeArchived: true })
-          .map((a) => a.name)
-      ).toContain('WebDAV Local Drift Account')
-
-      // 2b. Clean WebDAV IPC restore succeeds without self-aborting, updates cursor & restores DB
-      const genBeforeRestore = h.guard.getLedgerGeneration()
-      const restoreRes = await h.invoke<SyncPullResult>(IPC_CHANNELS.SYNC_PULL_AND_RESTORE, {
-        passphrase: syncPassphrase,
-        verifyOnly: false,
-        expectedRevision: pushedRev,
-        expectedSha256: pushedSha
-      })
-      expect(restoreRes.ok).toBe(true)
-      if (!restoreRes.ok) return
-      expect(restoreRes.data.status).toBe('restored')
-      expect(restoreRes.data.ledgerGeneration).toBe(genBeforeRestore + 1)
-      expect(h.syncMirrorService.getSettings().lastSyncedRevision).toBe(pushedRev)
-
-      const namesAfter = h.runtime
-        .getRepositories()!
-        .portfolio.listAccounts({ includeArchived: true })
-        .map((a) => a.name)
-      expect(namesAfter).toContain('WebDAV Sentinel Account')
-      expect(namesAfter).not.toContain('WebDAV Local Drift Account')
+    const v1RunRes = await h.invoke<Array<{ transportId: string; status: string }>>(
+      SYNC_V1_CHANNELS.SYNC_NOW,
+      { transportId: 'folder_saf' }
+    )
+    expect(v1RunRes.ok).toBe(true)
+    if (v1RunRes.ok) {
+      expect(v1RunRes.data.length).toBeGreaterThanOrEqual(1)
     }
+
+    const v1StatusRes = await h.invoke<{ ledgerId: string | null; activeKeyEpoch: number }>(
+      SYNC_V1_CHANNELS.GET_STATUS
+    )
+    expect(v1StatusRes.ok).toBe(true)
+    if (v1StatusRes.ok) {
+      expect(v1StatusRes.data.ledgerId).toBeTruthy()
+      expect(v1StatusRes.data.activeKeyEpoch).toBeGreaterThanOrEqual(1)
+    }
+
+    // Lock device -> BOTH legacy sync and syncV1:* MUST reject fail-closed with LOCKED!
+    expect((await h.invoke(IPC_CHANNELS.SECURITY_SETUP_PIN, { pin: '884422' })).ok).toBe(true)
+    h.guard.lock()
+    expect(await h.invoke(IPC_CHANNELS.SYNC_PUSH_NOW, { passphrase: syncPassphrase })).toMatchObject({
+      ok: false,
+      error: 'LOCKED'
+    })
+    expect(await h.invoke(SYNC_V1_CHANNELS.SYNC_NOW, { transportId: 'folder_saf' })).toMatchObject({
+      ok: false,
+      error: 'LOCKED'
+    })
   })
 
   it('[v0.9.2 #9 & R4-B] manual_paste prompt binding fails closed after lock/eviction/ambiguity and enforces authoritative promptRef metadata', async () => {

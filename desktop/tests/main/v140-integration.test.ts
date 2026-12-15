@@ -783,7 +783,9 @@ describe('Gildstep v1.4.0 End-to-End IPC Integration: Multi-Broker Read-Only Syn
     expect(preview3.ok).toBe(true)
     expect(h.brokerSyncService.getActivePreviewCount()).toBe(1)
 
-    const switchRes = await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    const demoBlockedRes = await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    expect(demoBlockedRes.ok).toBe(false)
+    const switchRes = await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
     expect(switchRes.ok).toBe(true)
     expect(h.brokerSyncService.getActivePreviewCount()).toBe(0)
 

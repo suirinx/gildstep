@@ -94,8 +94,7 @@ import {
 import type { OcrService } from '../services/ocr/ocrService'
 import type { McpService } from '../services/mcp/mcpService'
 import type { EmergencyKitService } from '../services/emergency/emergencyKitService'
-import type { SyncMirrorService } from '../services/sync/syncMirrorService'
-import { LanSyncService } from '../services/sync/lanSyncService'
+import { DesktopSyncRuntime } from './syncRuntimeBridge'
 import { BrokerSyncService } from '../services/broker/brokerSyncService'
 import { BrokerLiveHubService } from '../services/broker/brokerLiveHubService'
 import { DiagnosticsService } from '../services/diagnostics/diagnosticsService'
@@ -271,8 +270,7 @@ export interface RegisterIpcDependencies {
   ocrService?: OcrService
   mcpService?: McpService
   emergencyKitService?: EmergencyKitService
-  syncMirrorService?: SyncMirrorService
-  lanSyncService?: LanSyncService
+  syncRuntime?: DesktopSyncRuntime
   brokerSyncService?: BrokerSyncService
   brokerLiveHubService?: BrokerLiveHubService
   backupDrillService?: BackupDrillService
@@ -301,7 +299,7 @@ export interface RegisteredIpcRuntime {
   getOhlcvService: () => OhlcvService
   getDiagnosticsService: () => DiagnosticsService
   getHealthCenterService: () => HealthCenterService
-  getLanSyncService: () => LanSyncService | null
+  getSyncRuntime: () => DesktopSyncRuntime
   getDecisionWorkbenchService: () => DecisionWorkbenchService
   getQuantService: () => QuantService
   getShortTermDataService: () => ShortTermDataService
@@ -518,8 +516,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     ocrService,
     mcpService,
     emergencyKitService,
-    syncMirrorService,
-    lanSyncService: providedLanSyncService,
+    syncRuntime: providedSyncRuntime,
     brokerSyncService: providedBrokerSyncService,
     brokerLiveHubService: providedBrokerLiveHubService,
     backupDrillService: providedBackupDrillService,
@@ -657,7 +654,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     intelService?.abortAllInFlight()
     symbolCatalystService.abortAllInFlight()
     if (!options?.skipSyncMirrorAbort) {
-      syncMirrorService?.abortAllInFlight()
+      syncRuntime.onDeviceLockedOrSleep()
     }
     brokerSyncService.abortAllInFlight()
     brokerSyncService.invalidatePreviews()
@@ -687,16 +684,6 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     clearPortfolioCsvPreviewTokens()
     brokerSyncService.invalidatePreviews()
     invalidateExtraPreviews()
-    syncMirrorService?.scheduleAutoPublishMobileProjection({
-      getEngine: () => profileManager.getCurrentEngine(),
-      getActiveProfile: () => profileManager.getActiveProfile(),
-      canPublish: () =>
-        !guard.isLocked() &&
-        guard.getDbHealth() === 'healthy' &&
-        guard.getWriteGate() === 'open',
-      onPublished: () => onSafeLog?.('mobile_auto_publish_ok', 'ok'),
-      onError: () => onSafeLog?.('mobile_auto_publish_failed', 'ERR')
-    })
   }
 
   const assertNotFutureActualDate = (isoDate: string, fieldLabel: string): void => {
@@ -737,10 +724,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       const svc = ocrService
       targets.push({ name: 'ocr', apply: () => svc.updateProxyConfig(proxy) })
     }
-    if (syncMirrorService) {
-      const svc = syncMirrorService
-      targets.push({ name: 'sync', apply: () => svc.updateProxyConfig(proxy) })
-    }
+    targets.push({ name: 'sync', apply: () => syncRuntime.updateProxyConfig(proxy) })
     targets.push({ name: 'brokerSync', apply: () => brokerSyncService.updateProxyConfig(proxy) })
 
     const results = await Promise.allSettled(targets.map((t) => t.apply()))
@@ -754,7 +738,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     if (failedNames.length === 0) {
       proxyOutageBlocked = false
       ocrService?.setProxyOutageBlocked(false)
-      syncMirrorService?.setProxyOutageBlocked(false)
+      syncRuntime.setProxyOutageBlocked(false)
       return
     }
 
@@ -762,7 +746,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     // Block all outbound network traffic and invalidate session proxy readiness until a clean update succeeds.
     proxyOutageBlocked = true
     ocrService?.setProxyOutageBlocked(true)
-    syncMirrorService?.setProxyOutageBlocked(true)
+    syncRuntime.setProxyOutageBlocked(true)
     abortActiveQuoteBatches({ skipSyncMirrorAbort: opts?.skipSyncMirrorAbort })
     const invalidProxy: ProxyConfig = { mode: 'custom', protocol: 'http', host: '', port: 0 }
     await Promise.allSettled([
@@ -809,36 +793,19 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     return emergencyKitService
   }
 
-  const requireSyncMirrorService = (): SyncMirrorService => {
-    if (!syncMirrorService) {
-      throw new GuardIpcError('INTERNAL_ERROR', 'Cross-device sync mirror service is not configured')
-    }
-    return syncMirrorService
-  }
-
-  const lanSyncService: LanSyncService | null =
-    providedLanSyncService ??
-    (syncMirrorService
-      ? new LanSyncService({
-          syncMirrorService,
-          getActiveProfile: () => profileManager.getActiveProfile(),
-          getEngine: () => profileManager.getCurrentEngine(),
-          isLocked: () => guard.isLocked(),
-          onDraftReceived: (ev) => {
-            if (!guard.isLocked()) {
-              broadcaster.sendLanDraftReceived?.(ev)
-            }
-          },
-          nowProvider
-        })
-      : null)
-
-  const requireLanSyncService = (): LanSyncService => {
-    if (!lanSyncService) {
-      throw new GuardIpcError('INTERNAL_ERROR', 'LAN Wi-Fi sync service is not configured')
-    }
-    return lanSyncService
-  }
+  const syncRuntime: DesktopSyncRuntime =
+    providedSyncRuntime ??
+    new DesktopSyncRuntime({
+      securityDir: storagePaths.securityDir,
+      storagePaths,
+      safeStorage: providedSafeStorage ?? null,
+      getEngine: () => profileManager.getCurrentEngine(),
+      isLocked: () => guard.isLocked(),
+      isDbReadOnly: () => guard.getDbHealth() !== 'healthy' || guard.getWriteGate() !== 'open',
+      nowProvider,
+      onSafeLog,
+      openExternalUrl
+    })
 
   const revokeAllCsvSessions = (): void => {
     clearPortfolioCsvSessions()
@@ -1687,7 +1654,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       mcpService?.revokeAllInFlight('app_locked')
       mcpService?.invalidateTokensOnContextChange?.('lock')
       brokerLiveHubService.revokeAllPendingApprovals('app_locked')
-      void lanSyncService?.stop()
+      syncRuntime.onDeviceLockedOrSleep()
     }
     broadcaster.sendLockStateChanged(status)
   })
@@ -1868,7 +1835,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
 
           abortActiveQuoteBatches()
           revokeAllCsvSessions()
-          await lanSyncService?.stop()
+          syncRuntime.onDatabaseContextChanged()
           brokerLiveHubService.revokeAllPendingApprovals('profile_switch')
           mcpService?.invalidateTokensOnContextChange?.('profile_switch')
           const openRes = profileManager.switchProfile(targetProfile, { locale: locale() })
@@ -1930,7 +1897,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
 
           abortActiveQuoteBatches()
           revokeAllCsvSessions()
-          await lanSyncService?.stop()
+          syncRuntime.onDatabaseContextChanged()
           brokerLiveHubService.revokeAllPendingApprovals('demo_reset')
           mcpService?.invalidateTokensOnContextChange?.('profile_switch')
           const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
@@ -2025,7 +1992,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     mcpService,
     requireMcpService,
     requireEmergencyKitService,
-    requireSyncMirrorService,
+    syncRuntime,
     backupDrillService,
     appUpdaterService,
     openExternalUrl,
@@ -2127,6 +2094,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       storagePaths,
       getActiveProfile: () => profileManager.getActiveProfile(),
       getDbHealth: () => profileManager.getCurrentHealth(),
+      getPendingSyncConflictCount: () => syncRuntime.getPendingConflictCount(),
       nowProvider
     })
   )
@@ -2242,8 +2210,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     profileManager,
     writeGateBridge,
     requireHealthyEngine,
-    requireSyncMirrorService,
-    requireLanSyncService,
+    syncRuntime,
     markLedgerMutated,
     assertProxyHealthyForOutbound,
     dialogText,
@@ -2318,7 +2285,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     getOhlcvService: () => ohlcvService,
     getDiagnosticsService: () => diagnosticsService,
     getHealthCenterService: () => healthCenterService,
-    getLanSyncService: () => lanSyncService,
+    getSyncRuntime: () => syncRuntime,
     getDecisionWorkbenchService: () => decisionWorkbenchService,
     getQuantService: () => quantService,
     getShortTermDataService: () => shortTermDataService,
@@ -2336,7 +2303,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     markProxyOutageBlocked: (reason?: string) => {
       proxyOutageBlocked = true
       ocrService?.setProxyOutageBlocked(true)
-      syncMirrorService?.setProxyOutageBlocked(true)
+      syncRuntime.setProxyOutageBlocked(true)
       if (reason) {
         onSafeLog?.('proxy_outage_latched', reason)
       }
@@ -2348,7 +2315,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       brokerSyncService.abortAllInFlight()
       brokerSyncService.invalidatePreviews()
       brokerLiveHubService.dispose()
-      void lanSyncService?.stop()
+      void syncRuntime.dispose()
       previewInvalidationCallbacks.clear()
       appUpdaterService.cancelDownload()
       mcpService?.revokeAllInFlight('ipc_disposed')

@@ -23,37 +23,35 @@ import { Badge } from '../common/Badge'
 interface NavItemDef {
   id: NavViewId
   icon: typeof LayoutDashboard
-  labelZh: string
-  labelEn: string
+  labelKey: string
   proOnly?: boolean
 }
 
 /**
  * Default 5-item everyday primary navigation (Spec §4.4):
- * 总览 (overview) · 持仓 (holdings) · 流水 (journal) · 收益 (returns) · 计划 (plan)
+ * overview, holdings, journal (ledger), returns, plan.
  */
 export const EVERYDAY_PRIMARY_NAV_ITEMS: readonly NavItemDef[] = [
-  { id: 'overview', icon: LayoutDashboard, labelZh: '总览', labelEn: 'Overview' },
-  { id: 'holdings', icon: Briefcase, labelZh: '持仓', labelEn: 'Holdings' },
-  { id: 'journal', icon: ListOrdered, labelZh: '流水', labelEn: 'Ledger' },
-  { id: 'returns', icon: TrendingUp, labelZh: '收益', labelEn: 'Returns' },
-  { id: 'plan', icon: Compass, labelZh: '计划', labelEn: 'Plan' }
+  { id: 'overview', icon: LayoutDashboard, labelKey: 'v1:nav.overview' },
+  { id: 'holdings', icon: Briefcase, labelKey: 'v1:nav.holdings' },
+  { id: 'journal', icon: ListOrdered, labelKey: 'v1:nav.journal' },
+  { id: 'returns', icon: TrendingUp, labelKey: 'v1:nav.returns' },
+  { id: 'plan', icon: Compass, labelKey: 'v1:nav.plan' }
 ] as const
 
 /**
- * Pro Mode collapsible navigation entries (folded by default when Settings「专业模式」is OFF).
+ * Pro Mode collapsible navigation entries (folded by default when Pro Mode is OFF).
  */
 export const PRO_MODE_NAV_ITEMS: readonly NavItemDef[] = [
-  { id: 'rebalance', icon: Scale, labelZh: '再平衡实验室', labelEn: 'Rebalance Lab', proOnly: true },
-  { id: 'intel', icon: Newspaper, labelZh: '市场情报', labelEn: 'Market Intel', proOnly: true },
-  { id: 'alerts', icon: Bell, labelZh: '规则提醒', labelEn: 'Alerts', proOnly: true },
-  { id: 'short_term', icon: Flame, labelZh: '短线 / 模拟盘', labelEn: 'Paper & Short-Term', proOnly: true }
+  { id: 'rebalance', icon: Scale, labelKey: 'v1:nav.rebalance', proOnly: true },
+  { id: 'intel', icon: Newspaper, labelKey: 'v1:nav.intel', proOnly: true },
+  { id: 'alerts', icon: Bell, labelKey: 'v1:nav.alerts', proOnly: true },
+  { id: 'short_term', icon: Flame, labelKey: 'v1:nav.short_term', proOnly: true }
 ] as const
 
 export function Sidebar() {
   const { t } = useTranslation('shell')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
-  const isZh = locale === 'zh-CN'
   const setLocale = useAppStore((s) => s.setLocale)
   const activeView = useAppStore((s) => s.activeView)
   const setActiveView = useAppStore((s) => s.setActiveView)
@@ -92,13 +90,13 @@ export function Sidebar() {
         ? t('theme.light')
         : t('theme.dark')
 
-  const monogramText = isZh ? '星' : 'GS'
+  const monogramText = t('v1:nav.monogram')
   const settingsActive = activeView === 'settings'
-  const settingsLabel = isZh ? '设置' : 'Settings'
+  const settingsLabel = t('v1:nav.settings')
 
   const renderNavButton = (item: NavItemDef) => {
     const Icon = item.icon
-    const label = isZh ? item.labelZh : item.labelEn
+    const label = t(item.labelKey)
     const active =
       activeView === item.id || (item.id === 'plan' && activeView === 'obligations')
     const badgeCount =
@@ -181,8 +179,8 @@ export function Sidebar() {
         <button
           type="button"
           onClick={() => setActiveView('overview')}
-          aria-label={isZh ? '星阶 · Gildstep' : 'Gildstep'}
-          title={isZh ? '星阶 · Gildstep' : 'Gildstep'}
+          aria-label={t('v1:nav.brandFull')}
+          title={t('v1:nav.brandFull')}
           className={`group flex items-center rounded-[8px] transition-colors ${
             sidebarCollapsed ? 'justify-center py-0.5' : 'gap-2.5 px-1.5 py-1 hover:bg-[var(--bg-hover)]'
           }`}
@@ -204,7 +202,7 @@ export function Sidebar() {
                 className="truncate text-[13px] font-semibold tracking-[-0.015em]"
                 style={{ color: 'var(--ink-primary)' }}
               >
-                {isZh ? '星阶' : 'Gildstep'}
+                {t('v1:nav.brandShort')}
               </span>
               <span
                 className="truncate font-mono text-[10px] tracking-[0.04em] uppercase"
@@ -231,7 +229,7 @@ export function Sidebar() {
                 className="px-2.5 pb-0.5 text-[10.5px] font-medium"
                 style={{ color: 'var(--ink-muted)' }}
               >
-                {isZh ? '专业工具' : 'Pro Tools'}
+                {t('v1:nav.proTools')}
               </div>
             ) : null}
             {visibleProItems.map(renderNavButton)}

@@ -870,10 +870,7 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
       if (profile === 'demo') {
         get().pushToast({
           tone: 'info',
-          title:
-            get().localeState.resolvedLocale === 'en'
-              ? 'Demo mode is disabled in Gildstep production builds'
-              : '星阶正式版已关闭演示账本，始终直接操作您的本地真实账本'
+          title: t('v1:errors.demoDisabledToast')
         })
         return
       }
@@ -966,10 +963,7 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
     resetDemoProfile: async () => {
       get().pushToast({
         tone: 'info',
-        title:
-          get().localeState.resolvedLocale === 'en'
-            ? 'Demo profile has been removed in Gildstep v1.0.0'
-            : '演示模式已移除'
+        title: t('v1:errors.demoRemoved')
       })
       return
     },

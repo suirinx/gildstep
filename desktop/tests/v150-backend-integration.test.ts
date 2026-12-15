@@ -3,6 +3,7 @@ import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SYNC_V1_CHANNELS } from '../src/main/ipc/syncRuntimeBridge'
 import {
   IPC_CHANNELS,
   IPC_EVENTS,
@@ -400,7 +401,12 @@ describe('Gildstep v1.5.0 Backend Integration', () => {
     for (const ch of v150Channels) {
       expect(h.handlers.has(ch), `Missing handler for ${ch}`).toBe(true)
     }
-    expect(h.handlers.size).toBe(Object.keys(IPC_CHANNELS).length)
+    for (const ch of Object.values(SYNC_V1_CHANNELS)) {
+      expect(h.handlers.has(ch), `Missing syncV1 handler for ${ch}`).toBe(true)
+    }
+    expect(h.handlers.size).toBe(
+      Object.keys(IPC_CHANNELS).length + Object.keys(SYNC_V1_CHANNELS).length
+    )
 
     // Wire preload createFolioApi over a mock ipcRenderer and verify v1.5.0 push events + invokes
     const invokeSpy = vi.fn(async (channel: string, ...args: unknown[]) => ({
@@ -1166,8 +1172,10 @@ strategies:
       fileExt: '.csv'
     })
 
-    // 3. Profile switch MUST auto-stop active Firstrade watcher!
-    const switchRes = await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    // 3. Switching to disabled demo is rejected; reloading real profile MUST auto-stop active Firstrade watcher!
+    const demoBlockedRes = await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
+    expect(demoBlockedRes.ok).toBe(false)
+    const switchRes = await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'real')
     expect(switchRes.ok).toBe(true)
     const statusAfterSwitch = await h.invoke<BrokerWatcherStatusSnapshot>(
       IPC_CHANNELS.BROKER_SYNC_GET_WATCHER_STATUS

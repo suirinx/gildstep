@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
   CalendarDays,
@@ -37,8 +38,7 @@ export interface PlainAttributionWaterfall {
 }
 
 export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewSlotProps) {
-  const locale = useAppStore((s) => s.localeState.resolvedLocale)
-  const isZh = locale === 'zh-CN'
+  const { t } = useTranslation('v1')
   const setViewScope = useAppStore((s) => s.setViewScope)
   const setActiveView = useAppStore((s) => s.setActiveView)
   const openModal = useAppStore((s) => s.openModal)
@@ -127,36 +127,31 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
   const waterfallSteps = [
     {
       id: 'contributions',
-      labelZh: '新增投入（净转入）',
-      labelEn: 'Net Contributions',
+      labelKey: 'returns.stepContributions',
       minor: waterfall.netContributionsMinor,
       tone: 'var(--ink-primary)'
     },
     {
       id: 'price',
-      labelZh: '+ 价格涨跌',
-      labelEn: '+ Price Change',
+      labelKey: 'returns.stepPrice',
       minor: waterfall.priceChangeMinor,
       tone: waterfall.priceChangeMinor >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
     },
     {
       id: 'dividends',
-      labelZh: '+ 分红与利息',
-      labelEn: '+ Dividends & Interest',
+      labelKey: 'returns.stepDividends',
       minor: waterfall.dividendsInterestMinor,
       tone: 'var(--pnl-up)'
     },
     {
       id: 'fx',
-      labelZh: '+ 汇率影响',
-      labelEn: '+ FX Impact',
+      labelKey: 'returns.stepFx',
       minor: waterfall.fxImpactMinor,
       tone: waterfall.fxImpactMinor >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
     },
     {
       id: 'fees',
-      labelZh: '− 费用与税费',
-      labelEn: '− Fees & Taxes',
+      labelKey: 'returns.stepFees',
       minor: -waterfall.feesTaxesMinor,
       tone: 'var(--status-warn)'
     }
@@ -174,19 +169,17 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
             className="m-0 text-[20px] font-semibold tracking-[-0.02em]"
             style={{ color: 'var(--ink-primary)' }}
           >
-            {isZh ? '收益与归因' : 'Returns & Attribution'}
+            {t('returns.title')}
           </h1>
           <p className="mt-0.5 mb-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
-            {isZh
-              ? '看清新增投入、价格涨跌、分红、汇率与费用，区分你真正赚到的钱。'
-              : 'Break down contributions, price gains, dividends, FX, and fees to see your true profit.'}
+            {t('returns.subtitle')}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <div
             role="radiogroup"
-            aria-label={isZh ? '收益统计口径' : 'Return scope'}
+            aria-label={t('returns.scopeAria')}
             data-testid="returns-scope-toggle"
             className="fv-segmented"
           >
@@ -204,12 +197,8 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
                   className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
                 >
                   {scope === 'investment'
-                    ? isZh
-                      ? '投资资产'
-                      : 'Investment Assets'
-                    : isZh
-                      ? '个人净资产'
-                      : 'Personal Net Worth'}
+                    ? t('returns.scopeInvestment')
+                    : t('returns.scopeNetWorth')}
                 </button>
               )
             })}
@@ -222,7 +211,7 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
             className="fv-btn !h-8"
           >
             <RefreshCw size={13} strokeWidth={1.85} className={refreshing ? 'fv-spin' : ''} />
-            <span>{isZh ? '刷新' : 'Refresh'}</span>
+            <span>{t('returns.refresh')}</span>
           </button>
         </div>
       </div>
@@ -237,7 +226,7 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
           className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
         >
           <TrendingUp size={13} strokeWidth={1.85} />
-          <span>{isZh ? '白话收益归因' : 'Return Waterfall'}</span>
+          <span>{t('returns.tabWaterfall')}</span>
         </button>
         <button
           type="button"
@@ -247,7 +236,7 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
           className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
         >
           <CalendarDays size={13} strokeWidth={1.85} />
-          <span>{isZh ? '每日收益日历' : 'PnL Calendar'}</span>
+          <span>{t('returns.tabCalendar')}</span>
         </button>
         <button
           type="button"
@@ -257,7 +246,7 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
           className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
         >
           <Layers size={13} strokeWidth={1.85} />
-          <span>{isZh ? '年度明细分析' : 'Annual Breakdown'}</span>
+          <span>{t('returns.tabAnnual')}</span>
         </button>
       </div>
 
@@ -273,30 +262,22 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
           }}
         >
           <Info size={14} strokeWidth={1.85} className="mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
-          <span>
-            {isZh
-              ? '当前包含“按持仓记录”或“按余额记录”账户，现金流历史尚不完整，已自动隐藏 XIRR 年化收益率以避免误导；待补全完整交易流水后将自动展示。'
-              : 'Some accounts use Holdings Snapshot or Balance Only tracking with incomplete cash-flow history. XIRR is hidden automatically to avoid misleading figures.'}
-          </span>
+          <span>{t('returns.xirrHiddenNotice')}</span>
         </div>
       ) : null}
 
       {accounts.length === 0 && positions.length === 0 ? (
         <EmptyState
           icon={<TrendingUp size={22} strokeWidth={1.75} />}
-          title={isZh ? '暂无收益归因数据' : 'No Return Data Yet'}
-          description={
-            isZh
-              ? '记录第一笔持仓或交易后，这里将自动拆解价格涨跌、分红、汇率与费用影响。'
-              : 'Record your first holding or transaction to see price, dividend, FX, and fee attribution.'
-          }
+          title={t('returns.emptyTitle')}
+          description={t('returns.emptyDesc')}
           action={
             <button
               type="button"
               onClick={() => openModal('quick_transaction')}
               className="fv-btn fv-btn-primary"
             >
-              <span>{isZh ? '记一笔' : 'Record Entry'}</span>
+              <span>{t('returns.recordEntry')}</span>
             </button>
           }
         />
@@ -308,19 +289,15 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="m-0 text-[15px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                {isZh ? '真实赚到的钱 · 白话归因拆解' : 'Plain-Language Return Attribution'}
+                {t('returns.waterfallTitle')}
               </h2>
               <p className="mt-0.5 mb-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                {isZh
-                  ? '新增投入 + 价格涨跌 + 分红利息 + 汇率影响 − 费用税费 = 真实收益'
-                  : 'Contributions + Price + Dividends + FX − Fees & Taxes = True Profit'}
+                {t('returns.waterfallFormula')}
               </p>
             </div>
             <div className="flex items-center gap-2">
               {waterfall.hasMissingPrices ? (
-                <Badge tone="warn">
-                  {isZh ? '部分标的缺最新价' : 'Some quotes missing'}
-                </Badge>
+                <Badge tone="warn">{t('returns.missingQuotesBadge')}</Badge>
               ) : null}
               <button
                 type="button"
@@ -328,7 +305,7 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
                 onClick={() => setActiveView('journal')}
                 className="fv-btn !h-7 !text-[11.5px]"
               >
-                <span>{isZh ? '下钻查看流水' : 'Drill Down to Ledger'}</span>
+                <span>{t('returns.drilldownLedger')}</span>
                 <ArrowRight size={12} strokeWidth={1.9} />
               </button>
             </div>
@@ -343,7 +320,7 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
             }}
           >
             <span className="text-[12.5px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-              {isZh ? '真实赚到的钱（不含新增投入）' : 'True Investment Profit (Excl. Contributions)'}
+              {t('returns.trueProfitLabel')}
             </span>
             <span
               data-testid="returns-true-profit-value"
@@ -372,7 +349,7 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
                 }}
               >
                 <span className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh ? step.labelZh : step.labelEn}
+                  {t(step.labelKey)}
                 </span>
                 <span
                   className="font-mono text-[15px] font-semibold tabular-nums"

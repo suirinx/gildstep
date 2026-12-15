@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
@@ -10,9 +10,10 @@ import {
   Smartphone,
   Trash2
 } from 'lucide-react'
-import type {
-  DevicePairingQrPayload,
-  TrustedDeviceRecord
+import {
+  getGildstepSyncApi,
+  type DevicePairingQrPayload,
+  type TrustedDeviceRecord
 } from './syncUiTypes'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
@@ -55,8 +56,7 @@ export function TailscalePairingModal({
   onConfirmSasPairing,
   onRevokeDevice
 }: TailscalePairingModalProps) {
-  const { i18n } = useTranslation('settings')
-  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN').toLowerCase().startsWith('zh')
+  const { t } = useTranslation('v1')
 
   const activeModal = useAppStore((s) => s.activeModal)
   const closeModal = useAppStore((s) => s.closeModal)
@@ -67,34 +67,82 @@ export function TailscalePairingModal({
   const handleClose = onClose ?? closeModal
 
   const [sasConfirmed, setSasConfirmed] = useState(false)
+  const [liveQrPayload, setLiveQrPayload] = useState<DevicePairingQrPayload | null>(null)
+  const [liveSasCode, setLiveSasCode] = useState<string | null>(null)
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null)
   const [revokePassphrase, setRevokePassphrase] = useState('')
   const [revokeError, setRevokeError] = useState<string | null>(null)
   const [localDevices, setLocalDevices] = useState<readonly TrustedDeviceRecord[]>(trustedDevices)
   const [epochDisplay, setEpochDisplay] = useState(activeKeyEpoch)
 
+  useEffect(() => {
+    if (!isOpen) return
+    const syncApi = getGildstepSyncApi()
+    if (!syncApi) return
+    let cancelled = false
+    void syncApi.getStatus().then((res) => {
+      if (cancelled || !res.ok || !res.data) return
+      if (trustedDevices.length === 0) {
+        setLocalDevices(res.data.trustedDevices)
+      }
+      setEpochDisplay(res.data.activeKeyEpoch)
+    })
+    if (pairingPayload === DEFAULT_SAMPLE_QR_PAYLOAD) {
+      void syncApi.startTailscalePairing({ preferredMode: 'direct_ip' }).then((res) => {
+        if (!cancelled && res.ok && res.data) {
+          setLiveQrPayload(res.data.qrPayload)
+        }
+      })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen, pairingPayload, trustedDevices.length])
+
+  const effectiveQrPayload = liveQrPayload ?? pairingPayload
+  const effectiveSasCode = liveSasCode ?? sasCode
   const displayedDevices = trustedDevices.length > 0 ? trustedDevices : localDevices
 
   const serializedQrJson = useMemo(() => {
     // Strictly enforce zero-secret QR contract: only allowlisted DevicePairingQrPayload fields.
     const safePayload: DevicePairingQrPayload = {
       protocolVersion: 1,
-      randomPairingSessionId: pairingPayload.randomPairingSessionId,
-      ephemeralPairingPublicKey: pairingPayload.ephemeralPairingPublicKey,
-      oneTimeRandomChallenge: pairingPayload.oneTimeRandomChallenge,
-      candidateAddresses: pairingPayload.candidateAddresses,
-      expiresAt: pairingPayload.expiresAt
+      randomPairingSessionId: effectiveQrPayload.randomPairingSessionId,
+      ephemeralPairingPublicKey: effectiveQrPayload.ephemeralPairingPublicKey,
+      oneTimeRandomChallenge: effectiveQrPayload.oneTimeRandomChallenge,
+      candidateAddresses: effectiveQrPayload.candidateAddresses,
+      expiresAt: effectiveQrPayload.expiresAt
     }
     return JSON.stringify(safePayload)
-  }, [pairingPayload])
+  }, [effectiveQrPayload])
 
   const handleConfirmSas = async () => {
-    const ok = onConfirmSasPairing ? await onConfirmSasPairing(sasCode) : true
+    let ok = true
+    if (onConfirmSasPairing) {
+      ok = await onConfirmSasPairing(effectiveSasCode)
+    } else {
+      const syncApi = getGildstepSyncApi()
+      if (syncApi && liveQrPayload) {
+        const sasCheck = await syncApi.getPairingSas({
+          pairingSessionId: liveQrPayload.randomPairingSessionId
+        })
+        const resolvedSas = sasCheck.ok && sasCheck.data?.sasCode ? sasCheck.data.sasCode : effectiveSasCode
+        if (resolvedSas !== effectiveSasCode) setLiveSasCode(resolvedSas)
+        const confirmed = await syncApi.confirmPairingSas({
+          pairingSessionId: liveQrPayload.randomPairingSessionId,
+          sasCode: resolvedSas
+        })
+        ok = Boolean(confirmed.ok)
+        if (confirmed.ok && confirmed.data) {
+          setLocalDevices((prev) => [...prev.filter((d) => d.deviceId !== confirmed.data!.deviceId), confirmed.data!])
+        }
+      }
+    }
     if (ok) {
       setSasConfirmed(true)
       pushToast({
         tone: 'ok',
-        title: isZh ? '新设备配对已确认，双向同步已就绪' : 'Device pairing confirmed; two-way sync is ready'
+        title: t('tailscalePairing.toastConfirmed')
       })
     }
   }
@@ -102,24 +150,38 @@ export function TailscalePairingModal({
   const handleConfirmRevoke = async () => {
     if (!revokingDeviceId) return
     if (revokePassphrase.trim().length < 4) {
-      setRevokeError(
-        isZh
-          ? '撤销设备需要输入您的同步口令以签发吊销并轮换加密轮次。'
-          : 'Enter your sync passphrase to authorize revocation and rotate the encryption epoch.'
-      )
+      setRevokeError(t('tailscalePairing.errNeedPassphrase'))
       return
     }
     setRevokeError(null)
+    let nextEpoch = epochDisplay + 1
     if (onRevokeDevice) {
       const res = await onRevokeDevice({
         deviceId: revokingDeviceId,
         passphrase: revokePassphrase.trim()
       })
       if (res) {
+        nextEpoch = res.newKeyEpoch
         setEpochDisplay(res.newKeyEpoch)
       }
     } else {
-      setEpochDisplay((prev) => prev + 1)
+      const syncApi = getGildstepSyncApi()
+      if (syncApi) {
+        const res = await syncApi.revokeDevice({
+          revokedDeviceId: revokingDeviceId,
+          passphrase: revokePassphrase.trim()
+        })
+        if (!res.ok) {
+          setRevokeError(res.message || t('tailscalePairing.errRevokeFailed'))
+          return
+        }
+        if (res.data) {
+          nextEpoch = res.data.newKeyEpoch
+          setEpochDisplay(res.data.newKeyEpoch)
+        }
+      } else {
+        setEpochDisplay(nextEpoch)
+      }
       setLocalDevices((prev) =>
         prev.map((d) =>
           d.deviceId === revokingDeviceId ? { ...d, status: 'revoked' as const } : d
@@ -130,9 +192,7 @@ export function TailscalePairingModal({
     setRevokePassphrase('')
     pushToast({
       tone: 'ok',
-      title: isZh
-        ? `设备已永久撤销，加密轮次已自动升级至 #${epochDisplay + 1}`
-        : `Device revoked permanently; encryption key rotated to epoch #${epochDisplay + 1}`
+      title: t('tailscalePairing.toastRevoked', { epoch: nextEpoch })
     })
   }
 
@@ -140,17 +200,13 @@ export function TailscalePairingModal({
     <Dialog
       open={isOpen}
       onClose={handleClose}
-      title={isZh ? 'Tailscale 设备配对与受信任设备管理' : 'Tailscale Pairing & Trusted Devices'}
-      description={
-        isZh
-          ? '二维码仅含一次性临时公钥与会话地址，绝不包含同步口令或主密钥。'
-          : 'QR code contains only one-time ephemeral public parameters — never your sync passphrase or master key.'
-      }
+      title={t('tailscalePairing.title')}
+      description={t('tailscalePairing.description')}
       widthClass="max-w-[680px]"
       footer={
         <div className="flex w-full items-center justify-end gap-2">
           <button type="button" onClick={handleClose} className="fv-btn fv-btn-primary">
-            {isZh ? '完成' : 'Done'}
+            {t('tailscalePairing.done')}
           </button>
         </div>
       }
@@ -164,7 +220,7 @@ export function TailscalePairingModal({
           <div className="space-y-2">
             <div className="flex items-center gap-1.5 text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
               <QrCode size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-              <span>{isZh ? '1. 用手机端扫码发起直连配对' : '1. Scan from Android to pair'}</span>
+              <span>{t('tailscalePairing.step1Heading')}</span>
             </div>
             <div
               data-testid="tailscale-qr-payload-box"
@@ -177,10 +233,10 @@ export function TailscalePairingModal({
             >
               <QrCode size={72} strokeWidth={1.35} style={{ color: 'var(--ink-primary)' }} />
               <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                {isZh ? '有效期 5 分钟 · 零密钥二维码' : 'Valid 5 min · Zero-Secret QR'}
+                {t('tailscalePairing.qrMeta')}
               </div>
               <div className="max-w-full truncate font-mono-num text-[10.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                <MaskedValue value={pairingPayload.candidateAddresses[0] ?? 'tailnet'} />
+                <MaskedValue value={effectiveQrPayload.candidateAddresses[0] ?? 'tailnet'} />
               </div>
             </div>
           </div>
@@ -189,12 +245,10 @@ export function TailscalePairingModal({
             <div className="space-y-2">
               <div className="flex items-center gap-1.5 text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
                 <ShieldCheck size={14} strokeWidth={1.85} style={{ color: 'var(--status-ok)' }} />
-                <span>{isZh ? '2. 核对两台设备的 6 位安全确认码' : '2. Verify 6-Digit Safety Code'}</span>
+                <span>{t('tailscalePairing.step2Heading')}</span>
               </div>
               <p className="m-0 text-[11.5px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
-                {isZh
-                  ? '请确认手机与电脑屏幕上显示以下完全一致的 6 位数字，以防中间人冒充：'
-                  : 'Confirm both your phone and desktop show this exact 6-digit code before trusting:'}
+                {t('tailscalePairing.step2Desc')}
               </p>
               <div
                 data-testid="tailscale-sas-code"
@@ -205,7 +259,7 @@ export function TailscalePairingModal({
                   color: 'var(--accent)'
                 }}
               >
-                {sasCode}
+                {effectiveSasCode}
               </div>
             </div>
 
@@ -219,12 +273,8 @@ export function TailscalePairingModal({
               <CheckCircle2 size={13.5} strokeWidth={1.9} />
               <span>
                 {sasConfirmed
-                  ? isZh
-                    ? '已确认安全码 · 设备已信任'
-                    : 'Code Confirmed · Device Trusted'
-                  : isZh
-                    ? '两台设备数字一致，确认配对'
-                    : 'Codes Match — Trust This Device'}
+                  ? t('tailscalePairing.sasConfirmedBtn')
+                  : t('tailscalePairing.sasConfirmBtn')}
               </span>
             </button>
           </div>
@@ -240,21 +290,17 @@ export function TailscalePairingModal({
           }}
         >
           <AlertTriangle size={14} strokeWidth={1.85} className="mt-0.5 shrink-0" style={{ color: 'var(--status-warn)' }} />
-          <span>
-            {isZh
-              ? '非覆盖安全检查：启用 Tailscale Serve HTTPS 时只会绑定星阶独立端口路径，绝不覆盖您已有的其他 Serve 规则。'
-              : 'Non-clobber guard: Tailscale Serve HTTPS only binds Gildstep’s dedicated port and never overwrites your existing Serve rules.'}
-          </span>
+          <span>{t('tailscalePairing.nonClobberNotice')}</span>
         </div>
 
         {/* Permanent Trusted Devices & Revocation */}
         <section className="space-y-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              {isZh ? '永久受信任设备列表' : 'Permanent Trusted Devices'}
+              {t('tailscalePairing.trustedHeading')}
             </div>
             <Badge tone="neutral">
-              {isZh ? `当前加密轮次 #${epochDisplay}` : `Active Key Epoch #${epochDisplay}`}
+              {t('tailscalePairing.activeEpochBadge', { epoch: epochDisplay })}
             </Badge>
           </div>
 
@@ -267,9 +313,7 @@ export function TailscalePairingModal({
                 color: 'var(--ink-muted)'
               }}
             >
-              {isZh
-                ? '目前仅包含本机。使用手机端扫码确认 6 位安全码后，已信任设备将显示在此处，并支持随时输入同步口令永久撤销。'
-                : 'Only this desktop is currently enrolled. Paired phones will appear here with instant passphrase-authorized revocation.'}
+              {t('tailscalePairing.emptyDevices')}
             </div>
           ) : (
             <div className="divide-y rounded-[6px] border" style={{ borderColor: 'var(--border-hairline)' }}>
@@ -292,16 +336,12 @@ export function TailscalePairingModal({
                           <MaskedValue value={device.displayName} />
                           <Badge tone={isRevoked ? 'danger' : 'ok'}>
                             {isRevoked
-                              ? isZh
-                                ? '已撤销'
-                                : 'Revoked'
-                              : isZh
-                                ? '已信任'
-                                : 'Trusted'}
+                              ? t('tailscalePairing.statusRevoked')
+                              : t('tailscalePairing.statusTrusted')}
                           </Badge>
                         </div>
                         <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                          {device.platform} · {isZh ? `轮次 ${device.minKeyEpoch}-${device.maxKeyEpoch}` : `Epoch ${device.minKeyEpoch}-${device.maxKeyEpoch}`}
+                          {device.platform} · {t('tailscalePairing.epochRange', { min: device.minKeyEpoch, max: device.maxKeyEpoch })}
                         </div>
                       </div>
                     </div>
@@ -317,7 +357,7 @@ export function TailscalePairingModal({
                         className="fv-btn fv-btn-danger !h-7 !px-2.5 !text-[11.5px]"
                       >
                         <Trash2 size={12} strokeWidth={1.85} />
-                        <span>{isZh ? '永久撤销' : 'Revoke'}</span>
+                        <span>{t('tailscalePairing.revokeBtn')}</span>
                       </button>
                     ) : null}
                   </div>
@@ -337,11 +377,7 @@ export function TailscalePairingModal({
             >
               <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--status-danger)' }}>
                 <ShieldAlert size={14} strokeWidth={1.9} />
-                <span>
-                  {isZh
-                    ? '输入同步口令以永久吊销该设备并立即轮换密钥（轮次 +1）'
-                    : 'Enter sync passphrase to revoke this device and rotate keys (epoch +1)'}
-                </span>
+                <span>{t('tailscalePairing.revokeHeading')}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <input
@@ -349,7 +385,7 @@ export function TailscalePairingModal({
                   data-testid="revoke-device-passphrase-input"
                   value={revokePassphrase}
                   onChange={(e) => setRevokePassphrase(e.target.value)}
-                  placeholder={privacyBlur ? '••••••' : isZh ? '请输入同步口令' : 'Sync passphrase'}
+                  placeholder={privacyBlur ? '••••••' : t('tailscalePairing.passphrasePlaceholder')}
                   className="fv-input flex-1"
                 />
                 <button
@@ -358,7 +394,7 @@ export function TailscalePairingModal({
                   onClick={() => void handleConfirmRevoke()}
                   className="fv-btn fv-btn-danger !h-8"
                 >
-                  {isZh ? '确认撤销并轮换密钥' : 'Confirm Revoke & Rotate'}
+                  {t('tailscalePairing.confirmRevokeBtn')}
                 </button>
                 <button
                   type="button"
@@ -369,7 +405,7 @@ export function TailscalePairingModal({
                   }}
                   className="fv-btn !h-8"
                 >
-                  {isZh ? '取消' : 'Cancel'}
+                  {t('tailscalePairing.cancel')}
                 </button>
               </div>
               {revokeError ? (

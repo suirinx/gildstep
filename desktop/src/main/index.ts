@@ -63,9 +63,10 @@ import { BYOK_AI_SESSION_PARTITION, OcrService } from './services/ocr/ocrService
 import { McpService } from './services/mcp/mcpService'
 import { EmergencyKitService } from './services/emergency/emergencyKitService'
 import {
-  SYNC_WEBDAV_SESSION_PARTITION,
-  SyncMirrorService
-} from './services/sync/syncMirrorService'
+  DesktopSyncRuntime,
+  SYNC_GDRIVE_SESSION_PARTITION,
+  SYNC_WEBDAV_SESSION_PARTITION
+} from './ipc/syncRuntimeBridge'
 import {
   BROKER_SYNC_SESSION_PARTITION,
   BrokerSyncService
@@ -433,7 +434,7 @@ if (isStep0Probe) {
     let customStrategyStore: CustomStrategyStore | null = null
     let ocrService: OcrService | null = null
     let mcpService: McpService | null = null
-    let syncMirrorService: SyncMirrorService | null = null
+    let syncRuntime: DesktopSyncRuntime | null = null
     let brokerSyncService: BrokerSyncService | null = null
     let brokerLiveHubService: BrokerLiveHubService | null = null
     let didFinishGracefulStop = false
@@ -458,7 +459,7 @@ if (isStep0Probe) {
       quoteSessionClient?.abortAllInFlight()
       intelService?.abortAllInFlight()
       symbolCatalystService?.abortAllInFlight()
-      syncMirrorService?.abortAllInFlight()
+      void syncRuntime?.dispose()
       brokerSyncService?.dispose()
       brokerLiveHubService?.dispose()
       mcpService?.revokeAllInFlight('app_quit')
@@ -651,13 +652,20 @@ if (isStep0Probe) {
 
       const emergencyKitService = new EmergencyKitService()
 
+      const syncGdriveElectronSession = createIsolatedLazyPartition(SYNC_GDRIVE_SESSION_PARTITION)
       const syncWebdavElectronSession = createIsolatedLazyPartition(SYNC_WEBDAV_SESSION_PARTITION)
-      syncMirrorService = new SyncMirrorService({
+      syncRuntime = new DesktopSyncRuntime({
         securityDir: storagePaths.securityDir,
         storagePaths,
         safeStorage,
+        gdriveSession: syncGdriveElectronSession,
         webdavSession: syncWebdavElectronSession,
-        initialProxyConfig: DEFAULT_APP_SETTINGS.proxy
+        initialProxyConfig: DEFAULT_APP_SETTINGS.proxy,
+        getEngine: () => profileManager?.getCurrentEngine() ?? null,
+        isLocked: () => guard.isLocked(),
+        isDbReadOnly: () => guard.getDbHealth() !== 'healthy' || guard.getWriteGate() !== 'open',
+        onSafeLog: safeLog,
+        openExternalUrl: (url) => shell.openExternal(url)
       })
 
       const brokerSyncElectronSession = createIsolatedLazyPartition(BROKER_SYNC_SESSION_PARTITION)
@@ -947,7 +955,7 @@ if (isStep0Probe) {
         ocrService,
         mcpService,
         emergencyKitService,
-        syncMirrorService,
+        syncRuntime,
         brokerSyncService,
         brokerLiveHubService,
         backupDrillService,
@@ -1043,7 +1051,7 @@ if (isStep0Probe) {
             apply: () => symbolCatalystService!.updateProxyConfig(initialSettings.proxy)
           },
           { name: 'ocr', apply: () => ocrService!.updateProxyConfig(initialSettings.proxy) },
-          { name: 'sync', apply: () => syncMirrorService!.updateProxyConfig(initialSettings.proxy) },
+          { name: 'sync', apply: () => syncRuntime!.updateProxyConfig(initialSettings.proxy) },
           { name: 'brokerSync', apply: () => brokerSyncService!.updateProxyConfig(initialSettings.proxy) }
         ]
         const proxyResults = await Promise.allSettled(proxyTargets.map((t) => t.apply()))
@@ -1058,7 +1066,7 @@ if (isStep0Probe) {
           safeLog('initial_proxy_apply_failed_closed', failedProxyTargets.join(','))
           const failClosedProxy = { mode: 'custom', protocol: 'http', host: '', port: 0 } as const
           ocrService.setProxyOutageBlocked(true)
-          syncMirrorService.setProxyOutageBlocked(true)
+          syncRuntime.setProxyOutageBlocked(true)
           await Promise.allSettled([
             quoteSessionClient.applyProxyConfig(failClosedProxy),
             intelService.updateProxyConfig(failClosedProxy),
@@ -1142,12 +1150,11 @@ if (isStep0Probe) {
       const abortSensitiveTasksOnLock = (): void => {
         intelService?.abortAllInFlight()
         symbolCatalystService?.abortAllInFlight()
-        syncMirrorService?.abortAllInFlight()
+        syncRuntime?.onDeviceLockedOrSleep()
         brokerSyncService?.abortAllInFlight()
         brokerSyncService?.invalidatePreviews()
         brokerLiveHubService?.abortAllInFlight()
         brokerLiveHubService?.revokeAllPendingApprovals('device_lock')
-        void ipcRuntime?.getLanSyncService()?.stop()
         // AI Redline #5 (Review Focus #5): IMMEDIATELY abort active AI & OCR requests on device lock!
         ipcRuntime?.getLocalAgentService().cancelRun()
         ;(ocrService as { abortAllInFlight?: () => void } | null)?.abortAllInFlight?.()

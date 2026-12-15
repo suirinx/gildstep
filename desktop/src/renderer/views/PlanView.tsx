@@ -1,4 +1,5 @@
 import { Suspense, lazy, useState } from 'react'
+import { useTranslation } from 'react-i18next'
 import { ArrowRight, CreditCard, Scale, Target } from 'lucide-react'
 import { useAppStore } from '../stores/useAppStore'
 import type { ViewSlotProps } from '../App'
@@ -16,8 +17,7 @@ export function PlanView({
   displayCurrency,
   initialTab = 'goals'
 }: ViewSlotProps & { initialTab?: PlanSubTabId }) {
-  const locale = useAppStore((s) => s.localeState.resolvedLocale)
-  const isZh = locale === 'zh-CN'
+  const { t } = useTranslation('v1')
   const setActiveView = useAppStore((s) => s.setActiveView)
   const [activeTab, setActiveTab] = useState<PlanSubTabId>(initialTab)
 
@@ -33,12 +33,10 @@ export function PlanView({
             className="m-0 text-[20px] font-semibold tracking-[-0.02em]"
             style={{ color: 'var(--ink-primary)' }}
           >
-            {isZh ? '财富计划' : 'Financial Plan'}
+            {t('plan.title')}
           </h1>
           <p className="mt-0.5 mb-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
-            {isZh
-              ? '管理长期目标、定期定投、信用卡与待付账单，随时进入高级再平衡。'
-              : 'Track long-term goals, recurring DCA plans, bills & obligations, and advanced rebalancing.'}
+            {t('plan.subtitle')}
           </p>
         </div>
 
@@ -49,7 +47,7 @@ export function PlanView({
           className="fv-btn"
         >
           <Scale size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-          <span>{isZh ? '高级：资产再平衡' : 'Advanced: Rebalance Lab'}</span>
+          <span>{t('plan.openRebalance')}</span>
           <ArrowRight size={13} strokeWidth={1.9} />
         </button>
       </div>
@@ -64,7 +62,7 @@ export function PlanView({
           className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
         >
           <Target size={13} strokeWidth={1.85} />
-          <span>{isZh ? '目标、定投与额度' : 'Goals, DCA & Limits'}</span>
+          <span>{t('plan.tabGoals')}</span>
         </button>
         <button
           type="button"
@@ -74,7 +72,7 @@ export function PlanView({
           className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
         >
           <CreditCard size={13} strokeWidth={1.85} />
-          <span>{isZh ? '信用卡与待付账单' : 'Cards & Obligations'}</span>
+          <span>{t('plan.tabObligations')}</span>
         </button>
       </div>
 

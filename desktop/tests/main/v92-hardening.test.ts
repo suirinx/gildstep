@@ -1445,33 +1445,15 @@ describe('v0.9.2 P0 correctness, privacy-default, index fallback & watchlist bat
     expect(maBh.status).toBe('ok')
     expect(maBh.timingAlpha).toBe(0)
 
-    // R2-D: Legacy pre-0.9.2 demo.db (with T16:00:00.000Z seed timestamps) auto-normalizes on openProfile('demo')
+    // R2-D / Zero-Demo v1.0.0: Legacy demo profile is hard-blocked (DEMO_DISABLED)
     const demoDir = makeTempDir('hf-v92-legacy-demo-')
     const demoPaths = resolveStoragePaths(demoDir)
     ensureStorageDirectories(demoPaths)
     const pm = new ProfileManager(demoPaths)
-    const firstOpen = pm.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
-    expect(firstOpen.health.state).toBe('healthy')
-    // Simulate legacy pre-0.9.2 T16:00:00.000Z timestamps in demo.db (without one-time normalization marker)
-    firstOpen.engine!.run(`DELETE FROM app_meta WHERE key = 'demo_legacy_ts_normalized_v1'`)
-    firstOpen.engine!.run(
-      `UPDATE price_observations SET observed_at = trade_date || 'T16:00:00.000Z', first_available_at = trade_date || 'T16:00:00.000Z' WHERE id LIKE 'demo-obs-%'`
-    )
-    firstOpen.engine!.run(
-      `UPDATE fx_history SET observed_at = rate_date || 'T16:00:00.000Z', first_available_at = rate_date || 'T16:00:00.000Z' WHERE source = 'eastmoney_fx'`
+    expect(() => pm.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })).toThrow(
+      /DEMO_DISABLED/
     )
     pm.close()
-    const reopened = pm.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
-    try {
-      const demoRepos = createRepositories(reopened.engine!, {
-        nowProvider: () => new Date('2026-12-11T10:00:00Z')
-      })
-      const demoBh = demoRepos.portfolio.getBuyAndHoldComparison({ scope: 'investment', groupScopeKey: 'ALL' })
-      expect(demoBh.status).toBe('ok')
-      expect(demoBh.points).toHaveLength(30)
-    } finally {
-      pm.close()
-    }
   })
 
   it('[R3 Final Verification] proves all 11 pre-release audit counterexamples are closed (midnight quotes, D3 re-fetch backfill, manual FX override, non-Yahoo ^HSI.HK, historical name/intel, R3-B ratio-only unmasking, market allowlist, staggered dividends, R3-C post-anchor demo)', async () => {
@@ -2037,19 +2019,19 @@ describe('v0.9.2 P0 correctness, privacy-default, index fallback & watchlist bat
     expect(divBh.status).toBe('ok')
     expect(divBh.timingAlpha).toBe(0)
 
-    // 7. R3-C: Post-anchor live benchmark point in demo.db MUST NOT be rewritten by legacy demo normalizer
-    const demoDir2 = makeTempDir('hf-v92-r3c-demo-')
-    const demoPaths2 = resolveStoragePaths(demoDir2)
-    ensureStorageDirectories(demoPaths2)
-    const pm2 = new ProfileManager(demoPaths2)
-    const opened2 = pm2.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
+    // 7. R3-C: Reopening real ledger preserves exact benchmark_points timestamps untouched
+    const realDir2 = makeTempDir('hf-v92-r3c-real-')
+    const realPaths2 = resolveStoragePaths(realDir2)
+    ensureStorageDirectories(realPaths2)
+    const pm2 = new ProfileManager(realPaths2)
+    const opened2 = pm2.openProfile('real')
     opened2.engine!.run(
       `INSERT INTO benchmark_points (benchmark_id, point_date, value_scaled, currency, source, is_manual, first_available_at)
        VALUES ('bm-csi300', '2026-12-17', ?, 'CNY', 'eastmoney_index', 0, '2026-12-17T16:00:00.000Z')`,
       toScaledPrice(4100)
     )
     pm2.close()
-    const reopened2 = pm2.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
+    const reopened2 = pm2.openProfile('real')
     try {
       const postAnchor = reopened2.engine!.get<{ first_available_at: string }>(
         `SELECT first_available_at FROM benchmark_points WHERE benchmark_id = 'bm-csi300' AND point_date = '2026-12-17'`
@@ -2108,11 +2090,11 @@ describe('v0.9.2 P0 correctness, privacy-default, index fallback & watchlist bat
     const claudePlugin = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'plugin', '.claude-plugin', 'plugin.json'), 'utf8')
     )
-    expect(desktopPkg.version).toBe('2.0.0')
-    expect(marketplace.version).toBe('2.0.0')
-    expect(marketplace.plugins[0].version).toBe('2.0.0')
-    expect(codexPlugin.version).toBe('2.0.0')
-    expect(claudePlugin.version).toBe('2.0.0')
+    expect(desktopPkg.version).toBe('1.0.0')
+    expect(marketplace.version).toBe('1.0.0')
+    expect(marketplace.plugins[0].version).toBe('1.0.0')
+    expect(codexPlugin.version).toBe('1.0.0')
+    expect(claudePlugin.version).toBe('1.0.0')
   })
 
   it('[R4 Final Closure] closes shared manual-override bleed, US overnight spot backfill, opaque ticker collision, same-day dividend+sell-all, historical asset rename/symbol lock, ambiguous market allowlist, and one-time demo normalizer', () => {
@@ -2778,33 +2760,24 @@ describe('v0.9.2 P0 correctness, privacy-default, index fallback & watchlist bat
     })
     expect(ambigSaved.signals).toHaveLength(0)
 
-    // 7. R3-C: Fresh v0.9.2 demo.db carries demo_legacy_ts_normalized_v1 = true, so reopening NEVER rewrites
-    //    anchor-date T16:00:00.000Z benchmark rows OR updated demo-obs-otcfund rows!
-    const demoDirR4 = makeTempDir('hf-v92-r3c-onetime-')
-    const demoPathsR4 = resolveStoragePaths(demoDirR4)
-    ensureStorageDirectories(demoPathsR4)
-    const pmR4 = new ProfileManager(demoPathsR4)
-    const openR4 = pmR4.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
+    // 7. R3-C: Reopening real ledger NEVER rewrites benchmark timestamps
+    const realDirR4 = makeTempDir('hf-v92-r3c-onetime-')
+    const realPathsR4 = resolveStoragePaths(realDirR4)
+    ensureStorageDirectories(realPathsR4)
+    const pmR4 = new ProfileManager(realPathsR4)
+    const openR4 = pmR4.openProfile('real')
     openR4.engine!.run(
       `INSERT OR REPLACE INTO benchmark_points (benchmark_id, point_date, value_scaled, currency, source, is_manual, first_available_at)
        VALUES ('bm-csi300', '2026-12-11', ?, 'CNY', 'eastmoney_index', 0, '2026-12-11T16:00:00.000Z')`,
       toScaledPrice(4123)
     )
-    openR4.engine!.run(
-      `UPDATE price_observations SET first_available_at = '2026-12-13T08:00:00.000Z', observed_at = '2026-12-13T08:00:00.000Z'
-       WHERE id = 'demo-obs-otcfund'`
-    )
     pmR4.close()
-    const reopenR4 = pmR4.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
+    const reopenR4 = pmR4.openProfile('real')
     try {
       const bmRow = reopenR4.engine!.get<{ first_available_at: string }>(
         `SELECT first_available_at FROM benchmark_points WHERE benchmark_id = 'bm-csi300' AND point_date = '2026-12-11'`
       )
-      const fundRow = reopenR4.engine!.get<{ first_available_at: string }>(
-        `SELECT first_available_at FROM price_observations WHERE id = 'demo-obs-otcfund'`
-      )
       expect(bmRow?.first_available_at).toBe('2026-12-11T16:00:00.000Z')
-      expect(fundRow?.first_available_at).toBe('2026-12-13T08:00:00.000Z')
     } finally {
       pmR4.close()
     }
@@ -3177,72 +3150,15 @@ describe('v0.9.2 P0 correctness, privacy-default, index fallback & watchlist bat
     expect('promptRef' in RESEARCH_ARTIFACT_JSON_SCHEMA.properties).toBe(false)
     expect((RESEARCH_ARTIFACT_JSON_SCHEMA.required as readonly string[]).includes('promptRef')).toBe(false)
 
-    // 6. P2-03 (R3-C): Unmarked legacy pre-0.9.2 demo DB with real revisions before first upgrade MUST normalize
-    //    unmodified synthetic seed rows while leaving revised OTC fund & S&P 500 timestamps completely untouched!
+    // 6. P2-03: Zero-demo v1.0.0 blocks legacy demo profile opening completely
     const demoDirR5 = makeTempDir('hf-v92-r5-p203-')
     const demoPathsR5 = resolveStoragePaths(demoDirR5)
     ensureStorageDirectories(demoPathsR5)
     const pmR5 = new ProfileManager(demoPathsR5)
-    const openR5 = pmR5.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
-    // Simulate unmarked pre-0.9.2 demo DB timestamps
-    openR5.engine!.run(`DELETE FROM app_meta WHERE key = 'demo_legacy_ts_normalized_v1'`)
-    openR5.engine!.run(
-      `UPDATE price_observations SET observed_at = trade_date || 'T16:00:00.000Z', first_available_at = trade_date || 'T16:00:00.000Z' WHERE id LIKE 'demo-obs-%-%'`
-    )
-    openR5.engine!.run(
-      `UPDATE fx_history SET observed_at = rate_date || 'T16:00:00.000Z', first_available_at = rate_date || 'T16:00:00.000Z' WHERE source = 'eastmoney_fx'`
-    )
-    openR5.engine!.run(
-      `UPDATE benchmark_points SET first_available_at = point_date || 'T16:00:00.000Z' WHERE benchmark_id != 'bm-cpi-cn'`
-    )
-    // Apply two authentic revisions BEFORE first upgrade: OTC fund revised to 5.99 on Dec 13, S&P 500 revised to 4123 on Dec 11
-    openR5.engine!.run(
-      `UPDATE price_observations
-       SET price_scaled = ?, observed_at = trade_date || 'T20:00:00Z', first_available_at = '2026-12-13T08:00:00.000Z'
-       WHERE id = 'demo-obs-otcfund'`,
-      toScaledPrice(5.99)
-    )
-    openR5.engine!.run(
-      `UPDATE benchmark_points
-       SET value_scaled = ?, first_available_at = '2026-12-11T16:00:00.000Z'
-       WHERE benchmark_id = 'bm-sp500' AND point_date = '2026-12-11'`,
-      toScaledPrice(4123)
+    expect(() => pmR5.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })).toThrow(
+      /DEMO_DISABLED/
     )
     pmR5.close()
-
-    const reopenR5 = pmR5.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
-    try {
-      const otcRow = reopenR5.engine!.get<{ first_available_at: string }>(
-        `SELECT first_available_at FROM price_observations WHERE id = 'demo-obs-otcfund'`
-      )
-      const spRow = reopenR5.engine!.get<{ first_available_at: string }>(
-        `SELECT first_available_at FROM benchmark_points WHERE benchmark_id = 'bm-sp500' AND point_date = '2026-12-11'`
-      )
-      const csiRow = reopenR5.engine!.get<{ first_available_at: string }>(
-        `SELECT first_available_at FROM benchmark_points WHERE benchmark_id = 'bm-csi300' AND point_date = '2026-12-11'`
-      )
-      const markerRow = reopenR5.engine!.get<{ value_json: string }>(
-        `SELECT value_json FROM app_meta WHERE key = 'demo_legacy_ts_normalized_v1'`
-      )
-      expect(otcRow?.first_available_at).toBe('2026-12-13T08:00:00.000Z')
-      expect(spRow?.first_available_at).toBe('2026-12-11T16:00:00.000Z')
-      // Unmodified legacy synthetic seed row WAS normalized cleanly and one-time marker stamped!
-      expect(csiRow?.first_available_at).toBe('2026-12-11T08:00:00.000Z')
-      expect(markerRow?.value_json).toBe('true')
-      const demoReposR5 = createRepositories(reopenR5.engine!, {
-        nowProvider: () => new Date('2026-12-11T10:00:00Z')
-      })
-      // All unmodified days up to 2026-12-09 (before the Dec 13 revised OTC fund on 2026-12-10) pass cleanly
-      const bhR5 = demoReposR5.portfolio.getBuyAndHoldComparison({
-        scope: 'investment',
-        groupScopeKey: 'ALL',
-        toDate: '2026-12-09'
-      })
-      expect(bhR5.status).toBe('ok')
-      expect(bhR5.points).toHaveLength(28)
-    } finally {
-      pmR5.close()
-    }
   })
 
   it('[R6 Final Closure] closes holding-contribution & agentResearch manual bleed, cross-account transfer override isolation, pre-upgrade clear & >128 history retention, unified manualQuote precedence, snapshot-gap dividend+split replay, and exact cf2068d OTC timestamp signature', () => {
@@ -3700,27 +3616,14 @@ describe('v0.9.2 P0 correctness, privacy-default, index fallback & watchlist bat
     expect(gapBh.status).toBe('ok')
     expect(gapBh.timingAlpha).toBe(0)
 
-    // 3. P2-03: Same-day anchor re-fetch of demo-obs-otcfund (08:00:00.000Z != cf2068d 09:30:00.000Z) MUST NOT be rewritten!
+    // 3. P2-03: Zero-demo v1.0.0 blocks legacy demo profile opening completely
     const demoDirR6 = makeTempDir('hf-v92-r6-p203-')
     const demoPathsR6 = resolveStoragePaths(demoDirR6)
     ensureStorageDirectories(demoPathsR6)
     const pmR6 = new ProfileManager(demoPathsR6)
-    const openR6 = pmR6.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
-    openR6.engine!.run(`DELETE FROM app_meta WHERE key = 'demo_legacy_ts_normalized_v1'`)
-    openR6.engine!.run(
-      `UPDATE price_observations
-       SET observed_at = trade_date || 'T20:00:00Z', first_available_at = '2026-12-11T08:00:00.000Z'
-       WHERE id = 'demo-obs-otcfund'`
+    expect(() => pmR6.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })).toThrow(
+      /DEMO_DISABLED/
     )
     pmR6.close()
-    const reopenR6 = pmR6.openProfile('demo', { demoAnchorDate: '2026-12-11', locale: 'en' })
-    try {
-      const otcSameDay = reopenR6.engine!.get<{ first_available_at: string }>(
-        `SELECT first_available_at FROM price_observations WHERE id = 'demo-obs-otcfund'`
-      )
-      expect(otcSameDay?.first_available_at).toBe('2026-12-11T08:00:00.000Z')
-    } finally {
-      pmR6.close()
-    }
   })
 })

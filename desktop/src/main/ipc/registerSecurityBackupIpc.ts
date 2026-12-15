@@ -73,7 +73,7 @@ import {
 } from '../security/guard'
 import type { McpService } from '../services/mcp/mcpService'
 import type { EmergencyKitService } from '../services/emergency/emergencyKitService'
-import type { SyncMirrorService } from '../services/sync/syncMirrorService'
+import type { DesktopSyncRuntime } from './syncRuntimeBridge'
 import type { BackupDrillService } from '../services/backup/backupDrillService'
 import type { AppUpdaterService } from '../services/appUpdaterService'
 import type { BackgroundScheduler } from '../services/scheduler'
@@ -112,7 +112,7 @@ export interface RegisterSecurityBackupIpcDeps {
   mcpService?: McpService
   requireMcpService: () => McpService
   requireEmergencyKitService: () => EmergencyKitService
-  requireSyncMirrorService: () => SyncMirrorService
+  syncRuntime: DesktopSyncRuntime
   backupDrillService: BackupDrillService
   appUpdaterService: AppUpdaterService
   openExternalUrl?: (url: string) => Promise<void>
@@ -149,7 +149,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     mcpService,
     requireMcpService,
     requireEmergencyKitService,
-    requireSyncMirrorService,
+    syncRuntime,
     backupDrillService,
     appUpdaterService,
     openExternalUrl,
@@ -318,7 +318,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
             title: dialogText('openBackup'),
             defaultPath:
               startProfile === 'demo' ? storagePaths.demoBackupsDir : storagePaths.backupsDir,
-            filters: [{ name: dialogText('backups'), extensions: ['hfbackup', 'db'] }]
+            filters: [{ name: dialogText('backups'), extensions: ['gsbackup', 'db'] }]
           })
           if (picked.canceled || !picked.filePaths[0]) {
             throw new GuardIpcError('CANCELLED', 'Backup restore cancelled by user')
@@ -630,7 +630,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       const resolvedPath = path.resolve(targetPath)
       const dir = path.dirname(resolvedPath)
       fs.mkdirSync(dir, { recursive: true })
-      const tmpPath = path.join(dir, `.hf-zip-${process.pid}-${crypto.randomUUID()}.tmp`)
+      const tmpPath = path.join(dir, `.gs-zip-${process.pid}-${crypto.randomUUID()}.tmp`)
       try {
         const buf = Buffer.from(
           built.zipBytes.buffer,
@@ -833,18 +833,17 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
   )
 
   // -------------------------------------------------------------------------
-  // Cross-Device Encrypted Sync Mirror
+  // Cross-Device Encrypted Sync (backed by Gildstep v1.0.0 SyncCoordinator)
   // -------------------------------------------------------------------------
 
   register(
     IPC_CHANNELS.SYNC_GET_STATUS,
     { allowWhenDbUnhealthy: true },
     async (): Promise<SyncMirrorStatusResult> => {
-      const service = requireSyncMirrorService()
-      if (service.getSettings().mode === 'webdav') {
+      if (syncRuntime.getLegacySettings().mode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('webdavStatus'))
       }
-      return service.getStatus()
+      return syncRuntime.getLegacyStatus()
     }
   )
 
@@ -853,7 +852,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     { allowWhenDbUnhealthy: true },
     async (payload): Promise<SyncMirrorSettingsRecord> => {
       const parsed = updateSyncMirrorSettingsSchema.parse(payload)
-      const updated = await requireSyncMirrorService().updateSettings(parsed)
+      const updated = await syncRuntime.updateLegacySettings(parsed)
       onSafeLog?.('sync_settings_updated', updated.mode)
       return updated
     }
@@ -881,12 +880,11 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     { allowWhenDbUnhealthy: true },
     async (payload): Promise<TestSyncConnectionResult> => {
       const parsed = testSyncConnectionSchema.parse(payload ?? {}) ?? {}
-      const service = requireSyncMirrorService()
-      const effectiveMode = parsed.mode ?? service.getSettings().mode
+      const effectiveMode = parsed.mode ?? syncRuntime.getLegacySettings().mode
       if (effectiveMode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('webdavTest'))
       }
-      return service.testConnection(parsed)
+      return syncRuntime.testLegacyConnection(parsed)
     }
   )
 
@@ -894,78 +892,17 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     IPC_CHANNELS.SYNC_PUSH_NOW,
     {},
     async (payload, ctx): Promise<SyncPushResult> => {
-      const parsedRaw = syncPushNowSchema.parse(payload ?? {}) ?? {}
-      const rawObj =
-        payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
-      const parsed = parsedRaw as typeof parsedRaw & {
-        expectedTargetIdentity?: string
-        expectedRevision?: number
-        expectedSha256?: string
-      }
-      const expectedTargetIdentity =
-        parsed.expectedTargetIdentity ??
-        (typeof rawObj.expectedTargetIdentity === 'string' &&
-        rawObj.expectedTargetIdentity.trim().length > 0
-          ? rawObj.expectedTargetIdentity.trim()
-          : undefined)
-      const expectedRevision =
-        parsed.expectedRevision ??
-        (typeof rawObj.expectedRevision === 'number' &&
-        Number.isInteger(rawObj.expectedRevision) &&
-        rawObj.expectedRevision >= 1
-          ? rawObj.expectedRevision
-          : undefined)
-      const expectedSha256 =
-        parsed.expectedSha256 ??
-        (typeof rawObj.expectedSha256 === 'string' &&
-        /^[a-fA-F0-9]{64}$/.test(rawObj.expectedSha256.trim())
-          ? rawObj.expectedSha256.trim()
-          : undefined)
-
-      if (parsed.forceOverwriteOnConflict === true) {
-        if (!expectedTargetIdentity || expectedRevision === undefined || !expectedSha256) {
-          throw new GuardIpcError(
-            'VALIDATION_ERROR',
-            dialogText('overwrite')
-          )
-        }
-      }
-
-      const service = requireSyncMirrorService()
-      if (service.getSettings().mode === 'webdav') {
+      syncPushNowSchema.parse(payload ?? {})
+      if (syncRuntime.getLegacySettings().mode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('push'))
       }
-      const startEpoch = ctx.startEpoch
-      const startProfile = profileManager.getActiveProfile()
-      const startGen = ctx.startLedgerGeneration
+      ctx.assertStillAuthorized()
       const engine = profileManager.getCurrentEngine()
       if (!engine || !engine.isOpen()) {
         throw new GuardIpcError('DB_ENGINE_UNAVAILABLE', 'Database engine is not open')
       }
-      const checkStillValid = (): void => {
-        if (guard.isLocked() || guard.getEpoch() !== startEpoch) {
-          throw new LockedMidFlightError('Session locked during sync mirror push')
-        }
-        if (
-          profileManager.getActiveProfile() !== startProfile ||
-          guard.getLedgerGeneration() !== startGen
-        ) {
-          throw new GuardIpcError('CONFLICT', 'Active profile or ledger changed during sync push')
-        }
-      }
-      checkStillValid()
-      const pushParams = {
-        engine,
-        activeProfile: startProfile,
-        passphrase: parsed.passphrase,
-        forceOverwriteOnConflict: parsed.forceOverwriteOnConflict,
-        expectedTargetIdentity,
-        expectedRevision,
-        expectedSha256,
-        beforePublishCheck: checkStillValid
-      } as Parameters<typeof service.pushEncryptedMirror>[0]
-      const result = await service.pushEncryptedMirror(pushParams)
-      checkStillValid()
+      const result = await syncRuntime.pushLegacyNow()
+      ctx.assertStillAuthorized()
       onSafeLog?.('sync_mirror_push', result.status)
       return result
     }
@@ -980,139 +917,14 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       allowStaleContext: true
     },
     async (payload, ctx): Promise<SyncPullResult> => {
-      const parsed = syncPullAndRestoreSchema.parse(payload ?? {}) ?? {}
-      const service = requireSyncMirrorService()
-      if (service.getSettings().mode === 'webdav') {
+      syncPullAndRestoreSchema.parse(payload ?? {})
+      if (syncRuntime.getLegacySettings().mode === 'webdav') {
         assertProxyHealthyForOutbound(dialogText('pull'))
       }
-      if (parsed.verifyOnly) {
-        ctx.assertStillAuthorized()
-        const verified = await service.pullAndVerifyOrRestore({
-          passphrase: parsed.passphrase,
-          verifyOnly: true,
-          expectedRevision: parsed.expectedRevision,
-          expectedSha256: parsed.expectedSha256
-        })
-        ctx.assertStillAuthorized()
-        return verified
-      }
-
-      // P0-03-A: Real restore (!verifyOnly) MUST carry both verified expectedRevision and expectedSha256
-      if (
-        parsed.expectedRevision === undefined ||
-        !parsed.expectedSha256 ||
-        !/^[a-fA-F0-9]{64}$/.test(parsed.expectedSha256.trim())
-      ) {
-        throw new GuardIpcError(
-          'VALIDATION_ERROR',
-          dialogText('restore')
-        )
-      }
-
-      return runExclusiveDbLifecycle(async () => {
-        const initialHealth = getDbHealthStatus()
-        if (initialHealth.state === 'file_locked') {
-          throw new GuardIpcError(
-            'DB_FILE_LOCKED',
-            'Database file is locked by another process; close other instances before restoring'
-          )
-        }
-        const startProfile = profileManager.getActiveProfile()
-        if (startProfile !== 'real') {
-          throw new GuardIpcError(
-            'VALIDATION_ERROR',
-            dialogText('realOnly')
-          )
-        }
-        const startEngine = profileManager.getCurrentEngine()
-        const startEpoch = ctx.startEpoch
-        const startGen = ctx.startLedgerGeneration
-
-        const verifyAuthorized = (): void => {
-          if (guard.isLocked() || guard.getEpoch() !== startEpoch) {
-            throw new LockedMidFlightError('Session locked during sync mirror restore')
-          }
-          if (
-            guard.getLedgerGeneration() !== startGen ||
-            profileManager.getActiveProfile() !== startProfile ||
-            profileManager.getCurrentEngine() !== startEngine
-          ) {
-            throw new GuardIpcError('CONFLICT', 'Database context changed during sync restore')
-          }
-        }
-        verifyAuthorized()
-
-        return service.pullAndVerifyOrRestore({
-          passphrase: parsed.passphrase,
-          verifyOnly: false,
-          expectedRevision: parsed.expectedRevision,
-          expectedSha256: parsed.expectedSha256,
-          beforeRestoreCheck: verifyAuthorized,
-          restoreFile: async (verifiedDbPath) => {
-            scheduler?.pause()
-            try {
-              abortActiveQuoteBatches({ skipSyncMirrorAbort: true })
-              mcpService?.invalidateTokensOnContextChange?.('profile_switch')
-              const restored = await restoreFromBackupAtomically({
-                sourcePath: verifiedDbPath,
-                paths: storagePaths,
-                profile: 'real',
-                writeGate: writeGateBridge,
-                currentEngine: startEngine,
-                currentDbHealth: initialHealth.state,
-                afterDrainCheck: verifyAuthorized,
-                beforeSwapCommitCheck: verifyAuthorized
-              })
-
-              revokeAllCsvSessions()
-              profileManager.adoptRestoredEngine('real', restored.engine, restored.health)
-              guard.setDbHealth('healthy')
-
-              const repos = rebuildRepositories()
-              if (repos) {
-                const todayIso = getTodayIsoInTimezone(nowProvider(), 'Asia/Shanghai')
-                repos.obligations.ensureMonthlyInstances(todayIso)
-                await guard.beginDrain()
-                await syncRuntimeFromSettings(repos.portfolio.getSettings(), { skipSyncMirrorAbort: true })
-              }
-
-              guard.bumpLedgerGeneration()
-              guard.releaseWriteGate()
-
-              const bootstrap = buildBootstrapState()
-              broadcaster.sendDbHealthChanged(bootstrap.dbHealth)
-              onSafeLog?.('sync_mirror_restored', 'real')
-              return { ledgerGeneration: bootstrap.ledgerGeneration }
-            } catch (restoreErr) {
-              if (startEngine && !startEngine.isOpen()) {
-                try {
-                  const reopened = profileManager.openProfile('real')
-                  guard.setDbHealth(reopened.health.state)
-                  if (reopened.health.state === 'healthy') {
-                    guard.releaseWriteGate()
-                  } else {
-                    guard.freezeReadOnly()
-                  }
-                  rebuildRepositories()
-                  broadcaster.sendDbHealthChanged(getDbHealthStatus())
-                } catch {
-                  guard.freezeReadOnly()
-                }
-              }
-              throw restoreErr
-            } finally {
-              if (guard.getWriteGate() === 'draining') {
-                if (guard.getDbHealth() === 'healthy') {
-                  guard.releaseWriteGate()
-                } else {
-                  guard.freezeReadOnly()
-                }
-              }
-              scheduler?.resume()
-            }
-          }
-        })
-      })
+      ctx.assertStillAuthorized()
+      const result = await syncRuntime.pullLegacyVerifyOrSync()
+      ctx.assertStillAuthorized()
+      return result
     }
   )
 
@@ -1146,7 +958,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
       const picked = await dialogs.showOpenDialog({
         title: dialogText('drill'),
         defaultPath: storagePaths.backupsDir,
-        filters: [{ name: dialogText('backupFile'), extensions: ['hfbackup'] }]
+        filters: [{ name: dialogText('backupFile'), extensions: ['gsbackup'] }]
       })
       if (guard.isLocked() || guard.getEpoch() !== startEpoch || profileManager.getActiveProfile() !== startProfile) {
         throw new GuardIpcError('CONFLICT', 'Security context changed while picking backup file')

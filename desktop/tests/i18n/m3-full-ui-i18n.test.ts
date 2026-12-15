@@ -78,7 +78,7 @@ describe('Full renderer and offline catalog', () => {
     check(createElement(ObligationsView, props), c.obligations.statement.empty)
     check(createElement(RebalanceView, props), c.rebalance.empty.title)
     check(createElement(AlertsView, props), c.alertRules.rules.empty)
-    check(createElement(JournalView, props), c.journal.empty.title)
+    check(createElement(JournalView, { ...props, initialSubView: 'journals' }), c.journal.empty.title)
     check(createElement(IncomeCalendarPanel), getIncomeForecastDisclaimer(locale))
     check(createElement(CsvImportModal, { open: true }), c.csvImport.title)
     check(createElement(TransactionModal, { open: true }), c.entryDialogs.trade.title)

@@ -1,3 +1,4 @@
+import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ArrowRight, CheckCircle2 } from 'lucide-react'
 import { fromScaledQty } from '@shared/engine/money'
 import type { CurrencyCode } from '@shared/types/domain'
@@ -34,9 +35,8 @@ export function OverlapCalibrationModal({
   onConfirmCalibrated,
   onCancel
 }: OverlapCalibrationModalProps) {
-  const locale = useAppStore((s) => s.localeState.resolvedLocale)
+  const { t } = useTranslation('v1')
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
-  const isZh = locale === 'zh-CN'
 
   if (!open || !overlap || !overlap.hasOverlap) return null
 
@@ -44,12 +44,12 @@ export function OverlapCalibrationModal({
     <Dialog
       open={open}
       onClose={onCancel}
-      title={isZh ? '检测到历史补录与期初持仓重叠' : 'Historical Backfill Overlaps Opening Snapshot'}
-      description={
-        isZh
-          ? `你正在补录 ${overlap.backfillBusinessDate} 的记录，该日期早于或等于 ${symbol} 的期初持仓基准日 (${overlap.openingAsOfDate})。为避免重复累加份额，请确认以下校准预览。`
-          : `This ${overlap.backfillBusinessDate} entry is on or before ${symbol}'s opening holdings date (${overlap.openingAsOfDate}). Confirm calibration below to avoid double-counting shares.`
-      }
+      title={t('overlap.title')}
+      description={t('overlap.description', {
+        backfillDate: overlap.backfillBusinessDate,
+        symbol,
+        openingDate: overlap.openingAsOfDate
+      })}
       widthClass="max-w-[540px]"
       footer={
         <>
@@ -59,7 +59,7 @@ export function OverlapCalibrationModal({
             onClick={onCancel}
             className="fv-btn"
           >
-            {isZh ? '取消并返回检查日期' : 'Cancel & Review Date'}
+            {t('overlap.cancelBtn')}
           </button>
           <button
             type="button"
@@ -68,9 +68,7 @@ export function OverlapCalibrationModal({
             className="fv-btn fv-btn-primary"
           >
             <CheckCircle2 size={14} strokeWidth={1.9} />
-            <span>
-              {isZh ? '按差额自动校准期初持仓并保存' : 'Apply Delta Calibration & Save'}
-            </span>
+            <span>{t('overlap.confirmBtn')}</span>
           </button>
         </>
       }
@@ -91,13 +89,9 @@ export function OverlapCalibrationModal({
             style={{ color: 'var(--status-warn)' }}
           />
           <div className="space-y-1">
-            <div className="font-semibold">
-              {isZh ? '严禁直接简单累加' : 'Preventing Duplicate Share Count'}
-            </div>
+            <div className="font-semibold">{t('overlap.warningTitle')}</div>
             <p className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-              {isZh
-                ? '若直接累加，总持仓会被错误放大；校准后将自动扣减期初基准份额，确保基准日后的实际持仓完全准确。'
-                : 'Adding directly would inflate holdings. Calibrating adjusts the opening baseline so your actual position stays exact.'}
+              {t('overlap.warningDesc')}
             </p>
           </div>
         </div>
@@ -111,7 +105,7 @@ export function OverlapCalibrationModal({
             }}
           >
             <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-              {isZh ? '若直接叠加（错误重复）' : 'Without Calibration (Double-Counted)'}
+              {t('overlap.naiveLabel')}
             </div>
             <div
               data-testid="overlap-naive-qty"
@@ -130,7 +124,7 @@ export function OverlapCalibrationModal({
             }}
           >
             <div className="text-[11px]" style={{ color: 'var(--status-ok)' }}>
-              {isZh ? '校准后最终持仓（推荐）' : 'Calibrated Final Quantity (Recommended)'}
+              {t('overlap.finalLabel')}
             </div>
             <div
               data-testid="overlap-final-qty"
@@ -151,7 +145,7 @@ export function OverlapCalibrationModal({
         >
           <div className="flex items-center justify-between gap-2">
             <span style={{ color: 'var(--ink-secondary)' }}>
-              {isZh ? '校准后期初基准数量' : 'Adjusted Opening Baseline Qty'}
+              {t('overlap.adjustedQtyLabel')}
             </span>
             <span className="flex items-center gap-1.5 font-mono font-semibold tabular-nums">
               <ArrowRight size={12} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
@@ -163,7 +157,7 @@ export function OverlapCalibrationModal({
 
           <div className="flex items-center justify-between gap-2">
             <span style={{ color: 'var(--ink-secondary)' }}>
-              {isZh ? '校准后期初基准成本' : 'Adjusted Opening Cost Basis'}
+              {t('overlap.adjustedCostLabel')}
             </span>
             <span
               data-testid="overlap-calibrated-opening-cost"
@@ -183,9 +177,7 @@ export function OverlapCalibrationModal({
               color: 'var(--status-danger)'
             }}
           >
-            {isZh
-              ? '提示：补录数量超过原期初快照数量，期初基准将被归零以保持净持仓一致。'
-              : 'Note: Backfill quantity exceeds the opening snapshot; opening baseline will be reduced to zero.'}
+            {t('overlap.exceedsWarning')}
           </div>
         ) : null}
       </div>

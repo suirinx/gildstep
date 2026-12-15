@@ -3,7 +3,8 @@ import {
   IPC_CHANNELS,
   IPC_EVENTS,
   type FolioApi,
-  type IpcClientContext
+  type IpcClientContext,
+  type IpcResult
 } from '../shared/types/ipc'
 
 export const MIN_UI_ZOOM_FACTOR = 0.8
@@ -510,6 +511,43 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
   }
 }
 
+export function createGildstepSyncApi(ipc: IpcRendererLike) {
+  const invoke = <T>(channel: string, payload?: unknown): Promise<IpcResult<T>> =>
+    ipc.invoke(channel, payload) as Promise<IpcResult<T>>
+
+  return {
+    getStatus: () => invoke<unknown>('syncV1:getStatus'),
+    syncNow: (input?: { transportId?: string }) => invoke<unknown>('syncV1:syncNow', input),
+    listConflicts: () => invoke<unknown>('syncV1:listConflicts'),
+    resolveConflict: (decision: unknown) => invoke<unknown>('syncV1:resolveConflict', decision),
+    listTrustedDevices: () => invoke<unknown>('syncV1:listTrustedDevices'),
+    revokeDevice: (input: { passphrase: string; revokedDeviceId: string }) =>
+      invoke<unknown>('syncV1:revokeDevice', input),
+    probeTailscale: () => invoke<unknown>('syncV1:probeTailscale'),
+    startTailscalePairing: (input?: {
+      preferredMode?: 'serve_https' | 'direct_ip'
+      optInServeConfirmed?: boolean
+      port?: number
+    }) => invoke<unknown>('syncV1:startTailscalePairing', input),
+    getPairingSas: (input: { pairingSessionId: string }) =>
+      invoke<{ sasCode: string | null }>('syncV1:getPairingSas', input),
+    confirmPairingSas: (input: { pairingSessionId: string; sasCode: string }) =>
+      invoke<unknown>('syncV1:confirmPairingSas', input),
+    stopDirectServer: () => invoke<{ stopped: true }>('syncV1:stopDirectServer'),
+    getGdriveStatus: () => invoke<unknown>('syncV1:getGdriveStatus'),
+    saveGdriveByo: (input: { clientId: string; clientSecret: string }) =>
+      invoke<unknown>('syncV1:saveGdriveByo', input),
+    clearGdriveByo: () => invoke<unknown>('syncV1:clearGdriveByo'),
+    migrateGdriveByo: (input: {
+      clientId: string
+      clientSecret: string
+      recoveryPassphrase: string
+      includeDriveFileScope?: boolean
+    }) => invoke<unknown>('syncV1:migrateGdriveByo', input)
+  }
+}
+
 if (typeof contextBridge?.exposeInMainWorld === 'function') {
   contextBridge.exposeInMainWorld('folioApi', createFolioApi(ipcRenderer))
+  contextBridge.exposeInMainWorld('gildstepSync', createGildstepSyncApi(ipcRenderer))
 }

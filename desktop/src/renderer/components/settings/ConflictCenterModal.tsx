@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
@@ -8,11 +8,12 @@ import {
   ShieldAlert,
   ShieldCheck
 } from 'lucide-react'
-import type {
-  ConflictKind,
-  ConflictResolutionDecision,
-  DualVaultSummary,
-  SyncConflictRecord
+import {
+  getGildstepSyncApi,
+  type ConflictKind,
+  type ConflictResolutionDecision,
+  type DualVaultSummary,
+  type SyncConflictRecord
 } from './syncUiTypes'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
@@ -35,68 +36,16 @@ export interface ConflictCenterModalProps {
   }) => Promise<boolean> | boolean
 }
 
-function conflictKindPlainLabel(kind: ConflictKind, isZh: boolean): { title: string; hint: string } {
+function conflictKindKey(kind: ConflictKind): string {
   switch (kind) {
     case 'broker_order_mismatch':
-      return isZh
-        ? {
-            title: '同一笔券商成交记录在两台设备上不一致',
-            hint: '两台设备导入或修改了同一笔订单的数量或价格，请确认哪一份为准。'
-          }
-        : {
-            title: 'Same brokerage order differs across devices',
-            hint: 'Quantity or price for the same order differs between devices. Choose which copy to keep.'
-          }
     case 'concurrent_economic_edit':
-      return isZh
-        ? {
-            title: '两台设备同时修改了同一条交易金额或数量',
-            hint: '系统已隔离这条记录，您的其他账户与持仓不受影响。'
-          }
-        : {
-            title: 'Same transaction edited on two devices',
-            hint: 'Only this item is paused for review; your other accounts and holdings remain unaffected.'
-          }
     case 'edit_vs_reversal':
-      return isZh
-        ? {
-            title: '一台设备修改了记录，另一台设备撤销了它',
-            hint: '请决定是保留修改后的记录，还是按撤销处理。'
-          }
-        : {
-            title: 'Edited on one device, reversed on another',
-            hint: 'Choose whether to keep the edited entry or apply the reversal.'
-          }
     case 'concurrent_oversell':
-      return isZh
-        ? {
-            title: '两台设备合计卖出数量超过了可用持仓',
-            hint: '两笔并发卖出可能导致超卖，请核对实际成交记录。'
-          }
-        : {
-            title: 'Combined sells exceed available shares',
-            hint: 'Concurrent sells from two devices would oversell this position. Verify actual fills.'
-          }
     case 'reconciliation_lock_violation':
-      return isZh
-        ? {
-            title: '远端变更落在了已对账锁定日期之前',
-            hint: '如需纳入这笔历史补充记录，可选择“解锁对账期并应用”或保持当前对账结果。'
-          }
-        : {
-            title: 'Incoming change falls before a reconciled date',
-            hint: 'Keep your reconciled snapshot or unlock the period to apply the late entry.'
-          }
+      return kind
     default:
-      return isZh
-        ? {
-            title: '检测到一项需要人工确认的同步冲突',
-            hint: '仅影响当前相关资产或账户，其他账本数据已照常同步。'
-          }
-        : {
-            title: 'Sync item needs your review',
-            hint: 'Isolated to this specific account or holding; all other records stay synced.'
-          }
+      return 'generic'
   }
 }
 
@@ -115,8 +64,7 @@ export function ConflictCenterModal({
   onResolveConflict,
   onAdoptPrimaryVault
 }: ConflictCenterModalProps) {
-  const { i18n } = useTranslation('settings')
-  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN').toLowerCase().startsWith('zh')
+  const { t } = useTranslation('v1')
 
   const activeModal = useAppStore((s) => s.activeModal)
   const closeModal = useAppStore((s) => s.closeModal)
@@ -126,13 +74,30 @@ export function ConflictCenterModal({
   const handleClose = onClose ?? closeModal
 
   const [resolvedIds, setResolvedIds] = useState<string[]>([])
+  const [liveConflicts, setLiveConflicts] = useState<readonly SyncConflictRecord[]>([])
   const [busyId, setBusyId] = useState<string | null>(null)
   const [selectedPrimaryLedgerId, setSelectedPrimaryLedgerId] = useState<string>(
     dualVaultComparison?.localVault.ledgerId ?? ''
   )
   const [adoptingVault, setAdoptingVault] = useState(false)
 
-  const openConflicts = conflicts.filter(
+  useEffect(() => {
+    if (!isOpen || conflicts.length > 0) return
+    const syncApi = getGildstepSyncApi()
+    if (!syncApi) return
+    let cancelled = false
+    void syncApi.listConflicts().then((res) => {
+      if (!cancelled && res.ok && res.data) {
+        setLiveConflicts(res.data)
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [conflicts.length, isOpen])
+
+  const effectiveConflicts = conflicts.length > 0 ? conflicts : liveConflicts
+  const openConflicts = effectiveConflicts.filter(
     (c) => c.status !== 'resolved' && !resolvedIds.includes(c.conflictId)
   )
 
@@ -142,14 +107,21 @@ export function ConflictCenterModal({
   ) => {
     setBusyId(conflictId)
     try {
-      const ok = onResolveConflict
-        ? await onResolveConflict({ conflictId, action })
-        : true
+      let ok = true
+      if (onResolveConflict) {
+        ok = await onResolveConflict({ conflictId, action })
+      } else {
+        const syncApi = getGildstepSyncApi()
+        if (syncApi) {
+          const res = await syncApi.resolveConflict({ conflictId, action })
+          ok = Boolean(res.ok)
+        }
+      }
       if (ok) {
         setResolvedIds((prev) => [...prev, conflictId])
         pushToast({
           tone: 'ok',
-          title: isZh ? '冲突已解决，账本已恢复同步' : 'Conflict resolved; sync resumed'
+          title: t('conflictCenter.toastResolved')
         })
       }
     } finally {
@@ -168,9 +140,7 @@ export function ConflictCenterModal({
       if (ok) {
         pushToast({
           tone: 'ok',
-          title: isZh
-            ? '已自动备份另一份账本（.gsbackup + CSV）并切换主账本'
-            : 'Secondary ledger backed up (.gsbackup + CSV) and primary ledger adopted'
+          title: t('conflictCenter.toastAdopted')
         })
         handleClose()
       }
@@ -183,17 +153,13 @@ export function ConflictCenterModal({
     <Dialog
       open={isOpen}
       onClose={handleClose}
-      title={isZh ? '同步冲突核对中心' : 'Sync Conflict Review'}
-      description={
-        isZh
-          ? '冲突按单笔持仓或单账户严格隔离，其他记录照常同步；您只需一键选择保留哪一版。'
-          : 'Conflicts are isolated to the affected account or holding. Pick which version to keep in one click.'
-      }
+      title={t('conflictCenter.title')}
+      description={t('conflictCenter.description')}
       widthClass="max-w-[700px]"
       footer={
         <div className="flex w-full items-center justify-end gap-2">
           <button type="button" onClick={handleClose} className="fv-btn fv-btn-primary">
-            {isZh ? '关闭' : 'Close'}
+            {t('conflictCenter.close')}
           </button>
         </div>
       }
@@ -218,14 +184,10 @@ export function ConflictCenterModal({
               />
               <div className="space-y-1">
                 <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                  {isZh
-                    ? '检测到两份互不关联的非空账本 — 请选择主账本'
-                    : 'Two separate non-empty ledgers detected — choose primary ledger'}
+                  {t('conflictCenter.dualVaultTitle')}
                 </div>
                 <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh
-                    ? '为防误混或误删，系统不会静默覆盖。无论您选择哪一份，另一份都会先自动导出加密 .gsbackup 与可读 CSV 备份。'
-                    : 'Gildstep never silently merges or wipes separate ledgers. Whichever you choose, the other is automatically backed up to .gsbackup and CSV first.'}
+                  {t('conflictCenter.dualVaultDesc')}
                 </p>
               </div>
             </div>
@@ -233,12 +195,12 @@ export function ConflictCenterModal({
             <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               {[
                 {
-                  label: isZh ? '本机当前账本' : 'This Device Ledger',
+                  label: t('conflictCenter.localVaultLabel'),
                   vault: dualVaultComparison.localVault,
                   testId: 'dual-vault-option-local'
                 },
                 {
-                  label: isZh ? '远端 / 同步空间账本' : 'Remote Sync Ledger',
+                  label: t('conflictCenter.remoteVaultLabel'),
                   vault: dualVaultComparison.remoteVault,
                   testId: 'dual-vault-option-remote'
                 }
@@ -267,11 +229,11 @@ export function ConflictCenterModal({
                     </div>
                     <div className="grid grid-cols-2 gap-1 text-[11.5px] font-mono-num" style={{ color: 'var(--ink-secondary)' }}>
                       <span>
-                        {isZh ? '账户数：' : 'Accounts: '}
+                        {t('conflictCenter.accountsLabel')}
                         <MaskedValue value={String(item.vault.accountCount)} />
                       </span>
                       <span>
-                        {isZh ? '交易笔数：' : 'Entries: '}
+                        {t('conflictCenter.entriesLabel')}
                         <MaskedValue value={String(item.vault.transactionCount)} />
                       </span>
                     </div>
@@ -286,9 +248,7 @@ export function ConflictCenterModal({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="flex items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
                 <Archive size={13} strokeWidth={1.85} />
-                {isZh
-                  ? '切换前强制自动导出 .gsbackup + CSV 备份'
-                  : 'Mandatory .gsbackup + CSV backup runs automatically before switch'}
+                {t('conflictCenter.mandatoryBackupNote')}
               </span>
               <button
                 type="button"
@@ -300,12 +260,8 @@ export function ConflictCenterModal({
                 <ShieldCheck size={13} strokeWidth={1.9} />
                 <span>
                   {adoptingVault
-                    ? isZh
-                      ? '正在备份并采用…'
-                      : 'Backing up & adopting…'
-                    : isZh
-                      ? '自动备份另一份并采用所选账本'
-                      : 'Backup Other & Adopt Selected'}
+                    ? t('conflictCenter.adopting')
+                    : t('conflictCenter.adoptBtn')}
                 </span>
               </button>
             </div>
@@ -316,17 +272,13 @@ export function ConflictCenterModal({
         {openConflicts.length === 0 ? (
           <EmptyState
             icon={<CheckCircle2 size={24} strokeWidth={1.75} style={{ color: 'var(--status-ok)' }} />}
-            title={isZh ? '当前没有待处理的同步冲突' : 'No open sync conflicts'}
-            description={
-              isZh
-                ? '所有已同步的账户和持仓记录均保持一致。'
-                : 'All synced accounts and holdings are currently in agreement.'
-            }
+            title={t('conflictCenter.emptyTitle')}
+            description={t('conflictCenter.emptyDesc')}
           />
         ) : (
           <div className="flex flex-col gap-3">
             {openConflicts.map((conflict) => {
-              const copy = conflictKindPlainLabel(conflict.conflictKind, isZh)
+              const kindKey = conflictKindKey(conflict.conflictKind)
               const busy = busyId === conflict.conflictId
               return (
                 <article
@@ -345,21 +297,19 @@ export function ConflictCenterModal({
                       <div className="flex flex-wrap items-center gap-2">
                         <GitMerge size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
                         <span className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                          {copy.title}
+                          {t(`conflictCenter.kinds.${kindKey}.title`)}
                         </span>
                         {conflict.localCommittedImpacted ? (
                           <Badge tone="danger">
                             <AlertTriangle size={11} strokeWidth={1.9} />
-                            <span>
-                              {isZh ? '涉及本机已保存记录' : 'Impacts Local Saved Record'}
-                            </span>
+                            <span>{t('conflictCenter.impactsLocal')}</span>
                           </Badge>
                         ) : (
-                          <Badge tone="warn">{isZh ? '仅隔离本项' : 'Isolated Item'}</Badge>
+                          <Badge tone="warn">{t('conflictCenter.isolatedItem')}</Badge>
                         )}
                       </div>
                       <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                        {copy.hint}
+                        {t(`conflictCenter.kinds.${kindKey}.hint`)}
                       </p>
                     </div>
                     <span className="font-mono-num text-[11px]" style={{ color: 'var(--ink-muted)' }}>
@@ -393,7 +343,7 @@ export function ConflictCenterModal({
                       onClick={() => void handleResolve(conflict.conflictId, 'keep_local')}
                       className="fv-btn fv-btn-primary !h-7 !text-[11.5px]"
                     >
-                      {isZh ? '保留本机版本' : 'Keep This Device'}
+                      {t('conflictCenter.keepLocal')}
                     </button>
                     <button
                       type="button"
@@ -402,7 +352,7 @@ export function ConflictCenterModal({
                       onClick={() => void handleResolve(conflict.conflictId, 'keep_remote')}
                       className="fv-btn !h-7 !text-[11.5px]"
                     >
-                      {isZh ? '采用对端版本' : 'Use Other Device'}
+                      {t('conflictCenter.keepRemote')}
                     </button>
                     <button
                       type="button"
@@ -411,7 +361,7 @@ export function ConflictCenterModal({
                       onClick={() => void handleResolve(conflict.conflictId, 'keep_both')}
                       className="fv-btn !h-7 !text-[11.5px]"
                     >
-                      {isZh ? '两条都保留' : 'Keep Both'}
+                      {t('conflictCenter.keepBoth')}
                     </button>
                     {conflict.conflictKind === 'reconciliation_lock_violation' ? (
                       <button
@@ -421,7 +371,7 @@ export function ConflictCenterModal({
                         onClick={() => void handleResolve(conflict.conflictId, 'unlock_and_apply')}
                         className="fv-btn !h-7 !text-[11.5px]"
                       >
-                        {isZh ? '解锁对账期并应用' : 'Unlock Period & Apply'}
+                        {t('conflictCenter.unlockAndApply')}
                       </button>
                     ) : null}
                   </div>

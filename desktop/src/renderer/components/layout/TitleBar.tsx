@@ -361,11 +361,7 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
             type="button"
             data-testid="titlebar-sync-badge"
             onClick={() => openSettingsSection('sync')}
-            title={
-              locale === 'zh-CN'
-                ? '查看多端同步状态与设备管理'
-                : 'View multi-device sync status & paired devices'
-            }
+            title={t('v1:titlebar.syncTitle')}
             className="app-no-drag hidden h-6 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium transition-colors hover:bg-[var(--bg-hover)] sm:inline-flex"
             style={{
               backgroundColor: 'var(--bg-subtle)',
@@ -381,15 +377,9 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
             <span className="whitespace-nowrap">
               {syncMirrorStatus?.settings.enabled
                 ? syncMirrorStatus.remoteStatus === 'conflict'
-                  ? locale === 'zh-CN'
-                    ? '需核对冲突'
-                    : 'Review Conflicts'
-                  : locale === 'zh-CN'
-                    ? '已连接同步'
-                    : 'Synced'
-                : locale === 'zh-CN'
-                  ? '仅本机离线'
-                  : 'Local Offline'}
+                  ? t('v1:titlebar.syncConflict')
+                  : t('v1:titlebar.syncConnected')
+                : t('v1:titlebar.syncOffline')}
             </span>
           </button>
         ) : null}

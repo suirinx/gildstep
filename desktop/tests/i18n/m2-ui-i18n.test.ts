@@ -132,27 +132,27 @@ describe('M2 English renderer', () => {
   })
 
   it('localizes navigation, the empty ledger, lock screen and recovery page', () => {
-    english(createElement(App), ['Holdings &amp; Risk', 'Market Intelligence', 'Try Demo Ledger'])
+    english(createElement(App), ['Overview', 'Holdings', 'Ledger', 'Returns', 'Plan'])
     initial.security = { ...original.security, isLocked: true, isLockEnabled: true, lockConfigState: 'active' }
     english(createElement(App), ['Gildstep is locked', 'Unlock Workspace'])
     initial.security = original.security
     initial.dbHealth = {
-      profile: 'demo', dbPath: 'demo.db', engineKind: 'node:sqlite', state: 'file_locked',
+      profile: 'real', dbPath: 'gildstep.db', engineKind: 'node:sqlite', state: 'file_locked',
       quarantineDir: null, writeGate: 'frozen_readonly', errorCode: null, message: null,
-      detectedSchemaVersion: null, expectedSchemaVersion: 6
+      detectedSchemaVersion: null, expectedSchemaVersion: 1
     }
     english(createElement(App), ['The ledger file is in use', 'Choose Backup and Restore'])
   })
 
-  it('renders all language choices and keeps language changes separate from explicit demo resets', async () => {
+  it('renders all language choices and keeps language changes clean on the real-only ledger', async () => {
     const html = english(createElement(SettingsView, props), [
-      'Follow System', 'English', 'Reset Demo Ledger in Current Language', 'Backup Health'
+      'Follow System', 'English', 'Personal Local Ledger', 'Backup Health'
     ], true)
     expect(html).toContain(resources['zh-CN'].common.zhCN)
     expect(html).toMatch(/<option(?=[^>]*value="en")(?=[^>]*selected="")[^>]*>/)
     const api = {
       setLocale: vi.fn(async () => ({ ok: true, data: initial.localeState })),
-      resetDemoProfile: vi.fn(async () => ({ ok: false, error: 'IO_ERROR', message: 'Demo unavailable' })),
+      resetDemoProfile: vi.fn(),
       switchProfile: vi.fn()
     }
     const store = createAppStore(() => api as unknown as FolioApi)
@@ -160,13 +160,12 @@ describe('M2 English renderer', () => {
     expect(api.resetDemoProfile).not.toHaveBeenCalled()
     expect(api.setLocale).toHaveBeenCalledWith('en')
     await store.getState().resetDemoProfile()
-    expect(api.resetDemoProfile).toHaveBeenCalledOnce()
+    expect(api.resetDemoProfile).not.toHaveBeenCalled()
     expect(api.switchProfile).not.toHaveBeenCalled()
-    expect(store.getState().toasts.at(-1)?.title).toBe('Could not reset the demo ledger')
     language('zh-CN')
     const zh = renderToStaticMarkup(createElement(SettingsView, props))
     expect(zh).toContain(resources['zh-CN'].settings.system)
-    expect(zh).toContain(resources['zh-CN'].settings.data.reset)
+    expect(zh).toContain(resources['zh-CN'].v1.settings.ledgerHeader)
   })
 
   it('discards previously formatted risk text, including late IPC responses, when changing language', async () => {
@@ -193,10 +192,10 @@ describe('M2 English renderer', () => {
     expect(store.getState().riskExposure).toBe(null)
   })
 
-  it('renders the nonempty overview and holdings with six engine risk flags and old demo labels', () => {
-    initial.activeProfile = 'demo'
+  it('renders the nonempty overview and holdings with six engine risk flags in English', () => {
+    initial.activeProfile = 'real'
     initial.accounts = [{
-      id: 'bank', name: resources['zh-CN'].demo.accountCmb, institution: 'CMB',
+      id: 'bank', name: 'Primary Bank Savings', institution: 'CMB',
       accountType: 'bank', defaultCurrency: 'CNY', isLiquidCash: true,
       includeInInvestment: true, groupId: 'core', notes: null, archived: false
     }]
@@ -211,9 +210,8 @@ describe('M2 English renderer', () => {
     ])
     english(createElement(HoldingsView, props), [
       'Positions (0)', 'Multi-Currency Cash &amp; Reconciliation', 'Month-End Reconciliation Lock',
-      'Fund Look-Through', 'Quote and FX quality', 'Single-holding concentration', resources.en.demo.accountCmb
+      'Fund Look-Through', 'Quote and FX quality', 'Single-holding concentration', 'Primary Bank Savings'
     ])
-    expect(initial.accounts[0].name).toBe(resources['zh-CN'].demo.accountCmb)
     expect(ledgerTextFor('en', false)(initial.accounts[0].name)).toBe(initial.accounts[0].name)
     expect(formatMoney(12345, 'USD')).toBe('USD 123.45')
     expect(formatMoney(-12345, 'HKD')).toBe('-HKD 123.45')
@@ -233,23 +231,22 @@ describe('M2 English renderer', () => {
         'Run local analysis', 'Report history (0)', 'Refresh 3/7/30-day outcomes'
       ]
     )
-    initial.activeProfile = 'demo'
-    const seed = resources['zh-CN'].demo
+    initial.activeProfile = 'real'
     const report: ResearchArtifactRecord = {
-      id: 'sample', profile: 'demo', provider: 'manual_paste', modelLabel: null,
+      id: 'sample', profile: 'real', provider: 'manual_paste', modelLabel: null,
       strategyLens: 'rebalance_value', scope: 'investment', groupScopeKey: 'ALL',
       privacyMode: 'full_amounts', asOfDate: '2026-12-11',
-      title: seed.researchTitle, summary: seed.researchSummary,
+      title: 'Quarterly Portfolio Review', summary: 'Core equity weights remain within target range.',
       payload: {
-        schemaVersion: 1, title: seed.researchTitle, summary: seed.researchSummary,
-        marketRegime: seed.researchRegime, portfolioDiagnosis: [seed.researchDiagnosis],
-        actionPlan: [seed.researchAction], riskWarnings: [seed.researchRisk],
-        signals: [], disclaimer: seed.researchDisclaimer
+        schemaVersion: 1, title: 'Quarterly Portfolio Review', summary: 'Core equity weights remain within target range.',
+        marketRegime: 'Neutral Range', portfolioDiagnosis: ['Balanced cash reserve'],
+        actionPlan: ['Keep periodic DCA active'], riskWarnings: ['Watch FX sensitivity'],
+        signals: [], disclaimer: 'For personal tracking only.'
       },
       rawResponseText: null, promptHash: 'sample', signalCount: 0, createdAt: '2026-12-11T10:00:00Z'
     }
     english(createElement(AgentDecisionWorkbench, { configLoadedOverride: true, reportsOverride: [report] }), [
-      'Report history (1)', resources.en.demo.researchTitle, resources.en.demo.researchRegime
+      'Report history (1)', 'Quarterly Portfolio Review', 'Neutral Range'
     ])
   })
 

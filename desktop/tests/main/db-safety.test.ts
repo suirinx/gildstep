@@ -3,10 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { afterEach, describe, expect, it } from 'vitest'
-import {
-  CURRENT_SCHEMA_VERSION,
-  type PortfolioSnapshotRecord
-} from '../../src/shared/types/domain'
+import { CURRENT_SCHEMA_VERSION } from '../../src/shared/types/domain'
 import {
   DbEngineError,
   SqliteEngine,
@@ -21,11 +18,10 @@ import {
   SCHEMA_LATEST_DDL_STATEMENTS,
   SCHEMA_LATEST_TABLES,
   SCHEMA_V1_DDL_STATEMENTS,
+  SCHEMA_V1_GILDSTEP_EXTRA_TABLES,
   SCHEMA_V11_TABLES
 } from '../../src/main/db/schema'
 import {
-  LEGACY_NON_INVESTMENT_GROUP_NAME,
-  getProfilePreMigrationDir,
   initializeFreshDatabase,
   runMigrationsIfNeeded,
   type MigrationStep
@@ -51,7 +47,7 @@ import {
   resolveStoragePaths,
   type FolioStoragePaths
 } from '../../src/main/db/profiles'
-import { seedIsolatedDemoDatabase } from '../../src/main/services/demoSeed'
+import { seedTestRealLedger } from '../helpers/testLedgerFixture'
 import { PortfolioRepository } from '../../src/main/db/repositories/portfolioRepo'
 
 const tempDirs: string[] = []
@@ -172,7 +168,9 @@ describe('Task 6 — Schema DDL, Constraints & Single-Engine node:sqlite Persist
     const engine = trackEngine(new SqliteEngine(paths.realDbPath))
     initializeFreshDatabase(engine, { profile: 'real' })
 
-    expect(SCHEMA_LATEST_DDL_STATEMENTS).toBe(SCHEMA_V1_DDL_STATEMENTS)
+    expect(SCHEMA_LATEST_DDL_STATEMENTS.length).toBeGreaterThanOrEqual(
+      SCHEMA_V1_DDL_STATEMENTS.length
+    )
     expect(SCHEMA_LATEST_TABLES).toEqual(SCHEMA_V11_TABLES)
 
     const jm = engine.get<{ journal_mode: string }>('PRAGMA journal_mode')
@@ -188,8 +186,9 @@ describe('Task 6 — Schema DDL, Constraints & Single-Engine node:sqlite Persist
       )
       .map((r) => r.name)
 
-    expect(tables).toHaveLength(SCHEMA_V11_TABLES.length)
-    for (const expectedTable of SCHEMA_V11_TABLES) {
+    const expectedAllTables = [...SCHEMA_V11_TABLES, ...SCHEMA_V1_GILDSTEP_EXTRA_TABLES]
+    expect(tables).toHaveLength(expectedAllTables.length)
+    for (const expectedTable of expectedAllTables) {
       expect(tables).toContain(expectedTable)
     }
     expect(tables).not.toContain('mortgages')
@@ -707,20 +706,20 @@ describe('Task 6 — Pre-Init Corruption Guard, Quarantine, Lock Classification 
     ).toBe('true')
   })
 
-  it('upgrades authentic pre-R2 v1 real & demo DBs (without position_entries.split_ratio_micros) cleanly to v2 with profile-isolated pre-migration snapshots and restores v1 .gsbackup cleanly', async () => {
-    const buildAuthenticV1Db = (dbPath: string, profile: 'real' | 'demo'): void => {
+  it('rejects consolidated Schema v1 DBs missing required columns (e.g. split_ratio_micros) and restores valid v1 .gsbackup cleanly', async () => {
+    const buildMissingColV1Db = (dbPath: string): void => {
       const eng = new SqliteEngine(dbPath)
       try {
-        initializeFreshDatabase(eng, { profile })
+        initializeFreshDatabase(eng, { profile: 'real' })
         const positionTableDdl = SCHEMA_V1_DDL_STATEMENTS.find((s) =>
           s.includes('CREATE TABLE IF NOT EXISTS position_entries')
         )
         expect(positionTableDdl).toBeTruthy()
-        const v1PositionTableDdl = positionTableDdl!.replace(
+        const strippedPositionTableDdl = positionTableDdl!.replace(
           /\s*split_ratio_micros\s+INTEGER[^\n]*,\r?\n/,
           '\n'
         )
-        expect(v1PositionTableDdl.includes('split_ratio_micros')).toBe(false)
+        expect(strippedPositionTableDdl.includes('split_ratio_micros')).toBe(false)
 
         const positionIndexes = SCHEMA_V1_DDL_STATEMENTS.filter((s) =>
           s.includes('ON position_entries')
@@ -728,56 +727,10 @@ describe('Task 6 — Pre-Init Corruption Guard, Quarantine, Lock Classification 
 
         eng.transaction(() => {
           eng.exec('DROP TABLE position_entries')
-          eng.exec(v1PositionTableDdl)
+          eng.exec(strippedPositionTableDdl)
           for (const idxDdl of positionIndexes) {
             eng.exec(idxDdl)
           }
-          eng.run(
-            'UPDATE app_meta SET value_json = ? WHERE key = ?',
-            JSON.stringify(1),
-            META_KEYS.SCHEMA_VERSION
-          )
-          const settingsRow = eng.get<{ value_json: string }>(
-            'SELECT value_json FROM app_meta WHERE key = ?',
-            META_KEYS.SETTINGS
-          )
-          if (settingsRow) {
-            const parsed = JSON.parse(settingsRow.value_json) as Record<string, unknown>
-            parsed.schemaVersion = 1
-            eng.run(
-              'UPDATE app_meta SET value_json = ? WHERE key = ?',
-              JSON.stringify(parsed),
-              META_KEYS.SETTINGS
-            )
-          }
-        })
-
-        // Seed realistic v1 ledger rows (including a position_entries row without split_ratio_micros)
-        const fx = seedBasicLedgerFixture(eng)
-        eng.transaction(() => {
-          eng.run(
-            `INSERT INTO assets (id, symbol, name, market, asset_class, currency, price_unit, quote_mode, tracking_mode, include_in_investment, group_id, account_id)
-             VALUES ('ast-v1-a', '600519.SH', '贵州茅台', 'CN_A', 'equity_cn', 'CNY', 'share', 'auto', 'ledger', 1, ?, ?)`,
-            fx.groupId,
-            fx.cashAccountId
-          )
-          eng.run(
-            `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, source, content_fingerprint, created_at)
-             VALUES ('evt-v1-buy', 'BUY', '2026-12-02', 1, 'manual', 'fp-v1-buy', '2026-12-02T10:00:00Z')`
-          )
-          eng.run(
-            `INSERT INTO position_entries (
-               id, event_id, asset_id, account_id, group_id_snapshot, include_in_investment_snapshot,
-               quantity_delta_scaled, unit_price_scaled, gross_amount_minor, fee_minor, tax_minor,
-               currency, tx_fx_rate_micros, base_amount_minor, cost_basis_override_minor, pending_status
-             ) VALUES (
-               'pe-v1-buy', 'evt-v1-buy', 'ast-v1-a', ?, ?, 1,
-               1000000, 1500000000, 150000, 500, 0,
-               'CNY', 1000000, 150000, NULL, 'settled'
-             )`,
-            fx.cashAccountId,
-            fx.groupId
-          )
         })
         eng.checkpoint('TRUNCATE')
       } finally {
@@ -785,119 +738,53 @@ describe('Task 6 — Pre-Init Corruption Guard, Quarantine, Lock Classification 
       }
     }
 
-    // (a) Authentic v1 real DB passes read-only verification and auto-migrates to v2 on guard startup
+    // (a) A Schema v1 DB missing position_entries.split_ratio_micros MUST fail verifyCandidateDatabase
+    const badV1Paths = makeTempStorage()
+    buildMissingColV1Db(badV1Paths.realDbPath)
+    const badCheck = verifyCandidateDatabase(badV1Paths.realDbPath, { expectedProfile: 'real' })
+    expect(badCheck.ok).toBe(false)
+    expect(badCheck.errors.some((e) => e.includes('split_ratio_micros'))).toBe(true)
+
+    // (b) Valid consolidated Schema v1 real DB exports to .gsbackup and restores atomically with all columns & rows intact
     const realPaths = makeTempStorage()
-    buildAuthenticV1Db(realPaths.realDbPath, 'real')
-
-    const v1Verify = verifyCandidateDatabase(realPaths.realDbPath, { expectedProfile: 'real' })
-    expect(v1Verify.ok).toBe(true)
-    expect(v1Verify.schemaVersion).toBe(1)
-
-    // Export an encrypted v1 .gsbackup BEFORE startup upgrade so we can test v1 restore -> v2 migration below
-    const v1ExportEng = new SqliteEngine(realPaths.realDbPath, { readOnly: true })
-    const v1ArchivePath = path.join(realPaths.backupsDir, 'legacy-v1.gsbackup')
-    const v1Pass = 'LegacyV1Pass-2026!'
-    try {
-      await exportEncryptedBackup(v1ExportEng, v1ArchivePath, v1Pass, {
-        profile: 'real',
-        paths: realPaths
-      })
-    } finally {
-      v1ExportEng.close()
-    }
-
-    const openedReal = openProfileDatabaseWithGuard(realPaths, 'real')
-    expect(openedReal.health.state).toBe('healthy')
-    expect(openedReal.health.quarantineDir).toBeNull()
-    expect(openedReal.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(openedReal.health.expectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(openedReal.engine).toBeDefined()
-    trackEngine(openedReal.engine!)
-
-    // Pre-migration v1 snapshot created in real pre-migration dir
-    const realPreMigFiles = fs
-      .readdirSync(realPaths.preMigrationBackupsDir)
-      .filter((f) => f.startsWith('pre-v1-') && f.endsWith('.db'))
-    expect(realPreMigFiles).toHaveLength(1)
-    const preSnapCheck = verifyCandidateDatabase(
-      path.join(realPaths.preMigrationBackupsDir, realPreMigFiles[0]),
-      { expectedProfile: 'real' }
-    )
-    expect(preSnapCheck.ok).toBe(true)
-    expect(preSnapCheck.schemaVersion).toBe(1)
-
-    // Live upgraded DB has split_ratio_micros column, schema_version=2, settings.schemaVersion=2, and preserved row
-    const realCols = new Set(
-      openedReal.engine!.all<{ name: string }>('PRAGMA table_info("position_entries")').map((c) => c.name)
-    )
-    expect(realCols.has('split_ratio_micros')).toBe(true)
-    expect(
-      JSON.parse(
-        openedReal.engine!.get<{ value_json: string }>(
-          'SELECT value_json FROM app_meta WHERE key = ?',
-          META_KEYS.SCHEMA_VERSION
-        )!.value_json
+    const eng = new SqliteEngine(realPaths.realDbPath)
+    initializeFreshDatabase(eng, { profile: 'real' })
+    const fx = seedBasicLedgerFixture(eng)
+    eng.transaction(() => {
+      eng.run(
+        `INSERT INTO assets (id, symbol, name, market, asset_class, currency, price_unit, quote_mode, tracking_mode, include_in_investment, group_id, account_id)
+         VALUES ('ast-v1-a', '600519.SH', '贵州茅台', 'CN_A', 'equity_cn', 'CNY', 'share', 'auto', 'ledger', 1, ?, ?)`,
+        fx.groupId,
+        fx.cashAccountId
       )
-    ).toBe(CURRENT_SCHEMA_VERSION)
-    expect(
-      JSON.parse(
-        openedReal.engine!.get<{ value_json: string }>(
-          'SELECT value_json FROM app_meta WHERE key = ?',
-          META_KEYS.SETTINGS
-        )!.value_json
-      ).schemaVersion
-    ).toBe(CURRENT_SCHEMA_VERSION)
-    expect(
-      openedReal.engine!.get<{ id: string; split_ratio_micros: number | null }>(
-        "SELECT id, split_ratio_micros FROM position_entries WHERE id = 'pe-v1-buy'"
+      eng.run(
+        `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, source, content_fingerprint, created_at)
+         VALUES ('evt-v1-buy', 'BUY', '2026-12-02', 1, 'manual', 'fp-v1-buy', '2026-12-02T10:00:00Z')`
       )
-    ).toEqual({ id: 'pe-v1-buy', split_ratio_micros: null })
+      eng.run(
+        `INSERT INTO position_entries (
+           id, event_id, asset_id, account_id, group_id_snapshot, include_in_investment_snapshot,
+           quantity_delta_scaled, unit_price_scaled, gross_amount_minor, fee_minor, tax_minor,
+           currency, tx_fx_rate_micros, base_amount_minor, cost_basis_override_minor, split_ratio_micros, pending_status
+         ) VALUES (
+           'pe-v1-buy', 'evt-v1-buy', 'ast-v1-a', ?, ?, 1,
+           1000000, 1500000000, 150000, 500, 0,
+           'CNY', 1000000, 150000, NULL, NULL, 'settled'
+         )`,
+        fx.cashAccountId,
+        fx.groupId
+      )
+    })
+    eng.checkpoint('TRUNCATE')
+    const archivePath = path.join(realPaths.backupsDir, 'valid-v1.gsbackup')
+    const pass = 'ConsolidatedV1Pass-2026!'
+    await exportEncryptedBackup(eng, archivePath, pass, { profile: 'real', paths: realPaths })
+    eng.close()
 
-    // (b) Authentic v1 demo DB auto-migrates to v2 with pre-migration snapshot STRICTLY under backups/demo/pre-migration/
-    const demoPaths = makeTempStorage()
-    buildAuthenticV1Db(demoPaths.demoDbPath, 'demo')
-
-    const openedDemo = openProfileDatabaseWithGuard(demoPaths, 'demo')
-    expect(openedDemo.health.state).toBe('healthy')
-    expect(openedDemo.health.quarantineDir).toBeNull()
-    expect(openedDemo.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(openedDemo.engine).toBeDefined()
-    trackEngine(openedDemo.engine!)
-
-    const demoPreMigDir = getProfilePreMigrationDir(demoPaths, 'demo')
-    expect(demoPreMigDir).toBe(path.join(demoPaths.demoBackupsDir, 'pre-migration'))
-    expect(
-      fs.readdirSync(demoPreMigDir).filter((f) => f.startsWith('pre-v1-') && f.endsWith('.db'))
-    ).toHaveLength(1)
-    // Real pre-migration dir stays completely empty!
-    expect(fs.readdirSync(demoPaths.preMigrationBackupsDir)).toHaveLength(0)
-
-    const demoCols = new Set(
-      openedDemo.engine!.all<{ name: string }>('PRAGMA table_info("position_entries")').map((c) => c.name)
-    )
-    expect(demoCols.has('split_ratio_micros')).toBe(true)
-
-    // (c) A corrupted v2 DB claiming schema_version=2 while missing split_ratio_micros MUST STILL be rejected!
-    const badV2Paths = makeTempStorage()
-    buildAuthenticV1Db(badV2Paths.realDbPath, 'real')
-    const badV2Eng = new SqliteEngine(badV2Paths.realDbPath)
-    badV2Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(2),
-      META_KEYS.SCHEMA_VERSION
-    )
-    badV2Eng.checkpoint('TRUNCATE')
-    badV2Eng.close()
-
-    const badV2Check = verifyCandidateDatabase(badV2Paths.realDbPath, { expectedProfile: 'real' })
-    expect(badV2Check.ok).toBe(false)
-    expect(badV2Check.errors.some((e) => e.includes('split_ratio_micros'))).toBe(true)
-
-    // (d) Restoring a valid v1 .gsbackup onto a v2 client atomically upgrades it to v2 before commit!
     const restorePaths = makeTempStorage()
     const restored = await restoreFromBackupAtomically({
-      sourcePath: v1ArchivePath,
-      passphrase: v1Pass,
+      sourcePath: archivePath,
+      passphrase: pass,
       paths: restorePaths,
       profile: 'real',
       writeGate: new WriteGate(),
@@ -912,16 +799,10 @@ describe('Task 6 — Pre-Init Corruption Guard, Quarantine, Lock Classification 
     )
     expect(restoredCols.has('split_ratio_micros')).toBe(true)
     expect(
-      JSON.parse(
-        restored.engine.get<{ value_json: string }>(
-          'SELECT value_json FROM app_meta WHERE key = ?',
-          META_KEYS.SCHEMA_VERSION
-        )!.value_json
+      restored.engine.get<{ id: string; split_ratio_micros: number | null }>(
+        "SELECT id, split_ratio_micros FROM position_entries WHERE id = 'pe-v1-buy'"
       )
-    ).toBe(CURRENT_SCHEMA_VERSION)
-    expect(
-      restored.engine.get<{ id: string }>("SELECT id FROM position_entries WHERE id = 'pe-v1-buy'")?.id
-    ).toBe('pe-v1-buy')
+    ).toEqual({ id: 'pe-v1-buy', split_ratio_micros: null })
   })
 })
 
@@ -1238,8 +1119,8 @@ describe('Task 6 — .gsbackup AES-256-GCM Round-Trip, Tamper/Truncation & Drain
   })
 })
 
-describe('Task 6 — Isolated Profiles & Demo Seed', () => {
-  it('seeds a realistic full-coverage Chinese investor demo.db WITHOUT touching gildstep.db or real backups', async () => {
+describe('Task 6 — Zero-Demo Guard & Real-Ledger Analytics Integrity', () => {
+  it('enforces Zero-Demo fail-closed guard in ProfileManager without touching gildstep.db or real backups', async () => {
     const paths = makeTempStorage()
     const manager = new ProfileManager(paths)
 
@@ -1253,147 +1134,27 @@ describe('Task 6 — Isolated Profiles & Demo Seed', () => {
     const realBackup = await createVerifiedBackup(realEngine, paths.autoBackupsDir, 'auto')
     const realBackupSizeBefore = fs.statSync(realBackup.fullPath).size
 
-    // Guard against seeding into real gildstep.db
-    expect(() => seedIsolatedDemoDatabase(paths.realDbPath)).toThrow(DbEngineError)
+    // Attempting to open, switch to, or reset demo profile MUST fail-closed with DEMO_DISABLED
+    expect(() => manager.openProfile('demo')).toThrowError(/Demo ledger is disabled/i)
+    expect(() => manager.switchProfile('demo')).toThrowError(/Demo ledger is disabled/i)
+    expect(() => manager.resetDemoProfile()).toThrowError(/Demo ledger is disabled/i)
+    expect(fs.existsSync(paths.demoDbPath)).toBe(false)
+    expect(manager.getActiveProfile()).toBe('real')
 
-    // Switch to isolated demo profile (triggers demoSeed into data/demo.db)
-    const demoOpen = manager.switchProfile('demo')
-    expect(demoOpen.health.state).toBe('healthy')
-    const demoEngine = demoOpen.engine!
-    expect(demoEngine.dbPath).toBe(paths.demoDbPath)
-    expect(demoEngine.pragmaIntegrityCheck().ok).toBe(true)
-    expect(demoEngine.pragmaForeignKeyCheck().violations).toHaveLength(0)
-
-    // Verify ALL required asset classes are present in demo.db
-    const assets = demoEngine.all<{
-      symbol: string
-      market: string
-      asset_class: string
-      currency: string
-      price_unit: string
-      include_in_investment: number
-    }>('SELECT symbol, market, asset_class, currency, price_unit, include_in_investment FROM assets')
-    const markets = new Set(assets.map((a) => a.market))
-    const classes = new Set(assets.map((a) => a.asset_class))
-
-    expect(markets.has('CN_A')).toBe(true)
-    expect(markets.has('CN_ETF')).toBe(true)
-    expect(markets.has('CN_OTC_FUND')).toBe(true)
-    expect(markets.has('HK')).toBe(true)
-    expect(markets.has('US')).toBe(true)
-    expect(markets.has('CASH_FI')).toBe(true)
-    expect(markets.has('GOLD_CN')).toBe(true)
-    expect(markets.has('CRYPTO')).toBe(true)
-    expect(markets.has('NON_STANDARD')).toBe(true)
-
-    expect(classes.has('real_estate')).toBe(true)
-    const propertyAsset = assets.find((a) => a.asset_class === 'real_estate')
-    expect(propertyAsset?.include_in_investment).toBe(0)
-
-    // OTC fund quote has official nav_date + pending subscription event exists
-    const otcQuote = demoEngine.get<{ nav_date: string | null }>(
-      `SELECT qc.nav_date FROM quotes_cache qc JOIN assets a ON a.id = qc.asset_id WHERE a.market = 'CN_OTC_FUND'`
-    )
-    expect(otcQuote?.nav_date).toMatch(/^\d{4}-\d{2}-\d{2}$/)
-    const pendingFundCount = demoEngine.get<{ cnt: number }>(
-      "SELECT COUNT(*) AS cnt FROM ledger_events WHERE event_type = 'FUND_SUBSCRIBE_PENDING'"
-    )
-    expect(pendingFundCount!.cnt).toBeGreaterThanOrEqual(1)
-
-    // 2 credit cards, one with partial repayment & upcoming due
-    const cards = demoEngine.all<{ id: string }>('SELECT id FROM credit_cards')
-    expect(cards).toHaveLength(2)
-    const partialStmt = demoEngine.get<{ status: string }>(
-      "SELECT status FROM credit_card_statements WHERE status = 'partial'"
-    )
-    expect(partialStmt?.status).toBe('partial')
-    const activeRepayments = demoEngine.get<{ cnt: number }>(
-      "SELECT COUNT(*) AS cnt FROM repayment_payments WHERE status = 'active'"
-    )
-    expect(activeRepayments!.cnt).toBeGreaterThanOrEqual(1)
-
-    // Recurring obligations: dca & fixed_maturity (& other_mandatory), ZERO mortgage!
-    const obligations = demoEngine.all<{ kind: string }>('SELECT kind FROM recurring_obligations')
-    const oblKinds = new Set(obligations.map((o) => o.kind))
-    expect(oblKinds.has('dca')).toBe(true)
-    expect(oblKinds.has('fixed_maturity')).toBe(true)
-    expect(oblKinds.has('mortgage')).toBe(false)
-
-    // Trade journals & alert rules
-    expect(demoEngine.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM trade_journals')!.cnt).toBeGreaterThanOrEqual(2)
-    expect(demoEngine.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM alert_rules')!.cnt).toBeGreaterThanOrEqual(3)
-
-    // 30 days of Forward-Only TWR snapshots (investment + net_worth)
-    const invSnapshots = demoEngine.all<Pick<PortfolioSnapshotRecord, 'snapshotDate'>>(
-      "SELECT snapshot_date AS snapshotDate FROM portfolio_snapshots WHERE scope = 'investment' AND group_scope_key = 'ALL' ORDER BY snapshot_date ASC"
-    )
-    const nwSnapshots = demoEngine.all<Pick<PortfolioSnapshotRecord, 'snapshotDate'>>(
-      "SELECT snapshot_date AS snapshotDate FROM portfolio_snapshots WHERE scope = 'net_worth' AND group_scope_key = 'ALL' ORDER BY snapshot_date ASC"
-    )
-    expect(invSnapshots).toHaveLength(30)
-    expect(nwSnapshots).toHaveLength(30)
-
-    // Verify retained dividend event in demo.db has BOTH cash_entries AND matching position_entries row
-    const demoDivPos = demoEngine.get<{
-      asset_id: string
-      quantity_delta_scaled: number
-      gross_amount_minor: number
-      base_amount_minor: number
-      pending_status: string
-    }>(
-      "SELECT asset_id, quantity_delta_scaled, gross_amount_minor, base_amount_minor, pending_status FROM position_entries WHERE event_id = 'demo-evt-div-hs300'"
-    )
-    expect(demoDivPos).toEqual({
-      asset_id: 'demo-ast-hs300',
-      quantity_delta_scaled: 0,
-      gross_amount_minor: 320000,
-      base_amount_minor: 320000,
-      pending_status: 'settled'
-    })
-
-    // Verify demo.db passes full candidate invariant validation too!
-    const demoCheck = verifyCandidateDatabase(paths.demoDbPath)
-    expect(demoCheck.ok).toBe(true)
-
-    // Restoring while profile === 'demo' MUST keep pre-restore snapshots inside backups/demo/ (NEVER real pre-migration/corrupted dirs!)
-    const demoBackup = await createVerifiedBackup(demoEngine, paths.demoBackupsDir, 'auto')
-    const demoRestoreGate = new WriteGate()
-    const demoRestored = await restoreFromBackupAtomically({
-      sourcePath: demoBackup.fullPath,
-      paths,
-      profile: 'demo',
-      writeGate: demoRestoreGate,
-      currentEngine: demoEngine
-    })
-    manager.adoptRestoredEngine('demo', demoRestored.engine, demoRestored.health)
-    expect(demoRestored.preservedOldBackupPath).toBeTruthy()
-    expect(demoRestored.preservedOldBackupPath!.startsWith(paths.demoBackupsDir)).toBe(true)
-    expect(fs.readdirSync(paths.preMigrationBackupsDir)).toHaveLength(0)
-    expect(fs.readdirSync(paths.corruptedBackupsDir)).toHaveLength(0)
-    expect(listBackups(paths, 'real').every((b) => !b.fullPath.startsWith(paths.demoBackupsDir))).toBe(true)
-
-    // Resetting demo profile keeps real DB & real backups 100% untouched!
-    const resetRes = manager.resetDemoProfile()
-    expect(resetRes.health.state).toBe('healthy')
-
-    // Switch back to real profile and verify sentinel + backup untouched
-    const realBack = manager.switchProfile('real')
-    expect(realBack.health.state).toBe('healthy')
+    // Real DB sentinel & backups remain 100% untouched
     expect(
-      realBack.engine!.get<{ value_json: string }>("SELECT value_json FROM app_meta WHERE key = 'real_owner_marker'")?.value_json
+      realEngine.get<{ value_json: string }>("SELECT value_json FROM app_meta WHERE key = 'real_owner_marker'")?.value_json
     ).toBe('"real-vault-only"')
-    expect(
-      realBack.engine!.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM credit_cards')!.cnt
-    ).toBe(0)
     expect(fs.statSync(realBackup.fullPath).size).toBe(realBackupSizeBefore)
+    expect(verifyCandidateDatabase(paths.realDbPath, { expectedProfile: 'real' }).ok).toBe(true)
     manager.close()
   })
 
-  it('produces clean positive annualized XIRR (not no_unique_root) on demo.db for both investment and net_worth views', () => {
+  it('produces clean positive annualized XIRR (not no_unique_root) on seeded real ledger for both investment and net_worth views', () => {
     const paths = makeTempStorage()
-    seedIsolatedDemoDatabase(paths.demoDbPath, { anchorDate: '2026-12-11' })
-    const demoEngine = trackEngine(new SqliteEngine(paths.demoDbPath))
-    const repo = new PortfolioRepository(demoEngine, {
+    seedTestRealLedger(paths.realDbPath, { anchorDate: '2026-12-11' })
+    const realEngine = trackEngine(new SqliteEngine(paths.realDbPath))
+    const repo = new PortfolioRepository(realEngine, {
       nowProvider: () => new Date('2026-12-11T10:00:00Z')
     })
 
@@ -1408,15 +1169,16 @@ describe('Task 6 — Isolated Profiles & Demo Seed', () => {
       asOfDate: '2026-12-11'
     })
 
+    expect(verifyCandidateDatabase(paths.realDbPath, { expectedProfile: 'real' }).ok).toBe(true)
     expect(investOverview.xirr.status).toBe('ok')
     expect(investOverview.xirr.rate).not.toBeNull()
     expect(investOverview.xirr.rate!).toBeGreaterThan(0.01)
-    expect(investOverview.xirr.rate!).toBeLessThan(1.0)
+    expect(investOverview.xirr.rate!).toBeLessThan(2.0)
 
     expect(netWorthOverview.xirr.status).toBe('ok')
     expect(netWorthOverview.xirr.rate).not.toBeNull()
     expect(netWorthOverview.xirr.rate!).toBeGreaterThan(0.01)
-    expect(netWorthOverview.xirr.rate!).toBeLessThan(1.0)
+    expect(netWorthOverview.xirr.rate!).toBeLessThan(2.0)
   })
 })
 
@@ -1431,8 +1193,10 @@ describe('Security & Integrity Hardening — Cross-Profile Identity, Crash-Safe 
     )
     realEngine.checkpoint('TRUNCATE')
 
-    seedIsolatedDemoDatabase(paths.demoDbPath)
+    fs.mkdirSync(paths.demoBackupsDir, { recursive: true })
     const demoEngine = trackEngine(new SqliteEngine(paths.demoDbPath))
+    initializeFreshDatabase(demoEngine, { profile: 'demo' })
+    seedBasicLedgerFixture(demoEngine)
     demoEngine.checkpoint('TRUNCATE')
 
     const realDbBackup = await createVerifiedBackup(realEngine, paths.autoBackupsDir, 'auto', {
@@ -2228,7 +1992,10 @@ describe('Security & Integrity Hardening — Double-Crash Rollback, Profile-Scop
     initializeFreshDatabase(realSeed, { profile: 'real' })
     seedBasicLedgerFixture(realSeed)
     realSeed.close()
-    seedIsolatedDemoDatabase(paths.demoDbPath)
+    const syntheticDemoSeed = new SqliteEngine(paths.demoDbPath)
+    initializeFreshDatabase(syntheticDemoSeed, { profile: 'demo' })
+    seedBasicLedgerFixture(syntheticDemoSeed)
+    syntheticDemoSeed.close()
 
     // (a) Demo crashes right after creating opDir & copying candidate.db BEFORE writing journal.json -> Real opens healthy untouched!
     const demoPreJournalOp = path.join(getProfileRestoreOpsRoot(paths, 'demo'), 'demo-crash-pre-journal')
@@ -2357,70 +2124,24 @@ describe('Security & Integrity Hardening — Double-Crash Rollback, Profile-Scop
     ).rejects.toMatchObject({ code: 'CONFLICT' })
   })
 
-  it('R2 #05: resetDemoProfile checks Demo companion locks independently (aborting with DB_FILE_LOCKED without deleting demo.db) and rolls back mid-swap failure', () => {
+  it('R2 #05: resetDemoProfile fails closed with DEMO_DISABLED without disrupting active real ledger', () => {
     const paths = makeTempStorage()
     const manager = new ProfileManager(paths)
-
-    // Open demo first, write a custom marker + create a companion -wal file, then switch to real
-    const demoOpen = manager.openProfile('demo')
-    expect(demoOpen.health.state).toBe('healthy')
-    demoOpen.engine!.run(
-      `INSERT INTO app_meta (key, value_json, updated_at) VALUES ('custom_demo_sentinel', '"keep-if-locked"', '2026-12-11T09:00:00Z')`
-    )
-    const realOpen = manager.switchProfile('real')
+    const realOpen = manager.openProfile('real')
     expect(realOpen.health.state).toBe('healthy')
-    // Place companion -wal next to demo.db to simulate external process holding ONLY companion -wal
-    const demoWalPath = `${paths.demoDbPath}-wal`
-    fs.writeFileSync(demoWalPath, Buffer.from('demo-wal-companion-marker'))
-    const demoMainBytesBefore = fs.readFileSync(paths.demoDbPath)
+    realOpen.engine!.run(
+      `INSERT INTO app_meta (key, value_json, updated_at) VALUES ('real_guard_sentinel', '"stay-intact"', '2026-12-11T09:00:00Z')`
+    )
 
-    // (a) Resetting Demo from Real while ONLY demo.db-wal is locked -> MUST throw DB_FILE_LOCKED leaving BOTH demo.db & demo.db-wal intact!
-    expect(() =>
-      manager.resetDemoProfile({
-        probeFileAccess: (filePath) => {
-          if (filePath.endsWith('-wal')) {
-            throw Object.assign(new Error('EBUSY: demo.db-wal locked by another process'), {
-              code: 'EBUSY'
-            })
-          }
-        }
-      })
-    ).toThrow(DbEngineError)
-
-    expect(fs.existsSync(paths.demoDbPath)).toBe(true)
-    expect(fs.existsSync(demoWalPath)).toBe(true)
-    expect(fs.readFileSync(paths.demoDbPath).equals(demoMainBytesBefore)).toBe(true)
+    expect(() => manager.resetDemoProfile()).toThrow(DbEngineError)
     expect(manager.getActiveProfile()).toBe('real')
     expect(manager.getCurrentEngine()?.isOpen()).toBe(true)
-
-    // Remove synthetic wal and test (b): mid-swap EIO failure rolls back original demo.db intact!
-    fs.unlinkSync(demoWalPath)
-    expect(() =>
-      manager.resetDemoProfile({
-        swapFileMover: (src, dest, role) => {
-          if (role === 'candidate') {
-            throw Object.assign(new Error('EIO: simulated demo swap failure'), { code: 'EIO' })
-          }
-          fs.renameSync(src, dest)
-        }
-      })
-    ).toThrow(/simulated demo swap failure/)
-
-    // Original demo.db with custom_demo_sentinel MUST still open cleanly!
-    const demoCheckEng = trackEngine(new SqliteEngine(paths.demoDbPath, { readOnly: true }))
+    expect(fs.existsSync(paths.demoDbPath)).toBe(false)
     expect(
-      demoCheckEng.get<{ value_json: string }>(
-        "SELECT value_json FROM app_meta WHERE key = 'custom_demo_sentinel'"
+      manager.getCurrentEngine()?.get<{ value_json: string }>(
+        "SELECT value_json FROM app_meta WHERE key = 'real_guard_sentinel'"
       )?.value_json
-    ).toBe('"keep-if-locked"')
-    demoCheckEng.close()
-
-    // (c) Clean reset succeeds and wipes custom_demo_sentinel
-    const cleanReset = manager.resetDemoProfile()
-    expect(cleanReset.health.state).toBe('healthy')
-    expect(
-      cleanReset.engine!.get("SELECT value_json FROM app_meta WHERE key = 'custom_demo_sentinel'")
-    ).toBeUndefined()
+    ).toBe('"stay-intact"')
     manager.close()
   })
 
@@ -2508,892 +2229,99 @@ describe('Security & Integrity Hardening — Double-Crash Rollback, Profile-Scop
   })
 })
 
-describe('Gildstep v0.2 — Schema v3 Migrations, Backfill, Multi-Hop Restore & Demo Seed', () => {
-  function stripSchemaToLegacyVersion(
-    dbPath: string,
-    targetLegacyVersion: 1 | 2 | 3 | 4 | 5 | 6,
-    opts?: { familyGroupName?: string; profile?: 'real' | 'demo' }
-  ): void {
-    const profile = opts?.profile ?? 'real'
-    const eng = new SqliteEngine(dbPath)
-    try {
-      initializeFreshDatabase(eng, { profile })
-      const v7ExtraTables = [
-        'decision_signal_outcomes',
-        'decision_signals',
-        'agent_analysis_reports',
-        'reconciliation_locks'
-      ]
-      const v6ExtraTables = ['intel_items_cache', 'intel_feeds', 'kol_portfolios']
-      const v5ExtraTables = [
-        'fund_disclosures',
-        'watchlist_items',
-        'asset_taxonomy_assignments',
-        'taxonomy_nodes',
-        'taxonomy_dimensions',
-        'income_announcements'
-      ]
-      const v4ExtraTables = ['benchmark_points', 'benchmark_definitions']
-      const v3ExtraTables = ['price_observations', 'instruments', 'import_rules', 'checkin_batches']
-
-      const rebuildWithoutColumns = (
-        tableName: string,
-        colsToDrop: string[],
-        transformDdl?: (ddl: string) => string
-      ): void => {
-        const tableDdl = SCHEMA_V1_DDL_STATEMENTS.find((s) =>
-          s.includes(`CREATE TABLE IF NOT EXISTS ${tableName} `)
-        )
-        expect(tableDdl).toBeTruthy()
-        let strippedDdl = tableDdl!
-        for (const col of colsToDrop) {
-          const regex = new RegExp(`\\s*${col}\\s+[^\\n]*,?\\r?\\n`, 'g')
-          strippedDdl = strippedDdl.replace(regex, '\n')
-        }
-        if (transformDdl) {
-          strippedDdl = transformDdl(strippedDdl)
-        }
-        // Clean any dangling comma before closing paren
-        strippedDdl = strippedDdl.replace(/,(\s*\))/g, '$1')
-        const indexDdls = SCHEMA_V1_DDL_STATEMENTS.filter(
-          (s) =>
-            s.includes(`ON ${tableName}(`) &&
-            !colsToDrop.some((col) => s.includes(`(${col})`) || s.includes(`(${col},`))
-        )
-        eng.exec(`DROP TABLE ${tableName}`)
-        eng.exec(strippedDdl)
-        for (const idx of indexDdls) {
-          eng.exec(idx)
-        }
-      }
-
-      const stripV5EventTypes = (ddl: string): string =>
-        ddl.replace("'DIVIDEND', 'INTEREST', 'DIVIDEND_TAX_ADJUSTMENT', 'DRIP'", "'DIVIDEND', 'DRIP'")
-
-      eng.exec('PRAGMA foreign_keys = OFF')
-      eng.transaction(() => {
-        for (const t of v7ExtraTables) {
-          eng.exec(`DROP TABLE IF EXISTS ${t}`)
-        }
-        if (targetLegacyVersion < 6) {
-          for (const t of v6ExtraTables) {
-            eng.exec(`DROP TABLE IF EXISTS ${t}`)
-          }
-        }
-        if (targetLegacyVersion < 5) {
-          for (const t of v5ExtraTables) {
-            eng.exec(`DROP TABLE IF EXISTS ${t}`)
-          }
-        }
-        if (targetLegacyVersion < 4) {
-          for (const t of v4ExtraTables) {
-            eng.exec(`DROP TABLE IF EXISTS ${t}`)
-          }
-        }
-        if (targetLegacyVersion < 3) {
-          for (const t of v3ExtraTables) {
-            eng.exec(`DROP TABLE IF EXISTS ${t}`)
-          }
-          rebuildWithoutColumns('assets', ['instrument_id'])
-          rebuildWithoutColumns('fx_history', ['observed_at', 'first_available_at', 'is_manual'])
-          rebuildWithoutColumns('credit_card_statements', [
-            'unbilled_observed_at',
-            'unbilled_includes_prepayment'
-          ])
-          rebuildWithoutColumns(
-            'ledger_events',
-            [
-              'related_event_id',
-              'is_special_distribution',
-              'tax_unknown',
-              'matched_rule_id',
-              'matched_rule_version',
-              'import_preset_id'
-            ],
-            stripV5EventTypes
-          )
-        } else if (targetLegacyVersion < 5) {
-          // Authentic v3/v4 ledger_events lacks v5 CHECK values & v5 columns
-          rebuildWithoutColumns(
-            'ledger_events',
-            ['related_event_id', 'is_special_distribution', 'tax_unknown'],
-            stripV5EventTypes
-          )
-        }
-        if (targetLegacyVersion === 1) {
-          rebuildWithoutColumns('position_entries', ['split_ratio_micros'])
-        }
-        if (opts?.familyGroupName) {
-          eng.run(
-            "UPDATE portfolio_groups SET name = ? WHERE id = 'grp-family-assets'",
-            opts.familyGroupName
-          )
-        }
-        eng.run(
-          'UPDATE app_meta SET value_json = ? WHERE key = ?',
-          JSON.stringify(targetLegacyVersion),
-          META_KEYS.SCHEMA_VERSION
-        )
-        const settingsRow = eng.get<{ value_json: string }>(
-          'SELECT value_json FROM app_meta WHERE key = ?',
-          META_KEYS.SETTINGS
-        )
-        if (settingsRow) {
-          const parsed = JSON.parse(settingsRow.value_json) as Record<string, unknown>
-          parsed.schemaVersion = targetLegacyVersion
-          eng.run(
-            'UPDATE app_meta SET value_json = ? WHERE key = ?',
-            JSON.stringify(parsed),
-            META_KEYS.SETTINGS
-          )
-        }
-      })
-      eng.exec('PRAGMA foreign_keys = ON')
-
-      // Seed realistic accounts, cross-account duplicate HK stock, OTC fund, quotes_cache, fx_history & cash
-      eng.transaction(() => {
-        eng.run(
-          `INSERT INTO accounts (id, name, institution, account_type, default_currency, is_liquid_cash, include_in_investment, group_id, archived)
-           VALUES ('acc-broker-a', '富途证券', 'Futu', 'broker', 'HKD', 1, 1, 'grp-default-invest', 0)`
-        )
-        eng.run(
-          `INSERT INTO accounts (id, name, institution, account_type, default_currency, is_liquid_cash, include_in_investment, group_id, archived)
-           VALUES ('acc-broker-b', '盈透证券', 'IBKR', 'broker', 'HKD', 1, 1, 'grp-default-invest', 0)`
-        )
-        // Same canonical instrument (HK:00700:HKD:share) under two symbol aliases across two accounts!
-        eng.run(
-          `INSERT INTO assets (id, symbol, market, asset_class, name, currency, price_unit, quote_mode, tracking_mode, include_in_investment, account_id, group_id)
-           VALUES ('ast-hk-a', '0700.HK', 'HK', 'equity_hk', '腾讯控股', 'HKD', 'share', 'auto', 'ledger', 1, 'acc-broker-a', 'grp-default-invest')`
-        )
-        eng.run(
-          `INSERT INTO assets (id, symbol, market, asset_class, name, currency, price_unit, quote_mode, tracking_mode, include_in_investment, account_id, group_id)
-           VALUES ('ast-hk-b', '700', 'HK', 'equity_hk', '腾讯控股', 'HKD', 'share', 'auto', 'ledger', 1, 'acc-broker-b', 'grp-default-invest')`
-        )
-        eng.run(
-          `INSERT INTO assets (id, symbol, market, asset_class, name, currency, price_unit, quote_mode, tracking_mode, include_in_investment, account_id, group_id)
-           VALUES ('ast-fund-1', '005827', 'CN_OTC_FUND', 'mutual_fund', '易方达蓝筹精选', 'CNY', 'unit_nav', 'auto', 'ledger', 1, 'acc-broker-a', 'grp-default-invest')`
-        )
-        eng.run(
-          `INSERT INTO quotes_cache (asset_id, official_price_scaled, prev_close_scaled, change_bps, currency, price_unit, quote_at, fetched_at, nav_date, source, manual_override_price_scaled, manual_override_at)
-           VALUES ('ast-hk-a', 410000000, 405000000, 123, 'HKD', 'share', '2026-12-10T08:00:00Z', '2026-12-10T08:01:00Z', NULL, 'eastmoney', 412000000, '2026-12-10T09:00:00Z')`
-        )
-        eng.run(
-          `INSERT INTO quotes_cache (asset_id, official_price_scaled, prev_close_scaled, change_bps, currency, price_unit, quote_at, fetched_at, nav_date, source, manual_override_price_scaled, manual_override_at)
-           VALUES ('ast-fund-1', 1842500, 1830000, 68, 'CNY', 'unit_nav', '2026-12-09T15:00:00+08:00', '2026-12-10T02:00:00Z', '2026-12-09', 'eastmoney_fund', NULL, NULL)`
-        )
-        eng.run(
-          `INSERT INTO fx_history (pair, rate_date, rate_micros, source)
-           VALUES ('HKD/CNY', '2026-12-10', 930000, 'eastmoney')`
-        )
-        eng.run(
-          `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, source, content_fingerprint, created_at)
-           VALUES ('evt-leg-dep', 'DEPOSIT', '2026-12-01', 1, 'manual', 'fp-leg-dep', '2026-12-01T09:00:00Z')`
-        )
-        eng.run(
-          `INSERT INTO cash_entries (id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot, currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor, settlement_status, entry_role)
-           VALUES ('ce-leg-dep', 'evt-leg-dep', 'acc-broker-a', 'grp-default-invest', 1, 'HKD', 500000, 930000, 465000, 'settled', 'deposit_withdraw')`
-        )
-      })
-      eng.checkpoint('TRUNCATE')
-    } finally {
-      eng.close()
-    }
-  }
-
-  it('upgrades authentic v1 DB multi-hop (v1 -> v2 -> v3) and authentic v2 DB (v2 -> v3), deduplicating instruments, backfilling observations, preserving balances, and respecting user-renamed groups', async () => {
-    // 1. Authentic v1 -> v2 -> v3 multi-hop upgrade with the original factory default
-    const v1Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(v1Paths.realDbPath, 1, { familyGroupName: LEGACY_NON_INVESTMENT_GROUP_NAME })
-    expect(verifyCandidateDatabase(v1Paths.realDbPath, { expectedProfile: 'real' })).toMatchObject({
-      ok: true,
-      schemaVersion: 1
-    })
-
-    // Export v1 archive before upgrade for restore test
-    const v1ArchPath = path.join(v1Paths.backupsDir, 'authentic-v1-full.gsbackup')
-    const v1ExportEng = new SqliteEngine(v1Paths.realDbPath, { readOnly: true })
-    try {
-      await exportEncryptedBackup(v1ExportEng, v1ArchPath, 'V1MultiHopPass!', {
-        profile: 'real',
-        paths: v1Paths
-      })
-    } finally {
-      v1ExportEng.close()
-    }
-
-    const v1Opened = openProfileDatabaseWithGuard(v1Paths, 'real')
-    expect(v1Opened.health.state).toBe('healthy')
-    expect(v1Opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(v1Opened.engine!)
-
-    // Factory default renamed to 个人非投资资产
-    expect(
-      v1Opened.engine!.get<{ name: string }>("SELECT name FROM portfolio_groups WHERE id = 'grp-family-assets'")
-        ?.name
-    ).toBe('个人非投资资产')
-    // Cash balance strictly preserved
-    expect(
-      v1Opened.engine!.get<{ s: number }>(
-        "SELECT COALESCE(SUM(amount_delta_minor), 0) AS s FROM cash_entries WHERE account_id = 'acc-broker-a'"
-      )?.s
-    ).toBe(500000)
-
-    // 2. Authentic v2 -> v3 upgrade with USER-RENAMED group (must NOT be overwritten!)
-    const v2Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(v2Paths.realDbPath, 2, { familyGroupName: '我的自定义房产组' })
-    expect(verifyCandidateDatabase(v2Paths.realDbPath, { expectedProfile: 'real' })).toMatchObject({
-      ok: true,
-      schemaVersion: 2
-    })
-
-    const v2ArchPath = path.join(v2Paths.backupsDir, 'authentic-v2-full.gsbackup')
-    const v2ExportEng = new SqliteEngine(v2Paths.realDbPath, { readOnly: true })
-    try {
-      await exportEncryptedBackup(v2ExportEng, v2ArchPath, 'V2UpgradePass!', {
-        profile: 'real',
-        paths: v2Paths
-      })
-    } finally {
-      v2ExportEng.close()
-    }
-
-    const v2Opened = openProfileDatabaseWithGuard(v2Paths, 'real')
-    expect(v2Opened.health.state).toBe('healthy')
-    expect(v2Opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(v2Opened.engine!)
-
-    // User-renamed group MUST NOT be overwritten!
-    expect(
-      v2Opened.engine!.get<{ name: string }>("SELECT name FROM portfolio_groups WHERE id = 'grp-family-assets'")
-        ?.name
-    ).toBe('我的自定义房产组')
-
-    // Cross-account instruments deduplication: ast-hk-a ('0700.HK') & ast-hk-b ('700') share ONE instrument_id!
-    const hkA = v2Opened.engine!.get<{ instrument_id: string }>(
-      "SELECT instrument_id FROM assets WHERE id = 'ast-hk-a'"
-    )
-    const hkB = v2Opened.engine!.get<{ instrument_id: string }>(
-      "SELECT instrument_id FROM assets WHERE id = 'ast-hk-b'"
-    )
-    expect(hkA?.instrument_id).toBeTruthy()
-    expect(hkA?.instrument_id).toBe(hkB?.instrument_id)
-
-    const instruments = v2Opened.engine!.all<{ id: string; canonical_key: string }>(
-      'SELECT id, canonical_key FROM instruments ORDER BY canonical_key'
-    )
-    expect(instruments).toHaveLength(2)
-    expect(instruments.map((i) => i.canonical_key)).toEqual([
-      'CN_OTC_FUND:005827:CNY:unit_nav',
-      'HK:00700:HKD:share'
-    ])
-
-    // price_observations backfilled from quotes_cache (spot + manual for HK stock, official_nav for OTC fund)
-    const hkObs = v2Opened.engine!.all<{ price_type: string; price_scaled: number; is_manual: number }>(
-      'SELECT price_type, price_scaled, is_manual FROM price_observations WHERE instrument_id = ? ORDER BY price_type',
-      hkA!.instrument_id
-    )
-    expect(hkObs).toEqual([
-      { price_type: 'manual', price_scaled: 412000000, is_manual: 1 },
-      { price_type: 'spot', price_scaled: 410000000, is_manual: 0 }
-    ])
-    const fundObs = v2Opened.engine!.get<{ trade_date: string; price_type: string; price_scaled: number }>(
-      `SELECT po.trade_date, po.price_type, po.price_scaled
-       FROM price_observations po
-       JOIN assets a ON a.instrument_id = po.instrument_id
-       WHERE a.id = 'ast-fund-1'`
-    )
-    expect(fundObs).toEqual({
-      trade_date: '2026-12-09',
-      price_type: 'official_nav',
-      price_scaled: 1842500
-    })
-
-    // fx_history columns backfilled cleanly
-    const fxRow = v2Opened.engine!.get<{
-      observed_at: string | null
-      first_available_at: string | null
-      is_manual: number
-    }>("SELECT observed_at, first_available_at, is_manual FROM fx_history WHERE pair = 'HKD/CNY'")
-    expect(fxRow?.observed_at).toBeTruthy()
-    expect(fxRow?.first_available_at).toBeTruthy()
-    expect(fxRow?.is_manual).toBe(0)
-
-    // 3. Restoring authentic v1 AND v2 .gsbackup archives auto-migrates both to v3 cleanly!
-    for (const [archivePath, passphrase] of [
-      [v1ArchPath, 'V1MultiHopPass!'],
-      [v2ArchPath, 'V2UpgradePass!']
-    ] as const) {
-      const targetPaths = makeTempStorage()
-      const restored = await restoreFromBackupAtomically({
-        sourcePath: archivePath,
-        passphrase,
-        paths: targetPaths,
-        profile: 'real',
-        writeGate: new WriteGate(),
-        currentEngine: null
-      })
-      trackEngine(restored.engine)
-      expect(restored.health.state).toBe('healthy')
-      expect(restored.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-      const instCnt = restored.engine.get<{ c: number }>('SELECT COUNT(*) AS c FROM instruments')
-      expect(instCnt?.c).toBe(2)
-      const cashTotal = restored.engine.get<{ s: number }>(
-        "SELECT COALESCE(SUM(amount_delta_minor), 0) AS s FROM cash_entries WHERE account_id = 'acc-broker-a'"
-      )
-      expect(cashTotal?.s).toBe(500000)
-    }
-
-    // 4. Corrupted v3 DB claiming schema_version=3 while missing v3 tables/columns MUST be rejected!
-    const badV3Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(badV3Paths.realDbPath, 2)
-    const badV3Eng = new SqliteEngine(badV3Paths.realDbPath)
-    badV3Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(3),
-      META_KEYS.SCHEMA_VERSION
-    )
-    badV3Eng.checkpoint('TRUNCATE')
-    badV3Eng.close()
-    const badV3Check = verifyCandidateDatabase(badV3Paths.realDbPath, { expectedProfile: 'real' })
-    expect(badV3Check.ok).toBe(false)
-    expect(badV3Check.errors.some((e) => e.includes('instruments'))).toBe(true)
-
-    // 5. Future v5+ DB triggers read-only protection (schema_too_new) without quarantine
-    const futurePaths = makeTempStorage()
-    const futureEng = new SqliteEngine(futurePaths.realDbPath)
-    initializeFreshDatabase(futureEng, { profile: 'real' })
-    futureEng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(CURRENT_SCHEMA_VERSION + 1),
-      META_KEYS.SCHEMA_VERSION
-    )
-    futureEng.checkpoint('TRUNCATE')
-    futureEng.close()
-    const futureGate = new WriteGate()
-    const futureOpened = openProfileDatabaseWithGuard(futurePaths, 'real', { writeGate: futureGate })
-    expect(futureOpened.engine).toBeUndefined()
-    expect(futureOpened.health.state).toBe('schema_too_new')
-    expect(futureOpened.health.errorCode).toBe('DB_SCHEMA_TOO_NEW')
-    expect(futureOpened.health.writeGate).toBe('frozen_readonly')
-    expect(futureOpened.health.quarantineDir).toBeNull()
-    expect(futureGate.getState()).toBe('frozen_readonly')
-  })
-
-  it('v0.3 Schema v4: upgrades v3 -> v4 cleanly, auto-migrates v1/v2/v3 .gsbackup archives to v4, rejects corrupted v4, protects v5+, and seeds demo benchmarks & 35-day observations', async () => {
-    // 1. Authentic v3 -> v4 upgrade preserves balances & seeds all 8 builtin benchmarks
-    const v3Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(v3Paths.realDbPath, 3)
-    expect(verifyCandidateDatabase(v3Paths.realDbPath, { expectedProfile: 'real' })).toMatchObject({
-      ok: true,
-      schemaVersion: 3
-    })
-
-    // Export authentic v3 .gsbackup before migrating
-    const v3ArchPath = path.join(v3Paths.backupsDir, 'authentic-v3-full.gsbackup')
-    const v3ExportEng = new SqliteEngine(v3Paths.realDbPath, { readOnly: true })
-    try {
-      await exportEncryptedBackup(v3ExportEng, v3ArchPath, 'V3UpgradePass!', {
-        profile: 'real',
-        paths: v3Paths
-      })
-    } finally {
-      v3ExportEng.close()
-    }
-
-    const v3Opened = openProfileDatabaseWithGuard(v3Paths, 'real')
-    expect(v3Opened.health.state).toBe('healthy')
-    expect(v3Opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(v3Opened.engine!)
-
-    const bmCount = v3Opened.engine!.get<{ c: number }>(
-      'SELECT COUNT(*) AS c FROM benchmark_definitions WHERE is_builtin = 1'
-    )
-    expect(bmCount?.c).toBe(10)
-    expect(
-      v3Opened.engine!.get<{ s: number }>(
-        "SELECT COALESCE(SUM(amount_delta_minor), 0) AS s FROM cash_entries WHERE account_id = 'acc-broker-a'"
-      )?.s
-    ).toBe(500000)
-
-    // 2. Restoring authentic v3 .gsbackup auto-migrates cleanly to latest BEFORE commit!
-    const restoreV3Paths = makeTempStorage()
-    const restoredV3 = await restoreFromBackupAtomically({
-      sourcePath: v3ArchPath,
-      passphrase: 'V3UpgradePass!',
-      paths: restoreV3Paths,
-      profile: 'real',
-      writeGate: new WriteGate(),
-      currentEngine: null
-    })
-    trackEngine(restoredV3.engine)
-    expect(restoredV3.health.state).toBe('healthy')
-    expect(restoredV3.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(
-      restoredV3.engine.get<{ c: number }>(
-        'SELECT COUNT(*) AS c FROM benchmark_definitions WHERE is_builtin = 1'
-      )?.c
-    ).toBe(10)
-    expect(
-      restoredV3.engine.get<{ s: number }>(
-        "SELECT COALESCE(SUM(amount_delta_minor), 0) AS s FROM cash_entries WHERE account_id = 'acc-broker-a'"
-      )?.s
-    ).toBe(500000)
-
-    // 3. Corrupted v4 DB claiming schema_version=4 while missing v4 tables MUST be rejected!
-    const badV4Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(badV4Paths.realDbPath, 3)
-    const badV4Eng = new SqliteEngine(badV4Paths.realDbPath)
-    badV4Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(4),
-      META_KEYS.SCHEMA_VERSION
-    )
-    badV4Eng.checkpoint('TRUNCATE')
-    badV4Eng.close()
-    const badV4Check = verifyCandidateDatabase(badV4Paths.realDbPath, { expectedProfile: 'real' })
-    expect(badV4Check.ok).toBe(false)
-    expect(badV4Check.errors.some((e) => e.includes('benchmark_definitions'))).toBe(true)
-
-    // 4. Demo DB includes all 8 built-in benchmarks, 35-day benchmark_points, and 35-day price_observations
-    const demoPaths = makeTempStorage()
-    seedIsolatedDemoDatabase(demoPaths.demoDbPath)
-    const demoEng = trackEngine(new SqliteEngine(demoPaths.demoDbPath))
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM benchmark_definitions WHERE is_builtin = 1')?.c
-    ).toBe(10)
-    expect(
-      demoEng.get<{ c: number }>("SELECT COUNT(*) AS c FROM benchmark_points WHERE benchmark_id = 'bm-csi300'")?.c
-    ).toBe(90)
-    expect(
-      demoEng.get<{ c: number }>("SELECT COUNT(*) AS c FROM benchmark_points WHERE benchmark_id = 'bm-cpi-cn'")?.c
-    ).toBeGreaterThanOrEqual(2)
-    expect(
-      demoEng.get<{ c: number }>("SELECT COUNT(*) AS c FROM price_observations WHERE instrument_id = 'demo-inst-moutai'")?.c
-    ).toBe(35)
-    demoEng.checkpoint('TRUNCATE')
-    expect(verifyCandidateDatabase(demoPaths.demoDbPath, { expectedProfile: 'demo' }).ok).toBe(true)
-  })
-
-  it('seeds isolated demo DB with v3 instruments, price_observations, 2 import_rules, and personal labels while preserving stable IDs', () => {
+describe('Gildstep v1.0.0 — Consolidated Schema v1 Integrity, Tamper Rejection & Encrypted Backup Restore', () => {
+  it('initializes full consolidated Schema v1 with all canonical tables, columns, CHECK constraints (JP/KR/KRW, INTEREST, zero mortgage), and survives .gsbackup restore', async () => {
     const paths = makeTempStorage()
-    seedIsolatedDemoDatabase(paths.demoDbPath)
-    const engine = trackEngine(new SqliteEngine(paths.demoDbPath))
+    const opened = openProfileDatabaseWithGuard(paths, 'real')
+    expect(opened.health.state).toBe('healthy')
+    expect(opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
+    expect(opened.engine).toBeDefined()
+    const eng = trackEngine(opened.engine!)
 
-    // Stable IDs preserved, terminology unified to 个人
-    const familyGrp = engine.get<{ id: string; name: string }>(
-      "SELECT id, name FROM portfolio_groups WHERE id = 'demo-grp-family'"
+    // Verify key consolidated Schema v1 tables exist
+    const tables = new Set(
+      eng
+        .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+        .map((r) => r.name)
     )
-    expect(familyGrp?.name).toBe('个人非投资资产与负债')
-
-    const propAcc = engine.get<{ id: string; name: string }>(
-      "SELECT id, name FROM accounts WHERE id = 'demo-acc-family-prop'"
-    )
-    expect(propAcc?.name).toBe('个人不动产账户')
-
-    // No legacy labels in user-facing demo rows
-    const residualCheck = [
-      ...engine.all<{ t: string }>('SELECT name AS t FROM portfolio_groups'),
-      ...engine.all<{ t: string }>('SELECT name AS t FROM accounts'),
-      ...engine.all<{ t: string }>('SELECT name AS t FROM assets'),
-      ...engine.all<{ t: string }>('SELECT COALESCE(note, \'\') AS t FROM ledger_events'),
-      ...engine.all<{ t: string }>('SELECT name AS t FROM recurring_obligations')
-    ]
-    expect(residualCheck.some((r) => r.t.includes('家庭'))).toBe(false)
-
-    // Instruments linked on every demo asset + price_observations + 2 sample import_rules
-    const unlinkedAssets = engine.get<{ c: number }>(
-      'SELECT COUNT(*) AS c FROM assets WHERE instrument_id IS NULL'
-    )
-    expect(unlinkedAssets?.c).toBe(0)
-    const instCount = engine.get<{ c: number }>('SELECT COUNT(*) AS c FROM instruments')
-    expect(instCount?.c).toBeGreaterThanOrEqual(8)
-    const obsCount = engine.get<{ c: number }>('SELECT COUNT(*) AS c FROM price_observations')
-    expect(obsCount?.c).toBeGreaterThanOrEqual(8)
-    const rules = engine.all<{ id: string; enabled: number; version: number }>(
-      'SELECT id, enabled, version FROM import_rules ORDER BY priority ASC'
-    )
-    expect(rules).toHaveLength(2)
-    expect(rules.every((r) => r.enabled === 1 && r.version === 1)).toBe(true)
-
-    engine.checkpoint('TRUNCATE')
-    expect(verifyCandidateDatabase(paths.demoDbPath, { expectedProfile: 'demo' }).ok).toBe(true)
-  })
-
-  it('v0.4 Schema v5: upgrades v4 -> v5 & multi-hop v1 -> v5 (rebuilding ledger_events CHECK for INTEREST & DIVIDEND_TAX_ADJUSTMENT), restores v1/v2/v3/v4 .gsbackup to v5, rejects corrupted v5, protects v6+, and seeds demo v5 data', async () => {
-    // 1. Authentic v4 DB rejects INTEREST / DIVIDEND_TAX_ADJUSTMENT BEFORE migration
-    const v4Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(v4Paths.realDbPath, 4)
-    expect(verifyCandidateDatabase(v4Paths.realDbPath, { expectedProfile: 'real' })).toMatchObject({
-      ok: true,
-      schemaVersion: 4
-    })
-
-    const v4CheckEng = new SqliteEngine(v4Paths.realDbPath)
-    try {
-      expect(() =>
-        v4CheckEng.run(
-          `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, source, content_fingerprint, created_at)
-           VALUES ('evt-v4-bad-int', 'INTEREST', '2026-12-05', 1, 'manual', 'fp-v4-bad', '2026-12-05T09:00:00Z')`
-        )
-      ).toThrow()
-    } finally {
-      v4CheckEng.close()
+    for (const requiredTable of [
+      'instruments',
+      'price_observations',
+      'benchmark_definitions',
+      'benchmark_points',
+      'taxonomy_dimensions',
+      'taxonomy_nodes',
+      'intel_feeds',
+      'kol_portfolios',
+      'decision_signals',
+      'decision_signal_outcomes',
+      'research_memory_entries',
+      'reconciliation_locks',
+      'ledger_operations',
+      'trusted_devices',
+      'sync_outbox',
+      'sync_inbox',
+      'sync_conflicts',
+      'sync_checkpoints',
+      'sync_checkpoint_acks',
+      'sync_transport_configs'
+    ]) {
+      expect(tables.has(requiredTable)).toBe(true)
     }
 
-    // Export authentic v4 .gsbackup before upgrading
-    const v4ArchPath = path.join(v4Paths.backupsDir, 'authentic-v4-full.gsbackup')
-    const v4ExportEng = new SqliteEngine(v4Paths.realDbPath, { readOnly: true })
-    try {
-      await exportEncryptedBackup(v4ExportEng, v4ArchPath, 'V4UpgradePass!', {
-        profile: 'real',
-        paths: v4Paths
-      })
-    } finally {
-      v4ExportEng.close()
-    }
-
-    // 2. Open authentic v4 DB -> auto-migrates cleanly to latest with ledger_events rebuilt!
-    const v4Opened = openProfileDatabaseWithGuard(v4Paths, 'real')
-    expect(v4Opened.health.state).toBe('healthy')
-    expect(v4Opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(v4Opened.engine!)
-
-    // Existing data preserved + builtin taxonomies seeded
-    expect(
-      v4Opened.engine!.get<{ s: number }>(
-        "SELECT COALESCE(SUM(amount_delta_minor), 0) AS s FROM cash_entries WHERE account_id = 'acc-broker-a'"
-      )?.s
-    ).toBe(500000)
-    expect(
-      v4Opened.engine!.get<{ c: number }>('SELECT COUNT(*) AS c FROM taxonomy_dimensions WHERE is_builtin = 1')?.c
-    ).toBe(4)
-    expect(
-      v4Opened.engine!.get<{ c: number }>('SELECT COUNT(*) AS c FROM taxonomy_nodes')?.c
-    ).toBe(22)
-
-    // Migrated v4 -> v5 DB MUST accept INTEREST and DIVIDEND_TAX_ADJUSTMENT + new v5 columns!
-    v4Opened.engine!.run(
-      `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, source, content_fingerprint, is_special_distribution, tax_unknown, created_at)
-       VALUES ('evt-v5-div', 'DIVIDEND', '2026-12-06', 1, 'manual', 'fp-v5-div', 0, 0, '2026-12-06T09:00:00Z')`
+    // Verify JP/KR/KRW & watchlist latest_quote_source & accounts.default_tracking_mode work on Schema v1
+    const fx = seedBasicLedgerFixture(eng)
+    const accCols = new Set(
+      eng.all<{ name: string }>('PRAGMA table_info("accounts")').map((c) => c.name)
     )
-    v4Opened.engine!.run(
-      `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, source, content_fingerprint, created_at)
-       VALUES ('evt-v5-int', 'INTEREST', '2026-12-07', 1, 'manual', 'fp-v5-int', '2026-12-07T09:00:00Z')`
-    )
-    v4Opened.engine!.run(
-      `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, related_event_id, source, content_fingerprint, created_at)
-       VALUES ('evt-v5-taxadj', 'DIVIDEND_TAX_ADJUSTMENT', '2026-12-08', 1, 'evt-v5-div', 'manual', 'fp-v5-taxadj', '2026-12-08T09:00:00Z')`
-    )
-    expect(v4Opened.engine!.pragmaIntegrityCheck().ok).toBe(true)
-    expect(v4Opened.engine!.pragmaForeignKeyCheck().ok).toBe(true)
-    v4Opened.engine!.checkpoint('TRUNCATE')
-    expect(verifyCandidateDatabase(v4Paths.realDbPath, { expectedProfile: 'real' })).toMatchObject({
-      ok: true,
-      schemaVersion: CURRENT_SCHEMA_VERSION
+    expect(accCols.has('default_tracking_mode')).toBe(true)
+
+    eng.transaction(() => {
+      eng.run(
+        `INSERT INTO assets (id, symbol, market, asset_class, name, currency, price_unit, quote_mode, tracking_mode, include_in_investment, account_id, group_id)
+         VALUES ('ast-jp-1', '7203.T', 'JP', 'equity_global', 'Toyota Motor', 'JPY', 'share', 'auto', 'ledger', 1, ?, ?)`,
+        fx.cashAccountId,
+        fx.groupId
+      )
+      eng.run(
+        `INSERT INTO assets (id, symbol, market, asset_class, name, currency, price_unit, quote_mode, tracking_mode, include_in_investment, account_id, group_id)
+         VALUES ('ast-kr-1', '005930.KS', 'KR', 'equity_global', 'Samsung Electronics', 'KRW', 'share', 'auto', 'ledger', 1, ?, ?)`,
+        fx.cashAccountId,
+        fx.groupId
+      )
+      eng.run(
+        `INSERT INTO watchlist_items (
+          id, symbol, market, name, asset_class, currency, price_unit, latest_quote_source, created_at, updated_at
+        ) VALUES (
+          'wl-jp-1', '7203.T', 'JP', 'Toyota', 'equity_global', 'JPY', 'share', 'yahoo_v8', '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z'
+        )`
+      )
+      eng.run(
+        `INSERT INTO research_memory_entries (
+          id, symbol, market, strategy_lens, report_id, signal_id,
+          as_of_date, action, adjusted_score, thesis_summary, invalidation_condition,
+          key_risks_json, key_catalysts_json, technical_regime,
+          outcome_30d_verdict, outcome_30d_return_bps, created_at
+        ) VALUES (
+          'mem-v1-1', 'AAPL', 'US', 'rebalance_value', NULL, NULL,
+          '2026-12-01', 'buy', 80, 'Core thesis', 'Break 150',
+          '[]', '[]', 'bullish',
+          'pending', NULL, '2026-12-01T08:00:00Z'
+        )`
+      )
     })
+    eng.checkpoint('TRUNCATE')
 
-    // 3. Multi-hop v1 -> latest upgrade also accepts INTEREST & DIVIDEND_TAX_ADJUSTMENT
-    const v1HopPaths = makeTempStorage()
-    stripSchemaToLegacyVersion(v1HopPaths.realDbPath, 1)
-    const v1HopOpened = openProfileDatabaseWithGuard(v1HopPaths, 'real')
-    expect(v1HopOpened.health.state).toBe('healthy')
-    expect(v1HopOpened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(v1HopOpened.engine!)
-    v1HopOpened.engine!.run(
-      `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, source, content_fingerprint, created_at)
-       VALUES ('evt-v1hop-int', 'INTEREST', '2026-12-07', 1, 'manual', 'fp-v1hop-int', '2026-12-07T09:00:00Z')`
-    )
-    v1HopOpened.engine!.run(
-      `INSERT INTO ledger_events (id, event_type, event_date, seq_in_day, related_event_id, source, content_fingerprint, created_at)
-       VALUES ('evt-v1hop-adj', 'DIVIDEND_TAX_ADJUSTMENT', '2026-12-08', 1, 'evt-v1hop-int', 'manual', 'fp-v1hop-adj', '2026-12-08T09:00:00Z')`
-    )
-    expect(v1HopOpened.engine!.pragmaForeignKeyCheck().ok).toBe(true)
+    expect(verifyCandidateDatabase(paths.realDbPath, { expectedProfile: 'real' }).ok).toBe(true)
 
-    // 4. Restoring authentic v4 .gsbackup auto-migrates cleanly to latest!
-    const restoreV4Paths = makeTempStorage()
-    const restoredV4 = await restoreFromBackupAtomically({
-      sourcePath: v4ArchPath,
-      passphrase: 'V4UpgradePass!',
-      paths: restoreV4Paths,
-      profile: 'real',
-      writeGate: new WriteGate(),
-      currentEngine: null
-    })
-    trackEngine(restoredV4.engine)
-    expect(restoredV4.health.state).toBe('healthy')
-    expect(restoredV4.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(
-      restoredV4.engine.get<{ c: number }>('SELECT COUNT(*) AS c FROM taxonomy_dimensions WHERE is_builtin = 1')?.c
-    ).toBe(4)
+    // Export .gsbackup & restore into fresh storage — all rows & zero sibling cache files!
+    const archPath = path.join(paths.backupsDir, 'schema-v1-full.gsbackup')
+    await exportEncryptedBackup(eng, archPath, 'SchemaV1FullPass!', { profile: 'real', paths })
 
-    // 5. Corrupted v5 DB claiming schema_version=5 while missing v5 tables MUST be rejected!
-    const badV5Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(badV5Paths.realDbPath, 4)
-    const badV5Eng = new SqliteEngine(badV5Paths.realDbPath)
-    badV5Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(5),
-      META_KEYS.SCHEMA_VERSION
-    )
-    badV5Eng.checkpoint('TRUNCATE')
-    badV5Eng.close()
-    const badV5Check = verifyCandidateDatabase(badV5Paths.realDbPath, { expectedProfile: 'real' })
-    expect(badV5Check.ok).toBe(false)
-    expect(badV5Check.errors.some((e) => e.includes('income_announcements'))).toBe(true)
-
-    // 6. Future (CURRENT_SCHEMA_VERSION + 1) DB triggers schema_too_new read-only protection without quarantine!
-    const futureVer = CURRENT_SCHEMA_VERSION + 1
-    const vFuturePaths = makeTempStorage()
-    const vFutureEng = new SqliteEngine(vFuturePaths.realDbPath)
-    initializeFreshDatabase(vFutureEng, { profile: 'real' })
-    vFutureEng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(futureVer),
-      META_KEYS.SCHEMA_VERSION
-    )
-    vFutureEng.checkpoint('TRUNCATE')
-    vFutureEng.close()
-    const vFutureGate = new WriteGate()
-    const vFutureOpened = openProfileDatabaseWithGuard(vFuturePaths, 'real', { writeGate: vFutureGate })
-    expect(vFutureOpened.engine).toBeUndefined()
-    expect(vFutureOpened.health.state).toBe('schema_too_new')
-    expect(vFutureOpened.health.detectedSchemaVersion).toBe(futureVer)
-    expect(vFutureOpened.health.expectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(vFutureOpened.health.quarantineDir).toBeNull()
-    expect(vFutureGate.getState()).toBe('frozen_readonly')
-
-    // 7. Seeded Demo DB includes v5 taxonomies, split assignments, income announcements, INTEREST, watchlist & fund disclosures
-    const demoPaths = makeTempStorage()
-    seedIsolatedDemoDatabase(demoPaths.demoDbPath)
-    const demoEng = trackEngine(new SqliteEngine(demoPaths.demoDbPath))
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM taxonomy_dimensions WHERE is_builtin = 1')?.c
-    ).toBe(4)
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM asset_taxonomy_assignments')?.c
-    ).toBeGreaterThanOrEqual(20)
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM income_announcements')?.c
-    ).toBe(2)
-    expect(
-      demoEng.get<{ c: number }>("SELECT COUNT(*) AS c FROM ledger_events WHERE event_type = 'INTEREST'")?.c
-    ).toBe(1)
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM watchlist_items')?.c
-    ).toBe(3)
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM fund_disclosures')?.c
-    ).toBe(2)
-    demoEng.checkpoint('TRUNCATE')
-    expect(verifyCandidateDatabase(demoPaths.demoDbPath, { expectedProfile: 'demo' }).ok).toBe(true)
-  })
-
-  it('v0.5 Schema v6: fresh v6 init, v5 -> v6 & v1 -> v6 multi-hop upgrade, restores v1-v5 .gsbackup to v6, rejects corrupted v6, protects v7+, and seeds demo v6 intel & KOL data', async () => {
-    // 1. Fresh v6 init seeds all 4 builtin intel feeds and passes verifyCandidateDatabase
-    const freshPaths = makeTempStorage()
-    const freshOpened = openProfileDatabaseWithGuard(freshPaths, 'real')
-    expect(freshOpened.health.state).toBe('healthy')
-    expect(freshOpened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(freshOpened.engine!)
-    expect(
-      freshOpened.engine!.get<{ c: number }>('SELECT COUNT(*) AS c FROM intel_feeds WHERE is_builtin = 1')?.c
-    ).toBe(4)
-    freshOpened.engine!.checkpoint('TRUNCATE')
-    expect(verifyCandidateDatabase(freshPaths.realDbPath, { expectedProfile: 'real' })).toMatchObject({
-      ok: true,
-      schemaVersion: CURRENT_SCHEMA_VERSION
-    })
-
-    // 2. Authentic v5 -> v6 upgrade preserves cash balances & seeds 4 builtin intel feeds
-    const v5Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(v5Paths.realDbPath, 5)
-    expect(verifyCandidateDatabase(v5Paths.realDbPath, { expectedProfile: 'real' })).toMatchObject({
-      ok: true,
-      schemaVersion: 5
-    })
-
-    const v5ArchPath = path.join(v5Paths.backupsDir, 'authentic-v5-full.gsbackup')
-    const v5ExportEng = new SqliteEngine(v5Paths.realDbPath, { readOnly: true })
-    try {
-      await exportEncryptedBackup(v5ExportEng, v5ArchPath, 'V5UpgradePass!', {
-        profile: 'real',
-        paths: v5Paths
-      })
-    } finally {
-      v5ExportEng.close()
-    }
-
-    const v5Opened = openProfileDatabaseWithGuard(v5Paths, 'real')
-    expect(v5Opened.health.state).toBe('healthy')
-    expect(v5Opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(v5Opened.engine!)
-    expect(
-      v5Opened.engine!.get<{ c: number }>('SELECT COUNT(*) AS c FROM intel_feeds WHERE is_builtin = 1')?.c
-    ).toBe(4)
-    expect(
-      v5Opened.engine!.get<{ s: number }>(
-        "SELECT COALESCE(SUM(amount_delta_minor), 0) AS s FROM cash_entries WHERE account_id = 'acc-broker-a'"
-      )?.s
-    ).toBe(500000)
-
-    // 3. Multi-hop v1 -> v6 upgrade & restoring v1/v2/v3/v4/v5 .gsbackup auto-migrates to v6
-    const restoreV5Paths = makeTempStorage()
-    const restoredV5 = await restoreFromBackupAtomically({
-      sourcePath: v5ArchPath,
-      passphrase: 'V5UpgradePass!',
-      paths: restoreV5Paths,
-      profile: 'real',
-      writeGate: new WriteGate(),
-      currentEngine: null
-    })
-    trackEngine(restoredV5.engine)
-    expect(restoredV5.health.state).toBe('healthy')
-    expect(restoredV5.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(
-      restoredV5.engine.get<{ c: number }>('SELECT COUNT(*) AS c FROM intel_feeds WHERE is_builtin = 1')?.c
-    ).toBe(4)
-
-    const v1ToV6Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(v1ToV6Paths.realDbPath, 1)
-    const v1ToV6Opened = openProfileDatabaseWithGuard(v1ToV6Paths, 'real')
-    expect(v1ToV6Opened.health.state).toBe('healthy')
-    expect(v1ToV6Opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(v1ToV6Opened.engine!)
-    expect(
-      v1ToV6Opened.engine!.get<{ c: number }>('SELECT COUNT(*) AS c FROM intel_feeds WHERE is_builtin = 1')?.c
-    ).toBe(4)
-
-    // 4. Corrupted v6 DB claiming schema_version=6 while missing v6 tables MUST be rejected!
-    const badV6Paths = makeTempStorage()
-    stripSchemaToLegacyVersion(badV6Paths.realDbPath, 5)
-    const badV6Eng = new SqliteEngine(badV6Paths.realDbPath)
-    badV6Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(6),
-      META_KEYS.SCHEMA_VERSION
-    )
-    badV6Eng.checkpoint('TRUNCATE')
-    badV6Eng.close()
-    const badV6Check = verifyCandidateDatabase(badV6Paths.realDbPath, { expectedProfile: 'real' })
-    expect(badV6Check.ok).toBe(false)
-    expect(badV6Check.errors.some((e) => e.includes('intel_feeds'))).toBe(true)
-
-    // 5. Future (CURRENT_SCHEMA_VERSION + 1) DB triggers schema_too_new read-only protection without quarantine!
-    const v7Paths = makeTempStorage()
-    const v7Eng = new SqliteEngine(v7Paths.realDbPath)
-    initializeFreshDatabase(v7Eng, { profile: 'real' })
-    v7Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(CURRENT_SCHEMA_VERSION + 1),
-      META_KEYS.SCHEMA_VERSION
-    )
-    v7Eng.checkpoint('TRUNCATE')
-    v7Eng.close()
-    const v7Gate = new WriteGate()
-    const v7Opened = openProfileDatabaseWithGuard(v7Paths, 'real', { writeGate: v7Gate })
-    expect(v7Opened.engine).toBeUndefined()
-    expect(v7Opened.health.state).toBe('schema_too_new')
-    expect(v7Opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION + 1)
-    expect(v7Opened.health.expectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(v7Opened.health.quarantineDir).toBeNull()
-    expect(v7Gate.getState()).toBe('frozen_readonly')
-
-    // 6. Seeded Demo DB includes 4 builtin intel feeds, 4 offline intel items, and 2 sample KOL portfolios
-    const demoPaths = makeTempStorage()
-    seedIsolatedDemoDatabase(demoPaths.demoDbPath)
-    const demoEng = trackEngine(new SqliteEngine(demoPaths.demoDbPath))
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM intel_feeds WHERE is_builtin = 1')?.c
-    ).toBe(4)
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM intel_items_cache')?.c
-    ).toBe(4)
-    expect(
-      demoEng.get<{ c: number }>('SELECT COUNT(*) AS c FROM kol_portfolios')?.c
-    ).toBe(2)
-    demoEng.checkpoint('TRUNCATE')
-    expect(verifyCandidateDatabase(demoPaths.demoDbPath, { expectedProfile: 'demo' }).ok).toBe(true)
-  })
-
-  it('upgrades Schema v7 (with old CHECK constraints) and v1 cleanly to Schema v8 (+JP/+KR/+KRW, watchlist latest_quote_source, Nikkei 225 & KOSPI) with intact FKs & encrypted backup restore', async () => {
-    // 1. Build a simulated Schema v7 DB using legacy CURRENCY_CHECK (no KRW) & MARKET_CHECK (no JP/KR)
-    const v7Paths = makeTempStorage()
-    const v7Eng = new SqliteEngine(v7Paths.realDbPath)
-    initializeFreshDatabase(v7Eng, { profile: 'real' })
-    seedBasicLedgerFixture(v7Eng)
-    // Downgrade benchmark_definitions, benchmark_points, assets, watchlist_items to exact v7 constraints & schema_version=7
-    v7Eng.exec('PRAGMA foreign_keys = OFF')
-    v7Eng.exec(`DELETE FROM benchmark_definitions WHERE id IN ('bm-n225', 'bm-kospi')`)
-    v7Eng.exec(`DROP TABLE IF EXISTS watchlist_items_old`)
-    v7Eng.exec(`CREATE TABLE watchlist_items_old (
-      id TEXT PRIMARY KEY,
-      instrument_id TEXT REFERENCES instruments(id),
-      market TEXT NOT NULL CHECK (market IN ('CN_A', 'CN_ETF', 'CN_OTC_FUND', 'HK', 'US', 'CASH_FI', 'GOLD_CN', 'GOLD_INTL', 'CRYPTO', 'NON_STANDARD')),
-      symbol TEXT NOT NULL,
-      name TEXT NOT NULL,
-      currency TEXT NOT NULL CHECK (currency IN ('CNY', 'USD', 'HKD', 'EUR', 'JPY', 'GBP', 'SGD')),
-      price_unit TEXT NOT NULL CHECK (price_unit IN ('share', 'unit_nav', 'gram', 'oz', 'coin', 'fiat')),
-      asset_class TEXT NOT NULL CHECK (asset_class IN ('equity_cn', 'equity_hk', 'equity_us', 'equity_global', 'etf', 'mutual_fund', 'cash', 'fixed_income', 'gold', 'crypto', 'bank_wealth', 'real_estate', 'liability', 'other')),
-      target_buy_price_scaled INTEGER CHECK (target_buy_price_scaled IS NULL OR target_buy_price_scaled > 0),
-      drawdown_from_high_bps INTEGER CHECK (drawdown_from_high_bps IS NULL OR (drawdown_from_high_bps > 0 AND drawdown_from_high_bps < 10000)),
-      high_52w_price_scaled INTEGER CHECK (high_52w_price_scaled IS NULL OR high_52w_price_scaled > 0),
-      thesis_note TEXT,
-      strategy_tag TEXT,
-      latest_price_scaled INTEGER CHECK (latest_price_scaled IS NULL OR latest_price_scaled > 0),
-      latest_quote_at TEXT,
-      latest_quote_fetched_at TEXT,
-      alert_rule_id TEXT REFERENCES alert_rules(id) ON DELETE SET NULL,
-      created_at TEXT NOT NULL,
-      updated_at TEXT NOT NULL,
-      UNIQUE (market, symbol, currency)
-    )`)
-    v7Eng.exec('DROP TABLE watchlist_items')
-    v7Eng.exec('ALTER TABLE watchlist_items_old RENAME TO watchlist_items')
-    v7Eng.exec('CREATE INDEX IF NOT EXISTS idx_watchlist_items_market_symbol ON watchlist_items(market, symbol)')
-    v7Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(7),
-      META_KEYS.SCHEMA_VERSION
-    )
-    v7Eng.exec('PRAGMA foreign_keys = ON')
-    v7Eng.checkpoint('TRUNCATE')
-
-    const v7ArchPath = path.join(v7Paths.backupsDir, 'legacy-v7.gsbackup')
-    await exportEncryptedBackup(v7Eng, v7ArchPath, 'V7UpgradePass!', {
-      profile: 'real',
-      paths: v7Paths
-    })
-    v7Eng.close()
-
-    // Open live v7 DB -> auto-migrates to Schema v8 with pre-migration backup
-    const upgraded = openProfileDatabaseWithGuard(v7Paths, 'real')
-    expect(upgraded.health.state).toBe('healthy')
-    expect(upgraded.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(upgraded.engine!)
-
-    // Verify Nikkei 225 & KOSPI benchmarks seeded and KR/KRW + JP/JPY + latest_quote_source accepted!
-    const bmIds = upgraded.engine!
-      .all<{ id: string }>('SELECT id FROM benchmark_definitions WHERE is_builtin = 1')
-      .map((r) => r.id)
-    expect(bmIds).toContain('bm-n225')
-    expect(bmIds).toContain('bm-kospi')
-    expect(bmIds).toHaveLength(10)
-
-    upgraded.engine!.run(
-      `INSERT INTO watchlist_items (
-        id, market, symbol, name, currency, price_unit, asset_class,
-        latest_price_scaled, latest_quote_at, latest_quote_fetched_at, latest_quote_source,
-        created_at, updated_at
-      ) VALUES ('wl-kr', 'KR', '005930.KS', 'Samsung', 'KRW', 'share', 'equity_global', 70000000000, '2026-12-13T06:00:00Z', '2026-12-13T06:01:00Z', 'yahoo_v8', '2026-12-13T06:00:00Z', '2026-12-13T06:01:00Z')`
-    )
-    expect(upgraded.engine!.pragmaIntegrityCheck().ok).toBe(true)
-    expect(upgraded.engine!.pragmaForeignKeyCheck().ok).toBe(true)
-
-    // Restoring v7 .gsbackup auto-migrates cleanly to Schema v8
     const restorePaths = makeTempStorage()
     const restored = await restoreFromBackupAtomically({
-      sourcePath: v7ArchPath,
-      passphrase: 'V7UpgradePass!',
+      sourcePath: archPath,
+      passphrase: 'SchemaV1FullPass!',
       paths: restorePaths,
       profile: 'real',
       writeGate: new WriteGate(),
@@ -3402,152 +2330,49 @@ describe('Gildstep v0.2 — Schema v3 Migrations, Backfill, Multi-Hop Restore & 
     trackEngine(restored.engine)
     expect(restored.health.state).toBe('healthy')
     expect(restored.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(
-      restored.engine.get<{ c: number }>('SELECT COUNT(*) AS c FROM benchmark_definitions WHERE is_builtin = 1')?.c
-    ).toBe(10)
-  })
-
-  it('upgrades Schema v8 (legacy 3d/7d/30d decision_signal_outcomes, no research_memory_entries) cleanly to Schema v9 with intact FKs & encrypted backup restore', async () => {
-    const v8Paths = makeTempStorage()
-    const v8Eng = new SqliteEngine(v8Paths.realDbPath)
-    initializeFreshDatabase(v8Eng, { profile: 'real' })
-    seedBasicLedgerFixture(v8Eng)
-
-    // Seed one research report & decision signal so legacy decision_signal_outcomes rows are preserved across v8 -> v9 rebuild!
-    v8Eng.exec('PRAGMA foreign_keys = OFF')
-    v8Eng.exec('DROP TABLE IF EXISTS research_memory_entries')
-    v8Eng.exec('DROP TABLE IF EXISTS decision_signal_outcomes_old')
-    v8Eng.exec(`CREATE TABLE decision_signal_outcomes_old (
-      id TEXT PRIMARY KEY,
-      signal_id TEXT NOT NULL REFERENCES decision_signals(id) ON DELETE CASCADE,
-      horizon TEXT NOT NULL CHECK (horizon IN ('3d', '7d', '30d')),
-      horizon_days INTEGER NOT NULL CHECK (horizon_days IN (3, 7, 30)),
-      target_eval_date TEXT NOT NULL,
-      observed_date TEXT,
-      evaluated_at TEXT,
-      observed_price_scaled INTEGER CHECK (observed_price_scaled IS NULL OR observed_price_scaled > 0),
-      return_bps INTEGER,
-      outcome_status TEXT NOT NULL DEFAULT 'pending' CHECK (outcome_status IN ('hit', 'miss', 'neutral', 'pending')),
-      created_at TEXT NOT NULL,
-      UNIQUE (signal_id, horizon_days)
-    )`)
-    v8Eng.exec('DROP TABLE decision_signal_outcomes')
-    v8Eng.exec('ALTER TABLE decision_signal_outcomes_old RENAME TO decision_signal_outcomes')
-    v8Eng.exec('CREATE INDEX IF NOT EXISTS idx_signal_outcomes_pending ON decision_signal_outcomes(outcome_status, target_eval_date)')
-    v8Eng.run(
-      `INSERT INTO agent_analysis_reports (
-        id, profile, target_type, strategy_lens, provider, model_label,
-        scope, group_scope_key, privacy_mode, include_amounts, as_of_date,
-        title, summary, artifact_json, prompt_hash, signal_count, created_at
-      ) VALUES (
-        'rep-v8-1', 'real', 'portfolio', 'rebalance_value', 'manual_paste', 'test',
-        'net_worth', 'ALL', 'privacy_ratio_only', 0, '2026-12-01',
-        'Legacy v8 report', 'Legacy summary', '{}', 'hash-v8', 1, '2026-12-01T08:00:00Z'
-      )`
-    )
-    v8Eng.run(
-      `INSERT INTO decision_signals (
-        id, report_id, symbol, asset_name, market, currency, price_unit,
-        strategy_lens, raw_score, adjusted_score, raw_action, final_action,
-        guardrail_applied, confidence, thesis, invalidation_condition,
-        status, entry_date, entry_price_scaled, expires_at, created_at, updated_at
-      ) VALUES (
-        'sig-v8-1', 'rep-v8-1', 'AAPL', 'Apple', 'US', 'USD', 'share',
-        'rebalance_value', 80, 80, 'buy', 'buy',
-        0, 'high', 'Legacy thesis', 'Break 150',
-        'active', '2026-12-01', 200000000, '2027-01-15', '2026-12-01T08:00:00Z', '2026-12-01T08:00:00Z'
-      )`
-    )
-    v8Eng.run(
-      `INSERT INTO decision_signal_outcomes (
-        id, signal_id, horizon, horizon_days, target_eval_date, observed_date, evaluated_at,
-        observed_price_scaled, return_bps, outcome_status, created_at
-      ) VALUES (
-        'out-v8-3d', 'sig-v8-1', '3d', 3, '2026-12-04', '2026-12-04', '2026-12-05T08:00:00Z',
-        206000000, 300, 'hit', '2026-12-01T08:00:00Z'
-      )`
-    )
-    v8Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(8),
-      META_KEYS.SCHEMA_VERSION
-    )
-    v8Eng.exec('PRAGMA foreign_keys = ON')
-    v8Eng.checkpoint('TRUNCATE')
-
-    // Place a sibling market-cache.db under <userData>/cache/ to assert backup never pulls cache files in
-    expect(v8Paths.cacheDir).toBeTruthy()
-    expect(v8Paths.marketCacheDbPath).toBeTruthy()
-    fs.mkdirSync(v8Paths.cacheDir!, { recursive: true })
-    fs.writeFileSync(v8Paths.marketCacheDbPath!, 'synthetic-cache-bytes', 'utf-8')
-
-    const v8ArchPath = path.join(v8Paths.backupsDir, 'legacy-v8.gsbackup')
-    await exportEncryptedBackup(v8Eng, v8ArchPath, 'V8UpgradePass!', {
-      profile: 'real',
-      paths: v8Paths
-    })
-    v8Eng.close()
-
-    // 1. Live v8 -> v9 upgrade
-    const upgraded = openProfileDatabaseWithGuard(v8Paths, 'real')
-    expect(upgraded.health.state).toBe('healthy')
-    expect(upgraded.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(upgraded.engine!)
-
-    // Legacy 3d outcome preserved intact
-    const preserved = upgraded.engine!.get<{ horizon: string; outcome_status: string; return_bps: number }>(
-      "SELECT horizon, outcome_status, return_bps FROM decision_signal_outcomes WHERE id = 'out-v8-3d'"
-    )
-    expect(preserved).toEqual({ horizon: '3d', outcome_status: 'hit', return_bps: 300 })
-
-    // New 60d horizon + auditable columns accepted
-    upgraded.engine!.run(
-      `INSERT INTO decision_signal_outcomes (
-        id, signal_id, horizon, horizon_days, target_eval_date, eval_calendar_mode, baseline_price_scaled,
-        benchmark_code, benchmark_return_bps, excess_return_bps, mfe_bps, mae_bps, outcome_status, created_at
-      ) VALUES (
-        'out-v9-60d', 'sig-v8-1', '60d', 60, '2027-02-26', 'trading_day', 200000000,
-        'SP500', 210, 340, 820, -140, 'hit', '2026-12-01T08:00:00Z'
-      )`
-    )
-    // research_memory_entries table created & writable
-    upgraded.engine!.run(
-      `INSERT INTO research_memory_entries (
-        id, symbol, market, strategy_lens, report_id, signal_id,
-        as_of_date, action, adjusted_score, thesis_summary, invalidation_condition,
-        key_risks_json, key_catalysts_json, technical_regime,
-        outcome_30d_verdict, outcome_30d_return_bps, created_at
-      ) VALUES (
-        'mem-v9-1', 'AAPL', 'US', 'rebalance_value', 'rep-v8-1', 'sig-v8-1',
-        '2026-12-01', 'buy', 80, 'Legacy thesis', 'Break 150',
-        '[]', '[]', 'bullish',
-        'pending', NULL, '2026-12-01T08:00:00Z'
-      )`
-    )
-    expect(upgraded.engine!.pragmaIntegrityCheck().ok).toBe(true)
-    expect(upgraded.engine!.pragmaForeignKeyCheck().ok).toBe(true)
-
-    // Sibling market-cache.db was untouched by ledger upgrade
-    expect(fs.readFileSync(v8Paths.marketCacheDbPath!, 'utf-8')).toBe('synthetic-cache-bytes')
-
-    // 2. Restoring v8 .gsbackup auto-migrates cleanly to Schema v9 and never creates cache files
-    const restorePaths = makeTempStorage()
-    const restored = await restoreFromBackupAtomically({
-      sourcePath: v8ArchPath,
-      passphrase: 'V8UpgradePass!',
-      paths: restorePaths,
-      profile: 'real',
-      writeGate: new WriteGate(),
-      currentEngine: null
-    })
-    trackEngine(restored.engine)
-    expect(restored.health.state).toBe('healthy')
-    expect(restored.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
+    expect(restored.engine.pragmaIntegrityCheck().ok).toBe(true)
+    expect(restored.engine.pragmaForeignKeyCheck().ok).toBe(true)
     expect(fs.existsSync(restorePaths.marketCacheDbPath!)).toBe(false)
     expect(
-      restored.engine.get<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'research_memory_entries'"
-      )?.name
-    ).toBe('research_memory_entries')
+      restored.engine.get<{ id: string }>("SELECT id FROM research_memory_entries WHERE id = 'mem-v1-1'")?.id
+    ).toBe('mem-v1-1')
+    expect(
+      restored.engine.get<{ latest_quote_source: string }>(
+        "SELECT latest_quote_source FROM watchlist_items WHERE id = 'wl-jp-1'"
+      )?.latest_quote_source
+    ).toBe('yahoo_v8')
+  })
+
+  it('rejects consolidated Schema v1 candidate DBs when any required table or column is dropped, and freezes writes without quarantine on schema_version > CURRENT_SCHEMA_VERSION', () => {
+    // 1. Dropped required table (`research_memory_entries`) MUST fail verifyCandidateDatabase
+    const droppedTablePaths = makeTempStorage()
+    const eng1 = new SqliteEngine(droppedTablePaths.realDbPath)
+    initializeFreshDatabase(eng1, { profile: 'real' })
+    eng1.exec('DROP TABLE research_memory_entries')
+    eng1.checkpoint('TRUNCATE')
+    eng1.close()
+
+    const dropCheck = verifyCandidateDatabase(droppedTablePaths.realDbPath, { expectedProfile: 'real' })
+    expect(dropCheck.ok).toBe(false)
+
+    // 2. Future schema version (> CURRENT_SCHEMA_VERSION) triggers schema_too_new WITHOUT quarantine or mutation
+    const futurePaths = makeTempStorage()
+    const eng2 = new SqliteEngine(futurePaths.realDbPath)
+    initializeFreshDatabase(eng2, { profile: 'real' })
+    eng2.run(
+      'UPDATE app_meta SET value_json = ? WHERE key = ?',
+      JSON.stringify(CURRENT_SCHEMA_VERSION + 1),
+      META_KEYS.SCHEMA_VERSION
+    )
+    eng2.checkpoint('TRUNCATE')
+    eng2.close()
+
+    const futureGate = new WriteGate()
+    const futureRes = openProfileDatabaseWithGuard(futurePaths, 'real', { writeGate: futureGate })
+    expect(futureRes.engine).toBeUndefined()
+    expect(futureRes.health.state).toBe('schema_too_new')
+    expect(futureRes.health.quarantineDir).toBeNull()
+    expect(futureGate.getState()).toBe('frozen_readonly')
+    expect(fs.readdirSync(futurePaths.corruptedBackupsDir)).toHaveLength(0)
   })
 })

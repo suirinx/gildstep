@@ -18,7 +18,7 @@ import {
   verifyCandidateDatabase
 } from '@main/db/backup'
 import { resolveStoragePaths } from '@main/db/profiles'
-import { seedIsolatedDemoDatabase } from '@main/services/demoSeed'
+import { seedTestRealLedger } from '../helpers/testLedgerFixture'
 import {
   ObligationsRepository,
   PortfolioRepository,
@@ -4448,13 +4448,13 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     expect(portfolio.deleteBenchmark(blend.id)).toEqual({ deleted: true })
   })
 
-  it('v0.3 Demo Mode Analytics: all 6 analytics methods produce rich, consistent results on seeded demo.db', () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fv-demo-analytics-'))
-    const demoDbPath = path.join(tmpDir, 'demo.db')
+  it('v0.3 Real Multi-Asset Analytics: all 6 analytics methods produce rich, consistent results on seeded real ledger', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gs-real-analytics-'))
+    const realDbPath = path.join(tmpDir, 'gildstep.db')
     let demoEng: SqliteEngine | null = null
     try {
-      seedIsolatedDemoDatabase(demoDbPath)
-      demoEng = new SqliteEngine(demoDbPath)
+      const seeded = seedTestRealLedger(realDbPath)
+      demoEng = new SqliteEngine(realDbPath)
       const demoPortfolio = new PortfolioRepository(demoEng, {
         writeGate: new WriteGate(),
         nowProvider: () => new Date('2026-12-11T10:00:00Z')
@@ -4509,7 +4509,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
       expect(sx.sankey.totalLiabilitiesBaseMinor).toBeGreaterThan(0)
       expect(sx.xrayChecks).toHaveLength(6)
 
-      const drawer = demoPortfolio.getAssetReviewDrawer({ assetId: 'demo-ast-hs300' })
+      const drawer = demoPortfolio.getAssetReviewDrawer({ assetId: seeded.hs300AssetId })
       expect(drawer.priceSeries.length).toBe(35)
       expect(drawer.tradeMarkers.length).toBeGreaterThanOrEqual(2)
       expect(drawer.tradeMarkers.some((m) => m.journal !== null)).toBe(true)

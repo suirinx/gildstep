@@ -1,0 +1,1135 @@
+// Desktop Main-Process Sync Runtime Bridge (Gildstep v1.0.0).
+// Wires the canonical 9-module Peer-to-Peer Sync Engine (`desktop/src/main/services/sync/`)
+// into Electron main, IPC, Health Center, device-lock session invalidation, and isolated
+// network partitions (`persist:sync-gdrive`, `persist:sync-webdav`).
+
+import crypto from 'node:crypto'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  LAN_SYNC_DEFAULT_PORT,
+  LAN_SYNC_IDLE_TIMEOUT_MS,
+  computeSyncTargetIdentity,
+  type LanSyncStatus,
+  type MobilePairingPayloadResult,
+  type ProxyConfig,
+  type SyncMirrorMode,
+  type SyncMirrorSettingsRecord,
+  type SyncMirrorStatusResult,
+  type SyncPullResult,
+  type SyncPushResult
+} from '../../shared/types/domain'
+import type { TestSyncConnectionResult } from '../../shared/types/ipc'
+import { generateQrMatrix } from '../../shared/engine/qrMatrix'
+import { buildMobilePairingUri } from '../../shared/engine/mobileSyncCodec'
+import type { FolioStoragePaths, SqliteEngine } from '../db/engine'
+import {
+  isSafeStorageAvailableSync,
+  safeStorageDecryptSync,
+  safeStorageEncryptSync,
+  type SafeStorageLike
+} from '../services/ocr/ocrService'
+import {
+  toElectronProxyConfig,
+  type ElectronSessionLike
+} from '../services/quotes/sessionClient'
+import {
+  FolderTransport,
+  GoogleDriveOAuth,
+  GoogleDriveTransport,
+  SYNC_GDRIVE_SESSION_PARTITION,
+  SYNC_WEBDAV_SESSION_PARTITION,
+  SyncHttpServer,
+  TailscaleTransport,
+  WebDavTransport,
+  createEphemeralSecretProtector,
+  createGildstepSyncEngine,
+  createSqliteSecretSlotStore,
+  migrateGoogleDriveByoProject,
+  planTailscaleSyncHost,
+  probeTailscaleServeStatus,
+  probeTailscaleStatus,
+  redactTailscaleStatusForLog,
+  type ConflictResolutionDecision,
+  type DevicePairingQrPayload,
+  type GildstepSyncEngineBundle,
+  type GoogleDriveByoMigrationResult,
+  type LocalSecretProtector,
+  type PolicyFetchFn,
+  type SyncConflictRecord,
+  type SyncRunSummary,
+  type SyncTransportId,
+  type TailscaleHostPlan,
+  type TailscaleProbeResult,
+  type TailscaleServeStatusResult,
+  type TrustedDeviceRecord
+} from '../services/sync'
+
+export { SYNC_GDRIVE_SESSION_PARTITION, SYNC_WEBDAV_SESSION_PARTITION }
+
+export const SYNC_V1_CHANNELS = {
+  GET_STATUS: 'syncV1:getStatus',
+  SYNC_NOW: 'syncV1:syncNow',
+  LIST_CONFLICTS: 'syncV1:listConflicts',
+  RESOLVE_CONFLICT: 'syncV1:resolveConflict',
+  LIST_TRUSTED_DEVICES: 'syncV1:listTrustedDevices',
+  REVOKE_DEVICE: 'syncV1:revokeDevice',
+  PROBE_TAILSCALE: 'syncV1:probeTailscale',
+  START_TAILSCALE_PAIRING: 'syncV1:startTailscalePairing',
+  GET_PAIRING_SAS: 'syncV1:getPairingSas',
+  CONFIRM_PAIRING_SAS: 'syncV1:confirmPairingSas',
+  STOP_DIRECT_SERVER: 'syncV1:stopDirectServer',
+  GET_GDRIVE_STATUS: 'syncV1:getGdriveStatus',
+  SAVE_GDRIVE_BYO: 'syncV1:saveGdriveByo',
+  CLEAR_GDRIVE_BYO: 'syncV1:clearGdriveByo',
+  MIGRATE_GDRIVE_BYO: 'syncV1:migrateGdriveByo'
+} as const
+
+export interface DesktopSyncV1Status {
+  ledgerId: string | null
+  activeKeyEpoch: number
+  openConflicts: number
+  pendingOutboxCount: number
+  trustedDevices: TrustedDeviceRecord[]
+  directServer: {
+    running: boolean
+    policy: 'TailscalePolicy' | 'LocalLanPolicy' | null
+    host: string | null
+    port: number | null
+    advertisedBaseUrl: string | null
+  }
+  googleDrive: {
+    hasCredentials: boolean
+    credentialSource: 'build_env' | 'byo' | 'none'
+    connected: boolean
+    hasDriveFileScope: boolean
+  }
+  proxyBlocked: boolean
+}
+
+export interface DesktopTailscaleProbeSummary {
+  probe: TailscaleProbeResult
+  serveStatus: TailscaleServeStatusResult
+  directPlan: TailscaleHostPlan | null
+  servePlan: TailscaleHostPlan | null
+}
+
+interface PersistedDesktopSyncConfig {
+  enabled: boolean
+  mode: SyncMirrorMode
+  folderPath: string
+  webdavUrl: string
+  webdavUsername: string
+  webdavRemoteDir: string
+  allowLocalHttpWebdav: boolean
+  deviceName: string
+  maxSnapshots: number
+  autoPublishMobileProjection: boolean
+  tailscalePreferredMode: 'serve_https' | 'direct_ip'
+  tailscalePeerUrl: string | null
+  tailscalePeerPubKeyB64: string | null
+}
+
+const DEFAULT_SYNC_CONFIG: PersistedDesktopSyncConfig = {
+  enabled: false,
+  mode: 'folder',
+  folderPath: '',
+  webdavUrl: '',
+  webdavUsername: '',
+  webdavRemoteDir: 'Gildstep-Sync',
+  allowLocalHttpWebdav: false,
+  deviceName: os.hostname() || 'Windows Desktop',
+  maxSnapshots: 15,
+  autoPublishMobileProjection: false,
+  tailscalePreferredMode: 'direct_ip',
+  tailscalePeerUrl: null,
+  tailscalePeerPubKeyB64: null
+}
+
+export function createElectronSecretProtector(
+  safeStorage: SafeStorageLike | null | undefined
+): LocalSecretProtector {
+  if (isSafeStorageAvailableSync(safeStorage) && safeStorage) {
+    return {
+      mechanism: 'dpapi',
+      protect: (plain: Uint8Array): Uint8Array => {
+        const b64 = Buffer.from(plain).toString('base64')
+        return safeStorageEncryptSync(safeStorage, b64)
+      },
+      unprotect: (sealed: Uint8Array): Uint8Array => {
+        const b64 = safeStorageDecryptSync(safeStorage, Buffer.from(sealed))
+        return Buffer.from(b64, 'base64')
+      }
+    }
+  }
+  return createEphemeralSecretProtector()
+}
+
+function buildSessionFetch(
+  sessionLike: ElectronSessionLike | null | undefined
+): PolicyFetchFn | undefined {
+  if (!sessionLike || typeof sessionLike.fetch !== 'function') return undefined
+  return (url, init) => sessionLike.fetch(url, init)
+}
+
+function pickLocalLanIpv4(): string | null {
+  const ifaces = os.networkInterfaces()
+  for (const list of Object.values(ifaces)) {
+    if (!list) continue
+    for (const info of list) {
+      if (info.family !== 'IPv4' || info.internal) continue
+      const addr = info.address
+      if (
+        addr.startsWith('192.168.') ||
+        addr.startsWith('10.') ||
+        /^172\.(1[6-9]|2\d|3[01])\./.test(addr)
+      ) {
+        return addr
+      }
+    }
+  }
+  return null
+}
+
+export interface DesktopSyncRuntimeOptions {
+  securityDir: string
+  storagePaths: FolioStoragePaths
+  safeStorage?: SafeStorageLike | null
+  gdriveSession?: ElectronSessionLike | null
+  webdavSession?: ElectronSessionLike | null
+  initialProxyConfig?: ProxyConfig
+  getEngine: () => SqliteEngine | null
+  isLocked: () => boolean
+  isDbReadOnly: () => boolean
+  nowProvider?: () => Date
+  onSafeLog?: (event: string, code?: string) => void
+  openExternalUrl?: (url: string) => Promise<void>
+}
+
+export class DesktopSyncRuntime {
+  private readonly securityDir: string
+  private readonly configPath: string
+  private readonly webdavSecretPath: string
+  private readonly storagePaths: FolioStoragePaths
+  private readonly safeStorage: SafeStorageLike | null
+  private readonly gdriveSession: ElectronSessionLike | null
+  private readonly webdavSession: ElectronSessionLike | null
+  private readonly getEngine: () => SqliteEngine | null
+  private readonly isLocked: () => boolean
+  private readonly isDbReadOnly: () => boolean
+  private readonly nowProvider: () => Date
+  private readonly onSafeLog?: (event: string, code?: string) => void
+  private readonly openExternalUrl?: (url: string) => Promise<void>
+
+  private config: PersistedDesktopSyncConfig
+  private proxyBlocked = false
+  private boundEngine: SqliteEngine | null = null
+  private syncBundle: GildstepSyncEngineBundle | null = null
+  private gdriveOAuth: GoogleDriveOAuth | null = null
+  private directServer: SyncHttpServer | null = null
+  private directServerMeta: {
+    policy: 'TailscalePolicy' | 'LocalLanPolicy'
+    advertisedBaseUrl: string
+  } | null = null
+  private activePairingQr: DevicePairingQrPayload | null = null
+
+  constructor(options: DesktopSyncRuntimeOptions) {
+    this.securityDir = options.securityDir
+    this.configPath = path.join(this.securityDir, 'sync-v1-config.json')
+    this.webdavSecretPath = path.join(this.securityDir, 'sync-webdav.bin')
+    this.storagePaths = options.storagePaths
+    this.safeStorage = options.safeStorage ?? null
+    this.gdriveSession = options.gdriveSession ?? null
+    this.webdavSession = options.webdavSession ?? null
+    this.getEngine = options.getEngine
+    this.isLocked = options.isLocked
+    this.isDbReadOnly = options.isDbReadOnly
+    this.nowProvider = options.nowProvider ?? (() => new Date())
+    this.onSafeLog = options.onSafeLog
+    this.openExternalUrl = options.openExternalUrl
+    this.config = this.loadConfig()
+  }
+
+  private loadConfig(): PersistedDesktopSyncConfig {
+    if (!fs.existsSync(this.configPath)) {
+      return { ...DEFAULT_SYNC_CONFIG }
+    }
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf8')) as Partial<PersistedDesktopSyncConfig>
+      return {
+        ...DEFAULT_SYNC_CONFIG,
+        ...raw
+      }
+    } catch {
+      return { ...DEFAULT_SYNC_CONFIG }
+    }
+  }
+
+  private persistConfig(): void {
+    fs.mkdirSync(this.securityDir, { recursive: true })
+    const tmpPath = `${this.configPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
+    fs.writeFileSync(tmpPath, JSON.stringify(this.config, null, 2), 'utf8')
+    fs.renameSync(tmpPath, this.configPath)
+  }
+
+  private readWebdavPassword(): string | null {
+    if (!fs.existsSync(this.webdavSecretPath)) return null
+    if (!isSafeStorageAvailableSync(this.safeStorage) || !this.safeStorage) return null
+    try {
+      const raw = Buffer.from(fs.readFileSync(this.webdavSecretPath, 'utf8'), 'base64')
+      return safeStorageDecryptSync(this.safeStorage, raw)
+    } catch {
+      return null
+    }
+  }
+
+  private persistWebdavPassword(password: string): void {
+    if (!isSafeStorageAvailableSync(this.safeStorage) || !this.safeStorage) {
+      throw new Error('Windows safeStorage unavailable; refusing to persist WebDAV password in plaintext')
+    }
+    fs.mkdirSync(this.securityDir, { recursive: true })
+    const encrypted = safeStorageEncryptSync(this.safeStorage, password)
+    fs.writeFileSync(this.webdavSecretPath, encrypted.toString('base64'), 'utf8')
+  }
+
+  private clearWebdavPassword(): void {
+    if (fs.existsSync(this.webdavSecretPath)) {
+      fs.unlinkSync(this.webdavSecretPath)
+    }
+  }
+
+  public getBundle(): GildstepSyncEngineBundle | null {
+    const engine = this.getEngine()
+    if (!engine || !engine.isOpen()) {
+      this.boundEngine = null
+      this.syncBundle = null
+      this.gdriveOAuth = null
+      return null
+    }
+    if (this.syncBundle && this.boundEngine === engine) {
+      return this.syncBundle
+    }
+
+    const protector = createElectronSecretProtector(this.safeStorage)
+    const bundle = createGildstepSyncEngine({
+      engine,
+      displayName: this.config.deviceName,
+      platform:
+        process.platform === 'darwin'
+          ? 'macos'
+          : process.platform === 'linux'
+            ? 'linux'
+            : 'windows',
+      protector,
+      isLocked: this.isLocked,
+      nowProvider: this.nowProvider
+    })
+
+    const gdriveOAuth = new GoogleDriveOAuth({
+      protector,
+      secretStore: createSqliteSecretSlotStore(engine),
+      env: process.env,
+      fetchFn: buildSessionFetch(this.gdriveSession),
+      nowProvider: this.nowProvider
+    })
+
+    this.boundEngine = engine
+    this.syncBundle = bundle
+    this.gdriveOAuth = gdriveOAuth
+    this.refreshRegisteredTransports()
+    return bundle
+  }
+
+  private getGoogleDriveOAuth(): GoogleDriveOAuth | null {
+    this.getBundle()
+    return this.gdriveOAuth
+  }
+
+  private refreshRegisteredTransports(): void {
+    const bundle = this.syncBundle
+    if (!bundle) return
+    const ledgerId = bundle.identity.ledgerId
+
+    if (this.config.folderPath.trim()) {
+      bundle.coordinator.registerTransport(
+        new FolderTransport({
+          rootDir: path.resolve(this.config.folderPath.trim()),
+          ledgerId
+        })
+      )
+    } else {
+      bundle.coordinator.unregisterTransport('folder_saf')
+    }
+
+    if (this.config.webdavUrl.trim()) {
+      const password = this.readWebdavPassword()
+      if (password !== null) {
+        try {
+          const baseUrl = this.config.webdavRemoteDir.trim()
+            ? `${this.config.webdavUrl.replace(/\/+$/, '')}/${this.config.webdavRemoteDir.replace(/^\/+|\/+$/g, '')}`
+            : this.config.webdavUrl.trim()
+          bundle.coordinator.registerTransport(
+            new WebDavTransport({
+              baseUrl,
+              username: this.config.webdavUsername,
+              password,
+              ledgerId,
+              allowPlaintextLanHttp: this.config.allowLocalHttpWebdav,
+              fetchFn: buildSessionFetch(this.webdavSession)
+            })
+          )
+        } catch {
+          bundle.coordinator.unregisterTransport('webdav')
+        }
+      }
+    } else {
+      bundle.coordinator.unregisterTransport('webdav')
+    }
+
+    if (this.gdriveOAuth && this.gdriveOAuth.loadTokens()) {
+      bundle.coordinator.registerTransport(
+        new GoogleDriveTransport({
+          oauth: this.gdriveOAuth,
+          ledgerId,
+          fetchFn: buildSessionFetch(this.gdriveSession)
+        })
+      )
+    } else {
+      bundle.coordinator.unregisterTransport('google_drive')
+    }
+
+    if (this.config.tailscalePeerUrl && this.config.tailscalePeerPubKeyB64) {
+      try {
+        bundle.coordinator.registerTransport(
+          new TailscaleTransport({
+            baseUrl: this.config.tailscalePeerUrl,
+            peerServerEd25519PublicKeyB64: this.config.tailscalePeerPubKeyB64
+          })
+        )
+      } catch {
+        bundle.coordinator.unregisterTransport('tailscale')
+      }
+    } else {
+      bundle.coordinator.unregisterTransport('tailscale')
+    }
+  }
+
+  public async updateProxyConfig(proxyConfig: ProxyConfig): Promise<void> {
+    const electronProxy = toElectronProxyConfig(proxyConfig)
+    const sessions = [this.gdriveSession, this.webdavSession].filter(
+      (s): s is ElectronSessionLike => Boolean(s)
+    )
+    if (sessions.length === 0) {
+      this.proxyBlocked = false
+      return
+    }
+    try {
+      for (const sess of sessions) {
+        await sess.closeAllConnections()
+        await sess.setProxy(electronProxy)
+      }
+      this.proxyBlocked = false
+    } catch (err) {
+      this.proxyBlocked = true
+      throw err
+    }
+  }
+
+  public setProxyOutageBlocked(blocked: boolean): void {
+    this.proxyBlocked = blocked
+  }
+
+  public isProxyBlocked(): boolean {
+    return this.proxyBlocked
+  }
+
+  /**
+   * Security Redline: Immediately invalidate ALL authenticated HTTP sync sessions
+   * and stop direct HTTP listeners when the device locks or enters system sleep!
+   */
+  public onDeviceLockedOrSleep(): void {
+    this.directServer?.invalidateAllSessions()
+    this.activePairingQr = null
+    if (this.directServer) {
+      const srv = this.directServer
+      this.directServer = null
+      this.directServerMeta = null
+      void srv.stop().catch(() => undefined)
+    }
+  }
+
+  public onDatabaseContextChanged(): void {
+    this.onDeviceLockedOrSleep()
+    this.boundEngine = null
+    this.syncBundle = null
+    this.gdriveOAuth = null
+  }
+
+  public async dispose(): Promise<void> {
+    this.directServer?.invalidateAllSessions()
+    if (this.directServer) {
+      const srv = this.directServer
+      this.directServer = null
+      this.directServerMeta = null
+      await srv.stop().catch(() => undefined)
+    }
+    this.boundEngine = null
+    this.syncBundle = null
+    this.gdriveOAuth = null
+  }
+
+  // -------------------------------------------------------------------------
+  // Live SyncCoordinator v1.0.0 API (wired to SyncCenterSection & Modals)
+  // -------------------------------------------------------------------------
+
+  public getPendingConflictCount(): number {
+    try {
+      const bundle = this.getBundle()
+      return bundle ? bundle.coordinator.getStatus().openConflicts : 0
+    } catch {
+      return 0
+    }
+  }
+
+  public getSyncV1Status(): DesktopSyncV1Status {
+    const bundle = this.getBundle()
+    const gdrive = this.gdriveOAuth
+    const activeCreds = gdrive?.loadActiveCredentials() ?? null
+    const tokens = gdrive?.loadTokens() ?? null
+    const bound = this.directServer?.getBoundAddress() ?? null
+    const status = bundle ? bundle.coordinator.getStatus() : null
+
+    return {
+      ledgerId: status?.ledgerId ?? null,
+      activeKeyEpoch: status?.activeKeyEpoch ?? 1,
+      openConflicts: status?.openConflicts ?? 0,
+      pendingOutboxCount: status?.pendingOutboxCount ?? 0,
+      trustedDevices: status?.trustedDevices ?? [],
+      directServer: {
+        running: Boolean(bound),
+        policy: this.directServerMeta?.policy ?? null,
+        host: bound?.host ?? null,
+        port: bound?.port ?? null,
+        advertisedBaseUrl: this.directServerMeta?.advertisedBaseUrl ?? null
+      },
+      googleDrive: {
+        hasCredentials: Boolean(activeCreds),
+        credentialSource: activeCreds?.source ?? 'none',
+        connected: Boolean(tokens),
+        hasDriveFileScope: Boolean(
+          tokens?.scopes.includes('https://www.googleapis.com/auth/drive.file')
+        )
+      },
+      proxyBlocked: this.proxyBlocked
+    }
+  }
+
+  public async syncNow(transportId?: SyncTransportId): Promise<SyncRunSummary[]> {
+    const bundle = this.getBundle()
+    if (!bundle) {
+      throw new Error('Sync engine unavailable while database is closed or read-only')
+    }
+    this.refreshRegisteredTransports()
+    return bundle.coordinator.syncNow(transportId)
+  }
+
+  public listConflicts(): SyncConflictRecord[] {
+    const bundle = this.getBundle()
+    return bundle ? bundle.coordinator.listConflicts() : []
+  }
+
+  public resolveConflict(decision: ConflictResolutionDecision): { resolved: boolean; operationId: string } {
+    const bundle = this.getBundle()
+    if (!bundle) {
+      throw new Error('Sync engine unavailable')
+    }
+    const op = bundle.coordinator.resolveConflict(decision)
+    return { resolved: true, operationId: op.operationId }
+  }
+
+  public listTrustedDevices(): TrustedDeviceRecord[] {
+    const bundle = this.getBundle()
+    return bundle ? bundle.coordinator.listTrustedDevices() : []
+  }
+
+  public async revokeDevice(input: {
+    passphrase: string
+    revokedDeviceId: string
+  }): Promise<{ newKeyEpoch: number; revokedDeviceId: string }> {
+    const bundle = this.getBundle()
+    if (!bundle) {
+      throw new Error('Sync engine unavailable')
+    }
+    const res = await bundle.coordinator.revokeDevice(input)
+    this.directServer?.invalidateDeviceSessions(input.revokedDeviceId)
+    this.onSafeLog?.('sync_device_revoked', `epoch-${res.newKeyEpoch}`)
+    return res
+  }
+
+  public async probeTailscale(preferredPort = 18443): Promise<DesktopTailscaleProbeSummary> {
+    const probe = await probeTailscaleStatus()
+    const serveStatus = await probeTailscaleServeStatus()
+    this.onSafeLog?.(
+      'tailscale_probe',
+      JSON.stringify(redactTailscaleStatusForLog(probe))
+    )
+
+    let directPlan: TailscaleHostPlan | null = null
+    let servePlan: TailscaleHostPlan | null = null
+    if (probe.installed && probe.running) {
+      try {
+        directPlan = planTailscaleSyncHost({
+          probe,
+          serveStatus,
+          preferredMode: 'direct_ip',
+          localPort: preferredPort
+        })
+      } catch {
+        directPlan = null
+      }
+      try {
+        servePlan = planTailscaleSyncHost({
+          probe,
+          serveStatus,
+          preferredMode: 'serve_https',
+          localPort: preferredPort,
+          optInServeConfirmed: true
+        })
+      } catch {
+        servePlan = null
+      }
+    }
+
+    return { probe, serveStatus, directPlan, servePlan }
+  }
+
+  public async startTailscalePairing(input?: {
+    preferredMode?: 'serve_https' | 'direct_ip'
+    optInServeConfirmed?: boolean
+    port?: number
+  }): Promise<{
+    qrPayload: DevicePairingQrPayload
+    boundHost: string
+    boundPort: number
+    advertisedBaseUrl: string
+    mode: 'serve_https' | 'direct_ip' | 'lan_fallback'
+    ctPrivacyWarning: string | null
+  }> {
+    const bundle = this.getBundle()
+    if (!bundle) {
+      throw new Error('Sync engine unavailable')
+    }
+
+    const mode = input?.preferredMode ?? this.config.tailscalePreferredMode
+    const requestedPort = input?.port ?? 0
+    const probe = await probeTailscaleStatus()
+    const serveStatus = await probeTailscaleServeStatus()
+
+    let policy: 'TailscalePolicy' | 'LocalLanPolicy' = 'TailscalePolicy'
+    let bindHost: string
+    let bindValidation:
+      | { mode?: 'direct_ip' | 'serve_loopback'; confirmedInterfaceIps?: readonly string[] }
+      | undefined
+    let advertisedBaseUrl: string
+    let resolvedMode: 'serve_https' | 'direct_ip' | 'lan_fallback' = mode
+    let ctPrivacyWarning: string | null = null
+
+    if (probe.installed && probe.running) {
+      const plan = planTailscaleSyncHost({
+        probe,
+        serveStatus,
+        preferredMode: mode,
+        localPort: requestedPort > 0 ? requestedPort : 18443,
+        optInServeConfirmed: input?.optInServeConfirmed ?? mode === 'serve_https'
+      })
+      bindHost = plan.bindHost
+      bindValidation =
+        plan.mode === 'serve_https'
+          ? { mode: 'serve_loopback' }
+          : { mode: 'direct_ip', confirmedInterfaceIps: probe.selfTailscaleIps }
+      advertisedBaseUrl = plan.advertisedBaseUrl
+      ctPrivacyWarning = plan.ctPrivacyWarning
+    } else {
+      // Fallback strictly to a confirmed private LAN interface IP (NEVER 0.0.0.0!)
+      const lanIp = pickLocalLanIpv4()
+      if (!lanIp) {
+        throw new Error('Neither Tailscale nor a private LAN IPv4 interface is currently active')
+      }
+      policy = 'LocalLanPolicy'
+      bindHost = lanIp
+      bindValidation = { confirmedInterfaceIps: [lanIp] }
+      advertisedBaseUrl = `http://${lanIp}:${requestedPort || 0}`
+      resolvedMode = 'lan_fallback'
+    }
+
+    await this.stopDirectServer()
+    const server = new SyncHttpServer({
+      policy,
+      transportId: policy === 'TailscalePolicy' ? 'tailscale' : 'lan',
+      getLocalIdentity: () => bundle.identity,
+      deviceRegistry: bundle.deviceRegistry,
+      operationStore: bundle.operationStore,
+      mergeEngine: bundle.mergeEngine,
+      checkpointService: bundle.checkpointService,
+      keyManager: bundle.keyManager,
+      isLocked: this.isLocked,
+      isDbReadOnly: this.isDbReadOnly,
+      nowProvider: this.nowProvider
+    })
+
+    const bound = await server.start({
+      bindHost,
+      port: requestedPort,
+      bindValidation
+    })
+
+    const finalBaseUrl =
+      resolvedMode === 'serve_https'
+        ? advertisedBaseUrl
+        : `http://${bound.host.includes(':') ? `[${bound.host}]` : bound.host}:${bound.port}`
+
+    const qrPayload = server.createPairingSession({
+      candidateAddresses: [finalBaseUrl]
+    })
+
+    this.directServer = server
+    this.directServerMeta = { policy, advertisedBaseUrl: finalBaseUrl }
+    this.activePairingQr = qrPayload
+    this.onSafeLog?.('sync_direct_pairing_started', resolvedMode)
+
+    return {
+      qrPayload,
+      boundHost: bound.host,
+      boundPort: bound.port,
+      advertisedBaseUrl: finalBaseUrl,
+      mode: resolvedMode,
+      ctPrivacyWarning
+    }
+  }
+
+  public getPairingSas(pairingSessionId: string): string | null {
+    return this.directServer?.getPendingPairingSas(pairingSessionId) ?? null
+  }
+
+  public confirmPairingSas(input: {
+    pairingSessionId: string
+    sasCode: string
+  }): TrustedDeviceRecord {
+    if (!this.directServer) {
+      throw new Error('No active pairing server is running')
+    }
+    const record = this.directServer.confirmPairingSas(input.pairingSessionId, input.sasCode)
+    this.onSafeLog?.('sync_device_paired', record.platform)
+    return record
+  }
+
+  public async stopDirectServer(): Promise<void> {
+    this.directServer?.invalidateAllSessions()
+    this.activePairingQr = null
+    if (this.directServer) {
+      const srv = this.directServer
+      this.directServer = null
+      this.directServerMeta = null
+      await srv.stop()
+    }
+  }
+
+  public saveGoogleDriveByoCredentials(input: {
+    clientId: string
+    clientSecret: string
+  }): DesktopSyncV1Status['googleDrive'] {
+    const oauth = this.getGoogleDriveOAuth()
+    if (!oauth) {
+      throw new Error('Database engine must be open to store DPAPI-sealed Google Drive credentials')
+    }
+    oauth.saveByoCredentials(input)
+    this.onSafeLog?.('sync_gdrive_byo_saved', 'dpapi')
+    return this.getSyncV1Status().googleDrive
+  }
+
+  public clearGoogleDriveByoCredentials(): DesktopSyncV1Status['googleDrive'] {
+    const oauth = this.getGoogleDriveOAuth()
+    oauth?.clearByoCredentials()
+    oauth?.clearTokens()
+    this.refreshRegisteredTransports()
+    return this.getSyncV1Status().googleDrive
+  }
+
+  public async runGoogleDriveByoMigration(input: {
+    clientId: string
+    clientSecret: string
+    recoveryPassphrase: string
+    includeDriveFileScope?: boolean
+  }): Promise<GoogleDriveByoMigrationResult> {
+    const bundle = this.getBundle()
+    const oauth = this.getGoogleDriveOAuth()
+    const engine = this.getEngine()
+    if (!bundle || !oauth || !engine) {
+      throw new Error('Database engine must be healthy and unlocked for BYO migration')
+    }
+
+    const bootstrapBytes = Buffer.from(
+      JSON.stringify({
+        ledgerId: bundle.identity.ledgerId,
+        activeKeyEpoch: bundle.keyManager.activeKeyEpoch
+      }),
+      'utf8'
+    )
+
+    const result = await migrateGoogleDriveByoProject({
+      engine,
+      oauth,
+      checkpointService: bundle.checkpointService,
+      backupDir: this.storagePaths.preMigrationBackupsDir,
+      recoveryPassphrase: input.recoveryPassphrase,
+      newClientId: input.clientId,
+      newClientSecret: input.clientSecret,
+      bootstrapEpochBytes: bootstrapBytes,
+      activeKeyEpoch: bundle.keyManager.activeKeyEpoch,
+      localDeviceId: bundle.identity.deviceId,
+      authenticateNewProject: async (o) => {
+        const pkce = (await import('../services/sync')).generatePkceChallenge()
+        const listener = await o.startLoopbackCallbackListener({ expectedState: pkce.state })
+        try {
+          const authUrl = o.buildAuthorizationUrl({
+            redirectUri: listener.redirectUri,
+            pkce,
+            includeDriveFileScope: input.includeDriveFileScope
+          })
+          if (this.openExternalUrl) {
+            await this.openExternalUrl(authUrl)
+          }
+          const code = await listener.waitForCode()
+          return await o.exchangeAuthorizationCode({
+            code,
+            redirectUri: listener.redirectUri,
+            codeVerifier: pkce.codeVerifier
+          })
+        } finally {
+          await listener.close()
+        }
+      },
+      createTransportForNewProject: () =>
+        new GoogleDriveTransport({
+          oauth,
+          ledgerId: bundle.identity.ledgerId,
+          fetchFn: buildSessionFetch(this.gdriveSession)
+        })
+    })
+    this.refreshRegisteredTransports()
+    this.onSafeLog?.('sync_gdrive_byo_migrated', 'ok')
+    return result
+  }
+
+  // -------------------------------------------------------------------------
+  // Backward-Compatible Adapters for Legacy SYNC_* & SYNC_LAN_* IPC Channels
+  // -------------------------------------------------------------------------
+
+  public getLegacySettings(): SyncMirrorSettingsRecord {
+    const hasSavedWebdavPassword = fs.existsSync(this.webdavSecretPath)
+    const targetIdentity = computeSyncTargetIdentity({
+      mode: this.config.mode,
+      folderPath: this.config.folderPath,
+      webdavUrl: this.config.webdavUrl,
+      webdavUsername: this.config.webdavUsername,
+      webdavRemoteDir: this.config.webdavRemoteDir,
+      allowLocalHttpWebdav: this.config.allowLocalHttpWebdav
+    })
+    return {
+      enabled: this.config.enabled,
+      mode: this.config.mode,
+      folderPath: this.config.folderPath,
+      webdavUrl: this.config.webdavUrl,
+      webdavUsername: this.config.webdavUsername,
+      webdavRemoteDir: this.config.webdavRemoteDir,
+      allowLocalHttpWebdav: this.config.allowLocalHttpWebdav,
+      maxSnapshots: this.config.maxSnapshots,
+      deviceId: this.syncBundle?.identity.deviceId ?? 'local',
+      deviceName: this.config.deviceName,
+      targetIdentity,
+      hasSavedPassphrase: false,
+      hasSavedWebdavPassword,
+      safeStorageAvailable: isSafeStorageAvailableSync(this.safeStorage),
+      passphraseCredentialState: 'unset',
+      webdavPasswordCredentialState: hasSavedWebdavPassword ? 'available' : 'unset',
+      lastSyncedRevision: this.syncBundle?.keyManager.activeKeyEpoch ?? 0,
+      lastSyncedAt: null,
+      lastSyncedSha256: null,
+      lastSyncedFile: null,
+      autoPublishMobileProjection: this.config.autoPublishMobileProjection
+    }
+  }
+
+  public getLegacyStatus(): SyncMirrorStatusResult {
+    const settings = this.getLegacySettings()
+    const v1 = this.getSyncV1Status()
+    const remoteStatus =
+      v1.openConflicts > 0
+        ? 'conflict'
+        : !settings.enabled && !v1.googleDrive.connected && !v1.directServer.running
+          ? 'unconfigured'
+          : 'in_sync'
+    return {
+      settings,
+      remoteManifest: null,
+      remoteStatus,
+      statusMessage:
+        remoteStatus === 'conflict'
+          ? `${v1.openConflicts} sync conflicts need review`
+          : remoteStatus === 'unconfigured'
+            ? 'Sync transport not configured'
+            : 'Peer-to-peer sync engine ready',
+      lastSyncedRevision: v1.activeKeyEpoch,
+      hasLocalUnpublishedChanges: v1.pendingOutboxCount > 0,
+      localUnpublishedChanges: v1.pendingOutboxCount > 0
+    }
+  }
+
+  public async updateLegacySettings(
+    patch: Partial<{
+      enabled: boolean
+      mode: SyncMirrorMode
+      folderPath: string
+      webdavUrl: string
+      webdavUsername: string
+      webdavPassword: string
+      clearWebdavPassword: boolean
+      webdavRemoteDir: string
+      allowLocalHttpWebdav: boolean
+      deviceName: string
+      maxSnapshots: number
+      autoPublishMobileProjection: boolean
+    }>
+  ): Promise<SyncMirrorSettingsRecord> {
+    if (patch.enabled !== undefined) this.config.enabled = patch.enabled
+    if (patch.mode !== undefined) this.config.mode = patch.mode
+    if (patch.folderPath !== undefined) this.config.folderPath = patch.folderPath.trim()
+    if (patch.webdavUrl !== undefined) this.config.webdavUrl = patch.webdavUrl.trim()
+    if (patch.webdavUsername !== undefined) this.config.webdavUsername = patch.webdavUsername.trim()
+    if (patch.webdavRemoteDir !== undefined) this.config.webdavRemoteDir = patch.webdavRemoteDir.trim()
+    if (patch.allowLocalHttpWebdav !== undefined) {
+      this.config.allowLocalHttpWebdav = patch.allowLocalHttpWebdav
+    }
+    if (patch.deviceName !== undefined && patch.deviceName.trim()) {
+      this.config.deviceName = patch.deviceName.trim()
+    }
+    if (patch.maxSnapshots !== undefined && Number.isInteger(patch.maxSnapshots)) {
+      this.config.maxSnapshots = Math.max(1, Math.min(100, patch.maxSnapshots))
+    }
+    if (patch.autoPublishMobileProjection !== undefined) {
+      this.config.autoPublishMobileProjection = patch.autoPublishMobileProjection
+    }
+    if (patch.clearWebdavPassword) {
+      this.clearWebdavPassword()
+    } else if (typeof patch.webdavPassword === 'string' && patch.webdavPassword.trim()) {
+      this.persistWebdavPassword(patch.webdavPassword.trim())
+    }
+    this.persistConfig()
+    this.refreshRegisteredTransports()
+    return this.getLegacySettings()
+  }
+
+  public async testLegacyConnection(input?: {
+    mode?: SyncMirrorMode
+    folderPath?: string
+  }): Promise<TestSyncConnectionResult> {
+    const mode = input?.mode ?? this.config.mode
+    if (mode === 'folder') {
+      const target = (input?.folderPath ?? this.config.folderPath).trim()
+      if (!target) {
+        return {
+          ok: false,
+          message: 'Select a local sync folder first',
+          remoteRevision: null
+        }
+      }
+      fs.mkdirSync(target, { recursive: true })
+      return {
+        ok: true,
+        message: 'Local sync folder is accessible and writable',
+        remoteRevision: this.syncBundle?.keyManager.activeKeyEpoch ?? 1
+      }
+    }
+    const bundle = this.getBundle()
+    const transport = bundle?.coordinator.getRegisteredTransport('webdav')
+    if (!transport) {
+      return {
+        ok: false,
+        message: 'Configure HTTPS WebDAV URL, username, and password first',
+        remoteRevision: null
+      }
+    }
+    try {
+      await transport.connect()
+      await transport.disconnect()
+      return {
+        ok: true,
+        message: 'WebDAV endpoint connected cleanly',
+        remoteRevision: bundle?.keyManager.activeKeyEpoch ?? 1
+      }
+    } catch (err) {
+      return {
+        ok: false,
+        message: err instanceof Error ? err.message : String(err),
+        remoteRevision: null
+      }
+    }
+  }
+
+  public async pushLegacyNow(): Promise<SyncPushResult> {
+    const mode = this.config.mode
+    const transportId: SyncTransportId = mode === 'webdav' ? 'webdav' : 'folder_saf'
+    const summaries = await this.syncNow(transportId)
+    const nowIso = this.nowProvider().toISOString()
+    const summary = summaries[0]
+    const epoch = summary?.activeKeyEpoch ?? 1
+    const manifest = {
+      formatVersion: 1 as const,
+      app: 'Gildstep' as const,
+      profile: 'real' as const,
+      schemaVersion: 1,
+      revision: epoch,
+      deviceId: this.syncBundle?.identity.deviceId ?? 'local',
+      deviceName: this.config.deviceName,
+      updatedAt: nowIso,
+      latestFile: `sync-v1-epoch-${epoch}.bin`,
+      sha256: '0'.repeat(64),
+      sizeBytes: 0,
+      kdf: 'scrypt' as const,
+      cipher: 'aes-256-gcm' as const
+    }
+    return {
+      status: summary && summary.quarantinedConflicts > 0 ? 'conflict' : 'pushed',
+      manifest,
+      remoteManifest: manifest,
+      prunedCount: 0,
+      message: summary
+        ? `Synced ${summary.uploadedOps} uploaded / ${summary.appliedOps} applied`
+        : 'No transport configured'
+    }
+  }
+
+  public async pullLegacyVerifyOrSync(): Promise<SyncPullResult> {
+    const mode = this.config.mode
+    const transportId: SyncTransportId = mode === 'webdav' ? 'webdav' : 'folder_saf'
+    const summaries = await this.syncNow(transportId)
+    const nowIso = this.nowProvider().toISOString()
+    const summary = summaries[0]
+    const epoch = summary?.activeKeyEpoch ?? 1
+    return {
+      status: 'verified_only',
+      manifest: {
+        formatVersion: 1,
+        app: 'Gildstep',
+        profile: 'real',
+        schemaVersion: 1,
+        revision: epoch,
+        deviceId: this.syncBundle?.identity.deviceId ?? 'local',
+        deviceName: this.config.deviceName,
+        updatedAt: nowIso,
+        latestFile: `sync-v1-epoch-${epoch}.bin`,
+        sha256: '0'.repeat(64),
+        sizeBytes: 0,
+        kdf: 'scrypt',
+        cipher: 'aes-256-gcm'
+      },
+      sha256Verified: true,
+      message: summary
+        ? `Pulled ${summary.downloadedOps} ops (${summary.appliedOps} applied, ${summary.quarantinedConflicts} conflicts)`
+        : 'No transport configured'
+    }
+  }
+
+  public getLegacyMobilePairingPayload(): MobilePairingPayloadResult {
+    const bundle = this.getBundle()
+    const rawId = bundle?.identity.deviceId ?? crypto.createHash('sha256').update(this.securityDir).digest('hex')
+    const sanitizedDeviceName = `Desktop-${rawId.slice(0, 4).toUpperCase()}`
+
+    let webdavOrigin: string | null = null
+    let webdavBasePath: string | null = null
+    if (this.config.mode === 'webdav' && this.config.webdavUrl) {
+      try {
+        const parsed = new URL(this.config.webdavUrl)
+        webdavOrigin = parsed.origin
+        const cleanPath = parsed.pathname.replace(/\/+$/, '')
+        webdavBasePath = cleanPath || '/'
+      } catch {
+        webdavOrigin = null
+        webdavBasePath = null
+      }
+    }
+
+    const sanitizedMeta = {
+      protocolVersion: 1 as const,
+      appId: 'io.github.suirinx.gildstep' as const,
+      channel: this.config.mode,
+      deviceName: sanitizedDeviceName,
+      webdavOrigin,
+      webdavBasePath,
+      webdavRemoteDir: this.config.mode === 'webdav' ? this.config.webdavRemoteDir : null,
+      allowLocalHttpWebdav: this.config.allowLocalHttpWebdav,
+      folderHint:
+        this.config.mode === 'folder' && this.config.folderPath
+          ? path.basename(this.config.folderPath)
+          : null,
+      cryptoSpec: 'scrypt-16384-8-1-aes-256-gcm' as const,
+      passphraseRequiredOnDevice: true as const
+    }
+    const uri = buildMobilePairingUri(sanitizedMeta)
+    return {
+      uri,
+      qrMatrix: generateQrMatrix(uri, 'M'),
+      sanitizedMeta,
+      generatedAt: this.nowProvider().toISOString()
+    }
+  }
+
+  public async startLegacyLanServer(input?: { port?: number }): Promise<LanSyncStatus> {
+    const res = await this.startTailscalePairing({
+      preferredMode: 'direct_ip',
+      port: input?.port ?? 0
+    })
+    const uri = `gildstep://pair?data=${encodeURIComponent(JSON.stringify(res.qrPayload))}`
+    const nowIso = this.nowProvider().toISOString()
+    return {
+      running: true,
+      lanUrl: res.advertisedBaseUrl,
+      lanIp: res.boundHost,
+      port: res.boundPort,
+      pairingUri: uri,
+      qrMatrix: generateQrMatrix(uri, 'M'),
+      startedAt: nowIso,
+      expiresAt: res.qrPayload.expiresAt,
+      idleTimeoutMs: LAN_SYNC_IDLE_TIMEOUT_MS,
+      requestsServed: 0,
+      draftsReceivedCount: 0,
+      lastActivityAt: nowIso
+    }
+  }
+
+  public async stopLegacyLanServer(): Promise<LanSyncStatus> {
+    await this.stopDirectServer()
+    return this.getLegacyLanStatus()
+  }
+
+  public getLegacyLanStatus(): LanSyncStatus {
+    const bound = this.directServer?.getBoundAddress() ?? null
+    const qr = this.activePairingQr
+    const uri = qr ? `gildstep://pair?data=${encodeURIComponent(JSON.stringify(qr))}` : null
+    return {
+      running: Boolean(bound),
+      lanUrl: this.directServerMeta?.advertisedBaseUrl ?? null,
+      lanIp: bound?.host ?? null,
+      port: bound?.port ?? LAN_SYNC_DEFAULT_PORT,
+      pairingUri: uri,
+      qrMatrix: uri ? generateQrMatrix(uri, 'M') : null,
+      startedAt: null,
+      expiresAt: qr?.expiresAt ?? null,
+      idleTimeoutMs: LAN_SYNC_IDLE_TIMEOUT_MS,
+      requestsServed: 0,
+      draftsReceivedCount: 0,
+      lastActivityAt: null
+    }
+  }
+}

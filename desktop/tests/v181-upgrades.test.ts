@@ -24,7 +24,7 @@ import { SqliteEngine, WriteGate } from '../src/main/db/engine'
 import { MarketCacheDb } from '../src/main/db/marketCacheDb'
 import { PortfolioRepository } from '../src/main/db/repositories/portfolioRepo'
 import { createAppUpdaterService } from '../src/main/services/appUpdaterService'
-import { seedIsolatedDemoDatabase } from '../src/main/services/demoSeed'
+import { seedTestRealLedger } from './helpers/testLedgerFixture'
 import {
   EXCHANGE_CATALYST_MARKETS,
   SymbolCatalystService,
@@ -102,12 +102,12 @@ afterEach(() => {
 
 describe('v1.8.1 Global Market Trends Snapshot', () => {
   it('returns all 8 global indices with Base-100 normalization, MA20/MA60, and offline fallback from benchmark_points', () => {
-    const tmpDir = makeTempDir('hf-v181-trends-')
-    const demoDbPath = path.join(tmpDir, 'demo.db')
+    const tmpDir = makeTempDir('gs-v181-trends-')
+    const dbPath = path.join(tmpDir, 'gildstep.db')
     const cacheDbPath = path.join(tmpDir, 'market-cache.db')
 
-    seedIsolatedDemoDatabase(demoDbPath)
-    const engine = trackEngine(new SqliteEngine(demoDbPath))
+    seedTestRealLedger(dbPath)
+    const engine = trackEngine(new SqliteEngine(dbPath))
     const repo = new PortfolioRepository(engine, {
       writeGate: new WriteGate(),
       nowProvider: () => new Date('2026-12-15T08:00:00Z')
@@ -173,11 +173,11 @@ describe('v1.8.1 Corporate Action Stock Split & Reverse Split', () => {
   })
 
   it('applies forward 4:1 split and reverse 1:2 split with strict cost-basis invariance, 0 external cashflow, and full reversal', () => {
-    const tmpDir = makeTempDir('hf-v181-split-')
-    const demoDbPath = path.join(tmpDir, 'demo.db')
-    seedIsolatedDemoDatabase(demoDbPath)
+    const tmpDir = makeTempDir('gs-v181-split-')
+    const dbPath = path.join(tmpDir, 'gildstep.db')
+    seedTestRealLedger(dbPath)
 
-    const engine = trackEngine(new SqliteEngine(demoDbPath))
+    const engine = trackEngine(new SqliteEngine(dbPath))
     const repo = new PortfolioRepository(engine, {
       writeGate: new WriteGate(),
       nowProvider: () => new Date('2026-12-15T08:00:00Z')
@@ -185,7 +185,7 @@ describe('v1.8.1 Corporate Action Stock Split & Reverse Split', () => {
 
     const initialPositions = repo.listPositions({ scope: 'net_worth' })
     const aaplBefore = initialPositions.find((p) => p.asset.symbol === 'AAPL')
-    const homeBefore = initialPositions.find((p) => p.asset.symbol === 'HOME-DEMO-01')
+    const homeBefore = initialPositions.find((p) => p.asset.symbol === 'HOME-01')
     expect(aaplBefore).toBeDefined()
     expect(aaplBefore!.recentPriceSeries?.length).toBe(30)
     expect(homeBefore?.recentPriceSeries).toBeUndefined()
@@ -358,11 +358,11 @@ describe('v1.8.1 UI Zoom Factor Clamping & Minimize-to-Tray Persistence', () => 
   it('defaults minimizeToTray to false and persists updates cleanly in SQLite settings', () => {
     expect(DEFAULT_APP_SETTINGS.minimizeToTray).toBe(false)
 
-    const tmpDir = makeTempDir('hf-v181-tray-')
-    const demoDbPath = path.join(tmpDir, 'demo.db')
-    seedIsolatedDemoDatabase(demoDbPath)
+    const tmpDir = makeTempDir('gs-v181-tray-')
+    const dbPath = path.join(tmpDir, 'gildstep.db')
+    seedTestRealLedger(dbPath)
 
-    const engine = trackEngine(new SqliteEngine(demoDbPath))
+    const engine = trackEngine(new SqliteEngine(dbPath))
     const repo = new PortfolioRepository(engine, {
       writeGate: new WriteGate(),
       nowProvider: () => new Date('2026-12-15T08:00:00Z')

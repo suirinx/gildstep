@@ -5,21 +5,9 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   COLOR_CONVENTIONS,
-  MOBILE_DRAFT_KINDS,
-  MOBILE_DRAFT_MAX_BYTES,
-  MOBILE_PROJECTION_MANIFEST_ALLOWED_KEYS,
-  MOBILE_PROJECTION_MANIFEST_FILENAME,
-  type LanSyncDraftReceivedEvent,
-  type MobileDraftPayloadV1,
-  type MobileProjectionManifestV1
+  MOBILE_DRAFT_KINDS
 } from '../src/shared/types/domain'
 import { IPC_CHANNELS, type IpcResult } from '../src/shared/types/ipc'
-import {
-  buildMobileDraftFileName,
-  decodeHfproj,
-  encodeHfdraft,
-  parseLanSyncPairingUri
-} from '../src/shared/engine/mobileSyncCodec'
 import { detectUnmatchedTransferPairs } from '../src/shared/engine/transferMatching'
 import { readZipArchiveEntries } from '../src/shared/engine/portableZipExport'
 import { toScaledPrice, toScaledQty } from '../src/shared/engine/money'
@@ -34,8 +22,8 @@ import {
 import { createRepositories } from '../src/main/db/repositories'
 import { DeviceLockStore, resolveLockConfigPath } from '../src/main/security/lockStore'
 import { SecurityGuard, type IpcEventLike } from '../src/main/security/guard'
-import { SyncMirrorService } from '../src/main/services/sync/syncMirrorService'
-import { LanSyncService } from '../src/main/services/sync/lanSyncService'
+import { DesktopSyncRuntime, SYNC_V1_CHANNELS } from '../src/main/ipc/syncRuntimeBridge'
+import { FolderTransport, type SyncConflictRecord } from '../src/main/services/sync'
 import { HealthCenterService } from '../src/main/services/diagnostics/healthCenterService'
 import {
   MCP_BROKER_TRADE_TOOLS,
@@ -57,7 +45,6 @@ import type { PrivacyNotifier } from '../src/main/services/notifier'
 
 const tempDirs: string[] = []
 const openEngines: SqliteEngine[] = []
-const openLanServices: LanSyncService[] = []
 const openRuntimes: RegisteredIpcRuntime[] = []
 const openManagers: ProfileManager[] = []
 
@@ -75,14 +62,6 @@ function trackEngine(engine: SqliteEngine): SqliteEngine {
 }
 
 afterEach(async () => {
-  while (openLanServices.length > 0) {
-    const svc = openLanServices.pop()
-    try {
-      await svc?.stop()
-    } catch {
-      // ignore
-    }
-  }
   while (openRuntimes.length > 0) {
     const rt = openRuntimes.pop()
     try {
@@ -149,10 +128,13 @@ function createMockIpcHarness(options?: {
     }
   }
 
-  const syncMirrorService = new SyncMirrorService({
+  const syncRuntime = new DesktopSyncRuntime({
     securityDir: paths.securityDir,
     storagePaths: paths,
     safeStorage: mockSafeStorage,
+    getEngine: () => profileManager.getCurrentEngine(),
+    isLocked: () => guard.isLocked(),
+    isDbReadOnly: () => guard.getWriteGate() === 'frozen_readonly',
     nowProvider
   })
 
@@ -208,7 +190,7 @@ function createMockIpcHarness(options?: {
     writeGateBridge,
     quoteSessionClient,
     quoteService,
-    syncMirrorService,
+    syncRuntime,
     notifier,
     dialogs: {
       showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
@@ -243,7 +225,7 @@ function createMockIpcHarness(options?: {
     paths,
     guard,
     profileManager,
-    syncMirrorService,
+    syncRuntime,
     runtime,
     emittedEvents,
     invoke
@@ -437,436 +419,196 @@ describe('Gildstep v1.9.5 Wave 1A — Color Convention, GSPROJ/GSDRAFT v1.1, LAN
     }
   })
 
-  it('publishes GSPROJ v1.1 (payloadVersion=2) with all 8 rich mobile fields, strictly zero personal amounts in briefs, and 16-key zero-amount manifest', async () => {
+  it('syncs encrypted operations via FolderTransport & SYNC_V1_CHANNELS with zero plaintext canary leakage on disk', async () => {
     const harness = createMockIpcHarness()
     seedRichRealPortfolio(harness)
 
     const syncDir = path.join(harness.paths.userDataDir, 'sync-folder')
     fs.mkdirSync(syncDir, { recursive: true })
-    const passphrase = 'v195-strong-sync-passphrase!'
-
-    await harness.syncMirrorService.updateSettings({
+    await harness.syncRuntime.updateLegacySettings({
       enabled: true,
       mode: 'folder',
-      folderPath: syncDir,
-      publishMobileProjection: true,
-      syncPassphrase: passphrase
+      folderPath: syncDir
     })
 
-    const pubRes = await harness.invoke<{
-      status: string
-      fileName: string
-      manifest: MobileProjectionManifestV1
-    }>(IPC_CHANNELS.SYNC_PUBLISH_MOBILE_PROJECTION, { passphrase })
+    const bundle = harness.syncRuntime.getBundle()!
+    bundle.operationStore.createSignedLocalOperation({
+      ledgerId: bundle.identity.ledgerId,
+      actorId: bundle.identity.deviceId,
+      actorEpoch: bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: bundle.keyManager,
+      opType: 'BUY',
+      entityType: 'ledger_event',
+      entityId: 'evt-v195-canary-1',
+      businessDate: '2026-12-15',
+      payload: {
+        accountId: 'acc-canary',
+        instrumentId: 'AAPL',
+        quantity: '10',
+        unitPrice: '220.00',
+        grossAmount: '8362517',
+        fee: '0.00',
+        tax: '0.00',
+        currency: 'USD',
+        note: 'Interactive Primary Vault 8362517'
+      }
+    })
 
-    expect(pubRes.ok).toBe(true)
-    if (!pubRes.ok) return
-    expect(pubRes.data.status).toBe('published')
+    const runRes = await harness.invoke<Array<{ transportId: string; uploadedOps: number }>>(
+      SYNC_V1_CHANNELS.SYNC_NOW,
+      { transportId: 'folder_saf' }
+    )
+    expect(runRes.ok).toBe(true)
+    if (!runRes.ok) return
+    expect(runRes.data).toHaveLength(1)
+    expect(runRes.data[0].uploadedOps).toBeGreaterThanOrEqual(1)
 
-    // Verify 16-key zero-amount manifest invariant
-    const manifestKeys = Object.keys(pubRes.data.manifest).sort()
-    expect(manifestKeys).toEqual([...MOBILE_PROJECTION_MANIFEST_ALLOWED_KEYS].sort())
+    const transport = new FolderTransport({ rootDir: syncDir, ledgerId: bundle.identity.ledgerId })
+    const discovered = await transport.discoverChanges({
+      remoteChangeToken: null,
+      knownVersionVector: {}
+    })
+    expect(discovered.refs.length).toBeGreaterThan(0)
 
-    // Read encrypted .gsproj frame from disk & decrypt
-    const projPath = path.join(syncDir, 'mobile', pubRes.data.fileName)
-    expect(fs.existsSync(projPath)).toBe(true)
-    const rawFrame = new Uint8Array(fs.readFileSync(projPath))
-    const decoded = decodeHfproj(rawFrame, passphrase)
-
-    expect(decoded.payload.payloadVersion).toBe(2)
-    expect(decoded.payload.returnCalendar?.months).toBeDefined()
-    expect(Array.isArray(decoded.payload.performanceSeries)).toBe(true)
-    expect((decoded.payload.performanceSeries?.length ?? 0)).toBeGreaterThanOrEqual(2)
-    expect(decoded.payload.annualAttribution).toBeDefined()
-    expect(decoded.payload.annualAttribution?.year).toBe('2026')
-    expect((decoded.payload.recentActivities?.length ?? 0)).toBeGreaterThanOrEqual(2)
-    expect(decoded.payload.watchlist?.some((w) => w.symbol === 'MSFT')).toBe(true)
-    expect(decoded.payload.goalsSummary?.some((g) => g.name.includes('Independence'))).toBe(true)
-    expect(decoded.payload.xraySummary).toBeDefined()
-    expect(typeof decoded.payload.xraySummary?.score).toBe('number')
-    expect((decoded.payload.latestResearchBriefs?.length ?? 0)).toBeGreaterThanOrEqual(1)
-
-    // Privacy canary: strictly ZERO personal monetary figures or account names in latestResearchBriefs!
-    const briefsJson = JSON.stringify(decoded.payload.latestResearchBriefs)
-    expect(briefsJson).not.toContain('987,654')
-    expect(briefsJson).not.toContain('123,456')
-    expect(briefsJson).not.toContain('Interactive Primary Vault')
+    // Privacy canary: zero plaintext personal amounts or account names inside encrypted syncDir files!
+    const walkFiles = (dir: string): string[] => {
+      const files: string[] = []
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name)
+        if (entry.isDirectory()) files.push(...walkFiles(full))
+        else files.push(full)
+      }
+      return files
+    }
+    for (const f of walkFiles(syncDir)) {
+      const raw = fs.readFileSync(f).toString('utf-8')
+      expect(raw).not.toContain('8362517')
+      expect(raw).not.toContain('Interactive Primary Vault')
+    }
   })
 
-  it('enforces STRICT HUMAN REVIEW for GSDRAFT v1.1 edit_activity_draft & reverse_activity_draft, commits atomically with backup + immediate .gsproj republish acknowledging draftIds', async () => {
-    const harness = createMockIpcHarness()
-    const { repos, usAccount, aapl, buyEv } = seedRichRealPortfolio(harness)
-
-    const syncDir = path.join(harness.paths.userDataDir, 'sync-review')
-    fs.mkdirSync(path.join(syncDir, 'inbox'), { recursive: true })
-    const passphrase = 'v195-review-passphrase!'
-
-    await harness.syncMirrorService.updateSettings({
-      enabled: true,
-      mode: 'folder',
-      folderPath: syncDir,
-      publishMobileProjection: true,
-      syncPassphrase: passphrase
-    })
-
-    // First publish baseline projection r1
-    const basePub = await harness.invoke<{ manifest: MobileProjectionManifestV1 }>(
-      IPC_CHANNELS.SYNC_PUBLISH_MOBILE_PROJECTION,
-      { passphrase }
-    )
-    expect(basePub.ok).toBe(true)
-    const baseRev = basePub.ok ? basePub.data.manifest.revision : 1
-
-    // Add a second BUY event that we will reverse via mobile draft
-    const buyToReverse = repos.portfolio.recordTrade({
-      eventType: 'BUY',
-      eventDate: '2026-11-10',
-      accountId: usAccount.id,
-      assetId: aapl.id,
-      linkCashAccount: true,
-      quantityScaled: toScaledQty('10'),
-      unitPriceScaled: toScaledPrice('210'),
-      grossAmountMinor: 2_100_00,
-      feeMinor: 1_00,
-      taxMinor: 0,
-      currency: 'USD',
-      txFxRateMicros: 7_200_000,
-      note: 'Accidental duplicate buy'
-    })
-
-    const editDraftId = '11111111-2222-4333-8444-555555555551'
-    const reverseDraftId = '11111111-2222-4333-8444-555555555552'
-
-    const editEnvelope: MobileDraftPayloadV1 = {
-      draftId: editDraftId,
-      idempotencyKey: 'idem-edit-v195-1',
-      deviceId: 'android01',
-      createdAt: '2026-12-15T09:00:00.000Z',
-      baseLedgerRevision: baseRev,
-      draftKind: 'edit_activity_draft',
-      payload: {
-        targetEventId: buyEv.event.id,
-        eventDate: '2026-11-06',
-        quantityScaled: toScaledQty('110'),
-        priceScaled: toScaledPrice('202'),
-        amountMinor: 22_220_00,
-        feeMinor: 6_00,
-        taxMinor: 0,
-        currency: 'USD',
-        note: 'Corrected fill via mobile',
-        reason: 'Fixed share count'
-      }
-    }
-
-    const reverseEnvelope: MobileDraftPayloadV1 = {
-      draftId: reverseDraftId,
-      idempotencyKey: 'idem-reverse-v195-2',
-      deviceId: 'android01',
-      createdAt: '2026-12-15T09:01:00.000Z',
-      baseLedgerRevision: baseRev,
-      draftKind: 'reverse_activity_draft',
-      payload: {
-        targetEventId: buyToReverse.event.id,
-        eventDate: '2026-11-10',
-        currency: 'USD',
-        amountMinor: 0,
-        reason: 'Duplicate entry from phone'
-      }
-    }
-
-    const writeDraftToInbox = (envelope: MobileDraftPayloadV1, seq: number) => {
-      const encoded = encodeHfdraft({
-        payload: envelope,
-        passphrase,
-        seq
-      })
-      const fileName = buildMobileDraftFileName(envelope.deviceId, seq, encoded.sha256)
-      fs.writeFileSync(path.join(syncDir, 'inbox', fileName), encoded.frame)
-      return fileName
-    }
-
-    writeDraftToInbox(editEnvelope, 1)
-    writeDraftToInbox(reverseEnvelope, 2)
-
-    // 1. Scanning inbox MUST ONLY stage for human review — NEVER auto-commit!
-    const scanRes = await harness.invoke<{
-      pendingCount: number
-      items: Array<{ draftId: string; draftKind: string; status: string }>
-    }>(IPC_CHANNELS.SYNC_SCAN_MOBILE_DRAFT_INBOX, { passphrase })
-
-    expect(scanRes.ok).toBe(true)
-    if (!scanRes.ok) return
-    expect(scanRes.data.pendingCount).toBe(2)
-    expect(scanRes.data.items.map((i) => i.draftKind)).toEqual([
-      'edit_activity_draft',
-      'reverse_activity_draft'
-    ])
-
-    // Verify ledger was NOT silently mutated during scan! (100 + 10 = 110 shares before commit)
-    const qtyBefore = repos.portfolio.listPositions({ scope: 'investment' })[0].quantityScaled
-    expect(qtyBefore).toBe(toScaledQty('110'))
-
-    // 2. Explicit human confirmation commits both atomically + creates pre-write backup + republishes .gsproj!
-    const commitRes = await harness.invoke<{
-      committedCount: number
-      skippedDuplicateCount: number
-      acknowledgedDraftIds: string[]
-      preWriteBackupPath: string | null
-      republishedProjection: {
-        status: string
-        fileName: string
-        manifest: MobileProjectionManifestV1
-        acknowledgedDraftCount: number
-      } | null
-    }>(IPC_CHANNELS.SYNC_COMMIT_MOBILE_DRAFT_INBOX, {
-      draftIds: [editDraftId, reverseDraftId],
-      passphrase
-    })
-
-    expect(commitRes.ok).toBe(true)
-    if (!commitRes.ok) return
-    expect(commitRes.data.committedCount).toBe(2)
-    expect(commitRes.data.preWriteBackupPath).toBeTruthy()
-    expect(fs.existsSync(commitRes.data.preWriteBackupPath!)).toBe(true)
-    expect(commitRes.data.acknowledgedDraftIds).toContain(editDraftId)
-    expect(commitRes.data.acknowledgedDraftIds).toContain(reverseDraftId)
-
-    // Verify immediate .gsproj republish converged with acknowledgedDraftIds!
-    expect(commitRes.data.republishedProjection).toBeTruthy()
-    expect(commitRes.data.republishedProjection!.manifest.revision).toBeGreaterThan(baseRev)
-    const republishedPath = path.join(
-      syncDir,
-      'mobile',
-      commitRes.data.republishedProjection!.fileName
-    )
-    const decodedAfter = decodeHfproj(new Uint8Array(fs.readFileSync(republishedPath)), passphrase)
-    expect(decodedAfter.payload.acknowledgedDraftIds).toContain(editDraftId)
-    expect(decodedAfter.payload.acknowledgedDraftIds).toContain(reverseDraftId)
-
-    // Verify ledger state: original 100 edited to 110, duplicate 10 reversed -> exact 110 shares!
-    const qtyAfter = repos.portfolio.listPositions({ scope: 'investment' })[0].quantityScaled
-    expect(qtyAfter).toBe(toScaledQty('110'))
-    const activitiesAfter = repos.wealthPlanner.listLedgerActivities({
-      limit: 50,
-      includeReversed: true
-    }).items
-    expect(activitiesAfter.some((a) => a.note === 'Corrected fill via mobile')).toBe(true)
-    const reversedOriginal = activitiesAfter.find((a) => a.eventId === buyToReverse.event.id)
-    expect(reversedOriginal?.isReversed).toBe(true)
-  })
-
-  it('supports opt-in debounced autoPublishMobileProjection (strictly OFF by default)', async () => {
+  it('starts zero-secret Tailscale/LAN direct pairing with ephemeral QR, enforces 401 auth, and immediately stops & invalidates sessions on device lock', async () => {
     const harness = createMockIpcHarness()
     seedRichRealPortfolio(harness)
 
-    const syncDir = path.join(harness.paths.userDataDir, 'sync-autopub')
-    fs.mkdirSync(syncDir, { recursive: true })
-    const passphrase = 'v195-autopub-passphrase!'
-
-    // Default MUST be false
-    expect(harness.syncMirrorService.getSettings().autoPublishMobileProjection).toBe(false)
-
-    await harness.syncMirrorService.updateSettings({
-      enabled: true,
-      mode: 'folder',
-      folderPath: syncDir,
-      publishMobileProjection: true,
-      autoPublishMobileProjection: false,
-      syncPassphrase: passphrase
+    const startedRes = await harness.invoke<{
+      qrPayload: { randomPairingSessionId: string; ephemeralPairingPublicKey: string; candidateAddresses: string[] }
+      boundHost: string
+      boundPort: number
+      advertisedBaseUrl: string
+      mode: string
+    }>(SYNC_V1_CHANNELS.START_TAILSCALE_PAIRING, {
+      policy: 'LocalLanPolicy',
+      bindHost: '127.0.0.1',
+      port: 0
     })
+    expect(startedRes.ok).toBe(true)
+    if (!startedRes.ok) return
 
-    // While OFF, scheduling returns false
-    const skipped = harness.syncMirrorService.scheduleAutoPublishMobileProjection({
-      getEngine: () => harness.profileManager.getCurrentEngine(),
-      getActiveProfile: () => harness.profileManager.getActiveProfile(),
-      debounceMs: 25
+    const qrJson = JSON.stringify(startedRes.data.qrPayload)
+    expect(startedRes.data.qrPayload.randomPairingSessionId).toBeTruthy()
+    expect(startedRes.data.boundPort).toBeGreaterThan(0)
+    expect(qrJson).not.toContain('masterKey')
+    expect(qrJson).not.toContain('passphrase')
+    expect(qrJson).not.toContain('privateKey')
+
+    // Direct sync HTTP server MUST reject missing protocol version with 426 and unauthenticated POST with 401
+    const missingProto = await fetch(`${startedRes.data.advertisedBaseUrl}/v1/sync/summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}'
     })
-    expect(skipped).toBe(false)
+    expect(missingProto.status).toBe(426)
 
-    // Turn opt-in ON -> schedules debounced publish cleanly
-    await harness.syncMirrorService.updateSettings({ autoPublishMobileProjection: true })
-    let publishedCount = 0
-    const donePromise = new Promise<void>((resolve, reject) => {
-      const scheduled = harness.syncMirrorService.scheduleAutoPublishMobileProjection({
-        getEngine: () => harness.profileManager.getCurrentEngine(),
-        getActiveProfile: () => harness.profileManager.getActiveProfile(),
-        debounceMs: 30,
-        onPublished: () => {
-          publishedCount += 1
-          resolve()
-        },
-        onError: reject
-      })
-      expect(scheduled).toBe(true)
+    const unauth = await fetch(`${startedRes.data.advertisedBaseUrl}/v1/sync/summary`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ protocolVersion: 1 })
     })
+    expect(unauth.status).toBe(401)
 
-    await donePromise
-    expect(publishedCount).toBe(1)
-    expect(fs.existsSync(path.join(syncDir, 'mobile', MOBILE_PROJECTION_MANIFEST_FILENAME))).toBe(
-      true
-    )
+    // Device lock immediately tears down direct server and invalidates all active sessions!
+    expect((await harness.invoke(IPC_CHANNELS.SECURITY_SETUP_PIN, { pin: '554433' })).ok).toBe(true)
+    harness.guard.lock()
+    harness.syncRuntime.onDeviceLockedOrSleep()
+    expect(harness.syncRuntime.getSyncV1Status().directServer.running).toBe(false)
+    expect(await harness.invoke(SYNC_V1_CHANNELS.SYNC_NOW)).toMatchObject({
+      ok: false,
+      error: 'LOCKED'
+    })
   })
 
-  it('runs opt-in LAN Wi-Fi two-way sync server with Bearer token, 304 ETag, encrypted draft intake (human review only), rate limiting, and demo/lock blocks', async () => {
+  it('surfaces open sync conflicts via SYNC_V1_CHANNELS.LIST_CONFLICTS and clears them via RESOLVE_CONFLICT', async () => {
     const harness = createMockIpcHarness()
-    const { usAccount } = seedRichRealPortfolio(harness)
+    const bundle = harness.syncRuntime.getBundle()!
 
-    const passphrase = 'v195-lan-sync-passphrase!'
-    await harness.syncMirrorService.updateSettings({
-      enabled: true,
-      mode: 'folder',
-      publishMobileProjection: true,
-      syncPassphrase: passphrase
-    })
-
-    const receivedEvents: LanSyncDraftReceivedEvent[] = []
-    let activeProfile: 'real' | 'demo' = 'real'
-    let locked = false
-
-    const lan = new LanSyncService({
-      syncMirrorService: harness.syncMirrorService,
-      getActiveProfile: () => activeProfile,
-      getEngine: () => harness.profileManager.getCurrentEngine(),
-      isLocked: () => locked,
-      onDraftReceived: (ev) => receivedEvents.push(ev),
-      rateLimitPerMinute: 8,
-      resolveLanIp: () => '192.168.1.42'
-    })
-    openLanServices.push(lan)
-
-    // Strictly OFF by default
-    expect(lan.getStatus().running).toBe(false)
-
-    // Start on loopback + ephemeral port for hermetic testing
-    const started = await lan.start({ bindHost: '127.0.0.1', port: 0, idleTimeoutMs: 60_000 })
-    expect(started.running).toBe(true)
-    expect(started.port).toBeGreaterThan(0)
-    expect(started.pairingUri).toBeTruthy()
-    expect(started.qrMatrix).toBeTruthy()
-
-    // Pairing QR URI MUST carry lanToken & lanUrl, and NEVER carry the sync passphrase!
-    expect(started.pairingUri!).not.toContain(passphrase)
-    const parsedUri = parseLanSyncPairingUri(started.pairingUri!)
-    expect(parsedUri.channel).toBe('lan')
-    expect(parsedUri.lanToken.length).toBeGreaterThanOrEqual(32)
-    expect(parsedUri.passphraseRequiredOnDevice).toBe(true)
-
-    const baseUrl = `http://127.0.0.1:${started.port}`
-    const authHeaders = { Authorization: `Bearer ${parsedUri.lanToken}` }
-
-    // 1. Missing/wrong Bearer rejected with 401
-    const unauthRes = await fetch(`${baseUrl}/api/v1/projection/manifest`)
-    expect(unauthRes.status).toBe(401)
-    const wrongTokRes = await fetch(`${baseUrl}/api/v1/projection/manifest`, {
-      headers: { Authorization: 'Bearer wrong-token' }
-    })
-    expect(wrongTokRes.status).toBe(401)
-
-    // 2. GET /api/v1/projection/manifest returns manifest + ETag, and If-None-Match -> 304!
-    const manRes = await fetch(`${baseUrl}/api/v1/projection/manifest`, { headers: authHeaders })
-    expect(manRes.status).toBe(200)
-    const etag = manRes.headers.get('etag')
-    expect(etag).toBeTruthy()
-    const manifestJson = (await manRes.json()) as MobileProjectionManifestV1
-    expect(manifestJson.profile).toBe('real')
-
-    const notModRes = await fetch(`${baseUrl}/api/v1/projection/manifest`, {
-      headers: { ...authHeaders, 'If-None-Match': etag! }
-    })
-    expect(notModRes.status).toBe(304)
-
-    // 3. GET /api/v1/projection/latest serves decryptable GSPROJ v1.1 ciphertext!
-    const latestRes = await fetch(`${baseUrl}/api/v1/projection/latest`, { headers: authHeaders })
-    expect(latestRes.status).toBe(200)
-    const projBytes = new Uint8Array(await latestRes.arrayBuffer())
-    const decodedProj = decodeHfproj(projBytes, passphrase)
-    expect(decodedProj.payload.payloadVersion).toBe(2)
-
-    // 4. POST /api/v1/inbox/draft accepts valid .gsdraft, queues for human review (NEVER auto-commits!)
-    const lanDraftId = '22222222-3333-4444-8555-666666666661'
-    const lanDraftEnvelope: MobileDraftPayloadV1 = {
-      draftId: lanDraftId,
-      idempotencyKey: 'idem-lan-buy-1',
-      deviceId: 'pixel9pro',
-      createdAt: '2026-12-15T10:05:00.000Z',
-      baseLedgerRevision: manifestJson.revision,
-      draftKind: 'transaction_draft',
+    const opA = bundle.operationStore.createSignedLocalOperation({
+      ledgerId: bundle.identity.ledgerId,
+      actorId: bundle.identity.deviceId,
+      actorEpoch: bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: bundle.keyManager,
+      opType: 'BUY',
+      entityType: 'ledger_event',
+      entityId: 'evt-hc-conflict-a',
+      businessDate: '2026-12-15',
       payload: {
-        eventType: 'BUY',
-        eventDate: '2026-12-15',
-        accountRefId: usAccount.id,
-        symbol: 'AAPL',
-        market: 'US',
-        quantityScaled: toScaledQty('5'),
-        priceScaled: toScaledPrice('225'),
-        amountMinor: 1_125_00,
-        currency: 'USD',
-        note: 'Phone LAN draft buy'
+        accountId: 'acc-1',
+        instrumentId: 'AAPL',
+        brokerOrderId: 'ORD-HC-1',
+        quantity: '10',
+        unitPrice: '220.00',
+        grossAmount: '2200.00',
+        fee: '0.00',
+        tax: '0.00',
+        currency: 'USD'
       }
-    }
-    const encodedDraft = encodeHfdraft({
-      payload: lanDraftEnvelope,
-      passphrase,
-      seq: 1
     })
-    const draftFileName = buildMobileDraftFileName('pixel9pro', 1, encodedDraft.sha256)
-
-    const postRes = await fetch(`${baseUrl}/api/v1/inbox/draft`, {
-      method: 'POST',
-      headers: {
-        ...authHeaders,
-        'Content-Type': 'application/octet-stream',
-        'X-Gildstep-Draft-Filename': draftFileName
-      },
-      body: encodedDraft.frame
-    })
-    expect(postRes.status).toBe(201)
-    expect(receivedEvents).toHaveLength(1)
-    expect(receivedEvents[0].draftId).toBe(lanDraftId)
-
-    // Verify NOT auto-committed (still 100 AAPL shares!)
-    expect(
-      harness.runtime.getRepositories()!.portfolio.listPositions({ scope: 'investment' })[0]
-        .quantityScaled
-    ).toBe(toScaledQty('100'))
-
-    // Verify scanMobileDraftInbox finds the LAN draft for human review!
-    const scannedLan = await harness.syncMirrorService.scanMobileDraftInbox({
-      activeProfile: 'real',
-      passphrase
-    })
-    expect(scannedLan.items.some((i) => i.draftId === lanDraftId)).toBe(true)
-
-    // 5. Oversize (> 256 KiB) draft rejected with 413
-    const hugeBody = new Uint8Array(MOBILE_DRAFT_MAX_BYTES + 1024)
-    const oversizeRes = await fetch(`${baseUrl}/api/v1/inbox/draft`, {
-      method: 'POST',
-      headers: {
-        ...authHeaders,
-        'X-Gildstep-Draft-Filename': draftFileName
-      },
-      body: hugeBody
-    })
-    expect(oversizeRes.status).toBe(413)
-
-    // 6. Rate limiting triggers 429 after 8 requests in window
-    let got429 = false
-    for (let i = 0; i < 6; i += 1) {
-      const r = await fetch(`${baseUrl}/api/v1/projection/manifest`, { headers: authHeaders })
-      if (r.status === 429) {
-        got429 = true
-        break
+    bundle.operationStore.createSignedLocalOperation({
+      ledgerId: bundle.identity.ledgerId,
+      actorId: bundle.identity.deviceId,
+      actorEpoch: bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: bundle.keyManager,
+      opType: 'BUY',
+      entityType: 'ledger_event',
+      entityId: 'evt-hc-conflict-b',
+      businessDate: '2026-12-15',
+      payload: {
+        accountId: 'acc-1',
+        instrumentId: 'AAPL',
+        brokerOrderId: 'ORD-HC-1',
+        quantity: '10',
+        unitPrice: '235.00',
+        grossAmount: '2350.00',
+        fee: '0.00',
+        tax: '0.00',
+        currency: 'USD'
       }
-    }
-    expect(got429).toBe(true)
+    })
+    bundle.mergeEngine.rebuildStateAndPersist()
 
-    // 7. Locking or switching to demo profile blocks LAN sync (403) and cannot start in demo
-    await lan.stop()
-    activeProfile = 'demo'
-    await expect(lan.start({ bindHost: '127.0.0.1', port: 0 })).rejects.toThrow()
-    activeProfile = 'real'
-    locked = true
-    await expect(lan.start({ bindHost: '127.0.0.1', port: 0 })).rejects.toThrow()
+    expect(harness.syncRuntime.getPendingConflictCount()).toBe(1)
+    const listed = await harness.invoke<SyncConflictRecord[]>(SYNC_V1_CHANNELS.LIST_CONFLICTS)
+    expect(listed.ok).toBe(true)
+    if (!listed.ok) return
+    const openConflict = listed.data.find(
+      (c) => c.conflictKind === 'broker_order_mismatch' && c.status === 'open'
+    )
+    expect(openConflict).toBeDefined()
+
+    const resolved = await harness.invoke<{ resolved: boolean; operationId: string }>(
+      SYNC_V1_CHANNELS.RESOLVE_CONFLICT,
+      {
+        conflictId: openConflict!.conflictId,
+        action: 'keep_local',
+        winningOpIds: [opA.operationId],
+        rationale: 'Keep local verified trade'
+      }
+    )
+    expect(resolved.ok).toBe(true)
+    expect(harness.syncRuntime.getPendingConflictCount()).toBe(0)
   })
 
   it('detects unmatched cross-account transfers deterministically and links them atomically preserving cash balances & net external cashflow', async () => {

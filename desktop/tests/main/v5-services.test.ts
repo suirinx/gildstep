@@ -12,7 +12,7 @@ import { ObligationsRepository } from '../../src/main/db/repositories/obligation
 import { SettingsAlertsRepository } from '../../src/main/db/repositories/settingsAlertsRepo'
 import { DeviceLockStore, resolveLockConfigPath } from '../../src/main/security/lockStore'
 import { SecurityGuard } from '../../src/main/security/guard'
-import { seedIsolatedDemoDatabase } from '../../src/main/services/demoSeed'
+import { seedTestRealLedger } from '../helpers/testLedgerFixture'
 import type { ElectronSessionLike } from '../../src/main/services/quotes/sessionClient'
 import {
   INTEL_SESSION_PARTITION,
@@ -360,9 +360,9 @@ describe('v0.5 PortfolioRepository — Intel Matching, KOL Sandbox, Share Card A
     const root = makeTempDir('fv-v5-repo-')
     const paths = resolveStoragePaths(root)
     ensureStorageDirectories(paths)
-    seedIsolatedDemoDatabase(paths.demoDbPath, { anchorDate: '2026-12-11' })
+    seedTestRealLedger(paths.realDbPath, { anchorDate: '2026-12-11' })
 
-    const eng = trackEngine(new SqliteEngine(paths.demoDbPath))
+    const eng = trackEngine(new SqliteEngine(paths.realDbPath))
     const repo = new PortfolioRepository(eng, {
       nowProvider: () => new Date('2026-12-11T10:00:00.000Z')
     })

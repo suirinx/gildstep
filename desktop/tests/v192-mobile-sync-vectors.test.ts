@@ -3,11 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
-  MOBILE_DRAFT_INBOX_DIR,
   MOBILE_DRAFT_MAX_BYTES,
-  MOBILE_PROJECTION_DIR,
   MOBILE_PROJECTION_MANIFEST_ALLOWED_KEYS,
-  MOBILE_PROJECTION_MANIFEST_FILENAME,
   type MobileDraftPayloadV1,
   type MobileProjectionPayloadV1
 } from '../src/shared/types/domain'
@@ -15,14 +12,11 @@ import {
   MobileSyncCodecError,
   decodeHfdraft,
   decodeHfproj,
-  deriveMobileSyncKey,
   encodeHfdraft,
   encodeHfproj,
-  fromBase64Strict,
   fromHex,
   isValidMobileDraftFileName,
   parseMobilePairingUri,
-  toBase64,
   toHex,
   validateMobileProjectionManifest
 } from '../src/shared/engine/mobileSyncCodec'
@@ -42,65 +36,53 @@ import { toFxMicros, toMinorUnits, toScaledPrice, toScaledQty } from '../src/sha
 import { SqliteEngine, runSqliteMaintenance } from '../src/main/db/engine'
 import { initializeFreshDatabase } from '../src/main/db/migrations'
 import { ensureStorageDirectories, resolveStoragePaths } from '../src/main/db/profiles'
-import { createRepositories } from '../src/main/db/repositories'
 import type { SafeStorageLike } from '../src/main/services/ocr/ocrService'
+import { DesktopSyncRuntime } from '../src/main/ipc/syncRuntimeBridge'
 import {
-  SYNC_MANIFEST_FILENAME,
-  SyncMirrorError,
-  SyncMirrorService,
-  type WebdavFetchFn
-} from '../src/main/services/sync/syncMirrorService'
+  deriveScryptKey,
+  deriveSubkeys,
+  unwrapMasterKeyWithPassphrase
+} from '../src/main/services/sync'
 import { IPC_CHANNELS } from '../src/shared/types/ipc'
 import { createFolioApi, type IpcRendererLike } from '../src/preload/index'
 
-const GOLDEN_VECTORS_PATH = path.resolve(
+const SYNC_GOLDEN_VECTORS_PATH = path.resolve(
   __dirname,
-  '../../docs/mobile-crypto-golden-vectors.json'
+  '../../docs/sync-crypto-golden-vectors.json'
 )
 
-interface GoldenVectorsFile {
-  schemaVersion: number
-  hfproj: {
+interface SyncCryptoGoldenVectorsFile {
+  specVersion: string
+  syncProtocolVersion: number
+  scryptKdf: Array<{
+    id: string
     passphrase: string
     saltHex: string
-    saltBase64: string
-    ivHex: string
-    ivBase64: string
-    derivedKeyHex: string
-    headerJsonByteLength: number
-    aadByteLength: number
-    header: Record<string, unknown>
-    headerJsonUtf8: string
-    aadHex: string
-    payload: MobileProjectionPayloadV1
-    payloadJsonUtf8: string
-    ciphertextHex: string
-    authTagHex: string
-    frameBase64: string
-    frameSha256: string
-    frameSizeBytes: number
-    manifest: Record<string, unknown>
+    expectedKeyHex: string
+  }>
+  hkdfSubkeys: {
+    ledgerIdHex: string
+    epoch1: {
+      keyEpoch: number
+      vaultMasterKeyHex: string
+      opEncKeyHex: string
+      checkpointEncKeyHex: string
+      backupEncKeyHex: string
+      deviceMgmtSubkeyHex: string
+    }
   }
-  hfdraft: {
+  passphraseMasterKeyEnvelopeEpoch1: {
+    ledgerIdHex: string
+    keyEpoch: number
     passphrase: string
-    saltHex: string
-    saltBase64: string
-    ivHex: string
-    ivBase64: string
-    derivedKeyHex: string
-    fileName: string
-    headerJsonByteLength: number
-    aadByteLength: number
-    header: Record<string, unknown>
-    headerJsonUtf8: string
-    aadHex: string
-    payload: MobileDraftPayloadV1
-    payloadJsonUtf8: string
-    ciphertextHex: string
-    authTagHex: string
-    frameBase64: string
-    frameSha256: string
-    frameSizeBytes: number
+    vaultMasterKeyHex: string
+    envelope: {
+      saltHex: string
+      saltBase64: string
+      ivHex: string
+      ivBase64: string
+      ciphertextWithTagBase64: string
+    }
   }
 }
 
@@ -397,157 +379,175 @@ function decodeQrBytePayloadM(modules: boolean[][], version: number): string {
   return new TextDecoder('utf-8', { fatal: true }).decode(outBytes)
 }
 
-describe('v1.9.2 Mobile Companion Sync Engine, Golden Crypto Vectors, QR, Presets & SQLite Maintenance', () => {
-  it('matches docs/mobile-crypto-golden-vectors.json byte-for-byte for both GSPROJ v1 and GSDRAFT v1', () => {
-    expect(fs.existsSync(GOLDEN_VECTORS_PATH)).toBe(true)
-    const vectors = JSON.parse(fs.readFileSync(GOLDEN_VECTORS_PATH, 'utf-8')) as GoldenVectorsFile
+describe('v1.9.2 -> v1.0.0 Sync Crypto Golden Vectors, Codec Guards, QR, Presets & SQLite Maintenance', () => {
+  it('matches docs/sync-crypto-golden-vectors.json byte-for-byte for scrypt, HKDF subkeys, and AES-GCM master-key envelope', () => {
+    expect(fs.existsSync(SYNC_GOLDEN_VECTORS_PATH)).toBe(true)
+    const vectors = JSON.parse(
+      fs.readFileSync(SYNC_GOLDEN_VECTORS_PATH, 'utf-8')
+    ) as SyncCryptoGoldenVectorsFile
 
-    // 1. GSPROJ golden vector
-    const projSalt = fromHex(vectors.gsproj.saltHex)
-    const projIv = fromHex(vectors.gsproj.ivHex)
-    expect(toHex(deriveMobileSyncKey(vectors.gsproj.passphrase, projSalt))).toBe(
-      vectors.gsproj.derivedKeyHex
+    // 1. scrypt KDF golden vectors (ASCII + UTF-8 CJK)
+    for (const vec of vectors.scryptKdf) {
+      const derived = deriveScryptKey(vec.passphrase, fromHex(vec.saltHex))
+      expect(toHex(derived)).toBe(vec.expectedKeyHex)
+    }
+
+    // 2. HKDF-SHA256 epoch 1 subkeys
+    const hkdfVec = vectors.hkdfSubkeys
+    const derivedSubkeys = deriveSubkeys(
+      fromHex(hkdfVec.epoch1.vaultMasterKeyHex),
+      hkdfVec.ledgerIdHex
     )
+    expect(toHex(derivedSubkeys.opEncKey)).toBe(hkdfVec.epoch1.opEncKeyHex)
+    expect(toHex(derivedSubkeys.checkpointEncKey)).toBe(hkdfVec.epoch1.checkpointEncKeyHex)
+    expect(toHex(derivedSubkeys.backupEncKey)).toBe(hkdfVec.epoch1.backupEncKeyHex)
+    expect(toHex(derivedSubkeys.deviceMgmtSubkey)).toBe(hkdfVec.epoch1.deviceMgmtSubkeyHex)
 
-    const encodedProj = encodeHfproj({
-      passphrase: vectors.gsproj.passphrase,
-      payload: vectors.gsproj.payload,
-      sourceLedgerRevision: Number(vectors.gsproj.header.sourceLedgerRevision),
-      sourceLedgerSha256: String(vectors.gsproj.header.sourceLedgerSha256),
-      compression: 'none',
-      salt: projSalt,
-      iv: projIv,
-      createdAt: String(vectors.gsproj.header.createdAt)
-    })
-
-    expect(encodedProj.headerJsonBytes.byteLength).toBe(vectors.gsproj.headerJsonByteLength)
-    expect(encodedProj.aadBytes.byteLength).toBe(10 + vectors.gsproj.headerJsonByteLength)
-    expect(encodedProj.aadBytes.byteLength).toBe(vectors.gsproj.aadByteLength)
-    expect(toHex(encodedProj.aadBytes)).toBe(vectors.gsproj.aadHex)
-    expect(toHex(encodedProj.ciphertext)).toBe(vectors.gsproj.ciphertextHex)
-    expect(toHex(encodedProj.authTag)).toBe(vectors.gsproj.authTagHex)
-    expect(toBase64(encodedProj.frame)).toBe(vectors.gsproj.frameBase64)
-    expect(encodedProj.sha256).toBe(vectors.gsproj.frameSha256)
-    expect(encodedProj.sizeBytes).toBe(vectors.gsproj.frameSizeBytes)
-
-    const decodedProj = decodeHfproj(
-      fromBase64Strict(vectors.gsproj.frameBase64),
-      vectors.gsproj.passphrase
+    // 3. Passphrase-wrapped VaultMasterKey envelope unwrap
+    const envVec = vectors.passphraseMasterKeyEnvelopeEpoch1
+    const unwrapped = unwrapMasterKeyWithPassphrase(
+      {
+        kdf: 'scrypt',
+        scryptN: 16384,
+        scryptR: 8,
+        scryptP: 1,
+        keyLen: 32,
+        saltBase64: envVec.envelope.saltBase64,
+        ivBase64: envVec.envelope.ivBase64,
+        ciphertextWithTagBase64: envVec.envelope.ciphertextWithTagBase64
+      },
+      envVec.passphrase,
+      envVec.ledgerIdHex,
+      envVec.keyEpoch
     )
-    expect(decodedProj.header).toEqual(vectors.gsproj.header)
-    expect(decodedProj.payload).toEqual(vectors.gsproj.payload)
-    expect(decodedProj.sha256).toBe(vectors.gsproj.frameSha256)
-
-    // Verify golden manifest validates against strict 16-key allowlist
-    const validManifest = validateMobileProjectionManifest(vectors.gsproj.manifest)
-    expect(Object.keys(validManifest).sort()).toEqual(
-      [...MOBILE_PROJECTION_MANIFEST_ALLOWED_KEYS].sort()
-    )
-
-    // Verify optional gzip compression round-trip for GSPROJ
-    const gzProj = encodeHfproj({
-      passphrase: vectors.gsproj.passphrase,
-      payload: vectors.gsproj.payload,
-      sourceLedgerRevision: 9,
-      sourceLedgerSha256: String(vectors.gsproj.header.sourceLedgerSha256),
-      compression: 'gzip'
-    })
-    const gzDecoded = decodeHfproj(gzProj.frame, vectors.gsproj.passphrase)
-    expect(gzDecoded.header.compression).toBe('gzip')
-    expect(gzDecoded.payload).toEqual(vectors.gsproj.payload)
-
-    // 2. GSDRAFT golden vector
-    const draftSalt = fromHex(vectors.gsdraft.saltHex)
-    const draftIv = fromHex(vectors.gsdraft.ivHex)
-    expect(toHex(deriveMobileSyncKey(vectors.gsdraft.passphrase, draftSalt))).toBe(
-      vectors.gsdraft.derivedKeyHex
-    )
-
-    const encodedDraft = encodeHfdraft({
-      passphrase: vectors.gsdraft.passphrase,
-      payload: vectors.gsdraft.payload,
-      seq: Number(vectors.gsdraft.header.seq),
-      salt: draftSalt,
-      iv: draftIv,
-      createdAt: String(vectors.gsdraft.header.createdAt)
-    })
-
-    expect(encodedDraft.headerJsonBytes.byteLength).toBe(vectors.gsdraft.headerJsonByteLength)
-    expect(encodedDraft.aadBytes.byteLength).toBe(11 + vectors.gsdraft.headerJsonByteLength)
-    expect(encodedDraft.aadBytes.byteLength).toBe(vectors.gsdraft.aadByteLength)
-    expect(toHex(encodedDraft.aadBytes)).toBe(vectors.gsdraft.aadHex)
-    expect(toHex(encodedDraft.ciphertext)).toBe(vectors.gsdraft.ciphertextHex)
-    expect(toHex(encodedDraft.authTag)).toBe(vectors.gsdraft.authTagHex)
-    expect(toBase64(encodedDraft.frame)).toBe(vectors.gsdraft.frameBase64)
-    expect(encodedDraft.sha256).toBe(vectors.gsdraft.frameSha256)
-    expect(encodedDraft.sizeBytes).toBe(vectors.gsdraft.frameSizeBytes)
-    expect(encodedDraft.fileName).toBe(vectors.gsdraft.fileName)
-    expect(isValidMobileDraftFileName(encodedDraft.fileName)).toBe(true)
-
-    const decodedDraft = decodeHfdraft(
-      fromBase64Strict(vectors.gsdraft.frameBase64),
-      vectors.gsdraft.passphrase
-    )
-    expect(decodedDraft.header).toEqual(vectors.gsdraft.header)
-    expect(decodedDraft.payload).toEqual(vectors.gsdraft.payload)
-    expect(decodedDraft.sha256).toBe(vectors.gsdraft.frameSha256)
+    expect(toHex(unwrapped)).toBe(envVec.vaultMasterKeyHex)
   })
 
   it('rejects AAD/ciphertext/tag tampering, wrong passphrase, >256 KiB drafts, path-traversal filenames, and leaky projection manifests', () => {
-    const vectors = JSON.parse(fs.readFileSync(GOLDEN_VECTORS_PATH, 'utf-8')) as GoldenVectorsFile
-    const projFrame = fromBase64Strict(vectors.gsproj.frameBase64)
-    const draftFrame = fromBase64Strict(vectors.gsdraft.frameBase64)
+    const passphrase = 'gildstep-codec-hardening-passphrase!'
+    const sampleProjectionPayload: MobileProjectionPayloadV1 = {
+      payloadVersion: 1,
+      generatedAt: '2026-12-16T08:00:00.000Z',
+      asOfDate: '2026-12-16',
+      baseCurrency: 'CNY',
+      displayCurrency: 'CNY',
+      privacyDefaultMasked: true,
+      overview: {
+        netWorthBaseMinor: 120_000_00,
+        totalAssetsBaseMinor: 120_000_00,
+        portfolioMarketValueBaseMinor: 100_000_00,
+        totalLiabilitiesBaseMinor: 0,
+        dailyChangeBaseMinor: 500_00,
+        dailyChangeRatioBps: 42,
+        dailyChangeIsStale: false,
+        fromDate: '2026-12-15',
+        toDate: '2026-12-16',
+        missingFxCurrencies: []
+      },
+      cashMetrics: {
+        cashTotalBaseMinor: 20_000_00,
+        cashFrozenBaseMinor: 0,
+        creditCardUnpaidBaseMinor: 0,
+        mandatoryDue30dBaseMinor: 0,
+        trueInvestableCashBaseMinor: 20_000_00,
+        reserveWindowDays: 30,
+        missingFxCurrencies: []
+      },
+      accounts: [],
+      holdings: [],
+      obligationsUpcoming: [],
+      fxRatesSnapshot: [],
+      acknowledgedDraftIds: []
+    }
+    const sampleDraftPayload: MobileDraftPayloadV1 = {
+      draftId: '11111111-2222-4333-8444-555555555555',
+      idempotencyKey: 'idem-codec-1',
+      deviceId: 'android01',
+      createdAt: '2026-12-16T08:01:00.000Z',
+      baseLedgerRevision: 3,
+      draftKind: 'transaction_draft',
+      payload: {
+        eventType: 'BUY',
+        eventDate: '2026-12-16',
+        accountRefId: 'acc-1',
+        symbol: 'AAPL',
+        market: 'US',
+        quantityScaled: toScaledQty('5'),
+        priceScaled: toScaledPrice('225'),
+        amountMinor: 112500,
+        currency: 'USD',
+        note: 'Test buy'
+      }
+    }
+
+    const encodedProj = encodeHfproj({
+      passphrase,
+      payload: sampleProjectionPayload,
+      sourceLedgerRevision: 3,
+      sourceLedgerSha256: 'a'.repeat(64),
+      compression: 'gzip',
+      createdAt: '2026-12-16T08:00:00.000Z'
+    })
+    const decodedProj = decodeHfproj(encodedProj.frame, passphrase)
+    expect(decodedProj.payload).toEqual(sampleProjectionPayload)
+
+    const encodedDraft = encodeHfdraft({
+      passphrase,
+      payload: sampleDraftPayload,
+      seq: 1,
+      createdAt: '2026-12-16T08:01:00.000Z'
+    })
+    expect(isValidMobileDraftFileName(encodedDraft.fileName)).toBe(true)
+    expect(decodeHfdraft(encodedDraft.frame, passphrase).payload).toEqual(sampleDraftPayload)
 
     // Wrong passphrase
-    expect(() => decodeHfproj(projFrame, 'wrong-passphrase')).toThrow(MobileSyncCodecError)
-    expect(() => decodeHfdraft(draftFrame, 'wrong-passphrase')).toThrow(MobileSyncCodecError)
+    expect(() => decodeHfproj(encodedProj.frame, 'wrong-passphrase')).toThrow(MobileSyncCodecError)
+    expect(() => decodeHfdraft(encodedDraft.frame, 'wrong-passphrase')).toThrow(MobileSyncCodecError)
 
     // Tampered magic
-    const badMagicProj = new Uint8Array(projFrame)
+    const badMagicProj = new Uint8Array(encodedProj.frame)
     badMagicProj[0] ^= 0x01
-    expect(() => decodeHfproj(badMagicProj, vectors.gsproj.passphrase)).toThrow(
+    expect(() => decodeHfproj(badMagicProj, passphrase)).toThrow(
       expect.objectContaining({ code: 'INVALID_MAGIC' })
     )
 
-    // Tampered AAD header JSON (flipping digit inside createdAt timestamp, still valid JSON!)
-    const tamperedAadProj = new Uint8Array(projFrame)
+    // Tampered AAD header JSON
+    const tamperedAadProj = new Uint8Array(encodedProj.frame)
     const headerSliceStr = Buffer.from(
-      tamperedAadProj.subarray(10, 10 + vectors.gsproj.headerJsonByteLength)
+      tamperedAadProj.subarray(10, 10 + encodedProj.headerJsonBytes.byteLength)
     ).toString('utf-8')
-    const tsPos = headerSliceStr.indexOf('2026-12-15')
+    const tsPos = headerSliceStr.indexOf('2026-12-16')
     expect(tsPos).toBeGreaterThan(0)
-    tamperedAadProj[10 + tsPos + 9] = '6'.charCodeAt(0) // 2026-12-15 -> 2026-12-16
-    expect(() => decodeHfproj(tamperedAadProj, vectors.gsproj.passphrase)).toThrow(
+    tamperedAadProj[10 + tsPos + 9] = '7'.charCodeAt(0)
+    expect(() => decodeHfproj(tamperedAadProj, passphrase)).toThrow(
       expect.objectContaining({ code: 'DECRYPT_FAILED' })
     )
 
-    // Tampered ciphertext byte
-    const tamperedCtDraft = new Uint8Array(draftFrame)
-    tamperedCtDraft[vectors.gsdraft.aadByteLength + 4] ^= 0xff
-    expect(() => decodeHfdraft(tamperedCtDraft, vectors.gsdraft.passphrase)).toThrow(
+    // Tampered ciphertext byte & AuthTag
+    const tamperedCtDraft = new Uint8Array(encodedDraft.frame)
+    tamperedCtDraft[encodedDraft.aadBytes.byteLength + 4] ^= 0xff
+    expect(() => decodeHfdraft(tamperedCtDraft, passphrase)).toThrow(
       expect.objectContaining({ code: 'DECRYPT_FAILED' })
     )
-
-    // Tampered 16-byte AuthTag
-    const tamperedTagDraft = new Uint8Array(draftFrame)
+    const tamperedTagDraft = new Uint8Array(encodedDraft.frame)
     tamperedTagDraft[tamperedTagDraft.length - 1] ^= 0x80
-    expect(() => decodeHfdraft(tamperedTagDraft, vectors.gsdraft.passphrase)).toThrow(
+    expect(() => decodeHfdraft(tamperedTagDraft, passphrase)).toThrow(
       expect.objectContaining({ code: 'DECRYPT_FAILED' })
     )
 
     // > 256 KiB draft rejection on BOTH decode and encode
     const oversizeBuf = new Uint8Array(MOBILE_DRAFT_MAX_BYTES + 1)
-    expect(() => decodeHfdraft(oversizeBuf, vectors.gsdraft.passphrase)).toThrow(
+    expect(() => decodeHfdraft(oversizeBuf, passphrase)).toThrow(
       expect.objectContaining({ code: 'FILE_TOO_LARGE' })
     )
     expect(() =>
       encodeHfdraft({
-        passphrase: vectors.gsdraft.passphrase,
+        passphrase,
         seq: 99,
         payload: {
-          ...vectors.gsdraft.payload,
+          ...sampleDraftPayload,
           payload: {
-            ...vectors.gsdraft.payload.payload,
+            ...sampleDraftPayload.payload,
             note: 'X'.repeat(MOBILE_DRAFT_MAX_BYTES)
           }
         }
@@ -561,326 +561,52 @@ describe('v1.9.2 Mobile Companion Sync Engine, Golden Crypto Vectors, QR, Preset
     expect(isValidMobileDraftFileName('draft-dev-android-9f2a1c3b-00000001-AAPL-500000.gsdraft')).toBe(false)
     expect(isValidMobileDraftFileName('draft-dev-android-9f2a1c3b-00000001-a1b2c3d4e5f6.json')).toBe(false)
 
-    // Extra sensitive key in mobile/projection-manifest.json MUST be rejected
+    // Extra sensitive key in projection manifest MUST be rejected
+    const baseManifest = {
+      formatVersion: 1,
+      packageKind: 'mobile_readonly_projection',
+      app: 'Gildstep',
+      profile: 'real',
+      projectionSchemaVersion: 1,
+      sourceLedgerSchemaVersion: 1,
+      revision: 1,
+      sourceLedgerSha256: 'a'.repeat(64),
+      deviceId: 'dev-desktop-1',
+      deviceName: 'Desktop-1234',
+      updatedAt: '2026-12-16T08:00:00.000Z',
+      latestFile: 'gildstep-mobile-proj-r000001-20261216-080000-abcdef012345.gsproj',
+      sha256: 'b'.repeat(64),
+      sizeBytes: 1024,
+      kdf: 'scrypt',
+      cipher: 'aes-256-gcm'
+    }
+    const validManifest = validateMobileProjectionManifest(baseManifest)
+    expect(Object.keys(validManifest).sort()).toEqual(
+      [...MOBILE_PROJECTION_MANIFEST_ALLOWED_KEYS].sort()
+    )
     for (const leakyKey of ['netWorthBaseMinor', 'accounts', 'holdings', 'hostname', 'passphrase']) {
       expect(() =>
         validateMobileProjectionManifest({
-          ...vectors.gsproj.manifest,
+          ...baseManifest,
           [leakyKey]: 'LEAKED'
         })
       ).toThrow(expect.objectContaining({ code: 'MANIFEST_EXTRA_KEY' }))
     }
   })
 
-  it('executes full end-to-end folder push -> .gsproj emission -> inbox/*.gsdraft scan/dedup/commit -> acknowledgedDraftIds in next .gsproj, and blocks demo profile', async () => {
-    const tmpRoot = makeTempDir('hf-v192-mobile-e2e-')
-    const syncDir = path.join(tmpRoot, 'Syncthing-Gildstep')
-    const storagePaths = resolveStoragePaths(path.join(tmpRoot, 'userData'))
-    ensureStorageDirectories(storagePaths)
-
-    const engine = openRealDb(storagePaths.realDbPath)
-    const repos = createRepositories(engine)
-    const groups = repos.portfolio.listGroups()
-    const brokerAcc = repos.portfolio.upsertAccount({
-      name: 'CANARY-ACCOUNT-ALPHA',
-      institution: 'EASTMONEY',
-      accountType: 'broker',
-      defaultCurrency: 'CNY',
-      isLiquidCash: true,
-      includeInInvestment: true,
-      groupId: groups[0].id
-    })
-    repos.portfolio.recordTrade({
-      eventType: 'DEPOSIT',
-      eventDate: '2026-12-10',
-      accountId: brokerAcc.id,
-      linkCashAccount: true,
-      grossAmountMinor: 5_000_000, // 50,000 CNY
-      currency: 'CNY',
-      note: 'Initial seed deposit'
-    })
-
-    const passphrase = 'v192-e2e-strong-passphrase'
-    const svc = new SyncMirrorService({
-      securityDir: storagePaths.securityDir,
-      storagePaths,
-      safeStorage: createMockSafeStorage()
-    })
-    await svc.updateSettings({
-      enabled: true,
-      mode: 'folder',
-      folderPath: syncDir,
-      deviceName: 'CANARY-LOCAL-PC-HOSTNAME',
-      syncPassphrase: passphrase,
-      publishMobileProjection: true
-    })
-
-    // 1. Demo profile MUST NEVER publish .gsproj or touch inbox!
-    await expect(
-      svc.publishMobileProjectionNow({ engine, activeProfile: 'demo' })
-    ).rejects.toThrow(SyncMirrorError)
-    await expect(
-      svc.scanMobileDraftInbox({ activeProfile: 'demo' })
-    ).rejects.toThrow(SyncMirrorError)
-    await expect(
-      svc.commitMobileDraftInboxItems({
-        engine,
-        activeProfile: 'demo',
-        draftIds: ['11111111-1111-4111-8111-111111111111']
-      })
-    ).rejects.toThrow(SyncMirrorError)
-    await expect(
-      svc.dismissMobileDraftInboxItem({
-        activeProfile: 'demo',
-        draftId: '11111111-1111-4111-8111-111111111111'
-      })
-    ).rejects.toThrow(SyncMirrorError)
-
-    // 2. Real-profile push automatically emits .gsbackup + mobile/projection-manifest.json + .gsproj
-    const push1 = await svc.pushEncryptedMirror({ engine, activeProfile: 'real' })
-    expect(push1.status).toBe('pushed')
-    expect(push1.mobileProjection?.status).toBe('published')
-
-    const projManifestPath = path.join(
-      syncDir,
-      MOBILE_PROJECTION_DIR,
-      MOBILE_PROJECTION_MANIFEST_FILENAME
-    )
-    expect(fs.existsSync(path.join(syncDir, SYNC_MANIFEST_FILENAME))).toBe(true)
-    expect(fs.existsSync(projManifestPath)).toBe(true)
-
-    const rawProjManifest = fs.readFileSync(projManifestPath, 'utf-8')
-    expect(rawProjManifest).not.toContain('CANARY-ACCOUNT-ALPHA')
-    expect(rawProjManifest).not.toContain('CANARY-LOCAL-PC-HOSTNAME')
-    expect(rawProjManifest).not.toContain(passphrase)
-    expect(rawProjManifest).not.toContain('5000000')
-
-    const parsedProjManifest = validateMobileProjectionManifest(rawProjManifest)
-    expect(Object.keys(parsedProjManifest).sort()).toEqual(
-      [...MOBILE_PROJECTION_MANIFEST_ALLOWED_KEYS].sort()
-    )
-    expect(parsedProjManifest.deviceName).toMatch(/^Desktop-[0-9A-F]{4}$/)
-
-    const projBinPath = path.join(syncDir, MOBILE_PROJECTION_DIR, parsedProjManifest.latestFile)
-    const projDecoded1 = decodeHfproj(fs.readFileSync(projBinPath), passphrase)
-    expect(projDecoded1.payload.privacyDefaultMasked).toBe(true)
-    expect(projDecoded1.payload.accounts.some((a) => a.name === 'CANARY-ACCOUNT-ALPHA')).toBe(true)
-    expect(projDecoded1.payload.acknowledgedDraftIds).toEqual([])
-
-    // 3. Create encrypted drafts in inbox/: 1 trade + 1 duplicate-idempotencyKey trade + 1 journal + 1 bogus filename
-    const inboxDir = path.join(syncDir, MOBILE_DRAFT_INBOX_DIR)
-    fs.mkdirSync(inboxDir, { recursive: true })
-
-    const tradeDraftId = 'aaaaaaaa-1111-4222-8333-444444444444'
-    const dupTradeDraftId = 'bbbbbbbb-1111-4222-8333-444444444444'
-    const journalDraftId = 'cccccccc-1111-4222-8333-444444444444'
-    const sharedIdemKey = 'mobile-idem-buy-510300-001'
-
-    const d1 = encodeHfdraft({
-      passphrase,
-      seq: 1,
-      payload: {
-        draftId: tradeDraftId,
-        idempotencyKey: sharedIdemKey,
-        deviceId: 'dev-android-pixel9',
-        createdAt: '2026-12-15T10:00:00.000Z',
-        baseLedgerRevision: 1,
-        draftKind: 'transaction_draft',
-        payload: {
-          eventDate: '2026-12-15',
-          currency: 'CNY',
-          amountMinor: 400_000, // 4,000 CNY
-          eventType: 'BUY',
-          symbol: '510300',
-          market: 'CN_ETF',
-          quantityScaled: toScaledQty('1000'),
-          unitPriceScaled: toScaledPrice('4.00'),
-          feeMinor: 100,
-          taxMinor: 0,
-          accountRefId: brokerAcc.id,
-          note: 'Mobile ETF buy'
-        }
-      }
-    })
-    const d1Dup = encodeHfdraft({
-      passphrase,
-      seq: 2,
-      payload: {
-        draftId: dupTradeDraftId,
-        idempotencyKey: sharedIdemKey, // Same idempotencyKey!
-        deviceId: 'dev-android-pixel9',
-        createdAt: '2026-12-15T10:01:00.000Z',
-        baseLedgerRevision: 1,
-        draftKind: 'transaction_draft',
-        payload: {
-          eventDate: '2026-12-15',
-          currency: 'CNY',
-          amountMinor: 400_000,
-          eventType: 'BUY',
-          symbol: '510300',
-          market: 'CN_ETF',
-          quantityScaled: toScaledQty('1000'),
-          unitPriceScaled: toScaledPrice('4.00'),
-          accountRefId: brokerAcc.id,
-          note: 'Duplicate retry'
-        }
-      }
-    })
-    const d2Journal = encodeHfdraft({
-      passphrase,
-      seq: 3,
-      payload: {
-        draftId: journalDraftId,
-        idempotencyKey: 'mobile-idem-journal-002',
-        deviceId: 'dev-android-pixel9',
-        createdAt: '2026-12-15T10:05:00.000Z',
-        baseLedgerRevision: 1,
-        draftKind: 'journal_note_draft',
-        payload: {
-          eventDate: '2026-12-15',
-          currency: 'CNY',
-          amountMinor: 0,
-          symbol: '510300',
-          strategyTag: 'core_etf_dca',
-          note: 'Holding steady through volatility'
-        }
-      }
-    })
-
-    fs.writeFileSync(path.join(inboxDir, d1.fileName), d1.frame)
-    fs.writeFileSync(path.join(inboxDir, d1Dup.fileName), d1Dup.frame)
-    fs.writeFileSync(path.join(inboxDir, d2Journal.fileName), d2Journal.frame)
-    fs.writeFileSync(path.join(inboxDir, 'evil-leak-510300.gsdraft'), Buffer.from('bad'))
-
-    // 4. Scan inbox -> deduplicates by idempotencyKey & rejects bad filename
-    const scan1 = await svc.scanMobileDraftInbox({ activeProfile: 'real', engine })
-    expect(scan1.pendingCount).toBe(2)
-    expect(scan1.duplicateSkippedCount).toBe(1)
-    expect(scan1.items.map((i) => i.draftId)).toEqual([tradeDraftId, journalDraftId])
-    expect(scan1.rejectedFiles.some((r) => r.reasonCode === 'INVALID_FILENAME')).toBe(true)
-    expect(scan1.rejectedFiles.some((r) => r.reasonCode === 'DUPLICATE_IDEMPOTENCY_KEY')).toBe(true)
-
-    // 5. Commit both atomically into SQLite (verifies pre-write backup & ledger insertion)
-    const commitRes = await svc.commitMobileDraftInboxItems({
-      engine,
-      activeProfile: 'real',
-      draftIds: [tradeDraftId, journalDraftId],
-      defaultAccountId: brokerAcc.id
-    })
-    expect(commitRes.committedCount).toBe(2)
-    expect(commitRes.skippedDuplicateCount).toBe(0)
-    expect(commitRes.preWriteBackupPath).toBeTruthy()
-    expect(fs.existsSync(commitRes.preWriteBackupPath!)).toBe(true)
-    expect(commitRes.acknowledgedDraftIds).toContain(tradeDraftId)
-    expect(commitRes.acknowledgedDraftIds).toContain(journalDraftId)
-
-    // Verify SQLite now has the committed trade position and journal!
-    const positionsAfter = repos.portfolio.listPositions({ scope: 'net_worth' })
-    expect(positionsAfter.some((p) => p.asset.symbol === '510300')).toBe(true)
-    const journalsAfter = repos.settingsAlerts.listJournals()
-    expect(journalsAfter.some((j) => j.thesis.includes('Holding steady'))).toBe(true)
-
-    // Re-scanning skips already-committed drafts (even the dup file still in inbox!)
-    const scan2 = await svc.scanMobileDraftInbox({ activeProfile: 'real', engine })
-    expect(scan2.pendingCount).toBe(0)
-    expect(scan2.duplicateSkippedCount).toBeGreaterThanOrEqual(1)
-
-    // 6. Next push embeds acknowledgedDraftIds strictly INSIDE encrypted .gsproj (NEVER in manifest!)
-    const push2 = await svc.pushEncryptedMirror({ engine, activeProfile: 'real' })
-    expect(push2.status).toBe('pushed')
-    expect(push2.mobileProjection?.status).toBe('published')
-    expect(push2.mobileProjection?.acknowledgedDraftCount).toBe(2)
-
-    const rawProjManifest2 = fs.readFileSync(projManifestPath, 'utf-8')
-    expect(rawProjManifest2).not.toContain(tradeDraftId)
-    expect(rawProjManifest2).not.toContain(journalDraftId)
-
-    const projManifest2 = validateMobileProjectionManifest(rawProjManifest2)
-    const projDecoded2 = decodeHfproj(
-      fs.readFileSync(path.join(syncDir, MOBILE_PROJECTION_DIR, projManifest2.latestFile)),
-      passphrase
-    )
-    expect(projDecoded2.payload.acknowledgedDraftIds).toContain(tradeDraftId)
-    expect(projDecoded2.payload.acknowledgedDraftIds).toContain(journalDraftId)
-    expect(projDecoded2.payload.holdings.some((h) => h.symbol === '510300')).toBe(true)
-  })
-
-  it('publishes WebDAV mobile projection with snapshot-first PUT order when enabled', async () => {
-    const tmpRoot = makeTempDir('hf-v192-webdav-proj-')
-    const storagePaths = resolveStoragePaths(path.join(tmpRoot, 'userData'))
-    ensureStorageDirectories(storagePaths)
-    const engine = openRealDb(storagePaths.realDbPath)
-
-    const putUrls: string[] = []
-    const davStore = new Map<string, Buffer>()
-    const mockFetch: WebdavFetchFn = async (url, init) => {
-      if (init.method === 'MKCOL') {
-        return { ok: true, status: 201, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) }
-      }
-      if (init.method === 'GET') {
-        const hit = davStore.get(url)
-        if (!hit) {
-          return { ok: false, status: 404, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) }
-        }
-        return {
-          ok: true,
-          status: 200,
-          text: async () => hit.toString('utf-8'),
-          arrayBuffer: async () => hit.buffer.slice(hit.byteOffset, hit.byteOffset + hit.byteLength) as ArrayBuffer
-        }
-      }
-      if (init.method === 'PUT') {
-        putUrls.push(url)
-        const buf =
-          typeof init.body === 'string'
-            ? Buffer.from(init.body, 'utf-8')
-            : Buffer.from(init.body ?? new Uint8Array())
-        davStore.set(url, buf)
-        return { ok: true, status: 201, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) }
-      }
-      return { ok: false, status: 405, text: async () => '', arrayBuffer: async () => new ArrayBuffer(0) }
-    }
-
-    const svc = new SyncMirrorService({
-      securityDir: storagePaths.securityDir,
-      storagePaths,
-      safeStorage: createMockSafeStorage(),
-      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
-      webdavFetchImpl: mockFetch
-    })
-    await svc.updateSettings({
-      enabled: true,
-      mode: 'webdav',
-      webdavUrl: 'https://dav.example.com/remote.php/dav',
-      webdavUsername: 'alice',
-      webdavPassword: 'secret-dav-password',
-      webdavRemoteDir: 'Gildstep-Sync',
-      syncPassphrase: 'webdav-mobile-proj-pass',
-      publishMobileProjection: true
-    })
-
-    const res = await svc.pushEncryptedMirror({ engine, activeProfile: 'real' })
-    expect(res.status).toBe('pushed')
-    expect(res.mobileProjection?.status).toBe('published')
-
-    // 4 PUTs: .gsbackup -> sync-manifest -> mobile/.gsproj -> mobile/projection-manifest.json
-    expect(putUrls).toHaveLength(4)
-    expect(putUrls[0]).toMatch(/\.gsbackup$/)
-    expect(putUrls[1]).toMatch(/gildstep-sync-manifest\.json$/)
-    expect(putUrls[2]).toMatch(/\/mobile\/gildstep-mobile-proj-.*\.gsproj$/)
-    expect(putUrls[3]).toMatch(/\/mobile\/projection-manifest\.json$/)
-  })
-
   it('builds strictly zero-secret pairing URI and valid ISO/IEC 18004 scannable QR matrix', async () => {
-    const tmpRoot = makeTempDir('hf-v192-pairing-qr-')
+    const tmpRoot = makeTempDir('gs-v192-pairing-qr-')
     const storagePaths = resolveStoragePaths(path.join(tmpRoot, 'userData'))
     ensureStorageDirectories(storagePaths)
+    const engine = openRealDb(storagePaths.realDbPath)
 
-    const svc = new SyncMirrorService({
+    const runtime = new DesktopSyncRuntime({
       securityDir: storagePaths.securityDir,
       storagePaths,
       safeStorage: createMockSafeStorage(),
-      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }]
+      getEngine: () => engine,
+      isLocked: () => false,
+      isDbReadOnly: () => false
     })
 
     const passphraseCanary = 'CANARY-PASSPHRASE-DO-NOT-LEAK'
@@ -888,18 +614,17 @@ describe('v1.9.2 Mobile Companion Sync Engine, Golden Crypto Vectors, QR, Preset
     const webdavUserCanary = 'canary-secret-user'
     const customHostCanary = 'CANARY-CUSTOM-DEVICE-LABEL'
 
-    await svc.updateSettings({
+    await runtime.updateLegacySettings({
       enabled: true,
       mode: 'webdav',
       webdavUrl: 'https://dav.example.com:8443/cloud/dav',
       webdavUsername: webdavUserCanary,
       webdavPassword: webdavPwdCanary,
       webdavRemoteDir: 'Gildstep-Sync',
-      deviceName: customHostCanary,
-      syncPassphrase: passphraseCanary
+      deviceName: customHostCanary
     })
 
-    const pairing = svc.getMobilePairingPayload()
+    const pairing = runtime.getLegacyMobilePairingPayload()
     const serialized = `${pairing.uri} ${JSON.stringify(pairing.sanitizedMeta)}`
 
     // Strict zero-secret assertions
@@ -922,26 +647,20 @@ describe('v1.9.2 Mobile Companion Sync Engine, Golden Crypto Vectors, QR, Preset
     expect(qrMatrix.size).toBe(21 + 4 * (qrMatrix.version - 1))
     expect(qrMatrix.modules).toHaveLength(qrMatrix.size)
     expect(qrMatrix.modules.every((row) => row.length === qrMatrix.size)).toBe(true)
-
-    // Fixed dark module at (4*version + 9, 8)
     expect(qrMatrix.modules[4 * qrMatrix.version + 9][8]).toBe(true)
-    // Finder center modules at (3,3), (3, size-4), (size-4, 3)
     expect(qrMatrix.modules[3][3]).toBe(true)
     expect(qrMatrix.modules[3][qrMatrix.size - 4]).toBe(true)
     expect(qrMatrix.modules[qrMatrix.size - 4][3]).toBe(true)
-    // Version BCH check if version >= 7
     if (qrMatrix.version >= 7) {
       expect(readVersionBitsBottomLeft(qrMatrix.modules)).toBe(
         computeQrVersionBits(qrMatrix.version)
       )
     }
 
-    // Round-trip decode UTF-8 payload directly from QR modules & verify RS syndromes === 0!
     const decodedFromQr = decodeQrBytePayloadM(qrMatrix.modules, qrMatrix.version)
     expect(decodedFromQr).toBe(pairing.uri)
 
-    // Also verify longer ~250-char URI encodes & decodes cleanly at Version 11+!
-    const longUri = `gildstep://pair/v1?v=1&app=io.github.suirinx.gildstep&ch=webdav&dn=Desktop-ABCD&cs=scrypt-16384-8-1-aes-256-gcm&wo=https%3A%2F%2Fnas-long-subdomain.example.org%3A8443&wp=%2Fremote.php%2Fdav%2Ffiles%2Fvault%2Fgildstep&wd=Gildstep-Sync-2026-Archive`
+    const longUri = 'gildstep://pair/v1?v=1&app=io.github.suirinx.gildstep&ch=webdav&dn=Desktop-ABCD&cs=scrypt-16384-8-1-aes-256-gcm&wo=https%3A%2F%2Fnas-long-subdomain.example.org%3A8443&wp=%2Fremote.php%2Fdav%2Ffiles%2Fvault%2Fgildstep&wd=Gildstep-Sync-2026-Archive'
     expect(longUri.length).toBeGreaterThan(240)
     const longQr = generateQrMatrix(longUri, 'M')
     expect(longQr.version).toBeGreaterThanOrEqual(7)

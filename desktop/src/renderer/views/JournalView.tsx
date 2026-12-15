@@ -283,7 +283,7 @@ export function JournalView({
             className="fv-segmented-btn !h-7 !px-3 !text-[12.5px]"
           >
             <ListOrdered size={13.5} strokeWidth={1.8} />
-            <span>{locale === 'zh-CN' ? '交易流水' : 'Ledger'}</span>
+            <span>{t('v1:journal.ledgerTab')}</span>
           </button>
 
           <button

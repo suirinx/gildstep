@@ -104,17 +104,17 @@ const HEALTH_ISSUE_FALLBACKS: Record<string, string> = {
 }
 
 export const HEALTH_CENTER_11_CHECKLIST_META = [
-  { id: 'missing_price', zh: '缺行情价', en: 'Missing Prices' },
-  { id: 'stale_fx', zh: '汇率过期/缺失', en: 'Stale / Missing FX' },
-  { id: 'balance_mismatch', zh: '账户余额不匹配', en: 'Balance Mismatch' },
-  { id: 'duplicate_import', zh: '疑似重复导入', en: 'Duplicate Import' },
-  { id: 'unpaired_transfer', zh: '未配对跨账户转账', en: 'Unpaired Transfer' },
-  { id: 'unconfirmed_corporate_action', zh: '未确认拆股/分红', en: 'Unconfirmed Split / Div' },
-  { id: 'pending_otc_fund_nav', zh: '场外基金待确认净值', en: 'Pending Fund NAV' },
-  { id: 'missing_cost_basis', zh: '缺失成本基础', en: 'Missing Cost Basis' },
-  { id: 'sync_conflicts', zh: '同步冲突需核对', en: 'Sync Conflicts' },
-  { id: 'incomplete_backup', zh: '备份未完成/过旧', en: 'Backup Overdue' },
-  { id: 'database_anomaly', zh: '数据库异常保护', en: 'Database Integrity' }
+  { id: 'missing_price', key: 'v1:healthChecklist.missing_price' },
+  { id: 'stale_fx', key: 'v1:healthChecklist.stale_fx' },
+  { id: 'balance_mismatch', key: 'v1:healthChecklist.balance_mismatch' },
+  { id: 'duplicate_import', key: 'v1:healthChecklist.duplicate_import' },
+  { id: 'unpaired_transfer', key: 'v1:healthChecklist.unpaired_transfer' },
+  { id: 'unconfirmed_corporate_action', key: 'v1:healthChecklist.unconfirmed_corporate_action' },
+  { id: 'pending_otc_fund_nav', key: 'v1:healthChecklist.pending_otc_fund_nav' },
+  { id: 'missing_cost_basis', key: 'v1:healthChecklist.missing_cost_basis' },
+  { id: 'sync_conflicts', key: 'v1:healthChecklist.sync_conflicts' },
+  { id: 'incomplete_backup', key: 'v1:healthChecklist.incomplete_backup' },
+  { id: 'database_anomaly', key: 'v1:healthChecklist.database_anomaly' }
 ] as const
 
 function severityDotColor(severity: HealthCenterSeverity): string {
@@ -129,8 +129,6 @@ export function HealthCenterModal({
   initialTab = 'all'
 }: HealthCenterModalProps) {
   const { t } = useTranslation('shell')
-  const locale = useAppStore((s) => s.localeState.resolvedLocale)
-  const isZh = locale === 'zh-CN'
   const ledgerText = useLedgerText()
   const activeModal = useAppStore((s) => s.activeModal)
   const closeModal = useAppStore((s) => s.closeModal)
@@ -473,7 +471,7 @@ export function HealthCenterModal({
                     backgroundColor: hasActiveMatch ? 'var(--status-warn)' : 'var(--status-ok)'
                   }}
                 />
-                <span className="truncate">{isZh ? item.zh : item.en}</span>
+                <span className="truncate">{t(item.key)}</span>
               </div>
             )
           })}

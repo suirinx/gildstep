@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useTranslation } from 'react-i18next'
 import {
   ArrowLeft,
   ArrowRight,
@@ -118,6 +119,7 @@ export function OnboardingWizard({
   initialStep = 1,
   onFinished
 }: OnboardingWizardProps) {
+  const { t } = useTranslation('v1')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
   const setLocale = useAppStore((s) => s.setLocale)
   const bootstrapped = useAppStore((s) => s.bootstrapped)
@@ -234,7 +236,7 @@ export function OnboardingWizard({
       if (!inlineAccountValid) {
         pushToast({
           tone: 'warn',
-          title: isZh ? '请先输入账户名称' : 'Please enter an account name'
+          title: t('onboarding.needAccountName')
         })
         return
       }
@@ -260,7 +262,7 @@ export function OnboardingWizard({
           if (res && !res.ok && res.error !== 'LOCKED') {
             pushToast({
               tone: 'danger',
-              title: isZh ? '创建账户失败' : 'Failed to create account',
+              title: t('onboarding.createAccountFailed'),
               description: res.message
             })
             return
@@ -288,29 +290,17 @@ export function OnboardingWizard({
       onClose={completeAndClose}
       title={
         step === 1
-          ? isZh
-            ? '欢迎使用 星阶 · Gildstep'
-            : 'Welcome to Gildstep'
+          ? t('onboarding.step1Title')
           : step === 2
-            ? isZh
-              ? '基础偏好设置（可 1 秒跳过）'
-              : 'Essential Preferences (Skip Anytime)'
-            : isZh
-              ? '添加你的第一项资产'
-              : 'Add Your First Asset'
+            ? t('onboarding.step2Title')
+            : t('onboarding.step3Title')
       }
       description={
         step === 1
-          ? isZh
-            ? '零示范数据、零注册墙、100% 本地离线优先的个人资产账本。'
-            : 'Zero demo clutter, zero sign-up wall, 100% offline-first personal portfolio ledger.'
+          ? t('onboarding.step1Desc')
           : step === 2
-            ? isZh
-              ? '已按你的设备自动预填推荐项，后续随时可在设置页修改。'
-              : 'Smart defaults are pre-filled for your device and can be changed anytime in Settings.'
-            : isZh
-              ? '按你的实际场景选择起点；无需先单独建户，可直接在此一步完成。'
-              : 'Pick how you want to begin. Create your first account inline right here with zero extra steps.'
+            ? t('onboarding.step2Desc')
+            : t('onboarding.step3Desc')
       }
       widthClass="max-w-[640px]"
     >
@@ -346,16 +336,10 @@ export function OnboardingWizard({
                   {done ? <Check size={11} strokeWidth={2.2} /> : null}
                   <span>
                     {idx === 1
-                      ? isZh
-                        ? '起点'
-                        : 'Start'
+                      ? t('onboarding.pill1')
                       : idx === 2
-                        ? isZh
-                          ? '偏好'
-                          : 'Preferences'
-                        : isZh
-                          ? '首项资产'
-                          : 'First Asset'}
+                        ? t('onboarding.pill2')
+                        : t('onboarding.pill3')}
                   </span>
                 </span>
               )
@@ -373,7 +357,7 @@ export function OnboardingWizard({
             }}
           >
             <Globe size={12} strokeWidth={1.8} />
-            <span>{isZh ? 'English' : 'Chinese (ZH)'}</span>
+            <span>{t('onboarding.toggleLocale')}</span>
           </button>
         </div>
 
@@ -394,12 +378,10 @@ export function OnboardingWizard({
               >
                 <Sparkles size={18} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
                 <div className="text-[14px] font-semibold">
-                  {isZh ? '新建我的账本' : 'Create My Ledger'}
+                  {t('onboarding.createLedgerTitle')}
                 </div>
                 <p className="text-[12px] leading-[1.5]" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh
-                    ? '从一张干净的个人空白账本开始，无需联网、无需注册账号、无需配置 AI。'
-                    : 'Start from a clean empty ledger. No account sign-up, no internet, and no AI setup required.'}
+                  {t('onboarding.createLedgerDesc')}
                 </p>
               </button>
 
@@ -416,12 +398,10 @@ export function OnboardingWizard({
               >
                 <FolderInput size={18} strokeWidth={1.85} style={{ color: 'var(--ink-secondary)' }} />
                 <div className="text-[14px] font-semibold">
-                  {isZh ? '打开 / 恢复已有账本' : 'Open / Restore Existing Ledger'}
+                  {t('onboarding.restoreLedgerTitle')}
                 </div>
                 <p className="text-[12px] leading-[1.5]" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh
-                    ? '从加密 .gsbackup 备份恢复、扫码配对手机端，或连接云端/局域网账本。'
-                    : 'Restore a .gsbackup archive, pair your phone via QR code, or connect a synced vault.'}
+                  {t('onboarding.restoreLedgerDesc')}
                 </p>
               </button>
             </div>
@@ -442,7 +422,7 @@ export function OnboardingWizard({
                   className="fv-btn justify-start !h-9 text-[12px]"
                 >
                   <FolderInput size={14} strokeWidth={1.8} />
-                  <span>{isZh ? '导入 .gsbackup' : 'Import .gsbackup'}</span>
+                  <span>{t('onboarding.restoreGsbackup')}</span>
                 </button>
                 <button
                   type="button"
@@ -451,7 +431,7 @@ export function OnboardingWizard({
                   className="fv-btn justify-start !h-9 text-[12px]"
                 >
                   <QrCode size={14} strokeWidth={1.8} />
-                  <span>{isZh ? '扫码配对设备' : 'Pair Device (QR)'}</span>
+                  <span>{t('onboarding.restoreQr')}</span>
                 </button>
                 <button
                   type="button"
@@ -460,7 +440,7 @@ export function OnboardingWizard({
                   className="fv-btn justify-start !h-9 text-[12px]"
                 >
                   <Cloud size={14} strokeWidth={1.8} />
-                  <span>{isZh ? '连接云端账本' : 'Connect Sync Vault'}</span>
+                  <span>{t('onboarding.restoreCloud')}</span>
                 </button>
               </div>
             ) : null}
@@ -474,11 +454,7 @@ export function OnboardingWizard({
               }}
             >
               <ShieldCheck size={14} strokeWidth={1.85} style={{ color: 'var(--status-ok)' }} />
-              <span>
-                {isZh
-                  ? '本地存储承诺：全部账本默认仅保存在你的电脑本地，绝不要求云账号，冷启动零非预期联网。'
-                  : 'Local-first promise: your ledger stays on your device with zero cloud sign-up and zero unsolicited startup network calls.'}
-              </span>
+              <span>{t('onboarding.localPromise')}</span>
             </div>
           </div>
         ) : null}
@@ -489,7 +465,7 @@ export function OnboardingWizard({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1">
                 <label htmlFor="onb-lang" className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh ? '界面语言' : 'Language'}
+                  {t('onboarding.labelLang')}
                 </label>
                 <select
                   id="onb-lang"
@@ -497,14 +473,14 @@ export function OnboardingWizard({
                   onChange={(e) => void setLocale(e.target.value as 'zh-CN' | 'en')}
                   className="fv-select"
                 >
-                  <option value="zh-CN">{isZh ? '简体中文' : 'Simplified Chinese (zh-CN)'}</option>
+                  <option value="zh-CN">{t('onboarding.langZh')}</option>
                   <option value="en">English</option>
                 </select>
               </div>
 
               <div className="flex flex-col gap-1">
                 <label htmlFor="onb-ccy" className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh ? '本位币（统计汇总币种）' : 'Base Currency'}
+                  {t('onboarding.labelBaseCurrency')}
                 </label>
                 <select
                   id="onb-ccy"
@@ -523,7 +499,7 @@ export function OnboardingWizard({
 
               <div className="flex flex-col gap-1">
                 <label htmlFor="onb-color" className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh ? '涨跌配色习惯' : 'Gain / Loss Color'}
+                  {t('onboarding.labelColor')}
                 </label>
                 <select
                   id="onb-color"
@@ -532,15 +508,15 @@ export function OnboardingWizard({
                   onChange={(e) => setSelectedColor(e.target.value as ColorConvention)}
                   className="fv-select"
                 >
-                  <option value="cn_red_up">{isZh ? '红涨绿跌（A 股习惯）' : 'Red Up / Green Down (CN)'}</option>
-                  <option value="intl_green_up">{isZh ? '绿涨红跌（国际习惯）' : 'Green Up / Red Down (Global)'}</option>
-                  <option value="kr_red_blue">{isZh ? '红涨蓝跌（日韩习惯）' : 'Red Up / Blue Down (JP/KR)'}</option>
+                  <option value="cn_red_up">{t('onboarding.colorCnRedUp')}</option>
+                  <option value="intl_green_up">{t('onboarding.colorIntlGreenUp')}</option>
+                  <option value="kr_red_blue">{t('onboarding.colorKrRedBlue')}</option>
                 </select>
               </div>
 
               <div className="flex flex-col gap-1">
                 <label htmlFor="onb-theme" className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh ? '深浅主题' : 'Appearance Theme'}
+                  {t('onboarding.labelTheme')}
                 </label>
                 <select
                   id="onb-theme"
@@ -549,15 +525,15 @@ export function OnboardingWizard({
                   onChange={(e) => setSelectedTheme(e.target.value as ThemeMode)}
                   className="fv-select"
                 >
-                  <option value="dark">{isZh ? '深邃炭金（K2 深色）' : 'Charcoal Champagne (Dark)'}</option>
-                  <option value="light">{isZh ? '暖象牙白（浅色）' : 'Warm Ivory (Light)'}</option>
-                  <option value="system">{isZh ? '跟随系统' : 'Follow System'}</option>
+                  <option value="dark">{t('onboarding.themeDark')}</option>
+                  <option value="light">{t('onboarding.themeLight')}</option>
+                  <option value="system">{t('onboarding.themeSystem')}</option>
                 </select>
               </div>
 
               <div className="flex flex-col gap-1 sm:col-span-2">
                 <label htmlFor="onb-tz" className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                  {isZh ? '估值时区（按本机自动推荐）' : 'Valuation Timezone (Auto-Recommended)'}
+                  {t('onboarding.labelTimezone')}
                 </label>
                 <select
                   id="onb-tz"
@@ -578,7 +554,7 @@ export function OnboardingWizard({
             <div className="flex items-center justify-between gap-2 pt-1">
               <button type="button" onClick={() => setStep(1)} className="fv-btn">
                 <ArrowLeft size={13} strokeWidth={1.85} />
-                <span>{isZh ? '上一步' : 'Back'}</span>
+                <span>{t('onboarding.back')}</span>
               </button>
               <div className="flex items-center gap-2">
                 <button
@@ -587,7 +563,7 @@ export function OnboardingWizard({
                   onClick={() => void handleApplyStep2(true)}
                   className="fv-btn fv-btn-ghost"
                 >
-                  {isZh ? '1 秒跳过' : 'Skip (Use Defaults)'}
+                  {t('onboarding.step2Skip')}
                 </button>
                 <button
                   type="button"
@@ -596,7 +572,7 @@ export function OnboardingWizard({
                   onClick={() => void handleApplyStep2(false)}
                   className="fv-btn fv-btn-primary"
                 >
-                  <span>{isZh ? '保存并继续' : 'Continue'}</span>
+                  <span>{t('onboarding.step2Next')}</span>
                   <ArrowRight size={13} strokeWidth={1.85} />
                 </button>
               </div>
@@ -616,26 +592,20 @@ export function OnboardingWizard({
                 {
                   id: 'holding' as const,
                   icon: Layers,
-                  labelZh: '添加当前持仓',
-                  labelEn: 'Add Current Holding',
-                  descZh: '直接填入现有份额与成本',
-                  descEn: 'Enter existing shares & cost'
+                  labelKey: 'onboarding.taskHoldingTitle',
+                  descKey: 'onboarding.taskHoldingDesc'
                 },
                 {
                   id: 'transaction' as const,
                   icon: ReceiptText,
-                  labelZh: '记录一笔交易',
-                  labelEn: 'Record a Trade',
-                  descZh: '记录买入、卖出或转入',
-                  descEn: 'Log a buy, sell, or deposit'
+                  labelKey: 'onboarding.taskTradeTitle',
+                  descKey: 'onboarding.taskTradeDesc'
                 },
                 {
                   id: 'import' as const,
                   icon: FileSpreadsheet,
-                  labelZh: '导入已有记录',
-                  labelEn: 'Import CSV / Records',
-                  descZh: '支持主流券商对账单',
-                  descEn: 'Import broker CSV presets'
+                  labelKey: 'onboarding.taskImportTitle',
+                  descKey: 'onboarding.taskImportDesc'
                 }
               ].map((task) => {
                 const Icon = task.icon
@@ -659,10 +629,10 @@ export function OnboardingWizard({
                       style={{ color: active ? 'var(--accent)' : 'var(--ink-muted)' }}
                     />
                     <span className="text-[12.5px] font-semibold">
-                      {isZh ? task.labelZh : task.labelEn}
+                      {t(task.labelKey)}
                     </span>
                     <span className="text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
-                      {isZh ? task.descZh : task.descEn}
+                      {t(task.descKey)}
                     </span>
                   </button>
                 )
@@ -680,15 +650,13 @@ export function OnboardingWizard({
               >
                 <div className="flex items-center gap-1.5 text-[12.5px] font-semibold">
                   <Wallet size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-                  <span>
-                    {isZh ? '快速建立第一个账户（仅需 3 项，无需卡号）' : 'Quick First Account (3 fields, no card number)'}
-                  </span>
+                  <span>{t('onboarding.inlineAccHeading')}</span>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                   <div className="flex flex-col gap-1">
                     <label htmlFor="onb-acc-name" className="text-[11.5px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                      {isZh ? '账户名称 *' : 'Account Name *'}
+                      {t('onboarding.inlineAccName')}
                     </label>
                     <input
                       id="onb-acc-name"
@@ -699,9 +667,7 @@ export function OnboardingWizard({
                       placeholder={
                         security.privacyBlur
                           ? '••••••'
-                          : isZh
-                            ? '如：华泰证券 / 招行储蓄卡'
-                            : 'e.g. Main Brokerage'
+                          : t('onboarding.inlineAccPlaceholder')
                       }
                       className="fv-input"
                       required
@@ -710,7 +676,7 @@ export function OnboardingWizard({
 
                   <div className="flex flex-col gap-1">
                     <label htmlFor="onb-acc-type" className="text-[11.5px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                      {isZh ? '账户类型 *' : 'Account Type *'}
+                      {t('onboarding.inlineAccType')}
                     </label>
                     <select
                       id="onb-acc-type"
@@ -725,33 +691,7 @@ export function OnboardingWizard({
                     >
                       {ACCOUNT_TYPES.map((tp) => (
                         <option key={tp} value={tp}>
-                          {tp === 'broker'
-                            ? isZh
-                              ? '证券账户'
-                              : 'Brokerage'
-                            : tp === 'bank'
-                              ? isZh
-                                ? '银行账户'
-                                : 'Bank'
-                              : tp === 'fund_platform'
-                                ? isZh
-                                  ? '基金平台'
-                                  : 'Fund Platform'
-                                : tp === 'crypto_exchange'
-                                  ? isZh
-                                    ? '加密交易账户'
-                                    : 'Crypto Exchange'
-                                  : tp === 'cash_wallet'
-                                    ? isZh
-                                      ? '现金钱包'
-                                      : 'Cash Wallet'
-                                    : tp === 'credit_card'
-                                      ? isZh
-                                        ? '信用卡'
-                                        : 'Credit Card'
-                                      : isZh
-                                        ? '其他账户'
-                                        : 'Other'}
+                          {t(`onboarding.accType.${tp}`)}
                         </option>
                       ))}
                     </select>
@@ -759,7 +699,7 @@ export function OnboardingWizard({
 
                   <div className="flex flex-col gap-1">
                     <label htmlFor="onb-acc-ccy" className="text-[11.5px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                      {isZh ? '默认币种 *' : 'Currency *'}
+                      {t('onboarding.inlineAccCurrency')}
                     </label>
                     <select
                       id="onb-acc-ccy"
@@ -788,7 +728,7 @@ export function OnboardingWizard({
             <div className="flex items-center justify-between gap-2 pt-1">
               <button type="button" onClick={() => setStep(2)} className="fv-btn">
                 <ArrowLeft size={13} strokeWidth={1.85} />
-                <span>{isZh ? '上一步' : 'Back'}</span>
+                <span>{t('onboarding.back')}</span>
               </button>
 
               <div className="flex items-center gap-2">
@@ -798,7 +738,7 @@ export function OnboardingWizard({
                   onClick={completeAndClose}
                   className="fv-btn fv-btn-ghost"
                 >
-                  {isZh ? '稍后再添加' : 'Skip for Now'}
+                  {t('onboarding.skipForNow')}
                 </button>
                 <button
                   type="submit"
@@ -808,12 +748,8 @@ export function OnboardingWizard({
                 >
                   <span>
                     {savingAccount
-                      ? isZh
-                        ? '正在保存…'
-                        : 'Saving…'
-                      : isZh
-                        ? '开始记录'
-                        : 'Get Started'}
+                      ? t('onboarding.saving')
+                      : t('onboarding.getStarted')}
                   </span>
                   <ArrowRight size={13} strokeWidth={1.85} />
                 </button>

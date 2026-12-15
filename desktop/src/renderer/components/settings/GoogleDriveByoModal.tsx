@@ -10,6 +10,7 @@ import {
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
 import { Dialog } from '../common/Dialog'
+import { getGildstepSyncApi } from './syncUiTypes'
 
 export interface GoogleDriveByoModalProps {
   open?: boolean
@@ -24,38 +25,28 @@ export interface GoogleDriveByoModalProps {
 export const BYO_MIGRATION_STEPS = [
   {
     id: 'verify_local',
-    zhTitle: '1. 校验本机账本完整性',
-    enTitle: '1. Verify local ledger integrity',
-    zhDesc: '检查本机账本健康与未提交变更，确保迁移起点零损坏。',
-    enDesc: 'Check local database health and pending changes so migration starts cleanly.'
+    titleKey: 'gdriveByo.steps.verify_local.title',
+    descKey: 'gdriveByo.steps.verify_local.desc'
   },
   {
     id: 'export_gsbackup',
-    zhTitle: '2. 导出 .gsbackup 应急备份',
-    enTitle: '2. Export .gsbackup safety copy',
-    zhDesc: '先保存一份端到端加密的 .gsbackup 备份文件到本机，确保随时可回滚。',
-    enDesc: 'Create an encrypted .gsbackup archive locally before switching projects.'
+    titleKey: 'gdriveByo.steps.export_gsbackup.title',
+    descKey: 'gdriveByo.steps.export_gsbackup.desc'
   },
   {
     id: 'apply_credentials',
-    zhTitle: '3. 写入自有 Client ID 与 Client Secret',
-    enTitle: '3. Save your Client ID & Client Secret',
-    zhDesc: '凭据经 Windows DPAPI 加密后保存在本机，永不以明文落盘或上传。',
-    enDesc: 'Both credentials are encrypted via Windows DPAPI and never stored in plaintext.'
+    titleKey: 'gdriveByo.steps.apply_credentials.title',
+    descKey: 'gdriveByo.steps.apply_credentials.desc'
   },
   {
     id: 'init_fresh_space',
-    zhTitle: '4. 初始化新的私有应用空间（零误删保护）',
-    enTitle: '4. Initialize fresh private app space (zero wipe guard)',
-    zhDesc: '新的 Google Cloud 项目初始为空，系统绝不会把空云端误判为“删除本机记录”。',
-    enDesc: 'A new Google Cloud project starts empty; Gildstep never treats an empty project as a remote delete.'
+    titleKey: 'gdriveByo.steps.init_fresh_space.title',
+    descKey: 'gdriveByo.steps.init_fresh_space.desc'
   },
   {
     id: 'upload_checkpoint',
-    zhTitle: '5. 上传全量加密基线并校验回读',
-    enTitle: '5. Upload full encrypted baseline & verify',
-    zhDesc: '重新上传完整加密历史并核对校验和，其他设备随后切换到同一凭据即可继续同步。',
-    enDesc: 'Upload a verified encrypted history baseline so your other devices can resume safely.'
+    titleKey: 'gdriveByo.steps.upload_checkpoint.title',
+    descKey: 'gdriveByo.steps.upload_checkpoint.desc'
   }
 ] as const
 
@@ -70,8 +61,7 @@ export function GoogleDriveByoModal({
   onClose,
   onSaveByoCredentials
 }: GoogleDriveByoModalProps) {
-  const { i18n } = useTranslation('settings')
-  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh-CN').toLowerCase().startsWith('zh')
+  const { t } = useTranslation('v1')
 
   const activeModal = useAppStore((s) => s.activeModal)
   const closeModal = useAppStore((s) => s.closeModal)
@@ -97,28 +87,32 @@ export function GoogleDriveByoModal({
     if (!step) return
 
     if (step.id === 'apply_credentials' && !credentialsValid) {
-      setErrorMsg(
-        isZh
-          ? '桌面端 Google Drive 自有 OAuth 必须同时填写有效的 Client ID 与 Client Secret。'
-          : 'Desktop Google Drive BYO OAuth requires BOTH a valid Client ID and Client Secret.'
-      )
+      setErrorMsg(t('gdriveByo.errBothRequired'))
       return
     }
 
-    if (step.id === 'apply_credentials' && onSaveByoCredentials) {
+    if (step.id === 'apply_credentials') {
       setSaving(true)
       try {
-        const ok = await onSaveByoCredentials({
-          clientId: clientId.trim(),
-          clientSecret: clientSecret.trim(),
-          includeDriveFileScope
-        })
+        let ok = true
+        if (onSaveByoCredentials) {
+          ok = await onSaveByoCredentials({
+            clientId: clientId.trim(),
+            clientSecret: clientSecret.trim(),
+            includeDriveFileScope
+          })
+        } else {
+          const syncApi = getGildstepSyncApi()
+          if (syncApi) {
+            const res = await syncApi.saveGdriveByo({
+              clientId: clientId.trim(),
+              clientSecret: clientSecret.trim()
+            })
+            ok = Boolean(res.ok)
+          }
+        }
         if (!ok) {
-          setErrorMsg(
-            isZh
-              ? '保存凭据失败，请检查 Windows 凭据加密服务状态后重试。'
-              : 'Failed to save credentials. Check Windows credential encryption availability.'
-          )
+          setErrorMsg(t('gdriveByo.errSaveFailed'))
           return
         }
       } finally {
@@ -132,7 +126,7 @@ export function GoogleDriveByoModal({
     } else {
       pushToast({
         tone: 'ok',
-        title: isZh ? 'Google Drive 自有凭据迁移步骤已完成' : 'Google Drive BYO migration complete'
+        title: t('gdriveByo.toastComplete')
       })
       handleClose()
     }
@@ -142,17 +136,13 @@ export function GoogleDriveByoModal({
     <Dialog
       open={isOpen}
       onClose={handleClose}
-      title={isZh ? 'Google Drive 自有 OAuth 凭据与安全迁移向导' : 'Google Drive BYO OAuth & Migration Wizard'}
-      description={
-        isZh
-          ? '使用您自己的 Google Cloud Desktop OAuth 应用同步，数据隔离在您个人的 drive.appdata 空间。'
-          : 'Use your own Google Cloud Desktop OAuth app to sync inside your private drive.appdata space.'
-      }
+      title={t('gdriveByo.title')}
+      description={t('gdriveByo.description')}
       widthClass="max-w-[660px]"
       footer={
         <div className="flex w-full items-center justify-between gap-2">
           <button type="button" onClick={handleClose} className="fv-btn">
-            {isZh ? '稍后再说' : 'Close'}
+            {t('gdriveByo.close')}
           </button>
           <button
             type="button"
@@ -164,12 +154,8 @@ export function GoogleDriveByoModal({
             <ShieldCheck size={13} strokeWidth={1.9} />
             <span>
               {activeStepIndex === BYO_MIGRATION_STEPS.length - 1
-                ? isZh
-                  ? '完成迁移并校验'
-                  : 'Finish & Verify'
-                : isZh
-                  ? `执行第 ${activeStepIndex + 1} 步并继续`
-                  : `Run Step ${activeStepIndex + 1} & Continue`}
+                ? t('gdriveByo.finishVerify')
+                : t('gdriveByo.runStep', { step: activeStepIndex + 1 })}
             </span>
           </button>
         </div>
@@ -184,7 +170,7 @@ export function GoogleDriveByoModal({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
               <KeyRound size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-              <span>{isZh ? 'Google Cloud Desktop OAuth 凭据（双字段必填）' : 'Google Cloud Desktop OAuth Credentials'}</span>
+              <span>{t('gdriveByo.credsHeading')}</span>
             </div>
             <Badge tone="ok">
               <Lock size={11} strokeWidth={1.9} />
@@ -194,7 +180,7 @@ export function GoogleDriveByoModal({
 
           <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
             <label className="flex flex-col gap-1 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-              <span>{isZh ? 'OAuth Client ID' : 'OAuth Client ID'}</span>
+              <span>{t('gdriveByo.clientIdLabel')}</span>
               <input
                 type={privacyBlur ? 'password' : 'text'}
                 data-testid="gdrive-byo-client-id-input"
@@ -207,7 +193,7 @@ export function GoogleDriveByoModal({
             </label>
 
             <label className="flex flex-col gap-1 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-              <span>{isZh ? 'OAuth Client Secret（桌面端必填）' : 'OAuth Client Secret (Required on Desktop)'}</span>
+              <span>{t('gdriveByo.clientSecretLabel')}</span>
               <input
                 type="password"
                 data-testid="gdrive-byo-client-secret-input"
@@ -228,11 +214,7 @@ export function GoogleDriveByoModal({
               onChange={(e) => setIncludeDriveFileScope(e.target.checked)}
               className="accent-[var(--accent)]"
             />
-            <span>
-              {isZh
-                ? '同时申请 drive.file 权限用于手动导出可见 .gsbackup 备份（默认关闭，仅用 drive.appdata）'
-                : 'Also request drive.file scope for visible .gsbackup exports (off by default; drive.appdata only)'}
-            </span>
+            <span>{t('gdriveByo.driveFileScopeLabel')}</span>
           </label>
         </div>
 
@@ -255,7 +237,7 @@ export function GoogleDriveByoModal({
         {/* 5-Step Migration Checklist */}
         <div className="space-y-2">
           <div className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-            {isZh ? '5 步安全迁移向导（切换项目绝不误删本机数据）' : '5-Step Safe Migration Checklist'}
+            {t('gdriveByo.checklistHeading')}
           </div>
           <ol className="m-0 flex list-none flex-col gap-1.5 p-0">
             {BYO_MIGRATION_STEPS.map((step, idx) => {
@@ -294,10 +276,10 @@ export function GoogleDriveByoModal({
                   />
                   <div className="min-w-0 flex-1">
                     <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      {isZh ? step.zhTitle : step.enTitle}
+                      {t(step.titleKey)}
                     </div>
                     <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
-                      {isZh ? step.zhDesc : step.enDesc}
+                      {t(step.descKey)}
                     </div>
                   </div>
                 </li>

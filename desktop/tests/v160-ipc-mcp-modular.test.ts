@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { SYNC_V1_CHANNELS } from '../src/main/ipc/syncRuntimeBridge'
 import { IPC_CHANNELS, type IpcResult, type PreviewPasteCsvResponse } from '../src/shared/types/ipc'
 import type { BehaviorTagMatrixCell, McpPendingApprovalRecord } from '../src/shared/types/domain'
 import { ensureStorageDirectories, ProfileManager, resolveStoragePaths } from '../src/main/db/profiles'
@@ -568,8 +569,8 @@ describe('Gildstep v1.6.0 Modularization: MCP ApprovalManager, Privacy Helpers, 
   it('4. Domain IPC registrars: 100% IPC_CHANNELS + preload parity, zero duplicates, cross-domain flow & clean dispose', async () => {
     const h = createIpcHarness()
 
-    // 100% channel parity & zero duplicate registrations across all 5 domain registrars + core
-    const expectedChannels = Object.values(IPC_CHANNELS)
+    // 100% channel parity & zero duplicate registrations across all domain registrars + syncV1 + core
+    const expectedChannels = [...Object.values(IPC_CHANNELS), ...Object.values(SYNC_V1_CHANNELS)]
     expect(h.duplicateChannels).toEqual([])
     expect(new Set(h.runtime.channels).size).toBe(expectedChannels.length)
     for (const ch of expectedChannels) {

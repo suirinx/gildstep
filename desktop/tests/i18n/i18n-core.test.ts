@@ -116,29 +116,52 @@ describe('offline localization', () => {
     expect(new LocaleService({ ...opts, override: 'fr' }).getLocale().resolvedLocale).toBe('zh-CN')
   })
 
-  it('retains the same financial results on explicit demo reset and protects ratio-only prompts', () => {
+  it('blocks legacy demo profile cleanly and protects ratio-only prompts on the real ledger', () => {
     const paths = resolveStoragePaths(tempRoot())
     const profiles = new ProfileManager(paths)
     const date = '2026-12-11'
     const now = () => new Date(date + 'T09:30:00Z')
     try {
-      const zh = profiles.openProfile('demo', { demoAnchorDate: date })
-      expect(zh.health.state).toBe('healthy')
-      const original = new PortfolioRepository(zh.engine!, { nowProvider: now })
-        .getOverview({ scope: 'net_worth', asOfDate: date })
-      setAppLocale('en')
-      const reopened = profiles.switchProfile('demo', { locale: 'en' })
-      expect(reopened.engine!.get("SELECT name FROM portfolio_groups WHERE id = 'demo-grp-core'"))
-        .toEqual({ name: '核心稳健组合' })
-      const en = profiles.resetDemoProfile({ demoAnchorDate: date, locale: 'en' })
-      expect(en.health.state).toBe('healthy')
-      const portfolio = new PortfolioRepository(en.engine!, { nowProvider: now })
-      const localized = portfolio.getOverview({ scope: 'net_worth', asOfDate: date })
-      expect(localized.netWorthBaseMinor).toBe(original.netWorthBaseMinor)
-      expect(localized.twr.points).toEqual(original.twr.points)
-      expect(JSON.stringify(portfolio.listAccounts({ includeArchived: true }))).not.toMatch(/\p{Script=Han}/u)
-      expect(fs.existsSync(paths.realDbPath)).toBe(false)
-      expect(fs.readdirSync(paths.dataDir).filter((name) => name.endsWith('.db'))).toEqual(['demo.db'])
+      expect(() => profiles.openProfile('demo')).toThrow(/DEMO_DISABLED|Demo ledger is disabled/i)
+      const opened = profiles.openProfile('real')
+      expect(opened.health.state).toBe('healthy')
+      const portfolio = new PortfolioRepository(opened.engine!, { nowProvider: now })
+      const group = portfolio.listGroups()[0]!
+      const account = portfolio.upsertAccount({
+        name: 'Personal Brokerage',
+        institution: 'Broker',
+        accountType: 'broker',
+        defaultCurrency: 'CNY',
+        isLiquidCash: false,
+        includeInInvestment: true,
+        groupId: group.id
+      })
+      const asset = portfolio.upsertAsset({
+        symbol: '510300.SH',
+        market: 'CN_A',
+        name: 'CSI 300 ETF',
+        assetClass: 'etf',
+        currency: 'CNY',
+        priceUnit: 'share',
+        quoteMode: 'auto',
+        trackingMode: 'ledger',
+        includeInInvestment: true,
+        accountId: account.id,
+        groupId: group.id
+      })
+      portfolio.recordTrade({
+        eventType: 'OPENING_POSITION',
+        accountId: account.id,
+        assetId: asset.id,
+        eventDate: date,
+        linkCashAccount: false,
+        quantityScaled: 1_000 * 1e8,
+        unitPriceScaled: 4 * 1e6,
+        grossAmountMinor: 400_000,
+        currency: 'CNY'
+      })
+      expect(fs.existsSync(paths.realDbPath)).toBe(true)
+      expect(fs.existsSync(paths.demoDbPath)).toBe(false)
 
       setAppLocale('zh-CN')
       const result = buildAgentContextPackFromRepos({ portfolio }, {

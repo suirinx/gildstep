@@ -23,7 +23,7 @@ import {
   type FolioStoragePaths
 } from '../src/main/db/profiles'
 import { createRepositories } from '../src/main/db/repositories'
-import { seedIsolatedDemoDatabase } from '../src/main/services/demoSeed'
+import { seedTestRealLedger } from './helpers/testLedgerFixture'
 import { DeviceLockStore, resolveLockConfigPath } from '../src/main/security/lockStore'
 import { SecurityGuard, type IpcEventLike } from '../src/main/security/guard'
 import {
@@ -573,10 +573,10 @@ describe('Gildstep v1.9.4 — Monthly & Yearly Return Calendar Engine & Reposito
     })
   })
 
-  it('defaults to latest snapshot year/month on seeded Demo DB and strictly respects scope', () => {
+  it('defaults to latest snapshot year/month on seeded real ledger and strictly respects scope', () => {
     const paths = makeTempStorage()
-    seedIsolatedDemoDatabase(paths.demoDbPath, { anchorDate: '2026-12-11', locale: 'zh-CN' })
-    const engine = trackEngine(new SqliteEngine(paths.demoDbPath))
+    seedTestRealLedger(paths.realDbPath, { anchorDate: '2026-12-11', locale: 'zh-CN' })
+    const engine = trackEngine(new SqliteEngine(paths.realDbPath))
     const repos = createRepositories(engine, {
       nowProvider: () => new Date('2026-12-11T10:00:00Z')
     })

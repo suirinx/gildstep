@@ -1,63 +1,43 @@
+import { useTranslation } from 'react-i18next'
 import { Check, Layers, ReceiptText, Wallet } from 'lucide-react'
 import type { AccountTrackingMode, AccountType } from '@shared/types/domain'
-import { useAppStore } from '../../stores/useAppStore'
 
 export interface TrackingModeOptionDef {
   id: AccountTrackingMode
-  titleZh: string
-  titleEn: string
-  subtitleZh: string
-  subtitleEn: string
-  effortZh: string
-  effortEn: string
-  metricsZh: string
-  metricsEn: string
-  xirrNoteZh: string | null
-  xirrNoteEn: string | null
+  titleKey: string
+  subtitleKey: string
+  effortKey: string
+  metricsKey: string
+  xirrNoteKey: string | null
   icon: typeof Wallet
 }
 
 export const TRACKING_MODE_OPTIONS: readonly TrackingModeOptionDef[] = [
   {
     id: 'balance_only',
-    titleZh: '按余额记录',
-    titleEn: 'Balance Only',
-    subtitleZh: '适合银行储蓄卡、活期现金、理财余额',
-    subtitleEn: 'Best for bank accounts, cash wallets, and savings balances',
-    effortZh: '极低维护 · 只需定期更新最新余额',
-    effortEn: 'Minimal effort · Update total balance anytime',
-    metricsZh: '总资产、现金储备、余额变动趋势',
-    metricsEn: 'Total assets, cash reserve, balance history',
-    xirrNoteZh: '不完整现金流下将自动隐藏 XIRR 年化收益率',
-    xirrNoteEn: 'XIRR is automatically hidden without full cash-flow history',
+    titleKey: 'trackingMode.balance_only.title',
+    subtitleKey: 'trackingMode.balance_only.subtitle',
+    effortKey: 'trackingMode.balance_only.effort',
+    metricsKey: 'trackingMode.balance_only.metrics',
+    xirrNoteKey: 'trackingMode.balance_only.xirrNote',
     icon: Wallet
   },
   {
     id: 'holdings_snapshot',
-    titleZh: '按持仓记录',
-    titleEn: 'Holdings Snapshot',
-    subtitleZh: '适合场外公募基金或快速录入当前持仓',
-    subtitleEn: 'Best for mutual funds or quick current-holdings tracking',
-    effortZh: '轻量维护 · 录入基准日持仓数量与成本',
-    effortEn: 'Light effort · Record current holdings with a baseline date',
-    metricsZh: '持仓市值、资产分布、当日盈亏、持仓收益',
-    metricsEn: 'Market value, allocation, daily P&L, holding gain',
-    xirrNoteZh: '仅凭持仓快照时将隐藏 XIRR 并给出白话说明，避免误导',
-    xirrNoteEn: 'XIRR stays hidden with a plain explanation when cash flows are incomplete',
+    titleKey: 'trackingMode.holdings_snapshot.title',
+    subtitleKey: 'trackingMode.holdings_snapshot.subtitle',
+    effortKey: 'trackingMode.holdings_snapshot.effort',
+    metricsKey: 'trackingMode.holdings_snapshot.metrics',
+    xirrNoteKey: 'trackingMode.holdings_snapshot.xirrNote',
     icon: Layers
   },
   {
     id: 'transactions_full',
-    titleZh: '按交易记录',
-    titleEn: 'Full Transactions',
-    subtitleZh: '适合股票、ETF、港美股及加密资产券商账户',
-    subtitleEn: 'Best for stock, ETF, global equity, and crypto brokerages',
-    effortZh: '精细完整 · 支持手工记一笔、券商 CSV 与截图识别',
-    effortEn: 'Complete · Supports quick entry, broker CSV, and OCR import',
-    metricsZh: '精准移动加权成本、已实现盈亏、TWR、XIRR 与完整收益归因',
-    metricsEn: 'Exact cost basis, realized P&L, TWR, XIRR & full return attribution',
-    xirrNoteZh: null,
-    xirrNoteEn: null,
+    titleKey: 'trackingMode.transactions_full.title',
+    subtitleKey: 'trackingMode.transactions_full.subtitle',
+    effortKey: 'trackingMode.transactions_full.effort',
+    metricsKey: 'trackingMode.transactions_full.metrics',
+    xirrNoteKey: null,
     icon: ReceiptText
   }
 ] as const
@@ -89,22 +69,21 @@ export function TrackingModeCards({
   onSelectMode,
   compact = false
 }: TrackingModeCardsProps) {
-  const locale = useAppStore((s) => s.localeState.resolvedLocale)
-  const isZh = locale === 'zh-CN'
+  const { t } = useTranslation('v1')
 
   return (
     <div
       data-testid="tracking-mode-cards"
       role="radiogroup"
-      aria-label={isZh ? '账户记账方式' : 'Account tracking mode'}
+      aria-label={t('trackingMode.ariaLabel')}
       className="flex flex-col gap-2"
     >
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
-          {isZh ? '默认记账方式' : 'Default Tracking Mode'}
+          {t('trackingMode.heading')}
         </span>
         <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-          {isZh ? '单个标的后续可独立覆盖' : 'Can be overridden per holding later'}
+          {t('trackingMode.overrideHint')}
         </span>
       </div>
 
@@ -136,7 +115,7 @@ export function TrackingModeCards({
                     style={{ color: selected ? 'var(--accent)' : 'var(--ink-muted)' }}
                   />
                   <span className="text-[12.5px] font-semibold">
-                    {isZh ? opt.titleZh : opt.titleEn}
+                    {t(opt.titleKey)}
                   </span>
                 </span>
                 {selected ? (
@@ -145,15 +124,15 @@ export function TrackingModeCards({
               </div>
 
               <p className="text-[11px] leading-[1.45]" style={{ color: 'var(--ink-secondary)' }}>
-                {isZh ? opt.subtitleZh : opt.subtitleEn}
+                {t(opt.subtitleKey)}
               </p>
 
               {!compact ? (
                 <div className="mt-0.5 flex flex-col gap-1 text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-                  <span>{isZh ? opt.effortZh : opt.effortEn}</span>
+                  <span>{t(opt.effortKey)}</span>
                   <span>
-                    {isZh ? '可用指标：' : 'Metrics: '}
-                    {isZh ? opt.metricsZh : opt.metricsEn}
+                    {t('trackingMode.metricsPrefix')}
+                    {t(opt.metricsKey)}
                   </span>
                 </div>
               ) : null}
@@ -164,8 +143,7 @@ export function TrackingModeCards({
 
       {(() => {
         const current = TRACKING_MODE_OPTIONS.find((o) => o.id === selectedMode)
-        const note = current ? (isZh ? current.xirrNoteZh : current.xirrNoteEn) : null
-        if (!note) return null
+        if (!current?.xirrNoteKey) return null
         return (
           <div
             data-testid="tracking-mode-xirr-notice"
@@ -176,7 +154,7 @@ export function TrackingModeCards({
               color: 'var(--ink-secondary)'
             }}
           >
-            {note}
+            {t(current.xirrNoteKey)}
           </div>
         )
       })()}

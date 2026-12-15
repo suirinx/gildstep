@@ -92,3 +92,89 @@ export interface DualVaultSummary {
   latestBusinessDate: string | null
   baseCurrency: string
 }
+
+export interface GildstepSyncStatusSnapshot {
+  ledgerId: string | null
+  activeKeyEpoch: number
+  openConflicts: number
+  pendingOutboxCount: number
+  trustedDevices: TrustedDeviceRecord[]
+  directServer: {
+    running: boolean
+    policy: 'TailscalePolicy' | 'LocalLanPolicy' | null
+    host: string | null
+    port: number | null
+    advertisedBaseUrl: string | null
+  }
+  googleDrive: {
+    hasCredentials: boolean
+    credentialSource: 'build_env' | 'byo' | 'none'
+    connected: boolean
+    hasDriveFileScope: boolean
+  }
+  proxyBlocked: boolean
+}
+
+export interface GildstepSyncIpcResult<T> {
+  ok: boolean
+  data?: T
+  error?: string
+  message?: string
+}
+
+export interface GildstepSyncBridge {
+  getStatus: () => Promise<GildstepSyncIpcResult<GildstepSyncStatusSnapshot>>
+  syncNow: (input?: {
+    transportId?: 'google_drive' | 'tailscale' | 'lan' | 'webdav' | 'folder_saf'
+  }) => Promise<GildstepSyncIpcResult<Array<{ transportId: string; uploadedOps: number; appliedOps: number; quarantinedConflicts: number }>>>
+  listConflicts: () => Promise<GildstepSyncIpcResult<SyncConflictRecord[]>>
+  resolveConflict: (
+    decision: ConflictResolutionDecision
+  ) => Promise<GildstepSyncIpcResult<{ resolved: boolean; operationId: string }>>
+  listTrustedDevices: () => Promise<GildstepSyncIpcResult<TrustedDeviceRecord[]>>
+  revokeDevice: (input: {
+    passphrase: string
+    revokedDeviceId: string
+  }) => Promise<GildstepSyncIpcResult<{ newKeyEpoch: number; revokedDeviceId: string }>>
+  probeTailscale: () => Promise<GildstepSyncIpcResult<unknown>>
+  startTailscalePairing: (input?: {
+    preferredMode?: 'serve_https' | 'direct_ip'
+    optInServeConfirmed?: boolean
+    port?: number
+  }) => Promise<
+    GildstepSyncIpcResult<{
+      qrPayload: DevicePairingQrPayload
+      boundHost: string
+      boundPort: number
+      advertisedBaseUrl: string
+      mode: 'serve_https' | 'direct_ip' | 'lan_fallback'
+      ctPrivacyWarning: string | null
+    }>
+  >
+  getPairingSas: (input: {
+    pairingSessionId: string
+  }) => Promise<GildstepSyncIpcResult<{ sasCode: string | null }>>
+  confirmPairingSas: (input: {
+    pairingSessionId: string
+    sasCode: string
+  }) => Promise<GildstepSyncIpcResult<TrustedDeviceRecord>>
+  stopDirectServer: () => Promise<GildstepSyncIpcResult<{ stopped: true }>>
+  getGdriveStatus: () => Promise<GildstepSyncIpcResult<GildstepSyncStatusSnapshot['googleDrive']>>
+  saveGdriveByo: (input: {
+    clientId: string
+    clientSecret: string
+  }) => Promise<GildstepSyncIpcResult<GildstepSyncStatusSnapshot['googleDrive']>>
+  clearGdriveByo: () => Promise<GildstepSyncIpcResult<GildstepSyncStatusSnapshot['googleDrive']>>
+  migrateGdriveByo: (input: {
+    clientId: string
+    clientSecret: string
+    recoveryPassphrase: string
+    includeDriveFileScope?: boolean
+  }) => Promise<GildstepSyncIpcResult<unknown>>
+}
+
+export function getGildstepSyncApi(): GildstepSyncBridge | null {
+  if (typeof window === 'undefined') return null
+  const bridge = (window as unknown as { gildstepSync?: GildstepSyncBridge }).gildstepSync
+  return bridge ?? null
+}

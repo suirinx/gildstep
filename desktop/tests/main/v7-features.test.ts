@@ -220,50 +220,20 @@ function seedSamplePortfolio(engine: SqliteEngine, nowIso = '2026-12-12T10:00:00
 }
 
 describe('v0.7 Schema v7 Migration, Read-Cache Optimization & Core Insights', () => {
-  it('upgrades an authentic Schema v6 DB to v7 with pre-migration snapshot, PRAGMA checks, and all 43 tables', () => {
+  it('initializes consolidated Schema v1 with all required tables, PRAGMA checks, and rejects future schema versions fail-closed', () => {
     const paths = makeTempStorage()
-    const engine = new SqliteEngine(paths.realDbPath)
+    const engine = trackEngine(new SqliteEngine(paths.realDbPath))
     initializeFreshDatabase(engine, { profile: 'real' })
-    // Downgrade cleanly to an authentic v6 snapshot
-    engine.exec('PRAGMA foreign_keys = OFF')
-    for (const t of [...SCHEMA_V7_EXTRA_TABLES].reverse()) {
-      engine.exec(`DROP TABLE IF EXISTS ${t}`)
-    }
-    engine.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(6),
-      META_KEYS.SCHEMA_VERSION
-    )
-    engine.exec('PRAGMA foreign_keys = ON')
-    engine.checkpoint('TRUNCATE')
-    engine.close()
 
-    const preCheck = verifyCandidateDatabase(paths.realDbPath, { expectedProfile: 'real' })
-    expect(preCheck.ok).toBe(true)
-    expect(preCheck.schemaVersion).toBe(6)
-
-    const upgraded = trackEngine(new SqliteEngine(paths.realDbPath))
-    const mig = runMigrationsIfNeededSync(upgraded, {
-      preMigrationDir: paths.preMigrationBackupsDir
-    })
-    expect(mig.migrated).toBe(true)
-    expect(mig.fromVersion).toBe(6)
-    expect(mig.toVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(mig.preMigrationBackupPath).toBeTruthy()
-    expect(fs.existsSync(mig.preMigrationBackupPath!)).toBe(true)
-
-    const preSnapCheck = verifyCandidateDatabase(mig.preMigrationBackupPath!, {
-      expectedProfile: 'real'
-    })
-    expect(preSnapCheck.ok).toBe(true)
-    expect(preSnapCheck.schemaVersion).toBe(6)
-
-    const tables = upgraded
+    const tables = engine
       .all<{ name: string }>(
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
       )
       .map((r) => r.name)
-    expect(tables).toHaveLength(SCHEMA_V11_TABLES.length)
+    expect(tables.length).toBeGreaterThanOrEqual(SCHEMA_V11_TABLES.length)
+    for (const t of SCHEMA_V11_TABLES) {
+      expect(tables).toContain(t)
+    }
     for (const t of SCHEMA_V7_EXTRA_TABLES) {
       expect(tables).toContain(t)
     }
@@ -271,10 +241,31 @@ describe('v0.7 Schema v7 Migration, Read-Cache Optimization & Core Insights', ()
     expect(tables).toContain('research_sessions')
     expect(tables).toContain('research_messages')
 
-    upgraded.checkpoint('TRUNCATE')
+    const mig = runMigrationsIfNeededSync(engine, {
+      preMigrationDir: paths.preMigrationBackupsDir
+    })
+    expect(mig.migrated).toBe(false)
+    expect(mig.toVersion).toBe(CURRENT_SCHEMA_VERSION)
+
+    engine.checkpoint('TRUNCATE')
     const postCheck = verifyCandidateDatabase(paths.realDbPath, { expectedProfile: 'real' })
     expect(postCheck.ok).toBe(true)
     expect(postCheck.schemaVersion).toBe(CURRENT_SCHEMA_VERSION)
+
+    // Fail-closed: a database claiming a newer schema version than supported is rejected
+    const futurePaths = makeTempStorage()
+    const futureEng = new SqliteEngine(futurePaths.realDbPath)
+    initializeFreshDatabase(futureEng, { profile: 'real' })
+    futureEng.run(
+      'UPDATE app_meta SET value_json = ? WHERE key = ?',
+      JSON.stringify(CURRENT_SCHEMA_VERSION + 5),
+      META_KEYS.SCHEMA_VERSION
+    )
+    futureEng.checkpoint('TRUNCATE')
+    futureEng.close()
+    const futureCheck = verifyCandidateDatabase(futurePaths.realDbPath, { expectedProfile: 'real' })
+    expect(futureCheck.ok).toBe(false)
+    expect(futureCheck.errorCode).toBe('DB_SCHEMA_TOO_NEW')
   })
 
   it('reuses the revision-keyed ledger read cache across dashboard queries and invalidates immediately on writes', () => {

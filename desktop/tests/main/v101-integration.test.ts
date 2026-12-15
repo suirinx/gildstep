@@ -411,24 +411,10 @@ describe('Gildstep v1.0.1 End-to-End Integration & P1 Security Hardening', () =>
       expect(realStateAfter.data.auditLogs.some((a) => a.eventType === 'live_preview_blocked')).toBe(true)
     }
 
-    // 3. Switch to demo profile -> completely separate DB (zero real orders), and liveBridgeEnabled hard-blocked!
+    // 3. Zero-demo v1.0.0: switching to demo profile is hard-blocked (DEMO_DISABLED) and demo DB is never created
     const swRes = await h.invoke(IPC_CHANNELS.APP_SWITCH_PROFILE, 'demo')
-    expect(swRes.ok).toBe(true)
-
-    const demoState = await h.invoke<AutoExecutionStateSnapshot>(IPC_CHANNELS.EXECUTION_GET_STATE)
-    expect(demoState.ok).toBe(true)
-    if (demoState.ok) {
-      expect(demoState.data.orders).toHaveLength(0)
-      expect(demoState.data.paperPositions).toHaveLength(0)
-      expect(fs.existsSync(resolvePaperTradingDbPath(h.storagePaths.userDataDir, 'demo'))).toBe(true)
-    }
-
-    const demoLiveBlocked = await h.invoke(IPC_CHANNELS.EXECUTION_UPDATE_CONFIG, {
-      liveBridgeEnabled: true,
-      adapter: 'miniqmt_loopback',
-      endpointUrl: 'http://127.0.0.1:18899/order'
-    })
-    expect(demoLiveBlocked.ok).toBe(false)
+    expect(swRes.ok).toBe(false)
+    expect(fs.existsSync(resolvePaperTradingDbPath(h.storagePaths.userDataDir, 'demo'))).toBe(false)
 
     // 4. P1-01: Offline/stale cached sentiment quote MUST NOT trigger an auto rule via IPC!
     const ruleRes = await h.invoke(IPC_CHANNELS.EXECUTION_UPSERT_RULE, {

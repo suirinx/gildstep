@@ -10,8 +10,8 @@ import enAlerts from './locales/en/alerts.json'
 import zhAlerts from './locales/zh-CN/alerts.json'
 import enDialogs from './locales/en/dialogs.json'
 import zhDialogs from './locales/zh-CN/dialogs.json'
-import enDemo from './locales/en/demo.json'
-import zhDemo from './locales/zh-CN/demo.json'
+import enV1 from './locales/en/v1.json'
+import zhV1 from './locales/zh-CN/v1.json'
 import enBackend from './locales/en/backend.json'
 import zhBackend from './locales/zh-CN/backend.json'
 import enServices from './locales/en/services.json'
@@ -68,7 +68,7 @@ export const resources = {
     agent: enAgent,
     alerts: enAlerts,
     dialogs: enDialogs,
-    demo: enDemo,
+    v1: enV1,
     backend: enBackend,
     services: enServices,
     planning: enPlanning,
@@ -98,7 +98,7 @@ export const resources = {
     agent: zhAgent,
     alerts: zhAlerts,
     dialogs: zhDialogs,
-    demo: zhDemo,
+    v1: zhV1,
     backend: zhBackend,
     services: zhServices,
     planning: zhPlanning,

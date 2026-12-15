@@ -27,9 +27,7 @@ function indexLabels(locale: AppLocale, demo: boolean) {
       if (to[key] && !value.includes('{{')) labels.set(value, to[key])
     }
   }
-  if (demo) {
-    add(source.demo, target.demo)
-  } else {
+  if (!demo) {
     add(source.taxonomy, target.taxonomy)
     add(source.backend, target.backend)
     add(source.ledger, target.ledger)

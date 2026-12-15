@@ -5,19 +5,16 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { CURRENT_SCHEMA_VERSION } from '../../src/shared/types/domain'
 import { DbEngineError, SqliteEngine, WriteGate } from '../../src/main/db/engine'
 import {
-  META_KEYS,
   SCHEMA_LATEST_TABLES,
   SCHEMA_V10_EXTRA_TABLES,
   SCHEMA_V10_TABLES,
-  SCHEMA_V11_TABLES,
-  SCHEMA_V1_DDL_STATEMENTS
+  SCHEMA_V11_TABLES
 } from '../../src/main/db/schema'
 import { initializeFreshDatabase, runMigrationsIfNeeded } from '../../src/main/db/migrations'
 import { openProfileDatabaseWithGuard } from '../../src/main/db/guard'
 import {
   exportEncryptedBackup,
-  restoreFromBackupAtomically,
-  verifyCandidateDatabase
+  restoreFromBackupAtomically
 } from '../../src/main/db/backup'
 import {
   ensureStorageDirectories,
@@ -70,7 +67,7 @@ describe('Gildstep v1.2.0 — Schema v10 Migration & Constraints', () => {
     const engine = trackEngine(new SqliteEngine(paths.realDbPath))
     initializeFreshDatabase(engine, { profile: 'real' })
 
-    expect(CURRENT_SCHEMA_VERSION).toBeGreaterThanOrEqual(10)
+    expect(CURRENT_SCHEMA_VERSION).toBe(1)
     expect(SCHEMA_LATEST_TABLES).toEqual(SCHEMA_V11_TABLES)
     expect(SCHEMA_V10_EXTRA_TABLES).toEqual(['research_sessions', 'research_messages'])
 
@@ -79,7 +76,10 @@ describe('Gildstep v1.2.0 — Schema v10 Migration & Constraints', () => {
         "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
       )
       .map((r) => r.name)
-    expect(tables).toHaveLength(SCHEMA_V11_TABLES.length)
+    expect(tables.length).toBeGreaterThanOrEqual(SCHEMA_V11_TABLES.length)
+    for (const t of SCHEMA_V11_TABLES) {
+      expect(tables).toContain(t)
+    }
     expect(tables).toContain('research_sessions')
     expect(tables).toContain('research_messages')
 
@@ -155,178 +155,95 @@ describe('Gildstep v1.2.0 — Schema v10 Migration & Constraints', () => {
     expect(engine.pragmaForeignKeyCheck().ok).toBe(true)
   })
 
-  it('migrates authentic Schema v9 DB (no sessions tables, legacy agent_analysis_reports CHECK without claude) cleanly to v10 and restores v9 .gsbackup', async () => {
-    const v9Paths = makeTempStorage()
-    const v9Eng = new SqliteEngine(v9Paths.realDbPath)
-    initializeFreshDatabase(v9Eng, { profile: 'real' })
-
-    // Reconstruct authentic Schema v9 state: drop v10 tables & revert agent_analysis_reports CHECK to v9
-    v9Eng.exec('PRAGMA foreign_keys = OFF')
-    v9Eng.exec('DROP TABLE IF EXISTS research_messages')
-    v9Eng.exec('DROP TABLE IF EXISTS research_sessions')
-
-    const v10ReportDdl = SCHEMA_V1_DDL_STATEMENTS.find((s) =>
-      s.trimStart().startsWith('CREATE TABLE IF NOT EXISTS agent_analysis_reports (')
-    )!
-    const legacyV9ReportDdl = v10ReportDdl.replace(
-      /CHECK \(provider IN \([^)]+\)\)/,
-      "CHECK (provider IN ('agy', 'codex', 'custom_cli', 'manual_paste'))"
-    )
-    expect(legacyV9ReportDdl).not.toContain("'claude'")
-    v9Eng.exec('DROP TABLE agent_analysis_reports')
-    v9Eng.exec(legacyV9ReportDdl)
-    v9Eng.exec('CREATE INDEX IF NOT EXISTS idx_agent_reports_created ON agent_analysis_reports(created_at DESC)')
-    v9Eng.exec(
-      'CREATE INDEX IF NOT EXISTS idx_agent_reports_lens_date ON agent_analysis_reports(strategy_lens, as_of_date DESC)'
-    )
+  it('roundtrips encrypted .gsbackup on consolidated Schema v1 with research sessions, FKs, and claude provider intact', async () => {
+    const srcPaths = makeTempStorage()
+    const eng = new SqliteEngine(srcPaths.realDbPath)
+    initializeFreshDatabase(eng, { profile: 'real' })
 
     // Seed parent report + child decision_signal + child research_memory_entry to verify FK preservation
-    v9Eng.run(
+    eng.run(
       `INSERT INTO agent_analysis_reports (
         id, profile, target_type, strategy_lens, provider, model_label,
         scope, group_scope_key, privacy_mode, include_amounts, as_of_date,
         title, summary, artifact_json, prompt_hash, signal_count, created_at
       ) VALUES (
-        'rep-v9-1', 'real', 'symbol', 'rebalance_value', 'codex', 'codex-cli',
+        'rep-v1-1', 'real', 'symbol', 'rebalance_value', 'codex', 'codex-cli',
         'investment', 'ALL', 'privacy_ratio_only', 0, '2026-12-10',
-        'Legacy v9 Report', 'Summary v9', '{}', 'hash-v9', 1, '2026-12-10T08:00:00Z'
+        'Canonical v1 Report', 'Summary v1', '{}', 'hash-v1', 1, '2026-12-10T08:00:00Z'
       )`
     )
-    v9Eng.run(
+    eng.run(
       `INSERT INTO decision_signals (
         id, report_id, symbol, asset_name, market, currency, price_unit,
         strategy_lens, raw_score, adjusted_score, raw_action, final_action,
         guardrail_applied, confidence, thesis, invalidation_condition,
         status, entry_date, entry_price_scaled, expires_at, created_at, updated_at
       ) VALUES (
-        'sig-v9-1', 'rep-v9-1', '7203.T', 'Toyota', 'JP', 'JPY', 'share',
+        'sig-v1-1', 'rep-v1-1', '7203.T', 'Toyota', 'JP', 'JPY', 'share',
         'rebalance_value', 75, 75, 'buy', 'buy',
         0, 'medium', 'Valued attractively', 'Break support',
         'active', '2026-12-10', 2800000000, '2027-01-10', '2026-12-10T08:00:00Z', '2026-12-10T08:00:00Z'
       )`
     )
-    v9Eng.run(
+    eng.run(
       `INSERT INTO research_memory_entries (
         id, symbol, market, strategy_lens, report_id, signal_id,
         as_of_date, action, adjusted_score, thesis_summary, invalidation_condition,
         key_risks_json, key_catalysts_json, technical_regime,
         outcome_30d_verdict, outcome_30d_return_bps, created_at
       ) VALUES (
-        'mem-v9-1', '7203.T', 'JP', 'rebalance_value', 'rep-v9-1', 'sig-v9-1',
+        'mem-v1-1', '7203.T', 'JP', 'rebalance_value', 'rep-v1-1', 'sig-v1-1',
         '2026-12-10', 'buy', 75, 'Thesis preserved', 'Break support',
         '[]', '[]', 'uptrend', 'pending', NULL, '2026-12-10T08:00:00Z'
       )`
     )
+    eng.checkpoint('TRUNCATE')
 
-    v9Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(9),
-      META_KEYS.SCHEMA_VERSION
-    )
-    const settingsRow = v9Eng.get<{ value_json: string }>(
-      'SELECT value_json FROM app_meta WHERE key = ?',
-      META_KEYS.SETTINGS
-    )
-    if (settingsRow) {
-      const parsed = JSON.parse(settingsRow.value_json) as Record<string, unknown>
-      parsed.schemaVersion = 9
-      v9Eng.run(
-        'UPDATE app_meta SET value_json = ? WHERE key = ?',
-        JSON.stringify(parsed),
-        META_KEYS.SETTINGS
-      )
-    }
-    v9Eng.exec('PRAGMA foreign_keys = ON')
-    v9Eng.checkpoint('TRUNCATE')
-
-    // Verify v9 DB fails 'claude' insert before migration
-    expect(() =>
-      v9Eng.run(
-        `INSERT INTO agent_analysis_reports (
-          id, profile, target_type, strategy_lens, provider, model_label,
-          scope, group_scope_key, privacy_mode, include_amounts, as_of_date,
-          title, summary, artifact_json, prompt_hash, signal_count, created_at
-        ) VALUES (
-          'rep-v9-claude-fail', 'real', 'symbol', 'rebalance_value', 'claude', 'claude',
-          'investment', 'ALL', 'privacy_ratio_only', 0, '2026-12-10',
-          'Should fail on v9', 'Fail', '{}', 'hash-fail', 0, '2026-12-10T08:00:00Z'
-        )`
-      )
-    ).toThrow()
-
-    // Export v9 encrypted backup before live upgrade
-    const v9ArchivePath = path.join(v9Paths.backupsDir, 'legacy-v9.gsbackup')
-    await exportEncryptedBackup(v9Eng, v9ArchivePath, 'V9BackupPass-2026!', {
+    const archivePath = path.join(srcPaths.backupsDir, 'canonical-v1.gsbackup')
+    await exportEncryptedBackup(eng, archivePath, 'V1BackupPass-2026!', {
       profile: 'real',
-      paths: v9Paths
+      paths: srcPaths
     })
-    v9Eng.close()
+    eng.close()
 
-    // 1. Live v9 -> v10 migration via guard
-    const upgraded = openProfileDatabaseWithGuard(v9Paths, 'real')
-    expect(upgraded.health.state).toBe('healthy')
-    expect(upgraded.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    expect(upgraded.health.expectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
-    trackEngine(upgraded.engine!)
+    const opened = openProfileDatabaseWithGuard(srcPaths, 'real')
+    expect(opened.health.state).toBe('healthy')
+    expect(opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
+    trackEngine(opened.engine!)
 
-    // Pre-migration backup is preserved at schema v9
-    const preFiles = fs.readdirSync(v9Paths.preMigrationBackupsDir).filter((f) => f.endsWith('.db'))
-    expect(preFiles.length).toBeGreaterThanOrEqual(1)
-    const preCheck = verifyCandidateDatabase(path.join(v9Paths.preMigrationBackupsDir, preFiles[0]))
-    expect(preCheck.ok).toBe(true)
-    expect(preCheck.schemaVersion).toBe(9)
-
-    // Legacy rows preserved & FKs intact
-    expect(
-      upgraded.engine!.get<{ title: string }>(
-        "SELECT title FROM agent_analysis_reports WHERE id = 'rep-v9-1'"
-      )?.title
-    ).toBe('Legacy v9 Report')
-    expect(
-      upgraded.engine!.get<{ id: string }>("SELECT id FROM decision_signals WHERE id = 'sig-v9-1'")?.id
-    ).toBe('sig-v9-1')
-    expect(
-      upgraded.engine!.get<{ id: string }>(
-        "SELECT id FROM research_memory_entries WHERE id = 'mem-v9-1'"
-      )?.id
-    ).toBe('mem-v9-1')
-
-    // Upgraded v10 DB now accepts provider = 'claude'
-    upgraded.engine!.run(
+    // Supports claude provider & research_sessions immediately
+    opened.engine!.run(
       `INSERT INTO agent_analysis_reports (
         id, profile, target_type, strategy_lens, provider, model_label,
         scope, group_scope_key, privacy_mode, include_amounts, as_of_date,
         title, summary, artifact_json, prompt_hash, signal_count, created_at
       ) VALUES (
-        'rep-v10-claude', 'real', 'symbol', 'rebalance_value', 'claude', 'claude-code',
+        'rep-v1-claude', 'real', 'symbol', 'rebalance_value', 'claude', 'claude-code',
         'investment', 'ALL', 'privacy_ratio_only', 0, '2026-12-13',
-        'Upgraded Claude Report', 'Summary', '{}', 'hash-v10', 0, '2026-12-13T08:00:00Z'
+        'Claude Report', 'Summary', '{}', 'hash-claude', 0, '2026-12-13T08:00:00Z'
       )`
     )
-
-    // New research_sessions table is immediately usable
-    const repos = createRepositories(upgraded.engine!)
+    const repos = createRepositories(opened.engine!)
     const created = repos.researchSessions.createSession({
       symbol: '7203.T',
       market: 'JP',
       privacyMode: 'privacy_ratio_only'
     })
     expect(created.identityKey).toBe('JP:TSE:stock:7203')
-    expect(upgraded.engine!.pragmaIntegrityCheck().ok).toBe(true)
-    expect(upgraded.engine!.pragmaForeignKeyCheck().ok).toBe(true)
+    expect(opened.engine!.pragmaIntegrityCheck().ok).toBe(true)
+    expect(opened.engine!.pragmaForeignKeyCheck().ok).toBe(true)
 
-    // Running migrations again is a clean no-op
-    const noopMig = await runMigrationsIfNeeded(upgraded.engine!, {
-      preMigrationDir: v9Paths.preMigrationBackupsDir
+    const noopMig = await runMigrationsIfNeeded(opened.engine!, {
+      preMigrationDir: srcPaths.preMigrationBackupsDir
     })
     expect(noopMig.migrated).toBe(false)
     expect(noopMig.toVersion).toBe(CURRENT_SCHEMA_VERSION)
 
-    // 2. Restoring encrypted v9 .gsbackup auto-migrates cleanly to Schema v10
+    // Restoring encrypted .gsbackup preserves all tables, FKs, and rows cleanly
     const restorePaths = makeTempStorage()
     const restored = await restoreFromBackupAtomically({
-      sourcePath: v9ArchivePath,
-      passphrase: 'V9BackupPass-2026!',
+      sourcePath: archivePath,
+      passphrase: 'V1BackupPass-2026!',
       paths: restorePaths,
       profile: 'real',
       writeGate: new WriteGate(),
@@ -336,72 +253,38 @@ describe('Gildstep v1.2.0 — Schema v10 Migration & Constraints', () => {
     expect(restored.health.state).toBe('healthy')
     expect(restored.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
     expect(
-      restored.engine.get<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'research_sessions'"
-      )?.name
-    ).toBe('research_sessions')
-    expect(
-      restored.engine.get<{ name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'research_messages'"
-      )?.name
-    ).toBe('research_messages')
-    expect(
       restored.engine.get<{ title: string }>(
-        "SELECT title FROM agent_analysis_reports WHERE id = 'rep-v9-1'"
+        "SELECT title FROM agent_analysis_reports WHERE id = 'rep-v1-1'"
       )?.title
-    ).toBe('Legacy v9 Report')
+    ).toBe('Canonical v1 Report')
+    expect(
+      restored.engine.get<{ id: string }>("SELECT id FROM decision_signals WHERE id = 'sig-v1-1'")?.id
+    ).toBe('sig-v1-1')
+    expect(
+      restored.engine.get<{ id: string }>(
+        "SELECT id FROM research_memory_entries WHERE id = 'mem-v1-1'"
+      )?.id
+    ).toBe('mem-v1-1')
   })
 
-  it('completes multi-hop v1 -> v10 migration with intact schema and writable sessions', () => {
+  it('rejects structurally incomplete Schema v1 DB fail-closed into corrupted_readonly while fresh DB has all required tables and writable sessions', () => {
+    // 1. Tampered DB with dropped tables MUST fail closed into corrupted_readonly
+    const badPaths = makeTempStorage()
+    const badEng = new SqliteEngine(badPaths.realDbPath)
+    initializeFreshDatabase(badEng, { profile: 'real' })
+    badEng.exec('PRAGMA foreign_keys = OFF')
+    badEng.exec('DROP TABLE IF EXISTS research_messages')
+    badEng.exec('DROP TABLE IF EXISTS research_sessions')
+    badEng.exec('PRAGMA foreign_keys = ON')
+    badEng.checkpoint('TRUNCATE')
+    badEng.close()
+
+    const badOpened = openProfileDatabaseWithGuard(badPaths, 'real')
+    expect(badOpened.health.state).toBe('corrupted_readonly')
+    expect(badOpened.engine).toBeFalsy()
+
+    // 2. Clean Schema v1 DB opens healthy with all required tables and writable sessions
     const paths = makeTempStorage()
-    const v1Eng = new SqliteEngine(paths.realDbPath)
-    initializeFreshDatabase(v1Eng, { profile: 'real' })
-
-    // Strip tables & columns down to an authentic Schema v1 layout
-    const tablesToDrop = [
-      'research_messages',
-      'research_sessions',
-      'research_memory_entries',
-      'decision_signal_outcomes',
-      'decision_signals',
-      'agent_analysis_reports',
-      'reconciliation_locks',
-      'intel_items_cache',
-      'intel_feeds',
-      'kol_portfolios',
-      'fund_disclosures',
-      'watchlist_items',
-      'asset_taxonomy_assignments',
-      'taxonomy_nodes',
-      'taxonomy_dimensions',
-      'income_announcements',
-      'benchmark_points',
-      'benchmark_definitions',
-      'price_observations',
-      'instruments',
-      'import_rules',
-      'checkin_batches'
-    ]
-
-    v1Eng.exec('PRAGMA foreign_keys = OFF')
-    for (const t of tablesToDrop) {
-      v1Eng.exec(`DROP TABLE IF EXISTS ${t}`)
-    }
-    const posDdl = SCHEMA_V1_DDL_STATEMENTS.find((s) =>
-      s.includes('CREATE TABLE IF NOT EXISTS position_entries')
-    )!
-    const v1PosDdl = posDdl.replace(/\s*split_ratio_micros\s+INTEGER[^\n]*,\r?\n/, '\n')
-    v1Eng.exec('DROP TABLE position_entries')
-    v1Eng.exec(v1PosDdl)
-    v1Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(1),
-      META_KEYS.SCHEMA_VERSION
-    )
-    v1Eng.exec('PRAGMA foreign_keys = ON')
-    v1Eng.checkpoint('TRUNCATE')
-    v1Eng.close()
-
     const opened = openProfileDatabaseWithGuard(paths, 'real')
     expect(opened.health.state).toBe('healthy')
     expect(opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)

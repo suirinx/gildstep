@@ -893,7 +893,7 @@ export function validateBackupPathForRestore(raw: unknown): string {
       'blocked'
     )
   }
-  if (!/\.(?:db|sqlite|sqlite3|hfbackup)$/i.test(base)) {
+  if (!/\.(?:db|sqlite|sqlite3|gsbackup)$/i.test(base)) {
     throw new McpPolicyError(
       'INVALID_ARGUMENT',
       'backupPath must point to a verified .db or .gsbackup archive',

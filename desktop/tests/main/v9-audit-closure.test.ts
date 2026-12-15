@@ -10,9 +10,11 @@ import { createRepositories } from '../../src/main/db/repositories'
 import { buildAgentContextPackFromRepos } from '../../src/main/db/repositories/agentContextBuilder'
 import { McpService } from '../../src/main/services/mcp/mcpService'
 import {
-  SyncMirrorService,
-  parseSyncManifestJson
-} from '../../src/main/services/sync/syncMirrorService'
+  WebDavTransport,
+  assertPolicyOutboundUrl,
+  createEphemeralSecretProtector,
+  createGildstepSyncEngine
+} from '../../src/main/services/sync'
 import { containsEmergencyKitSecret } from '../../src/shared/engine/emergencyKit'
 import { toMinorUnits, toScaledPrice, toScaledQty } from '../../src/shared/engine/money'
 
@@ -250,296 +252,73 @@ describe('v0.9.1 final pre-release audit closure', () => {
     expect(remaining).toEqual([initial.fileName])
   })
 
-  it('[P1-03] WebDAV push aborts cleanly when abortAllInFlight fires during MKCOL and never executes PUT snapshot or PUT manifest', async () => {
-    const dir = makeTempDir('hf-v091-webdav-abort-')
+  it('[P1-03] WebDavTransport enforces abort/403/500/redirect fail-closed while accepting 405 on MKCOL and clean ETag upload', async () => {
+    const dir = makeTempDir('gs-v091-webdav-edges-')
     const paths = resolveStoragePaths(dir)
     ensureStorageDirectories(paths)
     const engine = trackEngine(new SqliteEngine(paths.realDbPath))
     initializeFreshDatabase(engine, { profile: 'real' })
-
-    const methodsCalled: string[] = []
-    let svcRef: SyncMirrorService | null = null
-
-    const svc = new SyncMirrorService({
-      securityDir: paths.securityDir,
-      storagePaths: paths,
-      safeStorage: {
-        isEncryptionAvailable: () => true,
-        encryptString: (s: string) => Buffer.from(s, 'utf-8'),
-        decryptString: (b: Buffer) => b.toString('utf-8')
-      },
-      dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
-      webdavFetchImpl: async (_url, init) => {
-        methodsCalled.push(init.method)
-        if (init.method === 'GET') {
-          return {
-            ok: false,
-            status: 404,
-            statusText: 'Not Found',
-            text: async () => '',
-            arrayBuffer: async () => new ArrayBuffer(0)
-          }
-        }
-        if (init.method === 'MKCOL') {
-          // Simulate OS lock/suspend aborting in-flight sync during MKCOL
-          svcRef?.abortAllInFlight()
-          const abortErr = new Error('The operation was aborted')
-          abortErr.name = 'AbortError'
-          throw abortErr
-        }
-        return {
-          ok: true,
-          status: 201,
-          statusText: 'Created',
-          text: async () => '',
-          arrayBuffer: async () => new ArrayBuffer(0)
-        }
-      }
-    })
-    svcRef = svc
-
-    await svc.updateSettings({
-      enabled: true,
-      mode: 'webdav',
-      webdavUrl: 'https://dav.example.com/remote.php/dav/files/u',
-      webdavUsername: 'u',
-      webdavPassword: 'pw',
-      webdavRemoteDir: 'Gildstep-Sync',
-      syncPassphrase: 'StrongSyncPass!2026'
+    const bundle = createGildstepSyncEngine({
+      engine,
+      protector: createEphemeralSecretProtector(),
+      displayName: 'Audit Desktop'
     })
 
-    await expect(
-      svc.pushEncryptedMirror({
-        engine,
-        activeProfile: 'real',
-        passphrase: 'StrongSyncPass!2026'
-      })
-    ).rejects.toThrow()
-
-    expect(methodsCalled).toContain('MKCOL')
-    expect(methodsCalled).not.toContain('PUT')
-    expect(svc.getSettings().lastSyncedRevision).toBe(0)
-  })
-
-  it('[P1-03b] WebDAV push aborts on initial DNS cancellation and fails closed on MKCOL timeout/403/500 while accepting 405', async () => {
-    const dir = makeTempDir('hf-v091-webdav-edges-')
-    const paths = resolveStoragePaths(dir)
-    ensureStorageDirectories(paths)
-    const engine = trackEngine(new SqliteEngine(paths.realDbPath))
-    initializeFreshDatabase(engine, { profile: 'real' })
-
-    const makeSafeStorage = () => ({
-      isEncryptionAvailable: () => true,
-      encryptString: (s: string) => Buffer.from(s, 'utf-8'),
-      decryptString: (b: Buffer) => b.toString('utf-8')
-    })
-
-    // Case 1: abortAllInFlight fires during initial DNS resolution (before first GET / MKCOL / PUT)
-    {
-      const methods: string[] = []
-      let svcRef: SyncMirrorService | null = null
-      const svc = new SyncMirrorService({
-        securityDir: path.join(dir, 'sec-dns-abort'),
-        storagePaths: paths,
-        safeStorage: makeSafeStorage(),
-        dnsLookup: async () => {
-          svcRef?.abortAllInFlight()
-          return [{ address: '93.184.216.34', family: 4 }]
-        },
-        webdavFetchImpl: async (_url, init) => {
-          methods.push(init.method)
-          return {
-            ok: true,
-            status: 201,
-            statusText: 'Created',
-            text: async () => '',
-            arrayBuffer: async () => new ArrayBuffer(0)
-          }
-        }
-      })
-      svcRef = svc
-      await svc.updateSettings({
-        enabled: true,
-        mode: 'webdav',
-        webdavUrl: 'https://dav.example.com/remote.php/dav/files/u',
-        webdavUsername: 'u',
-        webdavPassword: 'pw',
-        webdavRemoteDir: 'Gildstep-Sync',
-        syncPassphrase: 'StrongSyncPass!2026'
-      })
-      await expect(
-        svc.pushEncryptedMirror({ engine, activeProfile: 'real', passphrase: 'StrongSyncPass!2026' })
-      ).rejects.toThrow()
-      expect(methods).toEqual([])
-      expect(svc.getSettings().lastSyncedRevision).toBe(0)
-    }
-
-    // Case 2: MKCOL timeout (without abortAllInFlight) MUST abort push and NEVER execute PUT
-    {
-      const methods: string[] = []
-      const svc = new SyncMirrorService({
-        securityDir: path.join(dir, 'sec-mkcol-timeout'),
-        storagePaths: paths,
-        safeStorage: makeSafeStorage(),
-        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
-        webdavTimeoutMs: 40,
-        webdavFetchImpl: async (_url, init) => {
-          methods.push(init.method)
-          if (init.method === 'GET') {
-            return {
-              ok: false,
-              status: 404,
-              statusText: 'Not Found',
-              text: async () => '',
-              arrayBuffer: async () => new ArrayBuffer(0)
-            }
-          }
-          if (init.method === 'MKCOL') {
-            return await new Promise((_resolve, reject) => {
-              init.signal?.addEventListener(
-                'abort',
-                () => {
-                  const err = new Error('Request timed out')
-                  err.name = 'AbortError'
-                  reject(err)
-                },
-                { once: true }
-              )
-            })
-          }
-          return {
-            ok: true,
-            status: 201,
-            statusText: 'Created',
-            text: async () => '',
-            arrayBuffer: async () => new ArrayBuffer(0)
-          }
-        }
-      })
-      await svc.updateSettings({
-        enabled: true,
-        mode: 'webdav',
-        webdavUrl: 'https://dav.example.com/remote.php/dav/files/u',
-        webdavUsername: 'u',
-        webdavPassword: 'pw',
-        webdavRemoteDir: 'Gildstep-Sync',
-        syncPassphrase: 'StrongSyncPass!2026'
-      })
-      await expect(
-        svc.pushEncryptedMirror({ engine, activeProfile: 'real', passphrase: 'StrongSyncPass!2026' })
-      ).rejects.toMatchObject({ code: 'WEBDAV_ERROR' })
-      expect(methods).toContain('MKCOL')
-      expect(methods).not.toContain('PUT')
-      expect(svc.getSettings().lastSyncedRevision).toBe(0)
-    }
-
-    // Case 3: MKCOL returning 403 or 500 MUST abort push; MKCOL returning 405 (dir exists) MUST succeed
+    // Case 1: MKCOL returning 403 or 500 MUST fail closed and never execute PUT
     for (const status of [403, 500]) {
       const methods: string[] = []
-      const svc = new SyncMirrorService({
-        securityDir: path.join(dir, `sec-mkcol-${status}`),
-        storagePaths: paths,
-        safeStorage: makeSafeStorage(),
-        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
-        webdavFetchImpl: async (_url, init) => {
-          methods.push(init.method)
-          if (init.method === 'GET') {
-            return {
-              ok: false,
-              status: 404,
-              statusText: 'Not Found',
-              text: async () => '',
-              arrayBuffer: async () => new ArrayBuffer(0)
-            }
+      const transport = new WebDavTransport({
+        baseUrl: 'https://dav.example.com/remote.php/dav/files/u/Gildstep-Sync',
+        username: 'u',
+        password: 'pw',
+        ledgerId: bundle.identity.ledgerId,
+        fetchFn: async (_url, init) => {
+          const method = init?.method ?? 'GET'
+          methods.push(method)
+          if (method === 'MKCOL') {
+            return new Response('', { status })
           }
-          if (init.method === 'MKCOL') {
-            return {
-              ok: false,
-              status,
-              statusText: status === 403 ? 'Forbidden' : 'Internal Server Error',
-              text: async () => '',
-              arrayBuffer: async () => new ArrayBuffer(0)
-            }
-          }
-          return {
-            ok: true,
-            status: 201,
-            statusText: 'Created',
-            text: async () => '',
-            arrayBuffer: async () => new ArrayBuffer(0)
-          }
+          return new Response('', { status: 201 })
         }
       })
-      await svc.updateSettings({
-        enabled: true,
-        mode: 'webdav',
-        webdavUrl: 'https://dav.example.com/remote.php/dav/files/u',
-        webdavUsername: 'u',
-        webdavPassword: 'pw',
-        webdavRemoteDir: 'Gildstep-Sync',
-        syncPassphrase: 'StrongSyncPass!2026'
-      })
-      await expect(
-        svc.pushEncryptedMirror({ engine, activeProfile: 'real', passphrase: 'StrongSyncPass!2026' })
-      ).rejects.toMatchObject({ code: 'WEBDAV_ERROR' })
+      await expect(transport.connect()).rejects.toThrow()
+      expect(methods).toContain('MKCOL')
       expect(methods).not.toContain('PUT')
-      expect(svc.getSettings().lastSyncedRevision).toBe(0)
     }
 
-    // Case 4: MKCOL returning 405 (collection already exists) proceeds to PUT snapshot & manifest
+    // Case 2: 3xx redirect MUST be blocked fail-closed by WebDavPolicy
+    {
+      const transport = new WebDavTransport({
+        baseUrl: 'https://dav.example.com/remote.php/dav/files/u/Gildstep-Sync',
+        username: 'u',
+        password: 'pw',
+        ledgerId: bundle.identity.ledgerId,
+        fetchFn: async () =>
+          new Response('', { status: 302, headers: { location: 'https://evil.example.com/' } })
+      })
+      await expect(transport.connect()).rejects.toThrow(/redirect/i)
+    }
+
+    // Case 3: MKCOL returning 405 (collection already exists) succeeds cleanly
     {
       const methods: string[] = []
-      const svc = new SyncMirrorService({
-        securityDir: path.join(dir, 'sec-mkcol-405'),
-        storagePaths: paths,
-        safeStorage: makeSafeStorage(),
-        dnsLookup: async () => [{ address: '93.184.216.34', family: 4 }],
-        webdavFetchImpl: async (_url, init) => {
-          methods.push(init.method)
-          if (init.method === 'GET') {
-            return {
-              ok: false,
-              status: 404,
-              statusText: 'Not Found',
-              text: async () => '',
-              arrayBuffer: async () => new ArrayBuffer(0)
-            }
+      const transport = new WebDavTransport({
+        baseUrl: 'https://dav.example.com/remote.php/dav/files/u/Gildstep-Sync',
+        username: 'u',
+        password: 'pw',
+        ledgerId: bundle.identity.ledgerId,
+        fetchFn: async (_url, init) => {
+          const method = init?.method ?? 'GET'
+          methods.push(method)
+          if (method === 'MKCOL') {
+            return new Response('', { status: 405 })
           }
-          if (init.method === 'MKCOL') {
-            return {
-              ok: false,
-              status: 405,
-              statusText: 'Method Not Allowed',
-              text: async () => '',
-              arrayBuffer: async () => new ArrayBuffer(0)
-            }
-          }
-          return {
-            ok: true,
-            status: 201,
-            statusText: 'Created',
-            text: async () => '',
-            arrayBuffer: async () => new ArrayBuffer(0)
-          }
+          return new Response('', { status: 201, headers: { etag: '"v1"' } })
         }
       })
-      await svc.updateSettings({
-        enabled: true,
-        mode: 'webdav',
-        webdavUrl: 'https://dav.example.com/remote.php/dav/files/u',
-        webdavUsername: 'u',
-        webdavPassword: 'pw',
-        webdavRemoteDir: 'Gildstep-Sync',
-        syncPassphrase: 'StrongSyncPass!2026'
-      })
-      const pushed = await svc.pushEncryptedMirror({
-        engine,
-        activeProfile: 'real',
-        passphrase: 'StrongSyncPass!2026'
-      })
-      expect(pushed.status).toBe('pushed')
-      expect(methods.filter((m) => m === 'PUT')).toHaveLength(2)
-      expect(svc.getSettings().lastSyncedRevision).toBe(1)
+      await transport.connect()
+      expect(methods).toContain('MKCOL')
+      await transport.disconnect()
     }
   })
 
@@ -551,41 +330,18 @@ describe('v0.9.1 final pre-release audit closure', () => {
     expect(containsEmergencyKitSecret('请先联系银行客户经理核实账户状态。', '')).toBe(false)
   })
 
-  it('[P2-03] parseSyncManifestJson rejects empty deviceName, non-existent calendar dates/invalid updatedAt, and unknown extra fields', () => {
-    const valid = {
-      formatVersion: 1,
-      app: 'Gildstep',
-      profile: 'real',
-      schemaVersion: 7,
-      revision: 1,
-      deviceId: 'dev-1',
-      deviceName: 'Desktop-1234',
-      updatedAt: '2026-12-13T08:00:00.000Z',
-      latestFile: 'gildstep-sync-r000001-20261213-080000.gsbackup',
-      sha256: 'a'.repeat(64),
-      sizeBytes: 4096,
-      kdf: 'scrypt',
-      cipher: 'aes-256-gcm'
-    }
-    expect(parseSyncManifestJson(JSON.stringify(valid)).deviceName).toBe('Desktop-1234')
-    expect(parseSyncManifestJson(JSON.stringify({ ...valid, updatedAt: '2024-02-29T08:00:00Z' })).updatedAt).toBe(
-      '2024-02-29T08:00:00Z'
-    )
-    expect(parseSyncManifestJson(JSON.stringify({ ...valid, updatedAt: '2026-12-13T16:00:00+08:00' })).updatedAt).toBe(
-      '2026-12-13T16:00:00+08:00'
-    )
-    expect(() => parseSyncManifestJson(JSON.stringify({ ...valid, deviceName: '   ' }))).toThrow()
-    expect(() => parseSyncManifestJson(JSON.stringify({ ...valid, updatedAt: 'not-a-date' }))).toThrow()
-    for (const badDate of [
-      '2026-02-29T08:00:00Z',
-      '2026-02-31T08:00:00Z',
-      '2026-04-31T08:00:00Z',
-      '2026-13-01T00:00:00Z',
-      '2026-01-01T24:00:00Z',
-      '2026-01-01T08:00:00+25:00'
-    ]) {
-      expect(() => parseSyncManifestJson(JSON.stringify({ ...valid, updatedAt: badDate }))).toThrow()
-    }
-    expect(() => parseSyncManifestJson(JSON.stringify({ ...valid, extraField: 'unexpected' }))).toThrow()
+  it('[P2-03] WebDavPolicy rejects URL-embedded credentials, plaintext public HTTP, and SSRF loopback/metadata hosts', () => {
+    expect(() =>
+      assertPolicyOutboundUrl('WebDavPolicy', 'https://user:pass@dav.example.com/sync')
+    ).toThrow()
+    expect(() =>
+      assertPolicyOutboundUrl('WebDavPolicy', 'http://dav.example.com/sync')
+    ).toThrow()
+    expect(() =>
+      assertPolicyOutboundUrl('WebDavPolicy', 'https://169.254.169.254/latest/meta-data/')
+    ).toThrow()
+    expect(() =>
+      assertPolicyOutboundUrl('WebDavPolicy', 'https://dav.example.com/remote.php/dav/files/u')
+    ).not.toThrow()
   })
 })

@@ -1,0 +1,342 @@
+{
+  "nav": {
+    "overview": "Overview",
+    "holdings": "Holdings",
+    "journal": "Ledger",
+    "returns": "Returns",
+    "plan": "Plan",
+    "rebalance": "Rebalance Lab",
+    "intel": "Market Intel",
+    "alerts": "Alerts",
+    "short_term": "Paper & Short-Term",
+    "monogram": "GS",
+    "settings": "Settings",
+    "brandFull": "Gildstep",
+    "brandShort": "Gildstep",
+    "proTools": "Pro Tools"
+  },
+  "titlebar": {
+    "syncTitle": "View multi-device sync status & paired devices",
+    "syncConflict": "Review Conflicts",
+    "syncConnected": "Synced",
+    "syncOffline": "Local Offline"
+  },
+  "overview": {
+    "restoreGsbackup": "Restore .gsbackup"
+  },
+  "journal": {
+    "ledgerTab": "Ledger"
+  },
+  "errors": {
+    "demoDisabled": "Demo mode is disabled in Gildstep production builds.",
+    "demoDisabledToast": "Demo mode is disabled in Gildstep production builds",
+    "demoRemoved": "Demo profile has been removed in Gildstep v1.0.0"
+  },
+  "settings": {
+    "valuationTimezoneUpdated": "Valuation timezone updated to {{tz}}",
+    "proModeTitle": "Pro Mode (Institutional & Power Tools)",
+    "proModeOn": "ON",
+    "proModeOff": "OFF (Everyday Default)",
+    "proModeDesc": "When OFF, keeps navigation to 5 everyday tabs and folds Rebalance Lab, 22 quant strategies, 180d K-line AI sniper points, multi-model research, 46-tool local MCP, IBKR/Schwab APIs, Market Intel, and Short-Term/Paper Trading (paper.db). Toggle ON anytime for 100% capability.",
+    "enableProMode": "Enable Pro Mode",
+    "ledgerHeader": "Personal Local Ledger & Valuation Timezone",
+    "ledgerDesc": "100% local SQLite storage with automatic daily & pre-change safety backups. No sample or cloud-hosted ledger.",
+    "valuationTimezone": "Valuation Timezone",
+    "brokerFoldedTitle": "IBKR / Schwab Broker API Connectors (Pro Mode)",
+    "brokerFoldedDesc": "Folded in Everyday Mode to keep sync simple. Enable Pro Mode to configure broker APIs.",
+    "mcpProHeading": "Developer Settings · 46-Tool Local MCP Server (Scoped Permissions & Activity Log)",
+    "mcpFoldedTitle": "Developer Settings · 46-Tool Local MCP (Pro Mode)",
+    "mcpFoldedDesc": "Local MCP server, scoped tool toggles, and audit activity log are cleanly folded until you enable Pro Mode."
+  },
+  "plan": {
+    "title": "Financial Plan",
+    "subtitle": "Track long-term goals, recurring DCA plans, bills & obligations, and advanced rebalancing.",
+    "openRebalance": "Advanced: Rebalance Lab",
+    "tabGoals": "Goals, DCA & Limits",
+    "tabObligations": "Cards & Obligations"
+  },
+  "returns": {
+    "title": "Returns & Attribution",
+    "subtitle": "Break down contributions, price gains, dividends, FX, and fees to see your true profit.",
+    "scopeAria": "Return scope",
+    "scopeInvestment": "Investment Assets",
+    "scopeNetWorth": "Personal Net Worth",
+    "refresh": "Refresh",
+    "tabWaterfall": "Return Waterfall",
+    "tabCalendar": "PnL Calendar",
+    "tabAnnual": "Annual Breakdown",
+    "xirrHiddenNotice": "Some accounts use Holdings Snapshot or Balance Only tracking with incomplete cash-flow history. XIRR is hidden automatically to avoid misleading figures.",
+    "emptyTitle": "No Return Data Yet",
+    "emptyDesc": "Record your first holding or transaction to see price, dividend, FX, and fee attribution.",
+    "recordEntry": "Record Entry",
+    "waterfallTitle": "Plain-Language Return Attribution",
+    "waterfallFormula": "Contributions + Price + Dividends + FX − Fees & Taxes = True Profit",
+    "missingQuotesBadge": "Some quotes missing",
+    "drilldownLedger": "Drill Down to Ledger",
+    "trueProfitLabel": "True Investment Profit (Excl. Contributions)",
+    "stepContributions": "Net Contributions",
+    "stepPrice": "+ Price Change",
+    "stepDividends": "+ Dividends & Interest",
+    "stepFx": "+ FX Impact",
+    "stepFees": "− Fees & Taxes"
+  },
+  "healthChecklist": {
+    "missing_price": "Missing Prices",
+    "stale_fx": "Stale / Missing FX",
+    "balance_mismatch": "Balance Mismatch",
+    "duplicate_import": "Duplicate Import",
+    "unpaired_transfer": "Unpaired Transfer",
+    "unconfirmed_corporate_action": "Unconfirmed Split / Div",
+    "pending_otc_fund_nav": "Pending Fund NAV",
+    "missing_cost_basis": "Missing Cost Basis",
+    "sync_conflicts": "Sync Conflicts",
+    "incomplete_backup": "Backup Overdue",
+    "database_anomaly": "Database Integrity"
+  },
+  "trackingMode": {
+    "ariaLabel": "Account tracking mode",
+    "heading": "Default Tracking Mode",
+    "overrideHint": "Can be overridden per holding later",
+    "metricsPrefix": "Metrics: ",
+    "balance_only": {
+      "title": "Balance Only",
+      "subtitle": "Best for bank accounts, cash wallets, and savings balances",
+      "effort": "Minimal effort · Update total balance anytime",
+      "metrics": "Total assets, cash reserve, balance history",
+      "xirrNote": "XIRR is automatically hidden without full cash-flow history"
+    },
+    "holdings_snapshot": {
+      "title": "Holdings Snapshot",
+      "subtitle": "Best for mutual funds or quick current-holdings tracking",
+      "effort": "Light effort · Record current holdings with a baseline date",
+      "metrics": "Market value, allocation, daily P&L, holding gain",
+      "xirrNote": "XIRR stays hidden with a plain explanation when cash flows are incomplete"
+    },
+    "transactions_full": {
+      "title": "Full Transactions",
+      "subtitle": "Best for stock, ETF, global equity, and crypto brokerages",
+      "effort": "Complete · Supports quick entry, broker CSV, and OCR import",
+      "metrics": "Exact cost basis, realized P&L, TWR, XIRR & full return attribution"
+    }
+  },
+  "overlap": {
+    "title": "Historical Backfill Overlaps Opening Snapshot",
+    "description": "This {{backfillDate}} entry is on or before {{symbol}}'s opening holdings date ({{openingDate}}). Confirm calibration below to avoid double-counting shares.",
+    "cancelBtn": "Cancel & Review Date",
+    "confirmBtn": "Apply Delta Calibration & Save",
+    "warningTitle": "Preventing Duplicate Share Count",
+    "warningDesc": "Adding directly would inflate holdings. Calibrating adjusts the opening baseline so your actual position stays exact.",
+    "naiveLabel": "Without Calibration (Double-Counted)",
+    "finalLabel": "Calibrated Final Quantity (Recommended)",
+    "adjustedQtyLabel": "Adjusted Opening Baseline Qty",
+    "adjustedCostLabel": "Adjusted Opening Cost Basis",
+    "exceedsWarning": "Note: Backfill quantity exceeds the opening snapshot; opening baseline will be reduced to zero."
+  },
+  "onboarding": {
+    "needAccountName": "Please enter an account name",
+    "createAccountFailed": "Failed to create account",
+    "step1Title": "Welcome to Gildstep",
+    "step2Title": "Essential Preferences (Skip Anytime)",
+    "step3Title": "Add Your First Asset",
+    "step1Desc": "Zero demo clutter, zero sign-up wall, 100% offline-first personal portfolio ledger.",
+    "step2Desc": "Smart defaults are pre-filled for your device and can be changed anytime in Settings.",
+    "step3Desc": "Pick how you want to begin. Create your first account inline right here with zero extra steps.",
+    "pill1": "Start",
+    "pill2": "Preferences",
+    "pill3": "First Asset",
+    "toggleLocale": "Chinese (ZH)",
+    "createLedgerTitle": "Create My Ledger",
+    "createLedgerDesc": "Start from a clean empty ledger. No account sign-up, no internet, and no AI setup required.",
+    "restoreLedgerTitle": "Open / Restore Existing Ledger",
+    "restoreLedgerDesc": "Restore a .gsbackup archive, pair your phone via QR code, or connect a synced vault.",
+    "restoreGsbackup": "Import .gsbackup",
+    "restoreQr": "Pair Device (QR)",
+    "restoreCloud": "Connect Sync Vault",
+    "localPromise": "Local-first promise: your ledger stays on your device with zero cloud sign-up and zero unsolicited startup network calls.",
+    "labelLang": "Language",
+    "langZh": "Simplified Chinese (zh-CN)",
+    "labelBaseCurrency": "Base Currency",
+    "labelColor": "Gain / Loss Color",
+    "colorCnRedUp": "Red Up / Green Down (CN)",
+    "colorIntlGreenUp": "Green Up / Red Down (Global)",
+    "colorKrRedBlue": "Red Up / Blue Down (JP/KR)",
+    "labelTheme": "Appearance Theme",
+    "themeDark": "Charcoal Champagne (Dark)",
+    "themeLight": "Warm Ivory (Light)",
+    "themeSystem": "Follow System",
+    "labelTimezone": "Valuation Timezone (Auto-Recommended)",
+    "back": "Back",
+    "step2Skip": "Skip (Use Defaults)",
+    "step2Next": "Continue",
+    "taskHoldingTitle": "Add Current Holding",
+    "taskHoldingDesc": "Enter existing shares & cost",
+    "taskTradeTitle": "Record a Trade",
+    "taskTradeDesc": "Log a buy, sell, or deposit",
+    "taskImportTitle": "Import CSV / Records",
+    "taskImportDesc": "Import broker CSV presets",
+    "inlineAccHeading": "Quick First Account (3 fields, no card number)",
+    "inlineAccName": "Account Name *",
+    "inlineAccPlaceholder": "e.g. Main Brokerage",
+    "inlineAccType": "Account Type *",
+    "inlineAccCurrency": "Currency *",
+    "accType": {
+      "broker": "Brokerage",
+      "bank": "Bank",
+      "fund_platform": "Fund Platform",
+      "crypto_exchange": "Crypto Exchange",
+      "cash_wallet": "Cash Wallet",
+      "credit_card": "Credit Card",
+      "other": "Other"
+    },
+    "skipForNow": "Skip for Now",
+    "saving": "Saving…",
+    "getStarted": "Get Started"
+  },
+  "syncCenter": {
+    "toastSynced": "Synced: {{uploaded}} uploaded, {{applied}} applied",
+    "toastPairFirst": "Pair a trusted device first to start Tailscale direct sync",
+    "toastConnectGdriveFirst": "Connect Google Drive or configure your own OAuth credentials first",
+    "title": "Encrypted Multi-Device Sync",
+    "e2eeBadge": "End-to-End Encrypted",
+    "conflictCountBtn": "{{count}} Sync Conflict(s)",
+    "conflictCenterBtn": "Conflict Center",
+    "trustedDevicesBtn": "Trusted Devices ({{count}})",
+    "intro": "All changes are end-to-end encrypted on your device before leaving. Neither cloud providers nor relays can ever read your balances or holdings.",
+    "tailscaleTitle": "Tailscale Direct Sync",
+    "tailscaleBadge": "Recommended · Direct",
+    "tailscaleDesc": "Sync directly between your desktop and phone over your private Tailscale network with zero third-party storage. Pair once using QR + 6-digit safety code.",
+    "modeServe": "Mode A: Serve HTTPS",
+    "modeDirect": "Mode B: Direct Tailnet IP",
+    "modeServeHint": "Privacy note: Serve HTTPS issues a public TLS certificate for your .ts.net hostname (never ledger data). Switch to Direct IP if you prefer not to publish a hostname.",
+    "modeDirectHint": "Connects directly over your private 100.x.y.z / fd7a address with mutual device key authentication and end-to-end encryption.",
+    "thisPc": "This PC: {{deviceName}}",
+    "defaultDeviceName": "Windows Desktop",
+    "pairManageBtn": "Pair / Manage Devices",
+    "syncNowBtn": "Sync Now",
+    "gdriveTitle": "Google Drive Private Sync",
+    "gdriveBadge": "Recommended · Cloud",
+    "gdriveDesc": "Stores encrypted change packets exclusively in the hidden app-private space (drive.appdata). Never reads or lists any other files in your Drive.",
+    "gdriveVisibleOptIn": "Optional visible backup export (drive.file): allow manually exporting encrypted .gsbackup copies to My Drive",
+    "privacyMaskHint": "Privacy mask active · account & credential status hidden",
+    "gdriveByoHint": "Supports built-in sync or your own Google Cloud OAuth Client ID + Client Secret (stored encrypted via Windows DPAPI).",
+    "byoWizardBtn": "BYO OAuth & Migration",
+    "connectSyncBtn": "Connect / Sync Now",
+    "moreOptionsTitle": "More sync options (LAN / HTTPS WebDAV / Local Sync Folder)",
+    "collapseLabel": "Collapse",
+    "collapsedLabel": "Collapsed"
+  },
+  "gdriveByo": {
+    "steps": {
+      "verify_local": {
+        "title": "1. Verify local ledger integrity",
+        "desc": "Check local database health and pending changes so migration starts cleanly."
+      },
+      "export_gsbackup": {
+        "title": "2. Export .gsbackup safety copy",
+        "desc": "Create an encrypted .gsbackup archive locally before switching projects."
+      },
+      "apply_credentials": {
+        "title": "3. Save your Client ID & Client Secret",
+        "desc": "Both credentials are encrypted via Windows DPAPI and never stored in plaintext."
+      },
+      "init_fresh_space": {
+        "title": "4. Initialize fresh private app space (zero wipe guard)",
+        "desc": "A new Google Cloud project starts empty; Gildstep never treats an empty project as a remote delete."
+      },
+      "upload_checkpoint": {
+        "title": "5. Upload full encrypted baseline & verify",
+        "desc": "Upload a verified encrypted history baseline so your other devices can resume safely."
+      }
+    },
+    "errBothRequired": "Desktop Google Drive BYO OAuth requires BOTH a valid Client ID and Client Secret.",
+    "errSaveFailed": "Failed to save credentials. Check Windows credential encryption availability.",
+    "toastComplete": "Google Drive BYO migration complete",
+    "title": "Google Drive BYO OAuth & Migration Wizard",
+    "description": "Use your own Google Cloud Desktop OAuth app to sync inside your private drive.appdata space.",
+    "close": "Close",
+    "finishVerify": "Finish & Verify",
+    "runStep": "Run Step {{step}} & Continue",
+    "credsHeading": "Google Cloud Desktop OAuth Credentials",
+    "clientIdLabel": "OAuth Client ID",
+    "clientSecretLabel": "OAuth Client Secret (Required on Desktop)",
+    "driveFileScopeLabel": "Also request drive.file scope for visible .gsbackup exports (off by default; drive.appdata only)",
+    "checklistHeading": "5-Step Safe Migration Checklist"
+  },
+  "tailscalePairing": {
+    "toastConfirmed": "Device pairing confirmed; two-way sync is ready",
+    "errNeedPassphrase": "Enter your sync passphrase to authorize revocation and rotate the encryption epoch.",
+    "errRevokeFailed": "Passphrase check or revocation failed",
+    "toastRevoked": "Device revoked permanently; encryption key rotated to epoch #{{epoch}}",
+    "title": "Tailscale Pairing & Trusted Devices",
+    "description": "QR code contains only one-time ephemeral public parameters — never your sync passphrase or master key.",
+    "done": "Done",
+    "step1Heading": "1. Scan from Android to pair",
+    "qrMeta": "Valid 5 min · Zero-Secret QR",
+    "step2Heading": "2. Verify 6-Digit Safety Code",
+    "step2Desc": "Confirm both your phone and desktop show this exact 6-digit code before trusting:",
+    "sasConfirmedBtn": "Code Confirmed · Device Trusted",
+    "sasConfirmBtn": "Codes Match — Trust This Device",
+    "nonClobberNotice": "Non-clobber guard: Tailscale Serve HTTPS only binds Gildstep’s dedicated port and never overwrites your existing Serve rules.",
+    "trustedHeading": "Permanent Trusted Devices",
+    "activeEpochBadge": "Active Key Epoch #{{epoch}}",
+    "emptyDevices": "Only this desktop is currently enrolled. Paired phones will appear here with instant passphrase-authorized revocation.",
+    "statusRevoked": "Revoked",
+    "statusTrusted": "Trusted",
+    "epochRange": "Epoch {{min}}-{{max}}",
+    "revokeBtn": "Revoke",
+    "revokeHeading": "Enter sync passphrase to revoke this device and rotate keys (epoch +1)",
+    "passphrasePlaceholder": "Sync passphrase",
+    "confirmRevokeBtn": "Confirm Revoke & Rotate",
+    "cancel": "Cancel"
+  },
+  "conflictCenter": {
+    "kinds": {
+      "broker_order_mismatch": {
+        "title": "Same brokerage order differs across devices",
+        "hint": "Quantity or price for the same order differs between devices. Choose which copy to keep."
+      },
+      "concurrent_economic_edit": {
+        "title": "Same transaction edited on two devices",
+        "hint": "Only this item is paused for review; your other accounts and holdings remain unaffected."
+      },
+      "edit_vs_reversal": {
+        "title": "Edited on one device, reversed on another",
+        "hint": "Choose whether to keep the edited entry or apply the reversal."
+      },
+      "concurrent_oversell": {
+        "title": "Combined sells exceed available shares",
+        "hint": "Concurrent sells from two devices would oversell this position. Verify actual fills."
+      },
+      "reconciliation_lock_violation": {
+        "title": "Incoming change falls before a reconciled date",
+        "hint": "Keep your reconciled snapshot or unlock the period to apply the late entry."
+      },
+      "generic": {
+        "title": "Sync item needs your review",
+        "hint": "Isolated to this specific account or holding; all other records stay synced."
+      }
+    },
+    "toastResolved": "Conflict resolved; sync resumed",
+    "toastAdopted": "Secondary ledger backed up (.gsbackup + CSV) and primary ledger adopted",
+    "title": "Sync Conflict Review",
+    "description": "Conflicts are isolated to the affected account or holding. Pick which version to keep in one click.",
+    "close": "Close",
+    "dualVaultTitle": "Two separate non-empty ledgers detected — choose primary ledger",
+    "dualVaultDesc": "Gildstep never silently merges or wipes separate ledgers. Whichever you choose, the other is automatically backed up to .gsbackup and CSV first.",
+    "localVaultLabel": "This Device Ledger",
+    "remoteVaultLabel": "Remote Sync Ledger",
+    "accountsLabel": "Accounts: ",
+    "entriesLabel": "Entries: ",
+    "mandatoryBackupNote": "Mandatory .gsbackup + CSV backup runs automatically before switch",
+    "adopting": "Backing up & adopting…",
+    "adoptBtn": "Backup Other & Adopt Selected",
+    "emptyTitle": "No open sync conflicts",
+    "emptyDesc": "All synced accounts and holdings are currently in agreement.",
+    "impactsLocal": "Impacts Local Saved Record",
+    "isolatedItem": "Isolated Item",
+    "keepLocal": "Keep This Device",
+    "keepRemote": "Use Other Device",
+    "keepBoth": "Keep Both",
+    "unlockAndApply": "Unlock Period & Apply"
+  }
+}

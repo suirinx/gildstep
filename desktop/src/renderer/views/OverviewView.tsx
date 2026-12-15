@@ -1319,7 +1319,7 @@ export function OverviewView({
                 className="fv-btn"
               >
                 <Wallet size={13.5} strokeWidth={1.75} />
-                <span>{locale === 'zh-CN' ? '恢复 .gsbackup 备份' : 'Restore .gsbackup'}</span>
+                <span>{t('v1:overview.restoreGsbackup')}</span>
               </button>
             </div>
           }

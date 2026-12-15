@@ -16,18 +16,16 @@ import {
 } from '../src/shared/engine/portfolioXray'
 import { SqliteEngine, WriteGate } from '../src/main/db/engine'
 import {
-  META_KEYS,
   SCHEMA_LATEST_TABLES,
   SCHEMA_V11_EXTRA_TABLES,
-  SCHEMA_V11_TABLES,
-  SCHEMA_V1_DDL_STATEMENTS
+  SCHEMA_V11_TABLES
 } from '../src/main/db/schema'
 import { initializeFreshDatabase } from '../src/main/db/migrations'
 import { openProfileDatabaseWithGuard } from '../src/main/db/guard'
 import { exportEncryptedBackup, restoreFromBackupAtomically, verifyCandidateDatabase } from '../src/main/db/backup'
 import { ensureStorageDirectories, resolveStoragePaths, type FolioStoragePaths } from '../src/main/db/profiles'
 import { createRepositories } from '../src/main/db/repositories'
-import { seedIsolatedDemoDatabase } from '../src/main/services/demoSeed'
+import { seedTestRealLedger } from './helpers/testLedgerFixture'
 
 const tempDirs: string[] = []
 const openEngines: SqliteEngine[] = []
@@ -64,9 +62,9 @@ afterEach(() => {
   }
 })
 
-describe('Gildstep v1.9.0 — Schema v11 Migration, Demo Seed & Integrity', () => {
-  it('upgrades authentic Schema v10 DB cleanly to v11 (6 new tables + ledger_events.tags_json + ollama provider CHECK) and restores v10 .gsbackup', async () => {
-    expect(CURRENT_SCHEMA_VERSION).toBe(11)
+describe('Gildstep v1.9.0 — Consolidated Schema v1 Wealth Tables & Integrity', () => {
+  it('initializes consolidated Schema v1 with all 6 wealth tables, ledger_events.tags_json, ollama provider CHECK, and clean .gsbackup roundtrip', async () => {
+    expect(CURRENT_SCHEMA_VERSION).toBe(1)
     expect(SCHEMA_LATEST_TABLES).toEqual(SCHEMA_V11_TABLES)
     expect(SCHEMA_V11_EXTRA_TABLES).toEqual([
       'wealth_goals',
@@ -78,93 +76,39 @@ describe('Gildstep v1.9.0 — Schema v11 Migration, Demo Seed & Integrity', () =
     ])
 
     const paths = makeTempStorage()
-    const v10Eng = new SqliteEngine(paths.realDbPath)
-    initializeFreshDatabase(v10Eng, { profile: 'real' })
-
-    // Reconstruct authentic Schema v10 DB (drop 6 v11 tables, strip tags_json, strip 'ollama' CHECK)
-    v10Eng.exec('PRAGMA foreign_keys = OFF')
-    for (const table of [...SCHEMA_V11_EXTRA_TABLES].reverse()) {
-      v10Eng.exec(`DROP TABLE IF EXISTS "${table}"`)
-    }
-
-    const v11LedgerDdl = SCHEMA_V1_DDL_STATEMENTS.find((s) =>
-      s.trimStart().startsWith('CREATE TABLE IF NOT EXISTS ledger_events (')
-    )!
-    const v10LedgerDdl = v11LedgerDdl.replace(/\s*tags_json\s+TEXT[^\n]*,\r?\n/, '\n')
-    v10Eng.exec('DROP TABLE ledger_events')
-    v10Eng.exec(v10LedgerDdl)
-    v10Eng.exec(
-      `CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_events_external_idempotency
-       ON ledger_events(institution_code, external_account_ref, external_tx_id)
-       WHERE external_tx_id IS NOT NULL;`
-    )
-
-    const v11ReportDdl = SCHEMA_V1_DDL_STATEMENTS.find((s) =>
-      s.trimStart().startsWith('CREATE TABLE IF NOT EXISTS agent_analysis_reports (')
-    )!
-    const v10ReportDdl = v11ReportDdl.replace(
-      "CHECK (provider IN ('agy', 'codex', 'claude', 'ollama', 'custom_cli', 'manual_paste'))",
-      "CHECK (provider IN ('agy', 'codex', 'claude', 'custom_cli', 'manual_paste'))"
-    )
-    v10Eng.exec('DROP TABLE agent_analysis_reports')
-    v10Eng.exec(v10ReportDdl)
-
-    v10Eng.run(
-      'UPDATE app_meta SET value_json = ? WHERE key = ?',
-      JSON.stringify(10),
-      META_KEYS.SCHEMA_VERSION
-    )
-    v10Eng.exec('PRAGMA foreign_keys = ON')
-    v10Eng.checkpoint('TRUNCATE')
-
-    // v10 DB must reject 'ollama' before migration
-    expect(() =>
-      v10Eng.run(
-        `INSERT INTO agent_analysis_reports (
-          id, profile, target_type, strategy_lens, provider, scope, group_scope_key,
-          privacy_mode, include_amounts, as_of_date, title, summary, artifact_json,
-          prompt_hash, signal_count, created_at
-        ) VALUES (
-          'rep-v10-fail', 'real', 'portfolio', 'rebalance_value', 'ollama', 'investment', 'ALL',
-          'privacy_ratio_only', 0, '2026-12-11', 'Test', 'Sum', '{}', 'h1', 0, '2026-12-11T00:00:00Z'
-        )`
-      )
-    ).toThrow()
-
-    const archivePath = path.join(paths.backupsDir, 'legacy-v10.gsbackup')
-    await exportEncryptedBackup(v10Eng, archivePath, 'V10ToV11Pass!', {
-      profile: 'real',
-      paths
-    })
-    v10Eng.close()
-
-    // Live v10 -> v11 upgrade
-    const upgraded = openProfileDatabaseWithGuard(paths, 'real')
-    expect(upgraded.health.state).toBe('healthy')
-    expect(upgraded.health.detectedSchemaVersion).toBe(11)
-    trackEngine(upgraded.engine!)
-
-    // Now accepts provider = 'ollama' and has all 6 new tables + ledger_events.tags_json
-    upgraded.engine!.run(
+    const eng = new SqliteEngine(paths.realDbPath)
+    initializeFreshDatabase(eng, { profile: 'real' })
+    eng.run(
       `INSERT INTO agent_analysis_reports (
         id, profile, target_type, strategy_lens, provider, scope, group_scope_key,
         privacy_mode, include_amounts, as_of_date, title, summary, artifact_json,
         prompt_hash, signal_count, created_at
       ) VALUES (
-        'rep-v11-ollama', 'real', 'portfolio', 'rebalance_value', 'ollama', 'investment', 'ALL',
+        'rep-v1-ollama', 'real', 'portfolio', 'rebalance_value', 'ollama', 'investment', 'ALL',
         'privacy_ratio_only', 0, '2026-12-11', 'Local Ollama', 'Sum', '{}', 'h2', 0, '2026-12-11T00:00:00Z'
       )`
     )
-    const ledgerCols = upgraded.engine!
+    const ledgerCols = eng
       .all<{ name: string }>('PRAGMA table_info("ledger_events")')
       .map((c) => c.name)
     expect(ledgerCols).toContain('tags_json')
 
-    // Restoring v10 encrypted backup auto-migrates to v11 cleanly
+    const archivePath = path.join(paths.backupsDir, 'canonical-v1.gsbackup')
+    await exportEncryptedBackup(eng, archivePath, 'V1RoundtripPass!', {
+      profile: 'real',
+      paths
+    })
+    eng.close()
+
+    const opened = openProfileDatabaseWithGuard(paths, 'real')
+    expect(opened.health.state).toBe('healthy')
+    expect(opened.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
+    trackEngine(opened.engine!)
+
     const restorePaths = makeTempStorage()
     const restored = await restoreFromBackupAtomically({
       sourcePath: archivePath,
-      passphrase: 'V10ToV11Pass!',
+      passphrase: 'V1RoundtripPass!',
       paths: restorePaths,
       profile: 'real',
       writeGate: new WriteGate(),
@@ -172,14 +116,14 @@ describe('Gildstep v1.9.0 — Schema v11 Migration, Demo Seed & Integrity', () =
     })
     trackEngine(restored.engine)
     expect(restored.health.state).toBe('healthy')
-    expect(restored.health.detectedSchemaVersion).toBe(11)
+    expect(restored.health.detectedSchemaVersion).toBe(CURRENT_SCHEMA_VERSION)
     expect(verifyCandidateDatabase(restorePaths.realDbPath, { expectedProfile: 'real' }).ok).toBe(true)
   })
 
-  it('seeds realistic v11 Demo rows (3 goals, 2 limits, 2 SIPs, 4 tax rules, 1 starter Copilot thread)', () => {
+  it('persists realistic wealth rows (3 goals, 2 limits, 2 SIPs, 4 tax rules, 1 Copilot thread) on a real ledger', () => {
     const paths = makeTempStorage()
-    seedIsolatedDemoDatabase(paths.demoDbPath, { anchorDate: '2026-12-11', locale: 'zh-CN' })
-    const eng = trackEngine(new SqliteEngine(paths.demoDbPath))
+    seedTestRealLedger(paths.realDbPath, { anchorDate: '2026-12-11', locale: 'zh-CN' })
+    const eng = trackEngine(new SqliteEngine(paths.realDbPath))
     const repos = createRepositories(eng, { nowProvider: () => new Date('2026-12-11T10:00:00Z') })
 
     const goals = repos.wealthPlanner.listGoals({ asOfDate: '2026-12-11' })
@@ -239,8 +183,8 @@ describe('Gildstep v1.9.0 — Pure Engines & Repository Vertical Flows', () => {
     })
 
     const paths = makeTempStorage()
-    seedIsolatedDemoDatabase(paths.demoDbPath, { anchorDate: '2026-12-11', locale: 'en' })
-    const eng = trackEngine(new SqliteEngine(paths.demoDbPath))
+    seedTestRealLedger(paths.realDbPath, { anchorDate: '2026-12-11', locale: 'en' })
+    const eng = trackEngine(new SqliteEngine(paths.realDbPath))
     const repos = createRepositories(eng, { nowProvider: () => new Date('2026-12-11T10:00:00Z') })
 
     // Add symbol override for AAPL at 25% (2500 bps) over US market default 10%
@@ -264,8 +208,8 @@ describe('Gildstep v1.9.0 — Pure Engines & Repository Vertical Flows', () => {
 
   it('executes SIP atomically (BUY ledger event + next_run_date advance), batch-tags & reverses activities, and enforces >=10-day correlation honesty', () => {
     const paths = makeTempStorage()
-    seedIsolatedDemoDatabase(paths.demoDbPath, { anchorDate: '2026-12-11', locale: 'en' })
-    const eng = trackEngine(new SqliteEngine(paths.demoDbPath))
+    seedTestRealLedger(paths.realDbPath, { anchorDate: '2026-12-11', locale: 'en' })
+    const eng = trackEngine(new SqliteEngine(paths.realDbPath))
     const repos = createRepositories(eng, { nowProvider: () => new Date('2026-12-11T10:00:00Z') })
 
     // 1. Atomic SIP execution

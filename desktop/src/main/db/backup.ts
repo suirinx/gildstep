@@ -15,7 +15,7 @@ import {
 } from '../../shared/types/domain'
 import type { IpcErrorCode } from '../../shared/types/ipc'
 import { encryptedBackupHeaderSchema } from '../../shared/schemas/ipc'
-import { validateRepaymentConservation } from '../../shared/engine/money'
+import { FX_SCALE, mulDivHalfEven, validateRepaymentConservation } from '../../shared/engine/money'
 import {
   APP_ID,
   META_KEYS,
@@ -988,7 +988,8 @@ export function verifyCandidateDatabase(
 
     // 5. Structural schema constraints (columns, FKs, unique indexes) & core accounting invariants
     if (missingTables.length === 0) {
-      // 5a. Required columns check (version-gated: split_ratio_micros for v2+, Schema v3 tables/columns for v3+)
+      // 5a. Required columns check (consolidated Gildstep v1.0.0 Schema v1 includes all columns!)
+      const isConsolidatedV1 = schemaVersion === CURRENT_SCHEMA_VERSION
       for (const [tableName, reqCols] of Object.entries(REQUIRED_COLUMNS_BY_TABLE)) {
         const colSet = new Set(
           (
@@ -996,7 +997,8 @@ export function verifyCandidateDatabase(
           ).map((c) => c.name)
         )
         const effectiveReqCols =
-          tableName === 'position_entries' && schemaVersion !== null && schemaVersion >= 2
+          tableName === 'position_entries' &&
+          (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 2))
             ? [...reqCols, 'split_ratio_micros']
             : reqCols
         const missingCols = effectiveReqCols.filter((col) => !colSet.has(col))
@@ -1006,7 +1008,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 3) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 3)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V3_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1021,7 +1023,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 4) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 4)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V4_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1036,7 +1038,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 5) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 5)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V5_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1051,7 +1053,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 6) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 6)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V6_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1066,7 +1068,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 7) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 7)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V7_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1081,7 +1083,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 8) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 8)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V8_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1096,7 +1098,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 9) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 9)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V9_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1111,7 +1113,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 10) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 10)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V10_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1126,7 +1128,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 11) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 11)) {
         for (const [tableName, reqCols] of Object.entries(REQUIRED_V11_COLUMNS_BY_TABLE)) {
           const colSet = new Set(
             (
@@ -1268,7 +1270,7 @@ export function verifyCandidateDatabase(
         setErrorCode('CORRUPTED_BACKUP')
       }
 
-      if (schemaVersion !== null && schemaVersion >= 3) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 3)) {
         if (!hasUniqueIndexOnColumns(db, 'instruments', ['canonical_key'])) {
           errors.push('Missing required UNIQUE index on instruments(canonical_key)')
           setErrorCode('CORRUPTED_BACKUP')
@@ -1291,14 +1293,14 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 4) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 4)) {
         if (!hasUniqueIndexOnColumns(db, 'benchmark_definitions', ['code'])) {
           errors.push('Missing required UNIQUE index on benchmark_definitions(code)')
           setErrorCode('CORRUPTED_BACKUP')
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 5) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 5)) {
         if (!hasUniqueIndexOnColumns(db, 'taxonomy_dimensions', ['code'])) {
           errors.push('Missing required UNIQUE index on taxonomy_dimensions(code)')
           setErrorCode('CORRUPTED_BACKUP')
@@ -1329,7 +1331,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 6) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 6)) {
         if (!hasUniqueIndexOnColumns(db, 'intel_feeds', ['url'])) {
           errors.push('Missing required UNIQUE index on intel_feeds(url)')
           setErrorCode('CORRUPTED_BACKUP')
@@ -1349,7 +1351,7 @@ export function verifyCandidateDatabase(
         }
       }
 
-      if (schemaVersion !== null && schemaVersion >= 7) {
+      if (isConsolidatedV1 || (schemaVersion !== null && schemaVersion >= 7)) {
         if (
           !hasUniqueIndexOnColumns(db, 'reconciliation_locks', [
             'scope',
@@ -1467,17 +1469,64 @@ export function verifyCandidateDatabase(
         setErrorCode('CORRUPTED_BACKUP')
       }
 
-      const negativePositions = db
+      const hasSplitRatioCol = (
+        db.prepare('PRAGMA table_info("position_entries")').all() as Array<{ name: string }>
+      ).some((c) => c.name === 'split_ratio_micros')
+      const reversedIds = new Set(
+        (
+          db
+            .prepare(
+              "SELECT related_event_id FROM ledger_events WHERE event_type = 'REVERSAL' AND related_event_id IS NOT NULL"
+            )
+            .all() as Array<{ related_event_id: string }>
+        ).map((r) => r.related_event_id)
+      )
+      const posReplayRows = db
         .prepare(
-          `SELECT asset_id, account_id, SUM(quantity_delta_scaled) AS qty
-           FROM position_entries
-           WHERE pending_status = 'settled'
-           GROUP BY asset_id, account_id
-           HAVING qty < 0`
+          hasSplitRatioCol
+            ? `SELECT pe.asset_id, pe.account_id, pe.event_id, pe.quantity_delta_scaled, pe.split_ratio_micros, le.event_type
+               FROM position_entries pe
+               JOIN ledger_events le ON le.id = pe.event_id
+               WHERE pe.pending_status = 'settled'
+               ORDER BY le.event_date ASC, le.seq_in_day ASC, le.id ASC, pe.id ASC`
+            : `SELECT pe.asset_id, pe.account_id, pe.event_id, pe.quantity_delta_scaled, NULL AS split_ratio_micros, le.event_type
+               FROM position_entries pe
+               JOIN ledger_events le ON le.id = pe.event_id
+               WHERE pe.pending_status = 'settled'
+               ORDER BY le.event_date ASC, le.seq_in_day ASC, le.id ASC, pe.id ASC`
         )
-        .all()
-      if (negativePositions.length > 0) {
-        errors.push(`Found ${negativePositions.length} oversold negative position(s)`)
+        .all() as Array<{
+        asset_id: string
+        account_id: string
+        event_id: string
+        quantity_delta_scaled: number
+        split_ratio_micros: number | null
+        event_type: string
+      }>
+      const qtyByBucket = new Map<string, bigint>()
+      const oversoldBuckets = new Set<string>()
+      const fxScaleBig = BigInt(FX_SCALE)
+      for (const row of posReplayRows) {
+        if (row.event_type === 'REVERSAL' || reversedIds.has(row.event_id)) {
+          continue
+        }
+        const key = `${row.asset_id}::${row.account_id}`
+        let qty = qtyByBucket.get(key) ?? 0n
+        if (row.event_type === 'SPLIT' && row.split_ratio_micros != null && row.split_ratio_micros > 0) {
+          qty = mulDivHalfEven(qty, BigInt(row.split_ratio_micros), fxScaleBig)
+        } else {
+          qty += BigInt(row.quantity_delta_scaled)
+        }
+        qtyByBucket.set(key, qty)
+        if (qty < 0n) {
+          oversoldBuckets.add(key)
+        }
+      }
+      for (const [key, qty] of qtyByBucket.entries()) {
+        if (qty < 0n) oversoldBuckets.add(key)
+      }
+      if (oversoldBuckets.size > 0) {
+        errors.push(`Found ${oversoldBuckets.size} oversold negative position(s)`)
         setErrorCode('CORRUPTED_BACKUP')
       }
 

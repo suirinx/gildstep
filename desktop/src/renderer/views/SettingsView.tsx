@@ -292,10 +292,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
     }
     pushToast({
       tone: 'ok',
-      title:
-        localeState.resolvedLocale === 'en'
-          ? `Valuation timezone updated to ${tz}`
-          : `估值统计时区已更新为 ${tz}`
+      title: t('v1:settings.valuationTimezoneUpdated', { tz })
     })
   }
   useEffect(() => {
@@ -1289,25 +1286,15 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                  <span>
-                    {localeState.resolvedLocale === 'en'
-                      ? 'Pro Mode (Institutional & Power Tools)'
-                      : '专业模式（高级量化、投研与开发者工具）'}
-                  </span>
+                  <span>{t('v1:settings.proModeTitle')}</span>
                   <Badge tone={uiExperienceMode === 'pro' ? 'accent' : 'neutral'}>
                     {uiExperienceMode === 'pro'
-                      ? localeState.resolvedLocale === 'en'
-                        ? 'ON'
-                        : '已开启'
-                      : localeState.resolvedLocale === 'en'
-                        ? 'OFF (Everyday Default)'
-                        : '默认关闭（日常精简）'}
+                      ? t('v1:settings.proModeOn')
+                      : t('v1:settings.proModeOff')}
                   </Badge>
                 </div>
                 <div className="mt-0.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
-                  {localeState.resolvedLocale === 'en'
-                    ? 'When OFF, keeps navigation to 5 everyday tabs and folds Rebalance Lab, 22 quant strategies, 180d K-line AI sniper points, multi-model research, 46-tool local MCP, IBKR/Schwab APIs, Market Intel, and Short-Term/Paper Trading (paper.db). Toggle ON anytime for 100% capability.'
-                    : '默认关闭时保持“总览 · 持仓 · 流水 · 收益 · 计划”5 项极简导航，并自动收纳再平衡实验室、22 项量化策略与共振评分、180日 K 线 AI 狙击点、多模型研报仲裁、46 工具本地 MCP、IBKR/Schwab 券商接口、市场情报及短线模拟盘（独立 paper.db）；开启后 100% 恢复全部专业能力。'}
+                  {t('v1:settings.proModeDesc')}
                 </div>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1319,9 +1306,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                     onChange={(e) => setUiExperienceMode(e.target.checked ? 'pro' : 'simple')}
                     className="h-4 w-4 accent-[var(--accent)]"
                   />
-                  <span>
-                    {localeState.resolvedLocale === 'en' ? 'Enable Pro Mode' : '开启专业模式'}
-                  </span>
+                  <span>{t('v1:settings.enableProMode')}</span>
                 </label>
 
                 <div
@@ -1700,9 +1685,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
         >
           <ShieldCheck size={15} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
           <h2 className="m-0 text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-            {localeState.resolvedLocale === 'en'
-              ? 'Personal Local Ledger & Valuation Timezone'
-              : '个人本地账本与估值时区'}
+            {t('v1:settings.ledgerHeader')}
           </h2>
         </div>
 
@@ -1719,9 +1702,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                 </span>
               </div>
               <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                {localeState.resolvedLocale === 'en'
-                  ? '100% local SQLite storage with automatic daily & pre-change safety backups. No sample or cloud-hosted ledger.'
-                  : '100% 本地真实账本存储，支持每日、升级前与批量导入前自动安全备份，绝不包含演示数据。'}
+                {t('v1:settings.ledgerDesc')}
               </div>
             </div>
 
@@ -1731,7 +1712,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                 className="text-[12px] font-medium"
                 style={{ color: 'var(--ink-secondary)' }}
               >
-                {localeState.resolvedLocale === 'en' ? 'Valuation Timezone' : '估值统计时区'}
+                {t('v1:settings.valuationTimezone')}
               </label>
               <select
                 id="settings-valuation-timezone"
@@ -2306,14 +2287,10 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
               >
                 <div>
                   <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    {localeState.resolvedLocale === 'en'
-                      ? 'IBKR / Schwab Broker API Connectors (Pro Mode)'
-                      : 'IBKR / Schwab 券商 API 直连（专业模式）'}
+                    {t('v1:settings.brokerFoldedTitle')}
                   </div>
                   <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                    {localeState.resolvedLocale === 'en'
-                      ? 'Folded in Everyday Mode to keep sync simple. Enable Pro Mode to configure broker APIs.'
-                      : '日常模式下已收纳以保持简洁；开启「专业模式」后即可使用 IBKR、Schwab 等券商直连同步。'}
+                    {t('v1:settings.brokerFoldedDesc')}
                   </div>
                 </div>
                 <button
@@ -2322,7 +2299,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                   onClick={() => setUiExperienceMode('pro')}
                   className="fv-btn !h-7 !text-[12px]"
                 >
-                  {localeState.resolvedLocale === 'en' ? 'Enable Pro Mode' : '开启专业模式'}
+                  {t('v1:settings.enableProMode')}
                 </button>
               </section>
             )}
@@ -3172,11 +3149,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
       {uiExperienceMode === 'pro' ? (
         <div data-testid="developer-mcp-pro-panel" className="space-y-2">
           <div className="flex items-center justify-between px-1 text-[11.5px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
-            <span>
-              {localeState.resolvedLocale === 'en'
-                ? 'Developer Settings · 46-Tool Local MCP Server (Scoped Permissions & Activity Log)'
-                : '开发者设置 · 46 工具本地 MCP 服务（分域权限开关与调用活动日志）'}
-            </span>
+            <span>{t('v1:settings.mcpProHeading')}</span>
           </div>
           <V5SettingsSections sections={['mcp']} />
         </div>
@@ -3187,14 +3160,10 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
         >
           <div>
             <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              {localeState.resolvedLocale === 'en'
-                ? 'Developer Settings · 46-Tool Local MCP (Pro Mode)'
-                : '开发者设置 · 46 工具本地 MCP 接口（专业模式）'}
+              {t('v1:settings.mcpFoldedTitle')}
             </div>
             <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-              {localeState.resolvedLocale === 'en'
-                ? 'Local MCP server, scoped tool toggles, and audit activity log are cleanly folded until you enable Pro Mode.'
-                : '默认收纳在专业模式中，开启后即可使用分域开关、只读/读写审批与活动日志。'}
+              {t('v1:settings.mcpFoldedDesc')}
             </div>
           </div>
           <button
@@ -3203,7 +3172,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             onClick={() => setUiExperienceMode('pro')}
             className="fv-btn !h-7 !text-[12px]"
           >
-            {localeState.resolvedLocale === 'en' ? 'Enable Pro Mode' : '开启专业模式'}
+            {t('v1:settings.enableProMode')}
           </button>
         </section>
       )}

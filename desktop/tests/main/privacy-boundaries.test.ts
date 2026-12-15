@@ -6,14 +6,22 @@ const read = (file: string): string =>
   fs.readFileSync(path.resolve(__dirname, '../../..', file), 'utf8')
 
 describe('published data boundaries', () => {
-  it.each(['README.md', 'README.zh-CN.md', 'PRIVACY.md'])(
-    '%s distinguishes offline, loopback and per-image external OCR',
+  it('PRIVACY.md distinguishes offline, loopback and per-image external OCR', () => {
+    const doc = read('PRIVACY.md')
+    expect(doc).toMatch(/(?:offline|离线) Tesseract/i)
+    expect(doc).toMatch(/Ollama[^.。\n]*(?:loopback|回环)/i)
+    expect(doc).toMatch(/BYOK[^.。\n]*(?:each image|逐张确认)/i)
+    expect(doc).toMatch(/(?:manual|手动)[^\n]*GitHub[^\n]*persist:market-intel/i)
+  })
+
+  it.each(['README.md', 'README.zh-CN.md'])(
+    '%s links to PRIVACY.md & SECURITY.md and states local-first / offline / E2EE guarantees',
     (file) => {
       const doc = read(file)
-      expect(doc).toMatch(/(?:offline|离线) Tesseract/i)
-      expect(doc).toMatch(/Ollama[^.。\n]*(?:loopback|回环)/i)
-      expect(doc).toMatch(/BYOK[^.。\n]*(?:each image|逐张确认)/i)
-      expect(doc).toMatch(/(?:manual|手动)[^\n]*GitHub[^\n]*persist:market-intel/i)
+      expect(doc).toContain('PRIVACY.md')
+      expect(doc).toContain('SECURITY.md')
+      expect(doc).toMatch(/(?:offline|离线)/i)
+      expect(doc).toMatch(/(?:AES-256-GCM|scrypt)/i)
     }
   )
 

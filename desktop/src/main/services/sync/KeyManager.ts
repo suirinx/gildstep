@@ -291,6 +291,33 @@ export function unwrapMasterKeyWithPassphrase(
   }
 }
 
+export interface RawDeviceIdentityKeys {
+  ed25519PrivateKeyRaw: Buffer
+  ed25519PublicKeyRaw: Buffer
+  x25519PrivateKeyRaw: Buffer
+  x25519PublicKeyRaw: Buffer
+}
+
+export interface EpochRotationBundle {
+  payload: EpochRotationBundlePayload
+  adminSignatureB64: string
+}
+
+export function ed25519FromRawPrivate(seed32: Uint8Array): crypto.KeyObject {
+  return ed25519FromRawSeed(seed32).privateKey
+}
+
+export function ed25519FromRawPublic(pub32: Uint8Array): crypto.KeyObject {
+  if (pub32.byteLength !== 32) {
+    throw new KeyManagerError('INVALID_KEY', 'Ed25519 public key must be 32 bytes')
+  }
+  return crypto.createPublicKey({
+    key: Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(pub32)]),
+    format: 'der',
+    type: 'spki'
+  })
+}
+
 export function ed25519FromRawSeed(seed32: Uint8Array): {
   privateKey: crypto.KeyObject
   publicKey: crypto.KeyObject
@@ -930,11 +957,15 @@ export function computePairingSessionAndSas(input: {
 export class KeyManager implements KeyRingProvider {
   public readonly ledgerId: string
   private readonly keysByEpoch = new Map<number, Buffer>()
-  private activeKeyEpoch = 0
+  private _activeKeyEpoch = 0
 
   constructor(ledgerIdHex: string) {
     assertHex64(ledgerIdHex, 'ledgerId')
     this.ledgerId = ledgerIdHex
+  }
+
+  public get activeKeyEpoch(): number {
+    return this._activeKeyEpoch
   }
 
   public setMasterKey(keyEpoch: number, masterKey: Uint8Array, makeActive = true): void {
@@ -945,21 +976,70 @@ export class KeyManager implements KeyRingProvider {
       throw new KeyManagerError('INVALID_KEY', 'VaultMasterKey must be 32 bytes')
     }
     this.keysByEpoch.set(keyEpoch, Buffer.from(masterKey))
-    if (makeActive || keyEpoch > this.activeKeyEpoch) {
-      this.activeKeyEpoch = keyEpoch
+    if (makeActive || keyEpoch > this._activeKeyEpoch) {
+      this._activeKeyEpoch = keyEpoch
     }
+  }
+
+  public addEpochKey(keyEpoch: number, masterKey: Uint8Array, makeActive = true): void {
+    this.setMasterKey(keyEpoch, masterKey, makeActive)
+  }
+
+  public hasEpochKey(keyEpoch: number): boolean {
+    return this.keysByEpoch.has(keyEpoch)
   }
 
   public getMasterKey(keyEpoch: number): Buffer | null {
     return this.keysByEpoch.get(keyEpoch) ?? null
   }
 
+  public requireMasterKey(keyEpoch: number): Buffer {
+    const k = this.keysByEpoch.get(keyEpoch)
+    if (!k) {
+      throw new KeyManagerError('UNKNOWN_KEY_EPOCH', `Missing master key for keyEpoch ${keyEpoch}`)
+    }
+    return k
+  }
+
   public getActiveKeyEpoch(): number {
-    return this.activeKeyEpoch
+    return this._activeKeyEpoch
   }
 
   public listEpochs(): number[] {
     return [...this.keysByEpoch.keys()].sort((a, b) => a - b)
+  }
+
+  public listKeyEpochs(): number[] {
+    return this.listEpochs()
+  }
+
+  public encodePacket(input: {
+    kind: GsopPacketKind
+    keyEpoch?: number
+    plaintext: Uint8Array
+    compression?: GsopCompression
+    iv?: Uint8Array
+  }): Buffer {
+    const epoch = input.keyEpoch ?? this._activeKeyEpoch
+    return encodeGsopPacket(
+      {
+        kind: input.kind,
+        ledgerId: this.ledgerId,
+        keyEpoch: epoch,
+        compression: input.compression ?? 'none',
+        iv: input.iv
+      },
+      input.plaintext,
+      this
+    ).packet
+  }
+
+  public decodePacket(packetBytes: Uint8Array): {
+    header: Gsop1Header
+    plaintext: Buffer
+    packetSha256: string
+  } {
+    return decodeGsopPacket(packetBytes, this)
   }
 
   public clearSensitiveMemory(): void {
@@ -967,6 +1047,6 @@ export class KeyManager implements KeyRingProvider {
       buf.fill(0)
     }
     this.keysByEpoch.clear()
-    this.activeKeyEpoch = 0
+    this._activeKeyEpoch = 0
   }
 }

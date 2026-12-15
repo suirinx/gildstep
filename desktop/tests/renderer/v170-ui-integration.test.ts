@@ -420,7 +420,7 @@ describe('v1.7.0 Store Slices — Actions, Stale Guards & Lock/Profile Purge', (
       runningCustomStrategyBacktest: true,
       loadingCrossAssetContext: true
     })
-    await store.getState().switchProfile('demo')
+    await store.getState().switchProfile('real')
     const switchedState = store.getState()
     expect(switchedState.customStrategyBacktest).toBeNull()
     expect(switchedState.customStrategyBacktestError).toBeNull()

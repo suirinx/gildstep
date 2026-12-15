@@ -25,7 +25,7 @@ import { Sidebar } from './components/layout/Sidebar'
 import { StatusBar } from './components/layout/StatusBar'
 import { TitleBar } from './components/layout/TitleBar'
 import { BrokerTradeApprovalModal } from './components/v191/BrokerTradeApprovalModal'
-import { WelcomeOnboardingModal } from './components/v194/WelcomeOnboardingModal'
+import { OnboardingWizard } from './components/onboarding/OnboardingWizard'
 import { DEFAULT_UI_THEME_FALLBACK, UI_ZOOM_PCT_OPTIONS } from './stores/slices/sharedTypes'
 import { useAppStore, type NavViewId } from './stores/useAppStore'
 import { OverviewView } from './views/OverviewView'
@@ -45,6 +45,8 @@ function lazyNamed<TModule extends Record<string, unknown>, TKey extends keyof T
 
 // Secondary views & heavy modals code-split via React.lazy (keeping OverviewView eager for instant first paint)
 const HoldingsView = lazyNamed(() => import('./views/HoldingsView'), 'HoldingsView')
+const ReturnsView = lazyNamed(() => import('./views/ReturnsView'), 'ReturnsView')
+const PlanView = lazyNamed(() => import('./views/PlanView'), 'PlanView')
 const RebalanceView = lazyNamed(() => import('./views/RebalanceView'), 'RebalanceView')
 const ObligationsView = lazyNamed(() => import('./views/ObligationsView'), 'ObligationsView')
 const JournalView = lazyNamed(() => import('./views/JournalView'), 'JournalView')
@@ -105,9 +107,23 @@ const HealthCenterModal = lazyNamed(
   () => import('./components/v195/HealthCenterModal'),
   'HealthCenterModal'
 )
+const ConflictCenterModal = lazyNamed(
+  () => import('./components/settings/ConflictCenterModal'),
+  'ConflictCenterModal'
+)
+const TailscalePairingModal = lazyNamed(
+  () => import('./components/settings/TailscalePairingModal'),
+  'TailscalePairingModal'
+)
+const GoogleDriveByoModal = lazyNamed(
+  () => import('./components/settings/GoogleDriveByoModal'),
+  'GoogleDriveByoModal'
+)
 
 export const LAZY_SECONDARY_VIEW_IDS: readonly NavViewId[] = [
   'holdings',
+  'returns',
+  'plan',
   'rebalance',
   'obligations',
   'journal',
@@ -207,6 +223,8 @@ export interface AppProps {
 export const DEFAULT_VIEWS: Record<NavViewId, ComponentType<ViewSlotProps>> = {
   overview: OverviewView,
   holdings: HoldingsView,
+  returns: ReturnsView,
+  plan: PlanView,
   rebalance: RebalanceView,
   obligations: ObligationsView,
   journal: JournalView,
@@ -986,6 +1004,10 @@ export default function App({ views, renderModals }: AppProps) {
       }
     }
 
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return
+    }
+
     switch (activeView) {
       case 'overview':
         void loadOverview()
@@ -993,6 +1015,14 @@ export default function App({ views, renderModals }: AppProps) {
         void loadAlertsData()
         break
       case 'holdings':
+        void loadHoldingsData()
+        break
+      case 'returns':
+        void loadOverview()
+        void loadHoldingsData()
+        break
+      case 'plan':
+        void loadObligationsData()
         void loadHoldingsData()
         break
       case 'rebalance':
@@ -1395,6 +1425,9 @@ export default function App({ views, renderModals }: AppProps) {
         {activeModal === 'share_card' ? <ShareCardModal /> : null}
         {activeModal === 'transfer_review' ? <TransferReviewModal /> : null}
         {activeModal === 'health_center' ? <HealthCenterModal /> : null}
+        {activeModal === 'conflict_center' ? <ConflictCenterModal /> : null}
+        {activeModal === 'tailscale_pairing' ? <TailscalePairingModal /> : null}
+        {activeModal === 'gdrive_byo' ? <GoogleDriveByoModal /> : null}
       </Suspense>
       {/* Keep AssetReviewDrawer in its own Suspense boundary so opening a lazy modal never suspends an open drawer */}
       <Suspense fallback={<DrawerLoadingSkeleton />}>
@@ -1404,7 +1437,7 @@ export default function App({ views, renderModals }: AppProps) {
 
       <McpApprovalModal />
       <BrokerTradeApprovalModal />
-      <WelcomeOnboardingModal />
+      <OnboardingWizard />
 
       <ToastStack />
     </div>

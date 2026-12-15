@@ -81,6 +81,7 @@ import {
 import { fromMinorUnits, fromScaledPrice, fromScaledQty } from '../../shared/engine/money'
 import { addDaysIso, getTodayIsoInTimezone } from '../../shared/engine/obligations'
 import type { SqliteEngine } from '../db/engine'
+import { createTriggeredAutoBackup } from '../db/backup'
 import type { ProfileManager } from '../db/profiles'
 import type { DomainRepositories } from '../db/repositories'
 import {
@@ -860,7 +861,7 @@ export function registerPortfolioCrudIpcHandlers(
   register(
     IPC_CHANNELS.CSV_COMMIT_IMPORT,
     { mutatesDb: true, allowLedgerGenerationChange: true },
-    (payload, ctx) => {
+    async (payload, ctx) => {
       const parsed = csvCommitImportSchema.parse(payload)
       pruneExpiredCsvSessions()
 
@@ -1018,6 +1019,18 @@ export function registerPortfolioCrudIpcHandlers(
 
       // One-time consumption of preview token (after all pre-commit validations pass)
       csvPreviewTokens.delete(parsed.previewToken)
+
+      // Trigger 3 (Spec §6.5): Automatic local pre-batch-import backup before committing CSV rows
+      const currentEngine = profileManager.getCurrentEngine()
+      if (currentEngine && currentEngine.isOpen() && effectiveRows.length > 0) {
+        try {
+          await createTriggeredAutoBackup(currentEngine, profileManager.paths, 'pre_batch_import', {
+            now: nowProvider()
+          })
+        } catch {
+          // Best-effort pre-import snapshot; never leave stale token
+        }
+      }
 
       const commitRes = repos.portfolio.commitCsvImport({
         ...parsed,

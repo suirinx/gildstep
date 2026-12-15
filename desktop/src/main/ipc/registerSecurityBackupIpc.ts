@@ -263,7 +263,7 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
     const picked = await dialogs.showSaveDialog({
       title: dialogText('saveBackup'),
       defaultPath: `gildstep-${profile}-${stamp}.gsbackup`,
-      filters: [{ name: dialogText('backupFile'), extensions: ['hfbackup'] }]
+      filters: [{ name: dialogText('backupFile'), extensions: ['gsbackup'] }]
     })
     if (picked.canceled || !picked.filePath) {
       throw new GuardIpcError('CANCELLED', 'Encrypted backup export cancelled by user')

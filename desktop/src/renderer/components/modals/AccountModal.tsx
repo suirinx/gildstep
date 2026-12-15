@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import {
   ACCOUNT_TYPES,
   CURRENCIES,
+  type AccountTrackingMode,
   type AccountType,
   type CurrencyCode
 } from '@shared/types/domain'
@@ -10,9 +11,9 @@ import { useLedgerText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Dialog } from '../common/Dialog'
 import {
-  TrackingModeComparisonCards,
-  type TrackingModeGuideChoice
-} from '../v195/TrackingModeComparisonCards'
+  TrackingModeCards,
+  recommendTrackingModeForAccountType
+} from '../onboarding/TrackingModeCards'
 
 export interface AccountModalProps {
   open: boolean
@@ -36,8 +37,8 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
   const [accGroupId, setAccGroupId] = useState('')
   const [accLiquid, setAccLiquid] = useState(true)
   const [accIncludeInv, setAccIncludeInv] = useState(true)
-  const [preferredTrackingGuide, setPreferredTrackingGuide] =
-    useState<TrackingModeGuideChoice>('TRANSACTIONS')
+  const [defaultTrackingMode, setDefaultTrackingMode] =
+    useState<AccountTrackingMode>('transactions_full')
   const [savingAcc, setSavingAcc] = useState(false)
 
   useEffect(() => {
@@ -47,11 +48,7 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
 
   const handleAccountTypeChange = (nextType: AccountType) => {
     setAccType(nextType)
-    if (nextType === 'bank' || nextType === 'fund_platform' || nextType === 'cash_wallet') {
-      setPreferredTrackingGuide('HOLDINGS_SNAPSHOT')
-    } else {
-      setPreferredTrackingGuide('TRANSACTIONS')
-    }
+    setDefaultTrackingMode(recommendTrackingModeForAccountType(nextType))
   }
 
   const handleCreateAccount = async (e: FormEvent) => {
@@ -70,6 +67,7 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
           institution: accInstitution.trim(),
           accountType: accType,
           defaultCurrency: accCurrency,
+          defaultTrackingMode,
           isLiquidCash: accLiquid,
           includeInInvestment: accIncludeInv,
           groupId: targetGroup
@@ -229,10 +227,10 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
           </div>
         </div>
 
-        <TrackingModeComparisonCards
+        <TrackingModeCards
           compact
-          selectedMode={preferredTrackingGuide}
-          onSelectMode={setPreferredTrackingGuide}
+          selectedMode={defaultTrackingMode}
+          onSelectMode={setDefaultTrackingMode}
         />
 
         <div className="flex flex-wrap items-center gap-4 pt-0.5 text-[12.5px]">

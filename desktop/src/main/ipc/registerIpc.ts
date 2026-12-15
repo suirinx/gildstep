@@ -100,6 +100,7 @@ import { BrokerSyncService } from '../services/broker/brokerSyncService'
 import { BrokerLiveHubService } from '../services/broker/brokerLiveHubService'
 import { DiagnosticsService } from '../services/diagnostics/diagnosticsService'
 import { HealthCenterService } from '../services/diagnostics/healthCenterService'
+import { buildHealthCenterDeps } from '../services/diagnostics/healthCheckDeps'
 import { DecisionWorkbenchService } from '../services/decision/decisionWorkbenchService'
 import {
   createCustomStrategyStore,
@@ -2119,11 +2120,16 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     nowProvider
   })
 
-  const healthCenterService = new HealthCenterService({
-    getEngine: () => profileManager.getCurrentEngine(),
-    getRepos: () => repositories,
-    nowProvider
-  })
+  const healthCenterService = new HealthCenterService(
+    buildHealthCenterDeps({
+      getEngine: () => profileManager.getCurrentEngine(),
+      getRepos: () => repositories,
+      storagePaths,
+      getActiveProfile: () => profileManager.getActiveProfile(),
+      getDbHealth: () => profileManager.getCurrentHealth(),
+      nowProvider
+    })
+  )
 
   registerResearchAndExecutionIpcHandlers({
     register,

@@ -11,8 +11,25 @@ import {
   type Market,
   type QuoteCacheRecord
 } from '../../../shared/types/domain'
+import type { DbHealthStatus, FolioStoragePathsLike } from './healthCheckDeps'
 import type { SqliteEngine } from '../../db/engine'
 import type { DomainRepositories } from '../../db/repositories'
+
+export const ALL_HEALTH_CHECK_KINDS = [
+  'missing_price',
+  'stale_fx',
+  'balance_mismatch',
+  'duplicate_import',
+  'unpaired_transfer',
+  'unconfirmed_corporate_action',
+  'pending_otc_fund_nav',
+  'missing_cost_basis',
+  'sync_conflicts',
+  'incomplete_backup',
+  'database_anomaly'
+] as const
+
+export type HealthCheckKind = (typeof ALL_HEALTH_CHECK_KINDS)[number]
 
 export const HEALTH_DISMISSED_IDS_META_KEY = 'health_dismissed_ids_v1' as const
 const MAX_DISMISSED_IDS = 500
@@ -20,10 +37,15 @@ const DAY_MS = 86_400_000
 const DEFAULT_QUOTE_STALE_MS = 7 * DAY_MS
 const OTC_FUND_QUOTE_STALE_MS = 10 * DAY_MS
 const FX_STALE_MS = 7 * DAY_MS
+const BACKUP_STALE_MS = 7 * DAY_MS
 
 export interface HealthCenterServiceDeps {
   getEngine: () => SqliteEngine | null
   getRepos: () => DomainRepositories | null
+  getDbHealth?: () => DbHealthStatus | null
+  getStoragePaths?: () => FolioStoragePathsLike | null
+  getLatestBackupCreatedAt?: () => string | null
+  getPendingSyncConflictCount?: () => number
   nowProvider?: () => Date
 }
 
@@ -131,16 +153,47 @@ export class HealthCenterService {
     const dismissedSet = this.loadDismissedIds(engine)
 
     const issues: HealthCenterIssue[] = []
+
+    // Check 11: Database anomaly (checked even if engine is closed or in Read-Only Recovery!)
+    const dbHealth = this.deps.getDbHealth?.() ?? null
+    if (dbHealth && dbHealth.state !== 'healthy') {
+      const id = 'db:anomaly:unhealthy'
+      issues.push({
+        id,
+        category: 'xray',
+        severity: 'critical',
+        titleKey: 'healthCenter.issue.databaseAnomaly.title',
+        messageKey: 'healthCenter.issue.databaseAnomaly.message',
+        params: {
+          checkKind: 'database_anomaly',
+          state: dbHealth.state
+        },
+        fixAction: {
+          type: 'open_settings',
+          targetView: 'settings',
+          targetTab: 'doctor'
+        },
+        dismissed: dismissedSet.has(id)
+      })
+    }
+
     if (!engine || !engine.isOpen() || !repos) {
+      const activeOnly = issues.filter((i) => !i.dismissed)
       return {
         generatedAt,
-        totalActiveCount: 0,
-        criticalCount: 0,
-        warnCount: 0,
-        infoCount: 0,
-        dismissedCount: 0,
-        countsByCategory: { prices: 0, fx: 0, transfers: 0, accounts: 0, xray: 0 },
-        issues: []
+        totalActiveCount: activeOnly.length,
+        criticalCount: activeOnly.filter((i) => i.severity === 'critical').length,
+        warnCount: activeOnly.filter((i) => i.severity === 'warn').length,
+        infoCount: activeOnly.filter((i) => i.severity === 'info').length,
+        dismissedCount: issues.filter((i) => i.dismissed).length,
+        countsByCategory: {
+          prices: 0,
+          fx: 0,
+          transfers: 0,
+          accounts: 0,
+          xray: activeOnly.length
+        },
+        issues
       }
     }
 
@@ -392,6 +445,228 @@ export class HealthCenterService {
       }
     } catch {
       // Non-fatal if X-Ray cannot compute
+    }
+
+    // 6. Check 4: Suspected duplicate imported / recorded trades (same date, asset, qty, price)
+    try {
+      const dupRows = engine.all<{
+        asset_id: string
+        event_date: string
+        cnt: number
+      }>(
+        `SELECT pe.asset_id AS asset_id,
+                COALESCE(le.event_date, '') AS event_date,
+                COUNT(*) AS cnt
+         FROM position_entries pe
+         JOIN ledger_events le ON le.id = pe.event_id
+         WHERE le.event_type IN ('BUY', 'SELL')
+           AND NOT EXISTS (SELECT 1 FROM ledger_events r WHERE r.reverses_event_id = le.id)
+         GROUP BY pe.asset_id, le.event_date, le.event_type, pe.quantity_delta_scaled, pe.unit_price_scaled
+         HAVING COUNT(*) > 1
+         LIMIT 20`
+      )
+      for (const dup of dupRows) {
+        const matchedPos = positions.find((p) => p.assetId === dup.asset_id)
+        const id = `accounts:duplicate_import:${dup.asset_id}:${dup.event_date}`
+        issues.push({
+          id,
+          category: 'accounts',
+          severity: 'warn',
+          titleKey: 'healthCenter.issue.duplicateImport.title',
+          messageKey: 'healthCenter.issue.duplicateImport.message',
+          params: {
+            checkKind: 'duplicate_import',
+            symbol: matchedPos?.asset.symbol ?? dup.asset_id,
+            date: dup.event_date,
+            count: dup.cnt
+          },
+          fixAction: {
+            type: 'navigate',
+            targetView: 'journal',
+            targetTab: 'activities',
+            targetId: dup.asset_id
+          },
+          dismissed: dismissedSet.has(id)
+        })
+      }
+    } catch {
+      // Safe fallback on alternate schema layouts
+    }
+
+    // 7. Check 6: Unconfirmed corporate actions (pending splits / dividends)
+    try {
+      const pendingCorp = engine.all<{ id: string; action_type: string; ex_date: string }>(
+        `SELECT id, action_type, ex_date FROM corporate_actions WHERE status = 'pending_confirm' LIMIT 20`
+      )
+      for (const ca of pendingCorp) {
+        const id = `accounts:unconfirmed_corp_action:${ca.id}`
+        issues.push({
+          id,
+          category: 'accounts',
+          severity: 'warn',
+          titleKey: 'healthCenter.issue.unconfirmedCorporateAction.title',
+          messageKey: 'healthCenter.issue.unconfirmedCorporateAction.message',
+          params: {
+            checkKind: 'unconfirmed_corporate_action',
+            actionType: ca.action_type,
+            exDate: ca.ex_date
+          },
+          fixAction: {
+            type: 'navigate',
+            targetView: 'holdings',
+            targetId: ca.id
+          },
+          dismissed: dismissedSet.has(id)
+        })
+      }
+    } catch {
+      // Table may not exist in older schemas
+    }
+
+    // 8. Check 7: Pending China OTC mutual fund subscriptions awaiting official NAV confirmation
+    for (const pos of positions) {
+      if (pos.pendingBuyAmountMinor > 0 && pos.asset.market === 'CN_OTC_FUND') {
+        const id = `prices:pending_otc_nav:${pos.assetId}`
+        issues.push({
+          id,
+          category: 'prices',
+          severity: 'info',
+          titleKey: 'healthCenter.issue.pendingOtcFundNav.title',
+          messageKey: 'healthCenter.issue.pendingOtcFundNav.message',
+          params: {
+            checkKind: 'pending_otc_fund_nav',
+            symbol: pos.asset.symbol,
+            name: pos.asset.name,
+            currency: pos.asset.currency,
+            amountMinor: pos.pendingBuyAmountMinor
+          },
+          fixAction: {
+            type: 'refresh_quotes',
+            targetView: 'holdings',
+            targetId: pos.assetId
+          },
+          dismissed: dismissedSet.has(id)
+        })
+      }
+    }
+
+    // 9. Check 8: Missing cost basis on active non-cash holdings
+    for (const pos of positions) {
+      if (pos.asset.assetClass === 'cash' || pos.asset.trackingMode === 'calibration') continue
+      if (pos.quantityScaled > 0 && (pos.costBasisMinor === null || pos.costBasisMinor <= 0)) {
+        const id = `accounts:missing_cost_basis:${pos.assetId}`
+        issues.push({
+          id,
+          category: 'accounts',
+          severity: 'warn',
+          titleKey: 'healthCenter.issue.missingCostBasis.title',
+          messageKey: 'healthCenter.issue.missingCostBasis.message',
+          params: {
+            checkKind: 'missing_cost_basis',
+            symbol: pos.asset.symbol,
+            name: pos.asset.name
+          },
+          fixAction: {
+            type: 'navigate',
+            targetView: 'holdings',
+            targetId: pos.assetId
+          },
+          dismissed: dismissedSet.has(id)
+        })
+      }
+    }
+
+    // 10. Check 9: Unresolved sync conflicts requiring user review
+    try {
+      let conflictCount = this.deps.getPendingSyncConflictCount?.() ?? 0
+      if (conflictCount === 0) {
+        const row = engine.get<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM sync_conflicts WHERE status IN ('open', 'escalated')`
+        )
+        conflictCount = row?.cnt ?? 0
+      }
+      if (conflictCount > 0) {
+        const id = 'sync:conflicts:open'
+        issues.push({
+          id,
+          category: 'xray',
+          severity: 'critical',
+          titleKey: 'healthCenter.issue.syncConflicts.title',
+          messageKey: 'healthCenter.issue.syncConflicts.message',
+          params: {
+            checkKind: 'sync_conflicts',
+            count: conflictCount
+          },
+          fixAction: {
+            type: 'open_settings',
+            targetView: 'settings',
+            targetTab: 'sync'
+          },
+          dismissed: dismissedSet.has(id)
+        })
+      }
+    } catch {
+      // sync_conflicts table optional on older schemas
+    }
+
+    // 11. Check 10: Incomplete or stale local backup (> 7 days or missing when ledger has events)
+    try {
+      const eventCountRow = engine.get<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM ledger_events')
+      const hasLedgerActivity = (eventCountRow?.cnt ?? 0) > 0
+      if (hasLedgerActivity && this.deps.getLatestBackupCreatedAt) {
+        const latestBackupIso = this.deps.getLatestBackupCreatedAt()
+        const backupMs = parseTimestampMs(latestBackupIso)
+        if (backupMs === null || nowMs - backupMs > BACKUP_STALE_MS) {
+          const days = backupMs === null ? 0 : Math.floor((nowMs - backupMs) / DAY_MS)
+          const id = 'backup:stale_or_missing'
+          issues.push({
+            id,
+            category: 'xray',
+            severity: 'warn',
+            titleKey: 'healthCenter.issue.incompleteBackup.title',
+            messageKey: 'healthCenter.issue.incompleteBackup.message',
+            params: {
+              checkKind: 'incomplete_backup',
+              days
+            },
+            fixAction: {
+              type: 'open_settings',
+              targetView: 'settings',
+              targetTab: 'data'
+            },
+            dismissed: dismissedSet.has(id)
+          })
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+
+    // 12. Check 11 (in-DB foreign key check when engine is open)
+    try {
+      const fkViolations = engine.all('PRAGMA foreign_key_check')
+      if (fkViolations.length > 0 && !issues.some((i) => i.id === 'db:anomaly:unhealthy')) {
+        const id = 'db:anomaly:fk'
+        issues.push({
+          id,
+          category: 'xray',
+          severity: 'critical',
+          titleKey: 'healthCenter.issue.databaseAnomaly.title',
+          messageKey: 'healthCenter.issue.databaseAnomaly.message',
+          params: {
+            checkKind: 'database_anomaly',
+            count: fkViolations.length
+          },
+          fixAction: {
+            type: 'open_settings',
+            targetView: 'settings',
+            targetTab: 'doctor'
+          },
+          dismissed: dismissedSet.has(id)
+        })
+      }
+    } catch {
+      // Non-fatal
     }
 
     // Sort deterministically: active before dismissed, critical > warn > info, then id

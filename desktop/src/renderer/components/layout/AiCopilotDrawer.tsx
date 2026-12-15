@@ -741,6 +741,8 @@ export function AiCopilotDrawer({
     const viewLabels: Record<NavViewId, string> = {
       overview: t('aiDrawer.contextOverview', { defaultValue: 'Overview & Investable Cash' }),
       holdings: t('aiDrawer.contextHoldings', { defaultValue: 'Holdings & Activities' }),
+      returns: t('aiDrawer.contextReturns', { defaultValue: 'Returns & Attribution' }),
+      plan: t('aiDrawer.contextPlan', { defaultValue: 'Plan, Goals & Bills' }),
       rebalance: t('aiDrawer.contextRebalance', { defaultValue: 'Rebalance & X-Ray' }),
       obligations: t('aiDrawer.contextGoalsBills', { defaultValue: 'Goals, Limits & Bills' }),
       intel: t('aiDrawer.contextResearch', { defaultValue: 'Local Research & Signals' }),
@@ -2104,6 +2106,25 @@ export function AiCopilotDrawer({
             </div>
           ) : null}
         </section>
+
+        {/* 7 AI Redlines Guardrail Strip */}
+        <div
+          data-testid="ai-redlines-guardrail-bar"
+          className="flex shrink-0 items-center gap-1.5 rounded-[7px] border px-2.5 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)',
+            color: 'var(--ink-secondary)'
+          }}
+        >
+          <ShieldCheck size={12.5} strokeWidth={1.9} className="shrink-0" style={{ color: 'var(--status-ok)' }} />
+          <span className="truncate">
+            {t('aiDrawer.redlinesSummary', {
+              defaultValue:
+                'Deterministic engine numbers only · No auto-booking without your confirmation · Instant abort on device lock'
+            })}
+          </span>
+        </div>
 
         {/* Latest Local Research Brief (1-line clickable toggle when thread has messages; expanded when empty) */}
         <section

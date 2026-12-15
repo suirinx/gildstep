@@ -495,6 +495,28 @@ export class OcrService {
   private configVersion = 0
   private proxyConfig: ProxyConfig
   private proxyBlocked = false
+  private readonly activeControllers = new Set<AbortController>()
+
+  /**
+   * Review Focus #5 / AI Redline: IMMEDIATELY abort all in-flight OCR requests
+   * (Tesseract child process, local Ollama HTTP request, and BYOK external multimodal fetch)
+   * the instant the device locks or enters system sleep.
+   */
+  public abortAllInFlight(): number {
+    let aborted = 0
+    for (const controller of Array.from(this.activeControllers)) {
+      if (!controller.signal.aborted) {
+        controller.abort(new Error('OCR_ABORTED_ON_LOCK'))
+        aborted += 1
+      }
+      this.activeControllers.delete(controller)
+    }
+    return aborted
+  }
+
+  public getActiveInFlightCount(): number {
+    return this.activeControllers.size
+  }
 
   constructor(options: OcrServiceOptions) {
     this.securityDir = options.securityDir
@@ -937,6 +959,43 @@ export class OcrService {
     userConfirmedExternalSend?: boolean
     signal?: AbortSignal
   }): Promise<OcrParseResult> {
+    const controller = new AbortController()
+    this.activeControllers.add(controller)
+    const onExternalAbort = () => {
+      if (!controller.signal.aborted) {
+        controller.abort(input.signal?.reason ?? new Error('OCR_ABORTED'))
+      }
+    }
+    if (input.signal) {
+      if (input.signal.aborted) {
+        onExternalAbort()
+      } else {
+        input.signal.addEventListener('abort', onExternalAbort, { once: true })
+      }
+    }
+
+    try {
+      return await this.parseImageFileInternal(input, controller.signal)
+    } finally {
+      this.activeControllers.delete(controller)
+      if (input.signal) {
+        input.signal.removeEventListener('abort', onExternalAbort)
+      }
+    }
+  }
+
+  private async parseImageFileInternal(
+    input: {
+      filePath: string
+      engineModeOverride?: OcrEngineMode
+      userConfirmedExternalSend?: boolean
+      signal?: AbortSignal
+    },
+    effectiveSignal: AbortSignal
+  ): Promise<OcrParseResult> {
+    if (effectiveSignal.aborted) {
+      throw new OcrServiceError('IO_ERROR', 'OCR request aborted before execution')
+    }
     const mode: OcrEngineMode = input.engineModeOverride ?? this.config.engineMode
     const img = this.validateAndReadImage(input.filePath)
     const todayIso = this.nowProvider().toISOString().slice(0, 10)
@@ -968,7 +1027,7 @@ export class OcrService {
             timeout: TESSERACT_TIMEOUT_MS,
             maxBuffer: 4 * 1024 * 1024,
             env: buildCleanOfflineTesseractEnv(),
-            signal: input.signal
+            signal: effectiveSignal
           }
         )
         const parsed = parseOcrTextToCandidates(stdout, todayIso)
@@ -1034,7 +1093,7 @@ export class OcrService {
       })
 
       try {
-        const res = await this.ollamaRequestImpl(endpoint, payload, input.signal)
+        const res = await this.ollamaRequestImpl(endpoint, payload, effectiveSignal)
         if (res.statusCode < 200 || res.statusCode >= 300) {
           return {
             engineUsed: 'ollama_local',
@@ -1140,6 +1199,9 @@ export class OcrService {
     })
 
     // Mandatory post-DNS re-check right before network fetch
+    if (effectiveSignal.aborted) {
+      throw new OcrServiceError('IO_ERROR', 'OCR request aborted before external fetch')
+    }
     if (
       this.proxyBlocked ||
       this.configVersion !== startConfigVersion ||
@@ -1182,7 +1244,7 @@ export class OcrService {
         Authorization: `Bearer ${apiKeySnapshot}`
       },
       body,
-      signal: input.signal
+      signal: effectiveSignal
     })
 
     if (response.status < 200 || response.status >= 300) {

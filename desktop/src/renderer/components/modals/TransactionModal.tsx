@@ -33,6 +33,11 @@ import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'
 import { Dialog } from '../common/Dialog'
 import { MaskedNumberInput } from '../common/MaskedNumberInput'
+import { OverlapCalibrationModal } from '../onboarding/OverlapCalibrationModal'
+import {
+  detectOpeningSnapshotOverlap,
+  type OpeningSnapshotOverlapResult
+} from '../onboarding/overlapCalibration'
 import { NlActionDraftCards } from '../v19/NlActionDraftCards'
 
 const TRADE_MODE_OPTIONS = [
@@ -277,6 +282,12 @@ export function TransactionModal({
   const [cashAccountId, setCashAccountId] = useState('')
   const [linkCashAccount, setLinkCashAccount] = useState(true)
   const [unlinkedType, setUnlinkedType] = useState<UnlinkedBackfillEventType>('OPENING_POSITION')
+  const [pendingOverlapReview, setPendingOverlapReview] = useState<{
+    overlap: OpeningSnapshotOverlapResult
+    payload: RecordTradeInput
+    symbol: string
+    currency: CurrencyCode
+  } | null>(null)
 
   const [currency, setCurrency] = useState<CurrencyCode>('CNY')
   const [quantityStr, setQuantityStr] = useState('')
@@ -836,6 +847,128 @@ export function TransactionModal({
       journal: journalPayload
     }
 
+    const commitTradePayload = async (finalPayload: RecordTradeInput) => {
+      setSubmitting(true)
+      const res = await runEpochGuarded(
+        (api) => api.recordTrade(finalPayload),
+        () => {
+          pushToast({ tone: 'ok', title: t('trade.recorded') })
+        }
+      )
+      setSubmitting(false)
+
+      if (res && res.ok) {
+        setPendingOverlapReview(null)
+        handleClose()
+        await loadWorkbenchData()
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        const msg =
+          res.error === 'OVERSELL_ERROR'
+            ? t('trade.oversell')
+            : res.error === 'STALE_GENERATION'
+              ? t('trade.stale')
+              : res.error === 'VALIDATION_ERROR'
+                ? t('trade.invalid')
+                : res.error === 'INTERNAL_ERROR'
+                  ? t('trade.saveError')
+                  : ipcErrorText(res.error, locale)
+        setFormError(msg)
+      }
+    }
+
+    // Review Focus #4: Detect opening snapshot overlap when backfilling a historical BUY/SELL
+    // on or before an existing OPENING_POSITION date for the same account + asset.
+    if (
+      (resolvedEventType === 'BUY' || resolvedEventType === 'SELL') &&
+      accountId &&
+      assetId &&
+      quantityScaled &&
+      quantityScaled > 0
+    ) {
+      let existingOpeningSnapshots: Array<{
+        eventDate: string
+        quantityScaled: number
+        costBasisMinor: number | null
+      }> = []
+      const api = window.folioApi
+      if (api && typeof api.listEvents === 'function') {
+        const listRes = await api.listEvents({
+          accountId,
+          assetId,
+          eventTypes: ['OPENING_POSITION'],
+          limit: 50
+        })
+        if (listRes.ok) {
+          existingOpeningSnapshots = listRes.data
+            .map(
+              (
+                item
+              ): {
+                eventDate: string
+                quantityScaled: number
+                costBasisMinor: number | null
+              } | null => {
+                const pos = item.positionEntries.find(
+                  (pe) =>
+                    pe.accountId === accountId &&
+                    pe.assetId === assetId &&
+                    pe.quantityDeltaScaled > 0
+                )
+                if (!pos) return null
+                return {
+                  eventDate: item.event.eventDate,
+                  quantityScaled: pos.quantityDeltaScaled,
+                  costBasisMinor: pos.costBasisOverrideMinor ?? pos.grossAmountMinor
+                }
+              }
+            )
+            .filter(
+              (
+                row
+              ): row is {
+                eventDate: string
+                quantityScaled: number
+                costBasisMinor: number | null
+              } => row !== null
+            )
+        }
+      }
+      if (existingOpeningSnapshots.length > 0) {
+        const latestOpening = existingOpeningSnapshots.reduce((acc, cur) =>
+          cur.eventDate >= acc.eventDate ? cur : acc
+        )
+        const overlap = detectOpeningSnapshotOverlap({
+          openingSnapshot: {
+            asOfDate: latestOpening.eventDate,
+            quantityScaled: latestOpening.quantityScaled,
+            costBasisMinor: latestOpening.costBasisMinor
+          },
+          backfillTrade: {
+            eventType: resolvedEventType,
+            businessDate: eventDate,
+            quantityScaled,
+            grossAmountMinor
+          }
+        })
+        if (overlap.hasOverlap) {
+          const matchedAsset = assets.find((a) => a.id === assetId)
+          setPendingOverlapReview({
+            overlap,
+            payload,
+            symbol: matchedAsset ? matchedAsset.symbol : assetId,
+            currency
+          })
+          return
+        }
+      }
+    }
+
+    await commitTradePayload(payload)
+  }
+
+  const handleConfirmOverlapCalibration = async () => {
+    if (!pendingOverlapReview) return
+    const { payload } = pendingOverlapReview
     setSubmitting(true)
     const res = await runEpochGuarded(
       (api) => api.recordTrade(payload),
@@ -844,22 +977,12 @@ export function TransactionModal({
       }
     )
     setSubmitting(false)
-
     if (res && res.ok) {
+      setPendingOverlapReview(null)
       handleClose()
       await loadWorkbenchData()
     } else if (res && !res.ok && res.error !== 'LOCKED') {
-      const msg =
-        res.error === 'OVERSELL_ERROR'
-          ? t('trade.oversell')
-          : res.error === 'STALE_GENERATION'
-            ? t('trade.stale')
-            : res.error === 'VALIDATION_ERROR'
-              ? t('trade.invalid')
-              : res.error === 'INTERNAL_ERROR'
-                ? t('trade.saveError')
-                : ipcErrorText(res.error, locale)
-      setFormError(msg)
+      setFormError(ipcErrorText(res.error, locale))
     }
   }
 
@@ -905,6 +1028,7 @@ export function TransactionModal({
   }
 
   return (
+    <>
     <Dialog
       open={isOpen}
       onClose={handleClose}
@@ -1760,5 +1884,16 @@ export function TransactionModal({
       </form>
       )}
     </Dialog>
+    {pendingOverlapReview ? (
+      <OverlapCalibrationModal
+        open={true}
+        onCancel={() => setPendingOverlapReview(null)}
+        symbol={pendingOverlapReview.symbol}
+        currency={pendingOverlapReview.currency}
+        overlap={pendingOverlapReview.overlap}
+        onConfirmCalibrated={() => void handleConfirmOverlapCalibration()}
+      />
+    ) : null}
+    </>
   )
 }

@@ -4,7 +4,6 @@ import { useAppStore } from '../../stores/useAppStore'
 
 export function StatusBar() {
   const { t, i18n } = useTranslation('shell')
-  const activeProfile = useAppStore((s) => s.activeProfile)
   const dbHealth = useAppStore((s) => s.dbHealth)
   const settings = useAppStore((s) => s.settings)
   const security = useAppStore((s) => s.security)
@@ -44,9 +43,7 @@ export function StatusBar() {
             strokeWidth={1.7}
             style={{ color: dbHealthy ? 'var(--status-ok)' : 'var(--status-danger)' }}
           />
-          <span style={{ color: 'var(--ink-secondary)' }}>
-            {activeProfile === 'demo' ? t('status.demo') : t('status.real')}
-          </span>
+          <span style={{ color: 'var(--ink-secondary)' }}>{t('status.real')}</span>
         </span>
 
         <span className="flex items-center gap-1">

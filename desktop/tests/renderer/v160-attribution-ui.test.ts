@@ -156,12 +156,12 @@ describe('v1.6.0 Renderer Store Slice, Lock/Switch Purge & AnnualAttributionPane
           ok: true,
           data: {
             appVersion: '1.6.0',
-            activeProfile: 'demo',
+            activeProfile: 'real',
             ledgerGeneration: 2,
             dbHealth: {
               state: 'healthy',
-              profile: 'demo',
-              dbPath: 'data/demo.db',
+              profile: 'real',
+              dbPath: 'data/gildstep.db',
               engineKind: 'node:sqlite',
               quarantineDir: null,
               writeGate: 'open',
@@ -227,8 +227,8 @@ describe('v1.6.0 Renderer Store Slice, Lock/Switch Purge & AnnualAttributionPane
       annualAttributionReport: report2026,
       annualAttributionError: 'stale err'
     })
-    await switchStore.getState().switchProfile('demo')
-    expect(switchStore.getState().activeProfile).toBe('demo')
+    await switchStore.getState().switchProfile('real')
+    expect(switchStore.getState().activeProfile).toBe('real')
     expect(switchStore.getState().annualAttributionReport).toBeNull()
     expect(switchStore.getState().annualAttributionError).toBeNull()
     expect(switchStore.getState().loadingAnnualAttribution).toBe(false)

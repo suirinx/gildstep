@@ -867,6 +867,16 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
     },
 
     switchProfile: async (profile) => {
+      if (profile === 'demo') {
+        get().pushToast({
+          tone: 'info',
+          title:
+            get().localeState.resolvedLocale === 'en'
+              ? 'Demo mode is disabled in Gildstep production builds'
+              : '星阶正式版已关闭演示账本，始终直接操作您的本地真实账本'
+        })
+        return
+      }
       cancelActiveAgentBatch(true)
       ctx.suppressActiveAgentStream()
       const api = apiProvider()
@@ -948,90 +958,20 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
       ) {
         get().pushToast({
           tone: 'ok',
-          title: profile === 'demo' ? t('shell:notice.demo') : t('shell:notice.personal')
+          title: t('shell:notice.personal')
         })
       }
     },
 
     resetDemoProfile: async () => {
-      cancelActiveAgentBatch(true)
-      ctx.suppressActiveAgentStream()
-      const api = apiProvider()
-      if (!api || typeof api.resetDemoProfile !== 'function' || isSecurityBlocked(get().security)) {
-        return
-      }
-      const startEpoch = get().security.sessionEpoch
-      const startLockPurge = ctx.getLockPurgeSeq()
-      const startGen = get().ledgerGeneration
-      const myTransitionSeq = ctx.nextLifecycleTransitionSeq()
-      syncClientContext(get().activeProfile, startGen)
-
-      const res = await api.resetDemoProfile()
-      if (!res.ok) {
-        if (res.error === 'LOCKED') {
-          handleLockedIpcError(startEpoch)
-          return
-        }
-        if (
-          !isSecurityBlocked(get().security) &&
-          ctx.getLockPurgeSeq() === startLockPurge &&
-          ctx.getLifecycleTransitionSeq() === myTransitionSeq
-        ) {
-          get().pushToast({
-            tone: 'danger',
-            title: t('shell:notice.resetFailed'),
-            description: ipcErrorText(res.error, get().localeState.resolvedLocale)
-          })
-        }
-        return
-      }
-      const latest = get()
-      if (
-        isSecurityBlocked(latest.security) ||
-        latest.security.sessionEpoch !== startEpoch ||
-        ctx.getLockPurgeSeq() !== startLockPurge ||
-        ctx.getLifecycleTransitionSeq() !== myTransitionSeq
-      ) {
-        return
-      }
-      const incomingGen = res.data.ledgerGeneration ?? res.data.dbHealth.ledgerGeneration
-      if (typeof incomingGen === 'number' && incomingGen < latest.ledgerGeneration) {
-        return
-      }
-      const nextGen =
-        typeof incomingGen === 'number'
-          ? incomingGen
-          : latest.ledgerGeneration > startGen
-            ? latest.ledgerGeneration
-            : startGen + 1
-      const alreadyPurgedByBroadcast = nextGen === latest.ledgerGeneration && nextGen > startGen
-      if (!alreadyPurgedByBroadcast) {
-        ctx.bumpLocalPurgeSeq()
-        resetAllBusyFlagTrackers()
-        set({
-          ...EMPTY_SENSITIVE_SLICE,
-          ...RESET_ASYNC_BUSY_FLAGS,
-          agentStreamState: { ...EMPTY_AGENT_STREAM_STATE },
-          activeModal: null,
-          modalPayload: null,
-          aiDrawerOpen: false,
-          ledgerGeneration: nextGen
-        })
-      } else {
-        ctx.suppressActiveAgentStream()
-      }
-      const appliedUnlocked = applyBootstrapGuarded(
-        { ...res.data, ledgerGeneration: nextGen },
-        startEpoch
-      )
-      if (!appliedUnlocked) return
-      await get().loadWorkbenchData()
-      if (
-        !isSecurityBlocked(get().security) &&
-        ctx.getLifecycleTransitionSeq() === myTransitionSeq
-      ) {
-        get().pushToast({ tone: 'ok', title: t('shell:notice.reset') })
-      }
+      get().pushToast({
+        tone: 'info',
+        title:
+          get().localeState.resolvedLocale === 'en'
+            ? 'Demo profile has been removed in Gildstep v1.0.0'
+            : '演示模式已移除'
+      })
+      return
     },
 
     retryOpenDatabase: async () => {

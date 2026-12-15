@@ -27,11 +27,15 @@ import {
   SqliteEngine,
   getAutoBackupDayPrefix,
   getProfileAutoBackupDir,
-  inspectDailyPortfolioSnapshotFreshness,
-  listExistingDbArtifacts
+  inspectDailyPortfolioSnapshotFreshness
 } from './db/engine'
 import { initializeFreshDatabase } from './db/migrations'
-import { createVerifiedBackup, cleanupStaleStagingFiles, listBackups } from './db/backup'
+import {
+  createTriggeredAutoBackup,
+  createVerifiedBackup,
+  cleanupStaleStagingFiles,
+  listBackups
+} from './db/backup'
 import {
   ensureStorageDirectories,
   ProfileManager,
@@ -528,16 +532,14 @@ if (isStep0Probe) {
       const writeGateBridge = createGuardWriteGateBridge(guard)
       profileManager = new ProfileManager(storagePaths, writeGateBridge)
 
-      // 2. Startup profile selection (Spec §3.1 & §5.2):
-      //    If ANY real DB artifact exists (.db/-wal/-shm/-journal/.restore-in-progress), ALWAYS open 'real'
-      //    so pre-init corruption guard runs and NEVER skips or overwrites real user data.
-      //    Only on brand-new first launch (zero real artifacts) start in isolated 'demo' showcase profile.
-      const hasRealArtifacts = listExistingDbArtifacts(storagePaths.realDbPath).length > 0
-      const initialProfile: ProfileId = hasRealArtifacts ? 'real' : 'demo'
+      // 2. Startup profile selection (Zero-Demo v1.0.0 — Spec §4.1 & §4.2):
+      //    Production NEVER opens a demo database. ALWAYS open 'real' (`data/gildstep.db`).
+      //    If ANY ledger artifact, orphan `-wal`/`-shm`, recovery op-log, or unrecognized file exists,
+      //    `openProfileDatabaseWithGuard` strictly blocks first-run init and enters Read-Only Recovery.
+      const initialProfile: ProfileId = 'real'
       const todayIso = getTodayIsoInTimezone(new Date(), 'Asia/Shanghai')
 
       const openRes = profileManager.openProfile(initialProfile, {
-        demoAnchorDate: todayIso,
         locale: localeService.getLocale().resolvedLocale
       })
       guard.setDbHealth(openRes.health.state)
@@ -753,21 +755,15 @@ if (isStep0Probe) {
         fetchAsset: createElectronSessionFetchAsset(() => intelElectronSession),
         createPreUpgradeBackup: async () => {
           const currentEngine = profileManager?.getCurrentEngine()
-          const activeProfile = profileManager?.getActiveProfile()
           if (
             !currentEngine ||
             !currentEngine.isOpen() ||
-            activeProfile !== 'real' ||
             guard.getDbHealth() !== 'healthy'
           ) {
             return null
           }
           const entry = await guard.runWrite(() =>
-            createVerifiedBackup(
-              currentEngine,
-              getProfileAutoBackupDir(storagePaths, 'real'),
-              'auto'
-            )
+            createTriggeredAutoBackup(currentEngine, storagePaths, 'pre_db_upgrade')
           )
           return entry.fullPath
         },
@@ -1143,20 +1139,30 @@ if (isStep0Probe) {
         }
       })
 
+      const abortSensitiveTasksOnLock = (): void => {
+        intelService?.abortAllInFlight()
+        symbolCatalystService?.abortAllInFlight()
+        syncMirrorService?.abortAllInFlight()
+        brokerSyncService?.abortAllInFlight()
+        brokerSyncService?.invalidatePreviews()
+        brokerLiveHubService?.abortAllInFlight()
+        brokerLiveHubService?.revokeAllPendingApprovals('device_lock')
+        void ipcRuntime?.getLanSyncService()?.stop()
+        // AI Redline #5 (Review Focus #5): IMMEDIATELY abort active AI & OCR requests on device lock!
+        ipcRuntime?.getLocalAgentService().cancelRun()
+        ;(ocrService as { abortAllInFlight?: () => void } | null)?.abortAllInFlight?.()
+      }
+
+      guard.onLockStateChanged((status) => {
+        if (status.isLocked) {
+          abortSensitiveTasksOnLock()
+        }
+      })
+
       disposePowerLock = wirePowerAndIdleLock({
         guard,
         mcpService,
-        onPowerLockOrSuspend: () => {
-          intelService?.abortAllInFlight()
-          symbolCatalystService?.abortAllInFlight()
-          syncMirrorService?.abortAllInFlight()
-          brokerSyncService?.abortAllInFlight()
-          brokerSyncService?.invalidatePreviews()
-          brokerLiveHubService?.abortAllInFlight()
-          brokerLiveHubService?.revokeAllPendingApprovals('system_sleep')
-          void ipcRuntime?.getLanSyncService()?.stop()
-          ipcRuntime?.getLocalAgentService().cancelRun()
-        },
+        onPowerLockOrSuspend: abortSensitiveTasksOnLock,
         getSettings: () => {
           const s = readCurrentSettings()
           return {
@@ -1194,15 +1200,18 @@ if (isStep0Probe) {
                 (b) => b.category === 'auto'
               )
               const todayPrefix = getAutoBackupDayPrefix(backupNow)
-              if (!existingBackups.some((b) => b.fileName.startsWith(todayPrefix))) {
+              const todayTriggeredPrefix = `auto-daily-${todayPrefix.slice('auto-'.length)}`
+              if (
+                !existingBackups.some(
+                  (b) =>
+                    b.fileName.startsWith(todayPrefix) || b.fileName.startsWith(todayTriggeredPrefix)
+                )
+              ) {
                 void guard
                   .runWrite(() =>
-                    createVerifiedBackup(
-                      currentEngine,
-                      getProfileAutoBackupDir(storagePaths, activeProf),
-                      'auto',
-                      { now: backupNow }
-                    )
+                    createTriggeredAutoBackup(currentEngine, storagePaths, 'daily', {
+                      now: backupNow
+                    })
                   )
                   .then(() => safeLog('startup_auto_backup_ok', activeProf))
                   .catch(() => safeLog('startup_auto_backup_failed', activeProf))

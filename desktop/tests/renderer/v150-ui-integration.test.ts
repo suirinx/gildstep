@@ -295,8 +295,8 @@ describe('v1.5.0 Store Lifecycle, Push Events & Lock/Profile Purge', () => {
     expect(store.getState().latestSchwabCallback?.code).toBe('AUTH_CODE_123')
     expect(store.getState().brokerWatcherStatus?.schwabListener.listening).toBe(false)
 
-    // Profile switch must purge all v1.5.0 transient state
-    await store.getState().switchProfile('demo')
+    // Profile reload / ledgerGeneration switch must purge all v1.5.0 transient state
+    await store.getState().switchProfile('real')
     expect(store.getState().agentStreamState.activeRunId).toBeNull()
     expect(store.getState().agentStreamState.liveText).toBe('')
     expect(store.getState().agentTrajectoryEval).toBeNull()

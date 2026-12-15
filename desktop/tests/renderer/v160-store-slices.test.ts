@@ -292,19 +292,19 @@ describe('v1.6.0 Modular Store Slices — Cross-Slice Actions & Stale-Request Gu
       isLocked: true,
       sessionEpoch: 3
     }
-    const demoBoot = makeBootstrap({
-      activeProfile: 'demo',
+    const nextRealBoot = makeBootstrap({
+      activeProfile: 'real',
       ledgerGeneration: 2,
       dbHealth: {
         ...makeBootstrap().dbHealth,
-        profile: 'demo',
+        profile: 'real',
         ledgerGeneration: 2
       }
     })
 
     const mockApi = {
       lock: vi.fn(async () => ({ ok: true as const, data: lockedReply })),
-      switchProfile: vi.fn(async () => ({ ok: true as const, data: demoBoot }))
+      switchProfile: vi.fn(async () => ({ ok: true as const, data: nextRealBoot }))
     } as unknown as FolioApi
 
     const store = createAppStore(() => mockApi)
@@ -403,12 +403,12 @@ describe('v1.6.0 Modular Store Slices — Cross-Slice Actions & Stale-Request Gu
     // Non-sensitive app updater state survives lock
     expect(afterLock.appUpdateState?.download.targetVersion).toBe('1.6.0')
 
-    // 2. Profile switch purge invariant
+    // 2. Profile reload / ledgerGeneration switch purge invariant (real ledger only; demo is disabled)
     populateSensitive()
-    await store.getState().switchProfile('demo')
+    await store.getState().switchProfile('real')
 
     const afterSwitch = store.getState()
-    expect(afterSwitch.activeProfile).toBe('demo')
+    expect(afterSwitch.activeProfile).toBe('real')
     expect(afterSwitch.ledgerGeneration).toBe(2)
     expect(afterSwitch.overview).toBeNull()
     expect(afterSwitch.quantScreener).toBeNull()
@@ -452,12 +452,12 @@ describe('v1.6.0 Modular Store Slices — Cross-Slice Actions & Stale-Request Gu
       }
     }
 
-    const demoBoot = makeBootstrap({
-      activeProfile: 'demo',
+    const nextRealBoot = makeBootstrap({
+      activeProfile: 'real',
       ledgerGeneration: 3,
       dbHealth: {
         ...makeBootstrap().dbHealth,
-        profile: 'demo',
+        profile: 'real',
         ledgerGeneration: 3
       }
     })
@@ -473,7 +473,7 @@ describe('v1.6.0 Modular Store Slices — Cross-Slice Actions & Stale-Request Gu
         ok: true as const,
         data: { ...UNLOCKED_SEC, isLocked: true, sessionEpoch: 3 }
       })),
-      switchProfile: vi.fn(async () => ({ ok: true as const, data: demoBoot }))
+      switchProfile: vi.fn(async () => ({ ok: true as const, data: nextRealBoot }))
     } as unknown as FolioApi
 
     const store = createAppStore(() => mockApi)
@@ -496,18 +496,18 @@ describe('v1.6.0 Modular Store Slices — Cross-Slice Actions & Stale-Request Gu
     expect(store.getState().loadingReturnCalendar).toBe(false)
 
     store.setState({ security: UNLOCKED_SEC, returnCalendar: sampleCal, loadingReturnCalendar: true })
-    await store.getState().switchProfile('demo')
+    await store.getState().switchProfile('real')
     expect(store.getState().returnCalendar).toBeNull()
     expect(store.getState().loadingReturnCalendar).toBe(false)
   })
 })
 
 describe('v1.6.0 Renderer App.tsx Lazy-Loading & Synchronous First-Paint Gates', () => {
-  it('code-splits all 8 secondary views with React.lazy while keeping OverviewView eager for first paint', () => {
+  it('code-splits all 10 secondary views with React.lazy while keeping OverviewView eager for first paint', () => {
     const reactLazySymbol = Symbol.for('react.lazy')
     expect(typeof DEFAULT_VIEWS.overview).toBe('function')
 
-    expect(LAZY_SECONDARY_VIEW_IDS).toHaveLength(8)
+    expect(LAZY_SECONDARY_VIEW_IDS).toHaveLength(10)
     for (const viewId of LAZY_SECONDARY_VIEW_IDS) {
       const comp = DEFAULT_VIEWS[viewId] as unknown as { $$typeof?: symbol }
       expect(comp.$$typeof, `${viewId} should be React.lazy`).toBe(reactLazySymbol)
@@ -522,7 +522,7 @@ describe('v1.6.0 Renderer App.tsx Lazy-Loading & Synchronous First-Paint Gates',
     })
     setRendererLocale('en')
     const html = renderToStaticMarkup(React.createElement(App))
-    expect(html).toContain('Holdings &amp; Risk')
+    expect(html).toContain('data-testid="nav-holdings"')
     expect(html).not.toMatch(/\p{Extended_Pictographic}/u)
   })
 })

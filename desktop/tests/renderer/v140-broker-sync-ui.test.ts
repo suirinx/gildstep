@@ -494,6 +494,7 @@ describe('v1.4.0 Wave 2 Track D — Compliant Multi-Broker Sync & Reconciliation
     }
     applyStoreState({
       localeState: { preference: 'en', resolvedLocale: 'en', systemLocale: 'en' },
+      uiExperienceMode: 'pro',
       accounts: makeBrokerAccounts(true),
       brokerSyncStatus: makeBrokerStatus({ withCanary: true }),
       brokerSyncPreview: makeBrokerPreview({ withCanary: true }),
@@ -508,6 +509,7 @@ describe('v1.4.0 Wave 2 Track D — Compliant Multi-Broker Sync & Reconciliation
 
     // Under Privacy Blur, broker sync inside SettingsView must not leak numeric balances or folder paths
     applyStoreState({
+      uiExperienceMode: 'pro',
       accounts: makeBrokerAccounts(false),
       brokerSyncStatus: makeBrokerStatus({ withCanary: true }),
       brokerSyncPreview: makeBrokerPreview({ withCanary: true }),

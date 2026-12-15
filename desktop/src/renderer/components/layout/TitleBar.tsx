@@ -4,6 +4,8 @@ import { useLedgerText, useSystemText } from '@renderer/i18n'
 import {
   ChevronDown,
   ClipboardCheck,
+  Cloud,
+  CloudOff,
   Copy,
   CreditCard,
   Eye,
@@ -13,7 +15,6 @@ import {
   Minus,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -120,26 +121,34 @@ function BrandEmblem() {
       aria-hidden="true"
       className="shrink-0"
     >
+      {/* K2 Matte Pine-Charcoal Squircle */}
       <rect
-        x="1.5"
-        y="1.5"
-        width="29"
-        height="29"
-        rx="7"
-        fill="var(--bg-subtle)"
-        stroke="var(--accent-border)"
+        x="1.25"
+        y="1.25"
+        width="29.5"
+        height="29.5"
+        rx="7.5"
+        fill="#14191B"
+        stroke="#D6B872"
+        strokeOpacity="0.45"
         strokeWidth="1"
       />
-      <g fill="var(--ink-primary)">
-        <rect x="5.25" y="8.25" width="3.2" height="15.5" rx="0.6" />
-        <rect x="12.75" y="8.25" width="3.2" height="15.5" rx="0.6" />
-        <rect x="7.5" y="14.4" width="6.2" height="3.2" rx="0.6" />
-      </g>
-      <g fill="var(--accent)">
-        <rect x="18.75" y="8.25" width="3.2" height="15.5" rx="0.6" />
-        <rect x="20.2" y="8.25" width="7.2" height="3.2" rx="0.6" />
-        <rect x="20.2" y="14.4" width="5.8" height="3.2" rx="0.6" />
-      </g>
+      {/* Symmetric Satin Champagne Open Vault Ring */}
+      <path
+        d="M9.2 6.8A11.2 11.2 0 0 0 9.2 25.2M22.8 6.8A11.2 11.2 0 0 1 22.8 25.2"
+        stroke="#D6B872"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      {/* Three Stepped Rounded Asset Bars (Sage -> Warm Ivory -> Warm Brass) */}
+      <rect x="9.5" y="17.8" width="3.3" height="6.2" rx="1.4" fill="#75B89A" />
+      <rect x="14.35" y="14.2" width="3.3" height="9.8" rx="1.4" fill="#F0EBDD" />
+      <rect x="19.2" y="11.0" width="3.3" height="13.0" rx="1.4" fill="#D6B872" />
+      {/* 4-Pointed Emerald-Gold Star Spark above Highest Bar */}
+      <path
+        d="M20.85 6.4L21.45 8.15L23.2 8.75L21.45 9.35L20.85 11.1L20.25 9.35L18.5 8.75L20.25 8.15Z"
+        fill="#75B89A"
+      />
     </svg>
   )
 }
@@ -150,9 +159,10 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
   const ledgerText = useLedgerText()
   const systemText = useSystemText()
 
-  const activeProfile = useAppStore((s) => s.activeProfile)
   const uiExperienceMode = useAppStore((s) => s.uiExperienceMode)
   const isSimpleMode = uiExperienceMode !== 'pro'
+  const syncMirrorStatus = useAppStore((s) => s.syncMirrorStatus)
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection)
   const viewScope = useAppStore((s) => s.viewScope)
   const setViewScope = useAppStore((s) => s.setViewScope)
   const groupScopeKey = useAppStore((s) => s.groupScopeKey)
@@ -173,8 +183,6 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
   const loadBenchmarkPulse = useAppStore((s) => s.loadBenchmarkPulse)
   const openMarketIntelTab = useAppStore((s) => s.openMarketIntelTab)
   const setFocusGlobalIndexCode = useAppStore((s) => s.setFocusGlobalIndexCode)
-  const switchProfile = useAppStore((s) => s.switchProfile)
-  const resetDemoProfile = useAppStore((s) => s.resetDemoProfile)
   const lockApp = useAppStore((s) => s.lockApp)
   const openModal = useAppStore((s) => s.openModal)
   const isWindowMaximized = useAppStore((s) => s.isWindowMaximized)
@@ -348,52 +356,42 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
           </div>
         ) : null}
 
-        {!minimal && activeProfile === 'demo' ? (
-          <div
-            role="region"
-            aria-label={t('demo.status')}
-            data-testid="demo-profile-banner"
-            className="app-no-drag flex h-6 shrink-0 items-center gap-1.5 rounded-full border pr-1 pl-2 text-[11px]"
+        {!minimal ? (
+          <button
+            type="button"
+            data-testid="titlebar-sync-badge"
+            onClick={() => openSettingsSection('sync')}
+            title={
+              locale === 'zh-CN'
+                ? '查看多端同步状态与设备管理'
+                : 'View multi-device sync status & paired devices'
+            }
+            className="app-no-drag hidden h-6 shrink-0 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium transition-colors hover:bg-[var(--bg-hover)] sm:inline-flex"
             style={{
               backgroundColor: 'var(--bg-subtle)',
               borderColor: 'var(--border-hairline)',
               color: 'var(--ink-secondary)'
             }}
-            title={t('demo.detail')}
           >
-            <span
-              aria-hidden="true"
-              className="h-1.5 w-1.5 shrink-0 rounded-full"
-              style={{ backgroundColor: 'var(--accent)' }}
-            />
-            <span className="font-medium whitespace-nowrap" style={{ color: 'var(--ink-secondary)' }}>
-              {t('demo.badgeShort', { defaultValue: 'Demo' })}
+            {syncMirrorStatus?.settings.enabled ? (
+              <Cloud size={11.5} strokeWidth={1.85} style={{ color: 'var(--status-ok)' }} />
+            ) : (
+              <CloudOff size={11.5} strokeWidth={1.85} style={{ color: 'var(--ink-muted)' }} />
+            )}
+            <span className="whitespace-nowrap">
+              {syncMirrorStatus?.settings.enabled
+                ? syncMirrorStatus.remoteStatus === 'conflict'
+                  ? locale === 'zh-CN'
+                    ? '需核对冲突'
+                    : 'Review Conflicts'
+                  : locale === 'zh-CN'
+                    ? '已连接同步'
+                    : 'Synced'
+                : locale === 'zh-CN'
+                  ? '仅本机离线'
+                  : 'Local Offline'}
             </span>
-            <button
-              type="button"
-              data-testid="demo-leave-btn"
-              onClick={() => void switchProfile('real')}
-              title={t('demo.leave')}
-              className="rounded-full border px-1.5 py-0.5 text-[10.5px] font-medium whitespace-nowrap transition-colors hover:bg-[var(--bg-hover)]"
-              style={{
-                backgroundColor: 'var(--bg-surface)',
-                borderColor: 'var(--border-hairline)',
-                color: 'var(--ink-primary)'
-              }}
-            >
-              {t('demo.leaveShort', { defaultValue: 'Personal' })}
-            </button>
-            <button
-              type="button"
-              onClick={() => void resetDemoProfile()}
-              aria-label={t('demo.reset')}
-              title={t('demo.reset')}
-              className="flex h-4 w-4 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-hover)]"
-              style={{ color: 'var(--ink-muted)' }}
-            >
-              <RotateCcw size={10.5} strokeWidth={1.85} />
-            </button>
-          </div>
+          </button>
         ) : null}
       </div>
 

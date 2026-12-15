@@ -1675,27 +1675,27 @@ describe('useAppStore security & sessionEpoch closure (Review Focus #5)', () => 
       }
     })
 
-    const pSwitch1 = store1.getState().switchProfile('demo')
-    const demoBootstrap2 = makeBootstrap('demo', 2, 'USD', 1)
+    const pSwitch1 = store1.getState().switchProfile('real')
+    const nextRealBootstrap2 = makeBootstrap('real', 2, 'USD', 1)
     // Broadcast arrives FIRST!
     store1.getState().handleDbHealthChanged({
-      profile: 'demo',
+      profile: 'real',
       ledgerGeneration: 2,
-      dbHealth: demoBootstrap2.dbHealth
+      dbHealth: nextRealBootstrap2.dbHealth
     })
     // Now IPC reply arrives!
-    deferredSwitch1.resolve({ ok: true, data: demoBootstrap2 })
+    deferredSwitch1.resolve({ ok: true, data: nextRealBootstrap2 })
     await pSwitch1
 
     const s1 = store1.getState()
-    expect(s1.activeProfile).toBe('demo')
+    expect(s1.activeProfile).toBe('real')
     expect(s1.ledgerGeneration).toBe(2)
     expect(s1.settings).not.toBeNull()
     expect(s1.settings?.displayCurrency).toBe('USD')
     expect(s1.displayCurrency).toBe('USD')
     expect(s1.overview).toEqual(SAMPLE_OVERVIEW)
     expect(setClientContextMock1).toHaveBeenLastCalledWith({
-      expectedProfile: 'demo',
+      expectedProfile: 'real',
       expectedGeneration: 2
     })
 
@@ -1721,17 +1721,17 @@ describe('useAppStore security & sessionEpoch closure (Review Focus #5)', () => 
       }
     })
 
-    const pSwitch2 = store2.getState().switchProfile('demo')
-    deferredSwitch2.resolve({ ok: true, data: demoBootstrap2 })
+    const pSwitch2 = store2.getState().switchProfile('real')
+    deferredSwitch2.resolve({ ok: true, data: nextRealBootstrap2 })
     await pSwitch2
     // Late matching broadcast arrives AFTER reply
     store2.getState().handleDbHealthChanged({
-      profile: 'demo',
+      profile: 'real',
       ledgerGeneration: 2,
-      dbHealth: demoBootstrap2.dbHealth
+      dbHealth: nextRealBootstrap2.dbHealth
     })
     const s2 = store2.getState()
-    expect(s2.activeProfile).toBe('demo')
+    expect(s2.activeProfile).toBe('real')
     expect(s2.ledgerGeneration).toBe(2)
     expect(s2.settings?.displayCurrency).toBe('USD')
     expect(s2.displayCurrency).toBe('USD')

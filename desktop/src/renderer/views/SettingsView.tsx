@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from 'react'
 import {
   AppWindow,
   Archive,
-  ArrowRightLeft,
   Bot,
   Check,
   CheckCircle2,
@@ -27,7 +26,6 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  RotateCcw,
   ShieldAlert,
   ShieldCheck,
   Sliders,
@@ -70,7 +68,7 @@ import { Dialog } from '../components/common/Dialog'
 import { MaskedValue } from '../components/common/MaskedValue'
 import { BrokerSyncSection } from '../components/settings/BrokerSyncSection'
 import { DataCapabilityCenterSection } from '../components/settings/DataCapabilityCenterSection'
-import { SyncMirrorSection } from '../components/settings/SyncMirrorSection'
+import { SyncCenterSection } from '../components/settings/SyncCenterSection'
 import { V5SettingsSections } from '../components/settings/V5SettingsSections'
 import { V7SettingsSections } from '../components/v7/V7SettingsSections'
 import type { AccentPresetId, AdvancedModuleKey } from '../stores/slices/sharedTypes'
@@ -206,7 +204,6 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   const lastSqliteMaintenance = useAppStore((s) => s.lastSqliteMaintenance)
   const runningSqliteMaintenance = useAppStore((s) => s.runningSqliteMaintenance)
   const runSqliteMaintenance = useAppStore((s) => s.runSqliteMaintenance)
-  const activeProfile = useAppStore((s) => s.activeProfile)
   const displayCurrency = useAppStore((s) => s.displayCurrency)
   const themeMode = useAppStore((s) => s.themeMode)
   const accentPreset = useAppStore((s) => s.accentPreset)
@@ -230,8 +227,6 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   const setColorConvention = useAppStore((s) => s.setColorConvention)
   const exportPortableDataBundle = useAppStore((s) => s.exportPortableDataBundle)
   const exportingPortableZip = useAppStore((s) => s.exportingPortableZip)
-  const switchProfile = useAppStore((s) => s.switchProfile)
-  const resetDemoProfile = useAppStore((s) => s.resetDemoProfile)
   const lockApp = useAppStore((s) => s.lockApp)
   const openModal = useAppStore((s) => s.openModal)
   const setExportPreviewMarkdown = useAppStore((s) => s.setExportPreviewMarkdown)
@@ -263,7 +258,17 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   const localeState = useAppStore((s) => s.localeState)
   const setLocale = useAppStore((s) => s.setLocale)
   const [changingLanguage, setChangingLanguage] = useState(false)
-  const [resettingDemo, setResettingDemo] = useState(false)
+  const [valuationTimezone, setValuationTimezone] = useState<string>(() => {
+    try {
+      return (
+        window.localStorage.getItem('gildstep.valuationTimezone') ||
+        Intl.DateTimeFormat().resolvedOptions().timeZone ||
+        'Asia/Shanghai'
+      )
+    } catch {
+      return 'Asia/Shanghai'
+    }
+  })
 
   const changeLanguage = async (preference: LocalePreference) => {
     if (changingLanguage || preference === localeState.preference) return
@@ -278,14 +283,20 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
     }
   }
 
-  const resetDemoInCurrentLanguage = async () => {
-    if (changingLanguage || resettingDemo) return
-    setResettingDemo(true)
+  const handleValuationTimezoneChange = (tz: string) => {
+    setValuationTimezone(tz)
     try {
-      await resetDemoProfile()
-    } finally {
-      setResettingDemo(false)
+      window.localStorage.setItem('gildstep.valuationTimezone', tz)
+    } catch {
+      // ignore storage errors
     }
+    pushToast({
+      tone: 'ok',
+      title:
+        localeState.resolvedLocale === 'en'
+          ? `Valuation timezone updated to ${tz}`
+          : `估值统计时区已更新为 ${tz}`
+    })
   }
   useEffect(() => {
     setPinError(null)
@@ -1242,7 +1253,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
           aria-labelledby="language-title"
           className="fv-select min-w-48"
           value={localeState.preference}
-          disabled={changingLanguage || resettingDemo}
+          disabled={changingLanguage}
           onChange={(event) => void changeLanguage(event.target.value as LocalePreference)}
         >
           <option value="system">{t('system')}</option>
@@ -1273,48 +1284,75 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
         </div>
 
         <div className="divide-y px-4" style={{ borderColor: 'var(--border-hairline)' }}>
-          {/* Beginner Simple Mode vs Pro Institutional Mode */}
-          <div className="flex flex-wrap items-center justify-between gap-3 py-3.5">
-            <div>
-              <div className="text-[13px] font-medium" style={{ color: 'var(--ink-primary)' }}>
-                {t('appearance.experienceHeading', {
-                  defaultValue: 'Interface Terminology & Experience Mode'
-                })}
+          {/* Everyday Mode vs Collapsible Pro Mode Master Toggle (Default OFF) */}
+          <div className="space-y-3 py-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  <span>
+                    {localeState.resolvedLocale === 'en'
+                      ? 'Pro Mode (Institutional & Power Tools)'
+                      : '专业模式（高级量化、投研与开发者工具）'}
+                  </span>
+                  <Badge tone={uiExperienceMode === 'pro' ? 'accent' : 'neutral'}>
+                    {uiExperienceMode === 'pro'
+                      ? localeState.resolvedLocale === 'en'
+                        ? 'ON'
+                        : '已开启'
+                      : localeState.resolvedLocale === 'en'
+                        ? 'OFF (Everyday Default)'
+                        : '默认关闭（日常精简）'}
+                  </Badge>
+                </div>
+                <div className="mt-0.5 text-[11.5px] leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
+                  {localeState.resolvedLocale === 'en'
+                    ? 'When OFF, keeps navigation to 5 everyday tabs and folds Rebalance Lab, 22 quant strategies, 180d K-line AI sniper points, multi-model research, 46-tool local MCP, IBKR/Schwab APIs, Market Intel, and Short-Term/Paper Trading (paper.db). Toggle ON anytime for 100% capability.'
+                    : '默认关闭时保持“总览 · 持仓 · 流水 · 收益 · 计划”5 项极简导航，并自动收纳再平衡实验室、22 项量化策略与共振评分、180日 K 线 AI 狙击点、多模型研报仲裁、46 工具本地 MCP、IBKR/Schwab 券商接口、市场情报及短线模拟盘（独立 paper.db）；开启后 100% 恢复全部专业能力。'}
+                </div>
               </div>
-              <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                {t('appearance.experienceHint', {
-                  defaultValue:
-                    'Simple mode uses plain everyday labels with hover tips; Pro mode displays full institutional terminology.'
-                })}
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="flex cursor-pointer items-center gap-2 rounded-[8px] border px-3 py-1.5 text-[12px] font-medium" style={{ borderColor: uiExperienceMode === 'pro' ? 'var(--accent-border)' : 'var(--border-hairline)', backgroundColor: uiExperienceMode === 'pro' ? 'var(--accent-soft)' : 'var(--bg-subtle)', color: 'var(--ink-primary)' }}>
+                  <input
+                    type="checkbox"
+                    data-testid="pro-mode-master-toggle"
+                    checked={uiExperienceMode === 'pro'}
+                    onChange={(e) => setUiExperienceMode(e.target.checked ? 'pro' : 'simple')}
+                    className="h-4 w-4 accent-[var(--accent)]"
+                  />
+                  <span>
+                    {localeState.resolvedLocale === 'en' ? 'Enable Pro Mode' : '开启专业模式'}
+                  </span>
+                </label>
+
+                <div
+                  role="group"
+                  aria-label={t('appearance.experienceHeading', {
+                    defaultValue: 'Interface Terminology & Experience Mode'
+                  })}
+                  className="fv-segmented"
+                >
+                  <button
+                    type="button"
+                    data-testid="experience-mode-simple"
+                    aria-pressed={uiExperienceMode !== 'pro'}
+                    data-active={uiExperienceMode !== 'pro' ? 'true' : undefined}
+                    onClick={() => setUiExperienceMode('simple')}
+                    className="fv-segmented-btn"
+                  >
+                    {t('appearance.experienceSimple', { defaultValue: 'Simple (Beginner)' })}
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="experience-mode-pro"
+                    aria-pressed={uiExperienceMode === 'pro'}
+                    data-active={uiExperienceMode === 'pro' ? 'true' : undefined}
+                    onClick={() => setUiExperienceMode('pro')}
+                    className="fv-segmented-btn"
+                  >
+                    {t('appearance.experiencePro', { defaultValue: 'Pro (Institutional)' })}
+                  </button>
+                </div>
               </div>
-            </div>
-            <div
-              role="group"
-              aria-label={t('appearance.experienceHeading', {
-                defaultValue: 'Interface Terminology & Experience Mode'
-              })}
-              className="fv-segmented"
-            >
-              <button
-                type="button"
-                data-testid="experience-mode-simple"
-                aria-pressed={uiExperienceMode !== 'pro'}
-                data-active={uiExperienceMode !== 'pro' ? 'true' : undefined}
-                onClick={() => setUiExperienceMode('simple')}
-                className="fv-segmented-btn"
-              >
-                {t('appearance.experienceSimple', { defaultValue: 'Simple (Beginner)' })}
-              </button>
-              <button
-                type="button"
-                data-testid="experience-mode-pro"
-                aria-pressed={uiExperienceMode === 'pro'}
-                data-active={uiExperienceMode === 'pro' ? 'true' : undefined}
-                onClick={() => setUiExperienceMode('pro')}
-                className="fv-segmented-btn"
-              >
-                {t('appearance.experiencePro', { defaultValue: 'Pro (Institutional)' })}
-              </button>
             </div>
           </div>
 
@@ -1654,19 +1692,21 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             hidden={!showLedger}
             className={showLedger ? 'order-2 flex flex-col gap-4' : 'hidden'}
           >
-      {/* Active Ledger Profile & Demo Isolation */}
+      {/* Local Personal Ledger Status & Valuation Timezone (Zero-Demo Production Ledger) */}
       <section className="fv-panel overflow-hidden">
         <div
           className="flex items-center gap-2 border-b px-4 py-3"
           style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-chrome)' }}
         >
-          <ArrowRightLeft size={15} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
+          <ShieldCheck size={15} strokeWidth={1.8} style={{ color: 'var(--accent)' }} />
           <h2 className="m-0 text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-            {t('ledger.profileTitle', { defaultValue: 'Ledger Profile & Demo Isolation' })}
+            {localeState.resolvedLocale === 'en'
+              ? 'Personal Local Ledger & Valuation Timezone'
+              : '个人本地账本与估值时区'}
           </h2>
         </div>
 
-        <div className="p-4">
+        <div className="space-y-3 p-4">
           <div
             className="flex flex-wrap items-center justify-between gap-3 rounded-[6px] border p-3"
             style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
@@ -1674,30 +1714,39 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             <div>
               <div className="flex items-center gap-2 text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
                 <span>{t('data.active')}</span>
-                <span data-testid="profile-active-badge" data-profile={activeProfile}>
-                  <Badge tone={activeProfile === 'demo' ? 'warn' : 'ok'}>
-                    {activeProfile === 'demo' ? t('data.demo') : t('data.real')}
-                  </Badge>
+                <span data-testid="profile-active-badge" data-profile="real">
+                  <Badge tone="ok">{t('data.real')}</Badge>
                 </span>
               </div>
               <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                {t('data.isolation')}
+                {localeState.resolvedLocale === 'en'
+                  ? '100% local SQLite storage with automatic daily & pre-change safety backups. No sample or cloud-hosted ledger.'
+                  : '100% 本地真实账本存储，支持每日、升级前与批量导入前自动安全备份，绝不包含演示数据。'}
               </div>
             </div>
+
             <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                data-testid="profile-switch-btn"
-                onClick={() => void switchProfile(activeProfile === 'demo' ? 'real' : 'demo')}
-                className="fv-btn fv-btn-primary"
+              <label
+                htmlFor="settings-valuation-timezone"
+                className="text-[12px] font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
               >
-                <ArrowRightLeft size={13} strokeWidth={1.85} />
-                <span>{activeProfile === 'demo' ? t('data.personal') : t('data.try')}</span>
-              </button>
-              <button type="button" disabled={changingLanguage || resettingDemo} onClick={() => void resetDemoInCurrentLanguage()} className="fv-btn">
-                <RotateCcw size={13} strokeWidth={1.75} />
-                <span>{t('data.reset')}</span>
-              </button>
+                {localeState.resolvedLocale === 'en' ? 'Valuation Timezone' : '估值统计时区'}
+              </label>
+              <select
+                id="settings-valuation-timezone"
+                data-testid="settings-valuation-timezone-select"
+                value={valuationTimezone}
+                onChange={(e) => handleValuationTimezoneChange(e.target.value)}
+                className="fv-select"
+              >
+                <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
+                <option value="Asia/Hong_Kong">Asia/Hong_Kong (UTC+8)</option>
+                <option value="Asia/Tokyo">Asia/Tokyo (UTC+9)</option>
+                <option value="America/New_York">America/New_York (ET)</option>
+                <option value="Europe/London">Europe/London (UK)</option>
+                <option value="UTC">UTC</option>
+              </select>
             </div>
           </div>
         </div>
@@ -2247,8 +2296,36 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             hidden={!showSync}
             className={showSync ? 'order-4 flex flex-col gap-4' : 'hidden'}
           >
-            <SyncMirrorSection />
-            <BrokerSyncSection />
+            <SyncCenterSection />
+            {uiExperienceMode === 'pro' ? (
+              <BrokerSyncSection />
+            ) : (
+              <section
+                data-testid="broker-sync-pro-folded-card"
+                className="fv-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+              >
+                <div>
+                  <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                    {localeState.resolvedLocale === 'en'
+                      ? 'IBKR / Schwab Broker API Connectors (Pro Mode)'
+                      : 'IBKR / Schwab 券商 API 直连（专业模式）'}
+                  </div>
+                  <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                    {localeState.resolvedLocale === 'en'
+                      ? 'Folded in Everyday Mode to keep sync simple. Enable Pro Mode to configure broker APIs.'
+                      : '日常模式下已收纳以保持简洁；开启「专业模式」后即可使用 IBKR、Schwab 等券商直连同步。'}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  data-testid="enable-pro-from-broker-btn"
+                  onClick={() => setUiExperienceMode('pro')}
+                  className="fv-btn !h-7 !text-[12px]"
+                >
+                  {localeState.resolvedLocale === 'en' ? 'Enable Pro Mode' : '开启专业模式'}
+                </button>
+              </section>
+            )}
           </div>
           ) : null}
 
@@ -2413,7 +2490,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                 : t('sqliteMaintenance.dbAttentionBadge', { defaultValue: 'Check Required' })}
             </Badge>
             <Badge tone="neutral">
-              {activeProfile === 'demo' ? t('data.demo') : t('data.real')}
+              {t('data.real')}
             </Badge>
           </div>
           <button
@@ -3085,14 +3162,51 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
           </div>
           ) : null}
 
-          {/* Group 5: Local AI, MCP & Updates (1. MCP Control Center -> 2. App Updater -> 3. Collapsed OCR) */}
+          {/* Group 5: Local AI, Developer MCP & Updates */}
           {showAgent || isServerRender ? (
           <div
             data-testid="settings-group-agent"
             hidden={!showAgent}
             className={showAgent ? 'order-5 flex flex-col gap-4' : 'hidden'}
           >
-      <V5SettingsSections sections={['mcp']} />
+      {uiExperienceMode === 'pro' ? (
+        <div data-testid="developer-mcp-pro-panel" className="space-y-2">
+          <div className="flex items-center justify-between px-1 text-[11.5px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            <span>
+              {localeState.resolvedLocale === 'en'
+                ? 'Developer Settings · 46-Tool Local MCP Server (Scoped Permissions & Activity Log)'
+                : '开发者设置 · 46 工具本地 MCP 服务（分域权限开关与调用活动日志）'}
+            </span>
+          </div>
+          <V5SettingsSections sections={['mcp']} />
+        </div>
+      ) : (
+        <section
+          data-testid="developer-mcp-folded-card"
+          className="fv-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+        >
+          <div>
+            <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {localeState.resolvedLocale === 'en'
+                ? 'Developer Settings · 46-Tool Local MCP (Pro Mode)'
+                : '开发者设置 · 46 工具本地 MCP 接口（专业模式）'}
+            </div>
+            <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+              {localeState.resolvedLocale === 'en'
+                ? 'Local MCP server, scoped tool toggles, and audit activity log are cleanly folded until you enable Pro Mode.'
+                : '默认收纳在专业模式中，开启后即可使用分域开关、只读/读写审批与活动日志。'}
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="enable-pro-from-mcp-btn"
+            onClick={() => setUiExperienceMode('pro')}
+            className="fv-btn !h-7 !text-[12px]"
+          >
+            {localeState.resolvedLocale === 'en' ? 'Enable Pro Mode' : '开启专业模式'}
+          </button>
+        </section>
+      )}
       {/* App Updater: Startup Check, SHA-256 Verified Download & Pre-Upgrade Hot Backup */}
       <section
         id="app-updater-section"

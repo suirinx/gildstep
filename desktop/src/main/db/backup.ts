@@ -654,6 +654,7 @@ export function quarantineDatabaseFiles(
     prefix?: string
     now?: Date
     profile?: ProfileId
+    extraFiles?: readonly string[]
     diagnostics?: Record<string, unknown>
   }
 ): QuarantineResult {
@@ -669,15 +670,18 @@ export function quarantineDatabaseFiles(
 
   const resolvedProfile = options?.profile ?? inferProfileFromDbPath(dbPath)
   const companions = getSqliteCompanionPaths(dbPath)
-  const allPossible = [
-    companions.main,
-    companions.wal,
-    companions.shm,
-    companions.journal,
-    getRestoreMarkerPath(dbPath),
-    getRestoreCandidatePath(dbPath),
-    ...listRestoreOpDirsForDb(dbPath, resolvedProfile)
-  ]
+  const allPossible = Array.from(
+    new Set([
+      companions.main,
+      companions.wal,
+      companions.shm,
+      companions.journal,
+      getRestoreMarkerPath(dbPath),
+      getRestoreCandidatePath(dbPath),
+      ...listRestoreOpDirsForDb(dbPath, resolvedProfile),
+      ...(options?.extraFiles ?? [])
+    ])
+  )
   const copiedFiles: string[] = []
   const fileSizes: Record<string, number> = {}
 
@@ -957,7 +961,7 @@ export function verifyCandidateDatabase(
     }
 
     const requiredTables =
-      schemaVersion !== null && schemaVersion >= 11
+      schemaVersion === CURRENT_SCHEMA_VERSION || (schemaVersion !== null && schemaVersion >= 11)
         ? SCHEMA_V11_TABLES
         : schemaVersion !== null && schemaVersion >= 10
         ? SCHEMA_V10_TABLES
@@ -1138,24 +1142,32 @@ export function verifyCandidateDatabase(
       }
 
       // 5b. Foreign key declarations present on critical child tables
+      // In Gildstep v1.0.0 (CURRENT_SCHEMA_VERSION = 1), the consolidated v1 schema includes
+      // all tables (research_messages, sip_plans, ai_copilot_messages, etc.), so validate FKs
+      // on every critical child table present in the database.
+      const v1ConsolidatedOptionalFkTables = [
+        'price_observations',
+        'benchmark_points',
+        'income_announcements',
+        'taxonomy_nodes',
+        'asset_taxonomy_assignments',
+        'intel_items_cache',
+        'decision_signals',
+        'decision_signal_outcomes',
+        'research_memory_entries',
+        'research_messages',
+        'sip_plans',
+        'ai_copilot_messages'
+      ]
       const effectiveFkTables: readonly string[] =
         schemaVersion !== null && schemaVersion >= 11
-          ? [
-              ...REQUIRED_FK_TABLES,
-              'price_observations',
-              'benchmark_points',
-              'income_announcements',
-              'taxonomy_nodes',
-              'asset_taxonomy_assignments',
-              'intel_items_cache',
-              'decision_signals',
-              'decision_signal_outcomes',
-              'research_memory_entries',
-              'research_messages',
-              'sip_plans',
-              'ai_copilot_messages'
-            ]
-          : schemaVersion !== null && schemaVersion >= 10
+          ? [...REQUIRED_FK_TABLES, ...v1ConsolidatedOptionalFkTables]
+          : schemaVersion === CURRENT_SCHEMA_VERSION
+            ? [
+                ...REQUIRED_FK_TABLES,
+                ...v1ConsolidatedOptionalFkTables.filter((t) => existingTables.has(t))
+              ]
+            : schemaVersion !== null && schemaVersion >= 10
           ? [
               ...REQUIRED_FK_TABLES,
               'price_observations',
@@ -1954,8 +1966,8 @@ export async function exportEncryptedBackup(
     plainStagingDir = ownedTempPlainDir
   }
 
-  const stagingDbPath = path.join(plainStagingDir, `hfexp-${crypto.randomUUID()}.db`)
-  const stagedCipherPath = path.join(plainStagingDir, `hfexp-${crypto.randomUUID()}.gsbackup.stage`)
+  const stagingDbPath = path.join(plainStagingDir, `gsexp-${crypto.randomUUID()}.db`)
+  const stagedCipherPath = path.join(plainStagingDir, `gsexp-${crypto.randomUUID()}.gsbackup.stage`)
   let derivedKey: Buffer | null = null
 
   try {
@@ -3172,13 +3184,107 @@ function computeDirectorySizeBytes(dirPath: string): number {
   return total
 }
 
+export type AutoBackupTriggerReason =
+  | 'daily'
+  | 'pre_db_upgrade'
+  | 'pre_batch_import'
+  | 'pre_large_historical_recalc'
+
+export interface TriggeredAutoBackupOptions {
+  /** When configured, writes passphrase-encrypted `.gsbackup`; otherwise writes verified app-private SQLite `.db` snapshot. */
+  recoveryPassphrase?: string | null
+  now?: Date
+  maxKeep?: number
+}
+
+export interface TriggeredAutoBackupEntry extends BackupFileEntry {
+  trigger: AutoBackupTriggerReason
+  format: 'sqlite' | 'gsbackup'
+}
+
+/**
+ * Executes one of the 4 automatic local backup triggers (Spec §6.5):
+ * 1. `daily` — daily automatic local snapshot
+ * 2. `pre_db_upgrade` — before database schema or app upgrade
+ * 3. `pre_batch_import` — before CSV / broker batch import commit
+ * 4. `pre_large_historical_recalc` — before bulk historical recalculation or backfill calibration
+ *
+ * Uses verified app-private SQLite snapshots before a Recovery Passphrase is configured,
+ * and upgrades automatically to passphrase-encrypted `.gsbackup` archives once configured.
+ */
+export async function createTriggeredAutoBackup(
+  engine: SqliteEngine,
+  paths: FolioStoragePaths,
+  trigger: AutoBackupTriggerReason,
+  options: TriggeredAutoBackupOptions = {}
+): Promise<TriggeredAutoBackupEntry> {
+  const now = options.now ?? new Date()
+  const maxKeep = Math.max(1, options.maxKeep ?? DEFAULT_MAX_AUTO_BACKUPS)
+  const isUpgrade = trigger === 'pre_db_upgrade'
+  const targetDir = isUpgrade ? paths.preMigrationBackupsDir : paths.autoBackupsDir
+  const category: 'auto' | 'pre_migration' = isUpgrade ? 'pre_migration' : 'auto'
+  const prefix = isUpgrade ? 'pre-db-upgrade' : `auto-${trigger}`
+  const passphrase =
+    typeof options.recoveryPassphrase === 'string' && options.recoveryPassphrase.trim().length >= 6
+      ? options.recoveryPassphrase
+      : null
+
+  fs.mkdirSync(targetDir, { recursive: true })
+
+  if (passphrase) {
+    const fileName = allocateMonotonicName(targetDir, prefix, '.gsbackup', now)
+    const finalPath = path.join(targetDir, fileName)
+    const exported = await exportEncryptedBackup(engine, finalPath, passphrase, {
+      profile: 'real',
+      paths,
+      now
+    })
+
+    if (category === 'auto') {
+      const matching = fs
+        .readdirSync(targetDir)
+        .filter((f) => f.startsWith(`${prefix}-`) && f.endsWith('.gsbackup'))
+        .sort()
+      const excess = matching.length - maxKeep
+      for (let i = 0; i < excess; i += 1) {
+        removeFileQuietly(path.join(targetDir, matching[i]))
+      }
+    }
+
+    return {
+      fileName,
+      fullPath: exported.filePath,
+      category,
+      createdAt: now.toISOString(),
+      sizeBytes: exported.sizeBytes,
+      trigger,
+      format: 'gsbackup'
+    }
+  }
+
+  const sqliteEntry = createVerifiedBackupSync(engine, targetDir, category, {
+    prefixOverride: prefix,
+    maxAutoBackups: maxKeep,
+    expectedProfile: 'real',
+    now
+  })
+  return {
+    ...sqliteEntry,
+    trigger,
+    format: 'sqlite'
+  }
+}
+
 export function listBackups(paths: FolioStoragePaths, profile: ProfileId): BackupFileEntry[] {
   const entries: BackupFileEntry[] = []
+
+  const isBackupFile = (name: string): boolean =>
+    !name.startsWith('.') && (name.endsWith('.db') || name.endsWith('.gsbackup'))
 
   const autoDir = getProfileAutoBackupDir(paths, profile)
   if (fs.existsSync(autoDir)) {
     for (const fileName of fs.readdirSync(autoDir)) {
-      if (fileName.startsWith('.') || !fileName.endsWith('.db')) continue
+      if (!isBackupFile(fileName)) continue
       const fullPath = path.join(autoDir, fileName)
       const stat = fs.statSync(fullPath)
       if (!stat.isFile()) continue
@@ -3194,7 +3300,7 @@ export function listBackups(paths: FolioStoragePaths, profile: ProfileId): Backu
 
   if (profile === 'real' && fs.existsSync(paths.preMigrationBackupsDir)) {
     for (const fileName of fs.readdirSync(paths.preMigrationBackupsDir)) {
-      if (fileName.startsWith('.') || !fileName.endsWith('.db')) continue
+      if (!isBackupFile(fileName)) continue
       const fullPath = path.join(paths.preMigrationBackupsDir, fileName)
       const stat = fs.statSync(fullPath)
       if (!stat.isFile()) continue

@@ -25,9 +25,9 @@ import { generateQrMatrix } from '../../src/shared/engine/qrMatrix'
 import { setRendererLocale } from '../../src/renderer/i18n'
 import { useAppStore } from '../../src/renderer/stores/useAppStore'
 import {
-  WelcomeOnboardingModal,
-  shouldShowWelcomeOnboarding
-} from '../../src/renderer/components/v194/WelcomeOnboardingModal'
+  OnboardingWizard,
+  shouldShowOnboardingWizard
+} from '../../src/renderer/components/onboarding/OnboardingWizard'
 import { AccountModal } from '../../src/renderer/components/modals/AccountModal'
 import { HoldingsView } from '../../src/renderer/views/HoldingsView'
 import { TransferReviewModal } from '../../src/renderer/components/v195/TransferReviewModal'
@@ -473,43 +473,46 @@ afterEach(() => {
 })
 
 describe('Gildstep v1.9.5 Complete UI Craft & Wiring', () => {
-  it('1. WelcomeOnboardingModal & AccountModal render dual tracking mode comparison cards cleanly without blocking E2E', () => {
+  it('1. OnboardingWizard & AccountModal render real 3-way tracking mode cards cleanly without blocking E2E', () => {
     expect(
-      shouldShowWelcomeOnboarding({
-        activeProfile: 'demo',
-        unlocked: true,
-        bootstrapped: true
+      shouldShowOnboardingWizard({
+        bootstrapped: true,
+        isLocked: false,
+        dbHealthy: true,
+        accountCount: 1,
+        assetCount: 0,
+        dismissed: false
       })
     ).toBe(false)
 
     setLocale('en')
     applyStoreState({
-      activeProfile: 'demo',
+      activeProfile: 'real',
       bootstrapped: true,
       security: UNLOCKED_SEC,
-      groups: makeGroups(false)
+      groups: makeGroups(false),
+      accounts: []
     })
 
-    const welcomeHtml = renderToStaticMarkup(
-      React.createElement(WelcomeOnboardingModal, { forceOpen: true })
+    const wizardHtml = renderToStaticMarkup(
+      React.createElement(OnboardingWizard, { forceOpen: true, initialStep: 3 })
     )
-    expect(welcomeHtml).toContain('data-testid="tracking-mode-comparison-cards"')
-    expect(welcomeHtml).toContain('data-tracking-mode="HOLDINGS_SNAPSHOT"')
-    expect(welcomeHtml).toContain('data-tracking-mode="TRANSACTIONS"')
-    expect(welcomeHtml).toContain('Simple Holdings Snapshot')
-    expect(welcomeHtml).toContain('Full Transactions')
-    expect(welcomeHtml).toContain('mix both modes freely')
-    expect(welcomeHtml).not.toMatch(HAN_RE)
-    expect(welcomeHtml).not.toMatch(EMOJI_RE)
-    expect(welcomeHtml).not.toMatch(UNRESOLVED_SLOT_RE)
+    expect(wizardHtml).toContain('data-testid="tracking-mode-cards"')
+    expect(wizardHtml).toContain('data-testid="tracking-mode-card-balance_only"')
+    expect(wizardHtml).toContain('data-testid="tracking-mode-card-holdings_snapshot"')
+    expect(wizardHtml).toContain('data-testid="tracking-mode-card-transactions_full"')
+    expect(wizardHtml).not.toMatch(HAN_RE)
+    expect(wizardHtml).not.toMatch(EMOJI_RE)
+    expect(wizardHtml).not.toMatch(UNRESOLVED_SLOT_RE)
 
     const accountHtml = renderToStaticMarkup(
       React.createElement(AccountModal, { open: true, onClose: () => {} })
     )
     expect(accountHtml).toContain('data-testid="account-modal-form"')
-    expect(accountHtml).toContain('data-testid="tracking-mode-comparison-cards"')
-    expect(accountHtml).toContain('data-tracking-mode="HOLDINGS_SNAPSHOT"')
-    expect(accountHtml).toContain('data-tracking-mode="TRANSACTIONS"')
+    expect(accountHtml).toContain('data-testid="tracking-mode-cards"')
+    expect(accountHtml).toContain('data-testid="tracking-mode-card-balance_only"')
+    expect(accountHtml).toContain('data-testid="tracking-mode-card-holdings_snapshot"')
+    expect(accountHtml).toContain('data-testid="tracking-mode-card-transactions_full"')
     expect(accountHtml).not.toMatch(HAN_RE)
     expect(accountHtml).not.toMatch(EMOJI_RE)
     expect(accountHtml).not.toMatch(UNRESOLVED_SLOT_RE)

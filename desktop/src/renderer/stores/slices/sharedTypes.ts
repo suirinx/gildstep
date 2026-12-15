@@ -382,9 +382,11 @@ export interface TransactionPrefill {
 export type NavViewId =
   | 'overview'
   | 'holdings'
+  | 'journal'
+  | 'returns'
+  | 'plan'
   | 'rebalance'
   | 'obligations'
-  | 'journal'
   | 'alerts'
   | 'intel'
   | 'short_term'
@@ -435,6 +437,7 @@ export type SettingsInitialSectionId =
   | 'ledger'
   | 'security'
   | 'sync'
+  | 'developer'
   | 'data'
 
 export type MarketIntelTabId = 'decision' | 'quant' | 'breadth' | 'news' | 'kol' | 'share'
@@ -642,6 +645,9 @@ export type ActiveModalType =
   | 'share_card'
   | 'transfer_review'
   | 'health_center'
+  | 'conflict_center'
+  | 'tailscale_pairing'
+  | 'gdrive_byo'
   | null
 
 export type ToastTone = 'ok' | 'info' | 'warn' | 'danger'
@@ -2005,7 +2011,7 @@ export function createInitialAppState(): AppStoreState {
     bootstrapped: false,
     bootstrapping: false,
     bootstrapError: null,
-    appVersion: '0.7.0',
+    appVersion: '1.0.0',
     activeProfile: 'real',
     ledgerGeneration: 0,
     snapshotRevision: 0,

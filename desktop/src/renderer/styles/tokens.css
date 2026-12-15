@@ -39,8 +39,8 @@
   src: url('../assets/fonts/ibm-plex-mono-latin-500-normal.woff2') format('woff2');
 }
 
-/* Semantic Design Tokens — Gildstep v1.8.0 ("Signature Brass & Sage") */
-/* Signature Dark / Light + N1 Brass Default + N2/K1/K2 Accent Presets + Orthogonal PnL */
+/* Semantic Design Tokens — 星阶 · Gildstep v1.0.0 (K2 Charcoal-Champagne & Warm Ivory) */
+/* Signature K2 Dark (#121718 / #D6B872 / #75B89A) + Warm Ivory Light + Accent Presets + Orthogonal PnL */
 
 :root,
 :root[data-theme='light'] {
@@ -50,59 +50,59 @@
   --font-sans: 'IBM Plex Sans', 'Inter', 'Noto Sans SC', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', system-ui, -apple-system, sans-serif;
   --font-mono: 'IBM Plex Mono', 'JetBrains Mono', 'Cascadia Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Architectural Neutral Layers (Light) */
-  --bg-canvas: #f8f8f8;
-  --bg-chrome: #f3f3f3;
-  --bg-surface: #fdfdfd;
-  --bg-subtle: #ececec;
-  --bg-hover: #e6e6e6;
-  --bg-active: #dedede;
-  --bg-drawer: #f9f9f9;
+  /* Warm Ivory Architectural Neutral Layers (Light) */
+  --bg-canvas: #f5f2ea;
+  --bg-chrome: #efece3;
+  --bg-surface: #fcfbf8;
+  --bg-subtle: #eae6dc;
+  --bg-hover: #e2ddd2;
+  --bg-active: #d9d3c6;
+  --bg-drawer: #f8f6ef;
 
   /* Structural Hairlines & Top Specular Rim */
-  --border-hairline: #e6e6e6;
-  --border-strong: #d4d4d8;
-  --surface-rim: rgba(255, 255, 255, 0.85);
+  --border-hairline: #e2ddd2;
+  --border-strong: #cfc9bc;
+  --surface-rim: rgba(255, 255, 255, 0.88);
   --border-focus: #85681f;
 
-  /* Accessible Ink Hierarchy (>= 5.6:1 on canvas, surface & subtle) */
-  --ink-primary: #121212;
-  --ink-secondary: #4a4a50;
-  --ink-muted: #5c5c63;
-  --ink-inverse: #ffffff;
+  /* Accessible Ink Hierarchy (>= 5.8:1 on warm ivory canvas, surface & subtle) */
+  --ink-primary: #14191b;
+  --ink-secondary: #41494c;
+  --ink-muted: #545d60;
+  --ink-inverse: #fcfbf8;
 
-  /* Primary Button Fill Tokens (Signature graphite pill, 14.35:1) */
-  --btn-primary-bg: #2a2a2a;
-  --btn-primary-hover: #18181b;
-  --btn-primary-ink: #ffffff;
+  /* Primary Button Fill Tokens (Deep Pine-Charcoal pill, >= 14.2:1) */
+  --btn-primary-bg: #14191b;
+  --btn-primary-hover: #212a2d;
+  --btn-primary-ink: #f5f2ea;
   --btn-danger-hover-bg: #9f2019;
   --btn-danger-hover-ink: #ffffff;
   --danger-ring: rgba(179, 38, 30, 0.32);
 
-  /* Default N1 Brass Accent (>= 5.16:1 on #fdfdfd, >= 4.58:1 on --accent-soft) */
+  /* Default K2 Satin Brass Accent (>= 5.1:1 on #fcfbf8, >= 4.55:1 on --accent-soft) */
   --accent: #85681f;
-  --accent-hover: #6d5417;
-  --accent-soft: rgba(170, 140, 62, 0.12);
-  --accent-border: rgba(170, 140, 62, 0.32);
-  --accent-ring: rgba(170, 140, 62, 0.4);
-  --chart-primary: #aa8c3e;
-  --chart-fill-top: rgba(170, 140, 62, 0.16);
-  --chart-benchmark: #77777c;
+  --accent-hover: #6c5316;
+  --accent-soft: rgba(214, 184, 114, 0.16);
+  --accent-border: rgba(133, 104, 31, 0.34);
+  --accent-ring: rgba(214, 184, 114, 0.44);
+  --chart-primary: #9c7d2e;
+  --chart-fill-top: rgba(214, 184, 114, 0.2);
+  --chart-benchmark: #6c7375;
 
-  /* Harmonious N1 Chart & Treemap Palette (Light) */
-  --chart-series-1: #aa8c3e;
-  --chart-series-2: #8a7545;
-  --chart-series-3: #357941;
-  --chart-series-4: #76736c;
+  /* Harmonious K2 Chart & Treemap Palette (Light) */
+  --chart-series-1: #9c7d2e;
+  --chart-series-2: #7a6b48;
+  --chart-series-3: #2c6b50;
+  --chart-series-4: #6a7070;
   --heatmap-up-bg: #d19a92;
   --heatmap-up-border: #bc7f76;
-  --heatmap-down-bg: #98b3a2;
-  --heatmap-down-border: #7c9b87;
+  --heatmap-down-bg: #94b5a6;
+  --heatmap-down-border: #769c8b;
 
-  /* Orthogonal Semantic Status Colors (Light) */
-  --status-ok: #357941;
-  --status-ok-soft: #e8f2eb;
-  --status-ok-border: #bfd9c8;
+  /* Orthogonal Semantic Status Colors (Light, >= 5.0:1) */
+  --status-ok: #2c6b50;
+  --status-ok-soft: #e5f2ec;
+  --status-ok-border: #b8dac9;
 
   --status-warn: #8a5a12;
   --status-warn-soft: #f8eedb;
@@ -145,64 +145,64 @@
   --duration-normal: 190ms;
 }
 
-/* Primary Showcase Aesthetic — Signature Dark + N1 Brass & Sage */
+/* Primary Showcase Aesthetic — K2 Pine-Charcoal (#121718) + Champagne Brass (#D6B872) + Sage (#75B89A) */
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg-canvas: #0f0f10;
-  --bg-chrome: #0c0c0d;
-  --bg-surface: #1a1a1c;
-  --bg-subtle: #202022;
-  --bg-hover: #252529;
-  --bg-active: #2b2b30;
-  --bg-drawer: #151517;
+  --bg-canvas: #121718;
+  --bg-chrome: #0e1314;
+  --bg-surface: #181e20;
+  --bg-subtle: #1f272a;
+  --bg-hover: #263034;
+  --bg-active: #2e393e;
+  --bg-drawer: #151b1d;
 
-  --border-hairline: #262629;
-  --border-strong: #323236;
-  --surface-rim: rgba(255, 255, 255, 0.07);
-  --border-focus: #d4b66a;
+  --border-hairline: #273135;
+  --border-strong: #344146;
+  --surface-rim: rgba(240, 235, 221, 0.07);
+  --border-focus: #d6b872;
 
-  /* Accessible Ink Hierarchy (>= 6.1:1 on #1a1a1c, >= 4.9:1 on #2b2b30 active) */
-  --ink-primary: #f4f4f5;
-  --ink-secondary: #b4b4ba;
-  --ink-muted: #9898a0;
-  --ink-inverse: #0b0b0b;
+  /* Accessible Warm-Ivory Ink Hierarchy (>= 6.2:1 on #181e20, >= 5.1:1 on #2e393e active) */
+  --ink-primary: #f0ebdd;
+  --ink-secondary: #c1c8c5;
+  --ink-muted: #95a2a1;
+  --ink-inverse: #121718;
 
-  /* Primary Button Fill Tokens (Crisp white pill CTA, 18.05:1) */
-  --btn-primary-bg: #f5f5f5;
-  --btn-primary-hover: #e4e4e7;
-  --btn-primary-ink: #0b0b0b;
+  /* Primary Button Fill Tokens (Warm ivory pill CTA, >= 14.8:1) */
+  --btn-primary-bg: #f0ebdd;
+  --btn-primary-hover: #e4decb;
+  --btn-primary-ink: #121718;
   --btn-danger-hover-bg: #a61921;
   --btn-danger-hover-ink: #ffffff;
   --danger-ring: rgba(240, 138, 126, 0.38);
 
-  /* Default N1 Brass Accent (8.85:1 on #1a1a1c, 6.69:1 on --accent-soft) */
-  --accent: #d4b66a;
-  --accent-hover: #e2c782;
-  --accent-soft: rgba(212, 182, 106, 0.14);
-  --accent-border: rgba(212, 182, 106, 0.34);
-  --accent-ring: rgba(212, 182, 106, 0.42);
-  --chart-primary: #d4b66a;
-  --chart-fill-top: rgba(212, 182, 106, 0.16);
-  --chart-benchmark: #68645c;
+  /* Default K2 Champagne Brass Accent (>= 9.1:1 on #181e20, >= 6.8:1 on --accent-soft) */
+  --accent: #d6b872;
+  --accent-hover: #e4ca89;
+  --accent-soft: rgba(214, 184, 114, 0.14);
+  --accent-border: rgba(214, 184, 114, 0.36);
+  --accent-ring: rgba(214, 184, 114, 0.44);
+  --chart-primary: #d6b872;
+  --chart-fill-top: rgba(214, 184, 114, 0.18);
+  --chart-benchmark: #6c7776;
 
-  /* Harmonious N1 Chart & Treemap Palette (Dark) */
-  --chart-series-1: #d4b66a;
-  --chart-series-2: #9e8956;
-  --chart-series-3: #86c09c;
-  --chart-series-4: #5a5650;
+  /* Harmonious K2 Chart & Treemap Palette (Dark) */
+  --chart-series-1: #d6b872;
+  --chart-series-2: #a59262;
+  --chart-series-3: #75b89a;
+  --chart-series-4: #5f6c6c;
   --heatmap-up-bg: #7e3d39;
   --heatmap-up-border: #a3534e;
-  --heatmap-down-bg: #2f4d3b;
-  --heatmap-down-border: #4b785d;
+  --heatmap-down-bg: #294c40;
+  --heatmap-down-border: #4b826d;
 
-  /* Orthogonal Semantic Status Colors (Dark) */
-  --status-ok: #86c09c;
-  --status-ok-soft: #13241a;
-  --status-ok-border: #2b4a37;
+  /* Orthogonal Semantic Status Colors (Dark — K2 Sage Emerald #75B89A) */
+  --status-ok: #75b89a;
+  --status-ok-soft: #132620;
+  --status-ok-border: #2a4f42;
 
   --status-warn: #e8b262;
-  --status-warn-soft: #281d0b;
+  --status-warn-soft: #281e0c;
   --status-warn-border: #4f3a16;
   --warning: var(--status-warn);
 
@@ -213,8 +213,8 @@
   /* Muted Matte PnL — Default China Red-Up / Green-Down */
   --pnl-up: #f08a7e;
   --pnl-up-soft: rgba(240, 138, 126, 0.13);
-  --pnl-down: #86c09c;
-  --pnl-down-soft: rgba(134, 192, 156, 0.13);
+  --pnl-down: #75b89a;
+  --pnl-down-soft: rgba(117, 184, 154, 0.13);
 
   /* Dark Elevation + 0.5px Top Specular Rim */
   --shadow-xs: 0 1px 1px rgba(0, 0, 0, 0.32);

@@ -44,15 +44,16 @@ export {
 }
 
 /**
- * Resolves the canonical Spec V2.2 §3.1 directory layout under `%APPDATA%\Gildstep` (`userData`):
+ * Resolves the canonical Gildstep v1.0.0 directory layout under `%APPDATA%\Gildstep` (`userData`):
  * - `data/gildstep.db`
- * - `data/demo.db`
  * - `backups/auto/`
- * - `backups/demo/`
  * - `backups/pre-migration/`
  * - `backups/corrupted/`
  * - `security/`
  * - `logs/`
+ * - `cache/market-cache.db`
+ * - `trading/paper-execution.db`
+ * Zero demo profile or demo database is ever created in production.
  */
 export function resolveStoragePaths(userDataDir: string): FolioStoragePaths {
   const root = path.resolve(userDataDir)
@@ -85,7 +86,6 @@ export function ensureStorageDirectories(paths: FolioStoragePaths): void {
     paths.dataDir,
     paths.backupsDir,
     paths.autoBackupsDir,
-    paths.demoBackupsDir,
     paths.preMigrationBackupsDir,
     paths.corruptedBackupsDir,
     paths.securityDir,
@@ -142,14 +142,14 @@ export class ProfileManager {
       locale?: AppLocale
     } = {}
   ): GuardOpenResult {
-    this.closeCurrentEngine()
-    this.activeProfile = profile
-
     if (profile === 'demo') {
       throw new DbEngineError('DEMO_DISABLED', 'Demo ledger is disabled in Gildstep v1.0.0')
     }
 
-    const res = openProfileDatabaseWithGuard(this.paths, profile, {
+    this.closeCurrentEngine()
+    this.activeProfile = 'real'
+
+    const res = openProfileDatabaseWithGuard(this.paths, 'real', {
       ...options,
       writeGate: this.writeGate
     })

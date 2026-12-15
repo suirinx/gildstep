@@ -19,9 +19,21 @@ import type { QuoteSessionClient } from './sessionClient'
 
 export type QuotePriceType = 'spot' | 'official_nav'
 
+export type CnyFxPolicy =
+  | 'cnh_preferred_with_cny_fallback'
+  | 'cny_preferred_with_cnh_fallback'
+  | 'onshore_cny_only'
+
+export type FxQuoteMarket = 'CNY' | 'CNH' | 'ECB_REF' | 'MARKET'
+
+export interface FxFetchOptions {
+  cnyFxPolicy?: CnyFxPolicy
+}
+
 export interface QuoteCandidate {
   source: string
   market: Market
+  originalSymbol?: string
   canonicalSymbol: string
   currency: CurrencyCode
   /**
@@ -34,6 +46,10 @@ export interface QuoteCandidate {
   officialPriceScaled: number
   prevCloseScaled: number | null
   changeBps: number | null
+  /** Honest provider observation timestamp; `null` when omitted by upstream (NEVER faked with fetchedAt). */
+  observedAt?: string | null
+  /** Market calendar trade date (`YYYY-MM-DD`) when known from provider, else `null`. */
+  marketTradeDate?: string | null
   quoteAt: string
   fetchedAt: string
   navDate: string | null
@@ -43,6 +59,9 @@ export interface FxCandidate {
   source: string
   pair: string
   rateMicros: number
+  /** Honest provider observation timestamp; `null` when omitted by upstream (NEVER faked with fetchedAt). */
+  observedAt?: string | null
+  fxMarket?: FxQuoteMarket
   quoteAt: string
   fetchedAt: string
 }
@@ -71,7 +90,8 @@ export interface FxAdapter {
     fromCurrency: CurrencyCode,
     toCurrency: CurrencyCode,
     client: QuoteSessionClient,
-    nowMs: number
+    nowMs: number,
+    options?: FxFetchOptions
   ) => Promise<FxCandidate | null>
 }
 
@@ -159,7 +179,8 @@ export function getQuoteDataSources(locale: AppLocale = getAppLocale()): readonl
 export const QUOTE_DATA_SOURCES = getQuoteDataSources('zh-CN')
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
-const FUTURES_SYMBOL_RE = /=F$|^COMEX|^GC\d|^SI\d|^AU\d{4}$/i
+const FUTURES_SYMBOL_RE =
+  /=F$|^COMEX|^GC\d|^SI\d|^AU\d{4}$|^M?AU\(?T\+D\)?$|^M?AUTD$|^AG\(?T\+D\)?$|^AGTD$/i
 
 const COINGECKO_ID_MAP: Readonly<Record<string, string>> = {
   BTC: 'bitcoin',
@@ -487,36 +508,104 @@ function parsePositiveFxMicros(raw: unknown): number | null {
   }
 }
 
-function parseEastMoneyEpochSeconds(raw: unknown, fallbackIso: string): string {
+function parseEastMoneyEpochSeconds(raw: unknown): string | null {
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 1_000_000_000) {
     return new Date(raw * 1000).toISOString()
   }
-  return fallbackIso
+  return null
 }
 
-function parseTencentCompactTimestamp(raw: string | undefined, fallbackIso: string): string {
-  if (!raw) return fallbackIso
+function parseTencentCompactTimestamp(raw: string | undefined): string | null {
+  if (!raw) return null
   const compact = raw.trim().replace(/[-:\s/]/g, '')
   const m = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(compact)
-  if (!m) return fallbackIso
+  if (!m) return null
   return `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}+08:00`
 }
 
-function resolveCnExchange(symbol: string): 'sh' | 'sz' | 'bj' {
+function extractTradeDateFromObserved(observedAt: string | null): string | null {
+  if (!observedAt || observedAt === 'unknown') return null
+  const prefix = observedAt.slice(0, 10)
+  return ISO_DATE_RE.test(prefix) ? prefix : null
+}
+
+export function resolveCnExchange(symbol: string): 'sh' | 'sz' | 'bj' {
   const upper = symbol.trim().toUpperCase()
   if (upper.startsWith('SH') || upper.endsWith('.SH') || upper.endsWith('.SS')) return 'sh'
   if (upper.startsWith('SZ') || upper.endsWith('.SZ')) return 'sz'
   if (upper.startsWith('BJ') || upper.endsWith('.BJ')) return 'bj'
   const code = canonicalizeSymbol(symbol, 'CN_A')
+  // Beijing Stock Exchange (43xxxx, 83xxxx, 87xxxx, 88xxxx, 920xxx) MUST precede /^[569]/ (SH B-shares are 900xxx).
+  if (/^(?:4|8|92)/.test(code)) return 'bj'
   if (/^[569]/.test(code)) return 'sh'
-  if (/^[48]/.test(code)) return 'bj'
   return 'sz'
 }
 
-function resolveEastMoneyCnSecid(symbol: string): string {
+export function resolveEastMoneyCnSecid(symbol: string): string {
   const code = canonicalizeSymbol(symbol, 'CN_A')
   const ex = resolveCnExchange(symbol)
   return ex === 'sh' ? `1.${code}` : `0.${code}`
+}
+
+/**
+ * Redline 7: Unconfirmed China OTC mutual fund subscriptions MUST remain `pending_nav`
+ * until official confirmed NAV for `subscribeBusinessDate` (or later) is published.
+ */
+export function evaluateOtcFundPendingStatus(
+  subscribeBusinessDate: string,
+  latestOfficialNavDate: string | null
+): 'confirmed' | 'pending_nav' {
+  if (!latestOfficialNavDate || !ISO_DATE_RE.test(latestOfficialNavDate)) {
+    return 'pending_nav'
+  }
+  if (!ISO_DATE_RE.test(subscribeBusinessDate)) {
+    return 'pending_nav'
+  }
+  return latestOfficialNavDate >= subscribeBusinessDate ? 'confirmed' : 'pending_nav'
+}
+
+/**
+ * Redline 8: Point-in-time historical valuation selector enforcing ZERO look-ahead bias.
+ * Strictly excludes any quote/NAV observation whose `firstAvailableAt` is later than the
+ * valuation cutoff timestamp or whose market trade date is later than `targetValuationDate`.
+ */
+export function selectPointInTimeQuote<
+  T extends {
+    tradeDate?: string | null
+    marketTradeDate?: string | null
+    firstAvailableAt: string
+  }
+>(
+  observations: readonly T[],
+  targetValuationDate: string,
+  valuationCutoffIso = `${targetValuationDate}T23:59:59.999Z`
+): T | null {
+  const cutoffMs = Date.parse(valuationCutoffIso)
+  if (!Number.isFinite(cutoffMs)) return null
+  let best: T | null = null
+  let bestDate = ''
+  let bestAvailableMs = -Infinity
+
+  for (const obs of observations) {
+    const availMs = Date.parse(obs.firstAvailableAt)
+    if (!Number.isFinite(availMs) || availMs > cutoffMs) {
+      continue
+    }
+    const obsDate = obs.tradeDate ?? obs.marketTradeDate ?? ''
+    if (obsDate && obsDate > targetValuationDate) {
+      continue
+    }
+    if (
+      best === null ||
+      obsDate > bestDate ||
+      (obsDate === bestDate && availMs >= bestAvailableMs)
+    ) {
+      best = obs
+      bestDate = obsDate
+      bestAvailableMs = availMs
+    }
+  }
+  return best
 }
 
 interface NormalizedBenchmarkHint {
@@ -586,9 +675,11 @@ export const eastmoneyCnAdapter: QuoteAdapter = {
       return null
     }
 
+    const observedAt = parseEastMoneyEpochSeconds(data.f86)
     return {
       source: 'eastmoney_push2',
       market: asset.market,
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedCode,
       currency: 'CNY',
       priceUnit: 'share',
@@ -596,7 +687,9 @@ export const eastmoneyCnAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt: parseEastMoneyEpochSeconds(data.f86, fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -631,9 +724,11 @@ export const tencentCnAdapter: QuoteAdapter = {
     if (returnedCode.length === 0) return null
     if (!isTencentBodyPrefixConsistent(querySymbol, fields[0], returnedCode)) return null
 
+    const observedAt = parseTencentCompactTimestamp(fields[30])
     return {
       source: 'tencent_qt',
       market: asset.market,
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedCode,
       currency: 'CNY',
       priceUnit: 'share',
@@ -641,7 +736,9 @@ export const tencentCnAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt: parseTencentCompactTimestamp(fields[30], fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -696,9 +793,11 @@ export const eastmoneyOtcFundOfficialAdapter: QuoteAdapter = {
       if (pctScaled !== null) changeBps = pctScaled
     }
 
+    const observedAt = `${navDate}T15:00:00+08:00`
     return {
       source: 'eastmoney_otc_nav',
       market: 'CN_OTC_FUND',
+      originalSymbol: asset.symbol,
       canonicalSymbol: code,
       currency: 'CNY',
       priceUnit: 'unit_nav',
@@ -706,7 +805,9 @@ export const eastmoneyOtcFundOfficialAdapter: QuoteAdapter = {
       officialPriceScaled: navScaled,
       prevCloseScaled: prevNavScaled,
       changeBps,
-      quoteAt: `${navDate}T15:00:00+08:00`,
+      observedAt,
+      marketTradeDate: navDate,
+      quoteAt: observedAt,
       fetchedAt,
       navDate
     }
@@ -750,9 +851,11 @@ export const eastmoneyOtcFundHistoryFallbackAdapter: QuoteAdapter = {
     const prev = series.length > 1 ? series[series.length - 2] : null
     const prevNavScaled = prev ? parsePositivePriceScaled(prev.y) : null
 
+    const observedAt = `${shanghaiDate}T15:00:00+08:00`
     return {
       source: 'eastmoney_otc_nav_history',
       market: 'CN_OTC_FUND',
+      originalSymbol: asset.symbol,
       canonicalSymbol: code,
       currency: 'CNY',
       priceUnit: 'unit_nav',
@@ -760,7 +863,9 @@ export const eastmoneyOtcFundHistoryFallbackAdapter: QuoteAdapter = {
       officialPriceScaled: navScaled,
       prevCloseScaled: prevNavScaled,
       changeBps: computeChangeBps(navScaled, prevNavScaled),
-      quoteAt: `${shanghaiDate}T15:00:00+08:00`,
+      observedAt,
+      marketTradeDate: shanghaiDate,
+      quoteAt: observedAt,
       fetchedAt,
       navDate: shanghaiDate
     }
@@ -813,9 +918,11 @@ export const eastmoneyHkUsAdapter: QuoteAdapter = {
       const returnedCode = typeof data.f57 === 'string' ? data.f57.trim() : ''
       if (returnedCode.length === 0) continue
 
+      const observedAt = parseEastMoneyEpochSeconds(data.f86)
       return {
         source: 'eastmoney_push2',
         market: asset.market,
+        originalSymbol: asset.symbol,
         canonicalSymbol: returnedCode,
         currency: expectedCurrency,
         priceUnit: 'share',
@@ -823,7 +930,9 @@ export const eastmoneyHkUsAdapter: QuoteAdapter = {
         officialPriceScaled: priceScaled,
         prevCloseScaled,
         changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-        quoteAt: parseEastMoneyEpochSeconds(data.f86, fetchedAt),
+        observedAt,
+        marketTradeDate: extractTradeDateFromObserved(observedAt),
+        quoteAt: observedAt ?? 'unknown',
         fetchedAt,
         navDate: null
       }
@@ -864,9 +973,11 @@ export const tencentHkUsAdapter: QuoteAdapter = {
     if (!isTencentBodyPrefixConsistent(querySymbol, fields[0], rawReturnedCode)) return null
     const returnedCode = rawReturnedCode.replace(/\.(OQ|N|AM|P|K)$/i, '')
 
+    const observedAt = parseTencentCompactTimestamp(fields[30])
     return {
       source: 'tencent_qt',
       market: asset.market,
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedCode,
       currency: expectedCurrency,
       priceUnit: 'share',
@@ -874,7 +985,9 @@ export const tencentHkUsAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt: parseTencentCompactTimestamp(fields[30], fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1047,9 +1160,11 @@ export const yahooHkUsAdapter: QuoteAdapter = {
         ? canonical
         : rawMetaSymbol
 
+    const observedAt = parseEastMoneyEpochSeconds(meta.regularMarketTime)
     return {
       source: 'yahoo_v8',
       market: asset.market,
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedSymbol,
       currency: expectedCurrency,
       priceUnit: 'share',
@@ -1057,7 +1172,9 @@ export const yahooHkUsAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt: parseEastMoneyEpochSeconds(meta.regularMarketTime, fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1102,9 +1219,11 @@ export const eastmoneyGoldCnAdapter: QuoteAdapter = {
     const returnedCode = typeof data.f57 === 'string' ? data.f57.trim() : ''
     if (returnedCode.length === 0) return null
 
+    const observedAt = parseEastMoneyEpochSeconds(data.f86)
     return {
       source: 'eastmoney_gold_cn',
       market: 'GOLD_CN',
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedCode,
       currency: 'CNY',
       priceUnit: 'gram',
@@ -1112,7 +1231,9 @@ export const eastmoneyGoldCnAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt: parseEastMoneyEpochSeconds(data.f86, fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1144,9 +1265,11 @@ export const eastmoneyGoldIntlAdapter: QuoteAdapter = {
     const returnedCode = typeof data.f57 === 'string' ? data.f57.trim() : ''
     if (returnedCode.length === 0) return null
 
+    const observedAt = parseEastMoneyEpochSeconds(data.f86)
     return {
       source: 'eastmoney_gold_intl',
       market: 'GOLD_INTL',
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedCode,
       currency: 'USD',
       priceUnit: 'oz',
@@ -1154,7 +1277,9 @@ export const eastmoneyGoldIntlAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt: parseEastMoneyEpochSeconds(data.f86, fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1194,9 +1319,11 @@ export const yahooGoldIntlAdapter: QuoteAdapter = {
     if (priceScaled === null) return null
     const prevCloseScaled = resolveYahooPreviousCloseScaled(result)
 
+    const observedAt = parseEastMoneyEpochSeconds(meta.regularMarketTime)
     return {
       source: 'yahoo_v8',
       market: 'GOLD_INTL',
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedSymbol,
       currency: 'USD',
       priceUnit: 'oz',
@@ -1204,7 +1331,9 @@ export const yahooGoldIntlAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt: parseEastMoneyEpochSeconds(meta.regularMarketTime, fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1251,14 +1380,15 @@ export const okxCryptoAdapter: QuoteAdapter = {
     if (priceScaled === null) return null
     const prevCloseScaled = parsePositivePriceScaled(row.open24h)
     const tsNum = row.ts ? Number.parseInt(row.ts, 10) : NaN
-    const quoteAt =
+    const observedAt =
       Number.isFinite(tsNum) && tsNum > 1_000_000_000_000
         ? new Date(tsNum).toISOString()
-        : fetchedAt
+        : null
 
     return {
       source: 'okx_v5',
       market: 'CRYPTO',
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedBase,
       currency: 'USD',
       quoteCurrencyRaw: returnedQuote,
@@ -1267,7 +1397,9 @@ export const okxCryptoAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt,
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1313,14 +1445,15 @@ export const binanceCryptoAdapter: QuoteAdapter = {
     const priceScaled = parsePositivePriceScaled(body.lastPrice)
     if (priceScaled === null) return null
     const prevCloseScaled = parsePositivePriceScaled(body.prevClosePrice)
-    const quoteAt =
+    const observedAt =
       typeof body.closeTime === 'number' && body.closeTime > 1_000_000_000_000
         ? new Date(body.closeTime).toISOString()
-        : fetchedAt
+        : null
 
     return {
       source: 'binance_public',
       market: 'CRYPTO',
+      originalSymbol: asset.symbol,
       canonicalSymbol: returnedBase,
       currency: 'USD',
       quoteCurrencyRaw: returnedQuote,
@@ -1329,7 +1462,9 @@ export const binanceCryptoAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled,
       changeBps: computeChangeBps(priceScaled, prevCloseScaled),
-      quoteAt,
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1362,9 +1497,11 @@ export const coingeckoCryptoAdapter: QuoteAdapter = {
         ? parsePositiveOrSignedPctToBps(entry.usd_24h_change)
         : null
 
+    const observedAt = parseEastMoneyEpochSeconds(entry.last_updated_at)
     return {
       source: 'coingecko',
       market: 'CRYPTO',
+      originalSymbol: asset.symbol,
       canonicalSymbol: coin,
       currency: 'USD',
       quoteCurrencyRaw: 'USD',
@@ -1373,7 +1510,9 @@ export const coingeckoCryptoAdapter: QuoteAdapter = {
       officialPriceScaled: priceScaled,
       prevCloseScaled: null,
       changeBps,
-      quoteAt: parseEastMoneyEpochSeconds(entry.last_updated_at, fetchedAt),
+      observedAt,
+      marketTradeDate: extractTradeDateFromObserved(observedAt),
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt,
       navDate: null
     }
@@ -1389,6 +1528,8 @@ export const FX_FETCH_TIMEOUT_MS = 3_500
 interface EastMoneyFxCandidate {
   secid: string
   expectedCodes: readonly string[]
+  /** Explicit CNY vs CNH market isolation tag (Redline 4). */
+  fxMarket: 'CNY' | 'CNH' | 'MARKET'
   /** Quote unit divisor (e.g. EastMoney `133.JPYCNH` / `120.JPYCNYC` are quoted per 100 JPY). */
   divisor?: number
   /** When true, EastMoney quotes the inverse pair (e.g. `120.CNYKRWC` for `KRW/CNY`). */
@@ -1397,49 +1538,64 @@ interface EastMoneyFxCandidate {
 
 const EASTMONEY_FX_CANDIDATES: Readonly<Record<string, readonly EastMoneyFxCandidate[]>> = {
   'USD/CNY': [
-    { secid: '133.USDCNH', expectedCodes: ['USDCNH', 'USDCNY'] },
-    { secid: '120.USDCNYC', expectedCodes: ['USDCNYC', 'USDCNY'] },
-    { secid: '119.USDCNY', expectedCodes: ['USDCNY'] }
+    { secid: '133.USDCNH', expectedCodes: ['USDCNH', 'USDCNY'], fxMarket: 'CNH' },
+    { secid: '120.USDCNYC', expectedCodes: ['USDCNYC', 'USDCNY'], fxMarket: 'CNY' },
+    { secid: '119.USDCNY', expectedCodes: ['USDCNY'], fxMarket: 'CNY' }
   ],
   'HKD/CNY': [
-    { secid: '133.HKDCNH', expectedCodes: ['HKDCNH', 'HKDCNY'] },
-    { secid: '120.HKDCNYC', expectedCodes: ['HKDCNYC', 'HKDCNY'] },
-    { secid: '119.HKDCNY', expectedCodes: ['HKDCNY'] }
+    { secid: '133.HKDCNH', expectedCodes: ['HKDCNH', 'HKDCNY'], fxMarket: 'CNH' },
+    { secid: '120.HKDCNYC', expectedCodes: ['HKDCNYC', 'HKDCNY'], fxMarket: 'CNY' },
+    { secid: '119.HKDCNY', expectedCodes: ['HKDCNY'], fxMarket: 'CNY' }
   ],
   'EUR/CNY': [
-    { secid: '133.EURCNH', expectedCodes: ['EURCNH', 'EURCNY'] },
-    { secid: '120.EURCNYC', expectedCodes: ['EURCNYC', 'EURCNY'] },
-    { secid: '119.EURCNY', expectedCodes: ['EURCNY'] }
+    { secid: '133.EURCNH', expectedCodes: ['EURCNH', 'EURCNY'], fxMarket: 'CNH' },
+    { secid: '120.EURCNYC', expectedCodes: ['EURCNYC', 'EURCNY'], fxMarket: 'CNY' },
+    { secid: '119.EURCNY', expectedCodes: ['EURCNY'], fxMarket: 'CNY' }
   ],
   'JPY/CNY': [
-    { secid: '133.JPYCNH', expectedCodes: ['JPYCNH', 'JPYCNY'], divisor: 100 },
-    { secid: '120.JPYCNYC', expectedCodes: ['JPYCNYC', 'JPYCNY'], divisor: 100 },
-    { secid: '119.JPYCNY', expectedCodes: ['JPYCNY'], divisor: 1 }
+    { secid: '133.JPYCNH', expectedCodes: ['JPYCNH', 'JPYCNY'], fxMarket: 'CNH', divisor: 100 },
+    { secid: '120.JPYCNYC', expectedCodes: ['JPYCNYC', 'JPYCNY'], fxMarket: 'CNY', divisor: 100 },
+    { secid: '119.JPYCNY', expectedCodes: ['JPYCNY'], fxMarket: 'CNY', divisor: 1 }
   ],
   'GBP/CNY': [
-    { secid: '133.GBPCNH', expectedCodes: ['GBPCNH', 'GBPCNY'] },
-    { secid: '120.GBPCNYC', expectedCodes: ['GBPCNYC', 'GBPCNY'] },
-    { secid: '119.GBPCNY', expectedCodes: ['GBPCNY'] }
+    { secid: '133.GBPCNH', expectedCodes: ['GBPCNH', 'GBPCNY'], fxMarket: 'CNH' },
+    { secid: '120.GBPCNYC', expectedCodes: ['GBPCNYC', 'GBPCNY'], fxMarket: 'CNY' },
+    { secid: '119.GBPCNY', expectedCodes: ['GBPCNY'], fxMarket: 'CNY' }
   ],
   'SGD/CNY': [
-    { secid: '133.SGDCNH', expectedCodes: ['SGDCNH', 'SGDCNY'] },
-    { secid: '120.SGDCNYC', expectedCodes: ['SGDCNYC', 'SGDCNY'] },
-    { secid: '119.SGDCNY', expectedCodes: ['SGDCNY'] }
+    { secid: '133.SGDCNH', expectedCodes: ['SGDCNH', 'SGDCNY'], fxMarket: 'CNH' },
+    { secid: '120.SGDCNYC', expectedCodes: ['SGDCNYC', 'SGDCNY'], fxMarket: 'CNY' },
+    { secid: '119.SGDCNY', expectedCodes: ['SGDCNY'], fxMarket: 'CNY' }
   ],
-  'KRW/CNY': [{ secid: '120.CNYKRWC', expectedCodes: ['CNYKRWC', 'CNYKRW'], invert: true }],
-  'CNY/USD': [{ secid: '133.CNHUSD', expectedCodes: ['CNHUSD', 'CNYUSD'] }],
-  'CNY/HKD': [{ secid: '133.CNHHKD', expectedCodes: ['CNHHKD', 'CNYHKD'] }],
-  'CNY/EUR': [{ secid: '133.CNHEUR', expectedCodes: ['CNHEUR', 'CNYEUR'] }],
-  'CNY/GBP': [{ secid: '133.CNHGBP', expectedCodes: ['CNHGBP', 'CNYGBP'] }],
-  'CNY/JPY': [{ secid: '133.CNHJPY', expectedCodes: ['CNHJPY', 'CNYJPY'] }],
-  'CNY/SGD': [{ secid: '133.CNHSGD', expectedCodes: ['CNHSGD', 'CNYSGD'] }],
-  'CNY/KRW': [{ secid: '120.CNYKRWC', expectedCodes: ['CNYKRWC', 'CNYKRW'] }],
-  'USD/HKD': [{ secid: '119.USDHKD', expectedCodes: ['USDHKD'] }],
-  'EUR/USD': [{ secid: '119.EURUSD', expectedCodes: ['EURUSD'] }],
-  'GBP/USD': [{ secid: '119.GBPUSD', expectedCodes: ['GBPUSD'] }],
-  'USD/JPY': [{ secid: '119.USDJPY', expectedCodes: ['USDJPY'] }],
-  'USD/SGD': [{ secid: '119.USDSGD', expectedCodes: ['USDSGD'] }],
-  'USD/KRW': [{ secid: '119.USDKRW', expectedCodes: ['USDKRW'] }]
+  'KRW/CNY': [{ secid: '120.CNYKRWC', expectedCodes: ['CNYKRWC', 'CNYKRW'], fxMarket: 'CNY', invert: true }],
+  'CNY/USD': [{ secid: '133.CNHUSD', expectedCodes: ['CNHUSD', 'CNYUSD'], fxMarket: 'CNH' }],
+  'CNY/HKD': [{ secid: '133.CNHHKD', expectedCodes: ['CNHHKD', 'CNYHKD'], fxMarket: 'CNH' }],
+  'CNY/EUR': [{ secid: '133.CNHEUR', expectedCodes: ['CNHEUR', 'CNYEUR'], fxMarket: 'CNH' }],
+  'CNY/GBP': [{ secid: '133.CNHGBP', expectedCodes: ['CNHGBP', 'CNYGBP'], fxMarket: 'CNH' }],
+  'CNY/JPY': [{ secid: '133.CNHJPY', expectedCodes: ['CNHJPY', 'CNYJPY'], fxMarket: 'CNH' }],
+  'CNY/SGD': [{ secid: '133.CNHSGD', expectedCodes: ['CNHSGD', 'CNYSGD'], fxMarket: 'CNH' }],
+  'CNY/KRW': [{ secid: '120.CNYKRWC', expectedCodes: ['CNYKRWC', 'CNYKRW'], fxMarket: 'CNY' }],
+  'USD/HKD': [{ secid: '119.USDHKD', expectedCodes: ['USDHKD'], fxMarket: 'MARKET' }],
+  'EUR/USD': [{ secid: '119.EURUSD', expectedCodes: ['EURUSD'], fxMarket: 'MARKET' }],
+  'GBP/USD': [{ secid: '119.GBPUSD', expectedCodes: ['GBPUSD'], fxMarket: 'MARKET' }],
+  'USD/JPY': [{ secid: '119.USDJPY', expectedCodes: ['USDJPY'], fxMarket: 'MARKET' }],
+  'USD/SGD': [{ secid: '119.USDSGD', expectedCodes: ['USDSGD'], fxMarket: 'MARKET' }],
+  'USD/KRW': [{ secid: '119.USDKRW', expectedCodes: ['USDKRW'], fxMarket: 'MARKET' }]
+}
+
+function selectEastMoneyFxCandidates(
+  candidates: readonly EastMoneyFxCandidate[],
+  cnyFxPolicy: CnyFxPolicy = 'cnh_preferred_with_cny_fallback'
+): EastMoneyFxCandidate[] {
+  if (cnyFxPolicy === 'onshore_cny_only') {
+    return candidates.filter((c) => c.fxMarket !== 'CNH')
+  }
+  if (cnyFxPolicy === 'cny_preferred_with_cnh_fallback') {
+    const onshore = candidates.filter((c) => c.fxMarket !== 'CNH')
+    const offshore = candidates.filter((c) => c.fxMarket === 'CNH')
+    return [...onshore, ...offshore]
+  }
+  return [...candidates]
 }
 
 function parseEastMoneyFxMicros(
@@ -1477,15 +1633,25 @@ function parseEastMoneyFxMicros(
 
 export const eastmoneyFxAdapter: FxAdapter = {
   id: 'eastmoney_push2',
-  async fetchFxRate(fromCurrency, toCurrency, client, nowMs) {
+  async fetchFxRate(fromCurrency, toCurrency, client, nowMs, options) {
     const fetchedAt = new Date(nowMs).toISOString()
     const pair = `${fromCurrency}/${toCurrency}`
     if (fromCurrency === toCurrency) {
-      return { source: 'identity', pair, rateMicros: FX_SCALE, quoteAt: fetchedAt, fetchedAt }
+      return {
+        source: 'identity',
+        pair,
+        rateMicros: FX_SCALE,
+        observedAt: fetchedAt,
+        fxMarket: 'MARKET',
+        quoteAt: fetchedAt,
+        fetchedAt
+      }
     }
 
-    const candidates = EASTMONEY_FX_CANDIDATES[pair]
-    if (!candidates || candidates.length === 0) return null
+    const rawCandidates = EASTMONEY_FX_CANDIDATES[pair]
+    if (!rawCandidates || rawCandidates.length === 0) return null
+    const candidates = selectEastMoneyFxCandidates(rawCandidates, options?.cnyFxPolicy)
+    if (candidates.length === 0) return null
 
     for (const candidate of candidates) {
       const url = `https://push2.eastmoney.com/api/qt/stock/get?secid=${encodeURIComponent(candidate.secid)}&fields=f43,f57,f86&fltt=2&invt=2`
@@ -1511,11 +1677,19 @@ export const eastmoneyFxAdapter: FxAdapter = {
       )
       if (rateMicros === null) continue
 
+      // Redline 6: Guard against unnormalized JPY/100 quotes slipping through a divisor=1 endpoint (> 0.5 CNY per 1 JPY)
+      if (fromCurrency === 'JPY' && toCurrency === 'CNY' && (candidate.divisor ?? 1) === 1 && rateMicros > 500_000) {
+        continue
+      }
+
+      const observedAt = parseEastMoneyEpochSeconds(data.f86)
       return {
         source: 'eastmoney_push2',
         pair,
         rateMicros,
-        quoteAt: parseEastMoneyEpochSeconds(data.f86, fetchedAt),
+        observedAt,
+        fxMarket: candidate.fxMarket,
+        quoteAt: observedAt ?? 'unknown',
         fetchedAt
       }
     }
@@ -1530,7 +1704,15 @@ export const frankfurterFxAdapter: FxAdapter = {
     const fetchedAt = new Date(nowMs).toISOString()
     const pair = `${fromCurrency}/${toCurrency}`
     if (fromCurrency === toCurrency) {
-      return { source: 'identity', pair, rateMicros: FX_SCALE, quoteAt: fetchedAt, fetchedAt }
+      return {
+        source: 'identity',
+        pair,
+        rateMicros: FX_SCALE,
+        observedAt: fetchedAt,
+        fxMarket: 'MARKET',
+        quoteAt: fetchedAt,
+        fetchedAt
+      }
     }
 
     const url = `https://api.frankfurter.app/latest?from=${encodeURIComponent(fromCurrency)}&to=${encodeURIComponent(toCurrency)}`
@@ -1549,16 +1731,18 @@ export const frankfurterFxAdapter: FxAdapter = {
     const rateMicros = parsePositiveFxMicros(body.rates[toCurrency])
     if (rateMicros === null) return null
 
-    const quoteAt =
+    const observedAt =
       typeof body.date === 'string' && ISO_DATE_RE.test(body.date)
         ? `${body.date}T16:00:00Z`
-        : fetchedAt
+        : null
 
     return {
       source: 'frankfurter',
       pair,
       rateMicros,
-      quoteAt,
+      observedAt,
+      fxMarket: 'ECB_REF',
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt
     }
   }
@@ -1570,7 +1754,15 @@ export const exchangeRateApiFxAdapter: FxAdapter = {
     const fetchedAt = new Date(nowMs).toISOString()
     const pair = `${fromCurrency}/${toCurrency}`
     if (fromCurrency === toCurrency) {
-      return { source: 'identity', pair, rateMicros: FX_SCALE, quoteAt: fetchedAt, fetchedAt }
+      return {
+        source: 'identity',
+        pair,
+        rateMicros: FX_SCALE,
+        observedAt: fetchedAt,
+        fxMarket: 'MARKET',
+        quoteAt: fetchedAt,
+        fetchedAt
+      }
     }
 
     const url = `https://open.er-api.com/v6/latest/${encodeURIComponent(fromCurrency)}`
@@ -1598,11 +1790,14 @@ export const exchangeRateApiFxAdapter: FxAdapter = {
     const rateMicros = parsePositiveFxMicros(body.rates[toCurrency])
     if (rateMicros === null) return null
 
+    const observedAt = parseEastMoneyEpochSeconds(body.time_last_update_unix)
     return {
       source: 'exchangerate_api',
       pair,
       rateMicros,
-      quoteAt: parseEastMoneyEpochSeconds(body.time_last_update_unix, fetchedAt),
+      observedAt,
+      fxMarket: 'MARKET',
+      quoteAt: observedAt ?? 'unknown',
       fetchedAt
     }
   }

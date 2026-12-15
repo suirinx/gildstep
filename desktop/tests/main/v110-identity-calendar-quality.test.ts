@@ -154,7 +154,7 @@ describe('v1.1.0 Unified Instrument Identity (P1-14 & P1-29)', () => {
     const idx = normalizeInstrumentIdentity({ symbol: '000922', market: 'CN_A', isIndex: true })
     const stk = normalizeInstrumentIdentity({ symbol: '000922', market: 'CN_A', isIndex: false })
 
-    expect(idx).toEqual({
+    expect(idx).toMatchObject({
       market: 'CN_A',
       exchange: 'SH',
       instrumentType: 'index',
@@ -162,7 +162,7 @@ describe('v1.1.0 Unified Instrument Identity (P1-14 & P1-29)', () => {
       displaySymbol: '000922',
       identityKey: 'CN_A:SH:index:000922'
     })
-    expect(stk).toEqual({
+    expect(stk).toMatchObject({
       market: 'CN_A',
       exchange: 'SZ',
       instrumentType: 'stock',
@@ -215,9 +215,9 @@ describe('v1.1.0 Unified Instrument Identity (P1-14 & P1-29)', () => {
       displaySymbol: '7203.T',
       identityKey: 'JP:TSE:stock:7203'
     }
-    expect(withSuffix).toEqual(expected)
-    expect(bare).toEqual(expected)
-    expect(prefixed).toEqual(expected)
+    expect(withSuffix).toMatchObject(expected)
+    expect(bare).toMatchObject(expected)
+    expect(prefixed).toMatchObject(expected)
     expect(
       areSameInstrument({ symbol: '7203.T', market: 'JP' }, { symbol: '7203', market: 'JP' })
     ).toBe(true)

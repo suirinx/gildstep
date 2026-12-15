@@ -7,6 +7,7 @@ import {
   BarChart3,
   BookOpen,
   Edit3,
+  ListOrdered,
   Plus,
   RefreshCw,
   Search,
@@ -28,14 +29,15 @@ import { EmptyState } from '../components/common/EmptyState'
 import { MaskedNumberInput } from '../components/common/MaskedNumberInput'
 import { MaskedValue } from '../components/common/MaskedValue'
 import { TradingBehaviorPanel } from '../components/journal/TradingBehaviorPanel'
+import { ActivitiesExplorerPanel } from '../components/v19/ActivitiesExplorerPanel'
 import { useAppStore } from '../stores/useAppStore'
 
-export type JournalSubView = 'journals' | 'behavior'
+export type JournalSubView = 'activities' | 'journals' | 'behavior'
 
 export function JournalView({
   viewScope,
   groupScopeKey,
-  initialSubView = 'journals'
+  initialSubView = 'activities'
 }: ViewSlotProps & { initialSubView?: JournalSubView }) {
   const { t } = useTranslation('journal')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
@@ -264,13 +266,26 @@ export function JournalView({
         </div>
       </div>
 
-      {/* Sub-view Toggle: Trade Journals | Behavior Review */}
+      {/* Sub-view Toggle: Ledger Activities (100k Virtualized) | Trade Journals | Behavior Review */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           role="tablist"
           aria-label={t('title')}
           className="fv-segmented"
         >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={subView === 'activities'}
+            data-active={subView === 'activities' ? 'true' : 'false'}
+            data-journal-tab="activities"
+            onClick={() => setSubView('activities')}
+            className="fv-segmented-btn !h-7 !px-3 !text-[12.5px]"
+          >
+            <ListOrdered size={13.5} strokeWidth={1.8} />
+            <span>{locale === 'zh-CN' ? '交易流水' : 'Ledger'}</span>
+          </button>
+
           <button
             type="button"
             role="tab"
@@ -299,7 +314,9 @@ export function JournalView({
         </div>
       </div>
 
-      {subView === 'behavior' ? (
+      {subView === 'activities' ? (
+        <ActivitiesExplorerPanel />
+      ) : subView === 'behavior' ? (
         <TradingBehaviorPanel viewScope={viewScope} groupScopeKey={groupScopeKey} />
       ) : (
         <>

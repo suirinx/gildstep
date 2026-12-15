@@ -54,6 +54,80 @@ import {
   runMigrationsIfNeededSync
 } from './migrations'
 
+export interface StartupStorageTraceReport {
+  hasAnyLedgerTraces: boolean
+  knownArtifacts: string[]
+  unrecognizedFiles: string[]
+  traces: string[]
+  /** True when ANY trace exists without a verified healthy main DB (blocks first-run onboarding). */
+  requiresRecovery: boolean
+  /** Strictly true ONLY on a genuinely blank installation with ZERO ledger/WAL/SHM/op-log/stray files. */
+  canEnterFirstRunOnboarding: boolean
+}
+
+const KNOWN_MAIN_ARTIFACT_NAMES = (dbPath: string): ReadonlySet<string> => {
+  const base = path.basename(dbPath).toLowerCase()
+  return new Set([
+    base,
+    `${base}-wal`,
+    `${base}-shm`,
+    `${base}-journal`,
+    `${base}.restore-in-progress`,
+    `${base}.restore-candidate`
+  ])
+}
+
+/**
+ * Lists any unrecognized ledger/database or stray files inside `data/` that do not belong
+ * to the canonical `gildstep.db*` artifact set (e.g., renamed DBs, orphaned `.sqlite`/`.db-wal` files).
+ */
+export function listUnrecognizedDataDirArtifacts(dataDir: string, mainDbPath: string): string[] {
+  if (!fs.existsSync(dataDir)) return []
+  const knownNames = KNOWN_MAIN_ARTIFACT_NAMES(mainDbPath)
+  const unrecognized: string[] = []
+  for (const entry of fs.readdirSync(dataDir, { withFileTypes: true })) {
+    const lower = entry.name.toLowerCase()
+    if (lower === '.restore-ops' && entry.isDirectory()) {
+      continue
+    }
+    if (knownNames.has(lower)) {
+      continue
+    }
+    if (entry.isFile() || entry.isSymbolicLink()) {
+      unrecognized.push(path.join(dataDir, entry.name))
+    }
+  }
+  return unrecognized.sort()
+}
+
+/**
+ * Inspects `data/` before opening SQLite or deciding whether first-run 3-step onboarding is permitted.
+ * Review Focus #1: If ANY of main DB, `-wal`, `-shm`, `-journal`, recovery op log, or unrecognized
+ * ledger file exists on disk, first-run onboarding is strictly FORBIDDEN.
+ */
+export function detectStartupStorageTraces(paths: FolioStoragePaths): StartupStorageTraceReport {
+  const knownArtifacts = listExistingDbArtifacts(paths.realDbPath, 'real')
+  const unrecognizedFiles = listUnrecognizedDataDirArtifacts(paths.dataDir, paths.realDbPath)
+  const traces = [...knownArtifacts, ...unrecognizedFiles]
+  const hasAnyLedgerTraces = traces.length > 0
+  const mainExists = fs.existsSync(paths.realDbPath)
+  const hasRestoreOpResidue =
+    listRestoreOpDirsForProfile(paths.dataDir, 'real').length > 0 ||
+    fs.existsSync(getRestoreMarkerPath(paths.realDbPath)) ||
+    fs.existsSync(getRestoreCandidatePath(paths.realDbPath))
+  const requiresRecovery =
+    hasAnyLedgerTraces && (!mainExists || unrecognizedFiles.length > 0 || hasRestoreOpResidue)
+
+  return {
+    hasAnyLedgerTraces,
+    knownArtifacts,
+    unrecognizedFiles,
+    traces,
+    requiresRecovery,
+    canEnterFirstRunOnboarding: !hasAnyLedgerTraces
+  }
+}
+
 export interface GuardDiagnostics {
   mode:
     | 'fresh_init'
@@ -229,7 +303,7 @@ function diagnoseDatabaseOnIsolatedCopy(
       }
 
       const requiredTables =
-        detectedSchemaVersion >= 11
+        detectedSchemaVersion === expectedSchemaVersion || detectedSchemaVersion >= 11
           ? SCHEMA_V11_TABLES
           : detectedSchemaVersion >= 10
           ? SCHEMA_V10_TABLES
@@ -572,9 +646,14 @@ export function openProfileDatabaseWithGuard(
   // Invariant: Clean up stale plaintext staging residue in this profile's backup staging dir on startup
   cleanupStaleStagingFiles(paths, profile)
 
-  // 1. Check existence of ANY SQLite artifact for THIS profile (.db / -wal / -shm / -journal / markers / .restore-ops/<profile>/*)
+  // 1. Check existence of ANY SQLite artifact OR unrecognized ledger file for THIS profile
+  //    (.db / -wal / -shm / -journal / markers / .restore-ops/<profile>/* / unrecognized files in data/)
   const existingArtifacts = listExistingDbArtifacts(dbPath, profile)
-  if (existingArtifacts.length === 0) {
+  const unrecognizedDataFiles =
+    profile === 'real' ? listUnrecognizedDataDirArtifacts(paths.dataDir, dbPath) : []
+  const allDetectedTraces = [...existingArtifacts, ...unrecognizedDataFiles]
+
+  if (allDetectedTraces.length === 0) {
     try {
       const engine = new SqliteEngine(dbPath, { databaseSyncCtor: Ctor })
       try {
@@ -654,6 +733,7 @@ export function openProfileDatabaseWithGuard(
       prefix: 'corrupted',
       now,
       profile,
+      extraFiles: unrecognizedDataFiles,
       diagnostics: {
         errorCode,
         profile,
@@ -679,11 +759,20 @@ export function openProfileDatabaseWithGuard(
       },
       diagnostics: {
         mode: 'corrupted_readonly',
-        checkedFiles: existingArtifacts,
+        checkedFiles: allDetectedTraces,
         errors,
         quarantinedFiles: quarantine.copiedFiles
       }
     }
+  }
+
+  if (existingArtifacts.length === 0 && unrecognizedDataFiles.length > 0) {
+    return failAsCorrupted(
+      [
+        `Detected unrecognized ledger file(s) in data directory (${unrecognizedDataFiles.map((f) => path.basename(f)).join(', ')}); refusing first-run onboarding and preserving original files in Read-Only Recovery`
+      ],
+      null
+    )
   }
 
   const failAsFileLocked = (

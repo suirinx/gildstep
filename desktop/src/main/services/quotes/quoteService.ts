@@ -25,17 +25,137 @@ import {
   DEFAULT_QUOTE_ADAPTERS,
   getQuoteDataSources,
   validateQuoteCompatibility,
+  type CnyFxPolicy,
   type FxAdapter,
   type QuoteAdapter,
   type QuoteCandidate,
   type TrustedBenchmarkQuoteHint
 } from './adapters'
 import {
+  DEFAULT_QUOTE_TIMEOUT_MS,
   QuoteFetchError,
   SourceRateLimiter,
   type QuoteFetchOptions,
   type QuoteSessionClient
 } from './sessionClient'
+
+export const DEFAULT_QUOTE_MAX_CONCURRENCY = 4
+export const DEFAULT_QUOTE_BATCH_TIMEOUT_MS = 25_000
+export const DEFAULT_CIRCUIT_BREAKER_THRESHOLD = 3
+export const DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS = 60_000
+
+export type UnifiedQuoteQuality =
+  | 'live'
+  | 'delayed'
+  | 'official_nav'
+  | 'cached'
+  | 'manual'
+  | 'degraded'
+
+/**
+ * 13-field canonical quote model (Spec §5.2).
+ * `observedAt` is strictly `null` when omitted by the upstream provider (NEVER faked with `fetchedAt`).
+ */
+export interface UnifiedQuote {
+  instrumentId: string
+  source: string
+  originalSymbol: string
+  market: Market
+  currency: CurrencyCode
+  priceUnit: PriceUnit
+  priceScaled: number
+  priceType: PriceObservationType
+  marketTradeDate: string | null
+  observedAt: string | null
+  firstAvailableAt: string
+  fetchedAt: string
+  quality: UnifiedQuoteQuality
+}
+
+export type CircuitBreakerState = 'closed' | 'open' | 'half_open'
+
+export interface SourceCircuitBreakerOptions {
+  failureThreshold?: number
+  cooldownMs?: number
+  nowProvider?: () => number
+}
+
+/**
+ * Per-source circuit breaker suspending failing quote/FX providers temporarily
+ * so fallbacks execute immediately without stalling the refresh batch.
+ */
+export class SourceCircuitBreaker {
+  private readonly failureThreshold: number
+  private readonly cooldownMs: number
+  private readonly nowProvider: () => number
+  private readonly failureCounts = new Map<string, number>()
+  private readonly openUntilMs = new Map<string, number>()
+
+  constructor(options: SourceCircuitBreakerOptions = {}) {
+    this.failureThreshold = Math.max(1, options.failureThreshold ?? DEFAULT_CIRCUIT_BREAKER_THRESHOLD)
+    this.cooldownMs = Math.max(1_000, options.cooldownMs ?? DEFAULT_CIRCUIT_BREAKER_COOLDOWN_MS)
+    this.nowProvider = options.nowProvider ?? (() => Date.now())
+  }
+
+  public getState(sourceId: string): CircuitBreakerState {
+    const until = this.openUntilMs.get(sourceId)
+    if (until === undefined) return 'closed'
+    return this.nowProvider() < until ? 'open' : 'half_open'
+  }
+
+  public canAttempt(sourceId: string): boolean {
+    return this.getState(sourceId) !== 'open'
+  }
+
+  public recordSuccess(sourceId: string): void {
+    this.failureCounts.delete(sourceId)
+    this.openUntilMs.delete(sourceId)
+  }
+
+  public recordFailure(sourceId: string): CircuitBreakerState {
+    const nextCount = (this.failureCounts.get(sourceId) ?? 0) + 1
+    this.failureCounts.set(sourceId, nextCount)
+    if (nextCount >= this.failureThreshold) {
+      this.openUntilMs.set(sourceId, this.nowProvider() + this.cooldownMs)
+      return 'open'
+    }
+    return 'closed'
+  }
+
+  public reset(sourceId?: string): void {
+    if (sourceId) {
+      this.failureCounts.delete(sourceId)
+      this.openUntilMs.delete(sourceId)
+      return
+    }
+    this.failureCounts.clear()
+    this.openUntilMs.clear()
+  }
+}
+
+async function runBoundedParallel<T>(
+  items: readonly T[],
+  concurrency: number,
+  worker: (item: T, index: number) => Promise<void>,
+  shouldStop?: () => boolean
+): Promise<void> {
+  const limit = Math.max(1, Math.min(concurrency, items.length || 1))
+  let nextIdx = 0
+  const runners: Array<Promise<void>> = []
+  for (let w = 0; w < limit; w += 1) {
+    runners.push(
+      (async () => {
+        while (nextIdx < items.length) {
+          if (shouldStop?.()) break
+          const current = nextIdx
+          nextIdx += 1
+          await worker(items[current], current)
+        }
+      })()
+    )
+  }
+  await Promise.all(runners)
+}
 
 export interface QuoteObservationPersistence {
   ensureInstrumentForAsset(asset: {
@@ -70,6 +190,11 @@ export interface QuoteServiceOptions {
   adapters?: readonly QuoteAdapter[]
   fxAdapters?: readonly FxAdapter[]
   rateLimiter?: SourceRateLimiter
+  circuitBreaker?: SourceCircuitBreaker
+  maxConcurrency?: number
+  perRequestTimeoutMs?: number
+  batchTimeoutMs?: number
+  cnyFxPolicy?: CnyFxPolicy
   nowProvider?: () => number
   sleepFn?: (ms: number) => Promise<void>
   /** Optional repository hook for automatic forward price_observations & fx_history persistence. */
@@ -85,13 +210,19 @@ export interface RefreshQuotesOptions {
   isCancelled?: () => boolean
   /** Optional repository override for forward price_observations & fx_history persistence. */
   repository?: QuoteObservationPersistence
+  maxConcurrency?: number
+  perRequestTimeoutMs?: number
+  batchTimeoutMs?: number
+  cnyFxPolicy?: CnyFxPolicy
 }
 
 export interface RefreshQuotesOutput {
   quotes: QuoteCacheRecord[]
+  unifiedQuotes?: UnifiedQuote[]
   fxRates: FxRateRecord[]
   result: QuoteRefreshResult
   cancelled?: boolean
+  timedOut?: boolean
   quotePriceTypes?: Record<string, PriceObservationType>
 }
 
@@ -324,10 +455,16 @@ export class QuoteService {
   private readonly adapters: readonly QuoteAdapter[]
   private readonly fxAdapters: readonly FxAdapter[]
   private readonly rateLimiter: SourceRateLimiter
+  private readonly circuitBreaker: SourceCircuitBreaker
+  private readonly maxConcurrency: number
+  private readonly perRequestTimeoutMs: number
+  private readonly batchTimeoutMs: number
+  private readonly cnyFxPolicy: CnyFxPolicy
   private readonly nowProvider: () => number
   private readonly sleepFn: (ms: number) => Promise<void>
   private readonly repository?: QuoteObservationPersistence
   private readonly telemetry = new Map<Market, MarketProviderTelemetry>()
+  private readonly sourceGates = new Map<string, Promise<void>>()
 
   constructor(options: QuoteServiceOptions) {
     this.sessionClient = options.sessionClient
@@ -336,9 +473,46 @@ export class QuoteService {
     this.nowProvider = options.nowProvider ?? (() => Date.now())
     this.rateLimiter =
       options.rateLimiter ?? new SourceRateLimiter({ nowProvider: this.nowProvider })
+    this.circuitBreaker =
+      options.circuitBreaker ?? new SourceCircuitBreaker({ nowProvider: this.nowProvider })
+    this.maxConcurrency = Math.max(1, options.maxConcurrency ?? DEFAULT_QUOTE_MAX_CONCURRENCY)
+    this.perRequestTimeoutMs = Math.max(
+      500,
+      options.perRequestTimeoutMs ?? DEFAULT_QUOTE_TIMEOUT_MS
+    )
+    this.batchTimeoutMs = Math.max(50, options.batchTimeoutMs ?? DEFAULT_QUOTE_BATCH_TIMEOUT_MS)
+    this.cnyFxPolicy = options.cnyFxPolicy ?? 'cnh_preferred_with_cny_fallback'
     this.sleepFn =
       options.sleepFn ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     this.repository = options.repository
+  }
+
+  public getCircuitBreaker(): SourceCircuitBreaker {
+    return this.circuitBreaker
+  }
+
+  /**
+   * Serializes requests targeting the SAME provider `sourceId` so HTTP 429 backoff,
+   * rate-limit spacing, and circuit-breaker trips immediately protect subsequent items
+   * without stalling concurrent requests to OTHER markets/providers.
+   */
+  private async withSourceGate<T>(sourceId: string, task: () => Promise<T>): Promise<T> {
+    const prev = this.sourceGates.get(sourceId) ?? Promise.resolve()
+    let release!: () => void
+    const current = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const tail = prev.then(() => current)
+    this.sourceGates.set(sourceId, tail)
+    await prev
+    try {
+      return await task()
+    } finally {
+      release()
+      if (this.sourceGates.get(sourceId) === tail) {
+        this.sourceGates.delete(sourceId)
+      }
+    }
   }
 
   public getDataSources(locale: AppLocale = getAppLocale()): readonly QuoteDataSourceInfo[] {
@@ -422,9 +596,10 @@ export class QuoteService {
 
   private createBatchScopedClient(
     signal?: AbortSignal,
-    isCancelled?: () => boolean
+    isCancelled?: () => boolean,
+    perRequestTimeoutMs?: number
   ): QuoteSessionClient {
-    if (!signal && !isCancelled) {
+    if (!signal && !isCancelled && perRequestTimeoutMs === undefined) {
       return this.sessionClient
     }
     const parent = this.sessionClient
@@ -451,7 +626,12 @@ export class QuoteService {
           } else if (fetchOpts?.signal) {
             mergedSignal = fetchOpts.signal
           }
-          return parent.fetch(url, { ...fetchOpts, signal: mergedSignal })
+          const resolvedTimeout = fetchOpts?.timeoutMs ?? perRequestTimeoutMs
+          return parent.fetch(url, {
+            ...fetchOpts,
+            ...(resolvedTimeout !== undefined ? { timeoutMs: resolvedTimeout } : {}),
+            signal: mergedSignal
+          })
         }
       }
     }) as QuoteSessionClient
@@ -463,18 +643,49 @@ export class QuoteService {
     options?: RefreshQuotesOptions
   ): Promise<RefreshQuotesOutput> {
     const locale = getAppLocale()
-    const signal = options?.signal
+    const externalSignal = options?.signal
     const isCancelledFn = options?.isCancelled
-    const isBatchCancelled = (): boolean => Boolean(signal?.aborted || isCancelledFn?.())
-    const batchClient = this.createBatchScopedClient(signal, isCancelledFn)
+    const maxConcurrency = Math.max(1, options?.maxConcurrency ?? this.maxConcurrency)
+    const perRequestTimeoutMs = Math.max(
+      500,
+      options?.perRequestTimeoutMs ?? this.perRequestTimeoutMs
+    )
+    const batchTimeoutMs = Math.max(50, options?.batchTimeoutMs ?? this.batchTimeoutMs)
+    const cnyFxPolicy = options?.cnyFxPolicy ?? this.cnyFxPolicy
+
+    const batchAbortController = new AbortController()
+    let timedOut = false
+    const onExternalAbort = (): void => {
+      batchAbortController.abort(externalSignal?.reason)
+    }
+    if (externalSignal) {
+      if (externalSignal.aborted) {
+        batchAbortController.abort(externalSignal.reason)
+      } else {
+        externalSignal.addEventListener('abort', onExternalAbort, { once: true })
+      }
+    }
+    const batchTimer = setTimeout(() => {
+      timedOut = true
+      batchAbortController.abort(
+        new QuoteFetchError('TIMEOUT', `Quote refresh batch timed out after ${batchTimeoutMs}ms`)
+      )
+    }, batchTimeoutMs)
+
+    const signal = batchAbortController.signal
+    const isExternalCancelled = (): boolean => Boolean(externalSignal?.aborted || isCancelledFn?.())
+    const isBatchCancelled = (): boolean => Boolean(signal.aborted || isCancelledFn?.())
+    const batchClient = this.createBatchScopedClient(signal, isCancelledFn, perRequestTimeoutMs)
 
     const proxyMode = this.sessionClient.getProxyConfig().mode
     const quotes: QuoteCacheRecord[] = []
+    const unifiedQuotes: UnifiedQuote[] = []
     const fxRates: FxRateRecord[] = []
     const quotePriceTypes: Record<string, PriceObservationType> = {}
     const resolvedQuoteMeta: Array<{
       asset: AssetRecord
       quote: QuoteCacheRecord
+      unified: UnifiedQuote
       priceType: PriceObservationType
     }> = []
     const errors: Array<{ target: string; reason: string; code: string }> = []
@@ -482,367 +693,540 @@ export class QuoteService {
     let offlineMode = false
     let cancelled = false
 
-    const quotableAssets = assets.filter(
-      (asset) =>
-        !asset.archived &&
-        asset.quoteMode === 'auto' &&
-        !NON_QUOTABLE_MARKETS.has(asset.market)
-    )
-
-    // 1. Refresh asset quotes
-    for (const asset of quotableAssets) {
-      if (isBatchCancelled()) {
-        cancelled = true
-        break
-      }
-      if (offlineMode) {
-        failedCount += 1
-        this.recordMarketFailure(
-          asset.market,
-          new Date(this.nowProvider()).toISOString(),
-          'PROXY_UNREACHABLE'
-        )
-        continue
-      }
-
-      const matchingAdapters = this.adapters.filter((a) =>
-        a.supportedMarkets.includes(asset.market)
+    try {
+      const quotableAssets = assets.filter(
+        (asset) =>
+          !asset.archived &&
+          asset.quoteMode === 'auto' &&
+          !NON_QUOTABLE_MARKETS.has(asset.market)
       )
 
-      if (matchingAdapters.length === 0) {
-        failedCount += 1
-        this.recordMarketFailure(
-          asset.market,
-          new Date(this.nowProvider()).toISOString(),
-          'NO_ADAPTER'
-        )
-        errors.push({
-          target: `${asset.market}:${asset.symbol}`,
-          reason: tShared(locale, 'market:missingAdapter', { market: asset.market }),
-          code: 'NO_ADAPTER'
-        })
-        continue
-      }
-
-      let resolvedQuote: QuoteCacheRecord | null = null
-      let resolvedPriceType: PriceObservationType = 'spot'
-      let lastErrorCode = 'QUOTE_UNAVAILABLE'
-      let lastErrorReason = tShared(locale, 'market:unavailableQuotes')
-      let firstFallbackReason: string | null = null
-
-      for (const adapter of matchingAdapters) {
-        if (isBatchCancelled()) {
-          cancelled = true
-          break
-        }
-        if (this.rateLimiter.isBackedOff(adapter.id)) {
-          lastErrorCode = 'RATE_LIMITED'
-          lastErrorReason = tShared(locale, 'market:backoff', { source: adapter.id })
-          if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: RATE_LIMITED`
-          continue
-        }
-
-        try {
-          const canProceed = await this.waitSourceRateLimit(adapter.id, signal, isCancelledFn)
-          if (!canProceed || isBatchCancelled()) {
-            cancelled = true
-            break
-          }
-          const candidate = await adapter.fetchAssetQuote(
-            asset,
-            batchClient,
-            this.nowProvider()
-          )
-          // Stamp actual post-response receipt time so a request spanning local midnight never backdates fetchedAt.
-          const receivedAt = new Date(this.nowProvider()).toISOString()
+      // 1. Refresh asset quotes with bounded concurrency across distinct markets/sources
+      await runBoundedParallel(
+        quotableAssets,
+        maxConcurrency,
+        async (asset) => {
           if (isBatchCancelled()) {
-            cancelled = true
-            break
+            if (isExternalCancelled()) cancelled = true
+            return
           }
-          if (!candidate) {
-            if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: QUOTE_UNAVAILABLE`
-            continue
-          }
-          const stampedCandidate: QuoteCandidate = { ...candidate, fetchedAt: receivedAt }
-
-          const compat = validateQuoteCompatibility(asset, stampedCandidate, locale)
-          if (!compat.ok) {
-            lastErrorCode = 'UNIT_MISMATCH'
-            lastErrorReason = compat.reason
-            if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: UNIT_MISMATCH`
-            continue
+          if (offlineMode) {
+            failedCount += 1
+            this.recordMarketFailure(
+              asset.market,
+              new Date(this.nowProvider()).toISOString(),
+              'PROXY_UNREACHABLE'
+            )
+            return
           }
 
-          this.rateLimiter.recordSuccess(adapter.id)
-          const existing = options?.existingQuotes?.get(asset.id)
-          resolvedPriceType = stampedCandidate.priceType
-          resolvedQuote = {
-            assetId: asset.id,
-            officialPriceScaled: stampedCandidate.officialPriceScaled,
-            prevCloseScaled: stampedCandidate.prevCloseScaled,
-            changeBps: stampedCandidate.changeBps,
-            currency: stampedCandidate.currency,
-            priceUnit: stampedCandidate.priceUnit,
-            quoteAt: stampedCandidate.quoteAt,
-            fetchedAt: receivedAt,
-            navDate: stampedCandidate.navDate,
-            source: stampedCandidate.source,
-            manualOverridePriceScaled: existing?.manualOverridePriceScaled ?? null,
-            manualOverrideAt: existing?.manualOverrideAt ?? null
-          }
-          this.recordMarketSuccess(
-            asset.market,
-            stampedCandidate.source,
-            receivedAt,
-            firstFallbackReason
+          const matchingAdapters = this.adapters.filter((a) =>
+            a.supportedMarkets.includes(asset.market)
           )
-          break
-        } catch (err) {
-          if (isBatchCancelled()) {
-            cancelled = true
-            break
+
+          if (matchingAdapters.length === 0) {
+            failedCount += 1
+            this.recordMarketFailure(
+              asset.market,
+              new Date(this.nowProvider()).toISOString(),
+              'NO_ADAPTER'
+            )
+            errors.push({
+              target: `${asset.market}:${asset.symbol}`,
+              reason: tShared(locale, 'market:missingAdapter', { market: asset.market }),
+              code: 'NO_ADAPTER'
+            })
+            return
           }
-          if (err instanceof QuoteFetchError) {
-            if (err.code === 'ABORTED' && isBatchCancelled()) {
-              cancelled = true
+
+          let resolvedQuote: QuoteCacheRecord | null = null
+          let resolvedUnified: UnifiedQuote | null = null
+          let resolvedPriceType: PriceObservationType = 'spot'
+          let lastErrorCode = 'QUOTE_UNAVAILABLE'
+          let lastErrorReason = tShared(locale, 'market:unavailableQuotes')
+          let firstFallbackReason: string | null = null
+
+          for (const adapter of matchingAdapters) {
+            if (isBatchCancelled()) {
+              if (isExternalCancelled()) cancelled = true
               break
             }
-            if (err.code === 'RATE_LIMITED') {
-              this.rateLimiter.recordRateLimit(adapter.id, err.retryAfterMs)
-              lastErrorCode = 'RATE_LIMITED'
-              lastErrorReason = err.message
-              if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: RATE_LIMITED`
-              continue
+
+            const attemptOutcome = await this.withSourceGate(adapter.id, async () => {
+              if (isBatchCancelled()) {
+                return { status: 'cancelled' as const }
+              }
+              if (offlineMode) {
+                return {
+                  status: 'proxy_offline' as const,
+                  code: 'PROXY_UNREACHABLE',
+                  reason: tShared(locale, 'market:unavailableQuotes')
+                }
+              }
+              if (!this.circuitBreaker.canAttempt(adapter.id)) {
+                return {
+                  status: 'circuit_open' as const,
+                  code: 'CIRCUIT_OPEN',
+                  reason: tShared(locale, 'market:backoff', { source: adapter.id })
+                }
+              }
+              if (this.rateLimiter.isBackedOff(adapter.id)) {
+                return {
+                  status: 'rate_limited' as const,
+                  code: 'RATE_LIMITED',
+                  reason: tShared(locale, 'market:backoff', { source: adapter.id })
+                }
+              }
+
+              try {
+                const canProceed = await this.waitSourceRateLimit(adapter.id, signal, isCancelledFn)
+                if (!canProceed || isBatchCancelled()) {
+                  return { status: 'cancelled' as const }
+                }
+                const candidate = await adapter.fetchAssetQuote(
+                  asset,
+                  batchClient,
+                  this.nowProvider()
+                )
+                // Stamp actual post-response receipt time so a request spanning local midnight never backdates fetchedAt.
+                const receivedAt = new Date(this.nowProvider()).toISOString()
+                if (isBatchCancelled()) {
+                  return { status: 'cancelled' as const }
+                }
+                if (!candidate) {
+                  return { status: 'empty' as const }
+                }
+                const stampedCandidate: QuoteCandidate = { ...candidate, fetchedAt: receivedAt }
+
+                const compat = validateQuoteCompatibility(asset, stampedCandidate, locale)
+                if (!compat.ok) {
+                  return {
+                    status: 'mismatch' as const,
+                    code: 'UNIT_MISMATCH',
+                    reason: compat.reason
+                  }
+                }
+
+                this.rateLimiter.recordSuccess(adapter.id)
+                this.circuitBreaker.recordSuccess(adapter.id)
+                return { status: 'ok' as const, candidate: stampedCandidate, receivedAt }
+              } catch (err) {
+                if (isBatchCancelled()) {
+                  return { status: 'cancelled' as const }
+                }
+                if (err instanceof QuoteFetchError) {
+                  if (err.code === 'ABORTED' && isBatchCancelled()) {
+                    return { status: 'cancelled' as const }
+                  }
+                  if (err.code === 'RATE_LIMITED') {
+                    this.rateLimiter.recordRateLimit(adapter.id, err.retryAfterMs)
+                    return {
+                      status: 'rate_limited' as const,
+                      code: 'RATE_LIMITED',
+                      reason: err.message
+                    }
+                  }
+                  if (err.code === 'PROXY_UNREACHABLE') {
+                    offlineMode = true
+                    return {
+                      status: 'proxy_offline' as const,
+                      code: 'PROXY_UNREACHABLE',
+                      reason: err.message
+                    }
+                  }
+                  this.circuitBreaker.recordFailure(adapter.id)
+                  return { status: 'error' as const, code: err.code, reason: err.message }
+                }
+                this.circuitBreaker.recordFailure(adapter.id)
+                return {
+                  status: 'error' as const,
+                  code: 'ADAPTER_ERROR',
+                  reason: err instanceof Error ? err.message : tShared(locale, 'market:adapterError')
+                }
+              }
+            })
+
+            if (attemptOutcome.status === 'cancelled') {
+              if (isExternalCancelled()) cancelled = true
+              break
             }
-            if (err.code === 'PROXY_UNREACHABLE') {
-              offlineMode = true
-              lastErrorCode = 'PROXY_UNREACHABLE'
-              lastErrorReason = err.message
+            if (attemptOutcome.status === 'proxy_offline') {
+              lastErrorCode = attemptOutcome.code
+              lastErrorReason = attemptOutcome.reason
               if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: PROXY_UNREACHABLE`
               break
             }
-            lastErrorCode = err.code
-            lastErrorReason = err.message
-            if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: ${err.code}`
-          } else {
-            lastErrorCode = 'ADAPTER_ERROR'
-            lastErrorReason = err instanceof Error ? err.message : tShared(locale, 'market:adapterError')
-            if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: ADAPTER_ERROR`
-          }
-        }
-      }
-
-      if (cancelled || isBatchCancelled()) {
-        cancelled = true
-        break
-      }
-
-      if (resolvedQuote) {
-        quotes.push(resolvedQuote)
-        quotePriceTypes[asset.id] = resolvedPriceType
-        resolvedQuoteMeta.push({ asset, quote: resolvedQuote, priceType: resolvedPriceType })
-      } else {
-        failedCount += 1
-        this.recordMarketFailure(
-          asset.market,
-          new Date(this.nowProvider()).toISOString(),
-          firstFallbackReason ?? lastErrorCode
-        )
-        errors.push({
-          target: `${asset.market}:${asset.symbol}`,
-          reason: lastErrorReason,
-          code: lastErrorCode
-        })
-      }
-    }
-
-    // 2. Refresh FX pairs
-    const uniquePairs = Array.from(new Set(fxPairs.map((p) => p.trim().toUpperCase())))
-    for (const pair of uniquePairs) {
-      if (cancelled || isBatchCancelled()) {
-        cancelled = true
-        break
-      }
-      const parsed = parseFxPair(pair)
-      if (!parsed) {
-        errors.push({
-          target: pair,
-          reason: tShared(locale, 'market:invalidPair', { pair }),
-          code: 'INVALID_FX_PAIR'
-        })
-        continue
-      }
-
-      const [fromCurrency, toCurrency] = parsed
-      const nowIso = new Date(this.nowProvider()).toISOString()
-
-      if (fromCurrency === toCurrency) {
-        const existingFx = options?.existingFxRates?.get(pair)
-        fxRates.push({
-          pair,
-          rateMicros: FX_SCALE,
-          quoteAt: nowIso,
-          fetchedAt: nowIso,
-          source: 'identity',
-          manualOverrideMicros: existingFx?.manualOverrideMicros ?? null
-        })
-        continue
-      }
-
-      if (offlineMode) {
-        errors.push({
-          target: pair,
-          reason: tShared(locale, 'market:offlineFx'),
-          code: 'PROXY_UNREACHABLE'
-        })
-        continue
-      }
-
-      let resolvedFx: FxRateRecord | null = null
-      let lastErrorCode = 'FX_UNAVAILABLE'
-      let lastErrorReason = tShared(locale, 'market:unavailableFx', { pair })
-
-      for (const adapter of this.fxAdapters) {
-        if (isBatchCancelled()) {
-          cancelled = true
-          break
-        }
-        if (this.rateLimiter.isBackedOff(adapter.id)) {
-          lastErrorCode = 'RATE_LIMITED'
-          lastErrorReason = tShared(locale, 'market:fxBackoff', { source: adapter.id })
-          continue
-        }
-
-        try {
-          const canProceed = await this.waitSourceRateLimit(adapter.id, signal, isCancelledFn)
-          if (!canProceed || isBatchCancelled()) {
-            cancelled = true
-            break
-          }
-          const candidate = await adapter.fetchFxRate(
-            fromCurrency,
-            toCurrency,
-            batchClient,
-            this.nowProvider()
-          )
-          const receivedAt = new Date(this.nowProvider()).toISOString()
-          if (isBatchCancelled()) {
-            cancelled = true
-            break
-          }
-          if (!candidate || candidate.rateMicros <= 0) {
-            continue
-          }
-
-          this.rateLimiter.recordSuccess(adapter.id)
-          const existingFx = options?.existingFxRates?.get(pair)
-          resolvedFx = {
-            pair,
-            rateMicros: candidate.rateMicros,
-            quoteAt: candidate.quoteAt,
-            fetchedAt: receivedAt,
-            source: candidate.source,
-            manualOverrideMicros: existingFx?.manualOverrideMicros ?? null
-          }
-          break
-        } catch (err) {
-          if (isBatchCancelled()) {
-            cancelled = true
-            break
-          }
-          if (err instanceof QuoteFetchError) {
-            if (err.code === 'RATE_LIMITED') {
-              this.rateLimiter.recordRateLimit(adapter.id, err.retryAfterMs)
-              lastErrorCode = 'RATE_LIMITED'
-              lastErrorReason = err.message
+            if (attemptOutcome.status === 'circuit_open' || attemptOutcome.status === 'rate_limited') {
+              lastErrorCode = attemptOutcome.code
+              lastErrorReason = attemptOutcome.reason
+              if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: ${attemptOutcome.code}`
               continue
             }
-            if (err.code === 'PROXY_UNREACHABLE') {
-              offlineMode = true
-              lastErrorCode = 'PROXY_UNREACHABLE'
-              lastErrorReason = err.message
+            if (attemptOutcome.status === 'empty') {
+              if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: QUOTE_UNAVAILABLE`
+              continue
+            }
+            if (attemptOutcome.status === 'mismatch' || attemptOutcome.status === 'error') {
+              lastErrorCode = attemptOutcome.code
+              lastErrorReason = attemptOutcome.reason
+              if (!firstFallbackReason) firstFallbackReason = `${adapter.id}: ${attemptOutcome.code}`
+              continue
+            }
+
+            const { candidate: stampedCandidate, receivedAt } = attemptOutcome
+            const existing = options?.existingQuotes?.get(asset.id)
+            const honestObservedAt: string | null =
+              stampedCandidate.observedAt !== undefined
+                ? stampedCandidate.observedAt
+                : stampedCandidate.quoteAt && stampedCandidate.quoteAt !== 'unknown'
+                  ? stampedCandidate.quoteAt
+                  : null
+            const honestQuoteAt = honestObservedAt ?? 'unknown'
+            const marketTradeDate =
+              stampedCandidate.navDate ??
+              stampedCandidate.marketTradeDate ??
+              (honestObservedAt && /^\d{4}-\d{2}-\d{2}/.test(honestObservedAt)
+                ? honestObservedAt.slice(0, 10)
+                : null)
+            const quality: UnifiedQuoteQuality =
+              stampedCandidate.priceType === 'official_nav'
+                ? 'official_nav'
+                : honestObservedAt === null
+                  ? 'degraded'
+                  : 'live'
+
+            resolvedPriceType = stampedCandidate.priceType
+            resolvedQuote = {
+              assetId: asset.id,
+              officialPriceScaled: stampedCandidate.officialPriceScaled,
+              prevCloseScaled: stampedCandidate.prevCloseScaled,
+              changeBps: stampedCandidate.changeBps,
+              currency: stampedCandidate.currency,
+              priceUnit: stampedCandidate.priceUnit,
+              quoteAt: honestQuoteAt,
+              fetchedAt: receivedAt,
+              navDate: stampedCandidate.navDate,
+              source: stampedCandidate.source,
+              manualOverridePriceScaled: existing?.manualOverridePriceScaled ?? null,
+              manualOverrideAt: existing?.manualOverrideAt ?? null
+            }
+            resolvedUnified = {
+              instrumentId: asset.instrumentId ?? `${asset.market}:${asset.symbol}`,
+              source: stampedCandidate.source,
+              originalSymbol: stampedCandidate.originalSymbol ?? asset.symbol,
+              market: stampedCandidate.market,
+              currency: stampedCandidate.currency,
+              priceUnit: stampedCandidate.priceUnit,
+              priceScaled: stampedCandidate.officialPriceScaled,
+              priceType: stampedCandidate.priceType,
+              marketTradeDate,
+              observedAt: honestObservedAt,
+              firstAvailableAt: receivedAt,
+              fetchedAt: receivedAt,
+              quality
+            }
+            this.recordMarketSuccess(
+              asset.market,
+              stampedCandidate.source,
+              receivedAt,
+              firstFallbackReason
+            )
+            break
+          }
+
+          if (cancelled || isBatchCancelled()) {
+            if (isExternalCancelled()) cancelled = true
+            return
+          }
+
+          if (resolvedQuote && resolvedUnified) {
+            quotes.push(resolvedQuote)
+            unifiedQuotes.push(resolvedUnified)
+            quotePriceTypes[asset.id] = resolvedPriceType
+            resolvedQuoteMeta.push({
+              asset,
+              quote: resolvedQuote,
+              unified: resolvedUnified,
+              priceType: resolvedPriceType
+            })
+          } else {
+            failedCount += 1
+            this.recordMarketFailure(
+              asset.market,
+              new Date(this.nowProvider()).toISOString(),
+              firstFallbackReason ?? lastErrorCode
+            )
+            errors.push({
+              target: `${asset.market}:${asset.symbol}`,
+              reason: lastErrorReason,
+              code: lastErrorCode
+            })
+          }
+        },
+        isBatchCancelled
+      )
+
+      // 2. Refresh FX pairs in a separate bounded parallel lane (ZERO 1:1 fallback on failure!)
+      const uniquePairs = Array.from(new Set(fxPairs.map((p) => p.trim().toUpperCase())))
+      if (!cancelled && !isBatchCancelled()) {
+        await runBoundedParallel(
+          uniquePairs,
+          maxConcurrency,
+          async (pair) => {
+            if (cancelled || isBatchCancelled()) {
+              if (isExternalCancelled()) cancelled = true
+              return
+            }
+            const parsed = parseFxPair(pair)
+            if (!parsed) {
+              errors.push({
+                target: pair,
+                reason: tShared(locale, 'market:invalidPair', { pair }),
+                code: 'INVALID_FX_PAIR'
+              })
+              return
+            }
+
+            const [fromCurrency, toCurrency] = parsed
+            const nowIso = new Date(this.nowProvider()).toISOString()
+
+            if (fromCurrency === toCurrency) {
+              const existingFx = options?.existingFxRates?.get(pair)
+              fxRates.push({
+                pair,
+                rateMicros: FX_SCALE,
+                quoteAt: nowIso,
+                fetchedAt: nowIso,
+                source: 'identity',
+                manualOverrideMicros: existingFx?.manualOverrideMicros ?? null
+              })
+              return
+            }
+
+            if (offlineMode) {
+              errors.push({
+                target: pair,
+                reason: tShared(locale, 'market:offlineFx'),
+                code: 'PROXY_UNREACHABLE'
+              })
+              return
+            }
+
+            let resolvedFx: FxRateRecord | null = null
+            let lastErrorCode = 'FX_UNAVAILABLE'
+            let lastErrorReason = tShared(locale, 'market:unavailableFx', { pair })
+
+            for (const adapter of this.fxAdapters) {
+              if (isBatchCancelled()) {
+                if (isExternalCancelled()) cancelled = true
+                break
+              }
+
+              const fxOutcome = await this.withSourceGate(`fx:${adapter.id}`, async () => {
+                if (isBatchCancelled()) return { status: 'cancelled' as const }
+                if (offlineMode) {
+                  return {
+                    status: 'proxy_offline' as const,
+                    code: 'PROXY_UNREACHABLE',
+                    reason: tShared(locale, 'market:offlineFx')
+                  }
+                }
+                if (!this.circuitBreaker.canAttempt(`fx:${adapter.id}`)) {
+                  return {
+                    status: 'circuit_open' as const,
+                    code: 'CIRCUIT_OPEN',
+                    reason: tShared(locale, 'market:fxBackoff', { source: adapter.id })
+                  }
+                }
+                if (this.rateLimiter.isBackedOff(adapter.id)) {
+                  return {
+                    status: 'rate_limited' as const,
+                    code: 'RATE_LIMITED',
+                    reason: tShared(locale, 'market:fxBackoff', { source: adapter.id })
+                  }
+                }
+
+                try {
+                  const canProceed = await this.waitSourceRateLimit(adapter.id, signal, isCancelledFn)
+                  if (!canProceed || isBatchCancelled()) {
+                    return { status: 'cancelled' as const }
+                  }
+                  const candidate = await adapter.fetchFxRate(
+                    fromCurrency,
+                    toCurrency,
+                    batchClient,
+                    this.nowProvider(),
+                    { cnyFxPolicy }
+                  )
+                  const receivedAt = new Date(this.nowProvider()).toISOString()
+                  if (isBatchCancelled()) {
+                    return { status: 'cancelled' as const }
+                  }
+                  if (!candidate || candidate.rateMicros <= 0) {
+                    return { status: 'empty' as const }
+                  }
+
+                  this.rateLimiter.recordSuccess(adapter.id)
+                  this.circuitBreaker.recordSuccess(`fx:${adapter.id}`)
+                  return { status: 'ok' as const, candidate, receivedAt }
+                } catch (err) {
+                  if (isBatchCancelled()) {
+                    return { status: 'cancelled' as const }
+                  }
+                  if (err instanceof QuoteFetchError) {
+                    if (err.code === 'RATE_LIMITED') {
+                      this.rateLimiter.recordRateLimit(adapter.id, err.retryAfterMs)
+                      return {
+                        status: 'rate_limited' as const,
+                        code: 'RATE_LIMITED',
+                        reason: err.message
+                      }
+                    }
+                    if (err.code === 'PROXY_UNREACHABLE') {
+                      offlineMode = true
+                      return {
+                        status: 'proxy_offline' as const,
+                        code: 'PROXY_UNREACHABLE',
+                        reason: err.message
+                      }
+                    }
+                    this.circuitBreaker.recordFailure(`fx:${adapter.id}`)
+                    return { status: 'error' as const, code: err.code, reason: err.message }
+                  }
+                  this.circuitBreaker.recordFailure(`fx:${adapter.id}`)
+                  return {
+                    status: 'error' as const,
+                    code: 'FX_ERROR',
+                    reason:
+                      err instanceof Error ? err.message : tShared(locale, 'market:fxAdapterError')
+                  }
+                }
+              })
+
+              if (fxOutcome.status === 'cancelled') {
+                if (isExternalCancelled()) cancelled = true
+                break
+              }
+              if (fxOutcome.status === 'proxy_offline') {
+                lastErrorCode = fxOutcome.code
+                lastErrorReason = fxOutcome.reason
+                break
+              }
+              if (
+                fxOutcome.status === 'circuit_open' ||
+                fxOutcome.status === 'rate_limited' ||
+                fxOutcome.status === 'error'
+              ) {
+                lastErrorCode = fxOutcome.code
+                lastErrorReason = fxOutcome.reason
+                continue
+              }
+              if (fxOutcome.status === 'empty') {
+                continue
+              }
+
+              const existingFx = options?.existingFxRates?.get(pair)
+              const honestFxQuoteAt =
+                fxOutcome.candidate.observedAt !== undefined
+                  ? (fxOutcome.candidate.observedAt ?? 'unknown')
+                  : fxOutcome.candidate.quoteAt
+              resolvedFx = {
+                pair,
+                rateMicros: fxOutcome.candidate.rateMicros,
+                quoteAt: honestFxQuoteAt,
+                fetchedAt: fxOutcome.receivedAt,
+                source: fxOutcome.candidate.source,
+                manualOverrideMicros: existingFx?.manualOverrideMicros ?? null
+              }
               break
             }
-            lastErrorCode = err.code
-            lastErrorReason = err.message
-          } else {
-            lastErrorCode = 'FX_ERROR'
-            lastErrorReason = err instanceof Error ? err.message : tShared(locale, 'market:fxAdapterError')
-          }
+
+            if (cancelled || isBatchCancelled()) {
+              if (isExternalCancelled()) cancelled = true
+              return
+            }
+
+            if (resolvedFx) {
+              fxRates.push(resolvedFx)
+            } else {
+              // Redline 5: NEVER fabricate a 1:1 fallback rate on failure!
+              errors.push({
+                target: pair,
+                reason: lastErrorReason,
+                code: lastErrorCode
+              })
+            }
+          },
+          isBatchCancelled
+        )
+      }
+
+      const refreshedAt = new Date(this.nowProvider()).toISOString()
+
+      // Persist forward price_observations & fx_history when a repository hook is attached
+      const persistence = options?.repository ?? this.repository
+      if (!cancelled && !isBatchCancelled() && persistence) {
+        for (const item of resolvedQuoteMeta) {
+          if (item.quote.officialPriceScaled <= 0) continue
+          const instrumentId =
+            item.asset.instrumentId ??
+            persistence.ensureInstrumentForAsset({
+              market: item.asset.market,
+              symbol: item.asset.symbol,
+              name: item.asset.name,
+              currency: item.asset.currency,
+              priceUnit: item.asset.priceUnit,
+              assetClass: item.asset.assetClass
+            }).id
+          const tradeDate =
+            item.quote.navDate ??
+            item.unified.marketTradeDate ??
+            item.quote.fetchedAt.slice(0, 10)
+          persistence.recordPriceObservation({
+            instrumentId,
+            tradeDate,
+            observedAt: item.quote.quoteAt,
+            firstAvailableAt: item.quote.fetchedAt,
+            priceScaled: item.quote.officialPriceScaled,
+            prevCloseScaled:
+              item.quote.prevCloseScaled !== null && item.quote.prevCloseScaled > 0
+                ? item.quote.prevCloseScaled
+                : null,
+            currency: item.quote.currency,
+            priceUnit: item.quote.priceUnit,
+            priceType: item.priceType,
+            source: item.quote.source,
+            isStale: item.unified.quality === 'degraded',
+            isManual: false
+          })
+        }
+        if (fxRates.length > 0) {
+          const fxHistoryDate = getTodayIsoInTimezone(new Date(this.nowProvider()), 'Asia/Shanghai')
+          persistence.saveFxBatch(fxRates, fxHistoryDate)
         }
       }
 
-      if (cancelled || isBatchCancelled()) {
-        cancelled = true
-        break
+      return {
+        quotes,
+        unifiedQuotes,
+        fxRates,
+        cancelled: cancelled || isExternalCancelled(),
+        timedOut,
+        quotePriceTypes,
+        result: {
+          updatedCount: quotes.length,
+          failedCount,
+          fxUpdatedCount: fxRates.length,
+          offlineMode,
+          proxyMode,
+          errors,
+          refreshedAt
+        }
       }
-
-      if (resolvedFx) {
-        fxRates.push(resolvedFx)
-      } else {
-        errors.push({
-          target: pair,
-          reason: lastErrorReason,
-          code: lastErrorCode
-        })
-      }
-    }
-
-    const refreshedAt = new Date(this.nowProvider()).toISOString()
-
-    // Schema v3: Persist forward price_observations & fx_history when a repository hook is attached
-    const persistence = options?.repository ?? this.repository
-    if (!cancelled && !isBatchCancelled() && persistence) {
-      for (const item of resolvedQuoteMeta) {
-        if (item.quote.officialPriceScaled <= 0) continue
-        const instrumentId =
-          item.asset.instrumentId ??
-          persistence.ensureInstrumentForAsset({
-            market: item.asset.market,
-            symbol: item.asset.symbol,
-            name: item.asset.name,
-            currency: item.asset.currency,
-            priceUnit: item.asset.priceUnit,
-            assetClass: item.asset.assetClass
-          }).id
-        const tradeDate = item.quote.navDate ?? item.quote.quoteAt.slice(0, 10)
-        persistence.recordPriceObservation({
-          instrumentId,
-          tradeDate,
-          observedAt: item.quote.quoteAt,
-          firstAvailableAt: item.quote.fetchedAt,
-          priceScaled: item.quote.officialPriceScaled,
-          prevCloseScaled:
-            item.quote.prevCloseScaled !== null && item.quote.prevCloseScaled > 0
-              ? item.quote.prevCloseScaled
-              : null,
-          currency: item.quote.currency,
-          priceUnit: item.quote.priceUnit,
-          priceType: item.priceType,
-          source: item.quote.source,
-          isStale: false,
-          isManual: false
-        })
-      }
-      if (fxRates.length > 0) {
-        const fxHistoryDate = getTodayIsoInTimezone(new Date(this.nowProvider()), 'Asia/Shanghai')
-        persistence.saveFxBatch(fxRates, fxHistoryDate)
-      }
-    }
-
-    return {
-      quotes,
-      fxRates,
-      cancelled,
-      quotePriceTypes,
-      result: {
-        updatedCount: quotes.length,
-        failedCount,
-        fxUpdatedCount: fxRates.length,
-        offlineMode,
-        proxyMode,
-        errors,
-        refreshedAt
+    } finally {
+      clearTimeout(batchTimer)
+      if (externalSignal) {
+        externalSignal.removeEventListener('abort', onExternalAbort)
       }
     }
   }
@@ -981,7 +1365,13 @@ export class QuoteService {
           }
 
           this.rateLimiter.recordSuccess(adapter.id)
-          const pointDate = stampedCandidate.navDate ?? stampedCandidate.quoteAt.slice(0, 10)
+          this.circuitBreaker.recordSuccess(adapter.id)
+          const pointDate =
+            stampedCandidate.navDate ??
+            stampedCandidate.marketTradeDate ??
+            (/^\d{4}-\d{2}-\d{2}/.test(stampedCandidate.quoteAt)
+              ? stampedCandidate.quoteAt.slice(0, 10)
+              : receivedAt.slice(0, 10))
           resolvedPoint = {
             benchmarkId: bm.id,
             pointDate,

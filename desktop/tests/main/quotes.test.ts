@@ -13,11 +13,20 @@ import {
 import {
   QUOTE_DATA_SOURCES,
   canonicalizeSymbol,
+  eastmoneyFxAdapter,
+  evaluateOtcFundPendingStatus,
+  resolveCnExchange,
+  resolveEastMoneyCnSecid,
+  selectPointInTimeQuote,
   validateQuoteCompatibility,
   type QuoteAdapter,
   type QuoteCandidate
 } from '../../src/main/services/quotes/adapters'
-import { QuoteService } from '../../src/main/services/quotes/quoteService'
+import {
+  QuoteService,
+  SourceCircuitBreaker,
+  type UnifiedQuote
+} from '../../src/main/services/quotes/quoteService'
 import { SqliteEngine, WriteGate } from '../../src/main/db/engine'
 import { initializeFreshDatabase } from '../../src/main/db/migrations'
 import { resolveStoragePaths } from '../../src/main/db/profiles'
@@ -1485,5 +1494,381 @@ describe('QuoteService & Multi-Source Adapters (unit safety, official NAV, 429 b
       engine.close()
       fs.rmSync(tmpDir, { recursive: true, force: true })
     }
+  })
+})
+
+describe('Task 13-Desktop: 920xxx -> BJ, Parallel Quotes, Circuit Breaker, 13-Field UnifiedQuote & 8 Redlines', () => {
+  it('maps BSE 920xxx (and 43/83/87/88xxxx) to BJ while keeping 900xxx SH and 0/3xxxxx SZ', async () => {
+    expect(resolveCnExchange('920001')).toBe('bj')
+    expect(resolveCnExchange('920999')).toBe('bj')
+    expect(resolveCnExchange('430047')).toBe('bj')
+    expect(resolveCnExchange('830799')).toBe('bj')
+    expect(resolveCnExchange('900901')).toBe('sh')
+    expect(resolveCnExchange('600519')).toBe('sh')
+    expect(resolveCnExchange('510300')).toBe('sh')
+    expect(resolveCnExchange('000001')).toBe('sz')
+    expect(resolveCnExchange('300750')).toBe('sz')
+    expect(resolveEastMoneyCnSecid('920001')).toBe('0.920001')
+
+    const seenUrls: string[] = []
+    const mockSession: ElectronSessionLike = {
+      fetch: vi.fn(async (url: string) => {
+        seenUrls.push(url)
+        if (url.includes('push2.eastmoney.com') && url.includes('secid=0.920001')) {
+          return makeResponse('{}', { status: 503 })
+        }
+        if (url.includes('qt.gtimg.cn/q=bj920001')) {
+          const fields = new Array(35).fill('0')
+          fields[0] = '62'
+          fields[1] = '北交所测试'
+          fields[2] = '920001'
+          fields[3] = '18.65'
+          fields[4] = '18.20'
+          fields[30] = '20261215150000'
+          return makeResponse(`v_bj920001="${fields.join('~')}";`)
+        }
+        return makeResponse('{}', { status: 404 })
+      }),
+      setProxy: vi.fn(async () => undefined),
+      closeAllConnections: vi.fn(async () => undefined)
+    }
+
+    const client = new QuoteSessionClient({ session: mockSession })
+    const service = new QuoteService({
+      sessionClient: client,
+      nowProvider: () => Date.parse('2026-12-15T08:00:00.000Z')
+    })
+
+    const bseAsset = makeAsset({
+      id: 'bj-920001',
+      symbol: '920001',
+      market: 'CN_A',
+      name: '北交所示例'
+    })
+    const out = await service.refreshQuotes([bseAsset], [])
+    expect(out.quotes).toHaveLength(1)
+    expect(out.quotes[0].officialPriceScaled).toBe(18_650_000)
+    expect(seenUrls.some((u) => u.includes('secid=0.920001'))).toBe(true)
+    expect(seenUrls.some((u) => u.includes('qt.gtimg.cn/q=bj920001'))).toBe(true)
+    expect(seenUrls.some((u) => u.includes('1.920001') || u.includes('sh920001'))).toBe(false)
+  })
+
+  it('produces 13-field UnifiedQuote with honest observedAt=null (quoteAt=unknown) when provider omits timestamp', async () => {
+    const fetchedAtMs = Date.parse('2026-12-15T09:15:00.000Z')
+    const mockSession: ElectronSessionLike = {
+      fetch: vi.fn(async (url: string) => {
+        if (url.includes('push2.eastmoney.com') && url.includes('1.600519')) {
+          // Omit f86 timestamp completely!
+          return makeResponse(JSON.stringify({ data: { f43: 1520.5, f57: '600519', f60: 1500.0 } }))
+        }
+        return makeResponse('{}', { status: 404 })
+      }),
+      setProxy: vi.fn(async () => undefined),
+      closeAllConnections: vi.fn(async () => undefined)
+    }
+
+    const client = new QuoteSessionClient({ session: mockSession, nowProvider: () => fetchedAtMs })
+    const service = new QuoteService({ sessionClient: client, nowProvider: () => fetchedAtMs })
+
+    const out = await service.refreshQuotes(
+      [makeAsset({ id: 'a-notime', instrumentId: 'CN_A:SH:stock:600519', symbol: '600519', market: 'CN_A' })],
+      []
+    )
+    expect(out.quotes).toHaveLength(1)
+    expect(out.quotes[0].quoteAt).toBe('unknown')
+    expect(out.quotes[0].quoteAt).not.toBe(out.quotes[0].fetchedAt)
+
+    const unified: UnifiedQuote | undefined = out.unifiedQuotes?.[0]
+    expect(unified).toBeDefined()
+    expect(unified).toMatchObject({
+      instrumentId: 'CN_A:SH:stock:600519',
+      source: 'eastmoney_push2',
+      originalSymbol: '600519',
+      market: 'CN_A',
+      currency: 'CNY',
+      priceUnit: 'share',
+      priceScaled: 1_520_500_000,
+      priceType: 'spot',
+      observedAt: null,
+      firstAvailableAt: '2026-12-15T09:15:00.000Z',
+      fetchedAt: '2026-12-15T09:15:00.000Z',
+      quality: 'degraded'
+    })
+    expect('marketTradeDate' in unified!).toBe(true)
+  })
+
+  it('executes multi-market refreshes with bounded concurrency and honors batchTimeoutMs', async () => {
+    let activeRequests = 0
+    let peakConcurrency = 0
+
+    const slowAdapter = (id: string, market: AssetRecord['market'], delayMs: number): QuoteAdapter => ({
+      id,
+      supportedMarkets: [market],
+      async fetchAssetQuote(asset, _client, nowMs) {
+        activeRequests += 1
+        peakConcurrency = Math.max(peakConcurrency, activeRequests)
+        await new Promise((r) => setTimeout(r, delayMs))
+        activeRequests -= 1
+        return {
+          source: id,
+          market: asset.market,
+          canonicalSymbol: asset.symbol,
+          currency: asset.currency,
+          priceUnit: asset.priceUnit,
+          priceType: 'spot',
+          officialPriceScaled: 100_000_000,
+          prevCloseScaled: 99_000_000,
+          changeBps: 101,
+          observedAt: new Date(nowMs).toISOString(),
+          quoteAt: new Date(nowMs).toISOString(),
+          fetchedAt: new Date(nowMs).toISOString(),
+          navDate: null
+        }
+      }
+    })
+
+    const mockSession: ElectronSessionLike = {
+      fetch: vi.fn(async () => makeResponse('{}')),
+      setProxy: vi.fn(async () => undefined),
+      closeAllConnections: vi.fn(async () => undefined)
+    }
+    const client = new QuoteSessionClient({ session: mockSession })
+    const service = new QuoteService({
+      sessionClient: client,
+      maxConcurrency: 3,
+      adapters: [
+        slowAdapter('src_cn', 'CN_A', 35),
+        slowAdapter('src_hk', 'HK', 35),
+        slowAdapter('src_us', 'US', 35),
+        slowAdapter('src_crypto', 'CRYPTO', 35),
+        slowAdapter('src_gold', 'GOLD_CN', 35)
+      ]
+    })
+
+    const assets = [
+      makeAsset({ id: '1', symbol: '600519', market: 'CN_A', currency: 'CNY', priceUnit: 'share' }),
+      makeAsset({ id: '2', symbol: '00700', market: 'HK', currency: 'HKD', priceUnit: 'share' }),
+      makeAsset({ id: '3', symbol: 'AAPL', market: 'US', currency: 'USD', priceUnit: 'share' }),
+      makeAsset({ id: '4', symbol: 'BTC', market: 'CRYPTO', currency: 'USD', priceUnit: 'coin' }),
+      makeAsset({ id: '5', symbol: 'Au99.99', market: 'GOLD_CN', currency: 'CNY', priceUnit: 'gram' })
+    ]
+
+    const out = await service.refreshQuotes(assets, [])
+    expect(out.quotes).toHaveLength(5)
+    expect(peakConcurrency).toBeGreaterThan(1)
+    expect(peakConcurrency).toBeLessThanOrEqual(3)
+
+    // Batch timeout test: hung adapter gets cancelled promptly when batchTimeoutMs elapses
+    const hungAdapter: QuoteAdapter = {
+      id: 'hung_src',
+      supportedMarkets: ['CN_A'],
+      async fetchAssetQuote(_asset, scopedClient) {
+        await scopedClient.fetch('https://push2.eastmoney.com/api/qt/stock/get?secid=1.600519')
+        return null
+      }
+    }
+    const hungSession: ElectronSessionLike = {
+      fetch: vi.fn((_u, init) => {
+        return new Promise<Response>((_res, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('Aborted', 'AbortError'))
+          )
+        })
+      }),
+      setProxy: vi.fn(async () => undefined),
+      closeAllConnections: vi.fn(async () => undefined)
+    }
+    const timeoutService = new QuoteService({
+      sessionClient: new QuoteSessionClient({ session: hungSession }),
+      adapters: [hungAdapter],
+      batchTimeoutMs: 60
+    })
+    const timedOutRes = await timeoutService.refreshQuotes([assets[0]], [])
+    expect(timedOutRes.quotes).toHaveLength(0)
+    expect(timedOutRes.timedOut).toBe(true)
+  })
+
+  it('trips SourceCircuitBreaker after consecutive failures, skips open source, and recovers after cooldown', async () => {
+    let nowMs = Date.parse('2026-12-15T10:00:00.000Z')
+    const breaker = new SourceCircuitBreaker({
+      failureThreshold: 2,
+      cooldownMs: 30_000,
+      nowProvider: () => nowMs
+    })
+
+    let primaryCalls = 0
+    let fallbackCalls = 0
+    const flakyPrimary: QuoteAdapter = {
+      id: 'primary_flaky',
+      supportedMarkets: ['CN_A'],
+      async fetchAssetQuote() {
+        primaryCalls += 1
+        throw new QuoteFetchError('NETWORK_ERROR', 'Simulated upstream down')
+      }
+    }
+    const steadyFallback: QuoteAdapter = {
+      id: 'steady_fallback',
+      supportedMarkets: ['CN_A'],
+      async fetchAssetQuote(asset, _c, ts) {
+        fallbackCalls += 1
+        return {
+          source: 'steady_fallback',
+          market: asset.market,
+          canonicalSymbol: asset.symbol,
+          currency: asset.currency,
+          priceUnit: asset.priceUnit,
+          priceType: 'spot',
+          officialPriceScaled: 12_340_000,
+          prevCloseScaled: 12_000_000,
+          changeBps: 283,
+          observedAt: new Date(ts).toISOString(),
+          quoteAt: new Date(ts).toISOString(),
+          fetchedAt: new Date(ts).toISOString(),
+          navDate: null
+        }
+      }
+    }
+
+    const mockSession: ElectronSessionLike = {
+      fetch: vi.fn(async () => makeResponse('{}')),
+      setProxy: vi.fn(async () => undefined),
+      closeAllConnections: vi.fn(async () => undefined)
+    }
+    const service = new QuoteService({
+      sessionClient: new QuoteSessionClient({ session: mockSession }),
+      adapters: [flakyPrimary, steadyFallback],
+      circuitBreaker: breaker,
+      nowProvider: () => nowMs
+    })
+
+    const assets = [
+      makeAsset({ id: 'a1', symbol: '600519', market: 'CN_A' }),
+      makeAsset({ id: 'a2', symbol: '000001', market: 'CN_A' }),
+      makeAsset({ id: 'a3', symbol: '300750', market: 'CN_A' }),
+      makeAsset({ id: 'a4', symbol: '920001', market: 'CN_A' })
+    ]
+
+    const res = await service.refreshQuotes(assets, [])
+    expect(res.quotes).toHaveLength(4)
+    expect(primaryCalls).toBe(2) // Tripped after 2 consecutive failures -> skipped for remaining 2!
+    expect(fallbackCalls).toBe(4)
+    expect(breaker.getState('primary_flaky')).toBe('open')
+
+    // Advance past cooldown -> transitions to half_open
+    nowMs += 31_000
+    expect(breaker.getState('primary_flaky')).toBe('half_open')
+    expect(breaker.canAttempt('primary_flaky')).toBe(true)
+    breaker.recordSuccess('primary_flaky')
+    expect(breaker.getState('primary_flaky')).toBe('closed')
+  })
+
+  it('enforces all 8 quote/FX redlines (CNY vs CNH policy, zero 1:1 FX, JPY/100 guard, spot-vs-futures, OTC pending NAV, no look-ahead bias)', async () => {
+    // Redline 2: Spot gold rejects SGE deferred futures AU(T+D) / AUTD / AU2606
+    const goldCn = makeAsset({
+      id: 'gold-cn',
+      symbol: 'Au99.99',
+      market: 'GOLD_CN',
+      assetClass: 'gold',
+      currency: 'CNY',
+      priceUnit: 'gram'
+    })
+    for (const badSym of ['AU(T+D)', 'AUTD', 'AU2606', 'GC=F']) {
+      const check = validateQuoteCompatibility(goldCn, {
+        source: 'mock',
+        market: 'GOLD_CN',
+        canonicalSymbol: badSym,
+        currency: 'CNY',
+        priceUnit: 'gram',
+        priceType: 'spot',
+        officialPriceScaled: 620_000_000,
+        prevCloseScaled: null,
+        changeBps: null,
+        observedAt: '2026-12-15T06:00:00.000Z',
+        quoteAt: '2026-12-15T06:00:00.000Z',
+        fetchedAt: '2026-12-15T06:00:00.000Z',
+        navDate: null
+      })
+      expect(check.ok).toBe(false)
+    }
+
+    // Redline 4: Explicit CNY vs CNH policy (onshore_cny_only skips 133.USDCNH)
+    const fxRequestedUrls: string[] = []
+    const fxSession: ElectronSessionLike = {
+      fetch: vi.fn(async (url: string) => {
+        fxRequestedUrls.push(url)
+        if (url.includes('secid=133.USDCNH')) {
+          return makeResponse(JSON.stringify({ data: { f43: 7.29, f57: 'USDCNH', f86: 1797330760 } }))
+        }
+        if (url.includes('secid=120.USDCNYC')) {
+          return makeResponse(JSON.stringify({ data: { f43: 7.24, f57: 'USDCNYC', f86: 1797330760 } }))
+        }
+        if (url.includes('secid=119.JPYCNY')) {
+          // Simulate unnormalized JPY/100 quote accidentally returned on divisor=1 endpoint -> MUST be rejected!
+          return makeResponse(JSON.stringify({ data: { f43: 4.85, f57: 'JPYCNY', f86: 1797330760 } }))
+        }
+        return makeResponse('{}', { status: 404 })
+      }),
+      setProxy: vi.fn(async () => undefined),
+      closeAllConnections: vi.fn(async () => undefined)
+    }
+    const fxClient = new QuoteSessionClient({ session: fxSession })
+    const onshoreRes = await eastmoneyFxAdapter.fetchFxRate(
+      'USD',
+      'CNY',
+      fxClient,
+      Date.parse('2026-12-15T10:00:00.000Z'),
+      { cnyFxPolicy: 'onshore_cny_only' }
+    )
+    expect(onshoreRes?.rateMicros).toBe(7_240_000)
+    expect(onshoreRes?.fxMarket).toBe('CNY')
+    expect(fxRequestedUrls.some((u) => u.includes('133.USDCNH'))).toBe(false)
+
+    // Redline 6: Anomalous unnormalized JPY/CNY (> 0.5 on divisor=1) rejected instead of returning 4.85 CNY per 1 JPY
+    const jpyAnomalous = await eastmoneyFxAdapter.fetchFxRate(
+      'JPY',
+      'CNY',
+      fxClient,
+      Date.parse('2026-12-15T10:00:00.000Z'),
+      { cnyFxPolicy: 'onshore_cny_only' }
+    )
+    expect(jpyAnomalous).toBeNull()
+
+    // Redline 5: Zero 1:1 FX fallback when all FX sources fail
+    const failingFxService = new QuoteService({
+      sessionClient: new QuoteSessionClient({
+        session: {
+          fetch: vi.fn(async () => makeResponse('{}', { status: 503 })),
+          setProxy: vi.fn(async () => undefined),
+          closeAllConnections: vi.fn(async () => undefined)
+        }
+      })
+    })
+    const fxFailOut = await failingFxService.refreshQuotes([], ['USD/CNY', 'HKD/CNY'])
+    expect(fxFailOut.fxRates).toHaveLength(0)
+    expect(fxFailOut.result.errors.map((e) => e.target).sort()).toEqual(['HKD/CNY', 'USD/CNY'])
+
+    // Redline 7: No premature OTC fund shares before official NAV date
+    expect(evaluateOtcFundPendingStatus('2026-12-15', null)).toBe('pending_nav')
+    expect(evaluateOtcFundPendingStatus('2026-12-15', '2026-12-14')).toBe('pending_nav')
+    expect(evaluateOtcFundPendingStatus('2026-12-15', '2026-12-15')).toBe('confirmed')
+
+    // Redline 8: No look-ahead bias (firstAvailableAt strictly <= valuation cutoff)
+    const pitQuote = selectPointInTimeQuote(
+      [
+        {
+          tradeDate: '2026-12-10',
+          firstAvailableAt: '2026-12-10T16:00:00.000Z',
+          priceScaled: 1_500_000
+        },
+        {
+          // Backfilled late on Dec 12 for Dec 11 -> MUST NOT leak into a Dec 11 point-in-time valuation!
+          tradeDate: '2026-12-11',
+          firstAvailableAt: '2026-12-12T08:00:00.000Z',
+          priceScaled: 1_800_000
+        }
+      ],
+      '2026-12-11'
+    )
+    expect(pitQuote?.priceScaled).toBe(1_500_000)
   })
 })

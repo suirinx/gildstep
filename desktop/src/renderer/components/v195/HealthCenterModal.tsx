@@ -78,8 +78,44 @@ const HEALTH_ISSUE_FALLBACKS: Record<string, string> = {
     'Flagged {{metricDisplay}} potential wash-sale event(s).',
   'healthCenter.issue.xray.upcoming_obligations_pressure.title': 'Upcoming obligation cash pressure',
   'healthCenter.issue.xray.upcoming_obligations_pressure.message':
-    'Upcoming obligations represent {{metricDisplay}} of liquid cash.'
+    'Upcoming obligations represent {{metricDisplay}} of liquid cash.',
+  'healthCenter.issue.duplicateImport.title': 'Possible duplicate entry for {{symbol}}',
+  'healthCenter.issue.duplicateImport.message':
+    'Found {{count}} identical trades on {{date}} for {{symbol}}. Check ledger to remove unintended duplicates.',
+  'healthCenter.issue.unconfirmedCorporateAction.title':
+    'Unconfirmed split or dividend ({{exDate}})',
+  'healthCenter.issue.unconfirmedCorporateAction.message':
+    'A pending corporate action ({{actionType}}) on {{exDate}} awaits your confirmation.',
+  'healthCenter.issue.pendingOtcFundNav.title': 'Pending OTC fund NAV for {{symbol}}',
+  'healthCenter.issue.pendingOtcFundNav.message':
+    '{{name}} ({{symbol}}) has {{amountDisplay}} awaiting official confirmed NAV before shares are booked.',
+  'healthCenter.issue.missingCostBasis.title': 'Missing cost basis for {{symbol}}',
+  'healthCenter.issue.missingCostBasis.message':
+    '{{name}} ({{symbol}}) has active shares without a recorded cost basis. Add cost to see accurate gains.',
+  'healthCenter.issue.syncConflicts.title': '{{count}} sync conflict(s) need your review',
+  'healthCenter.issue.syncConflicts.message':
+    'Changes from multiple devices conflicted on {{count}} item(s). Review and pick which version to keep.',
+  'healthCenter.issue.incompleteBackup.title': 'Local backup is overdue or missing',
+  'healthCenter.issue.incompleteBackup.message':
+    'No recent verified local backup was found. Create an encrypted .gsbackup copy to protect your ledger.',
+  'healthCenter.issue.databaseAnomaly.title': 'Ledger database integrity warning',
+  'healthCenter.issue.databaseAnomaly.message':
+    'Detected a storage or integrity anomaly. Writes are protected; open Recovery or Diagnostics to inspect safely.'
 }
+
+export const HEALTH_CENTER_11_CHECKLIST_META = [
+  { id: 'missing_price', zh: '缺行情价', en: 'Missing Prices' },
+  { id: 'stale_fx', zh: '汇率过期/缺失', en: 'Stale / Missing FX' },
+  { id: 'balance_mismatch', zh: '账户余额不匹配', en: 'Balance Mismatch' },
+  { id: 'duplicate_import', zh: '疑似重复导入', en: 'Duplicate Import' },
+  { id: 'unpaired_transfer', zh: '未配对跨账户转账', en: 'Unpaired Transfer' },
+  { id: 'unconfirmed_corporate_action', zh: '未确认拆股/分红', en: 'Unconfirmed Split / Div' },
+  { id: 'pending_otc_fund_nav', zh: '场外基金待确认净值', en: 'Pending Fund NAV' },
+  { id: 'missing_cost_basis', zh: '缺失成本基础', en: 'Missing Cost Basis' },
+  { id: 'sync_conflicts', zh: '同步冲突需核对', en: 'Sync Conflicts' },
+  { id: 'incomplete_backup', zh: '备份未完成/过旧', en: 'Backup Overdue' },
+  { id: 'database_anomaly', zh: '数据库异常保护', en: 'Database Integrity' }
+] as const
 
 function severityDotColor(severity: HealthCenterSeverity): string {
   if (severity === 'critical') return 'var(--status-danger)'
@@ -93,6 +129,8 @@ export function HealthCenterModal({
   initialTab = 'all'
 }: HealthCenterModalProps) {
   const { t } = useTranslation('shell')
+  const locale = useAppStore((s) => s.localeState.resolvedLocale)
+  const isZh = locale === 'zh-CN'
   const ledgerText = useLedgerText()
   const activeModal = useAppStore((s) => s.activeModal)
   const closeModal = useAppStore((s) => s.closeModal)
@@ -251,6 +289,17 @@ export function HealthCenterModal({
         navigateToViewTab(action.targetView ?? 'holdings', action.targetTab ?? 'accounts')
         break
       case 'open_settings':
+        if (issue.id === 'sync:conflicts:open') {
+          openModal('conflict_center')
+          break
+        }
+        if (issue.id === 'backup:stale_or_missing') {
+          openModal('backup')
+          break
+        }
+        handleClose()
+        navigateToViewTab(action.targetView ?? 'settings', action.targetTab ?? 'doctor')
+        break
       case 'navigate':
         handleClose()
         navigateToViewTab(action.targetView ?? 'settings', action.targetTab ?? 'doctor')
@@ -375,6 +424,60 @@ export function HealthCenterModal({
             </span>
           </button>
         </div>
+
+        {/* 11-Item Everyday Health Checklist Overview */}
+        <section
+          data-testid="health-center-11-checklist"
+          className="grid grid-cols-2 gap-1.5 rounded-[var(--radius-md)] border p-2.5 sm:grid-cols-3 lg:grid-cols-4"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)'
+          }}
+        >
+          {HEALTH_CENTER_11_CHECKLIST_META.map((item) => {
+            const hasActiveMatch = allIssues.some(
+              (issue) =>
+                !issue.dismissed &&
+                (issue.params?.checkKind === item.id ||
+                  issue.id.includes(item.id) ||
+                  (item.id === 'missing_price' &&
+                    (issue.id.startsWith('missing_price:') || issue.id.startsWith('stale_price:'))) ||
+                  (item.id === 'stale_fx' &&
+                    (issue.id.startsWith('missing_fx:') || issue.id.startsWith('stale_fx:'))) ||
+                  (item.id === 'balance_mismatch' &&
+                    (issue.id.startsWith('negative_cash:') ||
+                      issue.id.startsWith('cash_discrepancy:') ||
+                      issue.id.startsWith('archived_account_balance:'))) ||
+                  (item.id === 'unpaired_transfer' &&
+                    issue.id.startsWith('unmatched_transfer:')) ||
+                  (item.id === 'sync_conflicts' && issue.id.startsWith('sync:conflicts')) ||
+                  (item.id === 'incomplete_backup' && issue.id.startsWith('backup:')) ||
+                  (item.id === 'database_anomaly' && issue.id.startsWith('db:anomaly')))
+            )
+            return (
+              <div
+                key={item.id}
+                data-testid={`health-check-pill-${item.id}`}
+                data-status={hasActiveMatch ? 'warn' : 'ok'}
+                className="flex items-center gap-1.5 rounded-[5px] border px-2 py-1 text-[11px]"
+                style={{
+                  backgroundColor: hasActiveMatch ? 'var(--status-warn-soft)' : 'var(--bg-surface)',
+                  borderColor: hasActiveMatch ? 'var(--status-warn-border)' : 'var(--border-hairline)',
+                  color: hasActiveMatch ? 'var(--status-warn)' : 'var(--ink-secondary)'
+                }}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor: hasActiveMatch ? 'var(--status-warn)' : 'var(--status-ok)'
+                  }}
+                />
+                <span className="truncate">{isZh ? item.zh : item.en}</span>
+              </div>
+            )
+          })}
+        </section>
 
         {/* Category Filter Tabs */}
         <div

@@ -18,9 +18,9 @@ import { FX_SCALE, toScaledPrice, toScaledQty } from '../../src/shared/engine/mo
 import { setRendererLocale } from '../../src/renderer/i18n'
 import { useAppStore } from '../../src/renderer/stores/useAppStore'
 import {
-  WelcomeOnboardingModal,
-  shouldShowWelcomeOnboarding
-} from '../../src/renderer/components/v194/WelcomeOnboardingModal'
+  OnboardingWizard,
+  shouldShowOnboardingWizard
+} from '../../src/renderer/components/onboarding/OnboardingWizard'
 import { ReturnCalendarPanel } from '../../src/renderer/components/v194/ReturnCalendarPanel'
 import { OverviewView } from '../../src/renderer/views/OverviewView'
 import { TitleBar } from '../../src/renderer/components/layout/TitleBar'
@@ -426,62 +426,67 @@ afterEach(() => {
 })
 
 describe('Gildstep v1.9.4 Everyday-Investor Visual & Interaction Delight Slice', () => {
-  it('1. WelcomeOnboardingModal enforces strict first-run gating and renders N1 controls cleanly', () => {
+  it('1. OnboardingWizard enforces strict first-run zero-demo gating and renders controls cleanly', () => {
     expect(
-      shouldShowWelcomeOnboarding({
-        activeProfile: 'real',
-        unlocked: true,
-        bootstrapped: true
-      })
-    ).toBe(false)
-    expect(
-      shouldShowWelcomeOnboarding({
-        activeProfile: 'demo',
-        unlocked: false,
-        bootstrapped: true
-      })
-    ).toBe(false)
-    // Node SSR (no window) never unexpectedly blocks SSR/E2E unless forceOpen=true
-    expect(
-      shouldShowWelcomeOnboarding({
-        activeProfile: 'demo',
-        unlocked: true,
-        bootstrapped: true
-      })
-    ).toBe(false)
-    expect(
-      shouldShowWelcomeOnboarding({
-        activeProfile: 'demo',
-        unlocked: true,
+      shouldShowOnboardingWizard({
         bootstrapped: true,
+        isLocked: false,
+        dbHealthy: true,
+        accountCount: 1,
+        assetCount: 0,
+        dismissed: false
+      })
+    ).toBe(false)
+    expect(
+      shouldShowOnboardingWizard({
+        bootstrapped: true,
+        isLocked: true,
+        dbHealthy: true,
+        accountCount: 0,
+        assetCount: 0,
+        dismissed: false
+      })
+    ).toBe(false)
+    expect(
+      shouldShowOnboardingWizard({
+        bootstrapped: true,
+        isLocked: false,
+        dbHealthy: true,
+        accountCount: 0,
+        assetCount: 0,
+        dismissed: false,
         forceOpen: true
       })
     ).toBe(true)
 
     setLocale('en')
     applyStoreState({
-      activeProfile: 'demo',
+      activeProfile: 'real',
       bootstrapped: true,
       security: UNLOCKED_SEC,
-      colorConvention: 'cn_red_up'
+      colorConvention: 'cn_red_up',
+      accounts: [{ id: 'acc-existing' } as never]
     })
 
-    const closedHtml = renderToStaticMarkup(React.createElement(WelcomeOnboardingModal))
+    const closedHtml = renderToStaticMarkup(React.createElement(OnboardingWizard))
     expect(closedHtml).toBe('')
 
-    const openHtml = renderToStaticMarkup(
-      React.createElement(WelcomeOnboardingModal, { forceOpen: true })
+    const step1Html = renderToStaticMarkup(
+      React.createElement(OnboardingWizard, { forceOpen: true, initialStep: 1 })
     )
-    expect(openHtml).toContain('data-testid="welcome-onboarding-modal"')
-    expect(openHtml).toContain('data-testid="welcome-lang-zh"')
-    expect(openHtml).toContain('data-testid="welcome-lang-en"')
-    expect(openHtml).toContain('data-testid="welcome-color-cn"')
-    expect(openHtml).toContain('data-testid="welcome-color-intl"')
-    expect(openHtml).toContain('data-testid="welcome-start-personal-btn"')
-    expect(openHtml).toContain('data-testid="welcome-explore-demo-btn"')
-    expect(openHtml).not.toMatch(HAN_RE)
-    expect(openHtml).not.toMatch(EMOJI_RE)
-    expect(openHtml).not.toMatch(UNRESOLVED_SLOT_RE)
+    expect(step1Html).toContain('data-testid="onboarding-wizard"')
+    expect(step1Html).toContain('data-testid="onboarding-create-ledger-btn"')
+    expect(step1Html).not.toMatch(HAN_RE)
+    expect(step1Html).not.toMatch(EMOJI_RE)
+    expect(step1Html).not.toMatch(UNRESOLVED_SLOT_RE)
+
+    const step2Html = renderToStaticMarkup(
+      React.createElement(OnboardingWizard, { forceOpen: true, initialStep: 2 })
+    )
+    expect(step2Html).toContain('data-testid="onboarding-valuation-timezone"')
+    expect(step2Html).not.toMatch(HAN_RE)
+    expect(step2Html).not.toMatch(EMOJI_RE)
+    expect(step2Html).not.toMatch(UNRESOLVED_SLOT_RE)
   })
 
   it('2. ReturnCalendarPanel renders Month & Year grids with N1 heatmap tokens and strict privacy masking', () => {
@@ -628,8 +633,8 @@ describe('Gildstep v1.9.4 Everyday-Investor Visual & Interaction Delight Slice',
     expect(simpleHtml).not.toContain('data-testid="titlebar-index-chip-NDX100"')
     expect(simpleHtml).toContain('data-testid="titlebar-index-more-btn"')
     expect(simpleHtml).toContain('+6')
-    expect(simpleHtml).toContain('data-testid="demo-profile-banner"')
-    expect(simpleHtml).toContain('data-testid="demo-leave-btn"')
+    expect(simpleHtml).not.toContain('data-testid="demo-profile-banner"')
+    expect(simpleHtml).toContain('data-testid="titlebar-sync-badge"')
     expect(simpleHtml).not.toContain('data-testid="titlebar-privacy-active-pill"')
     expect(simpleHtml).not.toMatch(HAN_RE)
     expect(simpleHtml).not.toMatch(EMOJI_RE)

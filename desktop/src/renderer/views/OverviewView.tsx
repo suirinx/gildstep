@@ -16,7 +16,6 @@ import {
   ChevronUp,
   ClipboardCheck,
   CreditCard,
-  FlaskConical,
   ImageDown,
   Layers,
   Plus,
@@ -463,7 +462,6 @@ export function OverviewView({
   const setAiDrawerOpen = useAppStore((s) => s.setAiDrawerOpen)
   const openModal = useAppStore((s) => s.openModal)
   const openAssetReviewDrawer = useAppStore((s) => s.openAssetReviewDrawer)
-  const switchProfile = useAppStore((s) => s.switchProfile)
   const pushToast = useAppStore((s) => s.pushToast)
 
   const currentYear = useMemo(() => new Date().getFullYear(), [])
@@ -1282,24 +1280,6 @@ export function OverviewView({
             </span>
           </button>
 
-          <div
-            className="flex flex-wrap items-center justify-between gap-2 border-t pt-3.5 text-[12px]"
-            style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
-          >
-            <span>
-              {t('ov.onboardingDemoHint', {
-                defaultValue: 'Want to explore with sample multi-market holdings first?'
-              })}
-            </span>
-            <button
-              type="button"
-              onClick={() => void switchProfile('demo')}
-              className="fv-btn !h-7 !text-[12px]"
-            >
-              <FlaskConical size={13} strokeWidth={1.75} />
-              <span>{t('ov.tryDemo')}</span>
-            </button>
-          </div>
         </section>
       </div>
     )
@@ -1335,11 +1315,11 @@ export function OverviewView({
               </button>
               <button
                 type="button"
-                onClick={() => void switchProfile('demo')}
+                onClick={() => openModal('backup')}
                 className="fv-btn"
               >
-                <FlaskConical size={13.5} strokeWidth={1.75} />
-                <span>{t('ov.tryDemo')}</span>
+                <Wallet size={13.5} strokeWidth={1.75} />
+                <span>{locale === 'zh-CN' ? '恢复 .gsbackup 备份' : 'Restore .gsbackup'}</span>
               </button>
             </div>
           }
@@ -1488,49 +1468,6 @@ export function OverviewView({
 
   return (
     <div className="fv-page-container flex flex-col gap-2.5 px-4 py-2.5 lg:px-6 2xl:px-8">
-      {/* Calm Demo-to-Personal Welcome Strip */}
-      {activeProfile === 'demo' ? (
-        <div
-          data-testid="overview-demo-welcome-strip"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-3.5 py-1.5 text-[12px]"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)',
-            color: 'var(--ink-secondary)'
-          }}
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <FlaskConical
-              size={13.5}
-              strokeWidth={1.8}
-              className="shrink-0"
-              style={{ color: 'var(--accent)' }}
-            />
-            <span className="truncate">
-              {t('ov.demoWelcomeText', {
-                defaultValue: 'You are exploring the Demo Ledger (simulated data).'
-              })}
-            </span>
-          </div>
-          <button
-            type="button"
-            data-testid="overview-start-personal-btn"
-            onClick={() => void switchProfile('real')}
-            className="inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
-            style={{
-              backgroundColor: 'var(--accent-soft)',
-              borderColor: 'var(--accent-border)',
-              color: 'var(--accent)'
-            }}
-          >
-            <span>
-              {t('ov.demoStartPersonalBtn', { defaultValue: 'Start My Personal Ledger' })}
-            </span>
-            <ArrowRight size={12} strokeWidth={2} />
-          </button>
-        </div>
-      ) : null}
-
       {/* Critical Cash Shortfall Banner (only when genuinely short) */}
       {activeShortfalls.length > 0 ? (
         <section

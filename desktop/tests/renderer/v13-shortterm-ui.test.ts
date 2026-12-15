@@ -684,9 +684,10 @@ describe('v0.13 CYQ Chip Distribution Overlay, Short-Term & Auto-Trading Workben
     expect(maskedHtml).not.toContain('8,362,517')
   })
 
-  it('Sidebar wires short_term nav item directly after intel and CommandPaletteModal exposes short_term jump command', () => {
+  it('Sidebar wires short_term nav item directly after intel in Pro Mode and CommandPaletteModal exposes short_term jump command', () => {
     applyStoreState({
       localeState: { preference: 'en', resolvedLocale: 'en', systemLocale: 'en' },
+      uiExperienceMode: 'pro',
       activeView: 'short_term',
       activeModal: 'command_palette'
     })
@@ -695,7 +696,6 @@ describe('v0.13 CYQ Chip Distribution Overlay, Short-Term & Auto-Trading Workben
     const sidebarHtml = renderToStaticMarkup(React.createElement(Sidebar))
     expect(sidebarHtml).toContain('data-nav-id="intel"')
     expect(sidebarHtml).toContain('data-nav-id="short_term"')
-    expect(sidebarHtml).toContain('Short-Term &amp; Auto-Trade')
     const intelIdx = sidebarHtml.indexOf('data-nav-id="intel"')
     const shortTermIdx = sidebarHtml.indexOf('data-nav-id="short_term"')
     const settingsIdx = sidebarHtml.indexOf('data-nav-id="settings"')

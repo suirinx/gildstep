@@ -195,9 +195,11 @@ export function validateIncomingOperation(
   }
 
   // 3. Recompute canonical operationHash (Conflict Case #14 tamper detection)
+  // Omit null/undefined batchSize & batchIndex to match buildImmutableOperation() & Kotlin WireLedgerOperation
   const bodyWithoutHashAndSig: Record<string, unknown> = {}
   for (const [k, v] of Object.entries(op)) {
     if (k === 'operationHash' || k === 'actorSignatureB64') continue
+    if ((k === 'batchSize' || k === 'batchIndex') && (v === null || v === undefined)) continue
     bodyWithoutHashAndSig[k] = v
   }
   const expectedHash = crypto

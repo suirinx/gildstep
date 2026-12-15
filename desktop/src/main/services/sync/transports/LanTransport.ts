@@ -528,7 +528,7 @@ export class DirectHttpSyncClient implements DirectBidirectionalSyncTransport {
             compression: 'gzip'
           })
           const packetHash = sha256HexBytes(packet)
-          await this.postAuthenticated('/v1/sync/push', {
+          const pushResp = await this.postAuthenticated('/v1/sync/push', {
             protocolVersion: 1,
             ledgerId,
             batches: [
@@ -539,8 +539,29 @@ export class DirectHttpSyncClient implements DirectBidirectionalSyncTransport {
               }
             ]
           })
-          context.operationStore.markOutboxAcked(opsToPush.map((o) => o.operationId))
-          uploadedOps = opsToPush.length
+          const rejected = Array.isArray(pushResp.rejected) ? pushResp.rejected : []
+          if (rejected.length > 0) {
+            throw new SyncTransportError(
+              'SERVER_ERROR',
+              `Peer rejected pushed batch: ${JSON.stringify(rejected)}`,
+              { retryable: true }
+            )
+          }
+          const serverReceived = (pushResp.serverReceivedVector ?? {}) as Record<string, number>
+          const acceptedIds = opsToPush
+            .filter((o) => (serverReceived[`${o.actorId}:${o.actorEpoch}`] ?? 0) >= o.actorSequence)
+            .map((o) => o.operationId)
+          if (acceptedIds.length > 0) {
+            context.operationStore.markOutboxAcked(acceptedIds)
+          }
+          if (acceptedIds.length < opsToPush.length) {
+            throw new SyncTransportError(
+              'SERVER_ERROR',
+              `Peer did not confirm all pushed sequences (${acceptedIds.length}/${opsToPush.length})`,
+              { retryable: true }
+            )
+          }
+          uploadedOps = acceptedIds.length
         }
       }
 

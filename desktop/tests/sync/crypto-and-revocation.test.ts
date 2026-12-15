@@ -367,5 +367,20 @@ describe('Task 5: Operation Log v1 Crypto (GSOP1/GSBACKUP), Key Ring & Passphras
     if (tamperedRes.status === 'quarantined') {
       expect(tamperedRes.conflictKind).toBe('operation_hash_tampering')
     }
+
+    // 8. Wire-interop with Kotlin kotlinx.serialization (encodeDefaults = true):
+    // Incoming non-batch op carrying explicit `"batchSize": null, "batchIndex": null` MUST pass hash check!
+    const kotlinWireOp = JSON.parse(
+      JSON.stringify({ ...validOp, batchSize: null, batchIndex: null })
+    )
+    expect(validateIncomingOperation(kotlinWireOp, baseCtx).status).toBe('valid')
+
+    // Non-null tampered batchSize MUST still trigger HASH_MISMATCH quarantine!
+    const tamperedBatchSizeOp = { ...validOp, batchSize: 2, batchIndex: 0 }
+    const tamperedBatchRes = validateIncomingOperation(tamperedBatchSizeOp, baseCtx)
+    expect(tamperedBatchRes.status).toBe('quarantined')
+    if (tamperedBatchRes.status === 'quarantined') {
+      expect(tamperedBatchRes.conflictKind).toBe('operation_hash_tampering')
+    }
   })
 })

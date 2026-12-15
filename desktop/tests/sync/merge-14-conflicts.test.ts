@@ -880,4 +880,38 @@ describe('Task 11: MergeEngine — All 14 Conflict Rules, Bucket Quarantine, 5-S
     devA.engine.close()
     devB.engine.close()
   })
+
+  it('Wire-interop: MergeEngine.ingestOperations() cleanly applies Kotlin wire JSON with explicit batchSize: null & batchIndex: null', () => {
+    const { devA, devB } = createPairedDevicePair()
+
+    const depositOp = devB.emitOp({
+      opType: 'DEPOSIT',
+      entityType: 'ledger_event',
+      entityId: 'android-push-dep-1',
+      businessDate: '2026-06-15',
+      payload: {
+        accountId: 'acc-1',
+        grossAmount: '5432.10',
+        currency: 'CNY'
+      }
+    })
+
+    // Simulate Kotlin kotlinx.serialization (encodeDefaults = true) emitting `"batchSize": null, "batchIndex": null`
+    const kotlinWireJson = JSON.parse(
+      JSON.stringify({ ...depositOp, batchSize: null, batchIndex: null })
+    ) as ImmutableLedgerOperation
+
+    const outcome = devA.bundle.mergeEngine.ingestOperations([kotlinWireJson], {
+      transportId: 'lan'
+    })
+    expect(outcome.appliedOperationIds).toEqual([depositOp.operationId])
+    expect(outcome.quarantinedConflictIds).toEqual([])
+    expect(outcome.rejectedOperationIds).toEqual([])
+    expect(
+      devA.bundle.mergeEngine.getLastEvaluatedState().cashByBucket.get('cash:acc-1:CNY')?.balanceMinor
+    ).toBe(543210n)
+
+    devA.engine.close()
+    devB.engine.close()
+  })
 })

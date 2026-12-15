@@ -446,6 +446,16 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
       expect(byoHtml).toContain(`data-testid="gdrive-byo-step-${step.id}"`)
     }
 
+    // Without explicit sasCode prop, modal shows waiting state (never fake hardcoded '482 917') + real scannable QR SVG & pairing URI
+    const waitingPairHtml = renderToStaticMarkup(
+      React.createElement(TailscalePairingModal, { open: true, onClose: () => {} })
+    )
+    expect(waitingPairHtml).toContain('data-testid="tailscale-qr-svg"')
+    expect(waitingPairHtml).toContain('data-testid="tailscale-copy-uri-btn"')
+    expect(waitingPairHtml).toContain('data-pairing-uri="gildstep://pair/v1?p=')
+    expect(waitingPairHtml).toContain('data-sas-state="waiting"')
+    expect(waitingPairHtml).not.toContain('482 917')
+
     const pairHtml = renderToStaticMarkup(
       React.createElement(TailscalePairingModal, {
         open: true,
@@ -472,11 +482,14 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
         ]
       })
     )
+    expect(pairHtml).toContain('data-testid="tailscale-qr-svg"')
+    expect(pairHtml).toContain('data-testid="tailscale-copy-uri-btn"')
     expect(pairHtml).toContain('data-testid="tailscale-sas-code"')
+    expect(pairHtml).toContain('data-sas-state="ready"')
     expect(pairHtml).toContain('519 204')
     expect(pairHtml).toContain('data-testid="trusted-device-row-dev-android-1"')
     expect(pairHtml).toContain('data-testid="revoke-device-btn-dev-android-1"')
-    // Strictly ZERO secret material inside QR payload attribute
+    // Strictly ZERO secret material inside QR payload attribute or pairing URI
     expect(pairHtml.toLowerCase()).not.toContain('masterkey')
     expect(pairHtml.toLowerCase()).not.toContain('passphrase":')
 

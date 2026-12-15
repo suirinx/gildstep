@@ -7,28 +7,40 @@ import { TitleBar } from './TitleBar'
 function BrassMonogramMark() {
   return (
     <svg
-      width="20"
-      height="20"
-      viewBox="0 0 24 24"
+      width="24"
+      height="24"
+      viewBox="0 0 32 32"
       fill="none"
       aria-hidden="true"
       className="shrink-0"
     >
+      {/* K2 Matte Pine-Charcoal Squircle */}
       <rect
-        x="3"
-        y="3"
-        width="18"
-        height="18"
-        rx="4"
-        stroke="currentColor"
-        strokeWidth="1.6"
+        x="1.25"
+        y="1.25"
+        width="29.5"
+        height="29.5"
+        rx="7.5"
+        fill="#14191B"
+        stroke="#D6B872"
         strokeOpacity="0.45"
+        strokeWidth="1"
       />
+      {/* Symmetric Satin Champagne Open Vault Ring */}
       <path
-        d="M8 7.5V16.5M16 7.5V16.5M8 12H16M11 7.5H13M11 16.5H13"
-        stroke="currentColor"
-        strokeWidth="1.75"
+        d="M9.2 6.8A11.2 11.2 0 0 0 9.2 25.2M22.8 6.8A11.2 11.2 0 0 1 22.8 25.2"
+        stroke="#D6B872"
+        strokeWidth="1.6"
         strokeLinecap="round"
+      />
+      {/* Three Stepped Rounded Asset Bars (Sage -> Warm Ivory -> Warm Brass) */}
+      <rect x="9.5" y="17.8" width="3.3" height="6.2" rx="1.4" fill="#75B89A" />
+      <rect x="14.35" y="14.2" width="3.3" height="9.8" rx="1.4" fill="#F0EBDD" />
+      <rect x="19.2" y="11.0" width="3.3" height="13.0" rx="1.4" fill="#D6B872" />
+      {/* 4-Pointed Emerald-Gold Star Spark above Highest Bar */}
+      <path
+        d="M20.85 6.4L21.45 8.15L23.2 8.75L21.45 9.35L20.85 11.1L20.25 9.35L18.5 8.75L20.25 8.15Z"
+        fill="#75B89A"
       />
     </svg>
   )

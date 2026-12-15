@@ -2,7 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Copy,
   Laptop,
   QrCode,
   ShieldAlert,
@@ -10,6 +12,7 @@ import {
   Smartphone,
   Trash2
 } from 'lucide-react'
+import { generateQrMatrix } from '@shared/engine/qrMatrix'
 import {
   getGildstepSyncApi,
   type DevicePairingQrPayload,
@@ -40,17 +43,35 @@ const DEFAULT_SAMPLE_QR_PAYLOAD: DevicePairingQrPayload = {
   expiresAt: '2026-12-16T00:05:00.000Z'
 }
 
+function encodeUtf8ToBase64(text: string): string {
+  const bytes = new TextEncoder().encode(text)
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i])
+  }
+  return btoa(binary)
+}
+
+function formatSasCode(raw: string): string {
+  const digits = raw.replace(/\s+/g, '')
+  if (digits.length === 6) {
+    return `${digits.slice(0, 3)} ${digits.slice(3)}`
+  }
+  return raw
+}
+
 /**
  * Tailscale QR Pairing (6-digit SAS) & Permanent Trusted Device Manager (Task 18):
  * - QR payload contains ONLY ephemeral public parameters (strictly ZERO passphrase / master key).
- * - Confirms pairing via 6-digit Short Authentication String (SAS) verified on both screens.
+ * - Renders a real ISO/IEC 18004 scannable QR SVG encoding `gildstep://pair/v1?p=<base64(safePayload)>`.
+ * - Polls `syncApi.getPairingSas` while open and confirms 6-digit SAS verified on both screens.
  * - Lists permanent trusted devices and requires Sync Passphrase to revoke + rotate keyEpoch + 1.
  */
 export function TailscalePairingModal({
   open: openProp,
   onClose,
   pairingPayload = DEFAULT_SAMPLE_QR_PAYLOAD,
-  sasCode = '482 917',
+  sasCode,
   trustedDevices = [],
   activeKeyEpoch = 1,
   onConfirmSasPairing,
@@ -69,6 +90,7 @@ export function TailscalePairingModal({
   const [sasConfirmed, setSasConfirmed] = useState(false)
   const [liveQrPayload, setLiveQrPayload] = useState<DevicePairingQrPayload | null>(null)
   const [liveSasCode, setLiveSasCode] = useState<string | null>(null)
+  const [copiedUri, setCopiedUri] = useState(false)
   const [revokingDeviceId, setRevokingDeviceId] = useState<string | null>(null)
   const [revokePassphrase, setRevokePassphrase] = useState('')
   const [revokeError, setRevokeError] = useState<string | null>(null)
@@ -76,7 +98,12 @@ export function TailscalePairingModal({
   const [epochDisplay, setEpochDisplay] = useState(activeKeyEpoch)
 
   useEffect(() => {
-    if (!isOpen) return
+    if (!isOpen) {
+      setLiveSasCode(null)
+      setSasConfirmed(false)
+      setCopiedUri(false)
+      return
+    }
     const syncApi = getGildstepSyncApi()
     if (!syncApi) return
     let cancelled = false
@@ -100,7 +127,31 @@ export function TailscalePairingModal({
   }, [isOpen, pairingPayload, trustedDevices.length])
 
   const effectiveQrPayload = liveQrPayload ?? pairingPayload
-  const effectiveSasCode = liveSasCode ?? sasCode
+  const activeSessionId = liveQrPayload?.randomPairingSessionId ?? null
+
+  // Poll `syncApi.getPairingSas` while open until peer connects and produces a live 6-digit SAS.
+  useEffect(() => {
+    if (!isOpen || sasCode !== undefined || !activeSessionId || sasConfirmed) return
+    const syncApi = getGildstepSyncApi()
+    if (!syncApi) return
+    let cancelled = false
+
+    const pollOnce = () => {
+      void syncApi.getPairingSas({ pairingSessionId: activeSessionId }).then((res) => {
+        if (cancelled || !res.ok || !res.data?.sasCode) return
+        setLiveSasCode(res.data.sasCode)
+      })
+    }
+
+    pollOnce()
+    const timer = window.setInterval(pollOnce, 1000)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [isOpen, sasCode, activeSessionId, sasConfirmed])
+
+  const effectiveSasCode = liveSasCode ?? sasCode ?? null
   const displayedDevices = trustedDevices.length > 0 ? trustedDevices : localDevices
 
   const serializedQrJson = useMemo(() => {
@@ -116,7 +167,56 @@ export function TailscalePairingModal({
     return JSON.stringify(safePayload)
   }, [effectiveQrPayload])
 
+  const pairingUri = useMemo(() => {
+    const encoded = encodeURIComponent(encodeUtf8ToBase64(serializedQrJson))
+    return `gildstep://pair/v1?p=${encoded}`
+  }, [serializedQrJson])
+
+  const compactPairingUri = useMemo(() => {
+    const params = new URLSearchParams({
+      sid: effectiveQrPayload.randomPairingSessionId,
+      pub: effectiveQrPayload.ephemeralPairingPublicKey,
+      chal: effectiveQrPayload.oneTimeRandomChallenge,
+      addrs: effectiveQrPayload.candidateAddresses.slice(0, 2).join(','),
+      exp: effectiveQrPayload.expiresAt
+    })
+    return `gildstep://pair/v1?${params.toString()}`
+  }, [effectiveQrPayload])
+
+  const qrMatrix = useMemo(() => {
+    try {
+      return generateQrMatrix(pairingUri, 'M')
+    } catch {
+      try {
+        return generateQrMatrix(pairingUri, 'L')
+      } catch {
+        try {
+          return generateQrMatrix(compactPairingUri, 'L')
+        } catch {
+          return null
+        }
+      }
+    }
+  }, [pairingUri, compactPairingUri])
+
+  const handleCopyPairingLink = async () => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(pairingUri)
+      }
+      setCopiedUri(true)
+      pushToast({
+        tone: 'ok',
+        title: t('tailscalePairing.copiedPairingLink')
+      })
+      window.setTimeout(() => setCopiedUri(false), 2000)
+    } catch {
+      // ignore clipboard errors in headless environments
+    }
+  }
+
   const handleConfirmSas = async () => {
+    if (!effectiveSasCode) return
     let ok = true
     if (onConfirmSasPairing) {
       ok = await onConfirmSasPairing(effectiveSasCode)
@@ -225,19 +325,68 @@ export function TailscalePairingModal({
             <div
               data-testid="tailscale-qr-payload-box"
               data-qr-payload={serializedQrJson}
-              className="flex flex-col items-center justify-center gap-2 rounded-[8px] border p-4 text-center"
+              data-pairing-uri={pairingUri}
+              className="flex flex-col items-center justify-center gap-2 rounded-[8px] border p-3.5 text-center"
               style={{
                 backgroundColor: 'var(--bg-surface)',
                 borderColor: 'var(--border-hairline)'
               }}
             >
-              <QrCode size={72} strokeWidth={1.35} style={{ color: 'var(--ink-primary)' }} />
+              {qrMatrix ? (
+                <svg
+                  data-testid="tailscale-qr-svg"
+                  width="168"
+                  height="168"
+                  viewBox={`0 0 ${qrMatrix.size + 8} ${qrMatrix.size + 8}`}
+                  role="img"
+                  aria-label={t('tailscalePairing.step1Heading')}
+                  shapeRendering="crispEdges"
+                  className="rounded-[6px] bg-white p-1"
+                >
+                  <rect
+                    x={0}
+                    y={0}
+                    width={qrMatrix.size + 8}
+                    height={qrMatrix.size + 8}
+                    fill="#FFFFFF"
+                  />
+                  {qrMatrix.modules.map((row, rIdx) =>
+                    row.map((dark, cIdx) =>
+                      dark ? (
+                        <rect
+                          key={`${rIdx}-${cIdx}`}
+                          x={cIdx + 4}
+                          y={rIdx + 4}
+                          width={1}
+                          height={1}
+                          fill="#111827"
+                        />
+                      ) : null
+                    )
+                  )}
+                </svg>
+              ) : (
+                <QrCode size={72} strokeWidth={1.35} style={{ color: 'var(--ink-primary)' }} />
+              )}
               <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                 {t('tailscalePairing.qrMeta')}
               </div>
               <div className="max-w-full truncate font-mono-num text-[10.5px]" style={{ color: 'var(--ink-secondary)' }}>
                 <MaskedValue value={effectiveQrPayload.candidateAddresses[0] ?? 'tailnet'} />
               </div>
+              <button
+                type="button"
+                data-testid="tailscale-copy-uri-btn"
+                onClick={() => void handleCopyPairingLink()}
+                className="fv-btn fv-btn-ghost mt-0.5 h-7 px-2.5 text-[11.5px]"
+              >
+                {copiedUri ? <Check size={12.5} strokeWidth={2} /> : <Copy size={12.5} strokeWidth={1.85} />}
+                <span>
+                  {copiedUri
+                    ? t('tailscalePairing.copiedPairingLink')
+                    : t('tailscalePairing.copyPairingLink')}
+                </span>
+              </button>
             </div>
           </div>
 
@@ -252,21 +401,30 @@ export function TailscalePairingModal({
               </p>
               <div
                 data-testid="tailscale-sas-code"
-                className="rounded-[8px] border py-3 text-center font-mono-num text-[24px] font-bold tracking-[0.22em]"
+                data-sas-state={effectiveSasCode ? 'ready' : 'waiting'}
+                className="rounded-[8px] border px-3 py-3 text-center"
                 style={{
                   backgroundColor: 'var(--bg-surface)',
-                  borderColor: 'var(--accent-border)',
-                  color: 'var(--accent)'
+                  borderColor: effectiveSasCode ? 'var(--accent-border)' : 'var(--border-hairline)',
+                  color: effectiveSasCode ? 'var(--accent)' : 'var(--ink-muted)'
                 }}
               >
-                {effectiveSasCode}
+                {effectiveSasCode ? (
+                  <span className="font-mono-num text-[24px] font-bold tracking-[0.22em]">
+                    {formatSasCode(effectiveSasCode)}
+                  </span>
+                ) : (
+                  <span className="text-[12px] font-medium">
+                    {t('tailscalePairing.waitingForPeerSas')}
+                  </span>
+                )}
               </div>
             </div>
 
             <button
               type="button"
               data-testid="tailscale-confirm-sas-btn"
-              disabled={sasConfirmed}
+              disabled={sasConfirmed || !effectiveSasCode}
               onClick={() => void handleConfirmSas()}
               className="fv-btn fv-btn-primary w-full justify-center"
             >

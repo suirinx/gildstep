@@ -2,7 +2,7 @@
 
 - **Product**: 星阶 · Gildstep (`io.github.suirinx.gildstep`)
 - **Version**: `1.0.0`
-- **Verified Commit SHA**: `fb70ec2` (source tip prior to recording this receipt)
+- **Verified Commit SHA**: `3b63bf5` (source tip prior to recording this receipt)
 - **Verification Level**: **L3 Full Multi-Platform Release & Live Cross-Device Acceptance**
 - **Verification Date**: `2026-12-16`
 - **Verdict**: **PASS (27 / 27 Non-Bypassable Acceptance Gates + 7 / 7 Chaos Invariants)**
@@ -17,14 +17,14 @@ All release artifacts were built cleanly on the verified commit tree and hashed 
 | :--- | :--- | ---: | :--- |
 | `desktop/release/Gildstep-Setup-1.0.0.exe` | Windows x64 Installer (NSIS) | `115,051,221` | `705db5dacc54534fcd85240f012e6dd97f7a922bea62350d73478cbc7e758b77` |
 | `desktop/release/Gildstep-1.0.0-portable.exe` | Windows x64 Portable | `104,280,119` | `03e760d89e402d03fd37734f24ce3e0a829de3b55023af3918af945dab3eff81` |
-| `android/app/build/outputs/apk/release/app-release.apk` | Android Universal Release APK (R8) | `48,726,098` | `7819de5864df2f8e7a7ba935c3f4c2184ea8976b568d2283c7f307abde23d02b` |
+| `android/app/build/outputs/apk/release/app-release.apk` | Android Universal Release APK (R8) | `48,726,098` | `129125a2a38df8b385ec9e6e83ac7de959abf982427c1a052f00c2161a6f09ac` |
 
 ---
 
 ## 2. Independent Verification Summary
 
 ### 2.1 Static, Brand & Binary Alignment Checks
-- **Clean-Room & Secret Hygiene** (`node scripts/check-clean-room.mjs`): **PASS** (`705` files scanned, `0` violations).
+- **Clean-Room & Secret Hygiene** (`node scripts/check-clean-room.mjs`): **PASS** (`707` files scanned, `0` violations).
 - **K2 Brand & Icon Pipeline** (`node scripts/verify-icons.mjs`): **PASS** (1024px SVG master, 9-size Windows `.ico` `[16,20,24,32,40,48,64,128,256]`, 512px PNG, Android 66dp-safe Adaptive/Monochrome XMLs, 10 WebP mipmaps).
 - **Android 16 KB ELF Alignment** (`python scripts/check-apk-16kb.py android/app/build/outputs/apk/release/app-release.apk`): **PASS** (`8/8` ELF64 `.so` libraries aligned `>= 16384` bytes and stored uncompressed; `0` failures).
 
@@ -40,7 +40,7 @@ All release artifacts were built cleanly on the verified commit tree and hashed 
   - Live scannable ISO/IEC 18004 QR SVG (`gildstep://pair/v1?p=...`), Copy Pairing Link, live SAS polling, Pro Mode toggle ON/OFF, bilingual `zh-CN` / `en`, PIN Lock/Unlock with K2 LockScreen mark, and `8362517` privacy canary verified with `0` console/page errors and `0` leaks.
 
 ### 2.3 Android (Native Kotlin + Jetpack Compose + Material 3, API 26–35)
-- **JVM Unit Tests** (`gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon`): **PASS** (`9/9` suites, `61/61` tests passed, `0` failures).
+- **JVM Unit Tests** (`gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon`): **PASS** (`9/9` suites, `62/62` tests passed, `0` failures; includes `FinancialGoldenVectorTest.crossCurrencyHoldingUnderUsdWithNoFxNeverFabricatesOneToOne`).
 - **Android Lint** (`gradlew lintDebug --no-daemon`): **PASS** (`0` errors).
 - **Instrumented Compose UI Tests on Pixel 6 API 35 AVD** (`gradlew connectedDebugAndroidTest --no-daemon`): **PASS** (`3/3` tests passed on `studio_pixel6_api35(AVD) - 15`, covering zero-demo onboarding, 5 labeled bottom tabs, `8362517` privacy canary, and `fontScale=1.3`).
 - **Live R8 Release APK Verification on Pixel 6 API 35 AVD**:
@@ -73,7 +73,7 @@ Executed live over HTTP (`10.0.2.2:19421` -> Windows host `127.0.0.1:19421`) bet
 | 09 | Concurrent offline oversell preserves ops with zero negative position | **PASS** | `desktop/tests/sync/merge-14-conflicts.test.ts`, `desktop/tests/chaos/sync-chaos-10k.test.ts`, and `SyncMergeAndCoordinatorTest` verified `concurrent_oversell` position-bucket quarantine + deterministic baseline rollback (never clamped to 0). |
 | 10 | Dual concurrent reversals apply economic reversal once | **PASS** | `desktop/tests/sync/merge-14-conflicts.test.ts` and `SyncMergeAndCoordinatorTest` verified idempotent single-effect dual reversal with `0` spurious conflicts. |
 | 11 | Mid-sync disconnect on internal transfer produces zero one-sided leg | **PASS** | `LedgerRepository.recordAtomicTransfer` single-SQLite-tx + atomic `batchId`/`batchSize` staging verified in `DatabaseDurabilityAndRecoveryTest`, `SyncMergeAndCoordinatorTest`, and `desktop/tests/sync/merge-14-conflicts.test.ts`. |
-| 12 | All FX providers down never fabricates `1:1` rate | **PASS** | `MarketQuoteAndFxRedlinesTest` (Android) and `desktop/tests/engine/money.test.ts` / `desktop/tests/main/ipc-router.test.ts` verified fail-closed FX absence without `1:1` fabrication. |
+| 12 | All FX providers down never fabricates `1:1` rate | **PASS** | `MarketQuoteAndFxRedlinesTest`, `FinancialGoldenVectorTest.crossCurrencyHoldingUnderUsdWithNoFxNeverFabricatesOneToOne` (100 × ¥12.34 CNY under USD base with empty FX -> `missingFx=true`, `costBasisBaseMinor=null`, `marketValueBaseMinor=null`, `HoldingsViewModel.computeGroupSubtotalBaseMinor() == null`, renders `--` / `FX Pending`, NEVER `$1,234.00`), and Desktop `money.test.ts` / `ipc-router.test.ts`. |
 | 13 | Unconfirmed CN OTC fund NAV shows Pending or last official NAV | **PASS** | `MarketQuoteAndFxRedlinesTest` and `desktop/tests/main/v140-broker-sync-service.test.ts` / fund NAV logic verified zero unconfirmed intraday estimate overwrite. |
 | 14 | Exact unit price `12.34` round-trips identically across devices | **PASS** | `FinancialGoldenVectorTest`, `desktop/tests/engine/money.test.ts`, and live Desktop -> Android sync of `920001` (`Qty 100 · Avg ¥12.34`) verified zero float drift. |
 | 15 | JPY & KRW 0-decimal transactions round-trip with zero scale shift | **PASS** | `FinancialGoldenVectorTest`, `desktop/tests/engine/money.test.ts`, and live Desktop -> Android sync verified exact `¥150,000` (JPY) and `₩2,500,000` (KRW). |

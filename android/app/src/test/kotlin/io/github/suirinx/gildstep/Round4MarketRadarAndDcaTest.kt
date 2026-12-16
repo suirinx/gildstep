@@ -232,10 +232,9 @@ class Round4MarketRadarAndDcaTest {
             ),
         )
         val devStats = EstimateVsOfficialTracker.computeStats(
-            listOf(
-                EstimateDeviationRecord.of("2026-12-15", "016532", 160, 120),
-                EstimateDeviationRecord.of("2026-12-14", "016532", 140, 100),
-            ),
+            (1..10).map { day ->
+                EstimateDeviationRecord.of("2026-12-${"%02d".format(day)}", "016532", 150, 110)
+            },
         )
 
         val rawSummary = MarketRadarAnalytics.computeQdiiPortfolioEstimateSummary(
@@ -304,9 +303,9 @@ class Round4MarketRadarAndDcaTest {
 
     @Test
     fun g5FearGreedCnnLiveAndYahooVixFallback() = runBlocking {
-        // Verify production.dataviz.cnn.io is explicitly allowlisted under MARKET_DATA_POLICY
+        // Verify production.dataviz.cnn.io is strictly isolated under MARKET_INTEL_POLICY (not quote policy!)
         NetworkPolicies.assertOutboundUrl(
-            NetworkPolicyId.MARKET_DATA_POLICY,
+            NetworkPolicyId.MARKET_INTEL_POLICY,
             MarketRadarService.DEFAULT_CNN_FEAR_GREED_URL,
         )
 
@@ -444,9 +443,9 @@ class Round4MarketRadarAndDcaTest {
                 vm.uiState.value.fearGreed != null
         }
 
-        // Toggle Bias Calibration & Disclosure Tabs
+        // P0-02: Bias calibration honestly refuses to enable when < 10 real deviation samples exist
         vm.toggleQdiiBiasCalibration()
-        assertTrue(vm.uiState.value.qdiiBiasCalibrationEnabled)
+        assertFalse(vm.uiState.value.qdiiBiasCalibrationEnabled)
         vm.selectDisclosureSubTab(DisclosureSubTab.CONGRESS)
         assertEquals(DisclosureSubTab.CONGRESS, vm.uiState.value.activeDisclosureSubTab)
 

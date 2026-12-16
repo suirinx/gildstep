@@ -2070,10 +2070,12 @@ class LedgerRepository(
             put("account_id", plan.accountId)
             put("amount_minor", plan.amountMinor)
             put("currency", plan.currency)
-            put("frequency", plan.frequency)
+            put("frequency", plan.frequency.lowercase())
             put("day_of_period", plan.dayOfPeriod)
             put("next_run_date", plan.nextRunDate)
             put("active", if (plan.active) 1 else 0)
+            put("auto_post_on_nav", if (plan.autoPostOnNav) 1 else 0)
+            put("last_settled_nav_date", plan.lastSettledNavDate)
             put("note", plan.note)
             put("last_executed_at", plan.lastExecutedAt)
             put("created_at", plan.createdAt)
@@ -2083,10 +2085,11 @@ class LedgerRepository(
         notifyChanged()
     }
 
-    suspend fun listDcaPlans(): List<DcaPlanRecord> = withContext(Dispatchers.IO) {
+    suspend fun listDcaPlans(includePaused: Boolean = true): List<DcaPlanRecord> = withContext(Dispatchers.IO) {
         val out = mutableListOf<DcaPlanRecord>()
+        val whereClause = if (includePaused) "" else "WHERE active = 1 "
         dbHelper.readableDatabase.rawQuery(
-            "SELECT id, asset_id, account_id, amount_minor, currency, frequency, day_of_period, next_run_date, active, note, last_executed_at, created_at, updated_at FROM dca_plans WHERE active = 1 ORDER BY next_run_date ASC",
+            "SELECT id, asset_id, account_id, amount_minor, currency, frequency, day_of_period, next_run_date, active, auto_post_on_nav, last_settled_nav_date, note, last_executed_at, created_at, updated_at FROM dca_plans ${whereClause}ORDER BY active DESC, next_run_date ASC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -2100,10 +2103,12 @@ class LedgerRepository(
                     dayOfPeriod = c.getInt(6),
                     nextRunDate = c.getString(7),
                     active = c.getInt(8) == 1,
-                    note = if (c.isNull(9)) null else c.getString(9),
-                    lastExecutedAt = if (c.isNull(10)) null else c.getString(10),
-                    createdAt = c.getString(11),
-                    updatedAt = c.getString(12),
+                    autoPostOnNav = c.getInt(9) == 1,
+                    lastSettledNavDate = if (c.isNull(10)) null else c.getString(10),
+                    note = if (c.isNull(11)) null else c.getString(11),
+                    lastExecutedAt = if (c.isNull(12)) null else c.getString(12),
+                    createdAt = c.getString(13),
+                    updatedAt = c.getString(14),
                 )
             }
         }
@@ -2545,6 +2550,44 @@ class LedgerRepository(
                     source = c.getString(10),
                 )
                 out.getOrPut(rec.instrumentId) { mutableListOf() }.add(rec)
+            }
+        }
+        out
+    }
+
+    suspend fun upsertFxHistory(record: io.github.suirinx.gildstep.model.FxHistoryRecord) = withContext(Dispatchers.IO) {
+        val cv = ContentValues().apply {
+            put("pair", record.pair)
+            put("rate_date", record.rateDate)
+            put("rate_micros", record.rateMicros)
+            put("source", record.source)
+            put("is_cnh_offshore", if (record.isCnhOffshore) 1 else 0)
+            put("observed_at", record.observedAt)
+            put("first_available_at", record.firstAvailableAt)
+            put("is_manual", if (record.isManual) 1 else 0)
+        }
+        marketCacheDbHelper.writableDatabase.insertWithOnConflict("fx_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+        notifyChanged()
+    }
+
+    suspend fun listFxHistory(): Map<String, List<io.github.suirinx.gildstep.model.FxHistoryRecord>> = withContext(Dispatchers.IO) {
+        val out = linkedMapOf<String, MutableList<io.github.suirinx.gildstep.model.FxHistoryRecord>>()
+        marketCacheDbHelper.readableDatabase.rawQuery(
+            "SELECT pair, rate_date, rate_micros, source, is_cnh_offshore, observed_at, first_available_at, is_manual FROM fx_history ORDER BY rate_date ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val rec = io.github.suirinx.gildstep.model.FxHistoryRecord(
+                    pair = c.getString(0),
+                    rateDate = c.getString(1),
+                    rateMicros = c.getLong(2),
+                    source = c.getString(3),
+                    isCnhOffshore = c.getInt(4) == 1,
+                    observedAt = c.getString(5),
+                    firstAvailableAt = c.getString(6),
+                    isManual = c.getInt(7) == 1,
+                )
+                out.getOrPut(rec.pair.uppercase()) { mutableListOf() }.add(rec)
             }
         }
         out

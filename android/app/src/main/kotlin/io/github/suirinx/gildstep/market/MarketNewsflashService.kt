@@ -51,7 +51,7 @@ class MarketNewsflashService(
     private val eastMoneyNewsBaseUrl: String = DEFAULT_EASTMONEY_NEWS_BASE_URL,
     private val yahooRssBaseUrl: String = DEFAULT_YAHOO_RSS_BASE_URL,
     private val validationOptions: PolicyValidationOptions = PolicyValidationOptions(),
-    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_DATA_POLICY, 5_000L, 6_000L),
+    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_INTEL_POLICY, 5_000L, 6_000L),
     private val nowProvider: () -> Instant = { Instant.now() },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -80,7 +80,7 @@ class MarketNewsflashService(
 
     private fun fetchEastMoney724(): List<RawMarketNewsflashItem> {
         val url = "${eastMoneyNewsBaseUrl.trimEnd('/')}/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=8&req_trace=1"
-        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0")
@@ -94,7 +94,7 @@ class MarketNewsflashService(
 
     private fun fetchYahooUsRss(): List<RawMarketNewsflashItem> {
         val url = "${yahooRssBaseUrl.trimEnd('/')}/rss/2.0/headline?s=NVDA,AAPL,MSFT,SPY,QQQ&region=US&lang=en-US"
-        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0")

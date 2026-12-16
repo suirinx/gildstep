@@ -379,26 +379,38 @@ class WaveCAnalyticsAndSearchTest {
         assertEquals(13, res.curvePoints.size)
         assertFalse(res.isHistoricalSample)
 
-        // Verify deterministic offline sample series is always clearly tagged isHistoricalSample = true
-        val sample1 = DcaBacktestEngine.buildRepresentativeSeries("nasdaq100", years = 3)
-        val sample2 = DcaBacktestEngine.buildRepresentativeSeries("nasdaq100", years = 3)
-        assertTrue(sample1.isHistoricalSample)
-        assertEquals(sample1.points, sample2.points)
-        assertTrue(sample1.points.size >= 150)
-
-        val sampleBacktest = DcaBacktestEngine.runBacktest(
+        // P0-04: Verify DAILY_TRADING_DAY cadence invests on every trading bar & cross-currency fails closed without FX
+        val dailyBars = listOf(
+            HistoricalPricePoint("2026-12-01", 10_000_000L),
+            HistoricalPricePoint("2026-12-02", 10_500_000L),
+            HistoricalPricePoint("2026-12-03", 11_000_000L),
+            HistoricalPricePoint("2026-12-04", 12_000_000L),
+        )
+        val dailyRes = DcaBacktestEngine.runBacktest(
             initialLumpSumMinor = 0L,
             periodicAmountMinor = 500_00L,
-            frequency = DcaBacktestFrequency.WEEKLY,
-            windowYears = 3,
-            priceSeries = sample1.points,
-            currency = sample1.currency,
+            frequency = DcaBacktestFrequency.DAILY_TRADING_DAY,
+            windowYears = 1,
+            priceSeries = dailyBars,
+            currency = "CNY",
             baseCurrency = "CNY",
-            isHistoricalSample = sample1.isHistoricalSample,
         )
-        assertTrue(sampleBacktest.isHistoricalSample)
-        assertTrue(sampleBacktest.installmentCount >= 150)
-        assertNotNull(sampleBacktest.xirrAnnualizedBps)
+        assertFalse(dailyRes.isUnavailable)
+        assertEquals(4, dailyRes.installmentCount)
+        assertEquals(2_000_00L, dailyRes.totalInvestedBaseMinor)
+        assertTrue(dailyRes.endingValueBaseMinor > dailyRes.totalInvestedBaseMinor)
+
+        val missingFxRes = DcaBacktestEngine.runBacktest(
+            initialLumpSumMinor = 0L,
+            periodicAmountMinor = 500_00L,
+            frequency = DcaBacktestFrequency.DAILY_TRADING_DAY,
+            windowYears = 1,
+            priceSeries = dailyBars, // fxToBaseMicros = null
+            currency = "USD",
+            baseCurrency = "CNY",
+        )
+        assertTrue(missingFxRes.missingFx)
+        assertTrue(missingFxRes.isUnavailable)
     }
 
     // -------------------------------------------------------------------------

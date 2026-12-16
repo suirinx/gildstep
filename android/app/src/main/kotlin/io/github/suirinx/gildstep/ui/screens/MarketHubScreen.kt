@@ -76,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.domain.analytics.DisclosedStockPosition
 import io.github.suirinx.gildstep.domain.analytics.FundLookthroughAndOverlapEngine
 import io.github.suirinx.gildstep.domain.analytics.HeatmapTile
@@ -105,6 +106,7 @@ import io.github.suirinx.gildstep.ui.components.UsIndicesAndFuturesReferenceCard
 import io.github.suirinx.gildstep.ui.components.UsSectorHeatmapCard
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedMarketLabel
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.CalendarCategoryFilter
@@ -349,15 +351,17 @@ fun MarketHubScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
-                                        Text(
-                                            text = if (isZh) {
-                                                "距52周高点 ${PrivacyFormatters.formatReturnBps(index.drawdownFromPeakBps)} · ${index.sessionStatusZh}"
-                                            } else {
-                                                "From 52W peak ${PrivacyFormatters.formatReturnBps(index.drawdownFromPeakBps)} · ${index.sessionStatusEn}"
-                                            },
-                                            style = GildstepType.tabularLabel,
-                                            color = colors.inkMuted,
-                                        )
+                                         Text(
+                                             text = if (isZh) {
+                                                 val peakPrefix = if (index.peak52wVerified) "距52周高点 " else "距日内高点 "
+                                                 "$peakPrefix${PrivacyFormatters.formatReturnBps(index.drawdownFromPeakBps)} · ${index.sessionStatusZh}"
+                                             } else {
+                                                 val peakPrefix = if (index.peak52wVerified) "From 52W peak " else "From day high "
+                                                 "$peakPrefix${PrivacyFormatters.formatReturnBps(index.drawdownFromPeakBps)} · ${index.sessionStatusEn}"
+                                             },
+                                             style = GildstepType.tabularLabel,
+                                             color = colors.inkMuted,
+                                         )
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
@@ -532,7 +536,7 @@ fun MarketHubScreen(
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
                                                     Text(
-                                                        text = "${res.market} · ${res.currency}",
+                                                        text = "${localizedMarketLabel(res.market, isZh)} · ${res.currency}",
                                                         style = GildstepType.tabularLabel,
                                                         color = colors.inkMuted,
                                                     )
@@ -763,101 +767,130 @@ fun MarketHubScreen(
                                 borderColor = colors.accentBorder,
                                 modifier = Modifier.testTag("card_qdii_3state_summary"),
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column {
-                                        Text(
-                                            text = if (isZh) "今日预估总盈亏" else "Est. Today P&L",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.inkMuted,
-                                        )
-                                        MaskedAmountText(
-                                            amountMinor = qSummary.totalEstimatedPnlBaseMinor,
-                                            currency = qSummary.baseCurrency,
-                                            privacyMasked = privacyMasked,
-                                            style = GildstepType.metricSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = colors.pnlColor(qSummary.totalEstimatedPnlBaseMinor),
-                                            animated = false,
-                                        )
-                                    }
-                                    PnlBadge(bps = qSummary.totalEstimatedChangeBps)
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.elevated,
-                                    border = BorderStroke(1.dp, colors.border),
-                                    modifier = Modifier.fillMaxWidth(),
-                                ) {
+                                if (qSummary.cards.isEmpty()) {
+                                    Text(
+                                        text = if (isZh) {
+                                            "尚未添加 QDII 或场外基金持仓。记录真实持仓后，将按跨账户合并份额与公开披露重仓展示参考估值。"
+                                        } else {
+                                            "No QDII or OTC fund holdings yet. Add holdings to view full-portfolio reference estimates."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted,
+                                    )
+                                } else {
                                     Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Text(
-                                            text = if (isZh) "盘前 / 夜盘期货情绪参考" else "Extended / Overnight Ref",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.inkSecondary,
-                                        )
-                                        Text(
-                                            text = PrivacyFormatters.formatReturnBps(qSummary.overnightChangeBps),
-                                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.pnlColor(qSummary.overnightChangeBps),
-                                        )
-                                    }
-                                }
-
-                                if (qSummary.usdShareFundCount > 0) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = if (isZh) {
-                                            "含 ${qSummary.usdShareFundCount} 只美元现汇份额基金（已按实时汇率折算至 ${qSummary.baseCurrency}）"
-                                        } else {
-                                            "Includes ${qSummary.usdShareFundCount} USD-share fund(s) converted to ${qSummary.baseCurrency} via FX"
-                                        },
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkMuted,
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = if (isZh) "历史误差均值校准（±1.5% 上限）" else "Historical Bias Calibration (±1.5% cap)",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkPrimary,
-                                        )
-                                        if (qSummary.isCalibratedReference) {
+                                        Column {
                                             Text(
-                                                text = if (isZh) {
-                                                    "已应用参考偏移 ${PrivacyFormatters.formatReturnBps(qSummary.appliedBiasShiftBps)}（不影响正式账本）"
-                                                } else {
-                                                    "Calibrated shift ${PrivacyFormatters.formatReturnBps(qSummary.appliedBiasShiftBps)} (reference only)"
-                                                },
+                                                text = if (isZh) "今日预估总盈亏" else "Est. Today P&L",
                                                 style = MaterialTheme.typography.labelSmall,
-                                                color = colors.accent,
+                                                color = colors.inkMuted,
+                                            )
+                                            MaskedAmountText(
+                                                amountMinor = qSummary.totalEstimatedPnlBaseMinor,
+                                                currency = qSummary.baseCurrency,
+                                                privacyMasked = privacyMasked,
+                                                style = GildstepType.metricSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = colors.pnlColor(qSummary.totalEstimatedPnlBaseMinor),
+                                                animated = false,
+                                            )
+                                        }
+                                        PnlBadge(bps = qSummary.totalEstimatedChangeBps)
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = colors.elevated,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = if (isZh) "盘前 / 夜盘期货情绪参考" else "Extended / Overnight Ref",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkSecondary,
+                                            )
+                                            Text(
+                                                text = PrivacyFormatters.formatReturnBps(qSummary.overnightChangeBps),
+                                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.pnlColor(qSummary.overnightChangeBps),
                                             )
                                         }
                                     }
-                                    Switch(
-                                        checked = state.qdiiBiasCalibrationEnabled,
-                                        onCheckedChange = { viewModel.toggleQdiiBiasCalibration() },
-                                    )
-                                }
 
-                                // 3-State Per-Fund Cards
-                                if (qSummary.cards.isNotEmpty()) {
+                                    if (qSummary.usdShareFundCount > 0) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = if (isZh) {
+                                                if (qSummary.missingFxFundCount > 0) {
+                                                    "含 ${qSummary.usdShareFundCount} 只美元份额基金，其中 ${qSummary.missingFxFundCount} 只因缺少实时汇率暂未折算为 ${qSummary.baseCurrency}"
+                                                } else {
+                                                    "含 ${qSummary.usdShareFundCount} 只美元现汇份额基金（已按实时汇率折算至 ${qSummary.baseCurrency}）"
+                                                }
+                                            } else {
+                                                if (qSummary.missingFxFundCount > 0) {
+                                                    "Includes ${qSummary.usdShareFundCount} USD-share fund(s); ${qSummary.missingFxFundCount} missing live FX for ${qSummary.baseCurrency} conversion"
+                                                } else {
+                                                    "Includes ${qSummary.usdShareFundCount} USD-share fund(s) converted to ${qSummary.baseCurrency} via live FX"
+                                                }
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (qSummary.missingFxFundCount > 0) colors.statusWarn else colors.inkMuted,
+                                        )
+                                    }
+
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = if (isZh) "历史误差均值校准（±1.5% 上限）" else "Historical Bias Calibration (±1.5% cap)",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = if (qSummary.canCalibrateBias) colors.inkPrimary else colors.inkMuted,
+                                            )
+                                            if (!qSummary.canCalibrateBias) {
+                                                Text(
+                                                    text = if (isZh) {
+                                                        "需累计至少 ${MarketRadarAnalytics.MIN_BIAS_CALIBRATION_SAMPLES} 个真实估值误差复盘样本后方可启用"
+                                                    } else {
+                                                        "Requires at least ${MarketRadarAnalytics.MIN_BIAS_CALIBRATION_SAMPLES} real deviation samples to enable"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.inkMuted,
+                                                )
+                                            } else if (qSummary.isCalibratedReference) {
+                                                Text(
+                                                    text = if (isZh) {
+                                                        "已应用参考偏移 ${PrivacyFormatters.formatReturnBps(qSummary.appliedBiasShiftBps)}（不影响正式账本）"
+                                                    } else {
+                                                        "Calibrated shift ${PrivacyFormatters.formatReturnBps(qSummary.appliedBiasShiftBps)} (reference only)"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accent,
+                                                )
+                                            }
+                                        }
+                                        Switch(
+                                            checked = state.qdiiBiasCalibrationEnabled && qSummary.canCalibrateBias,
+                                            enabled = qSummary.canCalibrateBias,
+                                            onCheckedChange = { viewModel.toggleQdiiBiasCalibration() },
+                                        )
+                                    }
+
+                                    // 3-State Per-Fund Cards
                                     Spacer(modifier = Modifier.height(8.dp))
                                     qSummary.cards.forEachIndexed { idx, card ->
                                         if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
@@ -886,13 +919,22 @@ fun MarketHubScreen(
                                                     )
                                                 }
                                                 StatusPill(
-                                                    text = if (card.isCalibratedReference) {
-                                                        if (isZh) "已校准参考" else "Calibrated Ref"
-                                                    } else {
-                                                        if (isZh) "参考估算" else "Ref Est"
+                                                    text = when {
+                                                        card.dataQuality == DataQuality.UNAVAILABLE -> if (isZh) "暂不可估" else "Unavailable"
+                                                        card.missingFx -> if (isZh) "缺少汇率" else "FX Missing"
+                                                        card.isCalibratedReference -> if (isZh) "已校准参考" else "Calibrated Ref"
+                                                        else -> if (isZh) "参考估算" else "Ref Est"
                                                     },
+                                                    color = if (card.dataQuality == DataQuality.UNAVAILABLE) colors.inkMuted else colors.statusWarn,
+                                                    backgroundColor = if (card.dataQuality == DataQuality.UNAVAILABLE) colors.elevated else colors.statusWarnSoft,
+                                                )
+                                            }
+                                            val cardReason = if (isZh) card.unavailableReasonZh else card.unavailableReasonEn
+                                            if (!cardReason.isNullOrBlank()) {
+                                                Text(
+                                                    text = cardReason,
+                                                    style = MaterialTheme.typography.labelSmall,
                                                     color = colors.statusWarn,
-                                                    backgroundColor = colors.statusWarnSoft,
                                                 )
                                             }
                                             Row(
@@ -901,8 +943,8 @@ fun MarketHubScreen(
                                             ) {
                                                 ThreeStateChip(
                                                     label = if (isZh) "预估涨跌" else "Est Chg",
-                                                    value = PrivacyFormatters.formatReturnBps(card.closeOrIntradayChangeBps),
-                                                    valueColor = colors.pnlColor(card.closeOrIntradayChangeBps),
+                                                    value = if (card.dataQuality == DataQuality.UNAVAILABLE) "--" else PrivacyFormatters.formatReturnBps(card.closeOrIntradayChangeBps),
+                                                    valueColor = if (card.dataQuality == DataQuality.UNAVAILABLE) colors.inkMuted else colors.pnlColor(card.closeOrIntradayChangeBps),
                                                     modifier = Modifier.weight(1f),
                                                 )
                                                 ThreeStateChip(
@@ -976,12 +1018,23 @@ fun MarketHubScreen(
                                             )
                                             Text(
                                                 text = (if (isZh) est.sessionLabelZh else est.sessionLabelEn) +
-                                                    (est.ytdReturnBps?.let { " · YTD ${PrivacyFormatters.formatReturnBps(it)}" } ?: ""),
+                                                    (est.ytdReturnBps?.let {
+                                                        val ytdPrefix = if (isZh) " · 今年以来 " else " · YTD "
+                                                        ytdPrefix + PrivacyFormatters.formatReturnBps(it)
+                                                    } ?: ""),
                                                 style = GildstepType.tabularLabel,
                                                 color = colors.inkMuted,
                                             )
                                         }
-                                        PnlBadge(bps = est.estimatedChangeBps)
+                                        if (est.dataQuality == DataQuality.UNAVAILABLE) {
+                                            StatusPill(
+                                                text = if (isZh) "待联网" else "Offline",
+                                                color = colors.inkMuted,
+                                                backgroundColor = colors.elevated,
+                                            )
+                                        } else {
+                                            PnlBadge(bps = est.estimatedChangeBps)
+                                        }
                                     }
                                 }
                             }
@@ -1122,8 +1175,12 @@ fun MarketHubScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             val companyText = q.displayCompany(isZh)
-                                            val ytdPart = q.ytdReturnBps?.let { "YTD ${PrivacyFormatters.formatReturnBps(it)}" }
-                                            val oneYPart = q.oneYearReturnBps?.let { (if (isZh) "近1年 " else "1Y ") + PrivacyFormatters.formatReturnBps(it) }
+                                            val ytdPart = q.ytdReturnBps?.let { (if (isZh) "今年以来 " else "YTD ") + PrivacyFormatters.formatReturnBps(it) }
+                                            val oneYPart = if (q.return1YVerified) {
+                                                q.oneYearReturnBps?.let { (if (isZh) "近1年 " else "1Y ") + PrivacyFormatters.formatReturnBps(it) }
+                                            } else {
+                                                null
+                                            }
                                             val metaLine = listOfNotNull(companyText.takeIf { it.isNotBlank() }, ytdPart, oneYPart).joinToString(" · ")
                                             if (metaLine.isNotEmpty()) {
                                                 Text(
@@ -1138,10 +1195,19 @@ fun MarketHubScreen(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
-                                                StatusPill(stLabel, stFg, stBg)
-                                                q.dailyLimitMinor?.let { lim ->
+                                                val displayStatusLabel = when {
+                                                    !q.isLive -> if (isZh) "待核实" else "Unverified"
+                                                    q.status == QdiiQuotaStatus.OPEN && !q.limitVerified -> if (isZh) "可申购·限额待核实" else "Open · Cap Unverified"
+                                                    else -> stLabel
+                                                }
+                                                StatusPill(
+                                                    text = displayStatusLabel,
+                                                    color = if (q.isLive) stFg else colors.inkMuted,
+                                                    backgroundColor = if (q.isLive) stBg else colors.elevated,
+                                                )
+                                                if (q.limitVerified && q.dailyLimitMinor != null && q.dailyLimitMinor > 0L) {
                                                     MaskedAmountText(
-                                                        amountMinor = lim,
+                                                        amountMinor = q.dailyLimitMinor,
                                                         currency = q.currency,
                                                         privacyMasked = privacyMasked,
                                                         style = GildstepType.tabularLabel,
@@ -1430,7 +1496,7 @@ fun MarketHubScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("${fund.displayName(isZh)} (${fund.symbol})", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
-                                        Text("${fund.market} · ${fund.currency}", style = GildstepType.tabularLabel, color = colors.inkMuted)
+                                        Text("${localizedMarketLabel(fund.market, isZh)} · ${fund.currency}", style = GildstepType.tabularLabel, color = colors.inkMuted)
                                     }
                                     StatusPill(
                                         text = if (isZh) "去记一笔" else "Record",
@@ -1803,26 +1869,45 @@ fun MarketHubScreen(
                                                     style = MaterialTheme.typography.titleSmall,
                                                     color = colors.inkPrimary,
                                                 )
+                                                val timeNote = if (isZh) ev.timeLabelZh else ev.timeLabelEn
                                                 Text(
-                                                    text = "${ev.dateIso} · ${ev.market} · ${calendarKindLabel(ev.kind, isZh)}",
+                                                    text = listOfNotNull(
+                                                        ev.dateIso,
+                                                        timeNote,
+                                                        localizedMarketLabel(ev.market, isZh),
+                                                        calendarKindLabel(ev.kind, isZh),
+                                                    ).joinToString(" · "),
                                                     style = GildstepType.tabularLabel,
                                                     color = colors.inkMuted,
                                                 )
                                             }
+                                            val canExportCalendar = ev.verified && ev.dataQuality != DataQuality.UNAVAILABLE
                                             OutlinedButton(
                                                 onClick = {
-                                                    runCatching {
-                                                        context.startActivity(buildSystemCalendarInsertIntent(ev, isZh))
+                                                    if (canExportCalendar) {
+                                                        runCatching {
+                                                            context.startActivity(buildSystemCalendarInsertIntent(ev, isZh))
+                                                        }
                                                     }
                                                 },
+                                                enabled = canExportCalendar,
                                                 modifier = Modifier.heightIn(min = 40.dp),
                                                 contentPadding = PaddingValues(horizontal = 10.dp),
                                                 shape = RoundedCornerShape(10.dp),
-                                                border = BorderStroke(1.dp, colors.accentBorder),
+                                                border = BorderStroke(1.dp, if (canExportCalendar) colors.accentBorder else colors.border),
                                             ) {
-                                                Icon(Icons.Rounded.CalendarMonth, null, tint = colors.accent, modifier = Modifier.size(16.dp))
+                                                Icon(
+                                                    Icons.Rounded.CalendarMonth,
+                                                    null,
+                                                    tint = if (canExportCalendar) colors.accent else colors.inkMuted,
+                                                    modifier = Modifier.size(16.dp),
+                                                )
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text(if (isZh) "加日历" else "Add", color = colors.accent, style = MaterialTheme.typography.labelSmall)
+                                                Text(
+                                                    text = if (isZh) "加日历" else "Add",
+                                                    color = if (canExportCalendar) colors.accent else colors.inkMuted,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                )
                                             }
                                         }
                                         Text(
@@ -1874,6 +1959,7 @@ fun MarketHubScreen(
                             isRunning = state.isRunningDcaBacktest,
                             privacyMasked = privacyMasked,
                             isZh = isZh,
+                            errorMessage = if (isZh) state.dcaErrorZh else state.dcaErrorEn,
                             onSelectPreset = { viewModel.selectDcaPreset(it) },
                             onSymbolChanged = { viewModel.updateDcaSymbol(it) },
                             onInitialLumpSumChanged = { viewModel.updateDcaInitialLumpSum(it) },
@@ -2084,17 +2170,28 @@ private fun calendarKindLabel(kind: MarketCalendarEventKind, isZh: Boolean): Str
     MarketCalendarEventKind.HOLIDAY -> if (isZh) "休市" else "Holiday"
 }
 
-private fun buildSystemCalendarInsertIntent(event: MarketCalendarEvent, isZh: Boolean): Intent {
-    val startMillis = runCatching {
-        LocalDate.parse(event.dateIso).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-    }.getOrDefault(System.currentTimeMillis())
+internal fun buildSystemCalendarInsertIntent(event: MarketCalendarEvent, isZh: Boolean): Intent {
+    val (startMillis, endMillis) = if (event.startEpochMs != null && event.endEpochMs != null && event.endEpochMs > event.startEpochMs) {
+        event.startEpochMs to event.endEpochMs
+    } else {
+        val zone = when (event.market.uppercase()) {
+            "US" -> ZoneId.of("America/New_York")
+            "JP" -> ZoneId.of("Asia/Tokyo")
+            "KR" -> ZoneId.of("Asia/Seoul")
+            else -> ZoneId.of("Asia/Shanghai")
+        }
+        val start = runCatching {
+            LocalDate.parse(event.dateIso).atTime(9, 30).atZone(zone).toInstant().toEpochMilli()
+        }.getOrDefault(System.currentTimeMillis())
+        start to (start + 3_600_000L)
+    }
     return Intent(Intent.ACTION_INSERT).apply {
         data = CalendarContract.Events.CONTENT_URI
         putExtra(CalendarContract.Events.TITLE, if (isZh) event.titleZh else event.titleEn)
         putExtra(CalendarContract.Events.DESCRIPTION, if (isZh) event.summaryZh else event.summaryEn)
-        putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, true)
+        putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, false)
         putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
-        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMillis + 86_400_000L)
+        putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis)
     }
 }
 

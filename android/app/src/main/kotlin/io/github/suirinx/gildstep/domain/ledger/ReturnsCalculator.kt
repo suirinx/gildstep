@@ -13,11 +13,20 @@ data class DailyValuationPoint(
     val bodExternalCashflowMinor: Long = 0L,
 )
 
+data class DailyAssetContribution(
+    val assetId: String,
+    val symbol: String,
+    val name: String,
+    val pnlBaseMinor: Long,
+    val weightBps: Int? = null,
+)
+
 data class ReturnCalendarDay(
     val date: String,
     val pnlMinor: Long,
     val returnBps: Int?,
     val closingNetWorthMinor: Long,
+    val assetContributions: List<DailyAssetContribution> = emptyList(),
 )
 
 data class ReturnCalendarMonth(
@@ -143,41 +152,76 @@ object ReturnsCalculator {
     }
 
     /**
-     * Builds full-history daily & monthly PnL Calendar with zero 12-month truncation.
+     * Builds full-history daily & monthly PnL Calendar with zero 12-month truncation (P0-07).
+     *
+     * Monthly return rate (`monthReturnBps`) is computed via compounded daily Time-Weighted Return
+     * (`Π(1 + dayPnl / (prevClose + bodExternalCashflow)) - 1`), so mid-month deposits/withdrawals
+     * NEVER distort monthly return rates.
      */
-    fun buildReturnCalendar(points: List<DailyValuationPoint>): List<ReturnCalendarMonth> {
+    fun buildReturnCalendar(
+        points: List<DailyValuationPoint>,
+        dailyContributionsByDate: Map<String, List<DailyAssetContribution>> = emptyMap(),
+    ): List<ReturnCalendarMonth> {
         if (points.isEmpty()) return emptyList()
         val sorted = points.sortedBy { it.date }
-        val daily = mutableListOf<ReturnCalendarDay>()
+
+        data class InternalDay(
+            val day: ReturnCalendarDay,
+            val periodFactor: Double?,
+        )
+
+        val internalDays = mutableListOf<InternalDay>()
 
         for (i in sorted.indices) {
             val pt = sorted[i]
             val prev = if (i > 0) sorted[i - 1] else null
             val denom = if (prev != null) prev.closingNetWorthMinor + pt.bodExternalCashflowMinor else pt.bodExternalCashflowMinor
             val pnl = if (prev != null) pt.closingNetWorthMinor - denom else 0L
-            val retBps = if (prev != null && denom > 0L) {
-                ((pnl.toDouble() / denom.toDouble()) * 10_000.0).roundToInt()
+            val periodFactor = if (prev != null && denom > 0L) {
+                1.0 + (pnl.toDouble() / denom.toDouble())
             } else {
                 null
             }
-            daily += ReturnCalendarDay(
-                date = pt.date,
-                pnlMinor = pnl,
-                returnBps = retBps,
-                closingNetWorthMinor = pt.closingNetWorthMinor,
+            val retBps = if (periodFactor != null) {
+                ((periodFactor - 1.0) * 10_000.0).roundToInt()
+            } else {
+                null
+            }
+            internalDays += InternalDay(
+                day = ReturnCalendarDay(
+                    date = pt.date,
+                    pnlMinor = pnl,
+                    returnBps = retBps,
+                    closingNetWorthMinor = pt.closingNetWorthMinor,
+                    assetContributions = dailyContributionsByDate[pt.date].orEmpty(),
+                ),
+                periodFactor = periodFactor,
             )
         }
 
-        return daily
-            .groupBy { it.date.take(7) }
+        return internalDays
+            .groupBy { it.day.date.take(7) }
             .toSortedMap()
-            .map { (ym, days) ->
+            .map { (ym, monthItems) ->
+                val days = monthItems.map { it.day }
                 val monthPnl = days.sumOf { it.pnlMinor }
-                val startBasis = days.first().closingNetWorthMinor - days.first().pnlMinor
-                val monthBps = if (startBasis > 0L) {
-                    ((monthPnl.toDouble() / startBasis.toDouble()) * 10_000.0).roundToInt()
-                } else {
-                    null
+                var compoundedFactor = 1.0
+                var linkedDays = 0
+                var wipedOut = false
+                for (item in monthItems) {
+                    val f = item.periodFactor ?: continue
+                    if (f <= 0.0) {
+                        wipedOut = true
+                        linkedDays += 1
+                        break
+                    }
+                    compoundedFactor *= f
+                    linkedDays += 1
+                }
+                val monthBps = when {
+                    linkedDays == 0 -> null
+                    wipedOut -> -10_000
+                    else -> ((compoundedFactor - 1.0) * 10_000.0).roundToInt()
                 }
                 ReturnCalendarMonth(
                     yearMonth = ym,

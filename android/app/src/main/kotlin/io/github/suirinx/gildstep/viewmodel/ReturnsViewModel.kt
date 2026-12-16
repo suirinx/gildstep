@@ -4,13 +4,16 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.domain.ledger.AttributionCalculator
 import io.github.suirinx.gildstep.domain.ledger.CashFlowPoint
+import io.github.suirinx.gildstep.domain.ledger.DailyAssetContribution
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
+import io.github.suirinx.gildstep.domain.ledger.PortfolioValuationSummary
 import io.github.suirinx.gildstep.domain.ledger.ReturnAttributionWaterfall
 import io.github.suirinx.gildstep.domain.ledger.ReturnCalendarMonth
 import io.github.suirinx.gildstep.domain.ledger.ReturnsCalculator
 import io.github.suirinx.gildstep.domain.ledger.XirrResult
 import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.model.FxHistoryRecord
 import io.github.suirinx.gildstep.model.FxSnapshotRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.model.TrackingMode
@@ -57,6 +60,7 @@ data class ReturnsUiState(
     val xirrResult: XirrResult? = null,
     val selectedDrilldownBucketKey: String? = null,
     val curvePoints: List<DailyValuationPoint> = emptyList(),
+    val missingFxCashflowCurrencies: Set<String> = emptySet(),
 )
 
 /**
@@ -90,20 +94,20 @@ class ReturnsViewModel(
 
     fun setScope(scope: PortfolioScope) {
         if (_uiState.value.scope != scope) {
-            _uiState.value = _uiState.value.copy(scope = scope)
+            _uiState.update { it.copy(scope = scope) }
             queryTrigger.value += 1L
         }
     }
 
     fun setWindow(window: ReturnWindow) {
         if (_uiState.value.window != window) {
-            _uiState.value = _uiState.value.copy(window = window)
+            _uiState.update { it.copy(window = window) }
             queryTrigger.value += 1L
         }
     }
 
     fun selectDrilldownBucket(bucketKey: String?) {
-        _uiState.value = _uiState.value.copy(selectedDrilldownBucketKey = bucketKey)
+        _uiState.update { it.copy(selectedDrilldownBucketKey = bucketKey) }
     }
 
     fun refresh() {
@@ -132,6 +136,7 @@ class ReturnsViewModel(
             val quotes = container.ledgerRepo.listQuoteSnapshots()
             val histQuotes = container.ledgerRepo.listQuoteHistory()
             val fx = container.ledgerRepo.listFxSnapshots()
+            val fxHistory = container.ledgerRepo.listFxHistory()
 
             val todayLocal = LocalDate.now()
             val today = todayLocal.toString()
@@ -156,18 +161,24 @@ class ReturnsViewModel(
                 periodLabel = window.labelEn,
             )
 
-            // Build daily external cashflow map (BOD external cashflow in baseCurrency, strictly scoped!)
+            // Build daily external cashflow map using date-aligned historical FX (P0-07) — NEVER silently drop!
             val activeEventById = events
                 .filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
                 .associateBy { it.id }
 
             val externalFlowByDate = LinkedHashMap<String, Long>()
+            val missingFxCurrencies = linkedSetOf<String>()
             for (ce in cash) {
                 if (ce.entryRole !in EXTERNAL_CASHFLOW_ROLES) continue
                 if (ce.accountId !in scopedAccountIds) continue
                 val ev = activeEventById[ce.eventId] ?: continue
-                val converted = convertMinorToBase(ce.amountDeltaMinor, ce.currency, baseCurrency, fx) ?: continue
-                externalFlowByDate[ev.businessDate] = (externalFlowByDate[ev.businessDate] ?: 0L) + converted
+                val dateFx = resolveFxSnapshotsForDate(ev.businessDate, today, fx, fxHistory)
+                val converted = convertMinorToBase(ce.amountDeltaMinor, ce.currency, baseCurrency, dateFx)
+                if (converted == null) {
+                    missingFxCurrencies += ce.currency.trim().uppercase()
+                } else {
+                    externalFlowByDate[ev.businessDate] = (externalFlowByDate[ev.businessDate] ?: 0L) + converted
+                }
             }
 
             // Collect all relevant valuation dates (events + historical quote dates + today)
@@ -188,10 +199,12 @@ class ReturnsViewModel(
                 ReturnWindow.ALL -> rawDates.firstOrNull() ?: today
             }
 
+            val summariesByDate = LinkedHashMap<String, PortfolioValuationSummary>(rawDates.size)
             val allDailyPoints = rawDates.map { d ->
                 val s = if (d == today) {
                     summary
                 } else {
+                    val dateFx = resolveFxSnapshotsForDate(d, today, fx, fxHistory)
                     LedgerEngine.computePortfolioSummary(
                         scope = scope,
                         asOfDate = d,
@@ -202,17 +215,55 @@ class ReturnsViewModel(
                         positionEntries = pos,
                         cashEntries = cash,
                         quoteSnapshots = quotes,
-                        fxSnapshots = fx,
+                        fxSnapshots = dateFx,
                         historicalQuotesByInstrument = histQuotes,
                         asOfTimestampUtc = "${d}T23:59:59Z",
                         instruments = instruments,
                     )
                 }
+                summariesByDate[d] = s
                 DailyValuationPoint(
                     date = d,
                     closingNetWorthMinor = s.netWorthBaseMinor,
                     bodExternalCashflowMinor = externalFlowByDate[d] ?: 0L,
                 )
+            }
+
+            // P0-07: Compute per-day asset contribution breakdown for calendar drilldown
+            val dailyContributionsByDate = LinkedHashMap<String, List<DailyAssetContribution>>()
+            for (idx in 1 until rawDates.size) {
+                val prevDate = rawDates[idx - 1]
+                val currDate = rawDates[idx]
+                val prevSummary = summariesByDate[prevDate] ?: continue
+                val currSummary = summariesByDate[currDate] ?: continue
+                val prevByAsset = prevSummary.holdings.associateBy { it.assetId }
+                val totalBase = currSummary.totalAssetsBaseMinor.coerceAtLeast(1L)
+                val contribs = currSummary.holdings.mapNotNull { h ->
+                    val currU = h.unrealizedPnlBaseMinor ?: return@mapNotNull null
+                    val prevH = prevByAsset[h.assetId]
+                    val prevU = prevH?.unrealizedPnlBaseMinor ?: 0L
+                    val currR = h.realizedPricePnlBaseMinor + h.realizedFxPnlBaseMinor + h.dividendGrossBaseMinor - h.uncapitalizedFeeBaseMinor
+                    val prevR = if (prevH != null) {
+                        prevH.realizedPricePnlBaseMinor + prevH.realizedFxPnlBaseMinor + prevH.dividendGrossBaseMinor - prevH.uncapitalizedFeeBaseMinor
+                    } else {
+                        0L
+                    }
+                    val deltaPnl = (currU - prevU) + (currR - prevR)
+                    if (deltaPnl == 0L) return@mapNotNull null
+                    val weightBps = h.marketValueBaseMinor?.let { mv ->
+                        MoneyMath.mulDivHalfEven(mv, MoneyMath.BPS_SCALE, totalBase).toInt().coerceIn(0, MoneyMath.BPS_SCALE.toInt())
+                    }
+                    DailyAssetContribution(
+                        assetId = h.assetId,
+                        symbol = h.symbol,
+                        name = h.name,
+                        pnlBaseMinor = deltaPnl,
+                        weightBps = weightBps,
+                    )
+                }.sortedByDescending { kotlin.math.abs(it.pnlBaseMinor) }
+                if (contribs.isNotEmpty()) {
+                    dailyContributionsByDate[currDate] = contribs
+                }
             }
 
             // Include the last baseline point right before windowStartIso so TWR links cleanly over the window!
@@ -223,7 +274,7 @@ class ReturnsViewModel(
             }
 
             val twr = ReturnsCalculator.computeTwrBps(windowPoints)
-            val calendar = ReturnsCalculator.buildReturnCalendar(allDailyPoints)
+            val calendar = ReturnsCalculator.buildReturnCalendar(allDailyPoints, dailyContributionsByDate)
 
             val annualSummaries = calendar
                 .groupBy { it.yearMonth.take(4) }
@@ -254,24 +305,30 @@ class ReturnsViewModel(
                 .filter { it.entryRole in EXTERNAL_CASHFLOW_ROLES && it.accountId in scopedAccountIds }
                 .mapNotNull { ce ->
                     val ev = activeEventById[ce.eventId] ?: return@mapNotNull null
-                    val converted = convertMinorToBase(ce.amountDeltaMinor, ce.currency, baseCurrency, fx) ?: return@mapNotNull null
+                    val dateFx = resolveFxSnapshotsForDate(ev.businessDate, today, fx, fxHistory)
+                    val converted = convertMinorToBase(ce.amountDeltaMinor, ce.currency, baseCurrency, dateFx)
+                    if (converted == null) {
+                        missingFxCurrencies += ce.currency.trim().uppercase()
+                        return@mapNotNull null
+                    }
                     // Investor perspective: deposit into portfolio is negative cashflow; withdrawal is positive
                     CashFlowPoint(date = ev.businessDate, amountMinor = -converted)
                 } + listOf(CashFlowPoint(date = today, amountMinor = summary.netWorthBaseMinor))
 
             val xirr = ReturnsCalculator.computeXirr(
                 trackingMode = effectiveMode,
-                hasCompleteExternalCashflowHistory = !hasSnapshotOnlyAccounts && flows.size >= 2,
+                hasCompleteExternalCashflowHistory = !hasSnapshotOnlyAccounts && missingFxCurrencies.isEmpty() && flows.size >= 2,
                 cashFlows = flows,
             )
 
+            // P0-07: Keep calendarMonths in chronological ascending order so months.lastIndex is ALWAYS the LATEST month!
             ReturnsUiState(
                 isLoading = false,
                 scope = scope,
                 window = window,
                 baseCurrency = baseCurrency,
                 waterfall = waterfall,
-                calendarMonths = calendar.reversed(),
+                calendarMonths = calendar,
                 annualSummaries = annualSummaries,
                 todayPnlBaseMinor = summary.dailyPnlBaseMinor,
                 monthPnlBaseMinor = monthPnl,
@@ -280,6 +337,7 @@ class ReturnsViewModel(
                 xirrResult = xirr,
                 selectedDrilldownBucketKey = cur.selectedDrilldownBucketKey,
                 curvePoints = windowPoints,
+                missingFxCashflowCurrencies = missingFxCurrencies.toSet(),
             )
         }
         _uiState.update { current ->
@@ -289,6 +347,48 @@ class ReturnsViewModel(
 
     companion object {
         private val EXTERNAL_CASHFLOW_ROLES = setOf("deposit_withdraw", "contribution_redemption")
+
+        fun resolveFxSnapshotsForDate(
+            dateIso: String,
+            todayIso: String,
+            currentFx: Map<String, FxSnapshotRecord>,
+            fxHistory: Map<String, List<FxHistoryRecord>>,
+        ): Map<String, FxSnapshotRecord> {
+            if (dateIso >= todayIso) return currentFx
+            val cutoffTs = "${dateIso}T23:59:59Z"
+            val resolved = linkedMapOf<String, FxSnapshotRecord>()
+            // 1. Prefer date-aligned historical FX rows strictly respecting first_available_at (zero look-ahead bias!)
+            for ((pairKey, records) in fxHistory) {
+                val eligible = records.lastOrNull { r ->
+                    r.rateDate <= dateIso && r.firstAvailableAt <= cutoffTs
+                } ?: continue
+                val parts = pairKey.split('/')
+                if (parts.size != 2) continue
+                resolved[pairKey.uppercase()] = FxSnapshotRecord(
+                    pair = pairKey.uppercase(),
+                    fromCurrency = parts[0].uppercase(),
+                    toCurrency = parts[1].uppercase(),
+                    rateMicros = eligible.rateMicros,
+                    source = eligible.source,
+                    isCnhOffshore = eligible.isCnhOffshore,
+                    referenceType = "historical",
+                    observedAt = eligible.observedAt,
+                    firstAvailableAt = eligible.firstAvailableAt,
+                    fetchedAt = eligible.firstAvailableAt,
+                    quality = "live",
+                )
+            }
+            // 2. For pairs with NO historical table rows, use current snapshot ONLY if it was already available on dateIso
+            for ((pairKey, snap) in currentFx) {
+                val upper = pairKey.uppercase()
+                if (upper in resolved) continue
+                if (fxHistory.containsKey(upper)) continue
+                if (snap.firstAvailableAt <= cutoffTs) {
+                    resolved[upper] = snap
+                }
+            }
+            return resolved
+        }
 
         fun convertMinorToBase(
             amountMinor: Long,

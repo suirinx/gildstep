@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestResult
 import io.github.suirinx.gildstep.domain.analytics.DcaCurvePoint
@@ -74,6 +75,7 @@ import io.github.suirinx.gildstep.domain.analytics.UsHeatmapQuoteTile
 import io.github.suirinx.gildstep.domain.analytics.UsHeatmapSessionMode
 import io.github.suirinx.gildstep.domain.analytics.UsIndexFutureQuote
 import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import java.math.BigDecimal
@@ -241,6 +243,16 @@ fun FearGreedGaugeCard(
         borderColor = colors.accentBorder,
         modifier = Modifier.testTag("card_fear_greed_gauge"),
     ) {
+        if (!snapshot.isAvailable || snapshot.dataQuality == DataQuality.UNAVAILABLE) {
+            Text(
+                text = snapshot.credibility?.displayUnavailableReason(isZh)
+                    ?: if (isZh) "当前离线或未能获取实时情绪指标，请联网刷新后查看。" else "Live sentiment data unavailable. Connect and refresh to load.",
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkMuted,
+            )
+            return@SectionCard
+        }
+
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -676,7 +688,8 @@ fun MonthlyReturnsMatrixCard(
 
         if (matrix == null || matrix.years.isEmpty()) {
             Text(
-                text = if (isZh) "正在加载月度历史收益数据..." else "Loading monthly historical returns...",
+                text = matrix?.credibility?.displayUnavailableReason(isZh)
+                    ?: if (isZh) "暂无历史月度收益数据，联网刷新后展示。" else "Historical monthly returns unavailable offline. Refresh online to load.",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkMuted,
             )
@@ -714,7 +727,12 @@ fun MonthlyReturnsMatrixCard(
             // Year rows
             matrix.years.forEach { row ->
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MatrixCell(text = "${row.year}", widthDp = 50, bg = colors.elevated, fg = colors.inkPrimary, bold = true)
+                    val yearLabel = if (row.isYtd) {
+                        if (isZh) "${row.year}今年" else "${row.year}*"
+                    } else {
+                        "${row.year}"
+                    }
+                    MatrixCell(text = yearLabel, widthDp = 50, bg = colors.elevated, fg = colors.inkPrimary, bold = true)
                     row.monthsBps.forEach { bps ->
                         val bg = if (bps == null || bps == 0) colors.subtle else colors.pnlColor(bps).copy(alpha = (abs(bps) / 900f).coerceIn(0.12f, 0.35f))
                         val fg = if (bps == null) colors.inkMuted else colors.pnlColor(bps)
@@ -845,6 +863,7 @@ fun DcaBacktestWorkbenchCard(
     isRunning: Boolean,
     privacyMasked: Boolean,
     isZh: Boolean,
+    errorMessage: String? = null,
     onSelectPreset: (DcaPresetTarget) -> Unit,
     onSymbolChanged: (String) -> Unit,
     onInitialLumpSumChanged: (String) -> Unit,
@@ -858,9 +877,9 @@ fun DcaBacktestWorkbenchCard(
     SectionCard(
         title = if (isZh) "历史定投回测沙盘" else "Historical DCA Backtest Workbench",
         subtitle = if (isZh) {
-            "基于公网真实周线/月线行情模拟定投复利、XIRR 年化与最大回撤（离线自动切换参考样例）。"
+            "基于公网真实日线/周线/月线行情模拟定投复利、XIRR 年化与最大回撤（离线或拉取失败时提示重试）。"
         } else {
-            "Simulates recurring DCA compounding, XIRR, and TWR max drawdown from public market bars (offline sample fallback)."
+            "Simulates recurring DCA compounding, XIRR, and TWR max drawdown from real public market bars."
         },
         borderColor = colors.accentBorder,
         modifier = Modifier.testTag("card_dca_backtest_workbench"),
@@ -887,6 +906,7 @@ fun DcaBacktestWorkbenchCard(
                 .testTag("input_dca_symbol"),
         )
         Spacer(modifier = Modifier.height(8.dp))
+        val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -896,6 +916,7 @@ fun DcaBacktestWorkbenchCard(
                 onValueChange = onInitialLumpSumChanged,
                 label = { Text(if (isZh) "初始投入 ($currency)" else "Initial ($currency)") },
                 placeholder = { Text("0") },
+                visualTransformation = sensitiveTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 colors = gildstepFieldColors(),
@@ -906,6 +927,7 @@ fun DcaBacktestWorkbenchCard(
                 onValueChange = onPeriodicAmountChanged,
                 label = { Text(if (isZh) "每期定投 ($currency)" else "Recurring ($currency)") },
                 placeholder = { Text("1000") },
+                visualTransformation = sensitiveTransformation,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 colors = gildstepFieldColors(),
@@ -953,7 +975,43 @@ fun DcaBacktestWorkbenchCard(
             )
         }
 
-        if (result != null && result.curvePoints.size >= 2) {
+        val effectiveError = errorMessage ?: if (result?.isUnavailable == true) {
+            if (isZh) result.unavailableReasonZh else result.unavailableReasonEn
+        } else {
+            null
+        }
+        if (!isRunning && !effectiveError.isNullOrBlank()) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = colors.elevated,
+                border = BorderStroke(1.dp, colors.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_dca_backtest_error"),
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = effectiveError,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    Button(
+                        onClick = onRunBacktest,
+                        modifier = Modifier.heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    ) {
+                        Text(if (isZh) "重试" else "Retry")
+                    }
+                }
+            }
+        }
+
+        if (result != null && !result.isUnavailable && result.curvePoints.size >= 2) {
             Spacer(modifier = Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),

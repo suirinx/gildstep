@@ -412,10 +412,12 @@ CREATE TABLE IF NOT EXISTS dca_plans (
   currency TEXT NOT NULL CHECK (currency IN (
     'CNY', 'USD', 'HKD', 'EUR', 'JPY', 'GBP', 'SGD', 'KRW'
   )),
-  frequency TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly')),
+  frequency TEXT NOT NULL CHECK (frequency IN ('daily_trading_day', 'weekly', 'biweekly', 'monthly')),
   day_of_period INTEGER NOT NULL CHECK (day_of_period BETWEEN 1 AND 31),
   next_run_date TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  auto_post_on_nav INTEGER NOT NULL DEFAULT 0 CHECK (auto_post_on_nav IN (0, 1)),
+  last_settled_nav_date TEXT,
   note TEXT,
   last_executed_at TEXT,
   created_at TEXT NOT NULL,

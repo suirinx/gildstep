@@ -5,6 +5,7 @@ import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
 import io.github.suirinx.gildstep.market.PublicKlineBar
 import java.time.LocalDate
+import java.time.YearMonth
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -78,7 +79,8 @@ data class QdiiHoldingMeta(
     val holdingQuantityScaled: Long,
     val prevOfficialNavScaled: Long,
     val currency: String = "CNY",
-    val fxToBaseMicros: Long = MoneyMath.FX_SCALE,
+    /** FX rate converting `1 currency -> baseCurrency` scaled by `FX_SCALE`, or `null` when unavailable. */
+    val fxToBaseMicros: Long? = MoneyMath.FX_SCALE,
     val extendedOvernightChangeBps: Int? = null,
     val officialNavStatus: OfficialNavStatus = OfficialNavStatus.PENDING,
     val officialChangeBps: Int? = null,
@@ -108,6 +110,10 @@ data class QdiiThreeStateCard(
     val isCalibratedReference: Boolean,
     val appliedBiasShiftBps: Int,
     val isOfficialNav: Boolean = false,
+    val dataQuality: DataQuality = DataQuality.REALTIME_ESTIMATE,
+    val missingFx: Boolean = false,
+    val unavailableReasonZh: String? = null,
+    val unavailableReasonEn: String? = null,
 ) {
     init {
         require(!isOfficialNav) {
@@ -129,6 +135,10 @@ data class QdiiPortfolioEstimateSummary(
     val appliedBiasShiftBps: Int,
     val cards: List<QdiiThreeStateCard>,
     val isOfficialNav: Boolean = false,
+    val missingFxFundCount: Int = 0,
+    val unavailableFundCount: Int = 0,
+    val canCalibrateBias: Boolean = false,
+    val credibility: DataCredibility? = null,
 ) {
     init {
         require(!isOfficialNav) {
@@ -228,6 +238,10 @@ data class MonthlyReturnsYearRow(
     val monthsBps: List<Int?>,
     /** Compounded full-year (or YTD) return in bps, or `null` if no months available. */
     val annualReturnBps: Int?,
+    /** True when this row represents the current partial/in-progress calendar year (YTD). */
+    val isYtd: Boolean = false,
+    /** 1..12 month index if the current calendar month is still in progress and excluded from closed months. */
+    val inProgressMonth: Int? = null,
 )
 
 @Serializable
@@ -241,6 +255,7 @@ data class MonthlyReturnsMatrix(
     /** Positive-month win rate (`0..100`) for each calendar month 1..12. */
     val winRateByMonthPct: List<Int?>,
     val isLive: Boolean = false,
+    val credibility: DataCredibility? = null,
 ) {
     fun displayLabel(isZh: Boolean): String = if (isZh) labelZh else labelEn
 }
@@ -286,6 +301,9 @@ data class FearGreedSnapshot(
     val sourceLabelEn: String,
     val updatedAtUtc: String,
     val isLive: Boolean,
+    val isAvailable: Boolean = true,
+    val dataQuality: DataQuality = DataQuality.CONFIRMED,
+    val credibility: DataCredibility? = null,
 ) {
     fun displaySource(isZh: Boolean): String = if (isZh) sourceLabelZh else sourceLabelEn
 }
@@ -449,8 +467,10 @@ object MarketRadarAnalytics {
         ),
     )
 
+    const val MIN_BIAS_CALIBRATION_SAMPLES = 10
+
     // -------------------------------------------------------------------------
-    // G2: QDII Portfolio 3-State Summary & Bias Calibration
+    // G2: QDII Portfolio 3-State Summary & Bias Calibration (P0-02 Honest Full-Portfolio)
     // -------------------------------------------------------------------------
     fun computeQdiiPortfolioEstimateSummary(
         estimates: List<QdiiReferenceEstimate>,
@@ -462,8 +482,9 @@ object MarketRadarAnalytics {
         val metaByCode = holdingsMeta.associateBy {
             FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.fundCode, "CN_OTC_FUND")
         }
+        val canCalibrate = (deviationStats?.sampleCount ?: 0) >= MIN_BIAS_CALIBRATION_SAMPLES
         val rawBias = deviationStats?.biasBps ?: 0
-        val biasShiftBps = if (applyBiasCalibration) {
+        val biasShiftBps = if (applyBiasCalibration && canCalibrate) {
             (-rawBias).coerceIn(-150, 150)
         } else {
             0
@@ -473,6 +494,8 @@ object MarketRadarAnalytics {
         var totalEstPnlBaseMinor = 0L
         var totalOvernightPnlBaseMinor = 0L
         var usdShareCount = 0
+        var missingFxCount = 0
+        var unavailableCount = 0
         val cards = mutableListOf<QdiiThreeStateCard>()
 
         for (est in estimates) {
@@ -482,39 +505,102 @@ object MarketRadarAnalytics {
             val isUsdShare = currency == "USD"
             if (isUsdShare) usdShareCount += 1
 
-            val calibratedChangeBps = (est.estimatedChangeBps + biasShiftBps)
-                .coerceAtLeast(-(MoneyMath.BPS_SCALE.toInt() - 1))
-            val calibratedNavScaled = MoneyMath.mulDivHalfEven(
-                est.prevOfficialNavScaled,
-                MoneyMath.BPS_SCALE + calibratedChangeBps.toLong(),
-                MoneyMath.BPS_SCALE,
-            ).coerceAtLeast(1L)
+            val isEstUnavailable = est.dataQuality == DataQuality.UNAVAILABLE
+            if (isEstUnavailable) unavailableCount += 1
+
+            val effectiveShift = if (isEstUnavailable) 0 else biasShiftBps
+            val calibratedChangeBps = if (isEstUnavailable) {
+                0
+            } else {
+                (est.estimatedChangeBps + effectiveShift)
+                    .coerceAtLeast(-(MoneyMath.BPS_SCALE.toInt() - 1))
+            }
+            val calibratedNavScaled = if (isEstUnavailable) {
+                est.prevOfficialNavScaled
+            } else {
+                MoneyMath.mulDivHalfEven(
+                    est.prevOfficialNavScaled,
+                    MoneyMath.BPS_SCALE + calibratedChangeBps.toLong(),
+                    MoneyMath.BPS_SCALE,
+                ).coerceAtLeast(1L)
+            }
 
             val prevBaseMinor: Long?
             val estPnlBaseMinor: Long?
             val overnightBps = meta?.extendedOvernightChangeBps
             val overnightPnlBaseMinor: Long?
+            var cardMissingFx = false
 
             if (meta != null && meta.holdingQuantityScaled > 0L) {
-                val prevNative = MoneyMath.calcGrossMinor(meta.holdingQuantityScaled, est.prevOfficialNavScaled, currency)
-                val estNative = MoneyMath.calcGrossMinor(meta.holdingQuantityScaled, calibratedNavScaled, currency)
-                val diffNative = estNative - prevNative
-                prevBaseMinor = MoneyMath.convertCurrencyMinor(prevNative, currency, baseCurrency, meta.fxToBaseMicros) ?: prevNative
-                estPnlBaseMinor = MoneyMath.convertCurrencyMinor(diffNative, currency, baseCurrency, meta.fxToBaseMicros) ?: diffNative
-                totalPrevBaseMinor += prevBaseMinor
-                totalEstPnlBaseMinor += estPnlBaseMinor
-
-                if (overnightBps != null) {
-                    val overPnl = MoneyMath.mulDivHalfEven(prevBaseMinor, overnightBps.toLong(), MoneyMath.BPS_SCALE)
-                    overnightPnlBaseMinor = overPnl
-                    totalOvernightPnlBaseMinor += overPnl
-                } else {
+                val sameCurrency = currency.equals(baseCurrency, ignoreCase = true)
+                val fxMicros = if (sameCurrency) MoneyMath.FX_SCALE else meta.fxToBaseMicros
+                if (!sameCurrency && (fxMicros == null || fxMicros <= 0L)) {
+                    cardMissingFx = true
+                    missingFxCount += 1
+                    prevBaseMinor = null
+                    estPnlBaseMinor = null
                     overnightPnlBaseMinor = null
+                } else {
+                    val prevNative = MoneyMath.calcGrossMinor(meta.holdingQuantityScaled, est.prevOfficialNavScaled, currency)
+                    val convertedPrev = if (sameCurrency) {
+                        prevNative
+                    } else {
+                        MoneyMath.convertCurrencyMinor(prevNative, currency, baseCurrency, fxMicros!!)
+                    }
+                    if (convertedPrev == null) {
+                        cardMissingFx = true
+                        missingFxCount += 1
+                        prevBaseMinor = null
+                        estPnlBaseMinor = null
+                        overnightPnlBaseMinor = null
+                    } else {
+                        prevBaseMinor = convertedPrev
+                        if (isEstUnavailable) {
+                            estPnlBaseMinor = null
+                            overnightPnlBaseMinor = null
+                        } else {
+                            val estNative = MoneyMath.calcGrossMinor(meta.holdingQuantityScaled, calibratedNavScaled, currency)
+                            val diffNative = estNative - prevNative
+                            val convertedPnl = if (sameCurrency) {
+                                diffNative
+                            } else {
+                                MoneyMath.convertCurrencyMinor(diffNative, currency, baseCurrency, fxMicros!!)
+                            }
+                            estPnlBaseMinor = convertedPnl
+                            if (convertedPnl != null) {
+                                totalPrevBaseMinor += prevBaseMinor
+                                totalEstPnlBaseMinor += convertedPnl
+                            }
+                            if (overnightBps != null) {
+                                val overPnl = MoneyMath.mulDivHalfEven(prevBaseMinor, overnightBps.toLong(), MoneyMath.BPS_SCALE)
+                                overnightPnlBaseMinor = overPnl
+                                totalOvernightPnlBaseMinor += overPnl
+                            } else {
+                                overnightPnlBaseMinor = null
+                            }
+                        }
+                    }
                 }
             } else {
                 prevBaseMinor = null
-                estPnlBaseMinor = est.estimatedHoldingPnlMinor
+                estPnlBaseMinor = if (isEstUnavailable) null else est.estimatedHoldingPnlMinor
                 overnightPnlBaseMinor = null
+            }
+
+            val cardQuality = when {
+                isEstUnavailable -> DataQuality.UNAVAILABLE
+                cardMissingFx -> DataQuality.PARTIAL
+                else -> est.dataQuality
+            }
+            val reasonZh = when {
+                isEstUnavailable -> est.unavailableReasonZh
+                cardMissingFx -> "缺少 $currency/$baseCurrency 实时汇率，无法折算基准币种盈亏"
+                else -> est.unavailableReasonZh
+            }
+            val reasonEn = when {
+                isEstUnavailable -> est.unavailableReasonEn
+                cardMissingFx -> "Missing $currency/$baseCurrency FX rate; base-currency P&L unavailable"
+                else -> est.unavailableReasonEn
             }
 
             cards += QdiiThreeStateCard(
@@ -537,25 +623,36 @@ object MarketRadarAnalytics {
                 fxPair = est.fxPair,
                 fxChangeBps = est.fxChangeBps,
                 asOfBeijingTime = est.asOfBeijingTime,
-                isCalibratedReference = applyBiasCalibration && biasShiftBps != 0,
-                appliedBiasShiftBps = biasShiftBps,
+                isCalibratedReference = applyBiasCalibration && canCalibrate && effectiveShift != 0,
+                appliedBiasShiftBps = effectiveShift,
                 isOfficialNav = false,
+                dataQuality = cardQuality,
+                missingFx = cardMissingFx,
+                unavailableReasonZh = reasonZh,
+                unavailableReasonEn = reasonEn,
             )
         }
 
         val totalEstValueBaseMinor = totalPrevBaseMinor + totalEstPnlBaseMinor
+        val availableCards = cards.filter { it.dataQuality != DataQuality.UNAVAILABLE }
         val totalChangeBps = if (totalPrevBaseMinor > 0L) {
             MoneyMath.calcReturnBps(totalEstPnlBaseMinor, totalPrevBaseMinor) ?: 0
-        } else if (cards.isNotEmpty()) {
-            cards.map { it.closeOrIntradayChangeBps }.average().roundToInt()
+        } else if (availableCards.isNotEmpty()) {
+            availableCards.map { it.closeOrIntradayChangeBps }.average().roundToInt()
         } else {
             0
         }
         val overnightChangeBps = if (totalPrevBaseMinor > 0L) {
             MoneyMath.calcReturnBps(totalOvernightPnlBaseMinor, totalPrevBaseMinor) ?: 0
         } else {
-            val ov = cards.mapNotNull { it.extendedOvernightChangeBps }
+            val ov = availableCards.mapNotNull { it.extendedOvernightChangeBps }
             if (ov.isNotEmpty()) ov.average().roundToInt() else 0
+        }
+
+        val summaryQuality = when {
+            cards.isEmpty() || availableCards.isEmpty() -> DataQuality.UNAVAILABLE
+            missingFxCount > 0 || unavailableCount > 0 || availableCards.any { it.dataQuality == DataQuality.PARTIAL } -> DataQuality.PARTIAL
+            else -> DataQuality.REALTIME_ESTIMATE
         }
 
         return QdiiPortfolioEstimateSummary(
@@ -566,10 +663,21 @@ object MarketRadarAnalytics {
             overnightEstimatedPnlBaseMinor = totalOvernightPnlBaseMinor,
             overnightChangeBps = overnightChangeBps,
             usdShareFundCount = usdShareCount,
-            isCalibratedReference = applyBiasCalibration && biasShiftBps != 0,
+            isCalibratedReference = applyBiasCalibration && canCalibrate && biasShiftBps != 0,
             appliedBiasShiftBps = biasShiftBps,
             cards = cards,
             isOfficialNav = false,
+            missingFxFundCount = missingFxCount,
+            unavailableFundCount = unavailableCount,
+            canCalibrateBias = canCalibrate,
+            credibility = DataCredibility(
+                source = "qdii_portfolio_reference",
+                dataQuality = summaryQuality,
+                currency = baseCurrency,
+                methodology = "full_portfolio_cross_account_weighted_reference",
+                unavailableReasonZh = if (cards.isEmpty()) "尚未添加 QDII 或场外基金持仓" else null,
+                unavailableReasonEn = if (cards.isEmpty()) "No QDII or OTC fund holdings yet" else null,
+            ),
         )
     }
 
@@ -837,10 +945,9 @@ object MarketRadarAnalytics {
     }
 
     /**
-     * Pure deterministic `Year × 1–12M + Annual` Monthly Returns Matrix calculator (G4).
-     * Takes chronological monthly bars (`PublicKlineBar`, `PRICE_SCALE`), computes each month's
-     * return `(close_m - close_{m-1}) / close_{m-1}` in bps, full-year compounded return, and
-     * 12-month historical average + win rate (%).
+     * Pure deterministic `Year × 1–12M + Annual/YTD` Monthly Returns Matrix calculator (G4 + P0-07).
+     * Strictly requires consecutive calendar months (`prevYm.plusMonths(1) == currYm`) so missing-month
+     * gaps NEVER collapse multi-month returns into one month, and cleanly labels in-progress current month/YTD.
      */
     fun computeMonthlyReturnsMatrix(
         symbol: String,
@@ -848,6 +955,7 @@ object MarketRadarAnalytics {
         labelEn: String,
         monthlyBars: List<PublicKlineBar>,
         isLive: Boolean = false,
+        currentYearMonth: YearMonth = YearMonth.now(),
     ): MonthlyReturnsMatrix {
         val sorted = monthlyBars
             .filter { it.close > 0L && it.dateLabel.length >= 7 }
@@ -862,6 +970,12 @@ object MarketRadarAnalytics {
                 avgByMonthBps = List(12) { null },
                 winRateByMonthPct = List(12) { null },
                 isLive = isLive,
+                credibility = DataCredibility(
+                    source = "yahoo_monthly_history",
+                    dataQuality = DataQuality.UNAVAILABLE,
+                    unavailableReasonZh = "暂无历史月度收盘数据，联网刷新后展示",
+                    unavailableReasonEn = "Historical monthly bars unavailable offline; refresh online to load",
+                ),
             )
         }
 
@@ -883,24 +997,42 @@ object MarketRadarAnalytics {
                 avgByMonthBps = List(12) { null },
                 winRateByMonthPct = List(12) { null },
                 isLive = isLive,
+                credibility = DataCredibility(
+                    source = "yahoo_monthly_history",
+                    dataQuality = DataQuality.UNAVAILABLE,
+                    unavailableReasonZh = "月度历史数据不足，暂无法生成矩阵",
+                    unavailableReasonEn = "Insufficient monthly bars to compute returns matrix",
+                ),
             )
         }
 
         val returnsByYear = sortedMapOf<Int, MutableMap<Int, Int>>()
+        val inProgressByYear = mutableMapOf<Int, Int>()
         val samplesByMonth = Array(12) { mutableListOf<Int>() }
 
         for (i in 1 until orderedEntries.size) {
+            val (prevYear, prevMonth) = orderedEntries[i - 1].key
             val prevBar = orderedEntries[i - 1].value
             val (year, month) = orderedEntries[i].key
             val currBar = orderedEntries[i].value
             if (prevBar.close <= 0L) continue
+            val prevYm = YearMonth.of(prevYear, prevMonth)
+            val currYm = YearMonth.of(year, month)
+            // P0-07: Only compute a monthly return when bars are strictly consecutive calendar months!
+            if (prevYm.plusMonths(1) != currYm) continue
+
             val retBps = MoneyMath.mulDivHalfEven(
                 currBar.close - prevBar.close,
                 MoneyMath.BPS_SCALE,
                 prevBar.close,
             ).toInt()
             returnsByYear.getOrPut(year) { mutableMapOf() }[month] = retBps
-            samplesByMonth[month - 1] += retBps
+            if (currYm == currentYearMonth) {
+                inProgressByYear[year] = month
+            } else if (currYm.isBefore(currentYearMonth)) {
+                // Historical average & win rate exclude the still-in-progress current calendar month
+                samplesByMonth[month - 1] += retBps
+            }
         }
 
         val yearRows = returnsByYear.entries
@@ -918,10 +1050,13 @@ object MarketRadarAnalytics {
                     }
                     ((factor - 1.0) * 10_000.0).roundToInt()
                 }
+                val isCurrentYear = year == currentYearMonth.year
                 MonthlyReturnsYearRow(
                     year = year,
                     monthsBps = monthsList,
                     annualReturnBps = annualBps,
+                    isYtd = isCurrentYear,
+                    inProgressMonth = inProgressByYear[year],
                 )
             }
 
@@ -942,57 +1077,15 @@ object MarketRadarAnalytics {
             avgByMonthBps = avgByMonth,
             winRateByMonthPct = winRateByMonth,
             isLive = isLive,
+            credibility = DataCredibility(
+                source = "yahoo_monthly_history",
+                dataQuality = if (yearRows.isEmpty()) DataQuality.UNAVAILABLE else if (isLive) DataQuality.CONFIRMED else DataQuality.CACHED,
+            ),
         )
     }
 
-    /**
-     * Representative 5-year offline monthly close bars so the Monthly Returns Matrix renders
-     * immediately even before online Yahoo 10y monthly history returns.
-     */
-    fun buildOfflineBaselineMonthlyBars(symbol: String): List<PublicKlineBar> {
-        val isNdx = symbol.uppercase(Locale.US) in setOf("NDX", "^NDX", "QQQ")
-        val monthlyMovesPct = if (isNdx) {
-            listOf(
-                3.1, -1.2, 1.8, 5.4, -1.4, 6.2, 2.8, 4.1, -5.6, 7.9, 1.9, 1.1,
-                -8.5, -4.6, 4.2, -13.3, -1.6, -9.0, 12.5, -5.1, -10.6, 3.9, 5.5, -9.0,
-                10.6, -0.5, 9.5, 0.5, 7.6, 6.5, 3.8, -1.6, -5.1, -2.1, 10.7, 5.5,
-                1.8, 5.3, 1.2, -4.4, 6.3, 6.2, -1.6, 1.1, 2.5, -0.8, 5.2, 0.4,
-                2.2, -2.8, 1.9, 3.4, 4.1, 3.6, 2.5, 1.4, -1.1, 3.8, 2.9, 1.7,
-            )
-        } else {
-            listOf(
-                -1.1, 2.6, 4.2, 5.2, 0.5, 2.2, 2.3, 2.9, -4.8, 6.9, -0.8, 4.4,
-                -5.3, -3.1, 3.6, -8.8, 0.0, -8.4, 9.1, -4.2, -9.3, 8.0, 5.4, -5.9,
-                6.2, -2.6, 3.5, 1.5, 0.3, 6.5, 3.1, -1.8, -4.9, -2.2, 8.9, 4.4,
-                1.6, 5.2, 3.1, -4.2, 4.8, 3.5, 1.1, 2.3, 2.0, -1.0, 5.7, -1.5,
-                1.9, -1.4, 2.1, 2.4, 3.0, 2.2, 1.8, 0.9, -0.8, 2.7, 2.3, 1.2,
-            )
-        }
-        var price = if (isNdx) 12_800.0 else 3_750.0
-        var date = LocalDate.of(2021, 1, 28)
-        val out = mutableListOf<PublicKlineBar>()
-        for (pct in monthlyMovesPct) {
-            val openScaled = (price * MoneyMath.PRICE_SCALE).toLong()
-            price *= (1.0 + pct / 100.0)
-            val closeScaled = (price * MoneyMath.PRICE_SCALE).toLong()
-            val highScaled = maxOf(openScaled, closeScaled)
-            val lowScaled = minOf(openScaled, closeScaled)
-            out += PublicKlineBar(
-                timestampMs = date.toEpochDay() * 86_400_000L,
-                dateLabel = date.toString(),
-                open = openScaled,
-                high = highScaled,
-                low = lowScaled,
-                close = closeScaled,
-                volume = 0L,
-            )
-            date = date.plusMonths(1)
-        }
-        return out
-    }
-
     // -------------------------------------------------------------------------
-    // G5: Market Fear & Greed Sentiment Index (0–100)
+    // G5: Market Fear & Greed Sentiment Index (0–100, P0-02 Honest Fallback)
     // -------------------------------------------------------------------------
     fun classifyFearGreedZone(score: Int): FearGreedZone = when {
         score < 25 -> FearGreedZone.EXTREME_FEAR
@@ -1006,54 +1099,85 @@ object MarketRadarAnalytics {
         input: FearGreedMarketFallbackInput,
         updatedAtUtc: String,
     ): FearGreedSnapshot {
-        // VIX: 12 -> 88 (greed), 20 -> 50 (neutral), 35 -> 12 (extreme fear)
-        val vixScore = input.vixLevel?.let { vix ->
-            (100.0 - ((vix - 10.0) / 30.0) * 100.0).roundToInt().coerceIn(5, 95)
-        } ?: 56
+        val weightedFactors = mutableListOf<Pair<Int, FearGreedSubFactor>>()
 
-        // SPY vs 125-day MA (%): -10% -> 10, 0% -> 50, +10% -> 90
-        val spyMomScore = input.spyPriceVsMa125Pct?.let { pct ->
-            (50.0 + pct * 4.0).roundToInt().coerceIn(5, 95)
-        } ?: 62
+        input.vixLevel?.takeIf { it.isFinite() && it > 0.0 }?.let { vix ->
+            val sc = (100.0 - ((vix - 10.0) / 30.0) * 100.0).roundToInt().coerceIn(5, 95)
+            weightedFactors += 30 to FearGreedSubFactor("vix", "波动率 (VIX)", "Market Volatility (VIX)", sc, classifyFearGreedZone(sc))
+        }
+        input.spyPriceVsMa125Pct?.takeIf { it.isFinite() }?.let { pct ->
+            val sc = (50.0 + pct * 4.0).roundToInt().coerceIn(5, 95)
+            weightedFactors += 25 to FearGreedSubFactor("spy_mom", "标普500 动能", "S&P 500 Momentum", sc, classifyFearGreedZone(sc))
+        }
+        input.qqqPriceVsMa125Pct?.takeIf { it.isFinite() }?.let { pct ->
+            val sc = (50.0 + pct * 3.5).roundToInt().coerceIn(5, 95)
+            weightedFactors += 20 to FearGreedSubFactor("qqq_mom", "纳指100 动能", "Nasdaq-100 Momentum", sc, classifyFearGreedZone(sc))
+        }
+        input.stock52wHighRatioPct?.takeIf { it.isFinite() }?.let { ratio ->
+            val sc = ratio.roundToInt().coerceIn(5, 95)
+            weightedFactors += 15 to FearGreedSubFactor("breadth", "市场广度强度", "52W Price Strength", sc, classifyFearGreedZone(sc))
+        }
+        input.safeHavenSpreadPct?.takeIf { it.isFinite() }?.let { spread ->
+            val sc = (50.0 + spread * 5.0).roundToInt().coerceIn(5, 95)
+            weightedFactors += 10 to FearGreedSubFactor("safe_haven", "股债避险偏好", "Safe Haven Demand", sc, classifyFearGreedZone(sc))
+        }
 
-        // QQQ vs 125-day MA (%)
-        val qqqMomScore = input.qqqPriceVsMa125Pct?.let { pct ->
-            (50.0 + pct * 3.5).roundToInt().coerceIn(5, 95)
-        } ?: 64
+        if (weightedFactors.isEmpty()) {
+            val reasonZh = "当前离线或未能获取实时情绪因子，请联网刷新后查看。"
+            val reasonEn = "Live sentiment indicators unavailable offline. Connect and refresh to load."
+            return FearGreedSnapshot(
+                score = 0,
+                zone = FearGreedZone.NEUTRAL,
+                previousCloseScore = null,
+                oneWeekAgoScore = null,
+                oneMonthAgoScore = null,
+                oneYearAgoScore = null,
+                factors = emptyList(),
+                sourceId = "unavailable",
+                sourceLabelZh = "情绪数据暂不可用",
+                sourceLabelEn = "Sentiment Unavailable",
+                updatedAtUtc = updatedAtUtc,
+                isLive = false,
+                isAvailable = false,
+                dataQuality = DataQuality.UNAVAILABLE,
+                credibility = DataCredibility(
+                    source = "yahoo_vix_fallback",
+                    fetchedAt = updatedAtUtc,
+                    dataQuality = DataQuality.UNAVAILABLE,
+                    unavailableReasonZh = reasonZh,
+                    unavailableReasonEn = reasonEn,
+                ),
+            )
+        }
 
-        // 52W High Strength Ratio (0..100%)
-        val breadthScore = input.stock52wHighRatioPct?.roundToInt()?.coerceIn(5, 95) ?: 58
+        val totalWeight = weightedFactors.sumOf { it.first }.coerceAtLeast(1)
+        val composite = (weightedFactors.sumOf { it.first * it.second.score } / totalWeight).coerceIn(0, 100)
+        val factors = weightedFactors.map { it.second }
+        val quality = if (factors.size >= 4) DataQuality.REALTIME_ESTIMATE else DataQuality.PARTIAL
 
-        // Safe haven spread (stocks - bonds %)
-        val safeHavenScore = input.safeHavenSpreadPct?.let { spread ->
-            (50.0 + spread * 5.0).roundToInt().coerceIn(5, 95)
-        } ?: 55
-
-        val composite = ((vixScore * 30 + spyMomScore * 25 + qqqMomScore * 20 + breadthScore * 15 + safeHavenScore * 10) / 100)
-            .coerceIn(0, 100)
-
-        val factors = listOf(
-            FearGreedSubFactor("vix", "波动率 (VIX)", "Market Volatility (VIX)", vixScore, classifyFearGreedZone(vixScore)),
-            FearGreedSubFactor("spy_mom", "标普500 动能", "S&P 500 Momentum", spyMomScore, classifyFearGreedZone(spyMomScore)),
-            FearGreedSubFactor("qqq_mom", "纳指100 动能", "Nasdaq-100 Momentum", qqqMomScore, classifyFearGreedZone(qqqMomScore)),
-            FearGreedSubFactor("breadth", "市场广度强度", "52W Price Strength", breadthScore, classifyFearGreedZone(breadthScore)),
-            FearGreedSubFactor("safe_haven", "股债避险偏好", "Safe Haven Demand", safeHavenScore, classifyFearGreedZone(safeHavenScore)),
-        )
-
-        val hasRealInputs = input.vixLevel != null || input.spyPriceVsMa125Pct != null || input.qqqPriceVsMa125Pct != null
+        // P0-02 Honesty: NEVER fabricate previousClose/1W/1M/1Y scores using synthetic +/- offsets!
         return FearGreedSnapshot(
             score = composite,
             zone = classifyFearGreedZone(composite),
-            previousCloseScore = (composite - 2).coerceIn(0, 100),
-            oneWeekAgoScore = (composite - 5).coerceIn(0, 100),
-            oneMonthAgoScore = (composite + 4).coerceIn(0, 100),
-            oneYearAgoScore = (composite - 8).coerceIn(0, 100),
+            previousCloseScore = null,
+            oneWeekAgoScore = null,
+            oneMonthAgoScore = null,
+            oneYearAgoScore = null,
             factors = factors,
-            sourceId = if (hasRealInputs) "yahoo_vix_fallback" else "baseline_model",
-            sourceLabelZh = if (hasRealInputs) "公网量化情绪模型（VIX + 标普/纳指动能）" else "情绪基准参考模型",
-            sourceLabelEn = if (hasRealInputs) "Public Quant Model (VIX + SPY/QQQ Momentum)" else "Baseline Sentiment Model",
+            sourceId = "yahoo_vix_fallback",
+            sourceLabelZh = "公网量化情绪模型（VIX + 标普/纳指动能）",
+            sourceLabelEn = "Public Quant Model (VIX + SPY/QQQ Momentum)",
             updatedAtUtc = updatedAtUtc,
-            isLive = hasRealInputs,
+            isLive = true,
+            isAvailable = true,
+            dataQuality = quality,
+            credibility = DataCredibility(
+                source = "yahoo_vix_fallback",
+                observedAt = updatedAtUtc,
+                fetchedAt = updatedAtUtc,
+                dataQuality = quality,
+                methodology = "vix_momentum_weighted_composite",
+            ),
         )
     }
 

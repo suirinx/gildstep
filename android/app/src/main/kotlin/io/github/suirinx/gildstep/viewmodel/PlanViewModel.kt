@@ -41,15 +41,18 @@ data class PlanUiState(
     val rebalanceTargets: List<RebalanceTargetRecord> = emptyList(),
     val healthReport: DataHealthReport? = null,
     val dismissedHealthIds: Set<HealthCheckId> = emptySet(),
-    // Wave C: DCA Historical Backtest UI state
+    // Wave C + P0-04: Real Historical DCA Backtest UI state (zero synthetic waveforms)
     val dcaPresetId: String = "nasdaq100",
     val dcaWindowYears: Int = 3,
     val dcaFrequency: DcaBacktestFrequency = DcaBacktestFrequency.MONTHLY,
     val dcaInitialLumpText: String = "0",
     val dcaPeriodicAmountText: String = "1000",
+    val isRunningDcaBacktest: Boolean = false,
     val dcaBacktestResult: DcaBacktestResult? = null,
     val dcaBacktestLabelZh: String = "",
     val dcaBacktestLabelEn: String = "",
+    val dcaErrorZh: String? = null,
+    val dcaErrorEn: String? = null,
     val statusMessage: String? = null,
 )
 
@@ -108,37 +111,75 @@ class PlanViewModel(
     fun runDcaBacktest() {
         viewModelScope.launch {
             val cur = _uiState.value
-            val resultPair = withContext(Dispatchers.Default) {
-                val baseCur = container.preferencesRepo.preferences.value.baseCurrency.ifBlank { "CNY" }
-                val series = DcaBacktestEngine.buildRepresentativeSeries(
-                    presetId = cur.dcaPresetId,
+            _uiState.update { it.copy(isRunningDcaBacktest = true, dcaErrorZh = null, dcaErrorEn = null) }
+
+            data class PresetTarget(val symbol: String, val market: String, val currency: String)
+            val target = when (cur.dcaPresetId.lowercase()) {
+                "sp500" -> PresetTarget("SPY", "US", "USD")
+                "csi300" -> PresetTarget("510300", "CN_ETF", "CNY")
+                "hstech" -> PresetTarget("03033", "HK", "HKD")
+                "gold" -> PresetTarget("GLD", "US", "USD")
+                "dividend" -> PresetTarget("510880", "CN_ETF", "CNY")
+                else -> PresetTarget("QQQ", "US", "USD")
+            }
+
+            val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
+            val series = withContext(Dispatchers.IO) {
+                container.marketRadarService.fetchDcaHistoricalSeries(
+                    symbol = target.symbol,
+                    market = target.market,
                     years = cur.dcaWindowYears,
+                    allowOnline = allowOnline,
+                    frequency = cur.dcaFrequency,
+                    assetCurrency = target.currency,
+                    baseCurrency = target.currency,
                 )
-                val lump = when (val r = MoneyMath.parseMinorUnits(cur.dcaInitialLumpText.ifBlank { "0" }, baseCur)) {
+            }
+
+            if (!series.isAvailable || series.points.size < 2) {
+                _uiState.update {
+                    it.copy(
+                        isRunningDcaBacktest = false,
+                        dcaBacktestResult = null,
+                        dcaBacktestLabelZh = series.sourceLabelZh,
+                        dcaBacktestLabelEn = series.sourceLabelEn,
+                        dcaErrorZh = series.errorReasonZh ?: "未能拉取真实历史行情，请联网后点击重试。",
+                        dcaErrorEn = series.errorReasonEn ?: "Unable to fetch real historical series. Connect and tap Retry.",
+                    )
+                }
+                return@launch
+            }
+
+            val res = withContext(Dispatchers.Default) {
+                val lump = when (val r = MoneyMath.parseMinorUnits(cur.dcaInitialLumpText.ifBlank { "0" }, target.currency)) {
                     is MoneyParseResult.Ok -> r.value.coerceAtLeast(0L)
                     is MoneyParseResult.Err -> 0L
                 }
-                val periodic = when (val r = MoneyMath.parseMinorUnits(cur.dcaPeriodicAmountText.ifBlank { "1000" }, baseCur)) {
+                val periodic = when (val r = MoneyMath.parseMinorUnits(cur.dcaPeriodicAmountText.ifBlank { "1000" }, target.currency)) {
                     is MoneyParseResult.Ok -> r.value.coerceAtLeast(100L)
                     is MoneyParseResult.Err -> 100_000L
                 }
-                val res = DcaBacktestEngine.runBacktest(
+                DcaBacktestEngine.runBacktest(
                     initialLumpSumMinor = lump,
                     periodicAmountMinor = periodic,
                     frequency = cur.dcaFrequency,
                     windowYears = cur.dcaWindowYears,
                     priceSeries = series.points,
-                    currency = baseCur,
-                    baseCurrency = baseCur,
-                    isHistoricalSample = series.isHistoricalSample,
+                    currency = target.currency,
+                    baseCurrency = target.currency,
+                    isHistoricalSample = false,
                 )
-                Triple(res, series.labelZh, series.labelEn)
             }
-            _uiState.value = _uiState.value.copy(
-                dcaBacktestResult = resultPair.first,
-                dcaBacktestLabelZh = resultPair.second,
-                dcaBacktestLabelEn = resultPair.third,
-            )
+            _uiState.update {
+                it.copy(
+                    isRunningDcaBacktest = false,
+                    dcaBacktestResult = if (res.isUnavailable) null else res,
+                    dcaBacktestLabelZh = series.sourceLabelZh,
+                    dcaBacktestLabelEn = series.sourceLabelEn,
+                    dcaErrorZh = if (res.isUnavailable) res.unavailableReasonZh else null,
+                    dcaErrorEn = if (res.isUnavailable) res.unavailableReasonEn else null,
+                )
+            }
         }
     }
 

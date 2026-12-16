@@ -33,6 +33,8 @@ data class MajorIndexSnapshot(
     val sessionStatusZh: String,
     val sessionStatusEn: String,
     val isLive: Boolean = false,
+    /** True only when [peak52wScaled] comes from a verified 52-week high rather than day high. */
+    val peak52wVerified: Boolean = true,
 )
 
 /**
@@ -73,6 +75,15 @@ data class MarketCalendarEvent(
     val summaryZh: String,
     val summaryEn: String,
     val market: String,
+    val verified: Boolean = true,
+    val dataQuality: DataQuality = DataQuality.CONFIRMED,
+    /** Exact timed event start timestamp in epoch millis (UTC) for system calendar export. */
+    val startEpochMs: Long? = null,
+    /** Exact timed event end timestamp in epoch millis (UTC) for system calendar export. */
+    val endEpochMs: Long? = null,
+    val timeLabelZh: String? = null,
+    val timeLabelEn: String? = null,
+    val sourceLabel: String = "",
 )
 
 /**
@@ -618,89 +629,116 @@ object MarketHubAnalytics {
     }
 
     /**
-     * Representative upcoming global financial calendar for offline / cold-start display.
+     * Official published Federal Reserve FOMC scheduled policy decision dates (fixed official calendar,
+     * 14:00 America/New_York). NEVER generated via `today + N` offsets (P0-03).
+     */
+    val OFFICIAL_FOMC_DECISION_DATES: List<String> = listOf(
+        "2026-01-28", "2026-03-18", "2026-04-29", "2026-06-17",
+        "2026-07-29", "2026-09-16", "2026-10-28", "2026-12-09",
+        "2027-01-27", "2027-03-17", "2027-04-28", "2027-06-09",
+        "2027-07-28", "2027-09-22", "2027-10-27", "2027-12-08",
+    )
+
+    /**
+     * Official scheduled statutory exchange holidays & Federal Reserve FOMC dates around [referenceDate].
+     *
+     * P0-03 Honesty Redline:
+     * - ZERO fabricated `referenceDate.plusDays(N)` earnings, dividend, or macro events!
+     * - Every event returned here carries a fixed official published date, real session start/end
+     *   timestamps (`startEpochMs`/`endEpochMs`), and `verified = true`.
+     * - Company earnings events come ONLY from live public feeds (`MarketRadarService.fetchRealMarketCalendarEvents`).
      */
     fun defaultCuratedCalendarEvents(
-        referenceDate: LocalDate = LocalDate.of(2026, 12, 16),
-    ): List<MarketCalendarEvent> = listOf(
-        MarketCalendarEvent(
-            id = "cal-fomc",
-            dateIso = referenceDate.plusDays(1).toString(),
-            kind = MarketCalendarEventKind.MACRO,
-            symbol = null,
-            titleZh = "美联储 FOMC 利率决议公布",
-            titleEn = "Federal Reserve FOMC Rate Decision",
-            summaryZh = "公布联邦基金目标利率区间与经济预测点阵图。",
-            summaryEn = "FOMC announces federal funds target range and Summary of Economic Projections.",
-            market = "US",
-        ),
-        MarketCalendarEvent(
-            id = "cal-nvda-earn",
-            dateIso = referenceDate.plusDays(3).toString(),
-            kind = MarketCalendarEventKind.EARNINGS,
-            symbol = "NVDA",
-            titleZh = "NVIDIA (NVDA) 季度财报与业绩会",
-            titleEn = "NVIDIA (NVDA) Quarterly Earnings Call",
-            summaryZh = "披露数据中心算力收入、毛利率与下季指引。",
-            summaryEn = "Reports data center revenue, gross margin, and next-quarter outlook.",
-            market = "US",
-        ),
-        MarketCalendarEvent(
-            id = "cal-aapl-div",
-            dateIso = referenceDate.plusDays(5).toString(),
-            kind = MarketCalendarEventKind.DIVIDEND,
-            symbol = "AAPL",
-            titleZh = "Apple (AAPL) 季度现金分红除权日",
-            titleEn = "Apple (AAPL) Quarterly Dividend Ex-Date",
-            summaryZh = "美股季度现金分红除权，注意跨境税率与到账时效。",
-            summaryEn = "Quarterly cash dividend ex-date for AAPL common shareholders.",
-            market = "US",
-        ),
-        MarketCalendarEvent(
-            id = "cal-cn-lpr",
-            dateIso = referenceDate.plusDays(4).toString(),
-            kind = MarketCalendarEventKind.MACRO,
-            symbol = null,
-            titleZh = "中国 1 年期 / 5 年期 LPR 报价公布",
-            titleEn = "China 1Y / 5Y LPR Fixing",
-            summaryZh = "全国银行间同业拆借中心公布最新贷款市场报价利率。",
-            summaryEn = "PBOC / NIFC publishes monthly Loan Prime Rate fixing.",
-            market = "CN",
-        ),
-        MarketCalendarEvent(
-            id = "cal-00700-earn",
-            dateIso = referenceDate.plusDays(8).toString(),
-            kind = MarketCalendarEventKind.EARNINGS,
-            symbol = "00700",
-            titleZh = "腾讯控股（00700）业绩公告",
-            titleEn = "Tencent Holdings (00700) Earnings Release",
-            summaryZh = "披露增值服务、广告与金融科技及企业服务分部业绩。",
-            summaryEn = "Publishes gaming, advertising, fintech, and cloud segment results.",
-            market = "HK",
-        ),
-        MarketCalendarEvent(
-            id = "cal-600519-div",
-            dateIso = referenceDate.plusDays(10).toString(),
-            kind = MarketCalendarEventKind.DIVIDEND,
-            symbol = "600519",
-            titleZh = "贵州茅台（600519）中期分红股权登记日",
-            titleEn = "Kweichow Moutai (600519) Dividend Record Date",
-            summaryZh = "A股现金分红股权登记，次一交易日除权除息。",
-            summaryEn = "A-share interim cash dividend record date.",
-            market = "CN",
-        ),
-        MarketCalendarEvent(
-            id = "cal-us-holiday",
-            dateIso = "2026-12-25",
-            kind = MarketCalendarEventKind.HOLIDAY,
-            symbol = null,
-            titleZh = "美股 / 港股 / 韩股圣诞节休市",
-            titleEn = "US / HK / KR Markets Closed (Christmas)",
-            summaryZh = "美股、港股及韩国交易所全天休市，QDII 申赎与净值顺延。",
-            summaryEn = "NYSE, Nasdaq, HKEX, and KRX closed; QDII NAV publication deferred.",
-            market = "US",
-        ),
-    )
+        referenceDate: LocalDate = LocalDate.now(),
+    ): List<MarketCalendarEvent> {
+        val windowStart = referenceDate.minusDays(7)
+        val windowEnd = referenceDate.plusDays(90)
+        val nyZone = ZoneId.of("America/New_York")
+        val shZone = ZoneId.of("Asia/Shanghai")
+        val events = mutableListOf<MarketCalendarEvent>()
+
+        // 1. Official published Federal Reserve FOMC rate decisions (14:00–15:00 ET)
+        for (iso in OFFICIAL_FOMC_DECISION_DATES) {
+            val date = runCatching { LocalDate.parse(iso) }.getOrNull() ?: continue
+            if (date.isBefore(windowStart) || date.isAfter(windowEnd)) continue
+            val startEt = ZonedDateTime.of(date, LocalTime.of(14, 0), nyZone)
+            val endEt = startEt.plusHours(1)
+            val bjTime = startEt.withZoneSameInstant(shZone)
+            val bjHour = "%02d:%02d".format(bjTime.hour, bjTime.minute)
+            val bjDateStr = bjTime.toLocalDate().toString()
+            events += MarketCalendarEvent(
+                id = "cal-fomc-$iso",
+                dateIso = iso,
+                kind = MarketCalendarEventKind.MACRO,
+                symbol = null,
+                titleZh = "美联储 FOMC 利率决议公布",
+                titleEn = "Federal Reserve FOMC Rate Decision",
+                summaryZh = "美联储官方预定议息日，美东时间 14:00（北京时间 $bjDateStr $bjHour）公布利率决议声明。",
+                summaryEn = "Scheduled Federal Reserve FOMC policy statement release at 14:00 ET.",
+                market = "US",
+                verified = true,
+                dataQuality = DataQuality.CONFIRMED,
+                startEpochMs = startEt.toInstant().toEpochMilli(),
+                endEpochMs = endEt.toInstant().toEpochMilli(),
+                timeLabelZh = "北京时间 $bjDateStr $bjHour",
+                timeLabelEn = "14:00 ET",
+                sourceLabel = "Federal Reserve",
+            )
+        }
+
+        // 2. Statutory exchange holidays grouped by date across CN / HK / US / JP / KR
+        val holidaysByDate = sortedMapOf<LocalDate, MutableList<String>>()
+        for ((mkt, dates) in DEFAULT_EXCHANGE_HOLIDAYS) {
+            for (iso in dates) {
+                val d = runCatching { LocalDate.parse(iso) }.getOrNull() ?: continue
+                if (d.isBefore(windowStart) || d.isAfter(windowEnd)) continue
+                holidaysByDate.getOrPut(d) { mutableListOf() }.add(mkt)
+            }
+        }
+        for ((date, markets) in holidaysByDate) {
+            val iso = date.toString()
+            val primaryMarket = markets.first()
+            val mktListZh = markets.joinToString(" / ") {
+                when (it) {
+                    "CN" -> "A股"
+                    "HK" -> "港股"
+                    "US" -> "美股"
+                    "JP" -> "日股"
+                    "KR" -> "韩股"
+                    else -> it
+                }
+            }
+            val mktListEn = markets.joinToString(" / ")
+            val zone = when (primaryMarket) {
+                "US" -> nyZone
+                "JP" -> ZoneId.of("Asia/Tokyo")
+                "KR" -> ZoneId.of("Asia/Seoul")
+                else -> shZone
+            }
+            val start = ZonedDateTime.of(date, LocalTime.of(9, 30), zone)
+            val end = ZonedDateTime.of(date, LocalTime.of(16, 0), zone)
+            events += MarketCalendarEvent(
+                id = "cal-holiday-$iso-${markets.joinToString("_")}",
+                dateIso = iso,
+                kind = MarketCalendarEventKind.HOLIDAY,
+                symbol = null,
+                titleZh = "$mktListZh 法定节假日休市",
+                titleEn = "$mktListEn Market Holiday (Closed)",
+                summaryZh = "相关交易所全天休市，对应 QDII 申赎与官方净值公布相应顺延。",
+                summaryEn = "Listed exchanges closed for statutory holiday; QDII NAV publication deferred accordingly.",
+                market = primaryMarket,
+                verified = true,
+                dataQuality = DataQuality.CONFIRMED,
+                startEpochMs = start.toInstant().toEpochMilli(),
+                endEpochMs = end.toInstant().toEpochMilli(),
+                timeLabelZh = "休市日",
+                timeLabelEn = "Exchange Holiday",
+                sourceLabel = "Exchange Holiday Calendar",
+            )
+        }
+
+        return events.sortedBy { it.dateIso }
+    }
 
     /**
      * Curated public SEC Form 13F institutional filing summaries (clean-room factual metadata).

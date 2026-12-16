@@ -429,10 +429,12 @@ class GildstepAppContainer(
 
     fun togglePrivacyMask() {
         _privacyMasked.value = !_privacyMasked.value
+        refreshSafeWidgetStatusAsync()
     }
 
     fun setPrivacyMasked(masked: Boolean) {
         _privacyMasked.value = masked
+        refreshSafeWidgetStatusAsync()
     }
 
     fun createMergeEngine(ledgerId: String): MergeEngine =

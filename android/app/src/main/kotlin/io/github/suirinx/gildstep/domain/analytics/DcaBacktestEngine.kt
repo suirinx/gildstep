@@ -7,9 +7,6 @@ import io.github.suirinx.gildstep.domain.money.MoneyMath.toLongExactCompat
 import io.github.suirinx.gildstep.model.TrackingMode
 import java.math.BigInteger
 import java.time.LocalDate
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 import kotlinx.serialization.Serializable
 
 /**
@@ -20,11 +17,13 @@ enum class DcaBacktestFrequency(
     val labelZh: String,
     val labelEn: String,
 ) {
+    DAILY_TRADING_DAY("每个交易日", "Each Trading Day"),
     WEEKLY("每周定投", "Weekly"),
     BIWEEKLY("双周定投", "Biweekly"),
     MONTHLY("每月定投", "Monthly");
 
     fun advanceDate(date: LocalDate): LocalDate = when (this) {
+        DAILY_TRADING_DAY -> date.plusDays(1)
         WEEKLY -> date.plusWeeks(1)
         BIWEEKLY -> date.plusWeeks(2)
         MONTHLY -> date.plusMonths(1)
@@ -32,7 +31,9 @@ enum class DcaBacktestFrequency(
 }
 
 /**
- * Single dated price + FX point used as input to [DcaBacktestEngine].
+ * Single dated price + optional FX point used as input to [DcaBacktestEngine].
+ * When `currency != baseCurrency`, [fxToBaseMicros] MUST be a valid positive historical FX rate;
+ * missing cross-currency FX fails closed instead of falling back 1:1 (P0-04).
  */
 @Serializable
 data class HistoricalPricePoint(
@@ -40,8 +41,8 @@ data class HistoricalPricePoint(
     val date: String,
     /** Unit price / NAV scaled by `PRICE_SCALE` (`1e6`). */
     val priceScaled: Long,
-    /** FX rate converting `1 currency -> baseCurrency`, scaled by `FX_SCALE` (`1e6`). */
-    val fxToBaseMicros: Long = MoneyMath.FX_SCALE,
+    /** FX rate converting `1 currency -> baseCurrency`, scaled by `FX_SCALE` (`1e6`), or `null` if unavailable. */
+    val fxToBaseMicros: Long? = null,
 )
 
 /**
@@ -115,6 +116,11 @@ data class DcaBacktestResult(
     val baseCurrency: String,
     val isHistoricalSample: Boolean,
     val curvePoints: List<DcaCurvePoint>,
+    val missingFx: Boolean = false,
+    val isUnavailable: Boolean = false,
+    val unavailableReasonZh: String? = null,
+    val unavailableReasonEn: String? = null,
+    val dataQuality: DataQuality = DataQuality.CONFIRMED,
 )
 
 /**
@@ -164,26 +170,44 @@ object DcaBacktestEngine {
         val safeFeeBps = input.feeBps.coerceIn(0, 1_000)
         val safeYears = input.windowYears.coerceIn(1, 30)
 
-        // Sort, deduplicate by date (keep latest entry per date), and drop invalid price/FX points
-        val cleaned = input.priceSeries
+        // Sort, deduplicate by date (keep latest entry per date), and drop invalid price dates
+        val validPricePoints = input.priceSeries
             .asSequence()
             .filter { pt ->
-                pt.priceScaled > 0L &&
-                    (sameCurrency || pt.fxToBaseMicros > 0L) &&
-                    runCatching { LocalDate.parse(pt.date) }.isSuccess
+                pt.priceScaled > 0L && runCatching { LocalDate.parse(pt.date) }.isSuccess
             }
             .associateBy { it.date }
             .values
             .sortedBy { it.date }
 
-        if (cleaned.isEmpty() || (safeLumpSum == 0L && safePeriodic == 0L)) {
-            return emptyResult(normCurrency, normBase, input.isHistoricalSample)
+        if (validPricePoints.isEmpty() || (safeLumpSum == 0L && safePeriodic == 0L)) {
+            return emptyResult(
+                currency = normCurrency,
+                baseCurrency = normBase,
+                isHistoricalSample = input.isHistoricalSample,
+                isUnavailable = true,
+                unavailableReasonZh = "历史行情数据不足，暂无法计算定投回测。",
+                unavailableReasonEn = "Insufficient historical price data to compute DCA backtest.",
+            )
         }
 
-        val lastDate = LocalDate.parse(cleaned.last().date)
+        val lastDate = LocalDate.parse(validPricePoints.last().date)
         val windowStartDate = lastDate.minusYears(safeYears.toLong())
-        val windowPoints = cleaned.filter { !LocalDate.parse(it.date).isBefore(windowStartDate) }
-            .ifEmpty { cleaned }
+        val windowPoints = validPricePoints.filter { !LocalDate.parse(it.date).isBefore(windowStartDate) }
+            .ifEmpty { validPricePoints }
+
+        // P0-04: Fail closed whenever cross-currency historical FX is missing — NEVER fall back 1:1!
+        if (!sameCurrency && windowPoints.any { it.fxToBaseMicros == null || it.fxToBaseMicros <= 0L }) {
+            return emptyResult(
+                currency = normCurrency,
+                baseCurrency = normBase,
+                isHistoricalSample = input.isHistoricalSample,
+                missingFx = true,
+                isUnavailable = true,
+                unavailableReasonZh = "缺少 $normCurrency/$normBase 历史汇率，无法将外币定投回测换算为 $normBase。",
+                unavailableReasonEn = "Missing $normCurrency/$normBase historical FX rate; cannot convert backtest into $normBase.",
+            )
+        }
 
         val currencyFactorBi = BigInteger.valueOf(MoneyMath.currencyMinorFactor(normCurrency))
         var totalSharesScaled = 0L
@@ -198,11 +222,11 @@ object DcaBacktestEngine {
         var peakWealthBi: BigInteger? = null
         var maxDrawdownBps = 0
 
-        fun executePurchase(pt: HistoricalPricePoint, amountNativeMinor: Long, effectiveFx: Long) {
-            if (amountNativeMinor <= 0L) return
+        fun executePurchase(pt: HistoricalPricePoint, amountNativeMinor: Long, effectiveFx: Long): Boolean {
+            if (amountNativeMinor <= 0L) return true
             val feeMinor = MoneyMath.calcFeeMinor(amountNativeMinor, safeFeeBps)
             val netNativeMinor = (amountNativeMinor - feeMinor).coerceAtLeast(0L)
-            if (netNativeMinor <= 0L) return
+            if (netNativeMinor <= 0L) return true
 
             // shares (QTY_SCALE) = (netNativeMinor / currencyFactor) / (priceScaled / PRICE_SCALE) * QTY_SCALE
             val num = BigInteger.valueOf(netNativeMinor)
@@ -215,26 +239,59 @@ object DcaBacktestEngine {
                 amountNativeMinor
             } else {
                 MoneyMath.convertCurrencyMinor(amountNativeMinor, normCurrency, normBase, effectiveFx)
-                    ?: return
+                    ?: return false
             }
 
             totalSharesScaled += boughtShares
             totalInvestedNativeMinor += amountNativeMinor
             totalInvestedBaseMinor += baseMinor
             cashFlows += CashFlowPoint(date = pt.date, amountMinor = -baseMinor)
+            return true
         }
 
         for (idx in windowPoints.indices) {
             val pt = windowPoints[idx]
             val ptDate = LocalDate.parse(pt.date)
-            val effectiveFx = if (sameCurrency) MoneyMath.FX_SCALE else pt.fxToBaseMicros
+            val effectiveFx = if (sameCurrency) {
+                MoneyMath.FX_SCALE
+            } else {
+                pt.fxToBaseMicros ?: return emptyResult(
+                    currency = normCurrency,
+                    baseCurrency = normBase,
+                    isHistoricalSample = input.isHistoricalSample,
+                    missingFx = true,
+                    isUnavailable = true,
+                    unavailableReasonZh = "缺少 $normCurrency/$normBase 历史汇率，无法完成换算。",
+                    unavailableReasonEn = "Missing $normCurrency/$normBase historical FX rate.",
+                )
+            }
 
             if (idx == 0 && safeLumpSum > 0L) {
-                executePurchase(pt, safeLumpSum, effectiveFx)
+                if (!executePurchase(pt, safeLumpSum, effectiveFx)) {
+                    return emptyResult(
+                        currency = normCurrency,
+                        baseCurrency = normBase,
+                        isHistoricalSample = input.isHistoricalSample,
+                        missingFx = true,
+                        isUnavailable = true,
+                        unavailableReasonZh = "外币汇率换算失败，无法完成回测。",
+                        unavailableReasonEn = "Cross-currency FX conversion failed.",
+                    )
+                }
             }
 
             if (safePeriodic > 0L && !ptDate.isBefore(nextScheduledDate)) {
-                executePurchase(pt, safePeriodic, effectiveFx)
+                if (!executePurchase(pt, safePeriodic, effectiveFx)) {
+                    return emptyResult(
+                        currency = normCurrency,
+                        baseCurrency = normBase,
+                        isHistoricalSample = input.isHistoricalSample,
+                        missingFx = true,
+                        isUnavailable = true,
+                        unavailableReasonZh = "外币汇率换算失败，无法完成回测。",
+                        unavailableReasonEn = "Cross-currency FX conversion failed.",
+                    )
+                }
                 installmentCount += 1
                 while (!nextScheduledDate.isAfter(ptDate)) {
                     nextScheduledDate = input.frequency.advanceDate(nextScheduledDate)
@@ -246,7 +303,15 @@ object DcaBacktestEngine {
                 valNativeMinor
             } else {
                 MoneyMath.convertCurrencyMinor(valNativeMinor, normCurrency, normBase, effectiveFx)
-                    ?: valNativeMinor
+                    ?: return emptyResult(
+                        currency = normCurrency,
+                        baseCurrency = normBase,
+                        isHistoricalSample = input.isHistoricalSample,
+                        missingFx = true,
+                        isUnavailable = true,
+                        unavailableReasonZh = "缺少 $normCurrency/$normBase 历史汇率，无法换算期末市值。",
+                        unavailableReasonEn = "Missing $normCurrency/$normBase historical FX rate for valuation.",
+                    )
             }
 
             if (totalSharesScaled > 0L) {
@@ -311,167 +376,9 @@ object DcaBacktestEngine {
             baseCurrency = normBase,
             isHistoricalSample = input.isHistoricalSample,
             curvePoints = curvePoints,
-        )
-    }
-
-    /**
-     * Generates a deterministic curated weekly benchmark price series for offline DCA preview
-     * when live historical market data has not been fetched yet. Always tagged `isHistoricalSample = true`.
-     */
-    fun buildRepresentativeSeries(
-        presetId: String,
-        years: Int = 3,
-        endDate: LocalDate = LocalDate.of(2026, 12, 16),
-    ): RepresentativePriceSeries {
-        val safeYears = years.coerceIn(1, 10)
-        val normPreset = presetId.trim().lowercase()
-
-        data class PresetSpec(
-            val id: String,
-            val labelZh: String,
-            val labelEn: String,
-            val currency: String,
-            val startPrice: Double,
-            val annualDrift: Double,
-            val cycleAmp1: Double,
-            val cyclePeriodWeeks1: Double,
-            val cycleAmp2: Double,
-            val cyclePeriodWeeks2: Double,
-            val phase: Double,
-        )
-
-        val spec = when (normPreset) {
-            "nasdaq100", "ndx", "513100", "016532", "qqq" -> PresetSpec(
-                id = "nasdaq100",
-                labelZh = "纳斯达克100（离线参考样例）",
-                labelEn = "Nasdaq-100 (Offline Sample)",
-                currency = "CNY",
-                startPrice = 1.00,
-                annualDrift = 0.145,
-                cycleAmp1 = 0.16,
-                cyclePeriodWeeks1 = 112.0,
-                cycleAmp2 = 0.055,
-                cyclePeriodWeeks2 = 29.0,
-                phase = 0.4,
-            )
-
-            "sp500", "spx", "513500", "050025", "voo", "spy" -> PresetSpec(
-                id = "sp500",
-                labelZh = "标普500（离线参考样例）",
-                labelEn = "S&P 500 (Offline Sample)",
-                currency = "CNY",
-                startPrice = 1.00,
-                annualDrift = 0.105,
-                cycleAmp1 = 0.11,
-                cyclePeriodWeeks1 = 128.0,
-                cycleAmp2 = 0.04,
-                cyclePeriodWeeks2 = 34.0,
-                phase = 0.9,
-            )
-
-            "csi300", "hs300", "510300", "110020" -> PresetSpec(
-                id = "csi300",
-                labelZh = "沪深300（离线参考样例）",
-                labelEn = "CSI 300 (Offline Sample)",
-                currency = "CNY",
-                startPrice = 4.00,
-                annualDrift = 0.042,
-                cycleAmp1 = 0.19,
-                cyclePeriodWeeks1 = 136.0,
-                cycleAmp2 = 0.06,
-                cyclePeriodWeeks2 = 31.0,
-                phase = 2.1,
-            )
-
-            "hstech", "513180", "012348" -> PresetSpec(
-                id = "hstech",
-                labelZh = "恒生科技（离线参考样例）",
-                labelEn = "Hang Seng TECH (Offline Sample)",
-                currency = "CNY",
-                startPrice = 0.80,
-                annualDrift = 0.065,
-                cycleAmp1 = 0.26,
-                cyclePeriodWeeks1 = 104.0,
-                cycleAmp2 = 0.09,
-                cyclePeriodWeeks2 = 23.0,
-                phase = 2.6,
-            )
-
-            "gold", "au99.99", "518880", "000216", "gld" -> PresetSpec(
-                id = "gold",
-                labelZh = "现货黄金（离线参考样例）",
-                labelEn = "Spot Gold (Offline Sample)",
-                currency = "CNY",
-                startPrice = 4.50,
-                annualDrift = 0.088,
-                cycleAmp1 = 0.065,
-                cyclePeriodWeeks1 = 148.0,
-                cycleAmp2 = 0.028,
-                cyclePeriodWeeks2 = 37.0,
-                phase = 0.2,
-            )
-
-            "dividend", "510880", "512890", "007466", "schd" -> PresetSpec(
-                id = "dividend",
-                labelZh = "红利低波（离线参考样例）",
-                labelEn = "Low-Vol Dividend (Offline Sample)",
-                currency = "CNY",
-                startPrice = 1.20,
-                annualDrift = 0.078,
-                cycleAmp1 = 0.075,
-                cyclePeriodWeeks1 = 120.0,
-                cycleAmp2 = 0.025,
-                cyclePeriodWeeks2 = 35.0,
-                phase = 1.2,
-            )
-
-            else -> {
-                val seed = (normPreset.hashCode() and 0x7FFF) / 32768.0
-                PresetSpec(
-                    id = normPreset.ifEmpty { "balanced" },
-                    labelZh = "均衡宽基组合（离线参考样例）",
-                    labelEn = "Balanced Index (Offline Sample)",
-                    currency = "CNY",
-                    startPrice = 1.50,
-                    annualDrift = 0.075,
-                    cycleAmp1 = 0.12,
-                    cyclePeriodWeeks1 = 116.0,
-                    cycleAmp2 = 0.04,
-                    cyclePeriodWeeks2 = 28.0,
-                    phase = seed * PI,
-                )
-            }
-        }
-
-        val startDate = endDate.minusYears(safeYears.toLong())
-        val totalWeeks = safeYears * 52
-        val points = ArrayList<HistoricalPricePoint>(totalWeeks + 1)
-
-        for (w in 0..totalWeeks) {
-            val d = startDate.plusWeeks(w.toLong())
-            if (d.isAfter(endDate)) break
-            val tYears = w.toDouble() / 52.0
-            val trend = Math.pow(1.0 + spec.annualDrift, tYears)
-            val wave1 = spec.cycleAmp1 * sin(2.0 * PI * w / spec.cyclePeriodWeeks1 + spec.phase)
-            val wave2 = spec.cycleAmp2 * cos(2.0 * PI * w / spec.cyclePeriodWeeks2 + spec.phase * 0.7)
-            val rawPrice = (spec.startPrice * trend * (1.0 + wave1 + wave2)).coerceAtLeast(0.10)
-            val priceScaled = kotlin.math.round(rawPrice * MoneyMath.PRICE_SCALE.toDouble()).toLong()
-                .coerceAtLeast(100_000L)
-            points += HistoricalPricePoint(
-                date = d.toString(),
-                priceScaled = priceScaled,
-                fxToBaseMicros = MoneyMath.FX_SCALE,
-            )
-        }
-
-        return RepresentativePriceSeries(
-            presetId = spec.id,
-            labelZh = spec.labelZh,
-            labelEn = spec.labelEn,
-            currency = spec.currency,
-            years = safeYears,
-            points = points,
-            isHistoricalSample = true,
+            missingFx = false,
+            isUnavailable = false,
+            dataQuality = if (input.isHistoricalSample) DataQuality.CACHED else DataQuality.CONFIRMED,
         )
     }
 
@@ -479,6 +386,10 @@ object DcaBacktestEngine {
         currency: String,
         baseCurrency: String,
         isHistoricalSample: Boolean,
+        missingFx: Boolean = false,
+        isUnavailable: Boolean = true,
+        unavailableReasonZh: String? = null,
+        unavailableReasonEn: String? = null,
     ): DcaBacktestResult = DcaBacktestResult(
         totalInvestedBaseMinor = 0L,
         endingValueBaseMinor = 0L,
@@ -496,5 +407,10 @@ object DcaBacktestEngine {
         baseCurrency = baseCurrency,
         isHistoricalSample = isHistoricalSample,
         curvePoints = emptyList(),
+        missingFx = missingFx,
+        isUnavailable = isUnavailable,
+        unavailableReasonZh = unavailableReasonZh,
+        unavailableReasonEn = unavailableReasonEn,
+        dataQuality = DataQuality.UNAVAILABLE,
     )
 }

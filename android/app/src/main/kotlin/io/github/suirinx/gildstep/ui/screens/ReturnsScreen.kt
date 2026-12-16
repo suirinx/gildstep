@@ -178,6 +178,31 @@ fun ReturnsScreen(
                         color = colors.inkMuted,
                     )
                 }
+
+                // P0-07: Explicit warning whenever historical FX is missing for foreign-currency cash flows
+                if (state.missingFxCashflowCurrencies.isNotEmpty()) {
+                    val missingList = state.missingFxCashflowCurrencies.sorted().joinToString(" / ")
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.statusWarnSoft,
+                        border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("banner_returns_missing_fx"),
+                    ) {
+                        Text(
+                            text = if (isZh) {
+                                "缺少 $missingList 历史汇率，相关外币资金进出暂无法折算为 ${state.baseCurrency}（未静默丢弃），请联网刷新汇率后核对收益率。"
+                            } else {
+                                "Missing historical FX for $missingList; affected cash flows cannot be converted to ${state.baseCurrency} yet. Refresh FX online."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWarn,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        )
+                    }
+                }
             }
         }
 

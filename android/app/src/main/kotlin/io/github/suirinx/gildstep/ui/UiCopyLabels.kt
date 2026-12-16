@@ -250,11 +250,28 @@ fun localizedRecoveryReason(reasonCode: String, isZh: Boolean): String = when (r
 }
 
 fun localizedDcaFrequency(freq: String, isZh: Boolean): String = when (freq.lowercase()) {
-    "daily" -> if (isZh) "每日定投" else "Daily"
+    "daily", "daily_trading_day" -> if (isZh) "每个交易日" else "Each Trading Day"
     "weekly" -> if (isZh) "每周定投" else "Weekly"
     "biweekly" -> if (isZh) "每两周定投" else "Biweekly"
     "monthly" -> if (isZh) "每月定投" else "Monthly"
     else -> if (isZh) "定投计划" else "Recurring"
+}
+
+fun localizedMarketLabel(market: String, isZh: Boolean): String = when (market.trim().uppercase()) {
+    "CN_A", "CN" -> if (isZh) "A股" else "CN A-Share"
+    "CN_ETF" -> if (isZh) "场内ETF" else "CN ETF"
+    "CN_OTC_FUND" -> if (isZh) "场外基金" else "CN OTC Fund"
+    "HK" -> if (isZh) "港股" else "HK"
+    "US" -> if (isZh) "美股" else "US"
+    "JP" -> if (isZh) "日股" else "JP"
+    "KR" -> if (isZh) "韩股" else "KR"
+    "GOLD_CN" -> if (isZh) "国内黄金" else "CN Gold"
+    "GOLD_INTL" -> if (isZh) "国际黄金" else "Intl Gold"
+    "CASH_FI" -> if (isZh) "现金与固收" else "Cash & Fixed Income"
+    "CRYPTO" -> if (isZh) "加密资产" else "Crypto"
+    "NON_STANDARD" -> if (isZh) "非标资产" else "Other Asset"
+    "GLOBAL" -> if (isZh) "全球市场" else "Global"
+    else -> market
 }
 
 fun localizedTargetLevel(level: String, isZh: Boolean): String = when (level.lowercase()) {

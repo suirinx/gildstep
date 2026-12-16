@@ -401,6 +401,8 @@ data class DcaPlanRecord(
     val dayOfPeriod: Int,
     val nextRunDate: String,
     val active: Boolean = true,
+    val autoPostOnNav: Boolean = false,
+    val lastSettledNavDate: String? = null,
     val note: String? = null,
     val lastExecutedAt: String? = null,
     val createdAt: String,
@@ -624,6 +626,18 @@ data class QuoteHistoryRecord(
     val priceUnit: String,
     val priceType: String = "close",
     val source: String,
+)
+
+@Serializable
+data class FxHistoryRecord(
+    val pair: String,
+    val rateDate: String,
+    val rateMicros: Long,
+    val source: String,
+    val isCnhOffshore: Boolean = false,
+    val observedAt: String = "unknown",
+    val firstAvailableAt: String,
+    val isManual: Boolean = false,
 )
 
 @Serializable

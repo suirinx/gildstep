@@ -11,6 +11,8 @@ import okhttp3.OkHttpClient
 
 enum class NetworkPolicyId {
     MARKET_DATA_POLICY,
+    MARKET_QUOTE_POLICY,
+    MARKET_INTEL_POLICY,
     GOOGLE_DRIVE_POLICY,
     TAILSCALE_POLICY,
     LOCAL_LAN_POLICY,
@@ -53,7 +55,7 @@ object NetworkPolicies {
         "gdcdyn.interactivebrokers.com",
     )
 
-    private val MARKET_DATA_ALLOWED_HOSTS = setOf(
+    private val MARKET_QUOTE_ALLOWED_HOSTS = setOf(
         "push2.eastmoney.com",
         "push2his.eastmoney.com",
         "searchapi.eastmoney.com",
@@ -61,20 +63,36 @@ object NetworkPolicies {
         "api.fund.eastmoney.com",
         "fundf10.eastmoney.com",
         "fundmobapi.eastmoney.com",
-        "np-listapi.eastmoney.com",
         "smartbox.gtimg.cn",
         "qt.gtimg.cn",
         "query1.finance.yahoo.com",
         "query2.finance.yahoo.com",
-        "feeds.finance.yahoo.com",
         "www.okx.com",
         "api.binance.com",
         "api.coingecko.com",
         "api.frankfurter.app",
         "open.er-api.com",
+    )
+
+    private val MARKET_INTEL_ALLOWED_HOSTS = setOf(
+        "production.dataviz.cnn.io",
+        "gamma-api.polymarket.com",
+        "clob.polymarket.com",
+        "data.sec.gov",
+        "www.sec.gov",
+        "www.federalreserve.gov",
+        "api.nasdaq.com",
+        "finnhub.io",
+        "query1.finance.yahoo.com",
+        "query2.finance.yahoo.com",
+        "feeds.finance.yahoo.com",
+        "np-listapi.eastmoney.com",
+        "api.fund.eastmoney.com",
+        "fundf10.eastmoney.com",
         "api.mymemory.translated.net",
         "translate.googleapis.com",
-        "production.dataviz.cnn.io",
+        "api.stocktwits.com",
+        "www.reddit.com",
     )
 
     fun assertOutboundUrl(
@@ -161,15 +179,29 @@ object NetworkPolicies {
                 throw NetworkPolicyViolationException(policy, "WebDavPolicy requires HTTPS (or explicit LAN HTTP opt-in)")
             }
 
-            NetworkPolicyId.MARKET_DATA_POLICY -> {
+            NetworkPolicyId.MARKET_DATA_POLICY,
+            NetworkPolicyId.MARKET_QUOTE_POLICY,
+            -> {
                 if (options.allowLoopbackForTest && isLoopback(rawHost) && (scheme == "http" || scheme == "https")) {
                     return uri
                 }
                 if (scheme != "https") {
-                    throw NetworkPolicyViolationException(policy, "MarketDataPolicy requires HTTPS")
+                    throw NetworkPolicyViolationException(policy, "MarketQuotePolicy requires HTTPS")
                 }
-                if (rawHost !in MARKET_DATA_ALLOWED_HOSTS) {
-                    throw NetworkPolicyViolationException(policy, "Host '$rawHost' is not in MarketDataPolicy allowlist")
+                if (rawHost !in MARKET_QUOTE_ALLOWED_HOSTS) {
+                    throw NetworkPolicyViolationException(policy, "Host '$rawHost' is not in MarketQuotePolicy allowlist")
+                }
+            }
+
+            NetworkPolicyId.MARKET_INTEL_POLICY -> {
+                if (options.allowLoopbackForTest && isLoopback(rawHost) && (scheme == "http" || scheme == "https")) {
+                    return uri
+                }
+                if (scheme != "https") {
+                    throw NetworkPolicyViolationException(policy, "MarketIntelPolicy requires HTTPS")
+                }
+                if (rawHost !in MARKET_INTEL_ALLOWED_HOSTS) {
+                    throw NetworkPolicyViolationException(policy, "Host '$rawHost' is not in MarketIntelPolicy allowlist")
                 }
             }
 
@@ -247,6 +279,8 @@ object NetworkPolicies {
             }
 
             NetworkPolicyId.MARKET_DATA_POLICY,
+            NetworkPolicyId.MARKET_QUOTE_POLICY,
+            NetworkPolicyId.MARKET_INTEL_POLICY,
             NetworkPolicyId.AI_PROVIDER_POLICY,
             -> {
                 builder.followRedirects(true)

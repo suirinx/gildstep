@@ -98,6 +98,78 @@ class GildstepLedgerDbHelper(
         }
     }
 
+    override fun onOpen(db: SQLiteDatabase) {
+        super.onOpen(db)
+        if (!db.isReadOnly) {
+            ensureDcaPlansSchemaCompatible(db)
+        }
+    }
+
+    /**
+     * Non-destructive idempotent upgrade for v1 ledgers created before `dca_plans` gained
+     * `daily_trading_day`, `auto_post_on_nav`, and `last_settled_nav_date` (P0-08).
+     */
+    private fun ensureDcaPlansSchemaCompatible(db: SQLiteDatabase) {
+        val ddl = db.rawQuery(
+            "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'dca_plans'",
+            null,
+        ).use { c -> if (c.moveToFirst()) c.getString(0).orEmpty() else "" }
+        if (ddl.isBlank()) return
+        val hasDailyTradingDay = ddl.contains("daily_trading_day", ignoreCase = true)
+        val hasAutoPost = ddl.contains("auto_post_on_nav", ignoreCase = true)
+        val hasLastSettled = ddl.contains("last_settled_nav_date", ignoreCase = true)
+        if (hasDailyTradingDay && hasAutoPost && hasLastSettled) return
+
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS dca_plans__v1_migrated (
+                  id TEXT PRIMARY KEY,
+                  asset_id TEXT NOT NULL REFERENCES assets(id) ON DELETE CASCADE,
+                  account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                  amount_minor INTEGER NOT NULL CHECK (amount_minor > 0),
+                  currency TEXT NOT NULL CHECK (currency IN (
+                    'CNY', 'USD', 'HKD', 'EUR', 'JPY', 'GBP', 'SGD', 'KRW'
+                  )),
+                  frequency TEXT NOT NULL CHECK (frequency IN ('daily_trading_day', 'weekly', 'biweekly', 'monthly')),
+                  day_of_period INTEGER NOT NULL CHECK (day_of_period BETWEEN 1 AND 31),
+                  next_run_date TEXT NOT NULL,
+                  active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+                  auto_post_on_nav INTEGER NOT NULL DEFAULT 0 CHECK (auto_post_on_nav IN (0, 1)),
+                  last_settled_nav_date TEXT,
+                  note TEXT,
+                  last_executed_at TEXT,
+                  created_at TEXT NOT NULL,
+                  updated_at TEXT NOT NULL
+                )
+                """.trimIndent(),
+            )
+            val autoPostExpr = if (hasAutoPost) "auto_post_on_nav" else "0"
+            val lastSettledExpr = if (hasLastSettled) "last_settled_nav_date" else "NULL"
+            db.execSQL(
+                """
+                INSERT INTO dca_plans__v1_migrated (
+                  id, asset_id, account_id, amount_minor, currency, frequency, day_of_period,
+                  next_run_date, active, auto_post_on_nav, last_settled_nav_date, note,
+                  last_executed_at, created_at, updated_at
+                )
+                SELECT
+                  id, asset_id, account_id, amount_minor, currency, frequency, day_of_period,
+                  next_run_date, active, $autoPostExpr, $lastSettledExpr, note,
+                  last_executed_at, created_at, updated_at
+                FROM dca_plans
+                """.trimIndent(),
+            )
+            db.execSQL("DROP TABLE dca_plans")
+            db.execSQL("ALTER TABLE dca_plans__v1_migrated RENAME TO dca_plans")
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_dca_plans_active_next ON dca_plans(active, next_run_date ASC)")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // Destructive migration is strictly forbidden. Future schema versions must run
         // explicit transactional migrations after a pre-schema-upgrade local backup.

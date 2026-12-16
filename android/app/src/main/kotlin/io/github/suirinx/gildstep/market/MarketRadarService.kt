@@ -3,7 +3,9 @@ package io.github.suirinx.gildstep.market
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.suirinx.gildstep.domain.analytics.CongressTradeDisclosure
-import io.github.suirinx.gildstep.domain.analytics.DcaBacktestEngine
+import io.github.suirinx.gildstep.domain.analytics.DataCredibility
+import io.github.suirinx.gildstep.domain.analytics.DataQuality
+import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.analytics.FearGreedMarketFallbackInput
 import io.github.suirinx.gildstep.domain.analytics.FearGreedSnapshot
 import io.github.suirinx.gildstep.domain.analytics.FearGreedSubFactor
@@ -12,6 +14,9 @@ import io.github.suirinx.gildstep.domain.analytics.HistoricalPricePoint
 import io.github.suirinx.gildstep.domain.analytics.InsiderForm4Disclosure
 import io.github.suirinx.gildstep.domain.analytics.Institutional13FPosition
 import io.github.suirinx.gildstep.domain.analytics.ManualFundDisclosureOverride
+import io.github.suirinx.gildstep.domain.analytics.MarketCalendarEvent
+import io.github.suirinx.gildstep.domain.analytics.MarketCalendarEventKind
+import io.github.suirinx.gildstep.domain.analytics.MarketHubAnalytics
 import io.github.suirinx.gildstep.domain.analytics.MarketRadarAnalytics
 import io.github.suirinx.gildstep.domain.analytics.MonthlyReturnsMatrix
 import io.github.suirinx.gildstep.domain.analytics.UsHeatmapCategory
@@ -20,13 +25,17 @@ import io.github.suirinx.gildstep.domain.analytics.UsHeatmapSessionMode
 import io.github.suirinx.gildstep.domain.analytics.UsIndexFutureQuote
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
 import java.net.URLEncoder
 import java.nio.charset.Charset
 import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -60,14 +69,19 @@ data class DcaSeriesResolution(
     val isLive: Boolean,
     val sourceLabelZh: String,
     val sourceLabelEn: String,
+    val isAvailable: Boolean = points.isNotEmpty(),
+    val errorReasonZh: String? = null,
+    val errorReasonEn: String? = null,
+    val dataQuality: DataQuality = if (isLive && points.isNotEmpty()) DataQuality.CONFIRMED else DataQuality.UNAVAILABLE,
 )
 
 /**
- * Live Public Market Radar & Backtest Service (Round 4 — G1, G3, G4, G5, G6, G8, G9).
+ * Live Public Market Radar & Backtest Service (Round 4 + Round 5 Batch 1 P0 Honesty).
  *
  * Security & financial redline invariants:
- * - Every outbound request is strictly validated under [NetworkPolicyId.MARKET_DATA_POLICY] with
- *   ZERO ledger data, ZERO OAuth tokens, and ZERO broker credentials.
+ * - Quote/FX requests strictly enforce [NetworkPolicyId.MARKET_QUOTE_POLICY];
+ *   CNN sentiment & public calendar/earnings intel strictly enforce [NetworkPolicyId.MARKET_INTEL_POLICY].
+ * - ZERO ledger data, ZERO OAuth tokens, and ZERO broker credentials are ever sent.
  * - US index futures (`ES=F`, `NQ=F`, `YM=F`) are strictly tagged `isReferenceFuturesOnly = true`
  *   and NEVER written to `quote_history` or used to value spot portfolio holdings.
  * - Manual fund disclosure overrides (G8) are persisted strictly on-device in [SharedPreferences].
@@ -78,8 +92,11 @@ class MarketRadarService(
     private val yahooBaseUrl: String = DEFAULT_YAHOO_BASE_URL,
     private val tencentQtBaseUrl: String = DEFAULT_TENCENT_QT_BASE_URL,
     private val cnnFearGreedUrl: String = DEFAULT_CNN_FEAR_GREED_URL,
+    private val nasdaqCalendarBaseUrl: String = DEFAULT_NASDAQ_CALENDAR_BASE_URL,
+    private val frankfurterBaseUrl: String = DEFAULT_FRANKFURTER_BASE_URL,
     private val validationOptions: PolicyValidationOptions = PolicyValidationOptions(),
-    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_DATA_POLICY, 4_500L, 4_500L),
+    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_QUOTE_POLICY, 4_500L, 4_500L),
+    private val intelClient: OkHttpClient = client,
     private val nowProvider: () -> Instant = { Instant.now() },
 ) {
     private val json = Json {
@@ -284,7 +301,7 @@ class MarketRadarService(
     }
 
     // -------------------------------------------------------------------------
-    // G4: 10-Year Monthly Returns Matrix (`^NDX` & `^GSPC`)
+    // G4 + P0-07: 10-Year Monthly Returns Matrix (`^NDX` & `^GSPC`) — Honest Offline UNAVAILABLE
     // -------------------------------------------------------------------------
     suspend fun fetchMonthlyReturnsMatrix(
         symbol: String,
@@ -297,7 +314,7 @@ class MarketRadarService(
                 symbol = symbol,
                 labelZh = labelZh,
                 labelEn = labelEn,
-                monthlyBars = MarketRadarAnalytics.buildOfflineBaselineMonthlyBars(symbol),
+                monthlyBars = emptyList(),
                 isLive = false,
             )
         }
@@ -305,7 +322,7 @@ class MarketRadarService(
         val liveBars = withContext(Dispatchers.IO) {
             runCatching { fetchYahoo10YearMonthlyBars(symbol) }.getOrNull().orEmpty()
         }
-        return if (liveBars.size >= 12) {
+        return if (liveBars.size >= 2) {
             MarketRadarAnalytics.computeMonthlyReturnsMatrix(
                 symbol = symbol,
                 labelZh = labelZh,
@@ -318,7 +335,7 @@ class MarketRadarService(
                 symbol = symbol,
                 labelZh = labelZh,
                 labelEn = labelEn,
-                monthlyBars = MarketRadarAnalytics.buildOfflineBaselineMonthlyBars(symbol),
+                monthlyBars = emptyList(),
                 isLive = false,
             )
         }
@@ -408,7 +425,7 @@ class MarketRadarService(
     }
 
     private fun fetchCnnFearGreedLive(nowIso: String): FearGreedSnapshot? {
-        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, cnnFearGreedUrl, validationOptions)
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, cnnFearGreedUrl, validationOptions)
         val req = Request.Builder()
             .url(cnnFearGreedUrl)
             .header("User-Agent", BROWSER_USER_AGENT)
@@ -416,7 +433,7 @@ class MarketRadarService(
             .header("Referer", "https://edition.cnn.com/markets/fear-and-greed")
             .get()
             .build()
-        return client.newCall(req).execute().use { resp ->
+        return intelClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) return null
             parseCnnFearGreedJson(resp.body?.string().orEmpty(), nowIso)
         }
@@ -565,55 +582,243 @@ class MarketRadarService(
     }
 
     // -------------------------------------------------------------------------
-    // G9: Live Historical Series Loader for Native DCA Backtest Workbench
+    // P0-03: Real Verified Public Market Calendar (Official FOMC/Holidays + Nasdaq Earnings)
+    // -------------------------------------------------------------------------
+    suspend fun fetchRealMarketCalendarEvents(
+        referenceDate: LocalDate = LocalDate.now(),
+        allowOnline: Boolean = true,
+    ): List<MarketCalendarEvent> {
+        val officialBase = MarketHubAnalytics.defaultCuratedCalendarEvents(referenceDate)
+        if (!allowOnline) return officialBase
+
+        val onlineEarnings = withContext(Dispatchers.IO) {
+            val collected = mutableListOf<MarketCalendarEvent>()
+            val datesToQuery = (0L..4L).map { referenceDate.plusDays(it) }
+            withTimeoutOrNull(4_500L) {
+                coroutineScope {
+                    datesToQuery.map { date ->
+                        async {
+                            val list = runCatching { fetchNasdaqEarningsForDate(date) }.getOrDefault(emptyList())
+                            synchronized(collected) { collected.addAll(list) }
+                        }
+                    }.awaitAll()
+                }
+            }
+            collected
+        }
+
+        return (officialBase + onlineEarnings)
+            .distinctBy { it.id }
+            .sortedBy { it.dateIso }
+    }
+
+    private fun fetchNasdaqEarningsForDate(date: LocalDate): List<MarketCalendarEvent> {
+        val iso = date.toString()
+        val url = "${nasdaqCalendarBaseUrl.trimEnd('/')}/api/calendar/earnings?date=$iso"
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return intelClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            parseNasdaqEarningsCalendarJson(iso, resp.body?.string().orEmpty())
+        }
+    }
+
+    internal fun parseNasdaqEarningsCalendarJson(dateIso: String, body: String): List<MarketCalendarEvent> {
+        val date = runCatching { LocalDate.parse(dateIso) }.getOrNull() ?: return emptyList()
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
+        val rows = root["data"]?.jsonObject?.get("rows")?.jsonArray ?: return emptyList()
+        val nyZone = ZoneId.of("America/New_York")
+        val shZone = ZoneId.of("Asia/Shanghai")
+        val out = mutableListOf<MarketCalendarEvent>()
+
+        for (el in rows.take(25)) {
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
+            val symbol = obj["symbol"]?.jsonPrimitive?.content?.trim()?.uppercase(Locale.US)
+                ?.takeIf { it.isNotEmpty() && it.length <= 10 } ?: continue
+            val rawName = obj["name"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val company = UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = rawName.ifBlank { symbol })
+            val timeSlot = obj["time"]?.jsonPrimitive?.content?.trim()?.lowercase(Locale.US).orEmpty()
+            val epsEst = obj["epsForecast"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() && it != "N/A" }
+
+            val (startLocalTime, sessionZh, sessionEn) = when {
+                timeSlot.contains("pre") -> Triple(LocalTime.of(7, 30), "美股盘前", "Pre-Market")
+                timeSlot.contains("after") -> Triple(LocalTime.of(16, 15), "美股盘后", "After-Hours")
+                else -> Triple(LocalTime.of(8, 30), "当日公布", "Scheduled")
+            }
+            val startEt = ZonedDateTime.of(date, startLocalTime, nyZone)
+            val endEt = startEt.plusHours(1)
+            val bj = startEt.withZoneSameInstant(shZone)
+            val bjLabel = "北京时间 ${bj.toLocalDate()} %02d:%02d".format(bj.hour, bj.minute)
+
+            val epsPartZh = epsEst?.let { " · 市场一致 EPS 预期 $it" }.orEmpty()
+            val epsPartEn = epsEst?.let { " · Consensus EPS est. $it" }.orEmpty()
+            out += MarketCalendarEvent(
+                id = "cal-nasdaq-earn-$dateIso-$symbol",
+                dateIso = dateIso,
+                kind = MarketCalendarEventKind.EARNINGS,
+                symbol = symbol,
+                titleZh = "$company ($symbol) 财报发布",
+                titleEn = "$company ($symbol) Earnings Release",
+                summaryZh = "$sessionZh 公布季度财报（$bjLabel）$epsPartZh。",
+                summaryEn = "$sessionEn quarterly earnings release$epsPartEn.",
+                market = "US",
+                verified = true,
+                dataQuality = DataQuality.CONFIRMED,
+                startEpochMs = startEt.toInstant().toEpochMilli(),
+                endEpochMs = endEt.toInstant().toEpochMilli(),
+                timeLabelZh = bjLabel,
+                timeLabelEn = sessionEn,
+                sourceLabel = "Nasdaq Earnings Calendar",
+            )
+        }
+        return out
+    }
+
+    // -------------------------------------------------------------------------
+    // G9 + P0-04: Real Historical Series Loader for Native DCA Backtest Workbench
     // -------------------------------------------------------------------------
     suspend fun fetchDcaHistoricalSeries(
         symbol: String,
         market: String,
         years: Int,
         allowOnline: Boolean = true,
+        frequency: DcaBacktestFrequency = DcaBacktestFrequency.MONTHLY,
+        assetCurrency: String? = null,
+        baseCurrency: String? = null,
     ): DcaSeriesResolution {
         val cleanSym = symbol.trim()
-        if (allowOnline && cleanSym.isNotEmpty()) {
-            val interval = if (years <= 2) PublicChartInterval.W1 else PublicChartInterval.MO1
-            val liveChart = runCatching {
-                publicChartService.fetchChart(
-                    symbol = cleanSym,
-                    market = market,
-                    interval = interval,
-                )
-            }.getOrNull()
-            if (liveChart != null && liveChart.bars.size >= 6) {
-                val points = liveChart.bars.mapNotNull { bar ->
-                    val iso = bar.dateLabel.take(10)
-                    if (iso.length == 10 && bar.close > 0L) {
-                        HistoricalPricePoint(
-                            date = iso,
-                            priceScaled = bar.close,
-                            fxToBaseMicros = MoneyMath.FX_SCALE,
-                        )
-                    } else {
-                        null
+        if (!allowOnline || cleanSym.isEmpty()) {
+            return DcaSeriesResolution(
+                points = emptyList(),
+                isLive = false,
+                sourceLabelZh = "历史行情暂不可用",
+                sourceLabelEn = "Historical Series Unavailable",
+                isAvailable = false,
+                errorReasonZh = if (cleanSym.isEmpty()) {
+                    "请输入有效的回测标的代码。"
+                } else {
+                    "当前处于离线模式，无法拉取真实历史行情。请联网后点击重试。"
+                },
+                errorReasonEn = if (cleanSym.isEmpty()) {
+                    "Enter a valid ticker symbol to run historical DCA backtest."
+                } else {
+                    "Offline mode active; real historical market bars are unavailable. Connect and tap Retry."
+                },
+                dataQuality = DataQuality.UNAVAILABLE,
+            )
+        }
+
+        val interval = when (frequency) {
+            DcaBacktestFrequency.DAILY_TRADING_DAY -> PublicChartInterval.D1
+            DcaBacktestFrequency.WEEKLY, DcaBacktestFrequency.BIWEEKLY -> PublicChartInterval.W1
+            DcaBacktestFrequency.MONTHLY -> if (years <= 2) PublicChartInterval.W1 else PublicChartInterval.MO1
+        }
+        val liveChart = runCatching {
+            publicChartService.fetchChart(
+                symbol = cleanSym,
+                market = market,
+                interval = interval,
+            )
+        }.getOrNull()
+
+        if (liveChart != null && liveChart.bars.size >= 2) {
+            val resolvedAssetCur = (assetCurrency ?: liveChart.currency).trim().uppercase(Locale.US)
+            val resolvedBaseCur = (baseCurrency ?: resolvedAssetCur).trim().uppercase(Locale.US)
+            val needFx = resolvedAssetCur != resolvedBaseCur
+
+            val validBars = liveChart.bars.mapNotNull { bar ->
+                val iso = bar.dateLabel.take(10)
+                if (iso.length == 10 && bar.close > 0L) iso to bar.close else null
+            }
+
+            if (validBars.size >= 2) {
+                val fxByDate: Map<String, Long> = if (needFx) {
+                    withContext(Dispatchers.IO) {
+                        runCatching {
+                            fetchFrankfurterHistoricalFxSeries(
+                                fromCurrency = resolvedAssetCur,
+                                toCurrency = resolvedBaseCur,
+                                startDate = validBars.first().first,
+                                endDate = validBars.last().first,
+                            )
+                        }.getOrDefault(emptyMap())
                     }
+                } else {
+                    emptyMap()
                 }
-                if (points.size >= 6) {
-                    return DcaSeriesResolution(
-                        points = points,
-                        isLive = true,
-                        sourceLabelZh = liveChart.sourceBadge(true),
-                        sourceLabelEn = liveChart.sourceBadge(false),
+
+                val sortedFxDates = fxByDate.keys.sorted()
+                fun resolveFxOnOrBefore(dateIso: String): Long? {
+                    if (!needFx) return MoneyMath.FX_SCALE
+                    fxByDate[dateIso]?.let { return it }
+                    val prior = sortedFxDates.lastOrNull { it <= dateIso }
+                        ?: sortedFxDates.firstOrNull { it >= dateIso }
+                    return prior?.let { fxByDate[it] }
+                }
+
+                val points = validBars.map { (iso, closeScaled) ->
+                    HistoricalPricePoint(
+                        date = iso,
+                        priceScaled = closeScaled,
+                        fxToBaseMicros = resolveFxOnOrBefore(iso),
                     )
                 }
+                return DcaSeriesResolution(
+                    points = points,
+                    isLive = true,
+                    sourceLabelZh = liveChart.sourceBadge(true),
+                    sourceLabelEn = liveChart.sourceBadge(false),
+                    isAvailable = true,
+                    dataQuality = DataQuality.CONFIRMED,
+                )
             }
         }
 
-        val fallback = DcaBacktestEngine.buildRepresentativeSeries(presetId = cleanSym, years = years)
+        // P0-04 Honesty: NEVER synthesize sin/cos fallback series when historical bars fail!
         return DcaSeriesResolution(
-            points = fallback.points,
+            points = emptyList(),
             isLive = false,
-            sourceLabelZh = fallback.labelZh,
-            sourceLabelEn = fallback.labelEn,
+            sourceLabelZh = "历史行情拉取失败",
+            sourceLabelEn = "Historical Fetch Failed",
+            isAvailable = false,
+            errorReasonZh = "未能从公网拉取 $cleanSym 的真实历史行情，请检查网络或标的代码后点击重试。",
+            errorReasonEn = "Unable to load real historical market bars for $cleanSym. Check network/ticker and tap Retry.",
+            dataQuality = DataQuality.UNAVAILABLE,
         )
+    }
+
+    private fun fetchFrankfurterHistoricalFxSeries(
+        fromCurrency: String,
+        toCurrency: String,
+        startDate: String,
+        endDate: String,
+    ): Map<String, Long> {
+        val url = "${frankfurterBaseUrl.trimEnd('/')}/$startDate..$endDate?from=$fromCurrency&to=$toCurrency"
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_QUOTE_POLICY, url, validationOptions)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .get()
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyMap()
+            val root = runCatching { json.parseToJsonElement(resp.body?.string().orEmpty()).jsonObject }.getOrNull()
+                ?: return emptyMap()
+            val rates = root["rates"]?.jsonObject ?: return emptyMap()
+            val out = linkedMapOf<String, Long>()
+            for ((dateKey, el) in rates) {
+                val r = runCatching { el.jsonObject[toCurrency]?.jsonPrimitive?.doubleOrNull }.getOrNull()
+                    ?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+                val micros = kotlin.math.round(r * MoneyMath.FX_SCALE.toDouble()).toLong()
+                if (micros > 0L) out[dateKey] = micros
+            }
+            out
+        }
     }
 
     private fun doubleToPriceScaled(v: Double): Long? {
@@ -625,6 +830,8 @@ class MarketRadarService(
         const val DEFAULT_YAHOO_BASE_URL = "https://query1.finance.yahoo.com"
         const val DEFAULT_TENCENT_QT_BASE_URL = "https://qt.gtimg.cn"
         const val DEFAULT_CNN_FEAR_GREED_URL = "https://production.dataviz.cnn.io/index/fearandgreed/graphdata"
+        const val DEFAULT_NASDAQ_CALENDAR_BASE_URL = "https://api.nasdaq.com"
+        const val DEFAULT_FRANKFURTER_BASE_URL = "https://api.frankfurter.app"
         private const val PREFS_MANUAL_DISCLOSURES = "gildstep_manual_fund_disclosures_v1"
         private const val KEY_MANUAL_DISCLOSURES_JSON = "overrides_json"
         private const val BROWSER_USER_AGENT =

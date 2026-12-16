@@ -83,7 +83,7 @@ class RealtimeTranslationService(
     private val myMemoryBaseUrl: String = DEFAULT_MYMEMORY_BASE_URL,
     private val googleTranslateBaseUrl: String = DEFAULT_GOOGLE_TRANSLATE_BASE_URL,
     private val validationOptions: PolicyValidationOptions = PolicyValidationOptions(),
-    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_DATA_POLICY, 4_000L, 4_000L),
+    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_INTEL_POLICY, 4_000L, 4_000L),
     private val nowProvider: () -> Instant = { Instant.now() },
 ) {
     private val json = Json { ignoreUnknownKeys = true }
@@ -217,7 +217,7 @@ class RealtimeTranslationService(
         val encodedQ = URLEncoder.encode(text.take(450), "UTF-8")
         val encodedPair = URLEncoder.encode("$fromLang|$toLang", "UTF-8")
         val url = "${myMemoryBaseUrl.trimEnd('/')}/get?q=$encodedQ&langpair=$encodedPair"
-        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0")
@@ -237,7 +237,7 @@ class RealtimeTranslationService(
         val tl = if (toLang.startsWith("zh")) "zh-CN" else "en"
         val encodedQ = URLEncoder.encode(text.take(450), "UTF-8")
         val url = "${googleTranslateBaseUrl.trimEnd('/')}/translate_a/single?client=gtx&sl=$sl&tl=$tl&dt=t&q=$encodedQ"
-        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", "Mozilla/5.0")

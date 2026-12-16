@@ -30,6 +30,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -223,7 +224,47 @@ fun PlanScreen(
                         )
                     }
 
-                    state.dcaBacktestResult?.let { res ->
+                    if (state.isRunningDcaBacktest) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth(),
+                            color = colors.accent,
+                            trackColor = colors.elevated,
+                        )
+                    }
+
+                    val dcaError = if (isZh) state.dcaErrorZh else state.dcaErrorEn
+                    if (!state.isRunningDcaBacktest && !dcaError.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = dcaError,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
+                                )
+                                OutlinedButton(
+                                    onClick = { viewModel.runDcaBacktest() },
+                                    modifier = Modifier.heightIn(min = 44.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.accentBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                                ) {
+                                    Text(if (isZh) "重试拉取历史行情" else "Retry Historical Fetch")
+                                }
+                            }
+                        }
+                    }
+
+                    state.dcaBacktestResult?.takeIf { !it.isUnavailable }?.let { res ->
                         Spacer(modifier = Modifier.height(12.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -273,14 +314,16 @@ fun PlanScreen(
                                 )
                             }
                         }
-                        if (res.isHistoricalSample) {
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = if (isZh) "共定投 ${res.installmentCount} 期 · 基于离线参考基准序列测算，仅供规划参考。" else "${res.installmentCount} installments · Computed from offline reference benchmark series for planning only.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkMuted,
-                            )
-                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = if (isZh) {
+                                "共定投 ${res.installmentCount} 期（${res.startDate} → ${res.endDate}）· 基于公网真实历史行情测算。"
+                            } else {
+                                "${res.installmentCount} runs (${res.startDate} → ${res.endDate}) · Computed from real historical bars."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
                     }
                 }
             }
@@ -343,13 +386,18 @@ fun PlanScreen(
                                     .padding(vertical = 4.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
+                                val pausedSuffix = if (!plan.active) {
+                                    if (isZh) "（已暂停）" else " (Paused)"
+                                } else {
+                                    ""
+                                }
                                 Text(
                                     text = if (isZh) {
-                                        "${localizedDcaFrequency(plan.frequency, true)} · 下次 ${plan.nextRunDate}"
+                                        "${localizedDcaFrequency(plan.frequency, true)}$pausedSuffix · 下次 ${plan.nextRunDate}"
                                     } else {
-                                        "${localizedDcaFrequency(plan.frequency, false)} · Next ${plan.nextRunDate}"
+                                        "${localizedDcaFrequency(plan.frequency, false)}$pausedSuffix · Next ${plan.nextRunDate}"
                                     },
-                                    color = colors.inkPrimary,
+                                    color = if (plan.active) colors.inkPrimary else colors.inkMuted,
                                 )
                                 MaskedAmountText(
                                     amountMinor = plan.amountMinor,

@@ -56,6 +56,7 @@ class MainActivity : AppCompatActivity() {
         setContent {
             val prefs by container.preferencesRepo.preferences.collectAsStateWithLifecycle()
             val lockState by container.lockManager.state.collectAsStateWithLifecycle()
+            val privacyMasked by container.privacyMasked.collectAsStateWithLifecycle()
             val sensitiveScreen by container.sensitiveScreenActive.collectAsStateWithLifecycle()
             val ledgerRevision by container.ledgerRevision.collectAsStateWithLifecycle()
             val marketRevision by container.marketRevision.collectAsStateWithLifecycle()
@@ -72,8 +73,17 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            // C06 + T22 Instant Locale+Widget Sync: strictly await snapshot persistence (with new localeTag) BEFORE triggering Glance widget redraw!
-            LaunchedEffect(ledgerRevision, marketRevision, preferencesRevision, lockState.isLocked, prefs.widgetShowAmounts, prefs.themeMode, prefs.locale) {
+            // C06 + T22 + P0-08 Privacy Canary: strictly await snapshot persistence (with privacyMasked & localeTag) BEFORE Glance redraw!
+            LaunchedEffect(
+                ledgerRevision,
+                marketRevision,
+                preferencesRevision,
+                lockState.isLocked,
+                privacyMasked,
+                prefs.widgetShowAmounts,
+                prefs.themeMode,
+                prefs.locale,
+            ) {
                 withContext(Dispatchers.IO) {
                     container.refreshSafeWidgetStatusSuspending()
                     try {

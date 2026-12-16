@@ -102,6 +102,10 @@ data class QdiiReferenceEstimate(
     val disclaimerZh: String = QdiiReferenceEstimator.DEFAULT_DISCLAIMER_ZH,
     val disclaimerEn: String = QdiiReferenceEstimator.DEFAULT_DISCLAIMER_EN,
     val isOfficialNav: Boolean = false,
+    val dataQuality: DataQuality = DataQuality.REALTIME_ESTIMATE,
+    val unavailableReasonZh: String? = null,
+    val unavailableReasonEn: String? = null,
+    val credibility: DataCredibility? = null,
 ) {
     init {
         require(!isOfficialNav) {
@@ -192,6 +196,53 @@ object QdiiReferenceEstimator {
 
         val rawQuotedWeightBps = quotedHoldings.sumOf { it.weightBps.toLong() }
         val coverageBps = rawQuotedWeightBps.coerceIn(0L, MoneyMath.BPS_SCALE).toInt()
+        val hasEquityInputs = rawQuotedWeightBps > 0L || input.proxyChangeBps != null
+
+        val session = input.sessionOverride ?: detectSession(input.underlyingMarket, nowUtc)
+        val (labelZh, labelEn) = sessionLabels(session)
+        val asOfBeijingTime = nowUtc.atZone(BEIJING_ZONE).format(BEIJING_FMT)
+
+        if (!hasEquityInputs) {
+            val reasonZh = "缺少公开披露重仓实时行情与匹配基准指数，暂无法提供有效估值。"
+            val reasonEn = "Missing live disclosed-holding quotes and matched benchmark proxy; estimate unavailable."
+            return QdiiReferenceEstimate(
+                fundCode = input.fundCode.trim(),
+                fundName = input.fundName.trim(),
+                quoteKind = QUOTE_KIND_REFERENCE_ESTIMATE,
+                session = session,
+                sessionLabelZh = labelZh,
+                sessionLabelEn = labelEn,
+                estimatedNavScaled = input.prevOfficialNavScaled,
+                prevOfficialNavScaled = input.prevOfficialNavScaled,
+                estimatedChangeBps = 0,
+                estimatedHoldingPnlMinor = null,
+                holdingReturnBps = null,
+                ytdReturnBps = input.ytdReturnBpsOverride,
+                coverageBps = 0,
+                disclosureDate = input.disclosureDate,
+                fxPair = input.fxPair,
+                fxChangeBps = input.fxChangeBps,
+                asOfBeijingTime = asOfBeijingTime,
+                disclaimerZh = DEFAULT_DISCLAIMER_ZH,
+                disclaimerEn = DEFAULT_DISCLAIMER_EN,
+                isOfficialNav = false,
+                dataQuality = DataQuality.UNAVAILABLE,
+                unavailableReasonZh = reasonZh,
+                unavailableReasonEn = reasonEn,
+                credibility = DataCredibility(
+                    source = "qdii_reference_estimator",
+                    observedAt = nowUtc.toString(),
+                    fetchedAt = nowUtc.toString(),
+                    effectiveDate = input.disclosureDate,
+                    dataQuality = DataQuality.UNAVAILABLE,
+                    coverageBps = 0,
+                    currency = input.currency,
+                    methodology = "disclosed_holdings_and_proxy",
+                    unavailableReasonZh = reasonZh,
+                    unavailableReasonEn = reasonEn,
+                ),
+            )
+        }
 
         val equityChangeBps: Int = computeEquityChangeBps(
             quotedHoldings = quotedHoldings,
@@ -200,6 +251,7 @@ object QdiiReferenceEstimator {
             equityExposureBps = clampedExposureBps,
         )
 
+        val fxMissingForPair = !input.fxPair.isNullOrBlank() && input.fxChangeBps == null
         val fxBps = input.fxChangeBps ?: 0
         // Compounded return in bps: r_eq + r_fx + (r_eq * r_fx) / 10_000
         val crossTermBps = if (equityChangeBps != 0 && fxBps != 0) {
@@ -250,9 +302,11 @@ object QdiiReferenceEstimator {
             else -> input.ytdReturnBpsOverride
         }
 
-        val session = input.sessionOverride ?: detectSession(input.underlyingMarket, nowUtc)
-        val (labelZh, labelEn) = sessionLabels(session)
-        val asOfBeijingTime = nowUtc.atZone(BEIJING_ZONE).format(BEIJING_FMT)
+        val quality = if (fxMissingForPair || coverageBps == 0) {
+            DataQuality.PARTIAL
+        } else {
+            DataQuality.REALTIME_ESTIMATE
+        }
 
         return QdiiReferenceEstimate(
             fundCode = input.fundCode.trim(),
@@ -275,6 +329,19 @@ object QdiiReferenceEstimator {
             disclaimerZh = DEFAULT_DISCLAIMER_ZH,
             disclaimerEn = DEFAULT_DISCLAIMER_EN,
             isOfficialNav = false,
+            dataQuality = quality,
+            unavailableReasonZh = if (fxMissingForPair) "未获取到实时汇率涨跌，估值暂不含汇率波动" else null,
+            unavailableReasonEn = if (fxMissingForPair) "Live FX intraday change unavailable; estimate excludes FX move" else null,
+            credibility = DataCredibility(
+                source = "qdii_reference_estimator",
+                observedAt = nowUtc.toString(),
+                fetchedAt = nowUtc.toString(),
+                effectiveDate = input.disclosureDate,
+                dataQuality = quality,
+                coverageBps = coverageBps,
+                currency = input.currency,
+                methodology = if (coverageBps > 0) "top_holdings_weighted_plus_proxy" else "proxy_index_only",
+            ),
         )
     }
 

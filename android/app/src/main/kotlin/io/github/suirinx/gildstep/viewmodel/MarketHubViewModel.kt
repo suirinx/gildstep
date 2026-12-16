@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.domain.analytics.CongressTradeDisclosure
 import io.github.suirinx.gildstep.domain.analytics.CustomMultiFundOverlapResult
+import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestInput
@@ -210,6 +211,8 @@ data class MarketHubUiState(
     val dcaResult: DcaBacktestResult? = null,
     val dcaSourceLabelZh: String = "",
     val dcaSourceLabelEn: String = "",
+    val dcaErrorZh: String? = null,
+    val dcaErrorEn: String? = null,
     val isRunningDcaBacktest: Boolean = false,
 ) {
     companion object {
@@ -310,10 +313,12 @@ class MarketHubViewModel(
         _uiState.update { it.copy(selectedMonthlyMatrixSymbol = norm) }
     }
 
-    // Round 4 G2: Historical Bias Calibration toggle (strictly isolated reference estimate!)
+    // Round 4 G2 + P0-02: Historical Bias Calibration toggle (strictly requires >= 10 real samples!)
     fun toggleQdiiBiasCalibration() {
         _uiState.update { cur ->
-            val nextEnabled = !cur.qdiiBiasCalibrationEnabled
+            val sampleCount = cur.qdiiDeviationStats?.sampleCount ?: 0
+            val canCalibrate = sampleCount >= MarketRadarAnalytics.MIN_BIAS_CALIBRATION_SAMPLES
+            val nextEnabled = if (canCalibrate) !cur.qdiiBiasCalibrationEnabled else false
             val updatedSummary = MarketRadarAnalytics.computeQdiiPortfolioEstimateSummary(
                 estimates = cur.qdiiEstimates,
                 holdingsMeta = lastQdiiHoldingMeta,
@@ -452,7 +457,7 @@ class MarketHubViewModel(
         val periodicMinor = (MoneyMath.parseMinorUnits(state.dcaPeriodicAmountText.ifBlank { "1000" }, currency) as? MoneyParseResult.Ok)?.value
             ?.takeIf { it > 0L } ?: (1_000L * MoneyMath.currencyMinorFactor(currency))
 
-        _uiState.update { it.copy(isRunningDcaBacktest = true) }
+        _uiState.update { it.copy(isRunningDcaBacktest = true, dcaErrorZh = null, dcaErrorEn = null) }
         viewModelScope.launch {
             val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
             val series = withContext(Dispatchers.IO) {
@@ -461,7 +466,24 @@ class MarketHubViewModel(
                     market = state.dcaMarket,
                     years = state.dcaWindowYears,
                     allowOnline = allowOnline,
+                    frequency = state.dcaFrequency,
+                    assetCurrency = currency,
+                    baseCurrency = currency,
                 )
+            }
+            if (!series.isAvailable || series.points.size < 2) {
+                if (dcaRunSeq.get() != reqSeq) return@launch
+                _uiState.update {
+                    it.copy(
+                        isRunningDcaBacktest = false,
+                        dcaResult = null,
+                        dcaSourceLabelZh = series.sourceLabelZh,
+                        dcaSourceLabelEn = series.sourceLabelEn,
+                        dcaErrorZh = series.errorReasonZh ?: "未能拉取真实历史行情，请联网后点击重试。",
+                        dcaErrorEn = series.errorReasonEn ?: "Unable to fetch real historical series. Connect and tap Retry.",
+                    )
+                }
+                return@launch
             }
             val result = withContext(Dispatchers.Default) {
                 DcaBacktestEngine.runBacktest(
@@ -473,7 +495,7 @@ class MarketHubViewModel(
                         priceSeries = series.points,
                         currency = currency,
                         baseCurrency = currency,
-                        isHistoricalSample = !series.isLive,
+                        isHistoricalSample = false,
                     ),
                 )
             }
@@ -481,9 +503,11 @@ class MarketHubViewModel(
             _uiState.update {
                 it.copy(
                     isRunningDcaBacktest = false,
-                    dcaResult = result,
+                    dcaResult = if (result.isUnavailable) null else result,
                     dcaSourceLabelZh = series.sourceLabelZh,
                     dcaSourceLabelEn = series.sourceLabelEn,
+                    dcaErrorZh = if (result.isUnavailable) result.unavailableReasonZh else null,
+                    dcaErrorEn = if (result.isUnavailable) result.unavailableReasonEn else null,
                 )
             }
         }
@@ -748,7 +772,7 @@ class MarketHubViewModel(
             }.getOrDefault(emptyList())
             val statuses = MarketHubAnalytics.evaluateAllMarketStatuses(nowUtc)
 
-            // Identify held fund codes + default flagship comparison funds so Overlap Matrix is always useful
+            // Identify ALL held fund codes (no artificial cap!) + separate comparison catalog for Overlap Matrix only
             val heldFunds = summary.holdings.filter {
                 it.assetClass in setOf("mutual_fund", "etf") || it.market == "CN_OTC_FUND"
             }
@@ -756,11 +780,40 @@ class MarketHubViewModel(
                 FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol, it.market)
             }.toSet()
 
+            // P0-02: Aggregate cross-account holdings of the SAME fund code (sum shares & cost basis; NEVER truncate!)
+            data class AggregatedHeldFund(
+                val fundCode: String,
+                val name: String,
+                val market: String,
+                val currency: String,
+                val totalQuantityScaled: Long,
+                val totalCostBasisNativeMinor: Long?,
+                val latestOfficialNavScaled: Long?,
+            )
+            val aggregatedHeldFunds = heldFunds
+                .groupBy { FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol, it.market) }
+                .map { (normCode, group) ->
+                    val primary = group.first()
+                    val totalQty = group.sumOf { it.quantityScaled }
+                    val costParts = group.mapNotNull { it.costBasisNativeMinor }
+                    val totalCost = if (costParts.size == group.size && costParts.isNotEmpty()) costParts.sum() else null
+                    val navScaled = group.mapNotNull { it.marketPriceScaled?.takeIf { p -> p > 0L } }.firstOrNull()
+                    AggregatedHeldFund(
+                        fundCode = normCode,
+                        name = primary.name,
+                        market = primary.market,
+                        currency = primary.currency,
+                        totalQuantityScaled = totalQty,
+                        totalCostBasisNativeMinor = totalCost,
+                        latestOfficialNavScaled = navScaled,
+                    )
+                }
+
             val quotas = runCatching {
                 container.qdiiFetcher.fetchQdiiQuotaList(allowOnline = allowOnline, priorityFundCodes = heldFundCodes)
             }.getOrDefault(emptyList())
 
-            // Round 4 G1/G3/G4/G5/G6/G8: Live Public Market Radar data (graceful offline fallback)
+            // Round 4 G1/G3/G4/G5/G6/G8: Live Public Market Radar data (honest offline states)
             val usFutures = runCatching {
                 container.marketRadarService.fetchUsIndexFuturesReference(allowOnline = allowOnline)
             }.getOrDefault(emptyList())
@@ -787,12 +840,13 @@ class MarketHubViewModel(
             val disclosureBundle = container.marketRadarService.loadDisclosureBundle()
             val manualOverrides = container.marketRadarService.loadManualFundDisclosures()
 
-            val targetDisclosureCodes = (heldFundCodes + listOf("016532", "513100", "513500", "050025", "017091", "012348")).take(8)
-            val baseDisclosures = targetDisclosureCodes.map { code ->
+            val comparisonCodes = listOf("016532", "513100", "513500", "050025", "017091", "012348")
+            val targetDisclosureCodes = (heldFundCodes + comparisonCodes).distinct()
+            val baseDisclosures = targetDisclosureCodes.mapNotNull { code ->
                 runCatching {
                     container.qdiiFetcher.fetchTopHoldingsDisclosure(code, allowOnline = allowOnline)
                 }.getOrNull()
-            }.filterNotNull()
+            }
             val disclosures = MarketRadarAnalytics.mergeManualFundDisclosures(baseDisclosures, manualOverrides)
 
             val isZhPrefs = prefs.locale == AppLocale.ZH_CN
@@ -805,7 +859,11 @@ class MarketHubViewModel(
                     holdings = d.positions,
                 )
             }
-            val disclosureMap = disclosureProfiles.associateBy {
+            // P0-03: Strictly isolate user's ACTUALLY HELD fund disclosures from comparison-only catalog funds!
+            val heldFundDisclosureProfiles = disclosureProfiles.filter {
+                FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.fundSymbol, "CN_OTC_FUND") in heldFundCodes
+            }
+            val disclosureMap = heldFundDisclosureProfiles.associateBy {
                 FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.fundSymbol)
             }
 
@@ -861,116 +919,117 @@ class MarketHubViewModel(
                 FundLookthroughAndOverlapEngine.computeOverlapMatrix(holdingSets)
             } else null
 
-            // C01 + C07: QDII Multi-Session Reference Valuation (strictly isolated isOfficialNav = false!)
-            val ndxProxyBps = indices.firstOrNull { it.code.equals("NDX", ignoreCase = true) }?.changeBps ?: 65
-            val spxProxyBps = indices.firstOrNull { it.code.equals("SPX", ignoreCase = true) }?.changeBps ?: 40
-            val hstechProxyBps = indices.firstOrNull { it.code.equals("HSTECH", ignoreCase = true) }?.changeBps ?: 85
-            fun matchProxyBps(fundCode: String, fundName: String, fundNameEn: String = ""): Int {
+            // C01 + C07 + P0-02: Honest Full-Portfolio QDII Reference Valuation (strictly isOfficialNav = false!)
+            // ZERO .take(4)/.take(6) truncation, ZERO default NDX fallback, ZERO hardcoded 12bps/7.25 FX,
+            // ZERO fake 2 demo cards when user holds 0 funds, ZERO fabricated 5-day deviation samples!
+            val liveIndicesByCode = indices.filter { it.isLive }.associateBy { it.code.uppercase() }
+            val ndxProxyBps = liveIndicesByCode["NDX"]?.changeBps
+            val spxProxyBps = liveIndicesByCode["SPX"]?.changeBps
+            val hstechProxyBps = liveIndicesByCode["HSTECH"]?.changeBps
+            val n225ProxyBps = liveIndicesByCode["N225"]?.changeBps
+            val quotaByCode = quotas.associateBy { it.fundCode }
+
+            fun matchProxyBpsOrNull(fundCode: String, fundName: String, fundNameEn: String = ""): Int? {
                 val code = fundCode.trim().uppercase()
                 val combined = "$fundName $fundNameEn".lowercase()
+                val quotaProxy = quotaByCode[code]?.proxySymbol?.uppercase()
                 return when {
-                    code in setOf("050025", "513500", "019304", "161128", "SPY", "VOO", "IVV") ||
+                    quotaProxy == "SPX" || code in setOf("050025", "513500", "019304", "161128", "017641", "018064", "SPY", "VOO", "IVV") ||
                         combined.contains("标普") || combined.contains("s&p") || combined.contains("sp500") -> spxProxyBps
-                    code in setOf("012348", "513180", "03033", "513050") ||
+                    quotaProxy == "HSTECH" || code in setOf("012348", "513180", "03033", "513050") ||
                         combined.contains("恒生") || combined.contains("hang seng") || combined.contains("hstech") -> hstechProxyBps
-                    code in setOf("016532", "270042", "040046", "513100", "017091", "QQQ", "QQQM") ||
+                    quotaProxy == "N225" || combined.contains("日经") || combined.contains("nikkei") -> n225ProxyBps
+                    quotaProxy == "NDX" || code in setOf("016532", "270042", "040046", "513100", "017091", "QQQ", "QQQM") ||
                         combined.contains("纳斯达克") || combined.contains("纳指") || combined.contains("nasdaq") -> ndxProxyBps
-                    else -> ndxProxyBps
+                    else -> null
                 }
             }
-            val estimates = if (prefs.qdiiEstimateEnabled) {
-                val targetFundsForEstimate = if (heldFunds.isNotEmpty()) {
-                    heldFunds.take(4).map { h ->
-                        val normCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)
-                        val disc = disclosures.firstOrNull { it.fundCode == normCode }
-                        val proxyBps = matchProxyBps(normCode, h.name, disc?.fundNameEn.orEmpty())
+
+            val estimates = if (prefs.qdiiEstimateEnabled && aggregatedHeldFunds.isNotEmpty()) {
+                aggregatedHeldFunds.map { h ->
+                    val disc = disclosures.firstOrNull { it.fundCode == h.fundCode }
+                    val proxyBps = matchProxyBpsOrNull(h.fundCode, h.name, disc?.fundNameEn.orEmpty())
+                    val prevNav = h.latestOfficialNavScaled
+                    if (prevNav == null || prevNav <= 0L) {
                         QdiiReferenceEstimator.estimate(
                             QdiiEstimateInput(
-                                fundCode = normCode,
+                                fundCode = h.fundCode,
                                 fundName = disc?.displayName(isZhPrefs) ?: h.name,
-                                prevOfficialNavScaled = (h.marketPriceScaled ?: 1_500_000L).coerceAtLeast(1L),
+                                prevOfficialNavScaled = 1_000_000L,
+                                disclosedHoldings = emptyList(),
+                                proxyChangeBps = null,
+                                disclosureDate = disc?.disclosureDate ?: today,
+                                underlyingMarket = if (h.market == "HK") "HK" else "US",
+                                fxPair = if (h.currency == "CNY") "USD/CNY" else null,
+                                fxChangeBps = null,
+                                holdingQuantityScaled = h.totalQuantityScaled,
+                                holdingCostBasisMinor = h.totalCostBasisNativeMinor,
+                                currency = h.currency,
+                            ),
+                            nowUtc = nowUtc,
+                        ).copy(
+                            unavailableReasonZh = "缺少上一交易日官方净值，暂无法计算参考估值。",
+                            unavailableReasonEn = "Missing prior official NAV; reference estimate unavailable.",
+                        )
+                    } else {
+                        QdiiReferenceEstimator.estimate(
+                            QdiiEstimateInput(
+                                fundCode = h.fundCode,
+                                fundName = disc?.displayName(isZhPrefs) ?: h.name,
+                                prevOfficialNavScaled = prevNav,
                                 disclosedHoldings = disc?.positions?.map { p ->
                                     WeightedHoldingQuoteInput(
                                         symbol = p.symbol,
                                         name = p.displayName(isZhPrefs),
                                         weightBps = p.weightBps,
-                                        intradayChangeBps = p.liveChangeBps ?: proxyBps,
+                                        intradayChangeBps = p.liveChangeBps,
                                     )
                                 }.orEmpty(),
                                 proxyChangeBps = proxyBps,
                                 disclosureDate = disc?.disclosureDate ?: today,
                                 underlyingMarket = if (h.market == "HK") "HK" else "US",
                                 fxPair = if (h.currency == "CNY") "USD/CNY" else null,
-                                fxChangeBps = 12,
-                                holdingQuantityScaled = h.quantityScaled,
-                                holdingCostBasisMinor = h.costBasisNativeMinor,
+                                fxChangeBps = null,
+                                holdingQuantityScaled = h.totalQuantityScaled,
+                                holdingCostBasisMinor = h.totalCostBasisNativeMinor,
                                 currency = h.currency,
                             ),
                             nowUtc = nowUtc,
                         )
                     }
-                } else {
-                    // Show 2 representative QDII reference cards when user hasn't added QDII funds yet
-                    disclosures.take(2).map { disc ->
-                        val proxyBps = matchProxyBps(disc.fundCode, disc.fundName, disc.fundNameEn)
-                        QdiiReferenceEstimator.estimate(
-                            QdiiEstimateInput(
-                                fundCode = disc.fundCode,
-                                fundName = disc.displayName(isZhPrefs),
-                                prevOfficialNavScaled = 1_650_000L,
-                                disclosedHoldings = disc.positions.map { p ->
-                                    WeightedHoldingQuoteInput(
-                                        symbol = p.symbol,
-                                        name = p.displayName(isZhPrefs),
-                                        weightBps = p.weightBps,
-                                        intradayChangeBps = p.liveChangeBps ?: proxyBps,
-                                    )
-                                },
-                                proxyChangeBps = proxyBps,
-                                disclosureDate = disc.disclosureDate,
-                                underlyingMarket = "US",
-                                fxPair = "USD/CNY",
-                                fxChangeBps = 12,
-                                currency = "CNY",
-                            ),
-                            nowUtc = nowUtc,
-                        )
-                    }
                 }
-                targetFundsForEstimate
             } else {
                 emptyList()
             }
 
-            // Historical reference-vs-official deviation diagnostics sample
-            val sampleDeviations = listOf(
-                EstimateDeviationRecord.of(LocalDate.now().minusDays(5).toString(), estimates.firstOrNull()?.fundCode ?: "016532", 112, 104),
-                EstimateDeviationRecord.of(LocalDate.now().minusDays(4).toString(), estimates.firstOrNull()?.fundCode ?: "016532", -68, -79),
-                EstimateDeviationRecord.of(LocalDate.now().minusDays(3).toString(), estimates.firstOrNull()?.fundCode ?: "016532", 45, 58),
-                EstimateDeviationRecord.of(LocalDate.now().minusDays(2).toString(), estimates.firstOrNull()?.fundCode ?: "016532", 184, 152),
-                EstimateDeviationRecord.of(LocalDate.now().minusDays(1).toString(), estimates.firstOrNull()?.fundCode ?: "016532", -31, -24),
-            )
-            val devStats = EstimateVsOfficialTracker.computeStats(sampleDeviations)
+            // P0-02 Honesty: NEVER fabricate 5-day deviation samples! Deviation stats remain null until
+            // real historical estimate-vs-official observations are persisted (>= 10 required for calibration).
+            val devStats: EstimateDeviationStats? = null
 
-            // Round 4 G2: QDII Portfolio 3-State Summary + 24 Hot QDII Multi-Session Estimates
-            val nqFutureBps = usFutures.firstOrNull { it.symbol == "NQ=F" }?.changeBps
-            val esFutureBps = usFutures.firstOrNull { it.symbol == "ES=F" }?.changeBps
-            val holdingMetas = heldFunds.take(6).map { h ->
-                val normCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)
-                val fxMicros = if (h.currency.equals(prefs.baseCurrency, ignoreCase = true)) {
+            // Round 4 G2 + P0-02: Full-Portfolio QDII 3-State Summary (ALL held funds, real FX only!)
+            val nqFutureBps = usFutures.firstOrNull { it.symbol == "NQ=F" && it.isLive }?.changeBps
+            val esFutureBps = usFutures.firstOrNull { it.symbol == "ES=F" && it.isLive }?.changeBps
+            val holdingMetas = aggregatedHeldFunds.map { h ->
+                val fxMicros: Long? = if (h.currency.equals(prefs.baseCurrency, ignoreCase = true)) {
                     MoneyMath.FX_SCALE
                 } else {
-                    fx["${h.currency.uppercase()}/${prefs.baseCurrency.uppercase()}"]?.rateMicros ?: 7_250_000L
+                    fx["${h.currency.uppercase()}/${prefs.baseCurrency.uppercase()}"]?.rateMicros
+                        ?.takeIf { it > 0L }
                 }
-                val isSp500 = normCode in setOf("050025", "513500", "019304", "017641", "018064")
+                val isSp500 = h.fundCode in setOf("050025", "513500", "019304", "017641", "018064")
+                val isNasdaq = h.fundCode in setOf("016532", "270042", "040046", "513100", "017091")
                 QdiiHoldingMeta(
-                    fundCode = normCode,
+                    fundCode = h.fundCode,
                     fundName = h.name,
-                    holdingQuantityScaled = h.quantityScaled,
-                    prevOfficialNavScaled = (h.marketPriceScaled ?: 1_500_000L).coerceAtLeast(1L),
+                    holdingQuantityScaled = h.totalQuantityScaled,
+                    prevOfficialNavScaled = (h.latestOfficialNavScaled ?: 1_000_000L).coerceAtLeast(1L),
                     currency = h.currency,
                     fxToBaseMicros = fxMicros,
-                    extendedOvernightChangeBps = if (isSp500) esFutureBps else nqFutureBps,
+                    extendedOvernightChangeBps = when {
+                        isSp500 -> esFutureBps
+                        isNasdaq -> nqFutureBps
+                        else -> null
+                    },
                     officialNavStatus = OfficialNavStatus.PENDING,
                 )
             }
@@ -986,16 +1045,15 @@ class MarketHubViewModel(
             } else {
                 null
             }
-            val quotaByCode = quotas.associateBy { it.fundCode }
             val hotQdiiEstimates = if (prefs.qdiiEstimateEnabled) {
                 QdiiQuotaAndDisclosureFetcher.HOT_QDII_ESTIMATE_CODES.mapNotNull { code ->
                     val qItem = quotaByCode[code] ?: return@mapNotNull null
                     val proxyBps = when (qItem.proxySymbol.uppercase()) {
                         "SPX" -> spxProxyBps
                         "HSTECH" -> hstechProxyBps
-                        "N225" -> indices.firstOrNull { it.code == "N225" }?.changeBps ?: 55
-                        "GLD" -> 38
-                        else -> ndxProxyBps
+                        "N225" -> n225ProxyBps
+                        "NDX" -> ndxProxyBps
+                        else -> null
                     }
                     val disc = disclosures.firstOrNull { it.fundCode == code }
                     QdiiReferenceEstimator.estimate(
@@ -1008,14 +1066,14 @@ class MarketHubViewModel(
                                     symbol = p.symbol,
                                     name = p.displayName(isZhPrefs),
                                     weightBps = p.weightBps,
-                                    intradayChangeBps = p.liveChangeBps ?: proxyBps,
+                                    intradayChangeBps = p.liveChangeBps,
                                 )
                             }.orEmpty(),
                             proxyChangeBps = proxyBps,
                             disclosureDate = disc?.disclosureDate ?: today,
                             underlyingMarket = if (qItem.proxySymbol == "HSTECH") "HK" else "US",
                             fxPair = if (qItem.currency == "CNY") "USD/CNY" else null,
-                            fxChangeBps = if (qItem.currency == "CNY") 12 else null,
+                            fxChangeBps = null,
                             currency = qItem.currency,
                             ytdReturnBpsOverride = qItem.ytdReturnBps,
                         ),
@@ -1037,10 +1095,10 @@ class MarketHubViewModel(
                 isZh = isZhPrefs,
             )
 
-            // Round 4 G6: Portfolio-relevant symbol set (direct holdings + look-through fund holdings)
+            // Round 4 G6 + P0-03: Portfolio-relevant symbol set STRICTLY from direct holdings + HELD funds ONLY!
             val relevantSymbols = buildSet {
                 summary.holdings.forEach { add(FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol, it.market)) }
-                disclosureProfiles.forEach { d ->
+                heldFundDisclosureProfiles.forEach { d ->
                     d.holdings.forEach { h -> add(FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)) }
                 }
             }
@@ -1051,10 +1109,17 @@ class MarketHubViewModel(
                 container.symbolSearchService.findFundsByTheme(cur.selectedDiscoveryTheme, assets)
             }
 
+            // P0-03: Fetch verified real calendar events & match ONLY against direct holdings + HELD funds!
+            val verifiedCalRaw = runCatching {
+                container.marketRadarService.fetchRealMarketCalendarEvents(
+                    referenceDate = LocalDate.now(),
+                    allowOnline = allowOnline,
+                )
+            }.getOrDefault(MarketHubAnalytics.defaultCuratedCalendarEvents(LocalDate.now()))
             val calEvents = MarketHubAnalytics.matchCalendarToPortfolio(
-                events = MarketHubAnalytics.defaultCuratedCalendarEvents(LocalDate.now()),
+                events = verifiedCalRaw,
                 directHoldingSymbols = summary.holdings.map { it.symbol },
-                fundDisclosures = disclosureProfiles,
+                fundDisclosures = heldFundDisclosureProfiles,
                 onlyRelevant = cur.onlyRelevantCalendar,
             )
 

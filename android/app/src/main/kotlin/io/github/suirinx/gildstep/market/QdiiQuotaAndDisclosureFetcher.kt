@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.market
 
+import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.domain.analytics.DisclosedStockPosition
 import io.github.suirinx.gildstep.domain.analytics.FundLookthroughAndOverlapEngine
 import io.github.suirinx.gildstep.domain.analytics.HoldingChangeTag
@@ -62,7 +63,7 @@ data class QdiiQuotaItem(
     val fundName: String,
     val category: QdiiCategory,
     val status: QdiiQuotaStatus,
-    /** Daily per-account subscription cap in minor units (`1000_00L = 1,000.00`), or `null` if uncapped / suspended. */
+    /** Daily per-account subscription cap in minor units (`1000_00L = 1,000.00`), or `null` if unknown / unverified. */
     val dailyLimitMinor: Long? = null,
     val currency: String = "CNY",
     val ytdReturnBps: Int? = null,
@@ -75,6 +76,10 @@ data class QdiiQuotaItem(
     val fundCompanyZh: String = "",
     val fundCompanyEn: String = "",
     val proxySymbol: String = "NDX",
+    val dataQuality: DataQuality = DataQuality.UNAVAILABLE,
+    val verifiedAtUtc: String? = null,
+    val limitVerified: Boolean = false,
+    val return1YVerified: Boolean = false,
 ) {
     fun displayName(isZh: Boolean): String = if (isZh) fundName else fundNameEn.ifBlank { "Fund $fundCode" }
     fun displayCompany(isZh: Boolean): String = if (isZh) fundCompanyZh else fundCompanyEn
@@ -120,9 +125,11 @@ class QdiiQuotaAndDisclosureFetcher(
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * Fetches QDII daily subscription quota statuses across all 52 curated QDII funds.
-     * Uses bounded concurrency (`Semaphore(4)`) over priority/held codes with a strict timeout so
-     * mobile UI never blocks on 52 sequential network calls, falling back cleanly per item.
+     * Fetches QDII daily subscription quota statuses across ALL 52 catalog funds (P0-05).
+     * Prioritizes held funds (`priorityFundCodes`), then flagship funds, then the remaining catalog
+     * using bounded concurrency (`Semaphore(6)`). Each fund updates independently with its own
+     * [QdiiQuotaItem.verifiedAtUtc], [QdiiQuotaItem.dataQuality], and [QdiiQuotaItem.limitVerified];
+     * unprobed or failed funds are NEVER marked live or shown with unverified limits.
      */
     suspend fun fetchQdiiQuotaList(
         allowOnline: Boolean = true,
@@ -132,15 +139,20 @@ class QdiiQuotaAndDisclosureFetcher(
         if (!allowOnline) return baseline
 
         return withContext(Dispatchers.IO) {
-            val probeCodes = buildSet {
-                addAll(priorityFundCodes)
-                addAll(DEFAULT_LIVE_PROBE_CODES)
-            }
-            val sem = Semaphore(4)
+            val orderedToProbe = baseline.sortedWith(
+                compareBy<QdiiQuotaItem> { item ->
+                    when {
+                        item.fundCode in priorityFundCodes -> 0
+                        item.fundCode in DEFAULT_LIVE_PROBE_CODES -> 1
+                        else -> 2
+                    }
+                },
+            )
+            val sem = Semaphore(6)
             val liveMap = linkedMapOf<String, QdiiQuotaItem>()
-            withTimeoutOrNull(4_500L) {
+            withTimeoutOrNull(12_000L) {
                 coroutineScope {
-                    baseline.filter { it.fundCode in probeCodes }.map { item ->
+                    orderedToProbe.map { item ->
                         async {
                             sem.withPermit {
                                 val updated = runCatching { fetchSingleQdiiQuotaLive(item) }.getOrNull()
@@ -187,8 +199,8 @@ class QdiiQuotaAndDisclosureFetcher(
 
         return withContext(Dispatchers.IO) {
             val secids = MAJOR_INDEX_SPECS.joinToString(",") { it.eastMoneySecid }
-            val url = "${push2BaseUrl.trimEnd('/')}/api/qt/ulist.np/get?fltt=2&fields=f12,f14,f2,f3,f15,f18&secids=$secids"
-            NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
+            val url = "${push2BaseUrl.trimEnd('/')}/api/qt/ulist.np/get?fltt=2&fields=f12,f14,f2,f3,f15,f18,f174&secids=$secids"
+            NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_QUOTE_POLICY, url, validationOptions)
 
             val liveList = runCatching {
                 val req = Request.Builder()
@@ -256,26 +268,44 @@ class QdiiQuotaAndDisclosureFetcher(
 
         val parsedStatus = when {
             sgzt.contains("暂停") || sgzt.contains("封闭") -> QdiiQuotaStatus.SUSPENDED
-            sgzt.contains("限大额") || sgzt.contains("限额") -> QdiiQuotaStatus.LIMITED
+            sgzt.contains("限制大额") || sgzt.contains("限大额") || sgzt.contains("限额") || sgzt.contains("限购") -> QdiiQuotaStatus.LIMITED
             sgzt.contains("开放") -> QdiiQuotaStatus.OPEN
-            else -> baseline.status
+            else -> return null
         }
 
-        val parsedLimitMinor = parseDailyLimitMinor(sgzt) ?: when (parsedStatus) {
-            QdiiQuotaStatus.OPEN -> null
-            QdiiQuotaStatus.SUSPENDED -> 0L
-            QdiiQuotaStatus.LIMITED -> baseline.dailyLimitMinor
-        }
-
-        val noticeZh = when (parsedStatus) {
-            QdiiQuotaStatus.SUSPENDED -> "最新状态：$sgzt（赎回一般不受限）"
-            QdiiQuotaStatus.LIMITED -> "最新状态：$sgzt"
-            QdiiQuotaStatus.OPEN -> "最新状态：$sgzt"
-        }
-        val noticeEn = when (parsedStatus) {
-            QdiiQuotaStatus.SUSPENDED -> "Live status: Subscription suspended"
-            QdiiQuotaStatus.LIMITED -> "Live status: Daily purchase cap active"
-            QdiiQuotaStatus.OPEN -> "Live status: Open for subscription"
+        // P0-05 Honesty: Never fall back to stale static limit amounts or map unknown OPEN limits to "Unlimited"!
+        val parsedAmount = parseDailyLimitMinor(sgzt)
+        val parsedLimitMinor: Long?
+        val isLimitVerified: Boolean
+        val noticeZh: String
+        val noticeEn: String
+        when (parsedStatus) {
+            QdiiQuotaStatus.SUSPENDED -> {
+                parsedLimitMinor = 0L
+                isLimitVerified = true
+                noticeZh = "最新状态：$sgzt（赎回一般不受限）"
+                noticeEn = "Live status: Subscription suspended"
+            }
+            QdiiQuotaStatus.LIMITED -> {
+                parsedLimitMinor = parsedAmount
+                isLimitVerified = parsedAmount != null
+                noticeZh = if (parsedAmount != null) {
+                    "最新状态：$sgzt"
+                } else {
+                    "限大额申购 · 限额待核实（$sgzt）"
+                }
+                noticeEn = if (parsedAmount != null) {
+                    "Live status: Daily purchase cap active"
+                } else {
+                    "Capped · Cap Amount Unverified"
+                }
+            }
+            QdiiQuotaStatus.OPEN -> {
+                parsedLimitMinor = null
+                isLimitVerified = false
+                noticeZh = "可申购 · 限额待核实（最新状态：$sgzt）"
+                noticeEn = "Open · Cap Unverified"
+            }
         }
 
         return baseline.copy(
@@ -285,6 +315,12 @@ class QdiiQuotaAndDisclosureFetcher(
             limitChangedNoticeEn = noticeEn,
             updatedDate = navDate,
             isLive = true,
+            dataQuality = if (isLimitVerified) DataQuality.CONFIRMED else DataQuality.PARTIAL,
+            verifiedAtUtc = nowProvider().toString(),
+            limitVerified = isLimitVerified,
+            return1YVerified = false,
+            ytdReturnBps = null,
+            oneYearReturnBps = null,
         )
     }
 
@@ -359,7 +395,17 @@ class QdiiQuotaAndDisclosureFetcher(
             val dayHighScaled = obj["f15"]?.jsonPrimitive?.doubleOrNull
                 ?.takeIf { it.isFinite() && it > 0.0 }
                 ?.let { doubleToPriceScaled(it) } ?: priceScaled
-            val peak52wScaled = maxOf(spec.baselinePeak52wScaled, priceScaled, dayHighScaled)
+            val high52wFromFeed = obj["f174"]?.jsonPrimitive?.doubleOrNull
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?.let { doubleToPriceScaled(it) }
+            // P0-05: Never anchor live drawdown against stale hardcoded baseline peaks!
+            // Use verified 52W high (`f174`) when provided; otherwise compare honestly against live intraday high (`f15`).
+            val peak52wVerified = high52wFromFeed != null
+            val peak52wScaled = if (high52wFromFeed != null) {
+                maxOf(high52wFromFeed, priceScaled, dayHighScaled)
+            } else {
+                maxOf(priceScaled, dayHighScaled)
+            }
             val drawdownBps = MarketHubAnalytics.computeDrawdownFromPeakBps(priceScaled, peak52wScaled)
             val status = MarketHubAnalytics.evaluateMarketStatus(spec.market, nowUtc)
 
@@ -376,6 +422,7 @@ class QdiiQuotaAndDisclosureFetcher(
                 sessionStatusZh = status.statusLabelZh,
                 sessionStatusEn = status.statusLabelEn,
                 isLive = true,
+                peak52wVerified = peak52wVerified,
             )
         }
         return out
@@ -563,12 +610,12 @@ class QdiiQuotaAndDisclosureFetcher(
             companyEn: String,
             category: QdiiCategory,
             status: QdiiQuotaStatus,
-            dailyLimitMinor: Long?,
-            ytdBps: Int,
-            oneYearBps: Int,
+            @Suppress("UNUSED_PARAMETER") dailyLimitMinor: Long?,
+            @Suppress("UNUSED_PARAMETER") ytdBps: Int,
+            @Suppress("UNUSED_PARAMETER") oneYearBps: Int,
             proxySymbol: String,
-            noticeZh: String,
-            noticeEn: String,
+            @Suppress("UNUSED_PARAMETER") noticeZh: String,
+            @Suppress("UNUSED_PARAMETER") noticeEn: String,
             currency: String = "CNY",
         ): QdiiQuotaItem = QdiiQuotaItem(
             fundCode = code,
@@ -578,15 +625,19 @@ class QdiiQuotaAndDisclosureFetcher(
             fundCompanyEn = companyEn,
             category = category,
             status = status,
-            dailyLimitMinor = dailyLimitMinor,
+            dailyLimitMinor = null,
             currency = currency,
-            ytdReturnBps = ytdBps,
-            oneYearReturnBps = oneYearBps,
-            limitChangedNoticeZh = noticeZh,
-            limitChangedNoticeEn = noticeEn,
-            updatedDate = "2026-12-16",
+            ytdReturnBps = null,
+            oneYearReturnBps = null,
+            limitChangedNoticeZh = "限额与业绩待联网核实",
+            limitChangedNoticeEn = "Quota & return pending live verification",
+            updatedDate = "",
             isLive = false,
             proxySymbol = proxySymbol,
+            dataQuality = DataQuality.UNAVAILABLE,
+            verifiedAtUtc = null,
+            limitVerified = false,
+            return1YVerified = false,
         )
 
         /** Representative flagship QDII codes across all 5 categories probed concurrently for live quota updates. */

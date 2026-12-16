@@ -53,11 +53,14 @@ import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.ReturnAttributionWaterfall
+import io.github.suirinx.gildstep.domain.ledger.ReturnCalendarDay
 import io.github.suirinx.gildstep.domain.ledger.ReturnCalendarMonth
+import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.OverviewCurvePeriod
 import java.time.LocalDate
+import java.time.YearMonth
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -275,6 +278,38 @@ fun ReturnAttributionWaterfallCard(
     }
 }
 
+internal data class NaturalCalendarSlot(
+    val dateIso: String,
+    val dayOfMonth: Int,
+    val data: ReturnCalendarDay?,
+)
+
+/**
+ * Pure Mon–Sun natural calendar layout builder (P0-07):
+ * Places day 1 at its true weekday column (`Monday = 0 .. Sunday = 6`) and renders EVERY
+ * natural calendar day `1..lengthOfMonth()` so weekends/non-trading days NEVER collapse or shift
+ * subsequent dates into the wrong weekday column.
+ */
+internal fun buildNaturalMonthCalendarSlots(
+    yearMonth: String,
+    days: List<ReturnCalendarDay>,
+): List<NaturalCalendarSlot?> {
+    val ym = runCatching { YearMonth.parse(yearMonth) }.getOrNull() ?: return emptyList()
+    val dayByDate = days.associateBy { it.date }
+    val firstOffset = ym.atDay(1).dayOfWeek.value - 1 // Monday=0 .. Sunday=6
+    val slots = ArrayList<NaturalCalendarSlot?>(firstOffset + ym.lengthOfMonth())
+    repeat(firstOffset) { slots += null }
+    for (dom in 1..ym.lengthOfMonth()) {
+        val iso = ym.atDay(dom).toString()
+        slots += NaturalCalendarSlot(
+            dateIso = iso,
+            dayOfMonth = dom,
+            data = dayByDate[iso],
+        )
+    }
+    return slots
+}
+
 @Composable
 fun ReturnCalendarSection(
     months: List<ReturnCalendarMonth>,
@@ -284,7 +319,10 @@ fun ReturnCalendarSection(
 ) {
     if (months.isEmpty()) return
     val colors = GildstepThemeTokens.colors
-    var monthIndex by rememberSaveable(months.size) { mutableIntStateOf(months.lastIndex) }
+    val isZh = isChineseLocale()
+    // Chronological ascending list: months.lastIndex is ALWAYS the LATEST calendar month!
+    val latestYm = months.lastOrNull()?.yearMonth.orEmpty()
+    var monthIndex by rememberSaveable(latestYm, months.size) { mutableIntStateOf(months.lastIndex) }
     val safeIdx = monthIndex.coerceIn(0, months.lastIndex)
     val current = months[safeIdx]
     var selectedDate by remember(current.yearMonth) { mutableStateOf(current.days.lastOrNull()?.date) }
@@ -315,14 +353,22 @@ fun ReturnCalendarSection(
                     style = GildstepType.metricSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.inkPrimary,
                 )
-                MaskedAmountText(
-                    amountMinor = current.monthPnlMinor,
-                    currency = currency,
-                    privacyMasked = privacyMasked,
-                    signed = true,
-                    style = GildstepType.tabularLabel,
-                    color = colors.pnlColor(current.monthPnlMinor),
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    MaskedAmountText(
+                        amountMinor = current.monthPnlMinor,
+                        currency = currency,
+                        privacyMasked = privacyMasked,
+                        signed = true,
+                        style = GildstepType.tabularLabel,
+                        color = colors.pnlColor(current.monthPnlMinor),
+                    )
+                    current.monthReturnBps?.let { mBps ->
+                        PnlBadge(bps = mBps)
+                    }
+                }
             }
             IconButton(
                 onClick = { monthIndex = (safeIdx + 1).coerceAtMost(months.lastIndex) },
@@ -338,52 +384,90 @@ fun ReturnCalendarSection(
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        val firstOffset = remember(current.days) {
-            current.days.firstOrNull()?.let { d ->
-                runCatching { LocalDate.parse(d.date).dayOfWeek.value - 1 }.getOrDefault(0)
-            } ?: 0
+        // Mon–Sun natural weekday header row (P0-07)
+        val weekdayHeaders = if (isZh) {
+            listOf("一", "二", "三", "四", "五", "六", "日")
+        } else {
+            listOf("M", "T", "W", "T", "F", "S", "S")
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            weekdayHeaders.forEach { label ->
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
         val maxAbs = remember(current.days) {
             current.days.maxOfOrNull { abs(it.pnlMinor) }?.coerceAtLeast(1L) ?: 1L
         }
-        val padded = remember(current.days, firstOffset) { List(firstOffset) { null } + current.days }
+        val slots = remember(current.yearMonth, current.days) {
+            buildNaturalMonthCalendarSlots(current.yearMonth, current.days)
+        }
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            padded.chunked(7).forEach { week ->
+            slots.chunked(7).forEach { week ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     for (col in 0 until 7) {
-                        val day = week.getOrNull(col)
-                        if (day == null) {
+                        val slot = week.getOrNull(col)
+                        if (slot == null) {
                             Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
                         } else {
-                            val selected = day.date == selectedDate
-                            val intensity = (abs(day.pnlMinor).toFloat() / maxAbs.toFloat()).coerceIn(0.18f, 0.85f)
-                            val bg = when {
-                                day.pnlMinor > 0L -> colors.pnlUp.copy(alpha = intensity * 0.35f)
-                                day.pnlMinor < 0L -> colors.pnlDown.copy(alpha = intensity * 0.35f)
-                                else -> colors.elevated
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(bg)
-                                    .border(
-                                        width = if (selected) 1.5.dp else 0.5.dp,
-                                        color = if (selected) colors.accent else colors.border,
-                                        shape = RoundedCornerShape(8.dp),
+                            val day = slot.data
+                            if (day == null) {
+                                // Non-trading / weekend / holiday cell preserves exact weekday column alignment
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(colors.subtle.copy(alpha = 0.45f)),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "${slot.dayOfMonth}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted.copy(alpha = 0.55f),
                                     )
-                                    .clickable { selectedDate = day.date },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = day.date.takeLast(2).trimStart('0').ifEmpty { day.date.takeLast(2) },
-                                    style = GildstepType.tabularLabel,
-                                    color = colors.inkPrimary,
-                                )
+                                }
+                            } else {
+                                val selected = day.date == selectedDate
+                                val intensity = (abs(day.pnlMinor).toFloat() / maxAbs.toFloat()).coerceIn(0.18f, 0.85f)
+                                val bg = when {
+                                    day.pnlMinor > 0L -> colors.pnlUp.copy(alpha = intensity * 0.35f)
+                                    day.pnlMinor < 0L -> colors.pnlDown.copy(alpha = intensity * 0.35f)
+                                    else -> colors.elevated
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .aspectRatio(1f)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(bg)
+                                        .border(
+                                            width = if (selected) 1.5.dp else 0.5.dp,
+                                            color = if (selected) colors.accent else colors.border,
+                                            shape = RoundedCornerShape(8.dp),
+                                        )
+                                        .clickable { selectedDate = day.date },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = "${slot.dayOfMonth}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkPrimary,
+                                    )
+                                }
                             }
                         }
                     }

@@ -1286,29 +1286,88 @@ export default function App({ views, renderModals }: AppProps) {
     })
   }, [bootstrapped, security.isLocked, uiPreferences.quoteRefreshIntervalSec])
 
-  // C13: Push privacy-safe portfolio summary to Windows System Tray (zero canary leak when masked/locked)
+  // C13 + Round 5 Batch 5: Push privacy-safe portfolio + live QDII summary to Windows System Tray
   useEffect(() => {
     if (!bootstrapped) return
     if (security.isLocked || security.privacyBlur) {
       void window.gildstepMarket?.updateTraySummary?.({
         totalText: '',
         todayPnlText: '',
-        privacyBlur: true
+        privacyBlur: true,
+        qdiiEstimateText: null,
+        qdiiSessionLabel: null
       })
       return
     }
     const summary = overview
     if (!summary) return
     const ccy = summary.baseCurrency
-    void window.gildstepMarket?.updateTraySummary?.({
-      totalText: formatMoney(summary.totalAssetsBaseMinor, ccy, { showSymbol: true }),
-      todayPnlText: formatMoney(summary.dailyChangeBaseMinor ?? 0, ccy, {
-        showSymbol: true,
-        showSign: true
-      }),
-      privacyBlur: false
-    })
+    const totalText = formatMoney(summary.totalAssetsBaseMinor, ccy, { showSymbol: true })
+    const todayPnlText =
+      summary.dailyChangeBaseMinor !== null && summary.dailyChangeBaseMinor !== undefined
+        ? formatMoney(summary.dailyChangeBaseMinor, ccy, { showSymbol: true, showSign: true })
+        : '—'
+    const pushSummary = (qdiiEstimateText: string | null, qdiiSessionLabel: string | null) => {
+      void window.gildstepMarket?.updateTraySummary?.({
+        totalText,
+        todayPnlText,
+        privacyBlur: false,
+        qdiiEstimateText,
+        qdiiSessionLabel
+      })
+    }
+    const r5 = window.gildstepRound5
+    if (r5?.fetchOvernightQuotes) {
+      void r5
+        .fetchOvernightQuotes({ symbols: ['QQQ', 'SPY'] })
+        .then((res) => {
+          if (res && res.ok && res.data && res.data.qdiiOvernightReferenceBps !== null) {
+            const bps = res.data.qdiiOvernightReferenceBps
+            const estText = `${bps > 0 ? '+' : ''}${(bps / 100).toFixed(2)}%`
+            const sess = res.data.quotes[0]?.sessionState ?? null
+            pushSummary(estText, sess)
+          } else {
+            pushSummary(null, null)
+          }
+        })
+        .catch(() => pushSummary(null, null))
+    } else {
+      pushSummary(null, null)
+    }
   }, [bootstrapped, overview, security.isLocked, security.privacyBlur])
+
+  // Round 5 Batch 5: Hydrate UI Customization Preferences from IPC on bootstrap
+  useEffect(() => {
+    if (!bootstrapped || security.isLocked) return
+    const r5 = window.gildstepRound5
+    if (!r5?.getUiCustomization) return
+    void r5
+      .getUiCustomization()
+      .then((res) => {
+        if (!res || !res.ok || !res.data) return
+        const prefs = res.data
+        const patch: Record<string, unknown> = {}
+        if (Array.isArray(prefs.homeCardOrder) && prefs.homeCardOrder.length > 0) {
+          patch.overviewModuleOrder = prefs.homeCardOrder
+        }
+        if (Array.isArray(prefs.hiddenHomeCards)) {
+          patch.hiddenOverviewModules = prefs.hiddenHomeCards
+        }
+        if (typeof prefs.hideTrendCharts === 'boolean') {
+          patch.hideTrendCharts = prefs.hideTrendCharts
+        }
+        const pinned = prefs.pinnedMarketTools ?? prefs.pinnedMarketModules
+        if (Array.isArray(pinned) && pinned.length > 0) {
+          patch.pinnedMarketTools = pinned
+        }
+        if (Object.keys(patch).length > 0) {
+          useAppStore.getState().updateUiPreferences(patch)
+        }
+      })
+      .catch(() => {
+        // Keep localStorage UI preferences cleanly
+      })
+  }, [bootstrapped, security.isLocked])
 
   useEffect(() => {
     document.documentElement.dataset.accentPreset = accentPreset

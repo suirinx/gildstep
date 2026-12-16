@@ -16,6 +16,7 @@ import type {
   UsHeatmapCategory
 } from '@shared/engine/marketIntelligencePack'
 import type { IpcResult } from '@shared/types/ipc'
+import type { GildstepRound5Api } from '@shared/schemas/round5PreloadTypes'
 
 export interface GildstepSymbolSearchItem {
   symbol: string
@@ -50,6 +51,8 @@ export interface GildstepTraySummaryPayload {
   totalText: string
   todayPnlText: string
   privacyBlur: boolean
+  qdiiEstimateText?: string | null
+  qdiiSessionLabel?: string | null
 }
 
 export interface GildstepTranslatedItemOutput {
@@ -314,5 +317,6 @@ export interface GildstepMarketBridge {
 declare global {
   interface Window {
     gildstepMarket?: GildstepMarketBridge
+    gildstepRound5?: GildstepRound5Api
   }
 }

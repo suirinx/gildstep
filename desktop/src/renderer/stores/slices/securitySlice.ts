@@ -720,6 +720,16 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
         persistLocalUiPreferences(nextPrefs)
         return { uiPreferences: nextPrefs, preferencesRevision: s.preferencesRevision + 1 }
       })
+      if (typeof window !== 'undefined' && window.gildstepRound5?.saveUiCustomization && !isSecurityBlocked(get().security)) {
+        void window.gildstepRound5.saveUiCustomization({
+          homeCardOrder: nextPrefs.overviewModuleOrder,
+          hiddenHomeCards: nextPrefs.hiddenOverviewModules,
+          defaultLandingRoute: nextPrefs.defaultLandingRoute,
+          hideTrendCharts: nextPrefs.hideTrendCharts,
+          pinnedMarketModules: nextPrefs.pinnedMarketTools,
+          pinnedMarketTools: nextPrefs.pinnedMarketTools
+        })
+      }
       const api = apiProvider()
       if (api && typeof api.updateSettings === 'function' && !isSecurityBlocked(get().security)) {
         void runEpochGuarded(
@@ -749,6 +759,16 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
         uiPreferences: defaults,
         preferencesRevision: s.preferencesRevision + 1
       }))
+      if (typeof window !== 'undefined' && window.gildstepRound5?.saveUiCustomization && !isSecurityBlocked(get().security)) {
+        void window.gildstepRound5.saveUiCustomization({
+          homeCardOrder: defaults.overviewModuleOrder,
+          hiddenHomeCards: defaults.hiddenOverviewModules,
+          defaultLandingRoute: defaults.defaultLandingRoute,
+          hideTrendCharts: defaults.hideTrendCharts,
+          pinnedMarketModules: defaults.pinnedMarketTools,
+          pinnedMarketTools: defaults.pinnedMarketTools
+        })
+      }
       const api = apiProvider()
       if (api && typeof api.updateSettings === 'function' && !isSecurityBlocked(get().security)) {
         void runEpochGuarded(

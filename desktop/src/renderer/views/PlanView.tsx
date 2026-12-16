@@ -1,6 +1,6 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowRight, CreditCard, Globe, LineChart, Scale, Target } from 'lucide-react'
+import { Activity, ArrowRight, CreditCard, Globe, LineChart, Repeat, Scale, Target } from 'lucide-react'
 import { useAppStore } from '../stores/useAppStore'
 import type { ViewSlotProps } from '../App'
 import { GoalsAndLimitsPanel } from '../components/v19/GoalsAndLimitsPanel'
@@ -9,6 +9,8 @@ import {
   QdiiQuotaBoardPanel,
   type QdiiQuotaItem
 } from '../components/wavec/QdiiQuotaBoardPanel'
+import { RecurringSipManagerPanel } from '../components/pro/RecurringSipManagerPanel'
+import { PortfolioRiskBacktestPanel } from '../components/pro/PortfolioRiskBacktestPanel'
 
 const ObligationsView = lazy(() =>
   import('./ObligationsView').then((m) => ({ default: m.ObligationsView }))
@@ -27,7 +29,13 @@ function loadAlertFundCodes(): string[] {
   }
 }
 
-export type PlanSubTabId = 'goals' | 'obligations' | 'dca_backtest' | 'qdii_quota'
+export type PlanSubTabId =
+  | 'goals'
+  | 'auto_sip'
+  | 'obligations'
+  | 'dca_backtest'
+  | 'risk_backtest'
+  | 'qdii_quota'
 
 export function PlanView({
   viewScope,
@@ -47,8 +55,10 @@ export function PlanView({
       const target = pendingViewTab.tab as PlanSubTabId
       if (
         target === 'goals' ||
+        target === 'auto_sip' ||
         target === 'obligations' ||
         target === 'dca_backtest' ||
+        target === 'risk_backtest' ||
         target === 'qdii_quota'
       ) {
         return target
@@ -85,8 +95,10 @@ export function PlanView({
     const target = pendingViewTab.tab as PlanSubTabId
     if (
       target === 'goals' ||
+      target === 'auto_sip' ||
       target === 'obligations' ||
       target === 'dca_backtest' ||
+      target === 'risk_backtest' ||
       target === 'qdii_quota'
     ) {
       setActiveTab(target)
@@ -179,6 +191,26 @@ export function PlanView({
         </button>
         <button
           type="button"
+          data-testid="plan-tab-auto-sip"
+          data-active={activeTab === 'auto_sip' ? 'true' : 'false'}
+          onClick={() => setActiveTab('auto_sip')}
+          className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
+        >
+          <Repeat size={13} strokeWidth={1.85} />
+          <span>{t('r5b45.sip.title')}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="plan-tab-risk-backtest"
+          data-active={activeTab === 'risk_backtest' ? 'true' : 'false'}
+          onClick={() => setActiveTab('risk_backtest')}
+          className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
+        >
+          <Activity size={13} strokeWidth={1.85} />
+          <span>{t('r5b45.riskBacktest.title')}</span>
+        </button>
+        <button
+          type="button"
           data-testid="plan-tab-qdii-quota"
           data-active={activeTab === 'qdii_quota' ? 'true' : 'false'}
           onClick={() => setActiveTab('qdii_quota')}
@@ -191,6 +223,10 @@ export function PlanView({
 
       {activeTab === 'goals' ? (
         <GoalsAndLimitsPanel />
+      ) : activeTab === 'auto_sip' ? (
+        <RecurringSipManagerPanel />
+      ) : activeTab === 'risk_backtest' ? (
+        <PortfolioRiskBacktestPanel />
       ) : activeTab === 'dca_backtest' ? (
         <DcaBacktestPanel privacyBlur={privacyBlur} baseCurrency={baseCurrency} />
       ) : activeTab === 'qdii_quota' ? (

@@ -14,6 +14,10 @@ import {
   TrendingUp
 } from 'lucide-react'
 import { EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
+import type {
+  FundHoldingsReportSnapshot,
+  FundQuarterlyHistoryBundle
+} from '@shared/schemas/round5PreloadTypes'
 import {
   computeFundQuarterlyHoldingsEvolution,
   type FundQuarterlyDisclosureSnapshot
@@ -117,6 +121,39 @@ export function FundDetailPanel({
   const [holdingsTab, setHoldingsTab] = useState<'top10' | 'full'>('top10')
   const [showRegionHistory, setShowRegionHistory] = useState(false)
   const [alertCodes, setAlertCodes] = useState<string[]>(() => loadQuotaAlertCodes())
+  const [fullHoldingsSnapshot, setFullHoldingsSnapshot] =
+    useState<FundHoldingsReportSnapshot | null>(null)
+  const [liveQuarterlyBundle, setLiveQuarterlyBundle] =
+    useState<FundQuarterlyHistoryBundle | null>(null)
+  const [loadingProHoldings, setLoadingProHoldings] = useState(false)
+
+  const handleLoadFullHoldings = async () => {
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!r5?.fetchFundFullHoldings) return
+    setLoadingProHoldings(true)
+    try {
+      const res = await r5.fetchFundFullHoldings({ fundCode: normCode })
+      if (res && res.ok && res.data) {
+        setFullHoldingsSnapshot(res.data)
+      }
+    } finally {
+      setLoadingProHoldings(false)
+    }
+  }
+
+  const handleLoadQuarterlyHistory = async () => {
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!r5?.fetchFundQuarterlyHistory) return
+    setLoadingProHoldings(true)
+    try {
+      const res = await r5.fetchFundQuarterlyHistory({ fundCode: normCode })
+      if (res && res.ok && res.data) {
+        setLiveQuarterlyBundle(res.data)
+      }
+    } finally {
+      setLoadingProHoldings(false)
+    }
+  }
 
   const normCode = fundCode.trim().toUpperCase()
   const privacyBlur = privacyBlurProp ?? storePrivacyBlur
@@ -153,6 +190,9 @@ export function FundDetailPanel({
   }, [disclosuresProp, normCode, storeDisclosures])
 
   const evolution = useMemo(() => {
+    if (liveQuarterlyBundle?.evolution && liveQuarterlyBundle.evolution.quarterCount > 0) {
+      return liveQuarterlyBundle.evolution
+    }
     const snapshots: FundQuarterlyDisclosureSnapshot[] = fundDisclosures.map((fd) => ({
       fundCode: normCode,
       reportDate: fd.disclosedAt,
@@ -524,8 +564,38 @@ export function FundDetailPanel({
         </div>
 
         {holdingsTab === 'full' ? (
-          <div className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('r5b23.fundDetail.fullPortfolioUnavailable')}
+          <div data-testid="fund-detail-full-holdings-pane" className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {fullHoldingsSnapshot
+                  ? t('r5b45.fundDetailPro.fullHoldingsLoaded', {
+                      count: fullHoldingsSnapshot.holdings.length,
+                      pct: `${(fullHoldingsSnapshot.totalDisclosedWeightBps / 100).toFixed(1)}%`
+                    })
+                  : t('r5b23.fundDetail.fullPortfolioUnavailable')}
+              </span>
+              <button
+                type="button"
+                data-testid="fund-detail-load-full-btn"
+                disabled={loadingProHoldings}
+                onClick={() => void handleLoadFullHoldings()}
+                className="fv-btn !h-6 !px-2 !text-[11px]"
+              >
+                {t('r5b45.fundDetailPro.loadFullHoldingsBtn')}
+              </button>
+            </div>
+            {fullHoldingsSnapshot && fullHoldingsSnapshot.holdings.length > 0 ? (
+              <div className="max-h-[220px] divide-y overflow-y-auto pr-1" style={{ borderColor: 'var(--border-hairline)' }}>
+                {fullHoldingsSnapshot.holdings.map((h) => (
+                  <div key={`${h.rank}-${h.underlyingSymbol}`} className="flex items-center justify-between gap-2 py-1 text-[11.5px] tabular-nums">
+                    <span className="truncate">
+                      <strong className="font-mono">{h.underlyingSymbol}</strong> · {h.underlyingName}
+                    </span>
+                    <span className="font-mono font-semibold">{(h.weightBps / 100).toFixed(2)}%</span>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : latestTransition ? (
           <div className="flex flex-col gap-2">
@@ -597,6 +667,15 @@ export function FundDetailPanel({
             {t('r5b23.fundDetail.sectionRegion')}
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="fund-detail-refresh-quarters-btn"
+              disabled={loadingProHoldings}
+              onClick={() => void handleLoadQuarterlyHistory()}
+              className="fv-btn !h-6 !px-2 !text-[11px]"
+            >
+              {t('r5b45.fundDetailPro.loadHistoryBtn')}
+            </button>
             <button
               type="button"
               data-testid="fund-detail-region-history-toggle"

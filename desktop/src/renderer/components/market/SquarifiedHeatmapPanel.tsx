@@ -1,0 +1,463 @@
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Grid2x2, RefreshCw } from 'lucide-react'
+import { computeGroupedSquarifiedTreemap } from '@shared/engine/squarifiedTreemap'
+import { US_HEATMAP_CATALOG, EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
+import type {
+  HeatmapInstrumentEnrichment,
+  HeatmapWithMarketCapResult
+} from '@shared/schemas/round5PreloadTypes'
+import type { ComputedPosition, CurrencyCode, FundDisclosureRecord, Market } from '@shared/types/domain'
+import { useAppStore } from '../../stores/useAppStore'
+import { Badge } from '../common/Badge'
+import { MaskedValue } from '../common/MaskedValue'
+import { formatMoney } from '../../i18n'
+
+export interface SquarifiedHeatmapPanelProps {
+  initialMode?: 'hot_us' | 'my_holdings'
+  initialData?: HeatmapWithMarketCapResult | null
+  positionsOverride?: readonly ComputedPosition[]
+  fundDisclosuresOverride?: readonly FundDisclosureRecord[]
+  privacyBlurOverride?: boolean
+  onSelectSymbol?: (target: {
+    symbol: string
+    name: string
+    market: Market
+    currency: CurrencyCode
+  }) => void
+}
+
+function tileToneBg(changeBps: number | null): { bg: string; ink: string } {
+  if (changeBps === null || !Number.isFinite(changeBps)) {
+    return { bg: 'var(--bg-subtle)', ink: 'var(--ink-secondary)' }
+  }
+  const mag = Math.abs(changeBps)
+  const mix = mag >= 300 ? 48 : mag >= 120 ? 34 : 22
+  if (changeBps > 0) {
+    return {
+      bg: `color-mix(in srgb, var(--heatmap-up-bg) ${mix}%, var(--bg-surface))`,
+      ink: 'var(--pnl-up)'
+    }
+  }
+  if (changeBps < 0) {
+    return {
+      bg: `color-mix(in srgb, var(--heatmap-down-bg) ${mix}%, var(--bg-surface))`,
+      ink: 'var(--pnl-down)'
+    }
+  }
+  return { bg: 'var(--bg-surface)', ink: 'var(--ink-secondary)' }
+}
+
+function formatUsdCapCompact(usd: number | null): string {
+  if (usd === null || !Number.isFinite(usd) || usd <= 0) return '--'
+  if (usd >= 1e12) return `$${(usd / 1e12).toFixed(2)}T`
+  if (usd >= 1e9) return `$${(usd / 1e9).toFixed(1)}B`
+  if (usd >= 1e6) return `$${(usd / 1e6).toFixed(0)}M`
+  return `$${usd.toFixed(0)}`
+}
+
+export function SquarifiedHeatmapPanel({
+  initialMode = 'hot_us',
+  initialData = null,
+  positionsOverride,
+  fundDisclosuresOverride,
+  privacyBlurOverride,
+  onSelectSymbol
+}: SquarifiedHeatmapPanelProps) {
+  const { t } = useTranslation('v1')
+  const storePositions = useAppStore((s) => s.positions)
+  const storeDisclosures = useAppStore((s) => s.fundDisclosures)
+  const storePrivacyBlur = useAppStore((s) => s.security.privacyBlur)
+  const settings = useAppStore((s) => s.settings)
+
+  const positions = positionsOverride ?? storePositions
+  const fundDisclosures = fundDisclosuresOverride ?? storeDisclosures
+  const privacyBlur = privacyBlurOverride ?? storePrivacyBlur
+  const baseCurrency = settings?.baseCurrency ?? 'CNY'
+
+  const [mode, setMode] = useState<'hot_us' | 'my_holdings'>(initialMode)
+  const [data, setData] = useState<HeatmapWithMarketCapResult | null>(initialData)
+  const [loading, setLoading] = useState(false)
+
+  const loadHeatmap = useCallback(async () => {
+    const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!bridge || typeof bridge.fetchHeatmapWithMarketCap !== 'function') return
+    setLoading(true)
+    try {
+      const res = await bridge.fetchHeatmapWithMarketCap({ width: 920, height: 420 })
+      if (res && res.ok && res.data) {
+        setData(res.data)
+      }
+    } catch {
+      // Honest degraded fallback handled below
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!data && mode === 'hot_us') {
+      void loadHeatmap()
+    }
+  }, [data, loadHeatmap, mode])
+
+  // Hot US treemap (uses fetched live market cap / ETF AUM or graceful equal-weight fallback)
+  const hotTreemap = useMemo(() => {
+    if (data?.layout) return data.layout
+    const fallbackItems: HeatmapInstrumentEnrichment[] = US_HEATMAP_CATALOG.slice(0, 20).map(
+      (item) => ({
+        symbol: item.symbol,
+        name: item.name,
+        groupId: item.category,
+        groupLabel: item.category,
+        instrumentKind: 'equity',
+        marketCapUsd: null,
+        etfAumUsd: null,
+        aumAsOfDate: null,
+        changeBps: null,
+        dataQuality: 'UNAVAILABLE'
+      })
+    )
+    return computeGroupedSquarifiedTreemap<HeatmapInstrumentEnrichment>(
+      fallbackItems.map((it) => ({
+        id: it.symbol,
+        label: it.name,
+        groupId: it.groupId,
+        groupLabel: it.groupLabel,
+        weight: it.marketCapUsd ?? it.etfAumUsd,
+        changeBps: it.changeBps,
+        meta: it
+      })),
+      { x: 0, y: 0, width: 920, height: 420 }
+    )
+  }, [data])
+
+  // Pro P10: My Holdings Heatmap (Direct US holdings + Look-Through from held QDII funds!)
+  const myHoldingsEntries = useMemo(() => {
+    const catalogByCode = new Map(
+      EXPANDED_QDII_FUND_CATALOG.map((c) => [c.fundCode.toUpperCase(), c])
+    )
+    const discByCode = new Map(
+      fundDisclosures.map((fd) => [fd.fundSymbol.trim().toUpperCase(), fd])
+    )
+    const liveChangeBySym = new Map<string, number | null>()
+    for (const it of data?.items ?? []) {
+      liveChangeBySym.set(it.symbol.toUpperCase(), it.changeBps)
+    }
+
+    const agg = new Map<
+      string,
+      {
+        symbol: string
+        name: string
+        valueBaseMinor: number
+        sources: Set<string>
+        isDirect: boolean
+        changeBps: number | null
+      }
+    >()
+
+    for (const pos of positions) {
+      if (pos.quantityScaled <= 0 || !pos.marketValueBaseMinor || pos.marketValueBaseMinor <= 0) {
+        continue
+      }
+      const sym = pos.asset.symbol.trim().toUpperCase()
+      if (pos.asset.market === 'US') {
+        const prev = agg.get(sym)
+        if (prev) {
+          prev.valueBaseMinor += pos.marketValueBaseMinor
+          prev.isDirect = true
+        } else {
+          agg.set(sym, {
+            symbol: sym,
+            name: pos.asset.name,
+            valueBaseMinor: pos.marketValueBaseMinor,
+            sources: new Set(),
+            isDirect: true,
+            changeBps: liveChangeBySym.get(sym) ?? (pos.returnRatio != null ? Math.round(pos.returnRatio * 10000) : null)
+          })
+        }
+        continue
+      }
+
+      const fd = discByCode.get(sym)
+      const cat = catalogByCode.get(sym)
+      const holdings = fd
+        ? fd.holdings.map((h) => ({
+            symbol: h.underlyingSymbol.trim().toUpperCase(),
+            name: h.underlyingName,
+            weightBps: h.weightBps
+          }))
+        : cat
+          ? cat.topHoldings.map((h) => ({
+              symbol: h.symbol.trim().toUpperCase(),
+              name: h.name,
+              weightBps: h.weightBps
+            }))
+          : []
+
+      for (const h of holdings) {
+        const contrib = Math.round((pos.marketValueBaseMinor * Math.max(0, h.weightBps)) / 10_000)
+        if (contrib <= 0) continue
+        const prev = agg.get(h.symbol)
+        if (prev) {
+          prev.valueBaseMinor += contrib
+          prev.sources.add(sym)
+        } else {
+          agg.set(h.symbol, {
+            symbol: h.symbol,
+            name: h.name,
+            valueBaseMinor: contrib,
+            sources: new Set([sym]),
+            isDirect: false,
+            changeBps: liveChangeBySym.get(h.symbol) ?? null
+          })
+        }
+      }
+    }
+
+    return Array.from(agg.values()).sort((a, b) => b.valueBaseMinor - a.valueBaseMinor)
+  }, [data?.items, fundDisclosures, positions])
+
+  const myHoldingsTreemap = useMemo(() => {
+    if (myHoldingsEntries.length === 0) return null
+    const grpLabel = t('r5b45.heatmap.tabMyHoldings')
+    return computeGroupedSquarifiedTreemap(
+      myHoldingsEntries.slice(0, 24).map((e) => ({
+        id: e.symbol,
+        label: e.name,
+        groupId: 'my_holdings',
+        groupLabel: grpLabel,
+        weight: e.valueBaseMinor,
+        changeBps: e.changeBps,
+        meta: e
+      })),
+      { x: 0, y: 0, width: 920, height: 380 }
+    )
+  }, [myHoldingsEntries, t])
+
+  return (
+    <section
+      data-testid="squarified-heatmap-panel"
+      data-mode={mode}
+      className="fv-panel flex flex-col gap-3 p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Grid2x2 size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+          <h2 className="m-0 text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            {t('r5b45.heatmap.title')}
+          </h2>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="fv-segmented">
+            <button
+              type="button"
+              data-testid="heatmap-tab-hot-us"
+              data-active={mode === 'hot_us' ? 'true' : 'false'}
+              onClick={() => setMode('hot_us')}
+              className="fv-segmented-btn !h-6 !px-2.5 !text-[11.5px]"
+            >
+              {t('r5b45.heatmap.tabHotUs')}
+            </button>
+            <button
+              type="button"
+              data-testid="heatmap-tab-my-holdings"
+              data-active={mode === 'my_holdings' ? 'true' : 'false'}
+              onClick={() => setMode('my_holdings')}
+              className="fv-segmented-btn !h-6 !px-2.5 !text-[11.5px]"
+            >
+              {t('r5b45.heatmap.tabMyHoldings')}
+            </button>
+          </div>
+          <button
+            type="button"
+            data-testid="heatmap-refresh-btn"
+            disabled={loading}
+            onClick={() => void loadHeatmap()}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <RefreshCw size={12.5} className={loading ? 'animate-spin' : ''} />
+            <span>{t('r5b45.heatmap.refreshBtn')}</span>
+          </button>
+        </div>
+      </div>
+
+      {mode === 'hot_us' ? (
+        <>
+          {hotTreemap.layoutMode === 'equal_weight_fallback' || hotTreemap.usedFallbackWeights ? (
+            <div
+              data-testid="heatmap-equal-weight-notice"
+              className="rounded-[6px] border px-3 py-1.5 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--ink-muted)'
+              }}
+            >
+              {t('r5b45.heatmap.equalWeightNotice')}
+            </div>
+          ) : null}
+
+          <div
+            data-testid="heatmap-hot-us-canvas"
+            data-weight-mode={hotTreemap.layoutMode}
+            className="relative w-full overflow-hidden rounded-[8px] border"
+            style={{
+              height: '420px',
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)'
+            }}
+          >
+            {hotTreemap.nodes.map((tile) => {
+              const payload = tile.meta
+              if (!payload) return null
+              const tone = tileToneBg(payload.changeBps)
+              const leftPct = (tile.x / Math.max(1, hotTreemap.bounds.width)) * 100
+              const topPct = (tile.y / Math.max(1, hotTreemap.bounds.height)) * 100
+              const widthPct = (tile.width / Math.max(1, hotTreemap.bounds.width)) * 100
+              const heightPct = (tile.height / Math.max(1, hotTreemap.bounds.height)) * 100
+              const capText = formatUsdCapCompact(payload.marketCapUsd ?? payload.etfAumUsd)
+              const chgText =
+                payload.changeBps !== null
+                  ? `${payload.changeBps > 0 ? '+' : ''}${(payload.changeBps / 100).toFixed(2)}%`
+                  : '--'
+
+              return (
+                <button
+                  key={tile.id}
+                  type="button"
+                  data-testid={`heatmap-tile-${payload.symbol}`}
+                  onClick={() =>
+                    onSelectSymbol?.({
+                      symbol: payload.symbol,
+                      name: payload.name,
+                      market: 'US',
+                      currency: 'USD'
+                    })
+                  }
+                  title={`${payload.symbol} · ${payload.name} · ${chgText} · ${capText}`}
+                  className="absolute flex flex-col items-start justify-between overflow-hidden border p-1.5 text-left transition-opacity hover:opacity-90"
+                  style={{
+                    left: `${leftPct.toFixed(3)}%`,
+                    top: `${topPct.toFixed(3)}%`,
+                    width: `${widthPct.toFixed(3)}%`,
+                    height: `${heightPct.toFixed(3)}%`,
+                    backgroundColor: tone.bg,
+                    borderColor: 'var(--bg-canvas)'
+                  }}
+                >
+                  <div className="flex items-center gap-1">
+                    <span
+                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] font-mono text-[9px] font-bold"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        color: 'var(--accent)'
+                      }}
+                    >
+                      {payload.symbol.slice(0, 2)}
+                    </span>
+                    <span className="truncate font-mono text-[11px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {payload.symbol}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] font-semibold tabular-nums" style={{ color: tone.ink }}>
+                    {chgText}
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+        </>
+      ) : myHoldingsEntries.length === 0 || !myHoldingsTreemap ? (
+        <div
+          data-testid="heatmap-my-holdings-empty"
+          className="rounded-[8px] border border-dashed px-4 py-8 text-center text-[12px]"
+          style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
+        >
+          {t('r5b45.heatmap.myHoldingsEmpty')}
+        </div>
+      ) : (
+        <div data-testid="heatmap-my-holdings-grid" className="flex flex-col gap-3">
+          <div
+            className="relative w-full overflow-hidden rounded-[8px] border"
+            style={{
+              height: '320px',
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)'
+            }}
+          >
+            {myHoldingsTreemap.nodes.map((tile) => {
+              const item = tile.meta
+              if (!item) return null
+              const tone = tileToneBg(item.changeBps)
+              const leftPct = (tile.x / Math.max(1, myHoldingsTreemap.bounds.width)) * 100
+              const topPct = (tile.y / Math.max(1, myHoldingsTreemap.bounds.height)) * 100
+              const widthPct = (tile.width / Math.max(1, myHoldingsTreemap.bounds.width)) * 100
+              const heightPct = (tile.height / Math.max(1, myHoldingsTreemap.bounds.height)) * 100
+              const sourceLabel = item.isDirect
+                ? t('r5b45.heatmap.directHolding')
+                : t('r5b45.heatmap.lookthroughSource', {
+                    source: Array.from(item.sources).join(', ')
+                  })
+
+              return (
+                <button
+                  key={item.symbol}
+                  type="button"
+                  data-testid={`heatmap-holding-tile-${item.symbol}`}
+                  onClick={() =>
+                    onSelectSymbol?.({
+                      symbol: item.symbol,
+                      name: item.name,
+                      market: 'US',
+                      currency: 'USD'
+                    })
+                  }
+                  className="absolute flex flex-col justify-between overflow-hidden border p-2 text-left"
+                  style={{
+                    left: `${leftPct.toFixed(3)}%`,
+                    top: `${topPct.toFixed(3)}%`,
+                    width: `${widthPct.toFixed(3)}%`,
+                    height: `${heightPct.toFixed(3)}%`,
+                    backgroundColor: tone.bg,
+                    borderColor: 'var(--bg-canvas)'
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="font-mono text-[11.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {item.symbol}
+                    </div>
+                    <div className="truncate text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                      {sourceLabel}
+                    </div>
+                  </div>
+                  <div className="font-mono text-[11px] font-semibold tabular-nums" style={{ color: tone.ink }}>
+                    <MaskedValue
+                      value={formatMoney(item.valueBaseMinor, baseCurrency)}
+                      forceMask={privacyBlur}
+                    />
+                  </div>
+                </button>
+              )
+            })}
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {myHoldingsEntries.slice(0, 8).map((e) => (
+              <Badge key={e.symbol} tone={e.isDirect ? 'accent' : 'neutral'}>
+                {e.symbol} ·{' '}
+                {e.isDirect
+                  ? t('r5b45.heatmap.directHolding')
+                  : t('r5b45.heatmap.lookthroughSource', {
+                      source: Array.from(e.sources).join(', ')
+                    })}
+              </Badge>
+            ))}
+          </div>
+        </div>
+      )}
+    </section>
+  )
+}

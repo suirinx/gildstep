@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  Activity,
+  ArrowLeft,
   Bell,
   Briefcase,
   CalendarDays,
@@ -31,6 +33,10 @@ import {
 import type { ViewSlotProps } from '../App'
 import { useAppStore } from '../stores/useAppStore'
 import { Badge } from '../components/common/Badge'
+import { RecurringSipManagerPanel } from '../components/pro/RecurringSipManagerPanel'
+import { PortfolioRiskBacktestPanel } from '../components/pro/PortfolioRiskBacktestPanel'
+import { ValuationCalibrationPanel } from '../components/pro/ValuationCalibrationPanel'
+import { ProAlertsAndBriefPanels, type ProAlertsTabId } from '../components/pro/ProAlertsAndBriefPanels'
 
 interface ToolCardItem {
   id: string
@@ -41,7 +47,17 @@ interface ToolCardItem {
   onClick: () => void
 }
 
-export function MoreToolsHubView(_props: ViewSlotProps) {
+export type MoreToolsActivePanel =
+  | null
+  | 'auto_sip'
+  | 'risk_backtest'
+  | 'calibration'
+  | 'pro_alerts'
+  | 'daily_brief'
+
+export function MoreToolsHubView({
+  initialPanel = null
+}: ViewSlotProps & { initialPanel?: MoreToolsActivePanel }) {
   const { t } = useTranslation('v1')
   const setActiveView = useAppStore((s) => s.setActiveView)
   const navigateToViewTab = useAppStore((s) => s.navigateToViewTab)
@@ -51,6 +67,7 @@ export function MoreToolsHubView(_props: ViewSlotProps) {
   const setUiExperienceMode = useAppStore((s) => s.setUiExperienceMode)
 
   const [calibrationOpen, setCalibrationOpen] = useState(false)
+  const [activePanel, setActivePanel] = useState<MoreToolsActivePanel>(initialPanel)
 
   const renderGroupCard = (groupId: string, titleKey: string, items: readonly ToolCardItem[]) => (
     <section
@@ -198,6 +215,27 @@ export function MoreToolsHubView(_props: ViewSlotProps) {
       titleKey: 'r5b23.moreTools.itemRebalance',
       descKey: 'r5b23.moreTools.itemRebalanceDesc',
       onClick: () => setActiveView('rebalance')
+    },
+    {
+      id: 'auto-sip',
+      icon: Target,
+      titleKey: 'r5b45.sip.title',
+      descKey: 'r5b45.sip.subtitle',
+      onClick: () => setActivePanel('auto_sip')
+    },
+    {
+      id: 'risk-backtest',
+      icon: Activity,
+      titleKey: 'r5b45.riskBacktest.title',
+      descKey: 'r5b45.riskBacktest.emptyHint',
+      onClick: () => setActivePanel('risk_backtest')
+    },
+    {
+      id: 'valuation-calibration',
+      icon: HeartPulse,
+      titleKey: 'r5b45.calibration.title',
+      descKey: 'r5b45.calibration.subtitle',
+      onClick: () => setActivePanel('calibration')
     }
   ]
 
@@ -208,6 +246,20 @@ export function MoreToolsHubView(_props: ViewSlotProps) {
       titleKey: 'r5b23.moreTools.itemQuotaAlerts',
       descKey: 'r5b23.moreTools.itemQuotaAlertsDesc',
       onClick: () => setActiveView('quota')
+    },
+    {
+      id: 'pro-alerts-inbox',
+      icon: Bell,
+      titleKey: 'r5b45.proAlerts.title',
+      descKey: 'r5b45.proAlerts.tabDrawdown',
+      onClick: () => setActivePanel('pro_alerts')
+    },
+    {
+      id: 'daily-brief',
+      icon: Sparkles,
+      titleKey: 'r5b45.proAlerts.tabDailyBrief',
+      descKey: 'r5b45.proAlerts.briefEmpty',
+      onClick: () => setActivePanel('daily_brief')
     },
     {
       id: 'share-card',
@@ -257,19 +309,43 @@ export function MoreToolsHubView(_props: ViewSlotProps) {
       data-testid="more-tools-hub-view"
       className="fv-page-container flex flex-col gap-4 px-4 py-4 lg:px-6 2xl:px-8"
     >
-      <div>
-        <h1
-          className="m-0 flex items-center gap-2 text-[20px] font-semibold tracking-[-0.02em]"
-          style={{ color: 'var(--ink-primary)' }}
-        >
-          <Grid2x2 size={18} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
-          <span>{t('r5b23.moreTools.title')}</span>
-        </h1>
-        <p className="mt-0.5 mb-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
-          {t('r5b23.moreTools.subtitle')}
-        </p>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h1
+            className="m-0 flex items-center gap-2 text-[20px] font-semibold tracking-[-0.02em]"
+            style={{ color: 'var(--ink-primary)' }}
+          >
+            <Grid2x2 size={18} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
+            <span>{t('r5b23.moreTools.title')}</span>
+          </h1>
+          <p className="mt-0.5 mb-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
+            {t('r5b23.moreTools.subtitle')}
+          </p>
+        </div>
+        {activePanel ? (
+          <button
+            type="button"
+            data-testid="more-tools-back-btn"
+            onClick={() => setActivePanel(null)}
+            className="fv-btn !h-8 !text-[12px]"
+          >
+            <ArrowLeft size={13.5} />
+            <span>{t('r5b23.moreTools.title')}</span>
+          </button>
+        ) : null}
       </div>
 
+      {activePanel === 'auto_sip' ? (
+        <RecurringSipManagerPanel />
+      ) : activePanel === 'risk_backtest' ? (
+        <PortfolioRiskBacktestPanel />
+      ) : activePanel === 'calibration' ? (
+        <ValuationCalibrationPanel defaultAccordionOpen />
+      ) : activePanel === 'pro_alerts' || activePanel === 'daily_brief' ? (
+        <ProAlertsAndBriefPanels
+          initialTab={(activePanel === 'daily_brief' ? 'brief' : 'drawdown') as ProAlertsTabId}
+        />
+      ) : (
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
         {renderGroupCard('settings', 'r5b23.moreTools.groupSettings', settingsItems)}
         {renderGroupCard('import', 'r5b23.moreTools.groupImport', importItems)}
@@ -417,6 +493,7 @@ export function MoreToolsHubView(_props: ViewSlotProps) {
           </p>
         </section>
       </div>
+      )}
     </div>
   )
 }

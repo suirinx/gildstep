@@ -2,17 +2,17 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Activity,
+  ArrowDown,
   ArrowLeft,
+  ArrowUp,
   BarChart3,
   Calendar,
   ChevronDown,
   ChevronUp,
   Flame,
-  Gauge,
   Globe,
   Grid2x2,
   Landmark,
-  MessageSquare,
   Plus,
   RefreshCw,
   Sparkles,
@@ -20,18 +20,28 @@ import {
   TrendingUp
 } from 'lucide-react'
 import { EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
-import { PRICE_SCALE } from '@shared/engine/money'
+import type {
+  CategorizedIndicesBundle,
+  MarketIndexDirectoryCategory,
+  OvernightQuotesBundle
+} from '@shared/schemas/round5PreloadTypes'
 import type { CurrencyCode, Market } from '@shared/types/domain'
 import type { ViewSlotProps } from '../App'
 import { useAppStore } from '../stores/useAppStore'
 import type { GildstepMarketRadarSnapshot } from '../types/gildstepMarket'
-import { Badge, type BadgeTone } from '../components/common/Badge'
-import { MarketRadarPanel, type MarketRadarSubTab } from '../components/wavec/MarketRadarPanel'
+import { Badge } from '../components/common/Badge'
 import {
   MarketCalendarRelatedPanel,
   type CalendarDataQuality,
   type MarketCalendarEventItem
 } from '../components/wavec/MarketCalendarRelatedPanel'
+import { SquarifiedHeatmapPanel } from '../components/market/SquarifiedHeatmapPanel'
+import { XndxMonthlyMatrixPanel } from '../components/market/XndxMonthlyMatrixPanel'
+import { HotConceptsPanel } from '../components/market/HotConceptsPanel'
+import { DisclosuresDirectoryPanel } from '../components/market/DisclosuresDirectoryPanel'
+import { PredictionMarketsPanel } from '../components/market/PredictionMarketsPanel'
+import { FearGreedTrendPanel } from '../components/market/FearGreedTrendPanel'
+import { SocialSentimentPanel } from '../components/market/SocialSentimentPanel'
 
 export type MarketHomeToolId =
   | 'monthly'
@@ -42,7 +52,6 @@ export type MarketHomeToolId =
   | 'prediction'
 
 type WatchlistSortMode = 'custom' | 'desc' | 'asc'
-type FearGreedTab = 'current' | 'trend'
 
 const WATCHLIST_STORAGE_KEY = 'gildstep.marketHome.customFundWatchlist.v1'
 const DEFAULT_WATCHED_FUND_CODES = ['270042', '050025', '000055', '019449', '518880'] as const
@@ -74,9 +83,10 @@ interface CoreIndexSpec {
   symbol: string
   trendMatchers: readonly string[]
   nameEn: string
-  category: 'us' | 'cn_hk' | 'global' | 'commodity'
+  category: MarketIndexDirectoryCategory
   market: Market
   currency: CurrencyCode
+  isReferenceFuturesOnly?: boolean
 }
 
 const TOP_CORE_INDICES: readonly CoreIndexSpec[] = [
@@ -84,7 +94,7 @@ const TOP_CORE_INDICES: readonly CoreIndexSpec[] = [
     symbol: '^NDX',
     trendMatchers: ['^NDX', 'NDX', 'QQQ'],
     nameEn: 'Nasdaq-100',
-    category: 'us',
+    category: 'us_broad',
     market: 'US',
     currency: 'USD'
   },
@@ -92,7 +102,7 @@ const TOP_CORE_INDICES: readonly CoreIndexSpec[] = [
     symbol: '^GSPC',
     trendMatchers: ['^GSPC', 'SPX', 'SPY'],
     nameEn: 'S&P 500',
-    category: 'us',
+    category: 'us_broad',
     market: 'US',
     currency: 'USD'
   },
@@ -100,70 +110,28 @@ const TOP_CORE_INDICES: readonly CoreIndexSpec[] = [
     symbol: '^DJI',
     trendMatchers: ['^DJI', 'DJI', 'DIA'],
     nameEn: 'Dow Jones Industrial Average',
-    category: 'us',
+    category: 'us_broad',
     market: 'US',
     currency: 'USD'
   }
 ] as const
 
-const DIRECTORY_INDICES: readonly CoreIndexSpec[] = [
+const FALLBACK_DIRECTORY_INDICES: readonly CoreIndexSpec[] = [
   ...TOP_CORE_INDICES,
-  {
-    symbol: '^RUT',
-    trendMatchers: ['^RUT', 'IWM'],
-    nameEn: 'Russell 2000',
-    category: 'us',
-    market: 'US',
-    currency: 'USD'
-  },
-  {
-    symbol: '000300.SS',
-    trendMatchers: ['000300.SS', 'CSI300'],
-    nameEn: 'CSI 300',
-    category: 'cn_hk',
-    market: 'CN_A',
-    currency: 'CNY'
-  },
-  {
-    symbol: '^HSI',
-    trendMatchers: ['^HSI', 'HSI'],
-    nameEn: 'Hang Seng Index',
-    category: 'cn_hk',
-    market: 'HK',
-    currency: 'HKD'
-  },
-  {
-    symbol: '^HSTECH',
-    trendMatchers: ['^HSTECH', 'HSTECH'],
-    nameEn: 'Hang Seng TECH',
-    category: 'cn_hk',
-    market: 'HK',
-    currency: 'HKD'
-  },
-  {
-    symbol: '^N225',
-    trendMatchers: ['^N225', 'N225'],
-    nameEn: 'Nikkei 225',
-    category: 'global',
-    market: 'JP',
-    currency: 'JPY'
-  },
-  {
-    symbol: '^STOXX50E',
-    trendMatchers: ['^STOXX50E', 'SX5E'],
-    nameEn: 'EURO STOXX 50',
-    category: 'global',
-    market: 'US',
-    currency: 'EUR'
-  },
-  {
-    symbol: 'GLD',
-    trendMatchers: ['GLD', 'XAUUSD'],
-    nameEn: 'SPDR Gold Shares (Spot Gold ETF)',
-    category: 'commodity',
-    market: 'US',
-    currency: 'USD'
-  }
+  { symbol: '^RUT', trendMatchers: ['^RUT'], nameEn: 'Russell 2000', category: 'us_broad', market: 'US', currency: 'USD' },
+  { symbol: '^SOX', trendMatchers: ['^SOX', 'SMH'], nameEn: 'PHLX Semiconductor', category: 'us_sectors', market: 'US', currency: 'USD' },
+  { symbol: 'XLK', trendMatchers: ['XLK'], nameEn: 'Technology Select Sector SPDR', category: 'us_sectors', market: 'US', currency: 'USD' },
+  { symbol: 'SMH', trendMatchers: ['SMH'], nameEn: 'VanEck Semiconductor ETF', category: 'us_sectors', market: 'US', currency: 'USD' },
+  { symbol: 'VGT', trendMatchers: ['VGT'], nameEn: 'Vanguard Information Tech ETF', category: 'us_sectors', market: 'US', currency: 'USD' },
+  { symbol: 'NQ=F', trendMatchers: ['NQ=F'], nameEn: 'E-mini Nasdaq-100 Futures', category: 'index_futures', market: 'US', currency: 'USD', isReferenceFuturesOnly: true },
+  { symbol: 'ES=F', trendMatchers: ['ES=F'], nameEn: 'E-mini S&P 500 Futures', category: 'index_futures', market: 'US', currency: 'USD', isReferenceFuturesOnly: true },
+  { symbol: 'YM=F', trendMatchers: ['YM=F'], nameEn: 'Mini Dow Futures', category: 'index_futures', market: 'US', currency: 'USD', isReferenceFuturesOnly: true },
+  { symbol: '000300.SS', trendMatchers: ['000300.SS'], nameEn: 'CSI 300', category: 'global', market: 'CN_A', currency: 'CNY' },
+  { symbol: '^HSI', trendMatchers: ['^HSI'], nameEn: 'Hang Seng Index', category: 'global', market: 'HK', currency: 'HKD' },
+  { symbol: '^HSTECH', trendMatchers: ['^HSTECH'], nameEn: 'Hang Seng TECH', category: 'global', market: 'HK', currency: 'HKD' },
+  { symbol: '^N225', trendMatchers: ['^N225'], nameEn: 'Nikkei 225', category: 'global', market: 'JP', currency: 'JPY' },
+  { symbol: '^GDAXI', trendMatchers: ['^GDAXI'], nameEn: 'DAX 40', category: 'global', market: 'US', currency: 'EUR' },
+  { symbol: '^FTSE', trendMatchers: ['^FTSE'], nameEn: 'FTSE 100', category: 'global', market: 'US', currency: 'GBP' }
 ] as const
 
 interface FeatureCardSpec {
@@ -171,50 +139,15 @@ interface FeatureCardSpec {
   icon: typeof BarChart3
   titleKey: string
   descKey: string
-  radarTab?: MarketRadarSubTab
 }
 
 const FEATURE_CARDS: readonly FeatureCardSpec[] = [
-  {
-    id: 'monthly',
-    icon: BarChart3,
-    titleKey: 'r5b23.marketHome.featMonthly',
-    descKey: 'r5b23.marketHome.featMonthlyDesc',
-    radarTab: 'concepts_monthly'
-  },
-  {
-    id: 'heatmap',
-    icon: Grid2x2,
-    titleKey: 'r5b23.marketHome.featHeatmap',
-    descKey: 'r5b23.marketHome.featHeatmapDesc',
-    radarTab: 'overview_heatmap'
-  },
-  {
-    id: 'concepts',
-    icon: Flame,
-    titleKey: 'r5b23.marketHome.featConcepts',
-    descKey: 'r5b23.marketHome.featConceptsDesc',
-    radarTab: 'concepts_monthly'
-  },
-  {
-    id: 'calendar',
-    icon: Calendar,
-    titleKey: 'r5b23.marketHome.featCalendar',
-    descKey: 'r5b23.marketHome.featCalendarDesc'
-  },
-  {
-    id: 'disclosures',
-    icon: Landmark,
-    titleKey: 'r5b23.marketHome.featDisclosures',
-    descKey: 'r5b23.marketHome.featDisclosuresDesc',
-    radarTab: 'disclosures'
-  },
-  {
-    id: 'prediction',
-    icon: Sparkles,
-    titleKey: 'r5b23.marketHome.featPrediction',
-    descKey: 'r5b23.marketHome.featPredictionDesc'
-  }
+  { id: 'monthly', icon: BarChart3, titleKey: 'r5b23.marketHome.featMonthly', descKey: 'r5b23.marketHome.featMonthlyDesc' },
+  { id: 'heatmap', icon: Grid2x2, titleKey: 'r5b23.marketHome.featHeatmap', descKey: 'r5b23.marketHome.featHeatmapDesc' },
+  { id: 'concepts', icon: Flame, titleKey: 'r5b23.marketHome.featConcepts', descKey: 'r5b23.marketHome.featConceptsDesc' },
+  { id: 'calendar', icon: Calendar, titleKey: 'r5b23.marketHome.featCalendar', descKey: 'r5b23.marketHome.featCalendarDesc' },
+  { id: 'disclosures', icon: Landmark, titleKey: 'r5b23.marketHome.featDisclosures', descKey: 'r5b23.marketHome.featDisclosuresDesc' },
+  { id: 'prediction', icon: Sparkles, titleKey: 'r5b23.marketHome.featPrediction', descKey: 'r5b23.marketHome.featPredictionDesc' }
 ] as const
 
 function formatSignedPct(val: number | null | undefined): string {
@@ -228,8 +161,16 @@ function formatPrice(val: number | null | undefined): string {
 }
 
 export function MarketHomeView({
-  initialTool
-}: ViewSlotProps & { initialTool?: MarketHomeToolId | null }) {
+  initialTool,
+  initialDirectoryExpanded = false,
+  initialCategorizedIndices = null,
+  initialOvernightBundle = null
+}: ViewSlotProps & {
+  initialTool?: MarketHomeToolId | null
+  initialDirectoryExpanded?: boolean
+  initialCategorizedIndices?: CategorizedIndicesBundle | null
+  initialOvernightBundle?: OvernightQuotesBundle | null
+}) {
   const { t, i18n } = useTranslation('v1')
   const isZh = i18n.language.toLowerCase().startsWith('zh')
 
@@ -253,8 +194,13 @@ export function MarketHomeView({
     }
     return null
   })
-  const [directoryExpanded, setDirectoryExpanded] = useState(false)
-  const [fgTab, setFgTab] = useState<FearGreedTab>('current')
+  const [directoryExpanded, setDirectoryExpanded] = useState(initialDirectoryExpanded)
+  const [categorizedIndices, setCategorizedIndices] = useState<CategorizedIndicesBundle | null>(
+    initialCategorizedIndices
+  )
+  const [overnightBundle, setOvernightBundle] = useState<OvernightQuotesBundle | null>(
+    initialOvernightBundle
+  )
   const [watchlistCodes, setWatchlistCodes] = useState<string[]>(() => loadCustomWatchlistCodes())
   const [watchlistSort, setWatchlistSort] = useState<WatchlistSortMode>('custom')
   const [watchlistEditing, setWatchlistEditing] = useState(false)
@@ -275,45 +221,83 @@ export function MarketHomeView({
     consumePendingViewTab()
   }, [consumePendingViewTab, pendingViewTab])
 
-  const loadRadar = useCallback(async () => {
-    const bridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
-    if (!bridge || typeof bridge.getMarketRadarSnapshot !== 'function') return
+  const loadFeeds = useCallback(async () => {
+    const marketBridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
     setLoadingRadar(true)
     try {
-      const res = await bridge.getMarketRadarSnapshot({
-        sessionMode: 'current',
-        monthlyMatrixSymbol: '^NDX'
-      })
-      if (res && res.ok) {
-        setRadarSnapshot(res.data)
-      }
+      await Promise.all([
+        (async () => {
+          if (marketBridge?.getMarketRadarSnapshot) {
+            const res = await marketBridge.getMarketRadarSnapshot({
+              sessionMode: 'current',
+              monthlyMatrixSymbol: '^NDX'
+            })
+            if (res && res.ok) setRadarSnapshot(res.data)
+          }
+        })(),
+        (async () => {
+          if (r5?.fetchCategorizedIndices) {
+            const res = await r5.fetchCategorizedIndices()
+            if (res && res.ok && res.data) setCategorizedIndices(res.data)
+          }
+        })(),
+        (async () => {
+          if (r5?.fetchOvernightQuotes) {
+            const res = await r5.fetchOvernightQuotes({ symbols: ['QQQ', 'SPY', 'NVDA', 'AAPL'] })
+            if (res && res.ok && res.data) setOvernightBundle(res.data)
+          }
+        })(),
+        (async () => {
+          if (r5?.listWatchlist) {
+            const res = await r5.listWatchlist({ listKind: 'watchlist' })
+            if (res && res.ok && Array.isArray(res.data) && res.data.length > 0) {
+              const codes = res.data.map((row) => row.symbol.toUpperCase())
+              setWatchlistCodes(codes)
+              persistCustomWatchlistCodes(codes)
+            }
+          }
+        })()
+      ])
     } catch {
-      // Honest degraded fallback: leave snapshot as-is
+      // Honest degraded fallbacks
     } finally {
       setLoadingRadar(false)
     }
   }, [])
 
   const loadCalendar = useCallback(async () => {
-    const bridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
-    if (!bridge || typeof bridge.fetchPublicMarketCalendar !== 'function') {
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    const marketBridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
+    setCalendarLoading(true)
+    try {
+      if (r5?.fetchCalendarWithRelevance) {
+        const res = await r5.fetchCalendarWithRelevance({ watchlistFundCodes: watchlistCodes })
+        if (res && res.ok && res.data && typeof res.data === 'object') {
+          const d = res.data as {
+            events?: MarketCalendarEventItem[]
+            credibility?: { dataQuality?: CalendarDataQuality }
+          }
+          if (Array.isArray(d.events)) {
+            setCalendarEvents(d.events)
+            setCalendarQuality(d.credibility?.dataQuality ?? 'CONFIRMED')
+            setCalendarReason(null)
+            return
+          }
+        }
+      }
+      if (marketBridge?.fetchPublicMarketCalendar) {
+        const res = await marketBridge.fetchPublicMarketCalendar({ daysAhead: 14 })
+        if (res && res.ok) {
+          setCalendarEvents(res.data.events)
+          setCalendarQuality(res.data.dataQuality)
+          setCalendarReason(res.data.unavailableReason)
+          return
+        }
+      }
       setCalendarEvents([])
       setCalendarQuality('UNAVAILABLE')
       setCalendarReason('BRIDGE_UNAVAILABLE')
-      return
-    }
-    setCalendarLoading(true)
-    try {
-      const res = await bridge.fetchPublicMarketCalendar({ daysAhead: 14 })
-      if (res && res.ok) {
-        setCalendarEvents(res.data.events)
-        setCalendarQuality(res.data.dataQuality)
-        setCalendarReason(res.data.unavailableReason)
-      } else {
-        setCalendarEvents([])
-        setCalendarQuality('UNAVAILABLE')
-        setCalendarReason(res && !res.ok ? res.message : 'FETCH_FAILED')
-      }
     } catch {
       setCalendarEvents([])
       setCalendarQuality('UNAVAILABLE')
@@ -321,14 +305,14 @@ export function MarketHomeView({
     } finally {
       setCalendarLoading(false)
     }
-  }, [])
+  }, [watchlistCodes])
 
   useEffect(() => {
-    void loadRadar()
+    void loadFeeds()
     if (!globalMarketTrends) {
       void loadGlobalMarketTrends({ rangeDays: 365 })
     }
-  }, [globalMarketTrends, loadGlobalMarketTrends, loadRadar])
+  }, [globalMarketTrends, loadFeeds, loadGlobalMarketTrends])
 
   useEffect(() => {
     if (activeTool === 'calendar' && calendarEvents.length === 0 && !calendarLoading) {
@@ -341,21 +325,79 @@ export function MarketHomeView({
     [positions]
   )
 
+  const syncWatchlistToIpc = useCallback((nextCodes: readonly string[]) => {
+    persistCustomWatchlistCodes(nextCodes)
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!r5?.saveWatchlistOrder) return
+    const byCode = new Map(EXPANDED_QDII_FUND_CATALOG.map((c) => [c.fundCode.toUpperCase(), c]))
+    void r5.saveWatchlistOrder({
+      listKind: 'watchlist',
+      items: nextCodes.map((code, idx) => {
+        const cat = byCode.get(code.toUpperCase())
+        return {
+          symbol: code.toUpperCase(),
+          market: cat ? 'CN_OTC_FUND' : 'US',
+          displayName: cat ? cat.fundNameEn : code.toUpperCase(),
+          currency: cat ? cat.currency : 'USD',
+          sortOrder: idx
+        }
+      })
+    })
+  }, [])
+
+  const handleToggleWatchlistSymbol = useCallback(
+    (symbol: string) => {
+      const upper = symbol.trim().toUpperCase()
+      setWatchlistCodes((prev) => {
+        const next = prev.includes(upper)
+          ? prev.filter((c) => c !== upper)
+          : [...prev, upper]
+        syncWatchlistToIpc(next)
+        return next
+      })
+    },
+    [syncWatchlistToIpc]
+  )
+
+  const handleMoveWatchlist = (idx: number, delta: -1 | 1) => {
+    const nextIdx = idx + delta
+    if (nextIdx < 0 || nextIdx >= watchlistCodes.length) return
+    const copy = [...watchlistCodes]
+    const [moved] = copy.splice(idx, 1)
+    copy.splice(nextIdx, 0, moved)
+    setWatchlistCodes(copy)
+    syncWatchlistToIpc(copy)
+  }
+
+  const handleRemoveWatchlist = (code: string) => {
+    const next = watchlistCodes.filter((c) => c.toUpperCase() !== code.toUpperCase())
+    setWatchlistCodes(next)
+    syncWatchlistToIpc(next)
+  }
+
   const resolveIndexMetrics = useCallback(
     (spec: CoreIndexSpec) => {
+      const catHit = categorizedIndices?.categories[spec.category]?.find(
+        (r) => r.symbol.toUpperCase() === spec.symbol.toUpperCase()
+      )
       const radarHit = radarSnapshot?.usBenchmarks.find(
         (b) => b.symbol.toUpperCase() === spec.symbol.toUpperCase()
       )
-      const pulseHit = benchmarkPulse.find((b) =>
-        b.symbol != null &&
-        spec.trendMatchers.some((m) => b.symbol!.toUpperCase() === m.toUpperCase())
+      const pulseHit = benchmarkPulse.find(
+        (b) =>
+          b.symbol != null &&
+          spec.trendMatchers.some((m) => b.symbol!.toUpperCase() === m.toUpperCase())
       )
       const trendHit = globalMarketTrends?.indices.find((s) =>
         spec.trendMatchers.some((m) => s.symbol.toUpperCase() === m.toUpperCase())
       )
 
-      let drawdown52wPct: number | null = null
-      if (trendHit && trendHit.series.length >= 2) {
+      let drawdown52wPct: number | null =
+        catHit?.drawdownFrom52wPeakBps !== null && catHit?.drawdownFrom52wPeakBps !== undefined
+          ? catHit.drawdownFrom52wPeakBps / 100
+          : null
+
+      if (drawdown52wPct === null && trendHit && trendHit.series.length >= 2) {
         let maxVal = -Infinity
         let latestVal = 0
         for (const pt of trendHit.series) {
@@ -369,30 +411,39 @@ export function MarketHomeView({
         }
       }
 
-      const price =
-        radarHit?.price ??
-        trendHit?.latestClose ??
-        (pulseHit?.latestValueScaled !== null && pulseHit?.latestValueScaled !== undefined
-          ? pulseHit.latestValueScaled / PRICE_SCALE
-          : null)
+      const price = catHit?.price ?? radarHit?.price ?? trendHit?.latestClose ?? null
       const changePct =
-        radarHit?.changePct ??
-        trendHit?.dayChangePct ??
-        (pulseHit?.changeBps !== null && pulseHit?.changeBps !== undefined
-          ? pulseHit.changeBps / 100
-          : null)
+        catHit?.changeBps !== null && catHit?.changeBps !== undefined
+          ? catHit.changeBps / 100
+          : radarHit?.changePct ??
+            trendHit?.dayChangePct ??
+            (pulseHit?.changeBps !== null && pulseHit?.changeBps !== undefined
+              ? pulseHit.changeBps / 100
+              : null)
 
       return { price, changePct, drawdown52wPct }
     },
-    [benchmarkPulse, globalMarketTrends, radarSnapshot]
+    [benchmarkPulse, categorizedIndices, globalMarketTrends, radarSnapshot]
   )
+
+  const liveChangeBpsBySymbol = useMemo(() => {
+    const map: Record<string, number | null> = {}
+    for (const [sym, q] of Object.entries(radarSnapshot?.liveUsQuotesBySymbol ?? {})) {
+      map[sym.toUpperCase()] = q.changeBps
+    }
+    for (const q of overnightBundle?.quotes ?? []) {
+      map[q.symbol.toUpperCase()] = q.activeChangeBps
+    }
+    return map
+  }, [overnightBundle, radarSnapshot])
 
   const orderedFeatureCards = useMemo(() => {
     const pinned = uiPreferences.pinnedMarketTools ?? []
     const pinnedSet = new Set(pinned)
-    const prioritized = FEATURE_CARDS.filter((c) => pinnedSet.has(c.id))
-    const rest = FEATURE_CARDS.filter((c) => !pinnedSet.has(c.id))
-    return [...prioritized, ...rest]
+    return [
+      ...FEATURE_CARDS.filter((c) => pinnedSet.has(c.id)),
+      ...FEATURE_CARDS.filter((c) => !pinnedSet.has(c.id))
+    ]
   }, [uiPreferences.pinnedMarketTools])
 
   const watchlistItems = useMemo(() => {
@@ -400,16 +451,13 @@ export function MarketHomeView({
     const rows = watchlistCodes.map((rawCode, idx) => {
       const code = rawCode.trim().toUpperCase()
       const cat = byCode.get(code)
-      const isHeld = heldSymbolSet.has(code)
       return {
         code,
         idx,
         name: cat ? (isZh ? cat.fundNameZh : cat.fundNameEn) : code,
-        company: cat ? (isZh ? cat.fundCompanyZh : cat.fundCompanyEn) : '',
-        currency: cat?.currency ?? 'CNY',
+        currency: (cat?.currency ?? 'CNY') as CurrencyCode,
         oneYearReturnBps: cat?.defaultOneYearReturnBps ?? null,
-        ytdReturnBps: cat?.defaultYtdReturnBps ?? null,
-        isHeld
+        isHeld: heldSymbolSet.has(code)
       }
     })
     if (watchlistSort === 'desc') {
@@ -420,43 +468,38 @@ export function MarketHomeView({
     return rows
   }, [heldSymbolSet, isZh, watchlistCodes, watchlistSort])
 
-  const handleRemoveWatchlist = (code: string) => {
-    const next = watchlistCodes.filter((c) => c.toUpperCase() !== code.toUpperCase())
-    setWatchlistCodes(next)
-    persistCustomWatchlistCodes(next)
-  }
-
-  const fg = radarSnapshot?.fearGreed ?? null
-  const fgRatingTone: BadgeTone = !fg
-    ? 'neutral'
-    : fg.score >= 60
-      ? 'ok'
-      : fg.score <= 40
-        ? 'danger'
-        : 'warn'
-
-  const activeFeatureSpec = activeTool
-    ? FEATURE_CARDS.find((c) => c.id === activeTool) ?? null
-    : null
+  const primaryOvernightQuote = overnightBundle?.quotes[0] ?? null
 
   return (
     <div
       data-testid="market-home-view"
       className="fv-page-container flex flex-col gap-4 px-4 py-4 lg:px-6 2xl:px-8"
     >
-      {/* Header */}
+      {/* Header + Overnight / Extended Session Status */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1
-            className="m-0 flex items-center gap-2 text-[20px] font-semibold tracking-[-0.02em]"
+            className="m-0 flex flex-wrap items-center gap-2 text-[20px] font-semibold tracking-[-0.02em]"
             style={{ color: 'var(--ink-primary)' }}
           >
             <Globe size={18} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
             <span>{t('r5b23.marketHome.title')}</span>
+            {primaryOvernightQuote ? (
+              <Badge tone={primaryOvernightQuote.sessionState === 'OVERNIGHT' ? 'accent' : 'neutral'}>
+                <span data-testid="market-overnight-session-badge">
+                  {t(`r5b45.session.${primaryOvernightQuote.sessionState}`)}
+                </span>
+              </Badge>
+            ) : null}
           </h1>
           <p className="mt-0.5 mb-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
             {t('r5b23.marketHome.subtitle')}
           </p>
+          {primaryOvernightQuote?.degradedFromOvernight ? (
+            <div data-testid="market-overnight-degraded-note" className="mt-1 text-[11px]" style={{ color: 'var(--status-warn)' }}>
+              {t('r5b45.session.degradedNote')}
+            </div>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-2">
@@ -476,7 +519,7 @@ export function MarketHomeView({
             data-testid="market-home-refresh-btn"
             disabled={loadingRadar}
             onClick={() => {
-              void loadRadar()
+              void loadFeeds()
               void loadGlobalMarketTrends({ rangeDays: 365 })
             }}
             className="fv-btn !h-8 !text-[12px]"
@@ -487,10 +530,35 @@ export function MarketHomeView({
         </div>
       </div>
 
-      {/* Sub-view mode when user clicks any of the 6 Feature Grid tiles */}
-      {activeTool && activeFeatureSpec ? (
+      {/* Sub-view mode for all 6 dedicated Batch 4 panels */}
+      {activeTool ? (
         <section data-testid={`market-home-tool-${activeTool}`} className="flex flex-col gap-3">
-          {activeTool === 'calendar' ? (
+          {activeTool === 'monthly' ? (
+            <XndxMonthlyMatrixPanel />
+          ) : activeTool === 'heatmap' ? (
+            <SquarifiedHeatmapPanel
+              onSelectSymbol={(target) =>
+                openInstrumentDossier({
+                  symbol: target.symbol,
+                  market: target.market,
+                  currency: target.currency
+                })
+              }
+            />
+          ) : activeTool === 'concepts' ? (
+            <HotConceptsPanel
+              liveChangeBpsBySymbol={liveChangeBpsBySymbol}
+              watchedSymbols={watchlistCodes}
+              onToggleWatchlist={(sym) => handleToggleWatchlistSymbol(sym)}
+              onSelectSymbol={(target) =>
+                openInstrumentDossier({
+                  symbol: target.symbol,
+                  market: target.market,
+                  currency: target.currency
+                })
+              }
+            />
+          ) : activeTool === 'calendar' ? (
             <MarketCalendarRelatedPanel
               events={calendarEvents}
               directSymbols={positions.map((p) => p.asset.symbol)}
@@ -508,41 +576,15 @@ export function MarketHomeView({
               unavailableReason={calendarReason}
               onRetry={() => void loadCalendar()}
             />
-          ) : activeTool === 'prediction' ? (
-            <div
-              data-testid="market-prediction-slot"
-              className="fv-panel flex flex-col gap-2.5 p-5"
-            >
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Sparkles size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-                  <h2 className="m-0 text-[15px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    {t('r5b23.marketHome.predictionSlotTitle')}
-                  </h2>
-                </div>
-                <Badge tone="neutral">{t('r5b23.marketHome.predictionSlotBadge')}</Badge>
-              </div>
-              <p className="m-0 text-[12.5px] leading-[1.6]" style={{ color: 'var(--ink-secondary)' }}>
-                {t('r5b23.marketHome.predictionSlotDesc')}
-              </p>
-            </div>
+          ) : activeTool === 'disclosures' ? (
+            <DisclosuresDirectoryPanel />
           ) : (
-            <MarketRadarPanel
-              initialSubTab={activeFeatureSpec.radarTab ?? 'overview_heatmap'}
-              initialSnapshot={radarSnapshot}
-              onOpenSymbolKline={(target) => {
-                openInstrumentDossier({
-                  symbol: target.symbol,
-                  market: target.market,
-                  currency: target.currency
-                })
-              }}
-            />
+            <PredictionMarketsPanel />
           )}
         </section>
       ) : (
         <>
-          {/* Section 1: Top 3 US Core Index Cards + Expandable Directory */}
+          {/* Section 1: Top 3 US Core Index Cards + 4-Category Market Indices Directory */}
           <section data-testid="market-home-indices" className="flex flex-col gap-2.5">
             <div className="flex items-center justify-between gap-2">
               <h2 className="m-0 text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
@@ -575,7 +617,6 @@ export function MarketHomeView({
                       : metrics.changePct < 0
                         ? 'var(--pnl-down)'
                         : 'var(--ink-primary)'
-
                 return (
                   <button
                     key={spec.symbol}
@@ -623,24 +664,42 @@ export function MarketHomeView({
                 data-testid="market-index-directory"
                 className="fv-panel grid grid-cols-1 gap-3 p-3.5 md:grid-cols-2 lg:grid-cols-4"
               >
-                {(
-                  [
-                    { key: 'us', labelKey: 'r5b23.marketHome.dirUs' },
-                    { key: 'cn_hk', labelKey: 'r5b23.marketHome.dirCnHk' },
-                    { key: 'global', labelKey: 'r5b23.marketHome.dirGlobal' },
-                    { key: 'commodity', labelKey: 'r5b23.marketHome.dirCommodity' }
-                  ] as const
-                ).map((group) => (
-                  <div key={group.key} className="flex flex-col gap-1.5">
-                    <div
-                      className="text-[11px] font-semibold uppercase tracking-[0.03em]"
-                      style={{ color: 'var(--ink-muted)' }}
-                    >
-                      {t(group.labelKey)}
-                    </div>
-                    {DIRECTORY_INDICES.filter((d) => d.category === group.key).map((idxItem) => {
-                      const m = resolveIndexMetrics(idxItem)
-                      return (
+                {(['us_broad', 'us_sectors', 'index_futures', 'global'] as const).map((catKey) => {
+                  const liveRows = categorizedIndices?.categories[catKey]
+                  const rows = liveRows && liveRows.length > 0
+                    ? liveRows.map((r) => ({
+                        symbol: r.symbol,
+                        name: isZh ? r.nameZh : r.nameEn,
+                        changePct: r.changeBps !== null ? r.changeBps / 100 : null,
+                        drawdownPct: r.drawdownFrom52wPeakBps !== null ? r.drawdownFrom52wPeakBps / 100 : null,
+                        currency: r.currency,
+                        market: (r.currency === 'CNY' ? 'CN_A' : r.currency === 'HKD' ? 'HK' : r.currency === 'JPY' ? 'JP' : 'US') as Market,
+                        isFutures: r.isReferenceFuturesOnly
+                      }))
+                    : FALLBACK_DIRECTORY_INDICES.filter((d) => d.category === catKey).map((d) => {
+                        const m = resolveIndexMetrics(d)
+                        return {
+                          symbol: d.symbol,
+                          name: d.nameEn,
+                          changePct: m.changePct,
+                          drawdownPct: m.drawdown52wPct,
+                          currency: d.currency,
+                          market: d.market,
+                          isFutures: Boolean(d.isReferenceFuturesOnly)
+                        }
+                      })
+
+                  return (
+                    <div key={catKey} data-testid={`market-index-dir-${catKey}`} className="flex flex-col gap-1.5">
+                      <div className="text-[11px] font-semibold uppercase tracking-[0.03em]" style={{ color: 'var(--ink-muted)' }}>
+                        {t(`r5b45.indices.${catKey}`)}
+                      </div>
+                      {catKey === 'index_futures' ? (
+                        <div className="text-[10px]" style={{ color: 'var(--status-warn)' }}>
+                          {t('r5b45.indices.futuresDisclaimer')}
+                        </div>
+                      ) : null}
+                      {rows.map((idxItem) => (
                         <button
                           key={idxItem.symbol}
                           type="button"
@@ -657,29 +716,36 @@ export function MarketHomeView({
                             borderColor: 'var(--border-hairline)'
                           }}
                         >
-                          <span className="truncate font-medium" style={{ color: 'var(--ink-primary)' }}>
-                            {idxItem.nameEn}
-                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate font-medium" style={{ color: 'var(--ink-primary)' }}>
+                              {idxItem.name}
+                            </div>
+                            {idxItem.drawdownPct !== null ? (
+                              <div className="font-mono text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                                52W: {idxItem.drawdownPct.toFixed(1)}%
+                              </div>
+                            ) : null}
+                          </div>
                           <span
                             className="shrink-0 font-mono text-[11.5px] tabular-nums"
                             style={{
                               color:
-                                m.changePct === null
+                                idxItem.changePct === null
                                   ? 'var(--ink-muted)'
-                                  : m.changePct > 0
+                                  : idxItem.changePct > 0
                                     ? 'var(--pnl-up)'
-                                    : m.changePct < 0
+                                    : idxItem.changePct < 0
                                       ? 'var(--pnl-down)'
                                       : 'var(--ink-secondary)'
                             }}
                           >
-                            {formatSignedPct(m.changePct)}
+                            {formatSignedPct(idxItem.changePct)}
                           </span>
                         </button>
-                      )
-                    })}
-                  </div>
-                ))}
+                      ))}
+                    </div>
+                  )
+                })}
               </div>
             ) : null}
           </section>
@@ -724,104 +790,17 @@ export function MarketHomeView({
             </div>
           </section>
 
-          {/* Section 3: CNN Fear & Greed (Current | 1Y Trend) + Social Channel Sentiment */}
+          {/* Section 3: Live CNN Fear & Greed (Current | 1Y Trend) + Social Sentiment & US Leaderboard */}
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-            {/* Fear & Greed */}
-            <section data-testid="market-fear-greed-card" className="fv-panel flex flex-col gap-3 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Gauge size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-                  <h2 className="m-0 text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    {t('r5b23.marketHome.fearGreedTitle')}
-                  </h2>
-                </div>
-                <div className="fv-segmented">
-                  <button
-                    type="button"
-                    data-testid="market-fg-tab-current"
-                    data-active={fgTab === 'current' ? 'true' : 'false'}
-                    onClick={() => setFgTab('current')}
-                    className="fv-segmented-btn !h-6 !px-2.5 !text-[11px]"
-                  >
-                    {t('r5b23.marketHome.fgCurrent')}
-                  </button>
-                  <button
-                    type="button"
-                    data-testid="market-fg-tab-trend"
-                    data-active={fgTab === 'trend' ? 'true' : 'false'}
-                    onClick={() => setFgTab('trend')}
-                    className="fv-segmented-btn !h-6 !px-2.5 !text-[11px]"
-                  >
-                    {t('r5b23.marketHome.fgTrend')}
-                  </button>
-                </div>
-              </div>
-
-              {fgTab === 'current' ? (
-                fg && fg.isAvailable !== false && fg.score >= 0 ? (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-baseline gap-3">
-                      <span
-                        className="font-mono text-[28px] font-semibold tabular-nums"
-                        style={{ color: 'var(--ink-primary)' }}
-                      >
-                        {Math.round(fg.score)}
-                      </span>
-                      <Badge tone={fgRatingTone}>{isZh ? fg.labelZh : fg.labelEn}</Badge>
-                    </div>
-                    <div
-                      className="h-2 w-full overflow-hidden rounded-full"
-                      style={{ backgroundColor: 'var(--bg-subtle)' }}
-                    >
-                      <div
-                        className="h-full rounded-full"
-                        style={{
-                          width: `${Math.max(0, Math.min(100, fg.score))}%`,
-                          backgroundColor: 'var(--accent)'
-                        }}
-                      />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                    {t('r5b23.marketHome.fgUnavailable')}
-                  </div>
-                )
-              ) : (
-                <div data-testid="market-fg-trend-panel" className="text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                  {t('r5b23.marketHome.fgTrendEmpty')}
-                </div>
-              )}
-            </section>
-
-            {/* Social Channel Sentiment + US Sentiment Leaderboard */}
-            <section data-testid="market-social-sentiment-card" className="fv-panel flex flex-col gap-2.5 p-4">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <MessageSquare size={15} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-                  <h2 className="m-0 text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    {t('r5b23.marketHome.socialTitle')}
-                  </h2>
-                </div>
-                <Badge tone="neutral">{t('r5b23.marketHome.predictionSlotBadge')}</Badge>
-              </div>
-              <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                {t('r5b23.marketHome.socialSubtitle')}
-              </p>
-              <div
-                className="rounded-[8px] border border-dashed px-3 py-3 text-[12px]"
-                style={{
-                  backgroundColor: 'var(--bg-subtle)',
-                  borderColor: 'var(--border-hairline)',
-                  color: 'var(--ink-secondary)'
-                }}
-              >
-                {t('r5b23.marketHome.socialUnavailable')}
-              </div>
-            </section>
+            <div data-testid="market-fear-greed-card">
+              <FearGreedTrendPanel />
+            </div>
+            <div data-testid="market-social-sentiment-card">
+              <SocialSentimentPanel />
+            </div>
           </div>
 
-          {/* Section 4: Custom Fund Watchlist */}
+          {/* Section 4: Custom Fund Watchlist (IPC + LocalStorage Synced w/ Reorder) */}
           <section data-testid="market-custom-watchlist" className="fv-panel flex flex-col gap-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -919,7 +898,7 @@ export function MarketHomeView({
                         ) : null}
                       </button>
 
-                      <div className="flex items-center gap-3 font-mono tabular-nums">
+                      <div className="flex items-center gap-2 font-mono tabular-nums">
                         <span
                           className="text-[12.5px] font-semibold"
                           style={{
@@ -936,15 +915,33 @@ export function MarketHomeView({
                           {formatSignedPct(retPct)}
                         </span>
                         {watchlistEditing ? (
-                          <button
-                            type="button"
-                            onClick={() => handleRemoveWatchlist(item.code)}
-                            aria-label={t('r5b23.marketHome.watchlistRemove')}
-                            className="fv-icon-btn !h-6 !w-6"
-                            style={{ color: 'var(--status-danger)' }}
-                          >
-                            <Trash2 size={12.5} />
-                          </button>
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              disabled={item.idx === 0}
+                              onClick={() => handleMoveWatchlist(item.idx, -1)}
+                              className="fv-icon-btn !h-6 !w-6"
+                            >
+                              <ArrowUp size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={item.idx === watchlistCodes.length - 1}
+                              onClick={() => handleMoveWatchlist(item.idx, 1)}
+                              className="fv-icon-btn !h-6 !w-6"
+                            >
+                              <ArrowDown size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveWatchlist(item.code)}
+                              aria-label={t('r5b23.marketHome.watchlistRemove')}
+                              className="fv-icon-btn !h-6 !w-6"
+                              style={{ color: 'var(--status-danger)' }}
+                            >
+                              <Trash2 size={12.5} />
+                            </button>
+                          </div>
                         ) : (
                           <button
                             type="button"

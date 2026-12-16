@@ -12,6 +12,7 @@ import {
   ShieldAlert
 } from 'lucide-react'
 import { fromScaledPrice } from '@shared/engine/money'
+import type { OvernightQuotesBundle } from '@shared/schemas/round5PreloadTypes'
 import type { CurrencyCode } from '@shared/types/domain'
 import { formatMoney } from '../../i18n'
 import { Badge, type BadgeTone } from '../common/Badge'
@@ -88,6 +89,8 @@ export interface QdiiReferenceBannerProps {
   hotQdiiEstimates?: readonly QdiiReferenceEstimate[]
   defaultHotListOpen?: boolean
   defaultBiasCalibration?: boolean
+  /** Round 5 Batch 4: Live US extended/overnight quotes bundle for explicit session badges */
+  overnightQuotes?: OvernightQuotesBundle | null
 }
 
 function formatBpsPct(bps: number, showSign = true): string {
@@ -154,7 +157,8 @@ export function QdiiReferenceBanner({
   defaultDeviationOpen = false,
   hotQdiiEstimates = [],
   defaultHotListOpen = false,
-  defaultBiasCalibration = false
+  defaultBiasCalibration = false,
+  overnightQuotes = null
 }: QdiiReferenceBannerProps) {
   const { t, i18n } = useTranslation('v1')
   const isEn = i18n.language === 'en'
@@ -289,6 +293,15 @@ export function QdiiReferenceBanner({
           <Badge tone="warn">
             {t('v1:wavec.qdii.referenceOnlyBadge', { defaultValue: 'Reference Only' })}
           </Badge>
+          {overnightQuotes?.quotes[0] ? (
+            <Badge
+              tone={overnightQuotes.quotes[0].sessionState === 'OVERNIGHT' ? 'accent' : 'neutral'}
+            >
+              <span data-testid="qdii-overnight-session-badge">
+                {t(`v1:r5b45.session.${overnightQuotes.quotes[0].sessionState}`)}
+              </span>
+            </Badge>
+          ) : null}
         </div>
 
         <div className="flex items-center gap-2">
@@ -312,6 +325,20 @@ export function QdiiReferenceBanner({
           </button>
         </div>
       </div>
+
+      {overnightQuotes?.quotes[0]?.degradedFromOvernight ? (
+        <div
+          data-testid="qdii-overnight-degraded-note"
+          className="rounded-[6px] border px-3 py-1.5 text-[11px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)',
+            color: 'var(--status-warn)'
+          }}
+        >
+          {t('v1:r5b45.session.degradedNote')}
+        </div>
+      ) : null}
 
       {!enabled ? (
         <p

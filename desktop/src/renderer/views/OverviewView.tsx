@@ -66,6 +66,7 @@ import { TodayFocusPanel } from '../components/overview/TodayFocusPanel'
 import { ReturnCalendarPanel } from '../components/v194/ReturnCalendarPanel'
 import { RiskExposureBar } from '../components/v7/RiskExposureBar'
 import { DEFAULT_OVERVIEW_MODULE_ORDER } from '../stores/slices/sharedTypes'
+import type { OvernightQuotesBundle } from '@shared/schemas/round5PreloadTypes'
 import { isSecurityBlocked, useAppStore } from '../stores/useAppStore'
 
 const AttributionAndBucketsSection = lazy(() =>
@@ -1483,6 +1484,27 @@ export function OverviewView({
   const [valuationMarketFilter, setValuationMarketFilter] = useState<
     'all' | 'qdii' | 'us_direct' | 'other'
   >('all')
+  const [overnightQuotes, setOvernightQuotes] = useState<OvernightQuotesBundle | null>(null)
+
+  useEffect(() => {
+    if (isSecurityBlocked(security)) return
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!r5?.fetchOvernightQuotes) return
+    let cancelled = false
+    void r5
+      .fetchOvernightQuotes({ symbols: ['QQQ', 'SPY'] })
+      .then((res) => {
+        if (!cancelled && res && res.ok && res.data) {
+          setOvernightQuotes(res.data)
+        }
+      })
+      .catch(() => {
+        // Honest fallback: keep null
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [security])
 
   const valuationPreviewRows = useMemo(() => {
     return positions
@@ -1550,9 +1572,11 @@ export function OverviewView({
               {t('v1:r5b23.overviewR5.valuationHeroTitle')}
             </span>
             <Badge tone={valuationCoverage.covered > 0 ? 'accent' : 'neutral'}>
-              {valuationCoverage.covered > 0
-                ? t('v1:r5b23.overviewR5.sessionLive')
-                : t('v1:r5b23.overviewR5.sessionPending')}
+              {overnightQuotes?.quotes[0]
+                ? t(`v1:r5b45.session.${overnightQuotes.quotes[0].sessionState}`)
+                : valuationCoverage.covered > 0
+                  ? t('v1:r5b23.overviewR5.sessionLive')
+                  : t('v1:r5b23.overviewR5.sessionPending')}
             </Badge>
             <span className="text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
               {t('v1:r5b23.overviewR5.coverageLabel', {

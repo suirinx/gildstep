@@ -113,6 +113,16 @@ export interface GsbackupHeader {
   saltBase64: string
   ivBase64: string
   createdAt: string
+  profile?: 'real' | 'demo'
+}
+
+export function isPortableGsbackupHeader(header: Record<string, unknown>): boolean {
+  return (
+    header.magic === 'GSBACKUP' &&
+    header.version === 1 &&
+    header.kdf === 'scrypt' &&
+    header.cipher === 'aes-256-gcm'
+  )
 }
 
 export interface EpochRecipientWrap {

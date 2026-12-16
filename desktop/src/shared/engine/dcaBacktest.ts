@@ -1,7 +1,7 @@
 // Pure deterministic Fixed-Scale DCA Historical Backtest Simulator for Gildstep v1.0.0.
-// Supports initial lump sum + weekly / biweekly / monthly installments across 1/2/3/5/10Y windows,
-// optional cross-currency FX conversion, exact BigInt share accumulation, XIRR annualized return,
-// and maximum drawdown calculation.
+// Supports optional initial lump sum + DAILY_TRADING_DAY / weekly / biweekly / monthly installments
+// across 1/2/3/5/10Y windows, strict historical cross-currency FX conversion (ZERO silent FX fallback),
+// exact BigInt share accumulation, XIRR annualized return, and maximum drawdown calculation.
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
 import type { CurrencyCode } from '../types/domain'
@@ -18,34 +18,46 @@ import {
 } from './money'
 import { addDaysIso } from './obligations'
 import { computeXirr, type XirrCashflow } from './returns'
+import type { DataQualityLevel } from './dataCredibility'
 
-export type DcaBacktestFrequency = 'weekly' | 'biweekly' | 'monthly'
+export type DcaBacktestFrequency =
+  | 'daily_trading_day'
+  | 'DAILY_TRADING_DAY'
+  | 'weekly'
+  | 'biweekly'
+  | 'monthly'
 export type DcaBacktestWindowYears = 1 | 2 | 3 | 5 | 10
 export type DcaBenchmarkPresetId = 'nasdaq100' | 'sp500' | 'csi300' | 'hstech' | 'gold'
+
+export type DcaBacktestStatus =
+  | 'ok'
+  | 'missing_price_series'
+  | 'insufficient_price_points'
+  | 'missing_historical_fx'
 
 export interface DcaHistoricalPricePoint {
   /** ISO date YYYY-MM-DD */
   date: string
   /** Price per unit scaled by PRICE_SCALE (1e6). */
   priceScaled: number
-  /** Optional FX rate (baseCurrency per 1 asset currency) scaled by FX_SCALE (1e6). Defaults to FX_SCALE. */
-  fxToBaseMicros?: number
+  /** Required when `currency !== baseCurrency`: historical FX rate (baseCurrency per 1 asset currency) scaled by FX_SCALE (1e6). */
+  fxToBaseMicros?: number | null
 }
 
 export interface DcaBacktestInput {
-  /** Initial lump-sum investment in asset currency minor units (>= 0). */
-  initialLumpSumMinor: number
+  /** Optional initial lump-sum investment in asset currency minor units (>= 0, defaults to 0). */
+  initialLumpSumMinor?: number
   /** Recurring installment amount in asset currency minor units (>= 0). */
   periodicAmountMinor: number
   frequency: DcaBacktestFrequency
   windowYears: DcaBacktestWindowYears
   currency: CurrencyCode
   baseCurrency: CurrencyCode
-  /** Historical chronological price points; when omitted, uses deterministic representative sample series. */
+  /** Real historical chronological price points. NEVER fabricated automatically when omitted/empty! */
   priceSeries?: readonly DcaHistoricalPricePoint[]
-  /** Representative sample preset when priceSeries is omitted. */
+  /** Optional preset label metadata (never triggers synthetic waveform generation). */
   presetId?: DcaBenchmarkPresetId
-  /** Optional anchor end date YYYY-MM-DD when generating sample series. */
+  /** Optional anchor end date YYYY-MM-DD for empty-result metadata. */
   asOfDate?: string
 }
 
@@ -59,6 +71,12 @@ export interface DcaCurvePoint {
 }
 
 export interface DcaBacktestResult {
+  status: DcaBacktestStatus
+  dataQuality: DataQualityLevel
+  errorCode: string | null
+  errorMessageZh: string | null
+  errorMessageEn: string | null
+  missingFxDates: string[]
   currency: CurrencyCode
   baseCurrency: CurrencyCode
   frequency: DcaBacktestFrequency
@@ -95,8 +113,8 @@ const PRESET_PARAMS: Readonly<
 }
 
 /**
- * Generates a deterministic weekly representative benchmark series when live historical bars
- * have not yet been fetched. Always clearly marked `isHistoricalSample: true` in results.
+ * @deprecated Test-fixture helper only. NEVER called by `runDcaBacktest` — production DCA backtests
+ * must strictly supply real historical bars + real historical FX rates.
  */
 export function buildRepresentativeDcaSeries(
   presetId: DcaBenchmarkPresetId,
@@ -127,7 +145,12 @@ export function buildRepresentativeDcaSeries(
   return points
 }
 
+function isDailyTradingFrequency(frequency: DcaBacktestFrequency): boolean {
+  return frequency === 'daily_trading_day' || frequency === 'DAILY_TRADING_DAY'
+}
+
 function advanceInstallmentDate(isoDate: string, frequency: DcaBacktestFrequency): string {
+  if (isDailyTradingFrequency(frequency)) return addDaysIso(isoDate, 1)
   if (frequency === 'weekly') return addDaysIso(isoDate, 7)
   if (frequency === 'biweekly') return addDaysIso(isoDate, 14)
   // Monthly: advance calendar month cleanly, clamping day to last day of target month
@@ -135,7 +158,7 @@ function advanceInstallmentDate(isoDate: string, frequency: DcaBacktestFrequency
   const year = Number.parseInt(yStr, 10)
   const month = Number.parseInt(mStr, 10)
   const day = Number.parseInt(dStr, 10)
-  const nextMonthZero = month // current is 1-based, so month === next 0-based month
+  const nextMonthZero = month
   const nextYear = year + Math.floor(nextMonthZero / 12)
   const targetMonth1Based = (nextMonthZero % 12) + 1
   const maxDayInMonth = new Date(Date.UTC(nextYear, targetMonth1Based, 0)).getUTCDate()
@@ -172,64 +195,95 @@ function computePositionValueNativeMinor(
   return toSafeNumber(valBig, 'dca.positionValueNativeMinor')
 }
 
+function buildFailureResult(
+  input: DcaBacktestInput,
+  status: Exclude<DcaBacktestStatus, 'ok'>,
+  errorCode: string,
+  errorMessageZh: string,
+  errorMessageEn: string,
+  missingFxDates: string[] = []
+): DcaBacktestResult {
+  const emptyDate = input.asOfDate ?? ''
+  return {
+    status,
+    dataQuality: 'UNAVAILABLE',
+    errorCode,
+    errorMessageZh,
+    errorMessageEn,
+    missingFxDates,
+    currency: input.currency,
+    baseCurrency: input.baseCurrency,
+    frequency: input.frequency,
+    windowYears: input.windowYears,
+    startDate: emptyDate,
+    endDate: emptyDate,
+    installmentCount: 0,
+    totalInvestedBaseMinor: 0,
+    endingValueBaseMinor: 0,
+    totalProfitBaseMinor: 0,
+    simpleReturnBps: 0,
+    simpleReturnPct: 0,
+    xirrAnnualizedBps: null,
+    xirrAnnualizedPct: null,
+    maxDrawdownBps: 0,
+    maxDrawdownPct: 0,
+    isHistoricalSample: false,
+    curve: []
+  }
+}
+
 /**
- * Runs a pure fixed-scale Dollar-Cost Averaging (DCA) historical backtest.
- * Computes exact shares acquired per installment, cross-currency FX conversion into `baseCurrency`,
- * cumulative invested capital, ending portfolio value, simple return %, XIRR annualized %,
- * and peak-to-trough max drawdown % (measured on TWR wealth index so new contributions never hide drawdowns).
+ * Runs a pure fixed-scale Dollar-Cost Averaging (DCA) historical backtest strictly from real prices.
+ *
+ * Truthfulness guarantees:
+ * - NEVER synthesizes fake sin/cos waveforms when `priceSeries` is missing or empty.
+ * - NEVER silently falls back to `FX_SCALE` (1.0) on cross-currency (`currency !== baseCurrency`) points
+ *   lacking a real positive `fxToBaseMicros`; returns explicit `status: 'missing_historical_fx'` instead.
+ * - Supports optional `initialLumpSumMinor` (defaults to `0`) and `DAILY_TRADING_DAY` cadence
+ *   (executes on every real trading day bar present in `priceSeries`).
  */
 export function runDcaBacktest(input: DcaBacktestInput): DcaBacktestResult {
-  const initialLumpSumMinor = Math.max(0, Math.trunc(input.initialLumpSumMinor))
+  const initialLumpSumMinor = Math.max(0, Math.trunc(input.initialLumpSumMinor ?? 0))
   const periodicAmountMinor = Math.max(0, Math.trunc(input.periodicAmountMinor))
-  const isHistoricalSample = !input.priceSeries || input.priceSeries.length === 0
+  const isCrossCurrency = input.currency !== input.baseCurrency
 
-  const rawSeries = isHistoricalSample
-    ? buildRepresentativeDcaSeries(
-        input.presetId ?? 'sp500',
-        input.windowYears,
-        input.asOfDate ?? '2026-03-15',
-        input.currency === input.baseCurrency
-      )
-    : [...input.priceSeries!]
+  if (!input.priceSeries || input.priceSeries.length === 0) {
+    return buildFailureResult(
+      input,
+      'missing_price_series',
+      'MISSING_HISTORICAL_PRICES',
+      '缺少真实历史行情序列，已拒绝生成合成价格曲线，请先拉取历史行情后重试。',
+      'Real historical price series is unavailable; refusing synthetic waveform fallback. Fetch historical bars and retry.'
+    )
+  }
 
   // Filter valid positive points and sort chronologically (deduplicating same date)
-  const dedup = new Map<string, DcaHistoricalPricePoint>()
-  for (const pt of rawSeries) {
+  const dedup = new Map<string, { date: string; priceScaled: number; fxToBaseMicros: number | null }>()
+  for (const pt of input.priceSeries) {
     if (!pt || typeof pt.date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(pt.date)) continue
     if (!Number.isSafeInteger(pt.priceScaled) || pt.priceScaled <= 0) continue
+    const validFx =
+      typeof pt.fxToBaseMicros === 'number' &&
+      Number.isSafeInteger(pt.fxToBaseMicros) &&
+      pt.fxToBaseMicros > 0
+        ? pt.fxToBaseMicros
+        : null
     dedup.set(pt.date, {
       date: pt.date,
       priceScaled: pt.priceScaled,
-      fxToBaseMicros:
-        pt.fxToBaseMicros && Number.isSafeInteger(pt.fxToBaseMicros) && pt.fxToBaseMicros > 0
-          ? pt.fxToBaseMicros
-          : FX_SCALE
+      fxToBaseMicros: isCrossCurrency ? validFx : FX_SCALE
     })
   }
-  const allSorted = Array.from(dedup.values()).sort((a, b) => a.date.localeCompare(b.date))
 
-  if (allSorted.length === 0) {
-    const emptyDate = input.asOfDate ?? '2026-03-15'
-    return {
-      currency: input.currency,
-      baseCurrency: input.baseCurrency,
-      frequency: input.frequency,
-      windowYears: input.windowYears,
-      startDate: emptyDate,
-      endDate: emptyDate,
-      installmentCount: 0,
-      totalInvestedBaseMinor: 0,
-      endingValueBaseMinor: 0,
-      totalProfitBaseMinor: 0,
-      simpleReturnBps: 0,
-      simpleReturnPct: 0,
-      xirrAnnualizedBps: null,
-      xirrAnnualizedPct: null,
-      maxDrawdownBps: 0,
-      maxDrawdownPct: 0,
-      isHistoricalSample,
-      curve: []
-    }
+  const allSorted = Array.from(dedup.values()).sort((a, b) => a.date.localeCompare(b.date))
+  if (allSorted.length < 2) {
+    return buildFailureResult(
+      input,
+      'insufficient_price_points',
+      'INSUFFICIENT_HISTORICAL_PRICES',
+      '有效历史行情点不足（至少需要 2 个交易日收盘价）才能计算定投回测。',
+      'Insufficient historical price points (at least 2 valid trading days required for DCA backtest).'
+    )
   }
 
   // Restrict to requested windowYears ending at latest available point
@@ -238,6 +292,23 @@ export function runDcaBacktest(input: DcaBacktestInput): DcaBacktestResult {
   const inWindow = allSorted.filter((pt) => pt.date >= windowCutoff)
   const series = inWindow.length >= 2 ? inWindow : allSorted
 
+  // Strict cross-currency FX gate: NEVER silently substitute 1.0 (FX_SCALE) when FX is missing!
+  if (isCrossCurrency) {
+    const missingFxDates = series
+      .filter((pt) => pt.fxToBaseMicros === null)
+      .map((pt) => pt.date)
+    if (missingFxDates.length > 0) {
+      return buildFailureResult(
+        input,
+        'missing_historical_fx',
+        'MISSING_HISTORICAL_FX',
+        `缺少 ${missingFxDates.length} 个交易日的 ${input.currency}/${input.baseCurrency} 历史汇率（如 ${missingFxDates[0]}），已拒绝静默使用 1:1 汇率兜底。`,
+        `Missing ${input.currency}/${input.baseCurrency} historical FX rates on ${missingFxDates.length} trading date(s) (e.g. ${missingFxDates[0]}); refusing silent 1:1 FX fallback.`,
+        missingFxDates
+      )
+    }
+  }
+
   const startDate = series[0].date
   const endDate = series[series.length - 1].date
 
@@ -245,6 +316,7 @@ export function runDcaBacktest(input: DcaBacktestInput): DcaBacktestResult {
   let totalInvestedBaseBig = 0n
   let installmentCount = 0
   let nextInstallmentDate = startDate
+  const isDailyCadence = isDailyTradingFrequency(input.frequency)
   const xirrCashflows: XirrCashflow[] = []
   const curve: DcaCurvePoint[] = []
 
@@ -254,27 +326,31 @@ export function runDcaBacktest(input: DcaBacktestInput): DcaBacktestResult {
 
   for (let i = 0; i < series.length; i += 1) {
     const pt = series[i]
-    const fxMicros = input.currency === input.baseCurrency ? FX_SCALE : (pt.fxToBaseMicros ?? FX_SCALE)
+    const fxMicros = isCrossCurrency ? pt.fxToBaseMicros! : FX_SCALE
 
     let contributedNativeMinor = 0
     if (i === 0 && initialLumpSumMinor > 0) {
       contributedNativeMinor += initialLumpSumMinor
     }
-    if (periodicAmountMinor > 0 && pt.date >= nextInstallmentDate) {
-      contributedNativeMinor += periodicAmountMinor
-      installmentCount += 1
-      while (nextInstallmentDate <= pt.date) {
-        nextInstallmentDate = advanceInstallmentDate(nextInstallmentDate, input.frequency)
+    if (periodicAmountMinor > 0) {
+      if (isDailyCadence) {
+        contributedNativeMinor += periodicAmountMinor
+        installmentCount += 1
+      } else if (pt.date >= nextInstallmentDate) {
+        contributedNativeMinor += periodicAmountMinor
+        installmentCount += 1
+        while (nextInstallmentDate <= pt.date) {
+          nextInstallmentDate = advanceInstallmentDate(nextInstallmentDate, input.frequency)
+        }
       }
     }
 
     if (contributedNativeMinor > 0) {
       const addedShares = computeShareDeltaScaled(contributedNativeMinor, pt.priceScaled, input.currency)
       sharesScaled += addedShares
-      const contributedBaseMinor =
-        input.currency === input.baseCurrency
-          ? contributedNativeMinor
-          : convertMinorCurrency(contributedNativeMinor, input.currency, input.baseCurrency, fxMicros)
+      const contributedBaseMinor = isCrossCurrency
+        ? convertMinorCurrency(contributedNativeMinor, input.currency, input.baseCurrency, fxMicros)
+        : contributedNativeMinor
       totalInvestedBaseBig += BigInt(contributedBaseMinor)
       xirrCashflows.push({
         date: pt.date,
@@ -283,10 +359,9 @@ export function runDcaBacktest(input: DcaBacktestInput): DcaBacktestResult {
     }
 
     const valNative = computePositionValueNativeMinor(sharesScaled, pt.priceScaled, input.currency)
-    const valBase =
-      input.currency === input.baseCurrency
-        ? valNative
-        : convertMinorCurrency(valNative, input.currency, input.baseCurrency, fxMicros)
+    const valBase = isCrossCurrency
+      ? convertMinorCurrency(valNative, input.currency, input.baseCurrency, fxMicros)
+      : valNative
 
     const unitBaseScaled = BigInt(pt.priceScaled) * BigInt(fxMicros)
     if (unitBaseScaled > peakUnitBaseScaled) {
@@ -345,6 +420,12 @@ export function runDcaBacktest(input: DcaBacktestInput): DcaBacktestResult {
       : null
 
   return {
+    status: 'ok',
+    dataQuality: 'CONFIRMED',
+    errorCode: null,
+    errorMessageZh: null,
+    errorMessageEn: null,
+    missingFxDates: [],
     currency: input.currency,
     baseCurrency: input.baseCurrency,
     frequency: input.frequency,
@@ -361,7 +442,7 @@ export function runDcaBacktest(input: DcaBacktestInput): DcaBacktestResult {
     xirrAnnualizedPct: xirrAnnualizedBps !== null ? Math.round(xirrAnnualizedBps) / 100 : null,
     maxDrawdownBps,
     maxDrawdownPct: Math.round(maxDrawdownBps) / 100,
-    isHistoricalSample,
+    isHistoricalSample: false,
     curve
   }
 }

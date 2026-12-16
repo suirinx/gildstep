@@ -412,10 +412,13 @@ CREATE TABLE IF NOT EXISTS dca_plans (
   currency TEXT NOT NULL CHECK (currency IN (
     'CNY', 'USD', 'HKD', 'EUR', 'JPY', 'GBP', 'SGD', 'KRW'
   )),
-  frequency TEXT NOT NULL CHECK (frequency IN ('weekly', 'biweekly', 'monthly')),
+  frequency TEXT NOT NULL CHECK (frequency IN ('DAILY_TRADING_DAY', 'daily_trading_day', 'weekly', 'biweekly', 'monthly')),
   day_of_period INTEGER NOT NULL CHECK (day_of_period BETWEEN 1 AND 31),
   next_run_date TEXT NOT NULL,
   active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  auto_post_on_nav INTEGER NOT NULL DEFAULT 0 CHECK (auto_post_on_nav IN (0, 1)),
+  last_settled_nav_date TEXT,
+  plan_history_json TEXT NOT NULL DEFAULT '[]',
   note TEXT,
   last_executed_at TEXT,
   created_at TEXT NOT NULL,
@@ -981,6 +984,142 @@ CREATE INDEX IF NOT EXISTS idx_reconciliation_locks_scope_date ON reconciliation
 
 CREATE INDEX IF NOT EXISTS idx_goals_archived_date ON goals(archived, target_date ASC);
 CREATE INDEX IF NOT EXISTS idx_dca_plans_active_next ON dca_plans(active, next_run_date ASC);
+
+-- =============================================================================
+-- Round 5 Modular Tables (Calibration, Watchlists, Hysteresis Alerts, Disclosures, Daily Brief)
+-- =============================================================================
+
+CREATE TABLE IF NOT EXISTS fund_valuation_snapshots (
+  id TEXT PRIMARY KEY,
+  fund_code TEXT NOT NULL,
+  share_class TEXT NOT NULL DEFAULT 'DEFAULT',
+  trade_date TEXT NOT NULL,
+  session TEXT NOT NULL CHECK (session IN ('pre_market', 'intraday', 'after_hours', 'overnight', 'close_estimate')),
+  observed_at TEXT NOT NULL,
+  estimated_nav_scaled INTEGER CHECK (estimated_nav_scaled IS NULL OR estimated_nav_scaled >= 0),
+  estimated_change_bps INTEGER,
+  official_nav_scaled INTEGER CHECK (official_nav_scaled IS NULL OR official_nav_scaled >= 0),
+  official_change_bps INTEGER,
+  official_published_at TEXT,
+  fx_to_base_micros INTEGER CHECK (fx_to_base_micros IS NULL OR fx_to_base_micros > 0),
+  fx_change_bps INTEGER,
+  coverage_bps INTEGER NOT NULL DEFAULT 0 CHECK (coverage_bps BETWEEN 0 AND 10000),
+  data_quality TEXT NOT NULL CHECK (data_quality IN ('CONFIRMED', 'REALTIME_ESTIMATE', 'DELAYED', 'CACHED', 'PARTIAL', 'UNAVAILABLE')),
+  model_version TEXT NOT NULL,
+  credibility_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS estimate_calibrations (
+  id TEXT PRIMARY KEY,
+  fund_code TEXT NOT NULL,
+  share_class TEXT NOT NULL DEFAULT 'DEFAULT',
+  sample_count INTEGER NOT NULL DEFAULT 0 CHECK (sample_count >= 0),
+  eligible_for_calibration INTEGER NOT NULL DEFAULT 0 CHECK (eligible_for_calibration IN (0, 1)),
+  signed_bias_bps INTEGER,
+  mae_bps INTEGER CHECK (mae_bps IS NULL OR mae_bps >= 0),
+  mae_20d_bps INTEGER CHECK (mae_20d_bps IS NULL OR mae_20d_bps >= 0),
+  mae_60d_bps INTEGER CHECK (mae_60d_bps IS NULL OR mae_60d_bps >= 0),
+  within_50bps_hit_rate_pct REAL CHECK (within_50bps_hit_rate_pct IS NULL OR (within_50bps_hit_rate_pct >= 0 AND within_50bps_hit_rate_pct <= 100)),
+  recommended_shift_bps INTEGER NOT NULL DEFAULT 0 CHECK (recommended_shift_bps BETWEEN -150 AND 150),
+  error_trend TEXT NOT NULL DEFAULT 'insufficient_data' CHECK (error_trend IN ('improving', 'stable', 'worsening', 'insufficient_data')),
+  model_version TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (fund_code, share_class, model_version)
+);
+
+CREATE TABLE IF NOT EXISTS market_watchlists (
+  id TEXT PRIMARY KEY,
+  list_kind TEXT NOT NULL DEFAULT 'watchlist' CHECK (list_kind IN ('watchlist', 'comparison', 'radar_pin')),
+  symbol TEXT NOT NULL,
+  market TEXT NOT NULL CHECK (market IN (
+    'CN_A', 'CN_ETF', 'CN_OTC_FUND', 'HK', 'US', 'JP', 'KR', 'CASH_FI', 'GOLD_CN', 'GOLD_INTL', 'CRYPTO', 'NON_STANDARD'
+  )),
+  display_name TEXT NOT NULL,
+  currency TEXT NOT NULL CHECK (currency IN (
+    'CNY', 'USD', 'HKD', 'EUR', 'JPY', 'GBP', 'SGD', 'KRW'
+  )),
+  sort_order INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
+  tags_json TEXT NOT NULL DEFAULT '[]',
+  note TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (list_kind, market, symbol)
+);
+
+CREATE TABLE IF NOT EXISTS market_alerts (
+  id TEXT PRIMARY KEY,
+  symbol TEXT NOT NULL,
+  market TEXT CHECK (market IS NULL OR market IN (
+    'CN_A', 'CN_ETF', 'CN_OTC_FUND', 'HK', 'US', 'JP', 'KR', 'CASH_FI', 'GOLD_CN', 'GOLD_INTL', 'CRYPTO', 'NON_STANDARD'
+  )),
+  rule_type TEXT NOT NULL CHECK (rule_type IN (
+    'price_above', 'price_below', 'intraday_change_above_bps', 'intraday_change_below_bps',
+    'drawdown_from_peak_bps', 'qdii_quota_status_change', 'fear_greed_threshold'
+  )),
+  trigger_threshold INTEGER NOT NULL,
+  hysteresis_band INTEGER NOT NULL DEFAULT 0 CHECK (hysteresis_band >= 0),
+  cooldown_minutes INTEGER NOT NULL DEFAULT 60 CHECK (cooldown_minutes >= 0),
+  quiet_hours_start TEXT,
+  quiet_hours_end TEXT,
+  armed_state TEXT NOT NULL DEFAULT 'armed' CHECK (armed_state IN ('armed', 'triggered_waiting_reset', 'paused')),
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  last_triggered_at TEXT,
+  last_evaluated_value INTEGER,
+  note TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS disclosure_subscriptions (
+  id TEXT PRIMARY KEY,
+  entity_kind TEXT NOT NULL CHECK (entity_kind IN ('institution_13f', 'congress_ptr', 'insider_form4')),
+  entity_id TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  external_identifier TEXT,
+  notify_on_new_filing INTEGER NOT NULL DEFAULT 1 CHECK (notify_on_new_filing IN (0, 1)),
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (entity_kind, entity_id)
+);
+
+CREATE TABLE IF NOT EXISTS disclosure_inbox_items (
+  id TEXT PRIMARY KEY,
+  subscription_id TEXT REFERENCES disclosure_subscriptions(id) ON DELETE SET NULL,
+  entity_kind TEXT NOT NULL CHECK (entity_kind IN ('institution_13f', 'congress_ptr', 'insider_form4')),
+  entity_id TEXT NOT NULL,
+  symbol TEXT,
+  title_zh TEXT NOT NULL,
+  title_en TEXT NOT NULL,
+  summary_zh TEXT,
+  summary_en TEXT,
+  filing_date TEXT NOT NULL,
+  disclosed_at TEXT NOT NULL,
+  source_url TEXT,
+  is_read INTEGER NOT NULL DEFAULT 0 CHECK (is_read IN (0, 1)),
+  is_portfolio_related INTEGER NOT NULL DEFAULT 0 CHECK (is_portfolio_related IN (0, 1)),
+  payload_json TEXT NOT NULL DEFAULT '{}',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS daily_brief_records (
+  id TEXT PRIMARY KEY,
+  brief_date TEXT NOT NULL,
+  locale TEXT NOT NULL CHECK (locale IN ('zh-CN', 'en')),
+  headline_zh TEXT NOT NULL,
+  headline_en TEXT NOT NULL,
+  sections_json TEXT NOT NULL DEFAULT '[]',
+  credibility_json TEXT NOT NULL DEFAULT '{}',
+  generated_at TEXT NOT NULL,
+  UNIQUE (brief_date, locale)
+);
+
+CREATE INDEX IF NOT EXISTS idx_fund_val_snapshots_lookup ON fund_valuation_snapshots(fund_code, share_class, trade_date DESC, observed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_estimate_calibrations_fund ON estimate_calibrations(fund_code, share_class);
+CREATE INDEX IF NOT EXISTS idx_market_watchlists_kind_sort ON market_watchlists(list_kind, sort_order ASC);
+CREATE INDEX IF NOT EXISTS idx_market_alerts_enabled_symbol ON market_alerts(enabled, symbol);
+CREATE INDEX IF NOT EXISTS idx_disclosure_inbox_date ON disclosure_inbox_items(is_read, disclosed_at DESC);
+CREATE INDEX IF NOT EXISTS idx_daily_brief_date ON daily_brief_records(brief_date DESC);
 CREATE INDEX IF NOT EXISTS idx_card_statements_card_due ON credit_card_statements(card_id, due_date);
 CREATE INDEX IF NOT EXISTS idx_obligation_instances_due ON obligation_instances(due_date, status);
 CREATE INDEX IF NOT EXISTS idx_repayment_payments_statement ON repayment_payments(statement_id);

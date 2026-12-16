@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import zlib from 'node:zlib'
 import { DatabaseSync } from 'node:sqlite'
 import {
   CURRENCIES,
@@ -65,7 +66,40 @@ export const GSBACKUP_SCRYPT_MAXMEM = 64 * 1024 * 1024 // 64 MiB OpenSSL hard ca
 export const GSBACKUP_SALT_BYTES = 16
 export const GSBACKUP_IV_BYTES = 12
 export const GSBACKUP_TAG_BYTES = 16
+export const GSBACKUP_HKDF_INFO = 'gildstep-v1-gsbackup-file-key' as const
 export const DEFAULT_MAX_AUTO_BACKUPS = 15
+
+export interface PortableEncryptedBackupHeader extends EncryptedBackupHeader {
+  cipher?: 'aes-256-gcm'
+  compression?: 'none' | 'gzip'
+  syncProtocolVersion?: number
+  rulesVersion?: number
+}
+
+export function isPortableGsbackupHeader(header: PortableEncryptedBackupHeader): boolean {
+  return header.cipher === 'aes-256-gcm'
+}
+
+function derivePortableGsbackupFileKey(
+  passphrase: string,
+  salt: Buffer,
+  params: { N: number; r: number; p: number; keyLen: number }
+): Buffer {
+  const normalized = Buffer.from(passphrase.normalize('NFC'), 'utf8')
+  const kdfKey = crypto.scryptSync(normalized, salt, params.keyLen, {
+    N: params.N,
+    r: params.r,
+    p: params.p,
+    maxmem: GSBACKUP_SCRYPT_MAXMEM
+  })
+  try {
+    return Buffer.from(
+      crypto.hkdfSync('sha256', kdfKey, salt, Buffer.from(GSBACKUP_HKDF_INFO, 'utf8'), params.keyLen)
+    )
+  } finally {
+    kdfKey.fill(0)
+  }
+}
 
 export class BackupSizeError extends DbEngineError {}
 
@@ -2036,20 +2070,24 @@ export async function exportEncryptedBackup(
     const iv = crypto.randomBytes(GSBACKUP_IV_BYTES)
     const effectiveProfile = options.profile ?? verification.profile ?? 'real'
 
-    const header: EncryptedBackupHeader = {
-      magic: 'GSBACKUP',
-      version: 1,
-      kdf: 'scrypt',
-      scryptN: GSBACKUP_SCRYPT_N,
-      scryptR: GSBACKUP_SCRYPT_R,
-      scryptP: GSBACKUP_SCRYPT_P,
-      keyLen: GSBACKUP_KEY_LEN,
-      saltBase64: salt.toString('base64'),
-      ivBase64: iv.toString('base64'),
-      createdAt: (options.now ?? new Date()).toISOString(),
+    const header: PortableEncryptedBackupHeader = {
       appId: APP_ID,
+      cipher: 'aes-256-gcm',
+      compression: 'none',
+      createdAt: (options.now ?? new Date()).toISOString(),
+      ivBase64: iv.toString('base64'),
+      kdf: 'scrypt',
+      keyLen: GSBACKUP_KEY_LEN,
+      magic: 'GSBACKUP',
+      profile: effectiveProfile,
+      rulesVersion: 1,
+      saltBase64: salt.toString('base64'),
       schemaVersion: verification.schemaVersion ?? CURRENT_SCHEMA_VERSION,
-      profile: effectiveProfile
+      scryptN: GSBACKUP_SCRYPT_N,
+      scryptP: GSBACKUP_SCRYPT_P,
+      scryptR: GSBACKUP_SCRYPT_R,
+      syncProtocolVersion: 1,
+      version: 1
     }
 
     const headerJsonBytes = Buffer.from(JSON.stringify(header), 'utf8')
@@ -2057,11 +2095,13 @@ export async function exportEncryptedBackup(
     lenBuf.writeUInt32BE(headerJsonBytes.length, 0)
     const aadBytes = Buffer.concat([GSBACKUP_MAGIC, lenBuf, headerJsonBytes])
 
-    derivedKey = crypto.scryptSync(passphrase, salt, GSBACKUP_KEY_LEN, {
+    // Write portable GSBACKUP v1 (scrypt NFC + HKDF-SHA256) so Android SyncCrypto.kt and
+    // Desktop KeyManager.ts decrypt manual exports byte-for-byte with zero conversion!
+    derivedKey = derivePortableGsbackupFileKey(passphrase, salt, {
       N: header.scryptN,
       r: header.scryptR,
       p: header.scryptP,
-      maxmem: GSBACKUP_SCRYPT_MAXMEM
+      keyLen: GSBACKUP_KEY_LEN
     })
 
     const cipher = crypto.createCipheriv('aes-256-gcm', derivedKey, iv)
@@ -2133,15 +2173,25 @@ export function decryptEncryptedBackupToFile(
   )
   const authTag = raw.subarray(frame.authTagOffset)
 
+  const portableHeader = frame.header as PortableEncryptedBackupHeader
+  const isPortable = isPortableGsbackupHeader(portableHeader)
+
   let derivedKey: Buffer | null = null
   try {
     try {
-      derivedKey = crypto.scryptSync(passphrase, salt, frame.header.keyLen, {
-        N: frame.header.scryptN,
-        r: frame.header.scryptR,
-        p: frame.header.scryptP,
-        maxmem: GSBACKUP_SCRYPT_MAXMEM
-      })
+      derivedKey = isPortable
+        ? derivePortableGsbackupFileKey(passphrase, salt, {
+            N: frame.header.scryptN,
+            r: frame.header.scryptR,
+            p: frame.header.scryptP,
+            keyLen: frame.header.keyLen
+          })
+        : crypto.scryptSync(passphrase, salt, frame.header.keyLen, {
+            N: frame.header.scryptN,
+            r: frame.header.scryptR,
+            p: frame.header.scryptP,
+            maxmem: GSBACKUP_SCRYPT_MAXMEM
+          })
     } catch (kdfErr) {
       throw new DbEngineError(
         'CORRUPTED_BACKUP',
@@ -2156,7 +2206,11 @@ export function decryptEncryptedBackupToFile(
 
     let plain: Buffer
     try {
-      plain = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+      const rawPlain = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+      plain =
+        portableHeader.compression === 'gzip'
+          ? zlib.gunzipSync(rawPlain, { maxOutputLength: maxFileBytes })
+          : rawPlain
     } catch (err) {
       throw new DbEngineError(
         'INVALID_PASSPHRASE',

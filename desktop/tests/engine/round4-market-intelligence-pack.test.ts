@@ -252,10 +252,13 @@ describe('Round 4 Market Intelligence Pack (G1–G8)', () => {
     expect(greedy.score).toBeGreaterThanOrEqual(75)
     expect(greedy.zone).toBe('extreme_greed')
 
-    // Empty inputs degrade safely to 50 (neutral)
-    const neutral = computeFallbackFearGreedFromMarketData({})
-    expect(neutral.score).toBe(50)
-    expect(neutral.zone).toBe('neutral')
+    // Empty inputs degrade honestly to UNAVAILABLE (NEVER fabricate fake 50!)
+    const unavailable = computeFallbackFearGreedFromMarketData({})
+    expect(unavailable.dataQuality).toBe('UNAVAILABLE')
+    expect(unavailable.isAvailable).toBe(false)
+    expect(unavailable.validScore).toBeNull()
+    expect(unavailable.score).not.toBe(50)
+    expect(unavailable.labelEn).toBe('Unavailable')
   })
 
   it('G6: supplies clean 13F, Congress, and Insider Form 4 disclosures with direct + fund look-through relevance matching', () => {

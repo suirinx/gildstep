@@ -29,6 +29,7 @@ import {
 } from './lookthrough'
 import type { QdiiEstimateSession } from './qdiiEstimator'
 import { resolveCanonicalDisplayName } from './usStockNamePolicy'
+import type { DataQualityLevel } from './dataCredibility'
 
 // ============================================================================
 // G1: US Equity Index Futures Reference Specs (Reference-Only Isolation)
@@ -812,6 +813,40 @@ export function computeConceptThemePerformance(
 // G4: Pure Deterministic Monthly Returns Matrix (Year x 1-12M + Annual)
 // ----------------------------------------------------------------------------
 
+export type MonthlyMatrixBenchmarkSymbol = '^NDX' | '^XNDX' | '^GSPC'
+
+export interface MonthlyMatrixBenchmarkSpec {
+  readonly symbol: MonthlyMatrixBenchmarkSymbol
+  readonly shortCode: 'NDX' | 'XNDX' | 'SPX'
+  readonly nameZh: string
+  readonly nameEn: string
+  readonly isTotalReturn: boolean
+}
+
+export const MONTHLY_MATRIX_BENCHMARK_SPECS: readonly MonthlyMatrixBenchmarkSpec[] = [
+  {
+    symbol: '^NDX',
+    shortCode: 'NDX',
+    nameZh: '纳斯达克100（价格指数）',
+    nameEn: 'Nasdaq-100 (Price Index)',
+    isTotalReturn: false
+  },
+  {
+    symbol: '^XNDX',
+    shortCode: 'XNDX',
+    nameZh: '纳斯达克100（全收益含分红）',
+    nameEn: 'Nasdaq-100 Total Return (XNDX)',
+    isTotalReturn: true
+  },
+  {
+    symbol: '^GSPC',
+    shortCode: 'SPX',
+    nameZh: '标普500（价格指数）',
+    nameEn: 'S&P 500 (Price Index)',
+    isTotalReturn: false
+  }
+] as const
+
 export interface MonthlyReturnBarInput {
   /** ISO date YYYY-MM-DD or YYYY-MM */
   barDate: string
@@ -821,20 +856,55 @@ export interface MonthlyReturnBarInput {
   closeScaled?: number
 }
 
+export interface ComputeMonthlyReturnsMatrixOptions {
+  /** Optional reference date (`YYYY-MM-DD`) used to mark an in-progress calendar month / YTD year. */
+  asOfDate?: string
+  /** Optional explicit `YYYY-MM` currently in progress (defaults to `asOfDate.slice(0, 7)` when supplied). */
+  currentYearMonth?: string
+}
+
 export interface MonthlyReturnsYearRow {
   year: number
   /** 12 elements for Jan (index 0) through Dec (index 11), in basis points (null when unavailable). */
   months: Array<number | null>
-  /** Compounded annual return in basis points (null when no monthly returns in that year). */
+  /** Compounded return in basis points across all valid consecutive monthly bars in this year (YTD if in-progress). */
   annualReturnBps: number | null
+  /** True when this year is incomplete / YTD in progress (either fewer than 12 months or matches `currentYearMonth`). */
+  isYtdInProgress: boolean
+  /** Number of completed (non-null, non-in-progress) months in this year. */
+  completedMonthsCount: number
+  bestMonthIdx: number | null
+  bestMonthBps: number | null
+  worstMonthIdx: number | null
+  worstMonthBps: number | null
+}
+
+export interface MonthlyReturnsExtremeYear {
+  year: number
+  returnBps: number
+  isYtdInProgress: boolean
 }
 
 export interface MonthlyReturnsMatrixResult {
   years: MonthlyReturnsYearRow[]
-  /** 12 elements (Jan..Dec): arithmetic mean return in bps across all years with data. */
+  /** 12 elements (Jan..Dec): arithmetic mean return in bps across completed calendar months. */
   avgByMonthBps: Array<number | null>
+  /** 12 elements (Jan..Dec): median return in bps across completed calendar months. */
+  medianByMonthBps: Array<number | null>
+  /** 12 elements (Jan..Dec): best historical monthly return in bps across completed calendar months. */
+  bestByMonthBps: Array<number | null>
+  /** 12 elements (Jan..Dec): worst historical monthly return in bps across completed calendar months. */
+  worstByMonthBps: Array<number | null>
   /** 12 elements (Jan..Dec): percentage (0..100, 1 decimal) of years with strictly positive return (> 0 bps). */
   winRateByMonthPct: Array<number | null>
+  /** Best & worst completed full calendar years (falls back to all years only if zero completed years exist). */
+  bestYear: MonthlyReturnsExtremeYear | null
+  worstYear: MonthlyReturnsExtremeYear | null
+  /** Median annual return in bps across completed full calendar years (`null` when 0 completed years). */
+  medianAnnualReturnBps: number | null
+  completedYearsCount: number
+  inProgressYearMonth: string | null
+  dataQuality: DataQualityLevel
   totalMonthsWithData: number
 }
 
@@ -848,13 +918,23 @@ function extractMonthlyBarClose(bar: MonthlyReturnBarInput): number | null {
   return null
 }
 
+function computeMedianBps(values: readonly number[]): number | null {
+  if (values.length === 0) return null
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = Math.floor(sorted.length / 2)
+  if (sorted.length % 2 === 1) return sorted[mid]
+  return Math.round((sorted[mid - 1] + sorted[mid]) / 2)
+}
+
 /**
  * Pure deterministic monthly returns calculator.
- * Deduplicates bars to one close per YYYY-MM (latest barDate wins), computes month-over-month
- * returns in bps, compounds annual returns, and produces 12-month average & win-rate footers.
+ * Deduplicates bars to one close per YYYY-MM (latest barDate wins), strictly preserves blank gaps
+ * across non-consecutive months, separates in-progress current month/YTD from completed years,
+ * and computes 12-month avg / median / best / worst / win-rate + completed-year stats.
  */
 export function computeMonthlyReturnsMatrix(
-  monthlyBars: readonly MonthlyReturnBarInput[]
+  monthlyBars: readonly MonthlyReturnBarInput[],
+  options: ComputeMonthlyReturnsMatrixOptions = {}
 ): MonthlyReturnsMatrixResult {
   const byYearMonth = new Map<string, { year: number; month: number; barDate: string; close: number }>()
 
@@ -878,16 +958,29 @@ export function computeMonthlyReturnsMatrix(
     a.year !== b.year ? a.year - b.year : a.month - b.month
   )
 
-  const yearMap = new Map<number, { months: Array<number | null>; factors: number[] }>()
-  const monthSums = new Array<number>(12).fill(0)
-  const monthCounts = new Array<number>(12).fill(0)
+  const rawCurrentYm =
+    options.currentYearMonth?.trim().slice(0, 7) ||
+    (options.asOfDate && /^\d{4}-\d{2}/.test(options.asOfDate.trim())
+      ? options.asOfDate.trim().slice(0, 7)
+      : null)
+  const inProgressYearMonth =
+    rawCurrentYm && /^\d{4}-\d{2}$/.test(rawCurrentYm) ? rawCurrentYm : null
+  const inProgressYear = inProgressYearMonth
+    ? Number.parseInt(inProgressYearMonth.slice(0, 4), 10)
+    : null
+
+  const yearMap = new Map<
+    number,
+    { months: Array<number | null>; factors: number[]; completedMonthsCount: number; hasInProgressMonth: boolean }
+  >()
+  const monthValues: number[][] = Array.from({ length: 12 }, () => [])
   const monthWins = new Array<number>(12).fill(0)
   let totalMonthsWithData = 0
 
   for (let i = 1; i < ordered.length; i += 1) {
     const prev = ordered[i - 1]
     const curr = ordered[i]
-    // Ensure consecutive calendar month (prev month immediately precedes curr month)
+    // Strictly enforce consecutive calendar month (preserve blank gaps, never bridge missing months!)
     const expectedPrevYear = curr.month === 1 ? curr.year - 1 : curr.year
     const expectedPrevMonth = curr.month === 1 ? 12 : curr.month - 1
     if (prev.year !== expectedPrevYear || prev.month !== expectedPrevMonth) continue
@@ -896,18 +989,29 @@ export function computeMonthlyReturnsMatrix(
     const ratio = curr.close / prev.close
     const returnBps = Math.round((ratio - 1) * BPS_SCALE)
     const monthIdx = curr.month - 1
+    const currYm = `${String(curr.year).padStart(4, '0')}-${String(curr.month).padStart(2, '0')}`
+    const isCurrentMonthInProgress = inProgressYearMonth !== null && currYm === inProgressYearMonth
 
     let row = yearMap.get(curr.year)
     if (!row) {
-      row = { months: new Array<number | null>(12).fill(null), factors: [] }
+      row = {
+        months: new Array<number | null>(12).fill(null),
+        factors: [],
+        completedMonthsCount: 0,
+        hasInProgressMonth: false
+      }
       yearMap.set(curr.year, row)
     }
     row.months[monthIdx] = returnBps
     row.factors.push(ratio)
-
-    monthSums[monthIdx] += returnBps
-    monthCounts[monthIdx] += 1
-    if (returnBps > 0) monthWins[monthIdx] += 1
+    if (isCurrentMonthInProgress) {
+      row.hasInProgressMonth = true
+    } else {
+      row.completedMonthsCount += 1
+      // Historical seasonal stats exclude the unfinished in-progress month when `asOfDate`/`currentYearMonth` is provided
+      monthValues[monthIdx].push(returnBps)
+      if (returnBps > 0) monthWins[monthIdx] += 1
+    }
     totalMonthsWithData += 1
   }
 
@@ -920,24 +1024,89 @@ export function computeMonthlyReturnsMatrix(
         for (const f of data.factors) compound *= f
         annualReturnBps = Math.round((compound - 1) * BPS_SCALE)
       }
+      let bestMonthIdx: number | null = null
+      let bestMonthBps: number | null = null
+      let worstMonthIdx: number | null = null
+      let worstMonthBps: number | null = null
+      for (let m = 0; m < 12; m += 1) {
+        const val = data.months[m]
+        if (val === null) continue
+        if (bestMonthBps === null || val > bestMonthBps) {
+          bestMonthBps = val
+          bestMonthIdx = m
+        }
+        if (worstMonthBps === null || val < worstMonthBps) {
+          worstMonthBps = val
+          worstMonthIdx = m
+        }
+      }
+      const isYtdInProgress =
+        data.hasInProgressMonth ||
+        (inProgressYear !== null && year === inProgressYear && data.completedMonthsCount < 12)
       return {
         year,
         months: data.months,
-        annualReturnBps
+        annualReturnBps,
+        isYtdInProgress,
+        completedMonthsCount: data.completedMonthsCount,
+        bestMonthIdx,
+        bestMonthBps,
+        worstMonthIdx,
+        worstMonthBps
       }
     })
 
-  const avgByMonthBps: Array<number | null> = monthCounts.map((cnt, idx) =>
-    cnt > 0 ? Math.round(monthSums[idx] / cnt) : null
+  const avgByMonthBps: Array<number | null> = monthValues.map((vals) =>
+    vals.length > 0 ? Math.round(vals.reduce((acc, v) => acc + v, 0) / vals.length) : null
   )
-  const winRateByMonthPct: Array<number | null> = monthCounts.map((cnt, idx) =>
-    cnt > 0 ? Math.round((monthWins[idx] / cnt) * 1000) / 10 : null
+  const medianByMonthBps: Array<number | null> = monthValues.map((vals) => computeMedianBps(vals))
+  const bestByMonthBps: Array<number | null> = monthValues.map((vals) =>
+    vals.length > 0 ? Math.max(...vals) : null
+  )
+  const worstByMonthBps: Array<number | null> = monthValues.map((vals) =>
+    vals.length > 0 ? Math.min(...vals) : null
+  )
+  const winRateByMonthPct: Array<number | null> = monthValues.map((vals, idx) =>
+    vals.length > 0 ? Math.round((monthWins[idx] / vals.length) * 1000) / 10 : null
+  )
+
+  const completedYearRows = years.filter(
+    (y) => !y.isYtdInProgress && y.completedMonthsCount === 12 && y.annualReturnBps !== null
+  )
+  const statsPool =
+    completedYearRows.length > 0
+      ? completedYearRows
+      : years.filter((y) => !y.isYtdInProgress && y.annualReturnBps !== null)
+
+  let bestYear: MonthlyReturnsExtremeYear | null = null
+  let worstYear: MonthlyReturnsExtremeYear | null = null
+  for (const row of statsPool) {
+    const ret = row.annualReturnBps!
+    if (bestYear === null || ret > bestYear.returnBps) {
+      bestYear = { year: row.year, returnBps: ret, isYtdInProgress: row.isYtdInProgress }
+    }
+    if (worstYear === null || ret < worstYear.returnBps) {
+      worstYear = { year: row.year, returnBps: ret, isYtdInProgress: row.isYtdInProgress }
+    }
+  }
+
+  const medianAnnualReturnBps = computeMedianBps(
+    completedYearRows.map((y) => y.annualReturnBps!)
   )
 
   return {
     years,
     avgByMonthBps,
+    medianByMonthBps,
+    bestByMonthBps,
+    worstByMonthBps,
     winRateByMonthPct,
+    bestYear,
+    worstYear,
+    medianAnnualReturnBps,
+    completedYearsCount: completedYearRows.length,
+    inProgressYearMonth,
+    dataQuality: totalMonthsWithData > 0 ? 'CONFIRMED' : 'UNAVAILABLE',
     totalMonthsWithData
   }
 }
@@ -977,7 +1146,10 @@ export interface FearGreedFactorItem {
 }
 
 export interface FearGreedSnapshot {
+  /** Numeric score 0-100 when available; -1 sentinel when `dataQuality === 'UNAVAILABLE'` (NEVER fake 50!). */
   score: number
+  /** Nullable authoritative score (`null` whenever `dataQuality === 'UNAVAILABLE'`). */
+  validScore?: number | null
   zone: FearGreedZone
   labelZh: string
   labelEn: string
@@ -986,8 +1158,12 @@ export interface FearGreedSnapshot {
   oneMonthAgo: number | null
   oneYearAgo: number | null
   factors: FearGreedFactorItem[]
-  source: 'cnn_fear_greed' | 'market_data_fallback'
+  source: 'cnn_fear_greed' | 'market_data_fallback' | 'unavailable'
   isFallback: boolean
+  isAvailable?: boolean
+  dataQuality?: DataQualityLevel
+  unavailableReasonZh?: string | null
+  unavailableReasonEn?: string | null
   asOfIso: string
 }
 
@@ -1083,10 +1259,32 @@ export function computeFallbackFearGreedFromMarketData(
     })
   }
 
-  const score =
-    factors.length > 0
-      ? clampScore(factors.reduce((acc, f) => acc + f.score, 0) / factors.length)
-      : 50
+  const asOfIso = input.asOfIso ?? new Date().toISOString()
+
+  // Strict truthfulness guard: when 0 valid market factors exist, NEVER fabricate a fake 50 score!
+  if (factors.length === 0) {
+    return {
+      score: -1,
+      validScore: null,
+      zone: 'neutral',
+      labelZh: '暂不可用',
+      labelEn: 'Unavailable',
+      previousClose: null,
+      oneWeekAgo: null,
+      oneMonthAgo: null,
+      oneYearAgo: null,
+      factors: [],
+      source: 'unavailable',
+      isFallback: true,
+      isAvailable: false,
+      dataQuality: 'UNAVAILABLE',
+      unavailableReasonZh: '缺少实时波动率与市场动量因子，暂无法计算情绪指数，请稍后重试。',
+      unavailableReasonEn: 'Insufficient live volatility and momentum factors to compute sentiment index; retry later.',
+      asOfIso
+    }
+  }
+
+  const score = clampScore(factors.reduce((acc, f) => acc + f.score, 0) / factors.length)
   const zone = classifyFearGreedZone(score)
   const meta = FEAR_GREED_ZONE_META[zone]
 
@@ -1095,6 +1293,7 @@ export function computeFallbackFearGreedFromMarketData(
 
   return {
     score,
+    validScore: score,
     zone,
     labelZh: meta.zh,
     labelEn: meta.en,
@@ -1105,7 +1304,11 @@ export function computeFallbackFearGreedFromMarketData(
     factors,
     source: 'market_data_fallback',
     isFallback: true,
-    asOfIso: input.asOfIso ?? new Date().toISOString()
+    isAvailable: true,
+    dataQuality: factors.length >= 4 ? 'REALTIME_ESTIMATE' : 'PARTIAL',
+    unavailableReasonZh: null,
+    unavailableReasonEn: null,
+    asOfIso
   }
 }
 

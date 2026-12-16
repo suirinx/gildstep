@@ -835,15 +835,8 @@ export function computeReturnCalendar(input: ComputeReturnCalendarInput): Return
     yearPoints.push(computed)
   }
 
-  const compoundReturnPct = (pts: readonly ComputedCalendarDayPoint[]): number | null => {
-    if (pts.length === 0) return null
-    let factor = 1
-    for (const pt of pts) {
-      factor *= 1 + pt.rawReturn
-    }
-    if (!Number.isFinite(factor)) return null
-    return normalizeZero(Number(((factor - 1) * 100).toFixed(2)))
-  }
+  const compoundReturnPct = (pts: readonly ComputedCalendarDayPoint[]): number | null =>
+    computeCanonicalCompoundedReturnPct(pts.map((pt) => pt.rawReturn))
 
   const months: ReturnCalendarMonthItem[] = []
   for (let m = 1; m <= 12; m += 1) {
@@ -951,5 +944,238 @@ export function computeReturnCalendar(input: ComputeReturnCalendarInput): Return
     months,
     monthSummary,
     yearSummary
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Canonical Cross-Platform (Desktop + Android) Monthly TWR, Historical-FX
+// Attribution & Per-Day Fund Contribution Breakdown (Round 5 Batch 1)
+// ---------------------------------------------------------------------------
+
+/**
+ * Canonical monthly/yearly return formula version shared by Desktop (`wealthPlanner.ts`)
+ * and Android (`ReturnsCalculator.kt`):
+ *   Daily PnL:  PnL_k = V_k - V_{k-1} - CF_k  (strictly in base currency using date-aligned historical FX)
+ *   Daily TWR:  R_k   = PnL_k / (V_{k-1} + CF_k)
+ *   Period TWR: R_P   = (Prod_{k in P} (1 + R_k) - 1) * 100   (rounded to 2 decimals, -0 normalized to 0)
+ */
+export const CANONICAL_MONTHLY_TWR_FORMULA_VERSION = 'twr-daily-compounded-v1' as const
+
+export function computeCanonicalCompoundedReturnPct(
+  dailyReturns: readonly number[]
+): number | null {
+  if (dailyReturns.length === 0) return null
+  let factor = 1
+  let validCount = 0
+  for (const r of dailyReturns) {
+    if (!Number.isFinite(r)) continue
+    factor *= 1 + r
+    validCount += 1
+  }
+  if (validCount === 0 || !Number.isFinite(factor)) return null
+  return normalizeZero(Number(((factor - 1) * 100).toFixed(2)))
+}
+
+export interface HistoricalFxAttributionDayInput {
+  date: string
+  assetCurrency: CurrencyCode
+  baseCurrency: CurrencyCode
+  prevNativeValueMinor: number
+  currNativeValueMinor: number
+  bodNativeCashflowMinor: number
+  /** Date-aligned historical FX (baseCurrency per 1 assetCurrency, scaled 1e6) for day k-1. */
+  prevFxToBaseMicros: number | null | undefined
+  /** Date-aligned historical FX (baseCurrency per 1 assetCurrency, scaled 1e6) for day k. */
+  currFxToBaseMicros: number | null | undefined
+}
+
+export interface HistoricalFxAttributionDayResult {
+  date: string
+  fxMissing: boolean
+  missingReason: string | null
+  prevBaseValueMinor: number | null
+  currBaseValueMinor: number | null
+  bodCashflowBaseMinor: number | null
+  /** Total base-currency PnL = currBase - prevBase - cfBase */
+  totalPnlBaseMinor: number | null
+  /** Local price/asset return translated at end-of-day FX: (currNative - prevNative - cfNative) * fx_curr */
+  pricePnlBaseMinor: number | null
+  /** FX translation residual: totalPnlBaseMinor - pricePnlBaseMinor (exact additive conservation!) */
+  fxPnlBaseMinor: number | null
+  dailyReturn: number | null
+}
+
+/**
+ * Computes exact additive Price vs Historical-FX daily PnL attribution without ever substituting
+ * current spot FX for historical dates. If either date lacks a valid positive historical FX rate
+ * on a cross-currency holding, returns `fxMissing: true` with null figures.
+ */
+export function computeHistoricalFxAttributionDay(
+  input: HistoricalFxAttributionDayInput
+): HistoricalFxAttributionDayResult {
+  const sameCcy = input.assetCurrency === input.baseCurrency
+  const prevFx = sameCcy ? 1_000_000 : input.prevFxToBaseMicros
+  const currFx = sameCcy ? 1_000_000 : input.currFxToBaseMicros
+
+  if (
+    !sameCcy &&
+    (typeof prevFx !== 'number' ||
+      !Number.isSafeInteger(prevFx) ||
+      prevFx <= 0 ||
+      typeof currFx !== 'number' ||
+      !Number.isSafeInteger(currFx) ||
+      currFx <= 0)
+  ) {
+    return {
+      date: input.date,
+      fxMissing: true,
+      missingReason: `Missing date-aligned historical FX rate for ${input.assetCurrency}/${input.baseCurrency} on ${input.date}`,
+      prevBaseValueMinor: null,
+      currBaseValueMinor: null,
+      bodCashflowBaseMinor: null,
+      totalPnlBaseMinor: null,
+      pricePnlBaseMinor: null,
+      fxPnlBaseMinor: null,
+      dailyReturn: null
+    }
+  }
+
+  const prevBaseValueMinor = sameCcy
+    ? Math.trunc(input.prevNativeValueMinor)
+    : convertMinorCurrency(Math.trunc(input.prevNativeValueMinor), input.assetCurrency, input.baseCurrency, prevFx!)
+  const currBaseValueMinor = sameCcy
+    ? Math.trunc(input.currNativeValueMinor)
+    : convertMinorCurrency(Math.trunc(input.currNativeValueMinor), input.assetCurrency, input.baseCurrency, currFx!)
+  // BOD cashflow is valued at day-start (prevFx) so intraday FX movement on invested capital is captured cleanly in fxPnl
+  const bodCashflowBaseMinor = sameCcy
+    ? Math.trunc(input.bodNativeCashflowMinor)
+    : convertMinorCurrency(Math.trunc(input.bodNativeCashflowMinor), input.assetCurrency, input.baseCurrency, prevFx!)
+
+  const totalPnlBaseMinor = currBaseValueMinor - prevBaseValueMinor - bodCashflowBaseMinor
+  const nativePricePnl =
+    Math.trunc(input.currNativeValueMinor) -
+    Math.trunc(input.prevNativeValueMinor) -
+    Math.trunc(input.bodNativeCashflowMinor)
+  const pricePnlBaseMinor = sameCcy
+    ? nativePricePnl
+    : convertMinorCurrency(nativePricePnl, input.assetCurrency, input.baseCurrency, currFx!)
+  const fxPnlBaseMinor = totalPnlBaseMinor - pricePnlBaseMinor
+
+  const denom = prevBaseValueMinor + bodCashflowBaseMinor
+  const dailyReturn = denom > 0 ? totalPnlBaseMinor / denom : null
+
+  return {
+    date: input.date,
+    fxMissing: false,
+    missingReason: null,
+    prevBaseValueMinor,
+    currBaseValueMinor,
+    bodCashflowBaseMinor,
+    totalPnlBaseMinor,
+    pricePnlBaseMinor,
+    fxPnlBaseMinor,
+    dailyReturn
+  }
+}
+
+export interface DailyHoldingContributionInput {
+  assetId: string
+  symbol: string
+  name: string
+  assetClass?: string
+  prevBaseValueMinor: number
+  bodCashflowBaseMinor?: number
+  pnlBaseMinor: number
+  pricePnlBaseMinor?: number | null
+  fxPnlBaseMinor?: number | null
+  fxMissing?: boolean
+}
+
+export interface DailyHoldingContributionItem {
+  assetId: string
+  symbol: string
+  name: string
+  assetClass: string | null
+  startBaseValueMinor: number
+  weightBps: number
+  pnlBaseMinor: number
+  pricePnlBaseMinor: number | null
+  fxPnlBaseMinor: number | null
+  /** Contribution to total portfolio daily return in basis points (pnl_i / totalStartCapital * 10000). */
+  contributionBps: number
+  fxMissing: boolean
+}
+
+export interface DailyFundContributionBreakdownResult {
+  date: string
+  totalStartBaseMinor: number
+  totalPnlBaseMinor: number
+  portfolioReturnBps: number | null
+  fxMissingCount: number
+  items: DailyHoldingContributionItem[]
+}
+
+/**
+ * Computes exact per-day fund/asset PnL and weighted return contribution breakdown
+ * sorted by largest absolute PnL impact first.
+ */
+export function computeDailyFundContributionBreakdown(
+  date: string,
+  holdings: readonly DailyHoldingContributionInput[]
+): DailyFundContributionBreakdownResult {
+  let totalStartBig = 0n
+  let totalPnlBig = 0n
+  let fxMissingCount = 0
+
+  const normalized = holdings.map((h) => {
+    const startBase = Math.max(0, Math.trunc(h.prevBaseValueMinor) + Math.trunc(h.bodCashflowBaseMinor ?? 0))
+    const pnl = h.fxMissing ? 0 : Math.trunc(h.pnlBaseMinor)
+    if (h.fxMissing) fxMissingCount += 1
+    totalStartBig += BigInt(startBase)
+    totalPnlBig += BigInt(pnl)
+    return { h, startBase, pnl }
+  })
+
+  const items: DailyHoldingContributionItem[] = normalized
+    .map(({ h, startBase, pnl }) => {
+      const weightBps =
+        totalStartBig > 0n
+          ? toSafeNumber(mulDivHalfEven(BigInt(startBase), BPS_SCALE_BIGINT, totalStartBig), 'contrib.weightBps')
+          : 0
+      const contributionBps =
+        totalStartBig > 0n
+          ? toSafeNumber(mulDivHalfEven(BigInt(pnl), BPS_SCALE_BIGINT, totalStartBig), 'contrib.bps')
+          : 0
+      return {
+        assetId: h.assetId,
+        symbol: h.symbol.trim(),
+        name: h.name.trim(),
+        assetClass: h.assetClass ?? null,
+        startBaseValueMinor: startBase,
+        weightBps,
+        pnlBaseMinor: pnl,
+        pricePnlBaseMinor: h.pricePnlBaseMinor ?? null,
+        fxPnlBaseMinor: h.fxPnlBaseMinor ?? null,
+        contributionBps,
+        fxMissing: h.fxMissing === true
+      }
+    })
+    .sort((a, b) => {
+      const diff = Math.abs(b.pnlBaseMinor) - Math.abs(a.pnlBaseMinor)
+      return diff !== 0 ? diff : a.symbol.localeCompare(b.symbol)
+    })
+
+  const portfolioReturnBps =
+    totalStartBig > 0n
+      ? toSafeNumber(mulDivHalfEven(totalPnlBig, BPS_SCALE_BIGINT, totalStartBig), 'contrib.portfolioBps')
+      : null
+
+  return {
+    date,
+    totalStartBaseMinor: toSafeNumber(totalStartBig, 'contrib.totalStart'),
+    totalPnlBaseMinor: toSafeNumber(totalPnlBig, 'contrib.totalPnl'),
+    portfolioReturnBps,
+    fxMissingCount,
+    items
   }
 }

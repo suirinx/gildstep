@@ -69,6 +69,80 @@ const GOOGLE_DRIVE_ALLOWED_HOSTS = new Set<string>([
   'accounts.google.com'
 ])
 
+/**
+ * Strictly public spot/K-line/FX market data hosts permitted under `MarketQuotePolicy`.
+ * Never includes CNN, Polymarket, SEC EDGAR, Federal Reserve, social sentiment, sync, or broker hosts.
+ */
+export const MARKET_QUOTE_ALLOWED_HOSTS: ReadonlySet<string> = new Set<string>([
+  'query1.finance.yahoo.com',
+  'query2.finance.yahoo.com',
+  'qt.gtimg.cn',
+  'web.ifzq.gtimg.cn',
+  'push2.eastmoney.com',
+  'push2his.eastmoney.com',
+  'searchapi.eastmoney.com',
+  'api.fund.eastmoney.com',
+  'fundgz.1234567.com.cn',
+  'hq.sinajs.cn',
+  'api.frankfurter.app',
+  'open.er-api.com',
+  'data-api.binance.vision',
+  'api.binance.com',
+  'api.coingecko.com',
+  'stooq.com'
+])
+
+/**
+ * Strictly public market intelligence, macro calendar, disclosure, sentiment, prediction market,
+ * and read-only translation hosts permitted under `MarketIntelPolicy`.
+ * Zero user ledger/sync/broker credentials may ever be sent on this silo.
+ */
+export const MARKET_INTEL_ALLOWED_HOSTS: ReadonlySet<string> = new Set<string>([
+  'production.dataviz.cnn.io',
+  'gamma-api.polymarket.com',
+  'clob.polymarket.com',
+  'data.sec.gov',
+  'www.sec.gov',
+  'efts.sec.gov',
+  'www.federalreserve.gov',
+  'www.bls.gov',
+  'www.stats.gov.cn',
+  'finance.yahoo.com',
+  'feeds.finance.yahoo.com',
+  'www.coindesk.com',
+  'np-listapi.eastmoney.com',
+  'np-anotice-stock.eastmoney.com',
+  'fundf10.eastmoney.com',
+  'fund.eastmoney.com',
+  'api.nasdaq.com',
+  'api.stocktwits.com',
+  'www.reddit.com',
+  'house-stock-watcher-data.s3-us-west-2.amazonaws.com',
+  'senate-stock-watcher-data.s3-us-west-2.amazonaws.com',
+  'api.mymemory.translated.net',
+  'translate.googleapis.com'
+])
+
+/** Broker & cloud-sync credentialed hosts strictly forbidden on BOTH public Market silos. */
+const CREDENTIALED_BROKER_OR_SYNC_HOSTS: ReadonlySet<string> = new Set<string>([
+  'api.schwabapi.com',
+  'ndcdyn.interactivebrokers.com',
+  'gdcdyn.interactivebrokers.com',
+  'www.googleapis.com',
+  'oauth2.googleapis.com',
+  'accounts.google.com'
+])
+
+export function isMarketQuoteHostAllowed(host: string): boolean {
+  const clean = stripIpv6Brackets(host.trim()).toLowerCase()
+  return MARKET_QUOTE_ALLOWED_HOSTS.has(clean)
+}
+
+export function isMarketIntelHostAllowed(host: string): boolean {
+  const clean = stripIpv6Brackets(host.trim()).toLowerCase()
+  return MARKET_INTEL_ALLOWED_HOSTS.has(clean)
+}
+
 function stripIpv6Brackets(host: string): string {
   return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host
 }
@@ -208,6 +282,8 @@ export interface PolicyValidationOptions {
   allowPlaintextLanHttp?: boolean
   /** Only for TailscalePolicy Mode A Serve backend (`127.0.0.1:<port>`). */
   allowServeLoopback?: boolean
+  /** Only for MarketIntelPolicy when fetching a user-subscribed custom public HTTPS RSS/Atom feed. */
+  allowCustomPublicRss?: boolean
 }
 
 export function assertPolicyOutboundUrl(
@@ -245,17 +321,53 @@ export function assertPolicyOutboundUrl(
   }
 
   switch (policy) {
-    case 'MarketQuotePolicy':
-    case 'MarketIntelPolicy': {
+    case 'MarketQuotePolicy': {
       if (protocol !== 'https:') {
-        throw new SyncTransportError('POLICY_VIOLATION', `${policy} requires https://`, {
+        throw new SyncTransportError('POLICY_VIOLATION', 'MarketQuotePolicy requires https://', {
           retryable: false
         })
       }
       if (isPrivateOrReservedIp(host) || host === 'localhost' || host.endsWith('.local')) {
         throw new SyncTransportError(
           'POLICY_VIOLATION',
-          `${policy} blocks private/loopback/link-local/reserved hosts`,
+          'MarketQuotePolicy blocks private/loopback/link-local/reserved hosts',
+          { retryable: false }
+        )
+      }
+      if (CREDENTIALED_BROKER_OR_SYNC_HOSTS.has(host) || !MARKET_QUOTE_ALLOWED_HOSTS.has(host)) {
+        throw new SyncTransportError(
+          'POLICY_VIOLATION',
+          `MarketQuotePolicy denies host "${host}" outside public quote/K-line/FX allowlist`,
+          { retryable: false }
+        )
+      }
+      return parsed
+    }
+
+    case 'MarketIntelPolicy': {
+      if (protocol !== 'https:') {
+        throw new SyncTransportError('POLICY_VIOLATION', 'MarketIntelPolicy requires https://', {
+          retryable: false
+        })
+      }
+      if (isPrivateOrReservedIp(host) || host === 'localhost' || host.endsWith('.local')) {
+        throw new SyncTransportError(
+          'POLICY_VIOLATION',
+          'MarketIntelPolicy blocks private/loopback/link-local/reserved hosts',
+          { retryable: false }
+        )
+      }
+      if (CREDENTIALED_BROKER_OR_SYNC_HOSTS.has(host)) {
+        throw new SyncTransportError(
+          'POLICY_VIOLATION',
+          `MarketIntelPolicy forbids sync/broker credentialed host "${host}"`,
+          { retryable: false }
+        )
+      }
+      if (!options?.allowCustomPublicRss && !MARKET_INTEL_ALLOWED_HOSTS.has(host)) {
+        throw new SyncTransportError(
+          'POLICY_VIOLATION',
+          `MarketIntelPolicy denies host "${host}" outside public intel/calendar/disclosure allowlist`,
           { retryable: false }
         )
       }

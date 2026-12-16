@@ -396,8 +396,8 @@ describe('Wave C Shared Analytics & Parity Engines (A06 / C01 / C02 / C03 / C07 
     expect(res.maxDrawdownBps).toBe(2000) // exact 20.00% peak-to-trough drop from 110 -> 88
     expect(res.curve).toHaveLength(12)
 
-    // Representative sample fallback mode clearly flagged isHistoricalSample=true
-    const sample = runDcaBacktest({
+    // Missing priceSeries degrades honestly to UNAVAILABLE (never synthesizes fake prices!)
+    const missing = runDcaBacktest({
       initialLumpSumMinor: 0,
       periodicAmountMinor: 100000,
       frequency: 'biweekly',
@@ -406,8 +406,9 @@ describe('Wave C Shared Analytics & Parity Engines (A06 / C01 / C02 / C03 / C07 
       baseCurrency: 'CNY',
       presetId: 'nasdaq100'
     })
-    expect(sample.isHistoricalSample).toBe(true)
-    expect(sample.installmentCount).toBeGreaterThan(100)
+    expect(missing.status).toBe('missing_price_series')
+    expect(missing.dataQuality).toBe('UNAVAILABLE')
+    expect(missing.curve).toHaveLength(0)
     expect(buildRepresentativeDcaSeries('gold', 3).length).toBe(157)
   })
 })

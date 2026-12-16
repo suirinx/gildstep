@@ -826,7 +826,12 @@ export const encryptedBackupHeaderSchema = z.object({
   createdAt: z.string().min(1).max(64),
   appId: z.literal('io.github.suirinx.gildstep'),
   schemaVersion: z.number().int().min(1).max(1000),
-  profile: profileIdSchema
+  profile: profileIdSchema.default('real'),
+  // Portable GSBACKUP v1 interop fields (present on HKDF-SHA256 portable archives; omitted on legacy Desktop manual archives)
+  cipher: z.literal('aes-256-gcm').optional(),
+  compression: z.enum(['none', 'gzip']).optional(),
+  syncProtocolVersion: z.number().int().min(1).max(100).optional(),
+  rulesVersion: z.number().int().min(1).max(100).optional()
 })
 
 export const exportEncryptedBackupSchema = z.object({
@@ -3306,7 +3311,7 @@ export const getHoldingsAsOfDateSchema = z
 export const getMarketRadarSnapshotSchema = z
   .object({
     sessionMode: z.enum(['current', 'last_close']).optional(),
-    monthlyMatrixSymbol: z.enum(['^NDX', '^GSPC']).optional(),
+    monthlyMatrixSymbol: z.enum(['^NDX', '^XNDX', '^GSPC']).optional(),
     forceRefresh: z.boolean().optional(),
     locale: z.enum(['zh-CN', 'en']).optional()
   })
@@ -3335,3 +3340,5 @@ export const saveManualFundDisclosureSchema = z
       .max(30)
   })
   .strict()
+
+export * from './round5Contracts'

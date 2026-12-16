@@ -61,6 +61,7 @@ import io.github.suirinx.gildstep.domain.analytics.HeatmapTile
 import io.github.suirinx.gildstep.domain.analytics.HoldingChangeTag
 import io.github.suirinx.gildstep.domain.analytics.MarketCalendarEvent
 import io.github.suirinx.gildstep.domain.analytics.MarketCalendarEventKind
+import io.github.suirinx.gildstep.domain.analytics.MarketHolidayStatus
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.market.QdiiCategory
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
@@ -196,19 +197,22 @@ fun MarketHubScreen(
                                             ),
                                         ) {
                                             Column(
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                             ) {
                                                 Text(
                                                     text = st.market,
                                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                                     color = colors.inkPrimary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
                                                 )
                                                 Text(
-                                                    text = if (isZh) st.statusLabelZh else st.statusLabelEn,
+                                                    text = compactExchangeSessionPillLabel(st, isZh),
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = if (st.isOpenNow) colors.statusOk else colors.inkMuted,
                                                     maxLines = 1,
+                                                    softWrap = false,
                                                     overflow = TextOverflow.Ellipsis,
                                                 )
                                             }
@@ -251,7 +255,7 @@ fun MarketHubScreen(
                                     }
                                     Column(horizontalAlignment = Alignment.End) {
                                         Text(
-                                            text = MoneyMath.formatCanonicalPrice(index.priceScaled),
+                                            text = formatIndexLevel2dp(index.priceScaled),
                                             style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
                                             color = colors.inkPrimary,
                                         )
@@ -356,7 +360,7 @@ fun MarketHubScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = (if (isZh) "估算净值 " else "Est NAV ") + MoneyMath.formatCanonicalPrice(est.estimatedNavScaled),
+                                                text = (if (isZh) "估算净值 " else "Est NAV ") + formatNavLevel4dp(est.estimatedNavScaled),
                                                 style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
                                                 color = colors.inkPrimary,
                                             )
@@ -929,4 +933,61 @@ private fun buildSystemCalendarInsertIntent(event: MarketCalendarEvent, isZh: Bo
         putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
         putExtra(CalendarContract.EXTRA_EVENT_END_TIME, startMillis + 86_400_000L)
     }
+}
+
+internal fun compactExchangeSessionPillLabel(status: MarketHolidayStatus, isZh: Boolean): String {
+    if (isZh) {
+        return when {
+            status.isOpenNow -> "开盘"
+            status.statusLabelZh.contains("午") -> "午休"
+            status.statusLabelZh.contains("盘前") -> "盘前"
+            status.statusLabelZh.contains("盘后") -> "盘后"
+            status.statusLabelZh.contains("节假") -> "假日"
+            else -> "休市"
+        }
+    }
+    val en = status.statusLabelEn
+    return when {
+        status.isOpenNow -> "Open"
+        en.contains("Pre", ignoreCase = true) -> "Pre"
+        en.contains("Midday", ignoreCase = true) || en.contains("Lunch", ignoreCase = true) -> "Lunch"
+        en.contains("After", ignoreCase = true) -> "After"
+        en.contains("Holiday", ignoreCase = true) -> "Holiday"
+        else -> "Closed"
+    }
+}
+
+internal fun formatIndexLevel2dp(priceScaled: Long): String {
+    val hundredths = MoneyMath.mulDivHalfEven(priceScaled, 100L, MoneyMath.PRICE_SCALE)
+    val neg = hundredths < 0L
+    val abs = kotlin.math.abs(hundredths)
+    val whole = abs / 100L
+    val frac = (abs % 100L).toString().padStart(2, '0')
+    val grouped = formatThousands(whole)
+    return if (neg) "-$grouped.$frac" else "$grouped.$frac"
+}
+
+internal fun formatNavLevel4dp(priceScaled: Long): String {
+    val tenThousandths = MoneyMath.mulDivHalfEven(priceScaled, 10_000L, MoneyMath.PRICE_SCALE)
+    val neg = tenThousandths < 0L
+    val abs = kotlin.math.abs(tenThousandths)
+    val whole = abs / 10_000L
+    val frac = (abs % 10_000L).toString().padStart(4, '0')
+    return if (neg) "-$whole.$frac" else "$whole.$frac"
+}
+
+private fun formatThousands(value: Long): String {
+    val raw = value.toString()
+    if (raw.length <= 3) return raw
+    val sb = StringBuilder(raw.length + raw.length / 3)
+    var firstGroup = raw.length % 3
+    if (firstGroup == 0) firstGroup = 3
+    sb.append(raw, 0, firstGroup)
+    var i = firstGroup
+    while (i < raw.length) {
+        sb.append(',')
+        sb.append(raw, i, i + 3)
+        i += 3
+    }
+    return sb.toString()
 }

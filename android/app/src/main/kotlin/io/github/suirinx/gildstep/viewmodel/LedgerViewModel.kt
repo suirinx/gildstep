@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 data class LedgerUiState(
@@ -233,18 +234,25 @@ class LedgerViewModel(
     fun loadNextPage() {
         if (!_uiState.value.hasMore || _uiState.value.isLoading) return
         viewModelScope.launch {
-            val cur = _uiState.value
+            val query = _uiState.value.searchQuery
+            val filter = _uiState.value.eventTypeFilter
             val nextBatch = container.ledgerRepo.queryActivityPage(
                 limit = pageSize,
                 offset = loadedOffset,
-                searchQuery = cur.searchQuery.takeIf { it.isNotBlank() },
-                eventTypeFilter = cur.eventTypeFilter,
+                searchQuery = query.takeIf { it.isNotBlank() },
+                eventTypeFilter = filter,
             )
             loadedOffset += nextBatch.size
-            _uiState.value = cur.copy(
-                items = cur.items + nextBatch,
-                hasMore = nextBatch.size == pageSize,
-            )
+            _uiState.update { current ->
+                if (current.searchQuery != query || current.eventTypeFilter != filter) {
+                    current
+                } else {
+                    current.copy(
+                        items = current.items + nextBatch,
+                        hasMore = nextBatch.size == pageSize,
+                    )
+                }
+            }
         }
     }
 

@@ -24,6 +24,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -320,7 +321,17 @@ class HoldingsViewModel(
                 quoteCoordinatorState = container.marketQuoteCoordinator.state.value,
             )
         }
-        _uiState.value = next
+        _uiState.update { current ->
+            val liveDetail = current.selectedDetail?.let { existing ->
+                val latestHolding = next.allHoldings.firstOrNull { it.assetId == existing.holding.assetId }
+                if (latestHolding != null) existing.copy(holding = latestHolding) else existing
+            }
+            next.copy(
+                isRefreshingQuotes = current.isRefreshingQuotes,
+                selectedDetail = liveDetail,
+                quoteCoordinatorState = container.marketQuoteCoordinator.state.value,
+            )
+        }
     }
 
     companion object {

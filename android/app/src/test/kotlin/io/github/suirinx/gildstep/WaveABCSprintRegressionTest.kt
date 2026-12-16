@@ -1,12 +1,14 @@
 package io.github.suirinx.gildstep
 
 import android.content.Context
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.suirinx.gildstep.crypto.InMemorySecretCipher
 import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
 import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
 import io.github.suirinx.gildstep.domain.NlBookkeepingParser
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.MarketHolidayStatus
 import io.github.suirinx.gildstep.domain.ledger.AttributionCalculator
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
@@ -20,14 +22,29 @@ import io.github.suirinx.gildstep.model.QuoteSnapshotRecord
 import io.github.suirinx.gildstep.model.UserPreferences
 import io.github.suirinx.gildstep.model.VaultStateMode
 import io.github.suirinx.gildstep.security.InMemoryPinEnvelopeStorage
+import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.protocol.SyncCryptoException
+import io.github.suirinx.gildstep.sync.transports.DiscoveredChanges
+import io.github.suirinx.gildstep.sync.transports.DownloadedSyncObject
+import io.github.suirinx.gildstep.sync.transports.EncryptedSyncObject
+import io.github.suirinx.gildstep.sync.transports.RemoteObjectRef
+import io.github.suirinx.gildstep.sync.transports.SyncTransport
+import io.github.suirinx.gildstep.sync.transports.SyncTransportCapabilities
+import io.github.suirinx.gildstep.sync.transports.TransportCursor
+import io.github.suirinx.gildstep.sync.transports.UploadReceipt
+import io.github.suirinx.gildstep.ui.screens.compactExchangeSessionPillLabel
+import io.github.suirinx.gildstep.ui.screens.formatIndexLevel2dp
+import io.github.suirinx.gildstep.ui.screens.formatNavLevel4dp
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.viewmodel.ImportOcrViewModel
+import io.github.suirinx.gildstep.viewmodel.SyncViewModel
 import io.github.suirinx.gildstep.widget.WidgetSafeStatus
 import io.github.suirinx.gildstep.widget.WidgetSnapshotStore
 import java.io.File
 import java.time.Instant
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -39,6 +56,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -415,5 +433,141 @@ class WaveABCSprintRegressionTest {
         val restored = c.recoveryGuard.restoreFromGsbackupBytes(rawBytes, "CorrectHorseBattery99!")
         assertTrue(restored is io.github.suirinx.gildstep.data.database.VaultBootState.HealthyExisting)
         assertNotNull(c.accountRepo.getAccountById(acc.id))
+    }
+
+    @Test
+    fun syncViewModelLedgerRevisionDuringSyncNeverSticksIsSyncingOrWipesStatusNotice() = runBlocking {
+        val c = newContainer()
+        c.boot()
+        c.ledgerRepo.initializeFreshVaultIdentity()
+        val acc = c.accountRepo.createAccount("Sync Broker", AccountType.BROKER, "CNY")
+
+        val vm = SyncViewModel(c)
+        val uploadCalls = AtomicInteger(0)
+
+        val racingTransport = object : SyncTransport {
+            override val id: String = "lan"
+            override val policy: NetworkPolicyId = NetworkPolicyId.LOCAL_LAN_POLICY
+            override val capabilities: SyncTransportCapabilities = SyncTransportCapabilities(
+                supportsIncrementalChangeFeed = true,
+                supportsResumableUpload = false,
+                supportsDirectBidirectionalHttp = true,
+                supportsConditionalWrite = false,
+            )
+
+            override suspend fun connect() {
+                // Trigger concurrent ledgerRevision storm while isSyncing == true!
+                c.ledgerRepo.notifyChanged()
+                delay(20)
+            }
+
+            override suspend fun disconnect() = Unit
+
+            override suspend fun discoverChanges(cursor: TransportCursor): DiscoveredChanges {
+                c.ledgerRepo.notifyChanged()
+                delay(20)
+                return DiscoveredChanges(refs = emptyList(), nextChangeToken = "tok-${uploadCalls.get()}", fullRescanPerformed = false)
+            }
+
+            override suspend fun upload(objects: List<EncryptedSyncObject>): List<UploadReceipt> {
+                uploadCalls.incrementAndGet()
+                // Fire ledgerRevision right before returning so loadState() races on Dispatchers.IO!
+                c.ledgerRepo.notifyChanged()
+                delay(15)
+                return objects.map { obj ->
+                    UploadReceipt(
+                        objectId = obj.objectName,
+                        objectName = obj.objectName,
+                        packetSha256 = obj.packetSha256,
+                        etag = "etag-${obj.objectName}",
+                    )
+                }
+            }
+
+            override suspend fun download(refs: List<RemoteObjectRef>): List<DownloadedSyncObject> = emptyList()
+        }
+
+        val mainLooper = shadowOf(Looper.getMainLooper())
+        fun awaitCondition(timeoutMs: Long = 5_000L, predicate: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            while (!predicate()) {
+                mainLooper.idleFor(java.time.Duration.ofMillis(25))
+                if (System.currentTimeMillis() >= deadline) {
+                    fail("Timed out after ${timeoutMs}ms waiting for SyncViewModel state: ${vm.uiState.value}")
+                }
+                Thread.sleep(15)
+            }
+            mainLooper.idleFor(java.time.Duration.ofMillis(25))
+        }
+
+        // Wait for initial loadState() to finish
+        awaitCondition { !vm.uiState.value.isLoading }
+        assertTrue("Initial outbox should contain ACCOUNT_CREATE op", vm.uiState.value.pendingOutboxCount >= 1)
+
+        // SYNC 1: fire sync while concurrent ledgerRevision reloads race with loadState()
+        vm.syncWithTransport(racingTransport)
+        awaitCondition { vm.uiState.value.statusNotice != null && !vm.uiState.value.isSyncing }
+        // Pump Main Looper while any in-flight Dispatchers.IO loadState() finishes and verify it NEVER clobbers isSyncing/statusNotice!
+        repeat(15) {
+            Thread.sleep(15)
+            mainLooper.idleFor(java.time.Duration.ofMillis(25))
+        }
+        assertFalse("Blocker #2: isSyncing MUST NOT be clobbered back to true by racing loadState()", vm.uiState.value.isSyncing)
+        assertTrue(
+            "Blocker #2: statusNotice MUST NOT be wiped to null by racing loadState() (was=${vm.uiState.value.statusNotice})",
+            vm.uiState.value.statusNotice?.startsWith("SYNC_OK:") == true,
+        )
+        assertEquals(0, vm.uiState.value.pendingOutboxCount)
+        val firstUploads = uploadCalls.get()
+        assertTrue(firstUploads >= 1)
+
+        // Record a local DEPOSIT (exact T19 Android -> Desktop reverse-push scenario!)
+        c.ledgerRepo.writeOperationAndProject(
+            RecordEconomicEventInput(
+                accountId = acc.id,
+                eventType = "DEPOSIT",
+                businessDate = "2026-12-16",
+                currency = "CNY",
+                grossAmountMinor = 836_251_700L,
+            ),
+        )
+        awaitCondition { vm.uiState.value.pendingOutboxCount >= 1 }
+
+        // SYNC 2: MUST NOT be permanently disabled; MUST push the new local deposit cleanly!
+        vm.syncWithTransport(racingTransport)
+        awaitCondition { uploadCalls.get() > firstUploads && !vm.uiState.value.isSyncing }
+        repeat(15) {
+            Thread.sleep(15)
+            mainLooper.idleFor(java.time.Duration.ofMillis(25))
+        }
+        assertFalse("Second consecutive sync must also settle with isSyncing=false", vm.uiState.value.isSyncing)
+        assertTrue(vm.uiState.value.statusNotice?.startsWith("SYNC_OK:") == true)
+        assertEquals(0, vm.uiState.value.pendingOutboxCount)
+        assertTrue("Second sync must actually upload new Android ops", uploadCalls.get() > firstUploads)
+    }
+
+    @Test
+    fun marketHubFormatting2dpIndexAndCompactNonTruncatingSessionPills() {
+        assertEquals("3,625.19", formatIndexLevel2dp(3_625_190_000L))
+        assertEquals("18,942.50", formatIndexLevel2dp(18_942_505_000L)) // Half-Even rounding
+        assertEquals("523.00", formatIndexLevel2dp(523_000_000L))
+        assertEquals("1.6520", formatNavLevel4dp(1_652_000L))
+
+        val open = MarketHolidayStatus("US", isOpenNow = true, statusLabelZh = "交易中", statusLabelEn = "Market Open", nextEventHintZh = "", nextEventHintEn = "")
+        val lunch = MarketHolidayStatus("CN", isOpenNow = false, statusLabelZh = "午间休市", statusLabelEn = "Midday Break", nextEventHintZh = "", nextEventHintEn = "")
+        val weekend = MarketHolidayStatus("HK", isOpenNow = false, statusLabelZh = "周末休市", statusLabelEn = "Weekend Closed", nextEventHintZh = "", nextEventHintEn = "")
+        val pre = MarketHolidayStatus("JP", isOpenNow = false, statusLabelZh = "盘前待开盘", statusLabelEn = "Pre-Open", nextEventHintZh = "", nextEventHintEn = "")
+        val holiday = MarketHolidayStatus("KR", isOpenNow = false, statusLabelZh = "节假日休市", statusLabelEn = "Holiday Closed", nextEventHintZh = "", nextEventHintEn = "")
+
+        assertEquals("Open", compactExchangeSessionPillLabel(open, isZh = false))
+        assertEquals("开盘", compactExchangeSessionPillLabel(open, isZh = true))
+        assertEquals("Lunch", compactExchangeSessionPillLabel(lunch, isZh = false))
+        assertEquals("午休", compactExchangeSessionPillLabel(lunch, isZh = true))
+        assertEquals("Closed", compactExchangeSessionPillLabel(weekend, isZh = false))
+        assertEquals("休市", compactExchangeSessionPillLabel(weekend, isZh = true))
+        assertEquals("Pre", compactExchangeSessionPillLabel(pre, isZh = false))
+        assertEquals("盘前", compactExchangeSessionPillLabel(pre, isZh = true))
+        assertEquals("Holiday", compactExchangeSessionPillLabel(holiday, isZh = false))
+        assertEquals("假日", compactExchangeSessionPillLabel(holiday, isZh = true))
     }
 }

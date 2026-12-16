@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -451,6 +452,26 @@ class MarketHubViewModel(
                 calendarEvents = calEvents,
             )
         }
-        _uiState.value = computed
+        _uiState.update { current ->
+            current.copy(
+                isLoading = false,
+                baseCurrency = computed.baseCurrency,
+                majorIndices = computed.majorIndices,
+                marketStatuses = computed.marketStatuses,
+                heatmapTiles = computed.heatmapTiles,
+                lookthroughResult = computed.lookthroughResult,
+                qdiiEstimateEnabled = computed.qdiiEstimateEnabled,
+                qdiiEstimates = computed.qdiiEstimates,
+                qdiiDeviationStats = computed.qdiiDeviationStats,
+                qdiiQuotas = computed.qdiiQuotas,
+                heldFundCodes = computed.heldFundCodes,
+                fundDisclosures = computed.fundDisclosures,
+                overlapMatrix = computed.overlapMatrix,
+                discoveredFunds = computed.discoveredFunds,
+                institutional13F = computed.institutional13F,
+                publicDisclosures = computed.publicDisclosures,
+                calendarEvents = computed.calendarEvents,
+            )
+        }
     }
 }

@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -81,8 +82,7 @@ class PlanViewModel(
 
     fun dismissHealthCheck(id: HealthCheckId) {
         if (id == HealthCheckId.DATABASE_ANOMALY) return
-        val next = _uiState.value.dismissedHealthIds + id
-        _uiState.value = _uiState.value.copy(dismissedHealthIds = next)
+        _uiState.update { it.copy(dismissedHealthIds = it.dismissedHealthIds + id) }
         manualTrigger.value += 1L
     }
 
@@ -93,13 +93,15 @@ class PlanViewModel(
         initialLumpText: String = _uiState.value.dcaInitialLumpText,
         periodicAmountText: String = _uiState.value.dcaPeriodicAmountText,
     ) {
-        _uiState.value = _uiState.value.copy(
-            dcaPresetId = presetId,
-            dcaWindowYears = windowYears.coerceIn(1, 10),
-            dcaFrequency = frequency,
-            dcaInitialLumpText = initialLumpText,
-            dcaPeriodicAmountText = periodicAmountText,
-        )
+        _uiState.update {
+            it.copy(
+                dcaPresetId = presetId,
+                dcaWindowYears = windowYears.coerceIn(1, 10),
+                dcaFrequency = frequency,
+                dcaInitialLumpText = initialLumpText,
+                dcaPeriodicAmountText = periodicAmountText,
+            )
+        }
         runDcaBacktest()
     }
 
@@ -182,14 +184,14 @@ class PlanViewModel(
     fun repairQuotesAndFxNow() {
         viewModelScope.launch {
             if (_uiState.value.isRepairing || container.recoveryGuard.isWriteBlocked) return@launch
-            _uiState.value = _uiState.value.copy(isRepairing = true, statusMessage = null)
+            _uiState.update { it.copy(isRepairing = true, statusMessage = null) }
             runCatching {
                 container.marketQuoteCoordinator.refreshNow(force = true)
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(isRepairing = false, statusMessage = "QUOTES_REFRESHED")
+                _uiState.update { it.copy(isRepairing = false, statusMessage = "QUOTES_REFRESHED") }
                 manualTrigger.value += 1L
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(isRepairing = false, statusMessage = err.message)
+                _uiState.update { it.copy(isRepairing = false, statusMessage = err.message) }
             }
         }
     }
@@ -197,7 +199,7 @@ class PlanViewModel(
     fun runManualLocalBackupNow() {
         viewModelScope.launch {
             if (_uiState.value.isRepairing) return@launch
-            _uiState.value = _uiState.value.copy(isRepairing = true, statusMessage = null)
+            _uiState.update { it.copy(isRepairing = true, statusMessage = null) }
             runCatching {
                 val receipt = container.recoveryGuard.createAutomaticLocalBackup(
                     dbHelper = container.ledgerDbHelper,
@@ -208,10 +210,10 @@ class PlanViewModel(
                 }
                 receipt
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(isRepairing = false, statusMessage = "BACKUP_OK")
+                _uiState.update { it.copy(isRepairing = false, statusMessage = "BACKUP_OK") }
                 manualTrigger.value += 1L
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(isRepairing = false, statusMessage = err.message)
+                _uiState.update { it.copy(isRepairing = false, statusMessage = err.message) }
             }
         }
     }
@@ -220,8 +222,17 @@ class PlanViewModel(
         manualTrigger.value += 1L
     }
 
+    private data class PlanComputedSnapshot(
+        val baseCurrency: String?,
+        val goals: List<GoalRecord>?,
+        val dcaPlans: List<DcaPlanRecord>?,
+        val obligations: List<ObligationRecord>?,
+        val rebalanceTargets: List<RebalanceTargetRecord>?,
+        val healthReport: DataHealthReport,
+    )
+
     private suspend fun computeAndEmit() {
-        val prev = _uiState.value
+        val dismissedSnapshot = _uiState.value.dismissedHealthIds
         val computed = withContext(Dispatchers.Default) {
             val boot = container.recoveryGuard.bootState.value
             val dbAnomaly = (boot as? VaultBootState.CorruptedReadOnly)?.detailMessage
@@ -248,7 +259,14 @@ class PlanViewModel(
                     lastBackupAtUtc = null,
                     databaseCorruptedOrWarning = dbAnomaly,
                 )
-                return@withContext prev.copy(isLoading = false, healthReport = report)
+                return@withContext PlanComputedSnapshot(
+                    baseCurrency = null,
+                    goals = null,
+                    dcaPlans = null,
+                    obligations = null,
+                    rebalanceTargets = null,
+                    healthReport = report,
+                )
             }
 
             val prefs = container.preferencesRepo.preferences.value
@@ -287,11 +305,10 @@ class PlanViewModel(
                 openConflicts = conflicts,
                 lastBackupAtUtc = prefs.lastBackupAt,
                 databaseCorruptedOrWarning = dbAnomaly,
-                dismissedIds = prev.dismissedHealthIds,
+                dismissedIds = dismissedSnapshot,
             )
 
-            prev.copy(
-                isLoading = false,
+            PlanComputedSnapshot(
                 baseCurrency = prefs.baseCurrency,
                 goals = container.ledgerRepo.listGoals(),
                 dcaPlans = container.ledgerRepo.listDcaPlans(),
@@ -300,6 +317,16 @@ class PlanViewModel(
                 healthReport = report,
             )
         }
-        _uiState.value = computed
+        _uiState.update { current ->
+            current.copy(
+                isLoading = false,
+                baseCurrency = computed.baseCurrency ?: current.baseCurrency,
+                goals = computed.goals ?: current.goals,
+                dcaPlans = computed.dcaPlans ?: current.dcaPlans,
+                obligations = computed.obligations ?: current.obligations,
+                rebalanceTargets = computed.rebalanceTargets ?: current.rebalanceTargets,
+                healthReport = computed.healthReport,
+            )
+        }
     }
 }

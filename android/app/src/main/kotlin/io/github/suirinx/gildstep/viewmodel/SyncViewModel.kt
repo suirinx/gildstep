@@ -14,6 +14,7 @@ import io.github.suirinx.gildstep.sync.conflicts.ConflictResolutionChoice
 import io.github.suirinx.gildstep.sync.pairing.DevicePairingQrPayload
 import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.PairingInitiateResult
+import io.github.suirinx.gildstep.sync.transports.SyncTransport
 import io.github.suirinx.gildstep.sync.transports.TailscaleTransport
 import java.io.File
 import java.net.URI
@@ -23,6 +24,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -90,10 +92,11 @@ class SyncViewModel(
     fun startQrPairing(rawQrUri: String) {
         viewModelScope.launch {
             if (container.lockManager.state.value.syncAndOAuthLocked) {
-                _uiState.value = _uiState.value.copy(statusNotice = "KEYSTORE_LOCKED")
+                _uiState.update { it.copy(statusNotice = "KEYSTORE_LOCKED") }
                 return@launch
             }
-            _uiState.value = _uiState.value.copy(isSyncing = true, statusNotice = null)
+            if (_uiState.value.isSyncing) return@launch
+            _uiState.update { it.copy(isSyncing = true, statusNotice = null) }
             runCatching {
                 val qr = container.pairingManager.parseZeroSecretQrPayload(rawQrUri)
                 val endpoint = qr.candidateAddresses.firstOrNull()
@@ -112,18 +115,22 @@ class SyncViewModel(
                 activePairingInit = initiated
                 initiated to endpoint
             }.onSuccess { (initiated, endpoint) ->
-                _uiState.value = _uiState.value.copy(
-                    isSyncing = false,
-                    pendingSasCode = initiated.sasCode,
-                    pendingPeerEndpoint = endpoint,
-                    statusNotice = "SAS_READY",
-                )
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        pendingSasCode = initiated.sasCode,
+                        pendingPeerEndpoint = endpoint,
+                        statusNotice = "SAS_READY",
+                    )
+                }
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(
-                    isSyncing = false,
-                    pendingSasCode = null,
-                    statusNotice = err.message ?: "Pairing failed",
-                )
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        pendingSasCode = null,
+                        statusNotice = err.message ?: "Pairing failed",
+                    )
+                }
             }
         }
     }
@@ -140,7 +147,7 @@ class SyncViewModel(
             val initiated = activePairingInit ?: return@launch
             val endpoint = _uiState.value.pendingPeerEndpoint ?: return@launch
 
-            _uiState.value = _uiState.value.copy(isSyncing = true)
+            _uiState.update { it.copy(isSyncing = true) }
             runCatching {
                 val identity = container.getOrCreateLocalDeviceIdentity()
                 val (_, bootstrap) = transport.completePairingAfterSasConfirm(
@@ -184,18 +191,22 @@ class SyncViewModel(
                 activePairingQr = null
                 activePairingTransport = null
                 activePairingInit = null
-                _uiState.value = _uiState.value.copy(
-                    isSyncing = false,
-                    pendingSasCode = null,
-                    pendingPeerEndpoint = null,
-                    statusNotice = "PAIRING_COMPLETE",
-                )
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        pendingSasCode = null,
+                        pendingPeerEndpoint = null,
+                        statusNotice = "PAIRING_COMPLETE",
+                    )
+                }
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(
-                    isSyncing = false,
-                    statusNotice = err.message ?: "SAS confirmation failed",
-                )
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        statusNotice = err.message ?: "SAS confirmation failed",
+                    )
+                }
             }
         }
     }
@@ -206,55 +217,74 @@ class SyncViewModel(
             activePairingQr = null
             activePairingTransport = null
             activePairingInit = null
-            _uiState.value = _uiState.value.copy(pendingSasCode = null, pendingPeerEndpoint = null)
+            _uiState.update { it.copy(pendingSasCode = null, pendingPeerEndpoint = null) }
         }
     }
 
     fun syncDirectPeerNow(endpointUrl: String, isTailscale: Boolean) {
+        launchSync { _, localDeviceId ->
+            val transportId = if (isTailscale) "tailscale" else "lan"
+            val pinnedPub = resolvePinnedPeerEd25519PubB64(
+                transportId = transportId,
+                endpointUrl = endpointUrl,
+                localDeviceId = localDeviceId,
+            )
+            if (isTailscale) {
+                TailscaleTransport(
+                    rawBaseUrl = endpointUrl,
+                    peerServerEd25519PublicKeyB64 = pinnedPub,
+                )
+            } else {
+                DirectHttpTransport(
+                    id = "lan",
+                    policy = NetworkPolicyId.LOCAL_LAN_POLICY,
+                    rawBaseUrl = endpointUrl,
+                    peerServerEd25519PublicKeyB64 = pinnedPub,
+                )
+            }
+        }
+    }
+
+    internal fun syncWithTransport(transport: SyncTransport) {
+        launchSync { _, _ -> transport }
+    }
+
+    private fun launchSync(
+        buildTransport: suspend (ledgerId: String, localDeviceId: String) -> SyncTransport,
+    ) {
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
-            _uiState.value = _uiState.value.copy(isSyncing = true, statusNotice = null)
+            if (_uiState.value.isSyncing) return@launch
+            _uiState.update { it.copy(isSyncing = true, statusNotice = null) }
             runCatching {
-                val ledgerId = container.ledgerRepo.getLedgerId()
-                    ?: container.ledgerRepo.initializeFreshVaultIdentity()
-                val identity = container.getOrCreateLocalDeviceIdentity()
-                val keyManager = container.getOrInitializeVaultKeyManager(ledgerId)
-                val transportId = if (isTailscale) "tailscale" else "lan"
-                val pinnedPub = resolvePinnedPeerEd25519PubB64(
-                    transportId = transportId,
-                    endpointUrl = endpointUrl,
-                    localDeviceId = identity.deviceId,
-                )
-                val transport = if (isTailscale) {
-                    TailscaleTransport(
-                        rawBaseUrl = endpointUrl,
-                        peerServerEd25519PublicKeyB64 = pinnedPub,
-                    )
-                } else {
-                    DirectHttpTransport(
-                        id = "lan",
-                        policy = NetworkPolicyId.LOCAL_LAN_POLICY,
-                        rawBaseUrl = endpointUrl,
-                        peerServerEd25519PublicKeyB64 = pinnedPub,
+                withContext(Dispatchers.IO) {
+                    val ledgerId = container.ledgerRepo.getLedgerId()
+                        ?: container.ledgerRepo.initializeFreshVaultIdentity()
+                    val identity = container.getOrCreateLocalDeviceIdentity()
+                    val keyManager = container.getOrInitializeVaultKeyManager(ledgerId)
+                    val transport = buildTransport(ledgerId, identity.deviceId)
+                    val coordinator = container.createSyncCoordinator(ledgerId)
+                    coordinator.syncWithTransport(transport, identity, keyManager)
+                }
+            }.onSuccess { summary ->
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        statusNotice = if (summary.succeeded) {
+                            "SYNC_OK:+${summary.appliedOps}/↑${summary.uploadedOps}"
+                        } else {
+                            summary.errorMessage ?: summary.errorCode ?: "SYNC_FAILED"
+                        },
                     )
                 }
-                val coordinator = container.createSyncCoordinator(ledgerId)
-                coordinator.syncWithTransport(transport, identity, keyManager)
-            }.onSuccess { summary ->
-                _uiState.value = _uiState.value.copy(
-                    isSyncing = false,
-                    statusNotice = if (summary.succeeded) {
-                        "SYNC_OK:+${summary.appliedOps}/↑${summary.uploadedOps}"
-                    } else {
-                        summary.errorMessage ?: summary.errorCode ?: "SYNC_FAILED"
-                    },
-                )
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(
-                    isSyncing = false,
-                    statusNotice = err.message ?: "SYNC_FAILED",
-                )
+                _uiState.update {
+                    it.copy(
+                        isSyncing = false,
+                        statusNotice = err.message ?: "SYNC_FAILED",
+                    )
+                }
             }
         }
     }
@@ -264,10 +294,10 @@ class SyncViewModel(
             runCatching {
                 container.googleDriveOAuth.setByoClientId(clientId)
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(statusNotice = "GDRIVE_BYO_SAVED")
+                _uiState.update { it.copy(statusNotice = "GDRIVE_BYO_SAVED") }
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(statusNotice = err.message)
+                _uiState.update { it.copy(statusNotice = err.message) }
             }
         }
     }
@@ -291,10 +321,10 @@ class SyncViewModel(
                     localIdentity = identity,
                 )
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(statusNotice = "CONFLICT_RESOLVED")
+                _uiState.update { it.copy(statusNotice = "CONFLICT_RESOLVED") }
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(statusNotice = err.message)
+                _uiState.update { it.copy(statusNotice = err.message) }
             }
         }
     }
@@ -303,7 +333,7 @@ class SyncViewModel(
     fun triggerLocalAutoBackup() {
         viewModelScope.launch {
             if (_uiState.value.isBackupBusy) return@launch
-            _uiState.value = _uiState.value.copy(isBackupBusy = true, statusNotice = null)
+            _uiState.update { it.copy(isBackupBusy = true, statusNotice = null) }
             runCatching {
                 val receipt = container.recoveryGuard.createAutomaticLocalBackup(
                     dbHelper = container.ledgerDbHelper,
@@ -314,14 +344,16 @@ class SyncViewModel(
                 }
                 receipt
             }.onSuccess { receipt ->
-                _uiState.value = _uiState.value.copy(
-                    isBackupBusy = false,
-                    lastBackupFileName = receipt.file.name,
-                    statusNotice = "SQLITE_SNAPSHOT_SAVED:${receipt.file.name}",
-                )
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        lastBackupFileName = receipt.file.name,
+                        statusNotice = "SQLITE_SNAPSHOT_SAVED:${receipt.file.name}",
+                    )
+                }
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(isBackupBusy = false, statusNotice = err.message)
+                _uiState.update { it.copy(isBackupBusy = false, statusNotice = err.message) }
             }
         }
     }
@@ -334,10 +366,10 @@ class SyncViewModel(
         viewModelScope.launch {
             if (_uiState.value.isBackupBusy) return@launch
             if (passphrase.length < 8) {
-                _uiState.value = _uiState.value.copy(statusNotice = "PASSPHRASE_TOO_SHORT")
+                _uiState.update { it.copy(statusNotice = "PASSPHRASE_TOO_SHORT") }
                 return@launch
             }
-            _uiState.value = _uiState.value.copy(isBackupBusy = true, statusNotice = null)
+            _uiState.update { it.copy(isBackupBusy = true, statusNotice = null) }
             runCatching {
                 val receipt = withContext(Dispatchers.Default) {
                     container.recoveryGuard.createPassphraseEncryptedGsbackup(
@@ -350,14 +382,16 @@ class SyncViewModel(
                 }
                 receipt
             }.onSuccess { receipt ->
-                _uiState.value = _uiState.value.copy(
-                    isBackupBusy = false,
-                    lastBackupFileName = receipt.file.name,
-                    statusNotice = "GSBACKUP_SAVED:${receipt.file.name}",
-                )
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        lastBackupFileName = receipt.file.name,
+                        statusNotice = "GSBACKUP_SAVED:${receipt.file.name}",
+                    )
+                }
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(isBackupBusy = false, statusNotice = err.message)
+                _uiState.update { it.copy(isBackupBusy = false, statusNotice = err.message) }
             }
         }
     }
@@ -366,7 +400,7 @@ class SyncViewModel(
     fun restorePassphraseEncryptedGsbackup(archiveBytes: ByteArray, passphrase: String) {
         viewModelScope.launch {
             if (_uiState.value.isBackupBusy) return@launch
-            _uiState.value = _uiState.value.copy(isBackupBusy = true, statusNotice = null)
+            _uiState.update { it.copy(isBackupBusy = true, statusNotice = null) }
             runCatching {
                 runCatching { container.ledgerDbHelper.close() }
                 withContext(Dispatchers.Default) {
@@ -376,16 +410,20 @@ class SyncViewModel(
                 container.ledgerRepo.notifyChanged()
                 container.refreshSafeWidgetStatusSuspending()
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(
-                    isBackupBusy = false,
-                    statusNotice = "GSBACKUP_RESTORED",
-                )
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        statusNotice = "GSBACKUP_RESTORED",
+                    )
+                }
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(
-                    isBackupBusy = false,
-                    statusNotice = err.message ?: "Restore failed",
-                )
+                _uiState.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        statusNotice = err.message ?: "Restore failed",
+                    )
+                }
             }
         }
     }
@@ -422,17 +460,27 @@ class SyncViewModel(
         manualTrigger.value += 1L
     }
 
+    private data class SyncDbSnapshot(
+        val ledgerIdShort: String,
+        val pendingOutboxCount: Int,
+        val openConflicts: List<SyncConflictRecord>,
+        val trustedDevices: List<TrustedDeviceRecord>,
+        val transportConfigs: List<SyncTransportConfigRecord>,
+        val cursors: List<SyncCursorRecord>,
+        val syncAndOAuthLockedByKeystore: Boolean,
+        val googleDriveClientConfigured: Boolean,
+        val lastBackupAt: String?,
+        val lastBackupFileName: String?,
+        val recentBackups: List<File>,
+    )
+
     private suspend fun loadState() {
         if (container.recoveryGuard.isWriteBlocked) return
-        val prev = _uiState.value
-        val next = withContext(Dispatchers.IO) {
+        val snapshot = withContext(Dispatchers.IO) {
             val ledgerId = container.ledgerRepo.getLedgerId().orEmpty()
             val prefs = container.preferencesRepo.preferences.value
             val backups = container.recoveryGuard.listAutomaticBackups()
-            SyncUiState(
-                isLoading = false,
-                isSyncing = prev.isSyncing,
-                isBackupBusy = prev.isBackupBusy,
+            SyncDbSnapshot(
                 ledgerIdShort = ledgerId.take(8),
                 pendingOutboxCount = container.syncStateRepo.countPendingOutbox(),
                 openConflicts = container.syncStateRepo.listOpenConflicts(),
@@ -441,14 +489,29 @@ class SyncViewModel(
                 cursors = container.syncStateRepo.listCursors(),
                 syncAndOAuthLockedByKeystore = container.lockManager.state.value.syncAndOAuthLocked,
                 googleDriveClientConfigured = container.googleDriveOAuth.isClientIdConfigured,
-                pendingSasCode = prev.pendingSasCode,
-                pendingPeerEndpoint = prev.pendingPeerEndpoint,
                 lastBackupAt = prefs.lastBackupAt,
                 lastBackupFileName = prefs.lastBackupPath,
                 recentBackups = backups.take(8),
-                statusNotice = prev.statusNotice,
             )
         }
-        _uiState.value = next
+        // Merge strictly via atomic `update` so live transient flags (`isSyncing`, `isBackupBusy`,
+        // `pendingSasCode`, `pendingPeerEndpoint`, `statusNotice`) are NEVER clobbered by a
+        // concurrent `ledgerRevision` reload that began before an action finished!
+        _uiState.update { current ->
+            current.copy(
+                isLoading = false,
+                ledgerIdShort = snapshot.ledgerIdShort,
+                pendingOutboxCount = snapshot.pendingOutboxCount,
+                openConflicts = snapshot.openConflicts,
+                trustedDevices = snapshot.trustedDevices,
+                transportConfigs = snapshot.transportConfigs,
+                cursors = snapshot.cursors,
+                syncAndOAuthLockedByKeystore = snapshot.syncAndOAuthLockedByKeystore,
+                googleDriveClientConfigured = snapshot.googleDriveClientConfigured,
+                lastBackupAt = snapshot.lastBackupAt,
+                lastBackupFileName = snapshot.lastBackupFileName,
+                recentBackups = snapshot.recentBackups,
+            )
+        }
     }
 }

@@ -60,6 +60,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -202,7 +203,7 @@ fun MaskedAmountText(
                 fadeIn(animationSpec = tween(200)) togetherWith fadeOut(animationSpec = tween(140))
             },
             label = "masked_amount_anim",
-            modifier = modifier,
+            modifier = modifier.semantics(mergeDescendants = true) {},
         ) { target ->
             Text(
                 text = target,

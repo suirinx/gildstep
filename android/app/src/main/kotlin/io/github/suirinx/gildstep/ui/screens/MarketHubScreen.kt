@@ -22,6 +22,8 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -30,7 +32,9 @@ import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,6 +75,7 @@ import io.github.suirinx.gildstep.market.SymbolSearchService
 import io.github.suirinx.gildstep.market.TranslationStatus
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
+import io.github.suirinx.gildstep.ui.components.PublicQuoteKlineCard
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -99,7 +104,7 @@ fun MarketHubScreen(
     viewModel: MarketHubViewModel,
     privacyMasked: Boolean,
     onBack: () -> Unit,
-    onSelectSymbolForQuickRecord: (symbol: String, name: String, market: String, currency: String) -> Unit = { _, _, _, _ -> },
+    onSelectSymbolForQuickRecord: (symbol: String, name: String, market: String, currency: String, livePriceText: String?) -> Unit = { _, _, _, _, _ -> },
     onOpenBrokerConnect: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -183,6 +188,7 @@ fun MarketHubScreen(
                     labelProvider = { sec ->
                         when (sec) {
                             MarketHubSection.INDICES_AND_HEATMAP -> if (isZh) "大盘·热力图" else "Indices & Map"
+                            MarketHubSection.QUOTES_AND_KLINE -> if (isZh) "行情·K线" else "Quotes & K-Line"
                             MarketHubSection.LIVE_NEWS -> if (isZh) "实时快讯" else "Live News"
                             MarketHubSection.QDII_ESTIMATE_AND_QUOTA -> if (isZh) "QDII估值·限额" else "QDII & Quotas"
                             MarketHubSection.FUND_OVERLAP_AND_DISCOVERY -> if (isZh) "基金穿透·重合" else "Fund Overlap"
@@ -240,15 +246,37 @@ fun MarketHubScreen(
                         }
                     }
 
-                    // 11 Major Indices + 52-Week Peak Drawdown
+                    // 11 Major Indices + 52-Week Peak Drawdown (tap any row -> open live K-line!)
                     item {
                         SectionCard(
                             title = if (isZh) "全球主要指数与距高点回撤" else "Major Indices & Drawdown from 52W Peak",
+                            subtitle = if (isZh) "点击任意指数直接查看公网免费实时行情与 K 线" else "Tap any index for free public live quotes & K-line",
                         ) {
                             state.majorIndices.forEachIndexed { idx, index ->
                                 if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                                val idxMarket = if (index.market.equals("CN", ignoreCase = true)) "CN_A" else index.market
+                                val idxCurrency = when (idxMarket.uppercase()) {
+                                    "CN_A", "CN" -> "CNY"
+                                    "HK" -> "HKD"
+                                    "JP" -> "JPY"
+                                    "KR" -> "KRW"
+                                    else -> "USD"
+                                }
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            viewModel.selectChartSymbol(
+                                                symbol = index.code,
+                                                nameZh = index.nameZh,
+                                                nameEn = index.nameEn,
+                                                market = idxMarket,
+                                                currency = idxCurrency,
+                                                switchToTab = true,
+                                            )
+                                        }
+                                        .padding(vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
@@ -320,6 +348,161 @@ fun MarketHubScreen(
                                 isZh = isZh,
                             )
                         }
+                    }
+                }
+
+                MarketHubSection.QUOTES_AND_KLINE -> {
+                    item {
+                        SectionCard(
+                            title = if (isZh) "公网免费行情与多周期 K 线" else "Free Public Quotes & Multi-Timeframe K-Line",
+                            subtitle = if (isZh) "无需连接任何券商，免费直连东方财富与 Yahoo 查看 A 股 / 港股 / 美股 / 场外基金 / 全球指数行情。" else "No broker login needed — inspect A-shares, HK, US, CN OTC funds, and global indices via free public feeds.",
+                        ) {
+                            OutlinedTextField(
+                                value = state.chartSearchQuery,
+                                onValueChange = { viewModel.onChartSearchQueryChanged(it) },
+                                label = {
+                                    Text(
+                                        if (isZh) "搜索任意股票 / ETF / 基金 / 指数（代码或名称）" else "Search stock / ETF / fund / index",
+                                    )
+                                },
+                                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkMuted) },
+                                trailingIcon = {
+                                    if (state.isSearchingChartSymbols) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp,
+                                            color = colors.accent,
+                                        )
+                                    }
+                                },
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("input_market_kline_search"),
+                            )
+
+                            if (state.chartSearchResults.isNotEmpty()) {
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.elevated,
+                                    border = BorderStroke(1.dp, colors.accentBorder),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Column {
+                                        state.chartSearchResults.take(6).forEachIndexed { idx, res ->
+                                            if (idx > 0) HorizontalDivider(color = colors.border)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        viewModel.selectChartSymbol(
+                                                            symbol = res.symbol,
+                                                            nameZh = res.displayName(true),
+                                                            nameEn = res.displayName(false),
+                                                            market = res.market,
+                                                            currency = res.currency,
+                                                        )
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "${res.displayName(isZh)} (${res.symbol})",
+                                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                        color = colors.inkPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                    )
+                                                    Text(
+                                                        text = "${res.market} · ${res.currency}",
+                                                        style = GildstepType.tabularLabel,
+                                                        color = colors.inkMuted,
+                                                    )
+                                                }
+                                                StatusPill(
+                                                    text = if (isZh) "看K线" else "Chart",
+                                                    color = colors.accent,
+                                                    backgroundColor = colors.accentSoft,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                items(state.quickChartTargets, key = { "${it.market}_${it.symbol}" }) { target ->
+                                    val selected = target.symbol.equals(state.chartSymbol, ignoreCase = true)
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) colors.accentSoft else colors.elevated,
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (selected) colors.accentBorder else colors.border,
+                                        ),
+                                        modifier = Modifier
+                                            .heightIn(min = 38.dp)
+                                            .clickable {
+                                                viewModel.selectChartSymbol(
+                                                    symbol = target.symbol,
+                                                    nameZh = target.nameZh,
+                                                    nameEn = target.nameEn,
+                                                    market = target.market,
+                                                    currency = target.currency,
+                                                )
+                                            },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                        ) {
+                                            Text(
+                                                text = target.symbol,
+                                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                                color = if (selected) colors.accent else colors.inkPrimary,
+                                            )
+                                            val shortName = target.displayName(isZh)
+                                            if (!shortName.equals(target.symbol, ignoreCase = true)) {
+                                                Text(
+                                                    text = shortName.take(10),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = if (selected) colors.accent else colors.inkMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item {
+                        PublicQuoteKlineCard(
+                            symbol = state.chartSymbol,
+                            displayName = if (isZh) state.chartDisplayNameZh else state.chartDisplayNameEn,
+                            market = state.chartMarket,
+                            currency = state.chartCurrency,
+                            interval = state.chartInterval,
+                            snapshot = state.chartSnapshot,
+                            isLoading = state.isLoadingChart,
+                            errorMessage = state.chartError,
+                            onSelectInterval = { viewModel.selectChartInterval(it) },
+                            onRefresh = { viewModel.refreshChart() },
+                            onQuickRecord = { sym, name, mkt, cur, livePriceText ->
+                                onSelectSymbolForQuickRecord(sym, name, mkt, cur, livePriceText)
+                            },
+                        )
                     }
                 }
 
@@ -802,7 +985,7 @@ fun MarketHubScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            onSelectSymbolForQuickRecord(fund.symbol, fund.displayName(isZh), fund.market, fund.currency)
+                                            onSelectSymbolForQuickRecord(fund.symbol, fund.displayName(isZh), fund.market, fund.currency, null)
                                         }
                                         .padding(vertical = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,

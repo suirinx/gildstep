@@ -23,7 +23,10 @@ import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimator
 import io.github.suirinx.gildstep.domain.analytics.RecursiveLookthroughResult
 import io.github.suirinx.gildstep.domain.analytics.WeightedHoldingQuoteInput
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
+import io.github.suirinx.gildstep.market.PublicChartInterval
+import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.market.QdiiCategory
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
@@ -33,23 +36,38 @@ import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.PortfolioScope
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class MarketHubSection {
     INDICES_AND_HEATMAP,
+    QUOTES_AND_KLINE,
     LIVE_NEWS,
     QDII_ESTIMATE_AND_QUOTA,
     FUND_OVERLAP_AND_DISCOVERY,
     DISCLOSURES_13F,
     CALENDAR,
+}
+
+data class MarketChartQuickTarget(
+    val symbol: String,
+    val nameZh: String,
+    val nameEn: String,
+    val market: String,
+    val currency: String,
+    val isHeld: Boolean = false,
+) {
+    fun displayName(isZh: Boolean): String = if (isZh) nameZh else nameEn
 }
 
 enum class HeatmapViewMode {
@@ -103,16 +121,45 @@ data class MarketHubUiState(
     val realtimeTranslationEnabled: Boolean = true,
     val newsflashes: List<TranslatedNewsflashItem> = emptyList(),
     val expandedOriginalNewsIds: Set<String> = emptySet(),
-)
+    // Round 3 Task 2: Free Public-Source Quotes & Multi-Timeframe K-Line
+    val chartSymbol: String = "000300.SH",
+    val chartDisplayNameZh: String = "沪深300",
+    val chartDisplayNameEn: String = "CSI 300",
+    val chartMarket: String = "CN_A",
+    val chartCurrency: String = "CNY",
+    val chartInterval: PublicChartInterval = PublicChartInterval.D1,
+    val chartSnapshot: PublicMarketChartSnapshot? = null,
+    val isLoadingChart: Boolean = false,
+    val chartError: String? = null,
+    val chartSearchQuery: String = "",
+    val chartSearchResults: List<SymbolSearchResult> = emptyList(),
+    val isSearchingChartSymbols: Boolean = false,
+    val quickChartTargets: List<MarketChartQuickTarget> = DEFAULT_CHART_TARGETS,
+) {
+    companion object {
+        val DEFAULT_CHART_TARGETS: List<MarketChartQuickTarget> = listOf(
+            MarketChartQuickTarget("NVDA", "NVIDIA Corp.", "NVIDIA Corp.", "US", "USD"),
+            MarketChartQuickTarget("AAPL", "Apple Inc.", "Apple Inc.", "US", "USD"),
+            MarketChartQuickTarget("600519", "贵州茅台", "Kweichow Moutai", "CN_A", "CNY"),
+            MarketChartQuickTarget("510300", "沪深300ETF", "CSI 300 ETF", "CN_ETF", "CNY"),
+            MarketChartQuickTarget("00700", "腾讯控股", "Tencent Holdings", "HK", "HKD"),
+            MarketChartQuickTarget("000300.SH", "沪深300", "CSI 300", "CN_A", "CNY"),
+            MarketChartQuickTarget("SPX", "标普500", "S&P 500", "US", "USD"),
+            MarketChartQuickTarget("NDX", "纳斯达克100", "Nasdaq-100", "US", "USD"),
+        )
+    }
+}
 
 /**
  * Task-scoped ViewModel for the Wave C **行情与研究 (Market Hub)**:
  * - C04: 11 Major Indices + 52W Peak Drawdown + Exchange Holiday/Session Status + Portfolio/Sector Heatmap
+ * - Round 3: Free Public-Source Live Quotes & Multi-Timeframe K-Line (`QUOTES_AND_KLINE`) outside Broker Connect
  * - C01+C07: Multi-Session QDII Reference Valuation (strictly isolated `isOfficialNav = false`) + Deviation Review
  * - C08: QDII Subscription Quota & Purchase Limit Board
  * - C02+C03+C09: Top-10 Disclosures with QoQ Diff + Recursive Look-Through + Multi-Fund Overlap + Fund Discovery
  * - Institutional 13F & Public Disclosures + C11 Market Calendar with "与我相关" & system calendar export
  */
+@OptIn(FlowPreview::class)
 class MarketHubViewModel(
     private val container: GildstepAppContainer,
 ) : ViewModel() {
@@ -121,6 +168,8 @@ class MarketHubViewModel(
     val uiState: StateFlow<MarketHubUiState> = _uiState.asStateFlow()
 
     private val trigger = MutableStateFlow(0L)
+    private val chartSearchFlow = MutableStateFlow("")
+    private val chartLoadSeq = AtomicLong(0L)
 
     init {
         viewModelScope.launch {
@@ -133,58 +182,197 @@ class MarketHubViewModel(
                 recompute(allowOnline = false)
             }
         }
+        viewModelScope.launch {
+            chartSearchFlow
+                .debounce(200L)
+                .collectLatest { query ->
+                    runOnlineChartSymbolSearch(query)
+                }
+        }
         // Trigger a non-blocking live refresh once after initial offline-first snapshot paints!
         refreshLive()
     }
 
     fun selectSection(section: MarketHubSection) {
-        _uiState.value = _uiState.value.copy(activeSection = section)
+        _uiState.update { it.copy(activeSection = section) }
+        if (section == MarketHubSection.QUOTES_AND_KLINE &&
+            _uiState.value.chartSnapshot == null &&
+            !_uiState.value.isLoadingChart
+        ) {
+            loadChart()
+        }
+    }
+
+    fun selectChartSymbol(
+        symbol: String,
+        nameZh: String,
+        nameEn: String = nameZh,
+        market: String,
+        currency: String,
+        switchToTab: Boolean = false,
+    ) {
+        val cleanSym = symbol.trim()
+        if (cleanSym.isEmpty()) return
+        val normalizedMarket = if (market.equals("CN", ignoreCase = true)) "CN_A" else market
+        _uiState.update { cur ->
+            cur.copy(
+                activeSection = if (switchToTab) MarketHubSection.QUOTES_AND_KLINE else cur.activeSection,
+                chartSymbol = cleanSym,
+                chartDisplayNameZh = nameZh.ifBlank { cleanSym },
+                chartDisplayNameEn = nameEn.ifBlank { cleanSym },
+                chartMarket = normalizedMarket,
+                chartCurrency = currency.ifBlank { "USD" },
+                chartSearchQuery = "",
+                chartSearchResults = emptyList(),
+                chartError = null,
+            )
+        }
+        loadChart()
+    }
+
+    fun selectChartInterval(interval: PublicChartInterval) {
+        if (_uiState.value.chartInterval == interval && _uiState.value.chartSnapshot != null) return
+        _uiState.update { it.copy(chartInterval = interval, chartError = null) }
+        loadChart()
+    }
+
+    fun refreshChart() {
+        loadChart()
+    }
+
+    fun onChartSearchQueryChanged(query: String) {
+        _uiState.update { it.copy(chartSearchQuery = query) }
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            _uiState.update { it.copy(chartSearchResults = emptyList(), isSearchingChartSymbols = false) }
+            chartSearchFlow.value = ""
+            return
+        }
+        viewModelScope.launch {
+            val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+            val localMatches = withContext(Dispatchers.Default) {
+                container.symbolSearchService.searchLocal(trimmed, localAssets, limit = 12)
+            }
+            _uiState.update { cur ->
+                if (cur.chartSearchQuery.trim() == trimmed) {
+                    cur.copy(chartSearchResults = localMatches)
+                } else {
+                    cur
+                }
+            }
+        }
+        chartSearchFlow.value = trimmed
+    }
+
+    private suspend fun runOnlineChartSymbolSearch(query: String) {
+        if (query.length < 2) {
+            _uiState.update { it.copy(isSearchingChartSymbols = false) }
+            return
+        }
+        if (!container.preferencesRepo.preferences.value.allowOnlineSymbolSearch) {
+            _uiState.update { it.copy(isSearchingChartSymbols = false) }
+            return
+        }
+        _uiState.update { it.copy(isSearchingChartSymbols = true) }
+        val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+        val online = runCatching {
+            container.symbolSearchService.searchOnline(query, allowOnline = true, limit = 12)
+        }.getOrDefault(emptyList())
+        val local = container.symbolSearchService.searchLocal(query, localAssets, limit = 12)
+        val merged = container.symbolSearchService.mergeLocalAndOnlineResults(local, online, limit = 16)
+        _uiState.update { cur ->
+            if (cur.chartSearchQuery.trim() == query) {
+                cur.copy(chartSearchResults = merged, isSearchingChartSymbols = false)
+            } else {
+                cur.copy(isSearchingChartSymbols = false)
+            }
+        }
+    }
+
+    private fun loadChart() {
+        val state = _uiState.value
+        val reqSeq = chartLoadSeq.incrementAndGet()
+        val isZh = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN
+        val displayName = if (isZh) state.chartDisplayNameZh else state.chartDisplayNameEn
+
+        _uiState.update { it.copy(isLoadingChart = true, chartError = null) }
+        viewModelScope.launch {
+            val snapshot = runCatching {
+                container.publicMarketChartService.fetchChart(
+                    symbol = state.chartSymbol,
+                    market = state.chartMarket,
+                    interval = state.chartInterval,
+                    displayName = displayName,
+                    currencyOverride = state.chartCurrency,
+                )
+            }.getOrNull()
+
+            if (chartLoadSeq.get() != reqSeq) return@launch
+            _uiState.update { cur ->
+                cur.copy(
+                    isLoadingChart = false,
+                    chartSnapshot = snapshot,
+                    chartError = if (snapshot == null) {
+                        if (isZh) "未能拉取公网实时行情或 K 线，请检查网络后重试。" else "Unable to fetch live public quote or K-line. Check network and retry."
+                    } else {
+                        null
+                    },
+                )
+            }
+        }
     }
 
     fun setHeatmapMode(mode: HeatmapViewMode) {
-        _uiState.value = _uiState.value.copy(heatmapMode = mode)
+        _uiState.update { it.copy(heatmapMode = mode) }
         trigger.value += 1L
     }
 
     fun setHeatmapMetric(metric: HeatmapMetricMode) {
-        _uiState.value = _uiState.value.copy(heatmapMetric = metric)
+        _uiState.update { it.copy(heatmapMetric = metric) }
     }
 
     fun setQdiiCategory(category: QdiiCategory?) {
-        _uiState.value = _uiState.value.copy(selectedQdiiCategory = category, onlyMyQdiiHoldings = false)
+        _uiState.update { it.copy(selectedQdiiCategory = category, onlyMyQdiiHoldings = false) }
     }
 
     fun toggleOnlyMyQdiiHoldings() {
-        val next = !_uiState.value.onlyMyQdiiHoldings
-        _uiState.value = _uiState.value.copy(
-            onlyMyQdiiHoldings = next,
-            selectedQdiiCategory = if (next) null else _uiState.value.selectedQdiiCategory,
-        )
+        _uiState.update { cur ->
+            val next = !cur.onlyMyQdiiHoldings
+            cur.copy(
+                onlyMyQdiiHoldings = next,
+                selectedQdiiCategory = if (next) null else cur.selectedQdiiCategory,
+            )
+        }
     }
 
     fun setQdiiStatusFilter(status: QdiiQuotaStatus?) {
-        _uiState.value = _uiState.value.copy(qdiiStatusFilter = status)
+        _uiState.update { it.copy(qdiiStatusFilter = status) }
     }
 
     fun toggleQuotaAlert(fundCode: String) {
-        val cur = _uiState.value.quotaAlertFundCodes
-        val next = if (fundCode in cur) cur - fundCode else cur + fundCode
-        _uiState.value = _uiState.value.copy(quotaAlertFundCodes = next)
+        _uiState.update { state ->
+            val next = if (fundCode in state.quotaAlertFundCodes) {
+                state.quotaAlertFundCodes - fundCode
+            } else {
+                state.quotaAlertFundCodes + fundCode
+            }
+            state.copy(quotaAlertFundCodes = next)
+        }
     }
 
     fun selectDiscoveryTheme(theme: String) {
-        _uiState.value = _uiState.value.copy(selectedDiscoveryTheme = theme, discoveryCompanyQuery = "")
+        _uiState.update { it.copy(selectedDiscoveryTheme = theme, discoveryCompanyQuery = "") }
         viewModelScope.launch {
             val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
             val found = withContext(Dispatchers.Default) {
                 container.symbolSearchService.findFundsByTheme(theme, localAssets)
             }
-            _uiState.value = _uiState.value.copy(discoveredFunds = found)
+            _uiState.update { it.copy(discoveredFunds = found) }
         }
     }
 
     fun searchFundsByCompany(query: String) {
-        _uiState.value = _uiState.value.copy(discoveryCompanyQuery = query)
+        _uiState.update { it.copy(discoveryCompanyQuery = query) }
         viewModelScope.launch {
             val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
             val found = withContext(Dispatchers.Default) {
@@ -194,7 +382,7 @@ class MarketHubViewModel(
                     container.symbolSearchService.findFundsHoldingSymbol(query, localAssets)
                 }
             }
-            _uiState.value = _uiState.value.copy(discoveredFunds = found)
+            _uiState.update { it.copy(discoveredFunds = found) }
         }
     }
 
@@ -216,10 +404,13 @@ class MarketHubViewModel(
 
     fun refreshLive() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isRefreshing = true)
+            _uiState.update { it.copy(isRefreshing = true) }
             val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
             recompute(allowOnline = allowOnline)
-            _uiState.value = _uiState.value.copy(isRefreshing = false)
+            if (_uiState.value.activeSection == MarketHubSection.QUOTES_AND_KLINE) {
+                loadChart()
+            }
+            _uiState.update { it.copy(isRefreshing = false) }
         }
     }
 
@@ -471,6 +662,32 @@ class MarketHubViewModel(
                 )
             }.getOrDefault(emptyList())
 
+            // Build quick chart targets: user active holdings first, followed by flagship global tickers/indices
+            val heldChartTargets = summary.holdings
+                .filter { it.market !in setOf("CASH_FI", "NON_STANDARD") && it.symbol.isNotBlank() }
+                .take(6)
+                .map { h ->
+                    val canonicalName = if (UsStockNamePolicy.isUsMarket(h.market)) {
+                        UsStockNamePolicy.resolveCanonicalUsName(h.symbol, rawName = h.name)
+                    } else {
+                        h.name
+                    }
+                    MarketChartQuickTarget(
+                        symbol = h.symbol,
+                        nameZh = canonicalName,
+                        nameEn = canonicalName,
+                        market = h.market,
+                        currency = h.currency,
+                        isHeld = true,
+                    )
+                }
+            val mergedQuickTargets = buildList {
+                val seen = mutableSetOf<String>()
+                for (t in heldChartTargets + MarketHubUiState.DEFAULT_CHART_TARGETS) {
+                    if (seen.add(t.symbol.uppercase())) add(t)
+                }
+            }
+
             cur.copy(
                 isLoading = false,
                 baseCurrency = prefs.baseCurrency,
@@ -491,6 +708,7 @@ class MarketHubViewModel(
                 calendarEvents = calEvents,
                 realtimeTranslationEnabled = prefs.realtimeTranslationEnabled,
                 newsflashes = translatedNews,
+                quickChartTargets = mergedQuickTargets,
             )
         }
         _uiState.update { current ->
@@ -514,6 +732,7 @@ class MarketHubViewModel(
                 calendarEvents = computed.calendarEvents,
                 realtimeTranslationEnabled = computed.realtimeTranslationEnabled,
                 newsflashes = computed.newsflashes,
+                quickChartTargets = computed.quickChartTargets,
             )
         }
     }

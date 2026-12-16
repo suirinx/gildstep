@@ -52,8 +52,10 @@ import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
+import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
+import io.github.suirinx.gildstep.ui.components.PublicQuoteKlineCard
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -75,6 +77,8 @@ fun AssetDetailScreen(
     onBack: () -> Unit,
     onQuickAction: (eventType: String) -> Unit,
     onAddAlert: (kind: String, priceScaled: Long) -> Unit,
+    onSelectChartInterval: (PublicChartInterval) -> Unit = {},
+    onRefreshChart: () -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -232,6 +236,28 @@ fun AssetDetailScreen(
                     ) {
                         Text(if (isZh) "校准总份额（不扣减现金）" else "Calibrate Total Shares (Zero Cash Impact)")
                     }
+                }
+            }
+
+            // Round 3 Task 2: Free Public-Source Live Quote & Multi-Timeframe K-Line directly inside Asset Detail
+            if (holding.market !in setOf("CASH_FI", "NON_STANDARD") && holding.symbol.isNotBlank()) {
+                item {
+                    PublicQuoteKlineCard(
+                        symbol = holding.symbol,
+                        displayName = if (UsStockNamePolicy.isUsMarket(holding.market)) {
+                            UsStockNamePolicy.resolveCanonicalUsName(holding.symbol, rawName = holding.name)
+                        } else {
+                            holding.name
+                        },
+                        market = holding.market,
+                        currency = holding.currency,
+                        interval = detail.chartInterval,
+                        snapshot = detail.chartSnapshot,
+                        isLoading = detail.isLoadingChart,
+                        errorMessage = detail.chartError,
+                        onSelectInterval = onSelectChartInterval,
+                        onRefresh = onRefreshChart,
+                    )
                 }
             }
 

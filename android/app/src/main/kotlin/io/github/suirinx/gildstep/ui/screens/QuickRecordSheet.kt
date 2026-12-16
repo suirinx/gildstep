@@ -374,23 +374,39 @@ fun QuickRecordSheet(
                             .testTag("input_record_symbol"),
                     )
 
-                    if (state.assetName.isNotBlank()) {
+                    if (state.assetName.isNotBlank() || state.referencePriceHint != null || state.isFetchingReferencePrice) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            StatusPill(
-                                text = "${state.assetName} · ${state.market} · ${state.currency}",
-                                color = colors.accent,
-                                backgroundColor = colors.accentSoft,
-                            )
-                            state.referencePriceHint?.let { ref ->
+                            if (state.assetName.isNotBlank()) {
+                                StatusPill(
+                                    text = "${state.assetName} · ${state.market} · ${state.currency}",
+                                    color = colors.accent,
+                                    backgroundColor = colors.accentSoft,
+                                )
+                            }
+                            if (state.isFetchingReferencePrice && state.referencePriceHint == null) {
                                 Text(
-                                    text = if (isZh) "参考价 $ref" else "Ref $ref",
-                                    style = GildstepType.tabularLabel,
+                                    text = if (isZh) "正在获取实时参考价..." else "Fetching live price...",
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkMuted,
                                 )
+                            } else {
+                                state.referencePriceHint?.let { ref ->
+                                    val srcLabel = formatQuoteSourceLabel(state.referencePriceSourceTag, isZh)
+                                    val refText = if (srcLabel != null) {
+                                        if (isZh) "参考价 $ref · $srcLabel" else "Ref $ref · $srcLabel"
+                                    } else {
+                                        if (isZh) "参考价 $ref" else "Ref $ref"
+                                    }
+                                    Text(
+                                        text = refText,
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
+                                }
                             }
                         }
                     }
@@ -521,15 +537,16 @@ fun QuickRecordSheet(
                         }
                     }
 
-                    // Core Quantity & Price fields
+                    // Core Quantity & Price fields (Round 3: live prefill + instant Qty × Price auto-calc + 0 placeholders)
                     Spacer(modifier = Modifier.height(8.dp))
+                    val zeroAmountPlaceholder = if (state.currency.uppercase() in setOf("JPY", "KRW")) "0" else "0.00"
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         OutlinedTextField(
                             value = state.quantityText,
-                            onValueChange = { q -> viewModel.updateField { it.copy(quantityText = q) } },
+                            onValueChange = { q -> viewModel.onQuantityChanged(q) },
                             label = {
                                 Text(
                                     if (isCalibrateMode) {
@@ -539,6 +556,7 @@ fun QuickRecordSheet(
                                     },
                                 )
                             },
+                            placeholder = { Text("0") },
                             visualTransformation = sensitiveTransformation,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -549,7 +567,7 @@ fun QuickRecordSheet(
                         )
                         OutlinedTextField(
                             value = state.unitPriceText,
-                            onValueChange = { p -> viewModel.updateField { it.copy(unitPriceText = p) } },
+                            onValueChange = { p -> viewModel.onUnitPriceChanged(p) },
                             label = {
                                 Text(
                                     if (isOpeningMode) {
@@ -559,6 +577,7 @@ fun QuickRecordSheet(
                                     },
                                 )
                             },
+                            placeholder = { Text(zeroAmountPlaceholder) },
                             visualTransformation = sensitiveTransformation,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -570,13 +589,26 @@ fun QuickRecordSheet(
                     }
                 }
 
-                // Core Amount field (shown for cash flows & optional override for trades)
+                // Core Amount field (auto-calculated from Qty × Price when trading; defaults to 0 if blank)
                 if (!isCalibrateMode) {
+                    val zeroAmountPlaceholder = if (state.currency.uppercase() in setOf("JPY", "KRW")) "0" else "0.00"
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
                         value = state.amountText,
-                        onValueChange = { a -> viewModel.updateField { it.copy(amountText = a) } },
+                        onValueChange = { a -> viewModel.onAmountChanged(a) },
                         label = { Text(stringResource(R.string.field_amount)) },
+                        placeholder = { Text(zeroAmountPlaceholder) },
+                        supportingText = {
+                            Text(
+                                text = if (state.isAutoCalculatedAmount) {
+                                    if (isZh) "已按 数量 × 单价 自动计算（未填项默认 0）" else "Auto-calculated (Qty × Price); blank defaults to 0"
+                                } else {
+                                    if (isZh) "未填默认 0" else "Defaults to 0 if blank"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.isAutoCalculatedAmount) colors.accent else colors.inkMuted,
+                            )
+                        },
                         visualTransformation = sensitiveTransformation,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -674,10 +706,12 @@ fun QuickRecordSheet(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
+                            val zeroFeePlaceholder = if (state.currency.uppercase() in setOf("JPY", "KRW")) "0" else "0.00"
                             OutlinedTextField(
                                 value = state.feeText,
                                 onValueChange = { f -> viewModel.updateField { it.copy(feeText = f) } },
                                 label = { Text(stringResource(R.string.field_fee)) },
+                                placeholder = { Text(zeroFeePlaceholder) },
                                 visualTransformation = sensitiveTransformation,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -688,6 +722,7 @@ fun QuickRecordSheet(
                                 value = state.taxText,
                                 onValueChange = { t -> viewModel.updateField { it.copy(taxText = t) } },
                                 label = { Text(stringResource(R.string.field_tax)) },
+                                placeholder = { Text(zeroFeePlaceholder) },
                                 visualTransformation = sensitiveTransformation,
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -816,4 +851,17 @@ internal fun themeLabel(themeKey: String, isZh: Boolean): String = when (themeKe
     "gold" -> if (isZh) "黄金贵金属" else "Gold"
     "china_core" -> if (isZh) "中国核心" else "China Core"
     else -> themeKey
+}
+
+private fun formatQuoteSourceLabel(sourceTag: String?, isZh: Boolean): String? = when (sourceTag?.lowercase()) {
+    null, "" -> null
+    "schwab" -> if (isZh) "嘉信官方" else "Schwab Official"
+    "eastmoney", "eastmoney_otc_nav" -> if (isZh) "公网免费源 · 东方财富" else "Public · EastMoney"
+    "yahoo" -> if (isZh) "公网免费源 · Yahoo" else "Public · Yahoo"
+    "tencent" -> if (isZh) "公网免费源 · 腾讯行情" else "Public · Tencent"
+    "okx" -> if (isZh) "公网免费源 · OKX" else "Public · OKX"
+    "binance" -> if (isZh) "公网免费源 · Binance" else "Public · Binance"
+    "coingecko" -> if (isZh) "公网免费源 · CoinGecko" else "Public · CoinGecko"
+    "cache" -> if (isZh) "本地缓存价" else "Cached Quote"
+    else -> if (isZh) "公网免费源" else "Public Quote"
 }

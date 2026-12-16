@@ -9,16 +9,22 @@ import io.github.suirinx.gildstep.domain.ledger.CandidateBackfillTrade
 import io.github.suirinx.gildstep.domain.ledger.OpeningSnapshotAnchor
 import io.github.suirinx.gildstep.domain.ledger.OverlapCalibrationPreview
 import io.github.suirinx.gildstep.domain.ledger.OverlapDetector
+import io.github.suirinx.gildstep.domain.money.InstrumentIdentity
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.market.SymbolSearchResult
+import io.github.suirinx.gildstep.market.models.UnifiedQuote
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.HoldingsSnapshotRecord
 import io.github.suirinx.gildstep.model.TrackingMode
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,6 +32,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -42,6 +49,11 @@ data class ModeDraftSnapshot(
     val note: String = "",
     val cutoffWindow: String? = null,
     val pendingConfirmation: Boolean = false,
+    val priceManuallyEdited: Boolean = false,
+    val amountManuallyEdited: Boolean = false,
+    val isAutoCalculatedAmount: Boolean = false,
+    val referencePriceHint: String? = null,
+    val referencePriceSourceTag: String? = null,
 )
 
 data class QuickRecordFormState(
@@ -65,6 +77,12 @@ data class QuickRecordFormState(
     val cutoffWindow: String? = null, // "before_1500" | "after_1500" for CN OTC funds
     val pendingConfirmation: Boolean = false,
     val showAdvancedFields: Boolean = false,
+    // Round 3: Live price prefill + instant Qty × Price = Amount auto-calculation flags
+    val priceManuallyEdited: Boolean = false,
+    val amountManuallyEdited: Boolean = false,
+    val isAutoCalculatedAmount: Boolean = false,
+    val isFetchingReferencePrice: Boolean = false,
+    val referencePriceSourceTag: String? = null,
     // A06 + C09: Live Symbol Search & Fund Discovery
     val symbolSearchQuery: String = "",
     val symbolSearchResults: List<SymbolSearchResult> = emptyList(),
@@ -90,6 +108,10 @@ data class QuickRecordFormState(
  * Task-scoped ViewModel for unified Quick Record (Confirm-Once funnel):
  * - A06/A07: Offline-first <50ms `SymbolSearchService` + 200ms debounced online search respecting
  *   `allowOnlineSymbolSearch`, plus "按方向找基金" / "按公司找基金".
+ * - Round 3: Auto-prefills live reference price upon symbol selection/prefill, instantly computes
+ *   `Quantity × Price = Total Amount` via exact [MoneyMath] fixed-point arithmetic (plus reverse
+ *   quantity inference when Total Amount is typed while Quantity is blank), and defaults unfilled
+ *   numeric fields to `0` (and blank date to today) with zero mandatory nag prompts.
  * - A08: 3 clean holding modes: `OPENING_POSITION` (zero cash), `BUY`/`SELL` (with `15:00前/后` cutoff &
  *   `待确认交易`), and `CALIBRATE_SHARES` (`校准总份额`).
  * - A09/A10: Isolates draft fields per event type, honors `accountId` from AssetDetail quick actions,
@@ -99,6 +121,7 @@ data class QuickRecordFormState(
 @OptIn(FlowPreview::class)
 class QuickRecordViewModel(
     private val container: GildstepAppContainer,
+    private val quoteFetcher: (suspend (InstrumentIdentity) -> UnifiedQuote?)? = null,
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(QuickRecordFormState())
@@ -107,6 +130,7 @@ class QuickRecordViewModel(
     private val submitMutex = Mutex()
     private val modeDrafts = mutableMapOf<String, ModeDraftSnapshot>()
     private val searchQueryFlow = MutableStateFlow("")
+    private val quoteFetchSeq = AtomicLong(0L)
 
     init {
         viewModelScope.launch {
@@ -131,17 +155,18 @@ class QuickRecordViewModel(
         if (container.recoveryGuard.isWriteBlocked) return
         val list = container.accountRepo.listAccounts(includeArchived = false)
         val defaultCur = container.preferencesRepo.preferences.value.baseCurrency
-        val cur = _uiState.value
-        val selected = cur.selectedAccountId.takeIf { id -> list.any { it.id == id } }
-            ?: list.firstOrNull()?.id.orEmpty()
-        val target = cur.transferTargetAccountId.takeIf { id -> list.any { it.id == id && it.id != selected } }
-            ?: list.firstOrNull { it.id != selected }?.id.orEmpty()
-        _uiState.value = cur.copy(
-            accounts = list,
-            selectedAccountId = selected,
-            transferTargetAccountId = target,
-            inlineAccountCurrency = cur.inlineAccountCurrency.ifBlank { defaultCur },
-        )
+        _uiState.update { cur ->
+            val selected = cur.selectedAccountId.takeIf { id -> list.any { it.id == id } }
+                ?: list.firstOrNull()?.id.orEmpty()
+            val target = cur.transferTargetAccountId.takeIf { id -> list.any { it.id == id && it.id != selected } }
+                ?: list.firstOrNull { it.id != selected }?.id.orEmpty()
+            cur.copy(
+                accounts = list,
+                selectedAccountId = selected,
+                transferTargetAccountId = target,
+                inlineAccountCurrency = cur.inlineAccountCurrency.ifBlank { defaultCur },
+            )
+        }
     }
 
     /**
@@ -150,62 +175,185 @@ class QuickRecordViewModel(
      */
     fun selectEventType(newEventType: String) {
         val normalized = newEventType.trim().uppercase()
-        val cur = _uiState.value
-        if (cur.eventType == normalized) return
+        _uiState.update { cur ->
+            if (cur.eventType == normalized) return@update cur
 
-        // Save current mode's draft
-        modeDrafts[cur.eventType] = ModeDraftSnapshot(
-            symbol = cur.symbol,
-            market = cur.market,
-            assetName = cur.assetName,
-            quantityText = cur.quantityText,
-            unitPriceText = cur.unitPriceText,
-            amountText = cur.amountText,
-            feeText = cur.feeText,
-            taxText = cur.taxText,
-            note = cur.note,
-            cutoffWindow = cur.cutoffWindow,
-            pendingConfirmation = cur.pendingConfirmation,
-        )
+            // Save current mode's draft
+            modeDrafts[cur.eventType] = ModeDraftSnapshot(
+                symbol = cur.symbol,
+                market = cur.market,
+                assetName = cur.assetName,
+                quantityText = cur.quantityText,
+                unitPriceText = cur.unitPriceText,
+                amountText = cur.amountText,
+                feeText = cur.feeText,
+                taxText = cur.taxText,
+                note = cur.note,
+                cutoffWindow = cur.cutoffWindow,
+                pendingConfirmation = cur.pendingConfirmation,
+                priceManuallyEdited = cur.priceManuallyEdited,
+                amountManuallyEdited = cur.amountManuallyEdited,
+                isAutoCalculatedAmount = cur.isAutoCalculatedAmount,
+                referencePriceHint = cur.referencePriceHint,
+                referencePriceSourceTag = cur.referencePriceSourceTag,
+            )
 
-        val restored = modeDrafts[normalized] ?: ModeDraftSnapshot()
-        _uiState.value = cur.copy(
-            eventType = normalized,
-            symbol = restored.symbol,
-            market = restored.market,
-            assetName = restored.assetName,
-            quantityText = restored.quantityText,
-            unitPriceText = restored.unitPriceText,
-            amountText = restored.amountText,
-            feeText = restored.feeText,
-            taxText = restored.taxText,
-            note = restored.note,
-            cutoffWindow = restored.cutoffWindow,
-            pendingConfirmation = restored.pendingConfirmation,
-            validationError = null,
-            pendingOverlapPreview = null,
-            pendingOverlapSnapshot = null,
-        )
+            val restored = modeDrafts[normalized] ?: ModeDraftSnapshot()
+            cur.copy(
+                eventType = normalized,
+                symbol = restored.symbol,
+                market = restored.market,
+                assetName = restored.assetName,
+                quantityText = restored.quantityText,
+                unitPriceText = restored.unitPriceText,
+                amountText = restored.amountText,
+                feeText = restored.feeText,
+                taxText = restored.taxText,
+                note = restored.note,
+                cutoffWindow = restored.cutoffWindow,
+                pendingConfirmation = restored.pendingConfirmation,
+                priceManuallyEdited = restored.priceManuallyEdited,
+                amountManuallyEdited = restored.amountManuallyEdited,
+                isAutoCalculatedAmount = restored.isAutoCalculatedAmount,
+                referencePriceHint = restored.referencePriceHint,
+                referencePriceSourceTag = restored.referencePriceSourceTag,
+                validationError = null,
+                pendingOverlapPreview = null,
+                pendingOverlapSnapshot = null,
+            )
+        }
     }
 
     fun updateField(transform: (QuickRecordFormState) -> QuickRecordFormState) {
-        val next = transform(_uiState.value)
-        _uiState.value = next.copy(validationError = null)
+        _uiState.update { cur ->
+            val next = transform(cur).copy(validationError = null)
+            if (next.currency != cur.currency && next.isAutoCalculatedAmount) {
+                recomputeAutoAmountIfValid(next)
+            } else {
+                next
+            }
+        }
+    }
+
+    /**
+     * Round 3: Typing quantity immediately computes `amountText = Quantity × UnitPrice` via exact
+     * [MoneyMath.calcGrossMinor] without blocking or waiting for submit. Clearing quantity clears
+     * the auto-calculated amount cleanly.
+     */
+    fun onQuantityChanged(newQty: String) {
+        _uiState.update { cur ->
+            val base = cur.copy(
+                quantityText = newQty,
+                amountManuallyEdited = false,
+                validationError = null,
+            )
+            if (newQty.isBlank()) {
+                return@update base.copy(
+                    amountText = "",
+                    isAutoCalculatedAmount = false,
+                )
+            }
+            val qtyRes = MoneyMath.parseScaledQty(newQty)
+            if (qtyRes is MoneyParseResult.Ok && qtyRes.value <= 0L) {
+                return@update base.copy(
+                    amountText = "",
+                    isAutoCalculatedAmount = false,
+                )
+            }
+            val priceRes = if (cur.unitPriceText.isBlank()) null else MoneyMath.parseScaledPrice(cur.unitPriceText)
+            if (qtyRes is MoneyParseResult.Ok && qtyRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
+                val grossMinor = MoneyMath.calcGrossMinor(qtyRes.value, priceRes.value, cur.currency)
+                base.copy(
+                    amountText = MoneyMath.formatCanonicalMinor(grossMinor, cur.currency),
+                    isAutoCalculatedAmount = true,
+                )
+            } else {
+                base.copy(isAutoCalculatedAmount = false)
+            }
+        }
+    }
+
+    /**
+     * Round 3: Typing or editing unit price locks out background live-price overwrites
+     * (`priceManuallyEdited = newPrice.isNotBlank()`) and synchronously recomputes `Total Amount`.
+     */
+    fun onUnitPriceChanged(newPrice: String) {
+        _uiState.update { cur ->
+            val base = cur.copy(
+                unitPriceText = newPrice,
+                priceManuallyEdited = newPrice.isNotBlank(),
+                amountManuallyEdited = false,
+                validationError = null,
+            )
+            if (newPrice.isBlank()) {
+                return@update base.copy(
+                    amountText = if (cur.isAutoCalculatedAmount) "" else cur.amountText,
+                    isAutoCalculatedAmount = false,
+                )
+            }
+            val qtyRes = if (cur.quantityText.isBlank()) null else MoneyMath.parseScaledQty(cur.quantityText)
+            val priceRes = MoneyMath.parseScaledPrice(newPrice)
+            if (qtyRes is MoneyParseResult.Ok && qtyRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
+                val grossMinor = MoneyMath.calcGrossMinor(qtyRes.value, priceRes.value, cur.currency)
+                base.copy(
+                    amountText = MoneyMath.formatCanonicalMinor(grossMinor, cur.currency),
+                    isAutoCalculatedAmount = true,
+                )
+            } else if (priceRes is MoneyParseResult.Ok && priceRes.value <= 0L) {
+                base.copy(
+                    amountText = if (cur.isAutoCalculatedAmount) "" else cur.amountText,
+                    isAutoCalculatedAmount = false,
+                )
+            } else {
+                base.copy(isAutoCalculatedAmount = false)
+            }
+        }
+    }
+
+    /**
+     * Round 3: Typing Total Amount marks `amountManuallyEdited = true`. When Quantity is blank and
+     * a valid positive Unit Price is present on a trade event, automatically derives Quantity
+     * (`Amount / UnitPrice`) via exact BigInteger Half-Even division!
+     */
+    fun onAmountChanged(newAmount: String) {
+        _uiState.update { cur ->
+            val base = cur.copy(
+                amountText = newAmount,
+                amountManuallyEdited = newAmount.isNotBlank(),
+                isAutoCalculatedAmount = false,
+                validationError = null,
+            )
+            val opType = cur.eventType.uppercase()
+            val isTradeMode = opType in setOf("BUY", "SELL", "OPENING_POSITION", "OPENING_SNAPSHOT")
+            if (isTradeMode && cur.quantityText.isBlank() && newAmount.isNotBlank() && cur.unitPriceText.isNotBlank()) {
+                val amtRes = MoneyMath.parseMinorUnits(newAmount, cur.currency)
+                val priceRes = MoneyMath.parseScaledPrice(cur.unitPriceText)
+                if (amtRes is MoneyParseResult.Ok && amtRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
+                    val derivedQtyScaled = deriveQtyScaledFromAmount(amtRes.value, priceRes.value, cur.currency)
+                    if (derivedQtyScaled > 0L) {
+                        return@update base.copy(quantityText = formatDerivedQuantity(derivedQtyScaled))
+                    }
+                }
+            }
+            base
+        }
     }
 
     // A06: Instant (<50ms) local search + debounced online search
     fun onSymbolSearchQueryChanged(query: String) {
-        _uiState.value = _uiState.value.copy(
-            symbolSearchQuery = query,
-            symbol = query,
-            validationError = null,
-        )
+        _uiState.update { cur ->
+            cur.copy(
+                symbolSearchQuery = query,
+                symbol = query,
+                validationError = null,
+            )
+        }
         viewModelScope.launch {
             val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
             val localMatches = withContext(Dispatchers.Default) {
                 container.symbolSearchService.searchLocal(query, localAssets, limit = 15)
             }
-            _uiState.value = _uiState.value.copy(symbolSearchResults = localMatches)
+            _uiState.update { it.copy(symbolSearchResults = localMatches) }
         }
         searchQueryFlow.value = query
     }
@@ -213,15 +361,15 @@ class QuickRecordViewModel(
     private suspend fun runOnlineSymbolSearchIfAllowed(query: String) {
         val trimmed = query.trim()
         if (trimmed.length < 2) {
-            _uiState.value = _uiState.value.copy(isSearchingOnline = false)
+            _uiState.update { it.copy(isSearchingOnline = false) }
             return
         }
         val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
         if (!allowOnline) {
-            _uiState.value = _uiState.value.copy(isSearchingOnline = false)
+            _uiState.update { it.copy(isSearchingOnline = false) }
             return
         }
-        _uiState.value = _uiState.value.copy(isSearchingOnline = true)
+        _uiState.update { it.copy(isSearchingOnline = true) }
         val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
         val online = runCatching {
             container.symbolSearchService.searchOnline(trimmed, allowOnline = true, limit = 15)
@@ -229,21 +377,23 @@ class QuickRecordViewModel(
         val currentLocal = container.symbolSearchService.searchLocal(trimmed, localAssets, limit = 15)
         val merged = container.symbolSearchService.mergeLocalAndOnlineResults(currentLocal, online, limit = 20)
         // Guard against stale response if user already typed something else
-        if (_uiState.value.symbolSearchQuery.trim() == trimmed) {
-            _uiState.value = _uiState.value.copy(
-                symbolSearchResults = merged,
-                isSearchingOnline = false,
-            )
-        } else {
-            _uiState.value = _uiState.value.copy(isSearchingOnline = false)
+        _uiState.update { cur ->
+            if (cur.symbolSearchQuery.trim() == trimmed) {
+                cur.copy(
+                    symbolSearchResults = merged,
+                    isSearchingOnline = false,
+                )
+            } else {
+                cur.copy(isSearchingOnline = false)
+            }
         }
     }
 
     // C09: "按方向找基金"
     fun discoverFundsByTheme(theme: String?) {
-        _uiState.value = _uiState.value.copy(activeFundDiscoveryTheme = theme)
+        _uiState.update { it.copy(activeFundDiscoveryTheme = theme) }
         if (theme.isNullOrBlank()) {
-            _uiState.value = _uiState.value.copy(fundDiscoveryResults = emptyList())
+            _uiState.update { it.copy(fundDiscoveryResults = emptyList()) }
             return
         }
         viewModelScope.launch {
@@ -251,15 +401,15 @@ class QuickRecordViewModel(
             val found = withContext(Dispatchers.Default) {
                 container.symbolSearchService.findFundsByTheme(theme, localAssets)
             }
-            _uiState.value = _uiState.value.copy(fundDiscoveryResults = found)
+            _uiState.update { it.copy(fundDiscoveryResults = found) }
         }
     }
 
     // C09: "按公司找基金"
     fun discoverFundsByCompany(query: String) {
-        _uiState.value = _uiState.value.copy(fundCompanyQuery = query)
+        _uiState.update { it.copy(fundCompanyQuery = query) }
         if (query.trim().length < 2) {
-            _uiState.value = _uiState.value.copy(fundDiscoveryResults = emptyList())
+            _uiState.update { it.copy(fundDiscoveryResults = emptyList()) }
             return
         }
         viewModelScope.launch {
@@ -267,61 +417,151 @@ class QuickRecordViewModel(
             val found = withContext(Dispatchers.Default) {
                 container.symbolSearchService.findFundsHoldingSymbol(query, localAssets)
             }
-            _uiState.value = _uiState.value.copy(fundDiscoveryResults = found)
+            _uiState.update { it.copy(fundDiscoveryResults = found) }
         }
     }
 
     /**
-     * A06: Picking a symbol result auto-fills symbol, name, market, currency, and cached/live reference price.
+     * A06 + Round 3: Picking a symbol result auto-fills symbol, name, market, currency, resets stale
+     * manual-edit guards from any previous symbol, prefills cached/live reference price, and immediately
+     * recalculates Total Amount if a quantity is already entered.
      */
     fun selectSearchResult(result: SymbolSearchResult) {
         val prefilledPrice = result.lastPriceScaled?.takeIf { it > 0L }?.let {
-            MoneyMath.formatCanonicalPrice(it)
+            MoneyMath.formatDisplayPrice(it)
         }
         val isOtcFund = result.market.equals("CN_OTC_FUND", ignoreCase = true)
-        _uiState.value = _uiState.value.copy(
+        _uiState.update { cur ->
+            val updated = cur.copy(
+                symbol = result.symbol,
+                symbolSearchQuery = result.symbol,
+                assetName = result.name,
+                market = result.market,
+                currency = result.currency,
+                unitPriceText = prefilledPrice.orEmpty(),
+                priceManuallyEdited = false,
+                amountManuallyEdited = false,
+                isAutoCalculatedAmount = false,
+                amountText = if (cur.isAutoCalculatedAmount) "" else cur.amountText,
+                cutoffWindow = if (isOtcFund && cur.cutoffWindow == null) "before_1500" else cur.cutoffWindow,
+                symbolSearchResults = emptyList(),
+                fundDiscoveryResults = emptyList(),
+                referencePriceHint = prefilledPrice,
+                referencePriceSourceTag = if (prefilledPrice != null) "cache" else null,
+                isFetchingReferencePrice = true,
+                validationError = null,
+            )
+            recomputeAutoAmountIfValid(updated)
+        }
+
+        fetchAndApplyLiveReferencePrice(
             symbol = result.symbol,
-            symbolSearchQuery = result.symbol,
-            assetName = result.name,
             market = result.market,
             currency = result.currency,
-            unitPriceText = if (_uiState.value.unitPriceText.isBlank() && prefilledPrice != null) {
-                prefilledPrice
-            } else {
-                _uiState.value.unitPriceText
-            },
-            cutoffWindow = if (isOtcFund && _uiState.value.cutoffWindow == null) "before_1500" else _uiState.value.cutoffWindow,
-            symbolSearchResults = emptyList(),
-            fundDiscoveryResults = emptyList(),
-            referencePriceHint = prefilledPrice,
-            validationError = null,
+            identityKey = result.identityKey,
         )
+    }
 
-        // Check local quote cache or fetch a live reference price in background (never blocks UI)
+    private fun fetchAndApplyLiveReferencePrice(
+        symbol: String,
+        market: String,
+        currency: String,
+        identityKey: String? = null,
+    ) {
+        val cleanSymbol = symbol.trim()
+        if (cleanSymbol.isEmpty()) return
+        val reqSeq = quoteFetchSeq.incrementAndGet()
+
         viewModelScope.launch {
-            val quotes = runCatching { container.ledgerRepo.listQuoteSnapshots() }.getOrDefault(emptyMap())
-            val cached = quotes[result.identityKey]
-            if (cached != null && cached.priceScaled > 0L) {
-                val formatted = MoneyMath.formatCanonicalPrice(cached.priceScaled)
-                _uiState.value = _uiState.value.copy(
-                    referencePriceHint = formatted,
-                    unitPriceText = _uiState.value.unitPriceText.ifBlank { formatted },
-                )
-            } else if (container.preferencesRepo.preferences.value.allowOnlineSymbolSearch) {
-                val identity = InstrumentIdentityResolver.resolve(
-                    symbol = result.symbol,
-                    market = result.market,
-                    currencyOverride = result.currency,
-                )
-                val fetched = runCatching { container.marketQuoteService.fetchQuote(identity) }.getOrNull()
-                if (fetched != null && fetched.priceScaled > 0L && _uiState.value.symbol == result.symbol) {
-                    val formatted = MoneyMath.formatCanonicalPrice(fetched.priceScaled)
-                    _uiState.value = _uiState.value.copy(
-                        referencePriceHint = formatted,
-                        unitPriceText = _uiState.value.unitPriceText.ifBlank { formatted },
-                    )
-                }
+            val identity = InstrumentIdentityResolver.resolve(
+                symbol = cleanSymbol,
+                market = market,
+                currencyOverride = currency,
+            )
+
+            // 1. Apply local SQLite cached snapshot immediately if available (0ms offline-first)
+            val cached = withContext(Dispatchers.IO) {
+                val quotes = runCatching { container.ledgerRepo.listQuoteSnapshots() }.getOrDefault(emptyMap())
+                quotes[identityKey ?: identity.identityKey] ?: quotes[identity.identityKey]
             }
+            if (cached != null && cached.priceScaled > 0L && quoteFetchSeq.get() == reqSeq) {
+                applyFetchedReferencePrice(
+                    expectedSymbol = cleanSymbol,
+                    priceScaled = cached.priceScaled,
+                    sourceTag = cached.source.ifBlank { "cache" },
+                    stillFetching = true,
+                )
+            }
+
+            // 2. Fetch fresh live quote from public market feeds (or opt-in Schwab)
+            val allowOnline = quoteFetcher != null || container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
+            if (!allowOnline) {
+                if (quoteFetchSeq.get() == reqSeq) {
+                    _uiState.update { it.copy(isFetchingReferencePrice = false) }
+                }
+                return@launch
+            }
+
+            val fetched = withContext(Dispatchers.IO) {
+                runCatching {
+                    quoteFetcher?.invoke(identity) ?: container.marketQuoteService.fetchQuote(identity)
+                }.getOrNull()
+            }
+            if (quoteFetchSeq.get() != reqSeq) return@launch
+
+            if (fetched != null && fetched.priceScaled > 0L) {
+                applyFetchedReferencePrice(
+                    expectedSymbol = cleanSymbol,
+                    priceScaled = fetched.priceScaled,
+                    sourceTag = fetched.source.ifBlank { "public" },
+                    stillFetching = false,
+                )
+            } else {
+                _uiState.update { it.copy(isFetchingReferencePrice = false) }
+            }
+        }
+    }
+
+    private fun applyFetchedReferencePrice(
+        expectedSymbol: String,
+        priceScaled: Long,
+        sourceTag: String,
+        stillFetching: Boolean,
+    ) {
+        val formatted = MoneyMath.formatDisplayPrice(priceScaled)
+        _uiState.update { cur ->
+            if (!cur.symbol.trim().equals(expectedSymbol, ignoreCase = true)) {
+                return@update cur.copy(isFetchingReferencePrice = false)
+            }
+            val withHint = cur.copy(
+                referencePriceHint = formatted,
+                referencePriceSourceTag = sourceTag,
+                isFetchingReferencePrice = stillFetching,
+            )
+            if (cur.priceManuallyEdited) {
+                return@update withHint
+            }
+            val withPrice = withHint.copy(unitPriceText = formatted)
+            if (cur.amountManuallyEdited) {
+                withPrice
+            } else {
+                recomputeAutoAmountIfValid(withPrice)
+            }
+        }
+    }
+
+    private fun recomputeAutoAmountIfValid(state: QuickRecordFormState): QuickRecordFormState {
+        if (state.quantityText.isBlank() || state.unitPriceText.isBlank()) return state
+        val qtyRes = MoneyMath.parseScaledQty(state.quantityText)
+        val priceRes = MoneyMath.parseScaledPrice(state.unitPriceText)
+        return if (qtyRes is MoneyParseResult.Ok && qtyRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
+            val grossMinor = MoneyMath.calcGrossMinor(qtyRes.value, priceRes.value, state.currency)
+            state.copy(
+                amountText = MoneyMath.formatCanonicalMinor(grossMinor, state.currency),
+                isAutoCalculatedAmount = true,
+            )
+        } else {
+            state
         }
     }
 
@@ -332,31 +572,38 @@ class QuickRecordViewModel(
             input = cur.nlSentence,
             defaultCurrency = cur.currency,
         )
-        _uiState.value = cur.copy(
-            eventType = if (parsed.eventType == "NOTE") cur.eventType else parsed.eventType,
-            symbol = parsed.symbol ?: cur.symbol,
-            symbolSearchQuery = parsed.symbol ?: cur.symbolSearchQuery,
-            market = parsed.market ?: cur.market,
-            quantityText = parsed.quantity?.stripTrailingZeros()?.toPlainString() ?: cur.quantityText,
-            unitPriceText = parsed.unitPrice?.stripTrailingZeros()?.toPlainString() ?: cur.unitPriceText,
-            amountText = if (parsed.amountMinor > 0L) {
-                MoneyMath.formatCanonicalMinor(parsed.amountMinor, parsed.currency)
-            } else {
-                cur.amountText
-            },
-            feeText = if (parsed.feeMinor > 0L) MoneyMath.formatCanonicalMinor(parsed.feeMinor, parsed.currency) else cur.feeText,
-            taxText = if (parsed.taxMinor > 0L) MoneyMath.formatCanonicalMinor(parsed.taxMinor, parsed.currency) else cur.taxText,
-            currency = parsed.currency,
-            businessDate = parsed.eventDate,
-            note = parsed.note,
-            nlConfidencePct = (parsed.confidence * 100).toInt(),
-            validationError = null,
-        )
+        _uiState.update { state ->
+            val next = state.copy(
+                eventType = if (parsed.eventType == "NOTE") state.eventType else parsed.eventType,
+                symbol = parsed.symbol ?: state.symbol,
+                symbolSearchQuery = parsed.symbol ?: state.symbolSearchQuery,
+                market = parsed.market ?: state.market,
+                quantityText = parsed.quantity?.stripTrailingZeros()?.toPlainString() ?: state.quantityText,
+                unitPriceText = parsed.unitPrice?.stripTrailingZeros()?.toPlainString() ?: state.unitPriceText,
+                amountText = if (parsed.amountMinor > 0L) {
+                    MoneyMath.formatCanonicalMinor(parsed.amountMinor, parsed.currency)
+                } else {
+                    state.amountText
+                },
+                priceManuallyEdited = parsed.unitPrice != null || state.priceManuallyEdited,
+                amountManuallyEdited = parsed.amountMinor > 0L || state.amountManuallyEdited,
+                isAutoCalculatedAmount = false,
+                feeText = if (parsed.feeMinor > 0L) MoneyMath.formatCanonicalMinor(parsed.feeMinor, parsed.currency) else state.feeText,
+                taxText = if (parsed.taxMinor > 0L) MoneyMath.formatCanonicalMinor(parsed.taxMinor, parsed.currency) else state.taxText,
+                currency = parsed.currency,
+                businessDate = parsed.eventDate,
+                note = parsed.note,
+                nlConfidencePct = (parsed.confidence * 100).toInt(),
+                validationError = null,
+            )
+            if (parsed.amountMinor <= 0L) recomputeAutoAmountIfValid(next) else next
+        }
     }
 
     /**
-     * A09: Accepts optional [accountId] so quick actions from AssetDetailScreen always preselect
-     * the exact holding account!
+     * A09 + Round 3: Accepts optional [accountId] so quick actions from AssetDetailScreen always
+     * preselect the exact holding account, and automatically fetches live price whenever [priceText]
+     * is blank for a non-blank [symbol].
      */
     fun prefillFromCandidate(
         eventType: String,
@@ -371,34 +618,55 @@ class QuickRecordViewModel(
         note: String?,
         accountId: String? = null,
     ) {
-        val cur = _uiState.value
-        val resolvedAccountId = accountId?.takeIf { id -> cur.accounts.any { it.id == id } }
-            ?: cur.selectedAccountId
-        _uiState.value = cur.copy(
-            eventType = eventType.uppercase(),
-            selectedAccountId = resolvedAccountId,
-            symbol = symbol.orEmpty(),
-            symbolSearchQuery = symbol.orEmpty(),
-            market = market ?: cur.market,
-            assetName = name.orEmpty(),
-            quantityText = quantityText.orEmpty(),
-            unitPriceText = priceText.orEmpty(),
-            amountText = amountText.orEmpty(),
-            currency = currency,
-            businessDate = businessDate,
-            note = note.orEmpty(),
-            symbolSearchResults = emptyList(),
-            validationError = null,
-            pendingOverlapPreview = null,
-            pendingOverlapSnapshot = null,
-        )
+        val cleanSymbol = symbol.orEmpty().trim()
+        val resolvedMarket = market?.takeIf { it.isNotBlank() } ?: _uiState.value.market
+        val hasExplicitPrice = !priceText.isNullOrBlank()
+        val hasExplicitAmount = !amountText.isNullOrBlank()
+
+        _uiState.update { cur ->
+            val resolvedAccountId = accountId?.takeIf { id -> cur.accounts.any { it.id == id } }
+                ?: cur.selectedAccountId
+            val updated = cur.copy(
+                eventType = eventType.uppercase(),
+                selectedAccountId = resolvedAccountId,
+                symbol = cleanSymbol,
+                symbolSearchQuery = cleanSymbol,
+                market = resolvedMarket,
+                assetName = name.orEmpty(),
+                quantityText = quantityText.orEmpty(),
+                unitPriceText = priceText.orEmpty(),
+                amountText = amountText.orEmpty(),
+                priceManuallyEdited = hasExplicitPrice,
+                amountManuallyEdited = hasExplicitAmount,
+                isAutoCalculatedAmount = false,
+                referencePriceHint = priceText?.takeIf { it.isNotBlank() },
+                referencePriceSourceTag = null,
+                isFetchingReferencePrice = !hasExplicitPrice && cleanSymbol.isNotEmpty(),
+                currency = currency,
+                businessDate = businessDate.ifBlank { LocalDate.now().toString() },
+                note = note.orEmpty(),
+                symbolSearchResults = emptyList(),
+                validationError = null,
+                pendingOverlapPreview = null,
+                pendingOverlapSnapshot = null,
+            )
+            if (!hasExplicitAmount) recomputeAutoAmountIfValid(updated) else updated
+        }
+
+        if (!hasExplicitPrice && cleanSymbol.isNotEmpty()) {
+            fetchAndApplyLiveReferencePrice(
+                symbol = cleanSymbol,
+                market = resolvedMarket,
+                currency = currency,
+            )
+        }
     }
 
     fun createInlineAccountAndSelect() {
         val cur = _uiState.value
         val name = cur.inlineAccountName.trim()
         if (name.isEmpty()) {
-            _uiState.value = cur.copy(validationError = localizedMsg("Please enter an account name.", "请输入账户名称。"))
+            _uiState.update { it.copy(validationError = localizedMsg("Please enter an account name.", "请输入账户名称。")) }
             return
         }
         viewModelScope.launch {
@@ -411,21 +679,23 @@ class QuickRecordViewModel(
                 )
             }.onSuccess { acc ->
                 val list = container.accountRepo.listAccounts(includeArchived = false)
-                _uiState.value = _uiState.value.copy(
-                    accounts = list,
-                    selectedAccountId = acc.id,
-                    currency = acc.defaultCurrency,
-                    inlineAccountName = "",
-                    validationError = null,
-                )
+                _uiState.update { state ->
+                    state.copy(
+                        accounts = list,
+                        selectedAccountId = acc.id,
+                        currency = acc.defaultCurrency,
+                        inlineAccountName = "",
+                        validationError = null,
+                    )
+                }
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(validationError = err.message)
+                _uiState.update { it.copy(validationError = err.message) }
             }
         }
     }
 
     fun dismissOverlapPreview() {
-        _uiState.value = _uiState.value.copy(pendingOverlapPreview = null, pendingOverlapSnapshot = null)
+        _uiState.update { it.copy(pendingOverlapPreview = null, pendingOverlapSnapshot = null) }
     }
 
     fun submit(confirmOverlapCalibration: Boolean = false) {
@@ -433,10 +703,11 @@ class QuickRecordViewModel(
         if (cur.isSubmitting) return
         val isZh = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN
 
-        // Date validation
-        val dateValid = runCatching { LocalDate.parse(cur.businessDate.trim()) }.isSuccess
+        // Blank date defaults cleanly to today; only reject unparseable non-blank text
+        val effectiveDate = cur.businessDate.trim().ifEmpty { LocalDate.now().toString() }
+        val dateValid = runCatching { LocalDate.parse(effectiveDate) }.isSuccess
         if (!dateValid) {
-            _uiState.value = cur.copy(validationError = localizedMsg("Enter a valid date (YYYY-MM-DD).", "请输入合法日期（YYYY-MM-DD）。"))
+            _uiState.update { it.copy(validationError = localizedMsg("Enter a valid date (YYYY-MM-DD).", "请输入合法日期（YYYY-MM-DD）。")) }
             return
         }
 
@@ -478,7 +749,7 @@ class QuickRecordViewModel(
                     }
                 }
 
-                // Parse & sanitize all numeric fields with ZERO-DIGIT-LEAK errors
+                // Parse & sanitize all numeric fields with ZERO-DIGIT-LEAK errors; blank fields default to 0
                 val opType = snapshot.eventType.uppercase()
                 val isCashOnlyMode = opType in setOf("DEPOSIT", "WITHDRAW", "TRANSFER_INTERNAL", "DIVIDEND", "INTEREST", "FEE")
 
@@ -486,7 +757,7 @@ class QuickRecordViewModel(
                     when (val r = MoneyMath.parseScaledQty(snapshot.quantityText)) {
                         is MoneyParseResult.Ok -> r.value
                         is MoneyParseResult.Err -> {
-                            _uiState.value = snapshot.copy(validationError = if (isZh) r.messageZh else r.messageEn)
+                            _uiState.update { it.copy(validationError = if (isZh) r.messageZh else r.messageEn) }
                             return@launch
                         }
                     }
@@ -498,7 +769,7 @@ class QuickRecordViewModel(
                     when (val r = MoneyMath.parseScaledPrice(snapshot.unitPriceText)) {
                         is MoneyParseResult.Ok -> r.value
                         is MoneyParseResult.Err -> {
-                            _uiState.value = snapshot.copy(validationError = if (isZh) r.messageZh else r.messageEn)
+                            _uiState.update { it.copy(validationError = if (isZh) r.messageZh else r.messageEn) }
                             return@launch
                         }
                     }
@@ -510,7 +781,7 @@ class QuickRecordViewModel(
                     when (val r = MoneyMath.parseMinorUnits(snapshot.amountText, snapshot.currency)) {
                         is MoneyParseResult.Ok -> r.value
                         is MoneyParseResult.Err -> {
-                            _uiState.value = snapshot.copy(validationError = if (isZh) r.messageZh else r.messageEn)
+                            _uiState.update { it.copy(validationError = if (isZh) r.messageZh else r.messageEn) }
                             return@launch
                         }
                     }
@@ -522,7 +793,7 @@ class QuickRecordViewModel(
                     when (val r = MoneyMath.parseMinorUnits(snapshot.feeText, snapshot.currency)) {
                         is MoneyParseResult.Ok -> r.value
                         is MoneyParseResult.Err -> {
-                            _uiState.value = snapshot.copy(validationError = if (isZh) r.messageZh else r.messageEn)
+                            _uiState.update { it.copy(validationError = if (isZh) r.messageZh else r.messageEn) }
                             return@launch
                         }
                     }
@@ -534,7 +805,7 @@ class QuickRecordViewModel(
                     when (val r = MoneyMath.parseMinorUnits(snapshot.taxText, snapshot.currency)) {
                         is MoneyParseResult.Ok -> r.value
                         is MoneyParseResult.Err -> {
-                            _uiState.value = snapshot.copy(validationError = if (isZh) r.messageZh else r.messageEn)
+                            _uiState.update { it.copy(validationError = if (isZh) r.messageZh else r.messageEn) }
                             return@launch
                         }
                     }
@@ -549,24 +820,18 @@ class QuickRecordViewModel(
                         0L
                     }
 
+                // Zero mandatory nag prompts: only ticker symbol (for position ops) & distinct target account (for transfers) are required.
+                // Any unfilled quantity / price / amount / fee / tax cleanly defaults to 0!
                 val requiresSymbol = opType in setOf("BUY", "SELL", "OPENING_SNAPSHOT", "OPENING_POSITION", "CALIBRATE_SHARES")
                 if (requiresSymbol && snapshot.symbol.trim().isEmpty()) {
-                    _uiState.value = snapshot.copy(validationError = localizedMsg("Please select or enter a ticker symbol.", "请搜索或输入标的代码。"))
-                    return@launch
-                }
-                if (opType == "CALIBRATE_SHARES" && qtyScaled <= 0L) {
-                    _uiState.value = snapshot.copy(validationError = localizedMsg("Enter the calibrated total shares (> 0).", "请输入校准后的总份额（大于 0）。"))
-                    return@launch
-                }
-                if (grossMinor <= 0L && qtyScaled <= 0L) {
-                    _uiState.value = snapshot.copy(validationError = localizedMsg("Enter a positive quantity or amount.", "请输入大于零的数量或金额。"))
+                    _uiState.update { it.copy(validationError = localizedMsg("Please select or enter a ticker symbol.", "请搜索或输入标的代码。")) }
                     return@launch
                 }
 
                 // Check as_of_date overlap against any existing opening snapshot
                 val overlapTargetSnapshot = snapshot.pendingOverlapSnapshot
                 val overlapTargetPreview = snapshot.pendingOverlapPreview
-                if (!confirmOverlapCalibration && opType in setOf("BUY", "SELL") && snapshot.symbol.isNotBlank()) {
+                if (!confirmOverlapCalibration && opType in setOf("BUY", "SELL") && snapshot.symbol.isNotBlank() && qtyScaled > 0L) {
                     val resolved = InstrumentIdentityResolver.resolve(snapshot.symbol.trim(), snapshot.market)
                     val instruments = container.accountRepo.listInstruments()
                     val existingInst = instruments.firstOrNull { it.identityKey == resolved.identityKey }
@@ -585,7 +850,7 @@ class QuickRecordViewModel(
                                 ),
                                 trade = CandidateBackfillTrade(
                                     opType = opType,
-                                    businessDate = snapshot.businessDate.trim(),
+                                    businessDate = effectiveDate,
                                     quantityScaled = qtyScaled,
                                     grossAmountMinor = grossMinor,
                                     feeMinor = feeMinor,
@@ -594,10 +859,12 @@ class QuickRecordViewModel(
                                 ),
                             )
                             if (preview.overlapDetected) {
-                                _uiState.value = snapshot.copy(
-                                    pendingOverlapPreview = preview,
-                                    pendingOverlapSnapshot = anchor,
-                                )
+                                _uiState.update {
+                                    it.copy(
+                                        pendingOverlapPreview = preview,
+                                        pendingOverlapSnapshot = anchor,
+                                    )
+                                }
                                 return@launch
                             }
                         }
@@ -605,23 +872,28 @@ class QuickRecordViewModel(
                 }
 
                 if (confirmOverlapCalibration && overlapTargetPreview?.exceedsSnapshotQty == true) {
-                    _uiState.value = snapshot.copy(
-                        pendingOverlapPreview = null,
-                        pendingOverlapSnapshot = null,
-                        validationError = localizedMsg(
-                            "Backfilled buy quantity exceeds the opening snapshot. Update the opening snapshot or add the missing sell first.",
-                            "补录买入数量大于期初快照数量，请先调整期初快照或补录中间卖出记录。",
-                        ),
-                    )
+                    _uiState.update {
+                        it.copy(
+                            pendingOverlapPreview = null,
+                            pendingOverlapSnapshot = null,
+                            validationError = localizedMsg(
+                                "Backfilled buy quantity exceeds the opening snapshot. Update the opening snapshot or add the missing sell first.",
+                                "补录买入数量大于期初快照数量，请先调整期初快照或补录中间卖出记录。",
+                            ),
+                        )
+                    }
                     return@launch
                 }
 
-                _uiState.value = snapshot.copy(
-                    isSubmitting = true,
-                    validationError = null,
-                    pendingOverlapPreview = null,
-                    pendingOverlapSnapshot = null,
-                )
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = true,
+                        businessDate = effectiveDate,
+                        validationError = null,
+                        pendingOverlapPreview = null,
+                        pendingOverlapSnapshot = null,
+                    )
+                }
 
                 val committedSymbol = snapshot.symbol.trim()
                 val committedMarket = snapshot.market
@@ -637,7 +909,7 @@ class QuickRecordViewModel(
                             container.ledgerRepo.recordAtomicTransfer(
                                 fromAccountId = accountId,
                                 toAccountId = toAcc,
-                                businessDate = snapshot.businessDate.trim(),
+                                businessDate = effectiveDate,
                                 fromCurrency = snapshot.currency,
                                 fromAmountMinor = grossMinor,
                                 feeMinor = feeMinor,
@@ -654,7 +926,7 @@ class QuickRecordViewModel(
                                 targetQuantityScaled = qtyScaled,
                                 unitPriceScaled = priceScaled,
                                 currency = committedCurrency,
-                                businessDate = snapshot.businessDate.trim(),
+                                businessDate = effectiveDate,
                                 note = snapshot.note.trim().takeIf { it.isNotEmpty() },
                             )
                             receipt.eventId
@@ -664,7 +936,7 @@ class QuickRecordViewModel(
                             val eventInput = RecordEconomicEventInput(
                                 accountId = accountId,
                                 eventType = opType,
-                                businessDate = snapshot.businessDate.trim(),
+                                businessDate = effectiveDate,
                                 currency = committedCurrency,
                                 symbol = committedSymbol.takeIf { it.isNotEmpty() },
                                 market = committedMarket,
@@ -711,27 +983,36 @@ class QuickRecordViewModel(
                             baseCurrency = container.preferencesRepo.preferences.value.baseCurrency,
                         )
                     }
-                    _uiState.value = _uiState.value.copy(
-                        isSubmitting = false,
-                        selectedAccountId = accountId,
-                        nlSentence = "",
-                        nlConfidencePct = null,
-                        quantityText = "",
-                        unitPriceText = "",
-                        amountText = "",
-                        feeText = "",
-                        taxText = "",
-                        note = "",
-                        pendingConfirmation = false,
-                        lastCommittedEventId = committedId,
-                        showUndoBanner = opType != "TRANSFER_INTERNAL",
-                        validationError = null,
-                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            isSubmitting = false,
+                            selectedAccountId = accountId,
+                            nlSentence = "",
+                            nlConfidencePct = null,
+                            quantityText = "",
+                            unitPriceText = "",
+                            amountText = "",
+                            priceManuallyEdited = false,
+                            amountManuallyEdited = false,
+                            isAutoCalculatedAmount = false,
+                            referencePriceHint = null,
+                            referencePriceSourceTag = null,
+                            feeText = "",
+                            taxText = "",
+                            note = "",
+                            pendingConfirmation = false,
+                            lastCommittedEventId = committedId,
+                            showUndoBanner = opType != "TRANSFER_INTERNAL",
+                            validationError = null,
+                        )
+                    }
                 }.onFailure { err ->
-                    _uiState.value = _uiState.value.copy(
-                        isSubmitting = false,
-                        validationError = err.message ?: "Commit failed",
-                    )
+                    _uiState.update { state ->
+                        state.copy(
+                            isSubmitting = false,
+                            validationError = err.message ?: localizedMsg("Commit failed", "记账提交失败"),
+                        )
+                    }
                 }
             } finally {
                 submitMutex.unlock()
@@ -745,13 +1026,35 @@ class QuickRecordViewModel(
             runCatching {
                 container.ledgerRepo.reverseEvent(lastId, "Quick undo")
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(showUndoBanner = false, lastCommittedEventId = null)
+                _uiState.update { it.copy(showUndoBanner = false, lastCommittedEventId = null) }
             }
         }
     }
 
     fun dismissUndoBanner() {
-        _uiState.value = _uiState.value.copy(showUndoBanner = false)
+        _uiState.update { it.copy(showUndoBanner = false) }
+    }
+
+    private fun deriveQtyScaledFromAmount(amountMinor: Long, unitPriceScaled: Long, currency: String): Long {
+        if (amountMinor <= 0L || unitPriceScaled <= 0L) return 0L
+        val factor = BigInteger.valueOf(MoneyMath.currencyMinorFactor(currency))
+        val num = BigInteger.valueOf(amountMinor)
+            .multiply(BigInteger.valueOf(MoneyMath.QTY_SCALE))
+            .multiply(BigInteger.valueOf(MoneyMath.PRICE_SCALE))
+        val denom = BigInteger.valueOf(unitPriceScaled).multiply(factor)
+        return runCatching {
+            MoneyMath.mulDivHalfEven(num, BigInteger.ONE, denom).toLong()
+        }.getOrDefault(0L)
+    }
+
+    private fun formatDerivedQuantity(qtyScaled: Long): String {
+        val full = BigDecimal.valueOf(qtyScaled, MoneyMath.QTY_DECIMALS)
+        val rounded4 = full.setScale(4, RoundingMode.HALF_EVEN).stripTrailingZeros()
+        return if (rounded4.signum() > 0) {
+            rounded4.toPlainString()
+        } else {
+            full.stripTrailingZeros().toPlainString()
+        }
     }
 
     private fun localizedMsg(en: String, zh: String): String =

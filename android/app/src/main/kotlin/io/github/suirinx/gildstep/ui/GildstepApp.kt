@@ -627,14 +627,18 @@ private fun GildstepMainNavigationShell(
                                     navController.popBackStack()
                                 },
                                 onQuickAction = { eventType ->
-                                    // A09: Strictly pass holding.accountId!
+                                    // A09 + Round 3: Strictly pass holding.accountId and live chart price if loaded
+                                    // (or null so QuickRecordViewModel auto-fetches live price!).
+                                    val livePriceText = selectedDetail.chartSnapshot?.lastPriceScaled
+                                        ?.takeIf { it > 0L }
+                                        ?.let { io.github.suirinx.gildstep.domain.money.MoneyMath.formatDisplayPrice(it) }
                                     quickRecordVm.prefillFromCandidate(
                                         eventType = eventType,
                                         symbol = selectedDetail.holding.symbol,
                                         market = selectedDetail.holding.market,
                                         name = selectedDetail.holding.name,
                                         quantityText = null,
-                                        priceText = null,
+                                        priceText = livePriceText,
                                         amountText = null,
                                         currency = selectedDetail.holding.currency,
                                         businessDate = LocalDate.now().toString(),
@@ -646,6 +650,12 @@ private fun GildstepMainNavigationShell(
                                 onAddAlert = { kind, priceScaled ->
                                     holdingsVm.addPriceAlert(selectedDetail.holding, kind, priceScaled)
                                 },
+                                onSelectChartInterval = { interval ->
+                                    holdingsVm.selectAssetDetailChartInterval(interval)
+                                },
+                                onRefreshChart = {
+                                    holdingsVm.refreshAssetDetailChart()
+                                },
                             )
                         }
                     }
@@ -655,14 +665,14 @@ private fun GildstepMainNavigationShell(
                             viewModel = marketHubVmLazy.value,
                             privacyMasked = privacyMasked,
                             onBack = { navController.popBackStack() },
-                            onSelectSymbolForQuickRecord = { sym, name, market, cur ->
+                            onSelectSymbolForQuickRecord = { sym, name, market, cur, livePriceText ->
                                 quickRecordVm.prefillFromCandidate(
                                     eventType = "BUY",
                                     symbol = sym,
                                     market = market,
                                     name = name,
                                     quantityText = null,
-                                    priceText = null,
+                                    priceText = livePriceText,
                                     amountText = null,
                                     currency = cur,
                                     businessDate = LocalDate.now().toString(),

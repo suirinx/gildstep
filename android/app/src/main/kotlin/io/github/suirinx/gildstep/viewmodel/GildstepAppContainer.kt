@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.os.Build
 import io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient
 import io.github.suirinx.gildstep.broker.AndroidSchwabClient
+import io.github.suirinx.gildstep.broker.BrokerPriceHistoryInterval
 import io.github.suirinx.gildstep.crypto.AndroidKeystoreSecretCipher
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
@@ -18,9 +19,15 @@ import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
 import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
 import io.github.suirinx.gildstep.domain.importer.OcrEngine
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.market.MarketNewsflashService
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinator
 import io.github.suirinx.gildstep.market.MarketQuoteService
+import io.github.suirinx.gildstep.market.PublicChartInterval
+import io.github.suirinx.gildstep.market.PublicKlineBar
+import io.github.suirinx.gildstep.market.PublicMarketChartService
+import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.market.QuoteBatchRefreshReport
 import io.github.suirinx.gildstep.market.QdiiQuotaAndDisclosureFetcher
 import io.github.suirinx.gildstep.market.RealtimeTranslationService
@@ -93,6 +100,8 @@ class GildstepAppContainer(
     databaseDirOverride: File? = null,
     val secretCipher: SecretCipher = AndroidKeystoreSecretCipher(),
     pinStorageOverride: PinEnvelopeStorage? = null,
+    private val marketQuoteServiceOverride: MarketQuoteService? = null,
+    private val publicMarketChartServiceOverride: PublicMarketChartService? = null,
 ) {
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
@@ -227,7 +236,7 @@ class GildstepAppContainer(
     }
 
     val marketQuoteService: MarketQuoteService by lazy {
-        MarketQuoteService(
+        marketQuoteServiceOverride ?: MarketQuoteService(
             marketCacheDbHelper = marketCacheDbHelper,
             onCacheUpdated = { notifyMarketUpdated() },
             getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
@@ -256,6 +265,70 @@ class GildstepAppContainer(
                             quality = "live",
                         )
                     }
+                }
+            },
+        )
+    }
+
+    val publicMarketChartService: PublicMarketChartService by lazy {
+        publicMarketChartServiceOverride ?: PublicMarketChartService(
+            getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
+            schwabChartProvider = { sym, displayName, interval ->
+                if (!schwabClient.isReadyForQuotes()) {
+                    null
+                } else {
+                    val brokerInterval = when (interval) {
+                        PublicChartInterval.M5 -> BrokerPriceHistoryInterval.M5
+                        PublicChartInterval.M15 -> BrokerPriceHistoryInterval.M15
+                        PublicChartInterval.M30 -> BrokerPriceHistoryInterval.M30
+                        PublicChartInterval.D1 -> BrokerPriceHistoryInterval.D1
+                        PublicChartInterval.W1 -> BrokerPriceHistoryInterval.W1
+                        PublicChartInterval.MO1 -> BrokerPriceHistoryInterval.MO1
+                    }
+                    val hist = runCatching { schwabClient.fetchPriceHistory(sym, brokerInterval) }.getOrNull()
+                        ?: return@PublicMarketChartService null
+                    val ext = runCatching { schwabClient.fetchExtendedQuotes(listOf(sym))[sym] }.getOrNull()
+                    val bars = hist.bars.map { b ->
+                        PublicKlineBar(
+                            timestampMs = b.timestampEpochMs,
+                            dateLabel = if (interval.isIntraday) b.dateIso.take(16).replace('T', ' ') else b.dateIso.take(10),
+                            open = b.openScaled,
+                            high = b.highScaled,
+                            low = b.lowScaled,
+                            close = b.closeScaled,
+                            volume = b.volume,
+                        )
+                    }
+                    val lastScaled = ext?.lastPriceScaled?.takeIf { it > 0L }
+                        ?: bars.lastOrNull()?.close
+                        ?: return@PublicMarketChartService null
+                    val prevScaled = ext?.prevCloseScaled
+                        ?: bars.getOrNull(bars.lastIndex - 1)?.close
+                    val changeBps = if (prevScaled != null && prevScaled > 0L) {
+                        MoneyMath.mulDivHalfEven(lastScaled - prevScaled, MoneyMath.BPS_SCALE, prevScaled).toInt()
+                    } else {
+                        null
+                    }
+                    PublicMarketChartSnapshot(
+                        symbol = sym,
+                        displayName = UsStockNamePolicy.resolveCanonicalUsName(sym, rawName = ext?.assetName ?: displayName),
+                        market = "US",
+                        currency = ext?.currency ?: "USD",
+                        interval = interval,
+                        sourceId = "schwab",
+                        isOfficialBroker = true,
+                        lastPriceScaled = lastScaled,
+                        prevCloseScaled = prevScaled,
+                        changeBps = changeBps,
+                        openScaled = bars.lastOrNull()?.open,
+                        highScaled = bars.lastOrNull()?.high,
+                        lowScaled = bars.lastOrNull()?.low,
+                        volume = ext?.volume ?: bars.lastOrNull()?.volume,
+                        week52HighScaled = ext?.week52HighScaled ?: bars.maxOfOrNull { it.high },
+                        week52LowScaled = ext?.week52LowScaled ?: bars.minOfOrNull { it.low },
+                        bars = bars,
+                        fetchedAtUtc = hist.fetchedAtUtc,
+                    )
                 }
             },
         )

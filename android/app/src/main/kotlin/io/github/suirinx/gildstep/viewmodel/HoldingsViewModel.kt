@@ -6,10 +6,13 @@ import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinatorState
+import io.github.suirinx.gildstep.market.PublicChartInterval
+import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.ActivityPageItem
 import io.github.suirinx.gildstep.model.AlertRuleRecord
+import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.FundDisclosureHoldingItem
 import io.github.suirinx.gildstep.model.FundDisclosureRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
@@ -18,6 +21,7 @@ import io.github.suirinx.gildstep.model.WatchlistItemRecord
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,6 +48,11 @@ data class AssetDetailState(
     val fundDisclosure: FundDisclosureRecord? = null,
     val etfTopHoldings: List<FundDisclosureHoldingItem> = emptyList(),
     val alertRules: List<AlertRuleRecord> = emptyList(),
+    // Round 3 Task 2: Public live quote & multi-timeframe K-line inside AssetDetail
+    val chartInterval: PublicChartInterval = PublicChartInterval.D1,
+    val chartSnapshot: PublicMarketChartSnapshot? = null,
+    val isLoadingChart: Boolean = false,
+    val chartError: String? = null,
 )
 
 data class HoldingsUiState(
@@ -78,6 +87,7 @@ class HoldingsViewModel(
     val uiState: StateFlow<HoldingsUiState> = _uiState.asStateFlow()
 
     private val triggerFlow = MutableStateFlow(0L)
+    private val detailChartLoadSeq = AtomicLong(0L)
 
     init {
         viewModelScope.launch {
@@ -191,6 +201,7 @@ class HoldingsViewModel(
     }
 
     fun openAssetDetail(holding: ComputedHolding) {
+        val supportsChart = holding.market !in setOf("CASH_FI", "NON_STANDARD") && holding.symbol.isNotBlank()
         viewModelScope.launch {
             val detail = withContext(Dispatchers.Default) {
                 val accountName = container.accountRepo.getAccountById(holding.accountId)?.name.orEmpty()
@@ -213,14 +224,73 @@ class HoldingsViewModel(
                     fundDisclosure = disclosure,
                     etfTopHoldings = parsedTop,
                     alertRules = alerts,
+                    chartInterval = PublicChartInterval.D1,
+                    isLoadingChart = supportsChart,
                 )
             }
-            _uiState.value = _uiState.value.copy(selectedDetail = detail)
+            _uiState.update { it.copy(selectedDetail = detail) }
+            if (supportsChart) {
+                loadAssetDetailChart(holding, PublicChartInterval.D1)
+            }
+        }
+    }
+
+    fun selectAssetDetailChartInterval(interval: PublicChartInterval) {
+        val currentDetail = _uiState.value.selectedDetail ?: return
+        _uiState.update { state ->
+            val d = state.selectedDetail ?: return@update state
+            state.copy(selectedDetail = d.copy(chartInterval = interval, isLoadingChart = true, chartError = null))
+        }
+        loadAssetDetailChart(currentDetail.holding, interval)
+    }
+
+    fun refreshAssetDetailChart() {
+        val currentDetail = _uiState.value.selectedDetail ?: return
+        loadAssetDetailChart(currentDetail.holding, currentDetail.chartInterval)
+    }
+
+    private fun loadAssetDetailChart(holding: ComputedHolding, interval: PublicChartInterval) {
+        if (holding.market in setOf("CASH_FI", "NON_STANDARD") || holding.symbol.isBlank()) return
+        val reqSeq = detailChartLoadSeq.incrementAndGet()
+        val isZh = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN
+
+        _uiState.update { state ->
+            val d = state.selectedDetail?.takeIf { it.holding.assetId == holding.assetId } ?: return@update state
+            state.copy(selectedDetail = d.copy(isLoadingChart = true, chartError = null))
+        }
+
+        viewModelScope.launch {
+            val snapshot = runCatching {
+                container.publicMarketChartService.fetchChart(
+                    symbol = holding.symbol,
+                    market = holding.market,
+                    interval = interval,
+                    displayName = holding.name,
+                    currencyOverride = holding.currency,
+                )
+            }.getOrNull()
+
+            if (detailChartLoadSeq.get() != reqSeq) return@launch
+            _uiState.update { state ->
+                val d = state.selectedDetail?.takeIf { it.holding.assetId == holding.assetId } ?: return@update state
+                state.copy(
+                    selectedDetail = d.copy(
+                        isLoadingChart = false,
+                        chartSnapshot = snapshot,
+                        chartError = if (snapshot == null) {
+                            if (isZh) "暂无公网实时行情或 K 线数据，请检查网络后重试。" else "Unable to fetch live public quote or K-line. Check network and retry."
+                        } else {
+                            null
+                        },
+                    ),
+                )
+            }
         }
     }
 
     fun closeAssetDetail() {
-        _uiState.value = _uiState.value.copy(selectedDetail = null)
+        detailChartLoadSeq.incrementAndGet()
+        _uiState.update { it.copy(selectedDetail = null) }
     }
 
     fun addPriceAlert(holding: ComputedHolding, kind: String, thresholdPriceScaled: Long) {

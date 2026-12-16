@@ -644,7 +644,7 @@ private fun MarketHubEntryBanner(
                         color = colors.inkPrimary,
                     )
                     Text(
-                        text = if (isZh) "大盘回撤 · 热力图 · QDII参考估值与限额 · 基金穿透重合 · 日历" else "Indices · Heatmap · QDII Estimates & Quotas · Fund Overlap · Calendar",
+                        text = if (isZh) "行情K线 · 大盘回撤 · 实时快讯 · QDII限额" else "Quotes & K-Line · Indices · Live News · QDII Quotas",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkMuted,
                         maxLines = 1,

@@ -201,6 +201,64 @@ export class InMemoryReminderDedupeStore implements ReminderDedupeStore {
   }
 }
 
+function getLocalWeekdayAndMinutesInTimezone(
+  nowDate: Date,
+  timeZone: string
+): { weekday: number; minutesOfDay: number } {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      weekday: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23'
+    }).formatToParts(nowDate)
+    const wdStr = parts.find((p) => p.type === 'weekday')?.value ?? 'Mon'
+    const wdMap: Record<string, number> = {
+      Sun: 0,
+      Mon: 1,
+      Tue: 2,
+      Wed: 3,
+      Thu: 4,
+      Fri: 5,
+      Sat: 6
+    }
+    const rawHour = Number(parts.find((p) => p.type === 'hour')?.value ?? '0')
+    const hour = rawHour === 24 ? 0 : rawHour
+    const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+    return {
+      weekday: wdMap[wdStr] ?? 1,
+      minutesOfDay: hour * 60 + minute
+    }
+  } catch {
+    return { weekday: 1, minutesOfDay: 600 }
+  }
+}
+
+/**
+ * A16: Adaptive market-hours detector covering CN, HK, US (incl. extended), JP, and KR.
+ * Returns false on weekends and completely closed overnight windows so background polling pauses.
+ */
+export function isAnyTrackedMarketOpen(nowDate: Date = new Date()): boolean {
+  const cn = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Shanghai')
+  if (cn.weekday >= 1 && cn.weekday <= 5 && cn.minutesOfDay >= 9 * 60 + 20 && cn.minutesOfDay <= 15 * 60 + 10) {
+    return true
+  }
+  const hk = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Hong_Kong')
+  if (hk.weekday >= 1 && hk.weekday <= 5 && hk.minutesOfDay >= 9 * 60 + 20 && hk.minutesOfDay <= 16 * 60 + 15) {
+    return true
+  }
+  const jp = getLocalWeekdayAndMinutesInTimezone(nowDate, 'Asia/Tokyo')
+  if (jp.weekday >= 1 && jp.weekday <= 5 && jp.minutesOfDay >= 8 * 60 + 55 && jp.minutesOfDay <= 15 * 60 + 35) {
+    return true
+  }
+  const us = getLocalWeekdayAndMinutesInTimezone(nowDate, 'America/New_York')
+  if (us.weekday >= 1 && us.weekday <= 5 && us.minutesOfDay >= 4 * 60 && us.minutesOfDay <= 20 * 60) {
+    return true
+  }
+  return false
+}
+
 export interface BackgroundSchedulerOptions {
   guard: SchedulerGuardView
   notifier: PrivacyNotifier
@@ -217,6 +275,12 @@ export interface BackgroundSchedulerOptions {
     nowIso: string
   ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
   quoteIntervalMinutes?: number
+  /** A16: Optional sub-minute quote polling interval in seconds (15..3600) for adaptive market-hours polling */
+  quoteIntervalSeconds?: number
+  /** A16: Optional visibility check so polling pauses automatically while minimized/hidden */
+  isWindowVisible?: () => boolean
+  /** A16: Optional market-hours check so polling pauses automatically while all tracked markets are closed */
+  isAnyMarketOpen?: (now: Date) => boolean
   reminderIntervalMinutes?: number
   nowProvider?: () => number
   setIntervalFn?: typeof setInterval
@@ -225,7 +289,14 @@ export interface BackgroundSchedulerOptions {
 
 export interface SchedulerTickResult {
   skipped: boolean
-  reason?: 'paused' | 'locked' | 'db_unhealthy' | 'write_gate_closed' | 'already_running'
+  reason?:
+    | 'paused'
+    | 'locked'
+    | 'db_unhealthy'
+    | 'write_gate_closed'
+    | 'already_running'
+    | 'window_hidden'
+    | 'markets_closed'
   dispatchedCount?: number
 }
 
@@ -249,7 +320,10 @@ export class BackgroundScheduler {
   private readonly setIntervalFn: typeof setInterval
   private readonly clearIntervalFn: typeof clearInterval
 
-  private quoteIntervalMinutes: number
+  private readonly isWindowVisible?: () => boolean
+  private readonly isAnyMarketOpen?: (now: Date) => boolean
+
+  private quoteIntervalMs: number
   private readonly reminderIntervalMinutes: number
   private quoteTimer: ReturnType<typeof setInterval> | null = null
   private reminderTimer: ReturnType<typeof setInterval> | null = null
@@ -267,7 +341,12 @@ export class BackgroundScheduler {
     this.onEvaluateAlerts = options.onEvaluateAlerts
     this.onEnsureDailySnapshot = options.onEnsureDailySnapshot
     this.onCheckMarketCloseReminder = options.onCheckMarketCloseReminder
-    this.quoteIntervalMinutes = Math.max(1, options.quoteIntervalMinutes ?? 5)
+    this.isWindowVisible = options.isWindowVisible
+    this.isAnyMarketOpen = options.isAnyMarketOpen
+    this.quoteIntervalMs =
+      typeof options.quoteIntervalSeconds === 'number' && Number.isFinite(options.quoteIntervalSeconds)
+        ? Math.max(15, Math.min(3600, Math.floor(options.quoteIntervalSeconds))) * 1_000
+        : Math.max(1, options.quoteIntervalMinutes ?? 5) * 60_000
     this.reminderIntervalMinutes = Math.max(1, options.reminderIntervalMinutes ?? 15)
     this.nowProvider = options.nowProvider ?? (() => Date.now())
     this.setIntervalFn = options.setIntervalFn ?? setInterval
@@ -305,9 +384,18 @@ export class BackgroundScheduler {
   }
 
   public updateQuoteInterval(minutes: number): void {
-    const normalized = Math.max(1, Math.min(1440, Math.floor(minutes)))
-    if (normalized === this.quoteIntervalMinutes) return
-    this.quoteIntervalMinutes = normalized
+    const normalizedMs = Math.max(1, Math.min(1440, Math.floor(minutes))) * 60_000
+    this.applyQuoteIntervalMs(normalizedMs)
+  }
+
+  public updateQuoteIntervalSeconds(seconds: number): void {
+    const normalizedMs = Math.max(15, Math.min(3600, Math.floor(seconds))) * 1_000
+    this.applyQuoteIntervalMs(normalizedMs)
+  }
+
+  private applyQuoteIntervalMs(nextMs: number): void {
+    if (nextMs === this.quoteIntervalMs) return
+    this.quoteIntervalMs = nextMs
     if (this.started) {
       if (this.quoteTimer !== null) {
         this.clearIntervalFn(this.quoteTimer)
@@ -315,14 +403,14 @@ export class BackgroundScheduler {
       }
       this.quoteTimer = this.setIntervalFn(() => {
         void this.runQuoteRefreshTick()
-      }, this.quoteIntervalMinutes * 60_000)
+      }, this.quoteIntervalMs)
     }
   }
 
   private scheduleTimers(): void {
     this.quoteTimer = this.setIntervalFn(() => {
       void this.runQuoteRefreshTick()
-    }, this.quoteIntervalMinutes * 60_000)
+    }, this.quoteIntervalMs)
 
     this.reminderTimer = this.setIntervalFn(() => {
       void this.runCatchUpScan()
@@ -347,6 +435,12 @@ export class BackgroundScheduler {
     if (blocked) return blocked
     if (this.guard.isLocked()) {
       return { skipped: true, reason: 'locked' }
+    }
+    if (this.isWindowVisible && !this.isWindowVisible()) {
+      return { skipped: true, reason: 'window_hidden' }
+    }
+    if (this.isAnyMarketOpen && !this.isAnyMarketOpen(new Date(this.nowProvider()))) {
+      return { skipped: true, reason: 'markets_closed' }
     }
     if (this.quoteTickInFlight) {
       return { skipped: true, reason: 'already_running' }

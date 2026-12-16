@@ -47,7 +47,9 @@ export const COMMON_VALUATION_TIMEZONES: readonly string[] = [
   'UTC'
 ] as const
 
-export function detectSystemValuationTimezone(): string {
+export function detectSystemValuationTimezone(locale?: string): string {
+  // For zh-CN users, default consistently to Asia/Shanghai unless explicitly customized
+  if (locale === 'zh-CN') return 'Asia/Shanghai'
   try {
     const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone
     if (resolved && resolved.trim().length > 0) return resolved
@@ -57,19 +59,22 @@ export function detectSystemValuationTimezone(): string {
   return 'Asia/Shanghai'
 }
 
-export function loadPersistedValuationTimezone(): string {
+export function loadPersistedValuationTimezone(locale?: string): string {
   try {
-    const saved = window.localStorage.getItem(VALUATION_TIMEZONE_STORAGE_KEY)
+    const saved =
+      window.localStorage.getItem(VALUATION_TIMEZONE_STORAGE_KEY) ||
+      window.localStorage.getItem('gildstep.valuationTimezone')
     if (saved && saved.trim().length > 0) return saved
   } catch {
     // Ignore storage unavailability
   }
-  return detectSystemValuationTimezone()
+  return detectSystemValuationTimezone(locale)
 }
 
 export function persistValuationTimezone(tz: string): void {
   try {
     window.localStorage.setItem(VALUATION_TIMEZONE_STORAGE_KEY, tz)
+    window.localStorage.setItem('gildstep.valuationTimezone', tz)
   } catch {
     // Ignore storage unavailability
   }
@@ -149,7 +154,7 @@ export function OnboardingWizard({
   const [selectedColor, setSelectedColor] = useState<ColorConvention>(colorConvention)
   const [selectedTheme, setSelectedTheme] = useState<ThemeMode>(themeMode)
   const [valuationTimezone, setValuationTimezone] = useState<string>(() =>
-    loadPersistedValuationTimezone()
+    loadPersistedValuationTimezone(locale)
   )
   const [savingPrefs, setSavingPrefs] = useState(false)
 
@@ -205,7 +210,8 @@ export function OnboardingWizard({
             api.updateSettings({
               displayCurrency: mappedDisplayCurrency,
               colorConvention: selectedColor,
-              theme: selectedTheme
+              theme: selectedTheme,
+              valuationTimezone
             }),
           () => {}
         )

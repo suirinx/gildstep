@@ -295,9 +295,16 @@ export interface CreateAppTrayOptions extends TrayMenuDependencies {
   iconPath?: string | null
 }
 
+export interface TrayPortfolioSummary {
+  totalText: string
+  todayPnlText: string
+  privacyBlur: boolean
+}
+
 export interface AppTrayHandle {
   readonly tray: Tray
   refreshMenu: () => void
+  updateSummary: (summary: TrayPortfolioSummary | null) => void
   destroy: () => void
 }
 
@@ -724,11 +731,37 @@ function resolveTrayLabel(
 }
 
 /**
+ * C13: Formats Windows System Tray portfolio summary strictly respecting lock & Privacy Mask.
+ * Guarantees ZERO canary digits (`8362517`) leak to tray tooltip or context menu when masked or locked.
+ */
+export function formatTraySummaryLine(
+  summary: TrayPortfolioSummary | null,
+  guardStatus: { isLocked: boolean; privacyBlur: boolean },
+  locale: AppLocale = getAppLocale()
+): string | null {
+  if (!summary) return null
+  if (guardStatus.isLocked || guardStatus.privacyBlur || summary.privacyBlur) {
+    return locale === 'en' ? 'Amounts Hidden' : '金额已隐藏'
+  }
+  const total = summary.totalText.trim()
+  const pnl = summary.todayPnlText.trim()
+  if (!total) return null
+  return pnl
+    ? locale === 'en'
+      ? `Total ${total} · Today ${pnl}`
+      : `总资产 ${total} · 今日 ${pnl}`
+    : locale === 'en'
+      ? `Total ${total}`
+      : `总资产 ${total}`
+}
+
+/**
  * Pure Tray menu template builder gated strictly through `SecurityGuard` (Spec §5.3).
  */
 export function buildTrayMenuTemplate(
   deps: TrayMenuDependencies,
-  locale: AppLocale = getAppLocale()
+  locale: AppLocale = getAppLocale(),
+  summary: TrayPortfolioSummary | null = null
 ): MenuItemConstructorOptions[] {
   const status = deps.guard.getStatus()
   const isLocked = status.isLocked
@@ -741,8 +774,18 @@ export function buildTrayMenuTemplate(
     deps.guard.getDbHealth() === 'healthy' &&
     deps.guard.getWriteGate() === 'open'
   const canLock = status.isLockEnabled && !isLocked
+  const summaryLine = formatTraySummaryLine(summary, status, locale)
 
   return [
+    ...(summaryLine
+      ? [
+          {
+            label: summaryLine,
+            enabled: false
+          } as MenuItemConstructorOptions,
+          { type: 'separator' } as MenuItemConstructorOptions
+        ]
+      : []),
     {
       label: tShared(locale, 'common:open'),
       click: () => {
@@ -824,10 +867,14 @@ export function createAppTray(options: CreateAppTrayOptions): AppTrayHandle {
       : nativeImage.createEmpty()
 
   const tray = new Tray(icon)
+  let currentSummary: TrayPortfolioSummary | null = null
 
   const refreshMenu = (): void => {
-    tray.setToolTip(tShared(getAppLocale(), 'common:appName'))
-    const template = buildTrayMenuTemplate(options, getAppLocale())
+    const locale = getAppLocale()
+    const appName = tShared(locale, 'common:appName')
+    const summaryLine = formatTraySummaryLine(currentSummary, options.guard.getStatus(), locale)
+    tray.setToolTip(summaryLine ? `${appName} — ${summaryLine}` : appName)
+    const template = buildTrayMenuTemplate(options, locale, currentSummary)
     tray.setContextMenu(Menu.buildFromTemplate(template))
   }
 
@@ -840,13 +887,23 @@ export function createAppTray(options: CreateAppTrayOptions): AppTrayHandle {
 
   refreshMenu()
 
-  const unsubLock = options.guard.onLockStateChanged(() => refreshMenu())
+  const unsubLock = options.guard.onLockStateChanged(() => {
+    if (options.guard.isLocked()) {
+      currentSummary = null
+    }
+    refreshMenu()
+  })
   const unsubPrivacy = options.guard.onPrivacyBlurChanged(() => refreshMenu())
 
   return {
     tray,
     refreshMenu,
+    updateSummary: (summary) => {
+      currentSummary = summary
+      refreshMenu()
+    },
     destroy: () => {
+      currentSummary = null
       unsubLock()
       unsubPrivacy()
       if (!tray.isDestroyed()) {

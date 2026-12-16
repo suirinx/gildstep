@@ -194,6 +194,7 @@ describe('M2 English renderer', () => {
 
   it('renders the nonempty overview and holdings with six engine risk flags in English', () => {
     initial.activeProfile = 'real'
+    initial.uiExperienceMode = 'pro'
     initial.accounts = [{
       id: 'bank', name: 'Primary Bank Savings', institution: 'CMB',
       accountType: 'bank', defaultCurrency: 'CNY', isLiquidCash: true,

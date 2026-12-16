@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Sidebar } from '../../src/renderer/components/layout/Sidebar'
 import { TitleBar } from '../../src/renderer/components/layout/TitleBar'
+import { WorkspaceContextHeader } from '../../src/renderer/components/layout/WorkspaceContextHeader'
 import { OnboardingWizard, shouldShowOnboardingWizard } from '../../src/renderer/components/onboarding/OnboardingWizard'
 import { OverlapCalibrationModal } from '../../src/renderer/components/onboarding/OverlapCalibrationModal'
 import {
@@ -146,11 +147,18 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
     expect(proHtml).toContain('data-testid="nav-short_term"')
   })
 
-  it('2. TitleBar renders K2 emblem, zero demo banner, and plain-language sync badge', () => {
-    const html = renderToStaticMarkup(React.createElement(TitleBar))
-    expect(html).toContain('data-testid="titlebar-sync-badge"')
-    expect(html).not.toContain('演示账本')
-    expect(html).not.toContain('HF')
+  it('2. TitleBar renders slim 5-item shell with K2 emblem while WorkspaceContextHeader renders honest storage & live quote badges', () => {
+    const titleHtml = renderToStaticMarkup(React.createElement(TitleBar))
+    expect(titleHtml).toContain('data-testid="titlebar-search-btn"')
+    expect(titleHtml).toContain('data-testid="titlebar-privacy-btn"')
+    expect(titleHtml).toContain('data-testid="titlebar-record-btn"')
+    expect(titleHtml).not.toContain('演示账本')
+    expect(titleHtml).not.toContain('HF')
+
+    const headerHtml = renderToStaticMarkup(React.createElement(WorkspaceContextHeader))
+    expect(headerHtml).toContain('data-testid="titlebar-sync-badge"')
+    expect(headerHtml).toContain('data-testid="workspace-quote-status"')
+    expect(headerHtml).not.toContain('仅本机离线')
   })
 
   it('3. OnboardingWizard renders 3-step zero-demo flow (Create/Restore, Valuation Timezone, Inline First Account) and enforces strict gating', () => {

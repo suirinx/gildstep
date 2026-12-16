@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import {
   ACCOUNT_TYPES,
   CURRENCIES,
+  type AccountRecord,
   type AccountTrackingMode,
   type AccountType,
   type CurrencyCode
@@ -19,9 +20,11 @@ export interface AccountModalProps {
   open: boolean
   onClose: () => void
   onCreated?: () => void
+  /** A05: When provided, switches the modal to Edit Account mode (rename, institution, type, currency, tracking mode, archive/restore). */
+  editingAccount?: AccountRecord | null
 }
 
-export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
+export function AccountModal({ open, onClose, onCreated, editingAccount = null }: AccountModalProps) {
   const { t } = useTranslation('holdings')
   const ledgerText = useLedgerText()
   const groups = useAppStore((s) => s.groups)
@@ -43,8 +46,29 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
 
   useEffect(() => {
     if (!open) return
-    setAccGroupId((prev) => prev || groups[0]?.id || '')
-  }, [groups, open])
+    if (editingAccount) {
+      setAccName(editingAccount.name)
+      setAccInstitution(editingAccount.institution)
+      setAccType(editingAccount.accountType)
+      setAccCurrency(editingAccount.defaultCurrency)
+      setAccGroupId(editingAccount.groupId)
+      setAccLiquid(editingAccount.isLiquidCash)
+      setAccIncludeInv(editingAccount.includeInInvestment)
+      setDefaultTrackingMode(
+        editingAccount.defaultTrackingMode ??
+          recommendTrackingModeForAccountType(editingAccount.accountType)
+      )
+    } else {
+      setAccName('')
+      setAccInstitution('')
+      setAccType('broker')
+      setAccCurrency('CNY')
+      setAccGroupId((prev) => prev || groups[0]?.id || '')
+      setAccLiquid(true)
+      setAccIncludeInv(true)
+      setDefaultTrackingMode('transactions_full')
+    }
+  }, [editingAccount, groups, open])
 
   const handleAccountTypeChange = (nextType: AccountType) => {
     setAccType(nextType)
@@ -63,6 +87,7 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
     const res = await runEpochGuarded(
       (api) =>
         api.upsertAccount({
+          ...(editingAccount ? { id: editingAccount.id } : {}),
           name: accName.trim(),
           institution: accInstitution.trim(),
           accountType: accType,
@@ -93,6 +118,35 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
     }
   }
 
+  const handleToggleArchive = async () => {
+    if (!editingAccount || savingAcc) return
+    setSavingAcc(true)
+    const nextArchived = !editingAccount.archived
+    const res = await runEpochGuarded(
+      (api) =>
+        api.archiveAccount({
+          id: editingAccount.id,
+          archived: nextArchived
+        }),
+      () => {
+        pushToast({
+          tone: 'ok',
+          title: nextArchived
+            ? t('account.archived', { defaultValue: 'Account archived' })
+            : t('account.restored', { defaultValue: 'Account restored' })
+        })
+      }
+    )
+    setSavingAcc(false)
+    if (res && res.ok) {
+      onClose()
+      await loadWorkbenchData()
+      onCreated?.()
+    } else if (res && !res.ok && res.error !== 'LOCKED') {
+      pushToast({ tone: 'danger', title: t('account.failed'), description: res.message })
+    }
+  }
+
   return (
     <Dialog
       open={open}
@@ -102,6 +156,19 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
       widthClass="max-w-[540px]"
       footer={
         <>
+          {editingAccount ? (
+            <button
+              type="button"
+              data-testid="account-toggle-archive-btn"
+              disabled={savingAcc}
+              onClick={() => void handleToggleArchive()}
+              className="fv-btn mr-auto"
+            >
+              {editingAccount.archived
+                ? t('account.restoreBtn', { defaultValue: 'Restore Account' })
+                : t('account.archiveBtn', { defaultValue: 'Archive Account' })}
+            </button>
+          ) : null}
           <button type="button" onClick={onClose} className="fv-btn">
             {t('cancel')}
           </button>
@@ -111,7 +178,11 @@ export function AccountModal({ open, onClose, onCreated }: AccountModalProps) {
             disabled={savingAcc}
             className="fv-btn fv-btn-primary"
           >
-            {savingAcc ? t('creating') : t('account.create')}
+            {savingAcc
+              ? t('creating')
+              : editingAccount
+                ? t('account.saveChanges', { defaultValue: 'Save Changes' })
+                : t('account.create')}
           </button>
         </>
       }

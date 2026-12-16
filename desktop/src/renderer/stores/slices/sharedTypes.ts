@@ -442,12 +442,94 @@ export type SettingsInitialSectionId =
 
 export type MarketIntelTabId = 'decision' | 'quant' | 'breadth' | 'news' | 'kol' | 'share'
 
+export type UiDensityMode = 'comfortable' | 'compact'
+
+export type ThemePaletteId =
+  | 'pine-champagne'
+  | 'ivory-daylight'
+  | 'mist-slate'
+  | 'warm-espresso'
+  | 'berry-plum'
+
+export interface ThemePaletteDefinition {
+  id: ThemePaletteId
+  baseTheme: 'dark' | 'light'
+  accentPreset: AccentPresetId
+  swatches: readonly [string, string, string]
+}
+
+export const THEME_PALETTE_DEFINITIONS: readonly ThemePaletteDefinition[] = [
+  {
+    id: 'pine-champagne',
+    baseTheme: 'dark',
+    accentPreset: 'brass',
+    swatches: ['#121718', '#D6B872', '#75B89A']
+  },
+  {
+    id: 'ivory-daylight',
+    baseTheme: 'light',
+    accentPreset: 'brass',
+    swatches: ['#F5F2EA', '#85681F', '#2C6B50']
+  },
+  {
+    id: 'mist-slate',
+    baseTheme: 'light',
+    accentPreset: 'slate',
+    swatches: ['#EDF2F5', '#2E5D7C', '#226451']
+  },
+  {
+    id: 'warm-espresso',
+    baseTheme: 'dark',
+    accentPreset: 'brass',
+    swatches: ['#181412', '#DFB17B', '#84BD98']
+  },
+  {
+    id: 'berry-plum',
+    baseTheme: 'dark',
+    accentPreset: 'lavender',
+    swatches: ['#16131C', '#CCA9E6', '#7EBDA4']
+  }
+] as const
+
+export const THEME_PALETTE_IDS: readonly ThemePaletteId[] = THEME_PALETTE_DEFINITIONS.map((p) => p.id)
+
+export const DEFAULT_OVERVIEW_MODULE_ORDER: readonly string[] = [
+  'hero',
+  'holdings',
+  'recent_activity',
+  'qdii_estimates',
+  'nav_chart',
+  'attribution'
+] as const
+
+export type QuoteRefreshIntervalSec = 15 | 30 | 60 | 300
+export const QUOTE_REFRESH_INTERVAL_OPTIONS: readonly QuoteRefreshIntervalSec[] = [15, 30, 60, 300] as const
+
+export interface LocalUiPreferences {
+  allowOnlineSymbolSearch: boolean
+  qdiiEstimateEnabled: boolean
+  quoteRefreshIntervalSec: QuoteRefreshIntervalSec
+  overviewModuleOrder: string[]
+  hiddenOverviewModules: string[]
+}
+
+export const DEFAULT_LOCAL_UI_PREFERENCES: LocalUiPreferences = {
+  allowOnlineSymbolSearch: true,
+  qdiiEstimateEnabled: true,
+  quoteRefreshIntervalSec: 30,
+  overviewModuleOrder: [...DEFAULT_OVERVIEW_MODULE_ORDER],
+  hiddenOverviewModules: []
+}
+
 const STORAGE_KEY_ACCENT_PRESET = 'gildstep.ui.accentPreset'
 const STORAGE_KEY_ADVANCED_MODULES = 'gildstep.ui.advancedModules'
 const STORAGE_KEY_SIDEBAR_COLLAPSED = 'gildstep.ui.sidebarCollapsed'
 const STORAGE_KEY_THEME_EXPLICIT = 'gildstep.ui.themeExplicit'
 const STORAGE_KEY_EXPERIENCE_MODE = 'gildstep.ui.experienceMode'
 const STORAGE_KEY_UI_ZOOM_PCT = 'gildstep.ui.zoomPct'
+const STORAGE_KEY_DENSITY_MODE = 'gildstep.ui.densityMode'
+const STORAGE_KEY_THEME_PALETTE = 'gildstep.ui.themePalette'
+const STORAGE_KEY_LOCAL_UI_PREFS = 'gildstep.ui.localPrefs'
 
 function getSafeLocalStorage(): Storage | null {
   try {
@@ -530,15 +612,26 @@ export function persistAdvancedModules(modules: AdvancedModulesConfig): void {
 
 export function loadStoredSidebarCollapsed(): boolean {
   const storage = getSafeLocalStorage()
-  if (!storage) return true
+  if (!storage) return false
   try {
     const raw = storage.getItem(STORAGE_KEY_SIDEBAR_COLLAPSED)
-    if (raw === 'false') return false
     if (raw === 'true') return true
+    if (raw === 'false') return false
   } catch {
     // Ignore storage read errors
   }
-  return true
+  return false
+}
+
+export function hasStoredSidebarPreference(): boolean {
+  const storage = getSafeLocalStorage()
+  if (!storage) return false
+  try {
+    const raw = storage.getItem(STORAGE_KEY_SIDEBAR_COLLAPSED)
+    return raw === 'true' || raw === 'false'
+  } catch {
+    return false
+  }
 }
 
 export function persistSidebarCollapsed(collapsed: boolean): void {
@@ -546,6 +639,111 @@ export function persistSidebarCollapsed(collapsed: boolean): void {
   if (!storage) return
   try {
     storage.setItem(STORAGE_KEY_SIDEBAR_COLLAPSED, collapsed ? 'true' : 'false')
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function loadStoredDensityMode(): UiDensityMode {
+  const storage = getSafeLocalStorage()
+  if (!storage) return 'comfortable'
+  try {
+    const raw = storage.getItem(STORAGE_KEY_DENSITY_MODE)
+    if (raw === 'compact' || raw === 'comfortable') return raw
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'comfortable'
+}
+
+export function persistDensityMode(mode: UiDensityMode): void {
+  const storage = getSafeLocalStorage()
+  if (!storage) return
+  try {
+    storage.setItem(STORAGE_KEY_DENSITY_MODE, mode)
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function applyDensityModeToDocument(mode: UiDensityMode): void {
+  try {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.dataset.density = mode
+    }
+  } catch {
+    // Ignore SSR/non-DOM environments
+  }
+}
+
+export function loadStoredThemePalette(): ThemePaletteId {
+  const storage = getSafeLocalStorage()
+  if (!storage) return 'pine-champagne'
+  try {
+    const raw = storage.getItem(STORAGE_KEY_THEME_PALETTE)
+    if (raw && (THEME_PALETTE_IDS as readonly string[]).includes(raw)) {
+      return raw as ThemePaletteId
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'pine-champagne'
+}
+
+export function persistThemePalette(palette: ThemePaletteId): void {
+  const storage = getSafeLocalStorage()
+  if (!storage) return
+  try {
+    storage.setItem(STORAGE_KEY_THEME_PALETTE, palette)
+  } catch {
+    // Ignore storage write errors
+  }
+}
+
+export function applyThemePaletteToDocument(palette: ThemePaletteId): void {
+  try {
+    if (typeof document !== 'undefined' && document.documentElement) {
+      document.documentElement.dataset.themePalette = palette
+    }
+  } catch {
+    // Ignore SSR/non-DOM environments
+  }
+}
+
+export function loadStoredLocalUiPreferences(): LocalUiPreferences {
+  const storage = getSafeLocalStorage()
+  if (!storage) return { ...DEFAULT_LOCAL_UI_PREFERENCES }
+  try {
+    const raw = storage.getItem(STORAGE_KEY_LOCAL_UI_PREFS)
+    if (!raw) return { ...DEFAULT_LOCAL_UI_PREFERENCES }
+    const parsed = JSON.parse(raw) as Partial<LocalUiPreferences>
+    const interval = QUOTE_REFRESH_INTERVAL_OPTIONS.includes(
+      parsed.quoteRefreshIntervalSec as QuoteRefreshIntervalSec
+    )
+      ? (parsed.quoteRefreshIntervalSec as QuoteRefreshIntervalSec)
+      : 30
+    return {
+      allowOnlineSymbolSearch: parsed.allowOnlineSymbolSearch !== false,
+      qdiiEstimateEnabled: parsed.qdiiEstimateEnabled !== false,
+      quoteRefreshIntervalSec: interval,
+      overviewModuleOrder:
+        Array.isArray(parsed.overviewModuleOrder) && parsed.overviewModuleOrder.length > 0
+          ? parsed.overviewModuleOrder.filter((id): id is string => typeof id === 'string')
+          : [...DEFAULT_OVERVIEW_MODULE_ORDER],
+      hiddenOverviewModules: Array.isArray(parsed.hiddenOverviewModules)
+        ? parsed.hiddenOverviewModules.filter((id): id is string => typeof id === 'string')
+        : []
+    }
+  } catch {
+    return { ...DEFAULT_LOCAL_UI_PREFERENCES }
+  }
+}
+
+export function persistLocalUiPreferences(prefs: LocalUiPreferences): void {
+  const storage = getSafeLocalStorage()
+  if (!storage) return
+  try {
+    storage.setItem(STORAGE_KEY_LOCAL_UI_PREFS, JSON.stringify(prefs))
   } catch {
     // Ignore storage write errors
   }
@@ -1191,12 +1389,19 @@ export interface AppStoreState extends SensitiveDataSlice {
   resolvedTheme: 'light' | 'dark'
   colorConvention: ColorConvention
   accentPreset: AccentPresetId
+  themePalette: ThemePaletteId
+  densityMode: UiDensityMode
+  uiPreferences: LocalUiPreferences
   uiExperienceMode: UiExperienceMode
   uiZoomPct: UiZoomPct
   aiDrawerOpen: boolean
   advancedModules: AdvancedModulesConfig
   sidebarCollapsed: boolean
   isWindowMaximized: boolean
+  // Incremental revision channels (Wave A/B P0-13 deduplicated refresh)
+  ledgerRevision: number
+  marketRevision: number
+  preferencesRevision: number
 
   // Bootstrap, profile, ledgerGeneration, health & security
   bootstrapped: boolean
@@ -1942,6 +2147,9 @@ export interface AppStoreActions {
   setThemeMode: (mode: ThemeMode) => Promise<void>
   setResolvedTheme: (theme: 'light' | 'dark') => void
   setAccentPreset: (preset: AccentPresetId) => void
+  setThemePalette: (palette: ThemePaletteId) => Promise<void>
+  setDensityMode: (mode: UiDensityMode) => void
+  updateUiPreferences: (patch: Partial<LocalUiPreferences>) => void
   setUiExperienceMode: (mode: UiExperienceMode) => void
   setUiZoomPct: (pct: UiZoomPct) => void
   openSettingsSection: (section: SettingsInitialSectionId) => void
@@ -1952,6 +2160,7 @@ export interface AppStoreActions {
   setColorConvention: (convention: ColorConvention) => Promise<void>
   toggleColorConvention: () => Promise<void>
   toggleSidebar: () => void
+  setSidebarCollapsed: (collapsed: boolean, options?: { persist?: boolean }) => void
   setIsWindowMaximized: (maximized: boolean) => void
 
   // Security & Privacy
@@ -2000,12 +2209,18 @@ export function createInitialAppState(): AppStoreState {
     resolvedTheme: DEFAULT_UI_THEME_FALLBACK,
     colorConvention: DEFAULT_APP_SETTINGS.colorConvention,
     accentPreset: loadStoredAccentPreset(),
+    themePalette: loadStoredThemePalette(),
+    densityMode: loadStoredDensityMode(),
+    uiPreferences: loadStoredLocalUiPreferences(),
     uiExperienceMode: loadStoredUiExperienceMode(),
     uiZoomPct: loadStoredUiZoomPct(),
     aiDrawerOpen: false,
     advancedModules: loadStoredAdvancedModules(),
     sidebarCollapsed: loadStoredSidebarCollapsed(),
     isWindowMaximized: false,
+    ledgerRevision: 0,
+    marketRevision: 0,
+    preferencesRevision: 0,
 
     localeState: { preference: 'system', resolvedLocale: 'zh-CN', systemLocale: 'zh-CN' },
     bootstrapped: false,

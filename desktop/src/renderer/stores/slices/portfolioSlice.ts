@@ -88,6 +88,57 @@ export function createPortfolioSlice(ctx: StoreSliceContext): PortfolioSliceActi
     runApi
   } = ctx
 
+  let lastHandledQuoteKey: string | null = null
+  let marketValuationInFlight: Promise<void> | null = null
+
+  const refreshMarketValuationOnly = async (): Promise<void> => {
+    const api = apiProvider()
+    if (!api || isSecurityBlocked(get().security)) return
+    if (marketValuationInFlight) {
+      await marketValuationInFlight
+      return
+    }
+    const { viewScope, groupScopeKey, displayCurrency } = get()
+    const run = (async () => {
+      await Promise.all([
+        typeof api.getOverview === 'function'
+          ? runEpochGuarded(
+              (a) =>
+                a.getOverview({
+                  scope: viewScope,
+                  groupScopeKey,
+                  displayCurrency
+                }),
+              (overview) => set({ overview })
+            )
+          : Promise.resolve(null),
+        typeof api.listPositions === 'function'
+          ? runEpochGuarded(
+              (a) => a.listPositions({ scope: viewScope, groupScopeKey }),
+              (positions) => set({ positions })
+            )
+          : Promise.resolve(null),
+        typeof api.listQuotes === 'function'
+          ? runEpochGuarded((a) => a.listQuotes(), (quotes) => set({ quotes }))
+          : Promise.resolve(null),
+        typeof api.listFxRates === 'function'
+          ? runEpochGuarded((a) => a.listFxRates(), (fxRates) => set({ fxRates }))
+          : Promise.resolve(null)
+      ])
+      if (!isSecurityBlocked(get().security)) {
+        set((s) => ({ marketRevision: s.marketRevision + 1 }))
+      }
+    })()
+    marketValuationInFlight = run
+    try {
+      await run
+    } finally {
+      if (marketValuationInFlight === run) {
+        marketValuationInFlight = null
+      }
+    }
+  }
+
   return {
     loadWorkbenchData: async () => {
       if (isSecurityBlocked(get().security)) return
@@ -99,6 +150,9 @@ export function createPortfolioSlice(ctx: StoreSliceContext): PortfolioSliceActi
           get().loadObligationsData(),
           get().loadAlertsData()
         ])
+        if (!isSecurityBlocked(get().security)) {
+          set((s) => ({ ledgerRevision: s.ledgerRevision + 1 }))
+        }
       } finally {
         endBusy()
       }
@@ -257,11 +311,16 @@ export function createPortfolioSlice(ctx: StoreSliceContext): PortfolioSliceActi
 
       if (ctx.getLocalPurgeSeq() !== startPurge || isSecurityBlocked(get().security)) return
       if (res && res.ok) {
+        const quoteKey = `${res.data.refreshedAt ?? ''}:${res.data.updatedCount}:${res.data.fxUpdatedCount}`
+        const alreadyHandledByBroadcast = lastHandledQuoteKey === quoteKey
+        lastHandledQuoteKey = quoteKey
         if (res.data.updatedCount > 0 || res.data.fxUpdatedCount > 0) {
           set((s) => ({ snapshotRevision: s.snapshotRevision + 1 }))
         }
-        await get().loadOverview()
-        await get().loadHoldingsData()
+        // P0-13: Coalesced market-only refresh — never triggers duplicate 17-endpoint workbench reload!
+        if (!alreadyHandledByBroadcast) {
+          await refreshMarketValuationOnly()
+        }
         if (ctx.getLocalPurgeSeq() === startPurge && !isSecurityBlocked(get().security)) {
           get().pushToast({
             tone: res.data.offlineMode ? 'warn' : 'ok',
@@ -298,6 +357,11 @@ export function createPortfolioSlice(ctx: StoreSliceContext): PortfolioSliceActi
       ) {
         return
       }
+      const quoteKey = `${result.refreshedAt ?? ''}:${result.updatedCount}:${result.fxUpdatedCount}`
+      if (lastHandledQuoteKey === quoteKey) {
+        return
+      }
+      lastHandledQuoteKey = quoteKey
       set((s) => ({
         lastQuoteRefresh: result,
         snapshotRevision:
@@ -305,8 +369,8 @@ export function createPortfolioSlice(ctx: StoreSliceContext): PortfolioSliceActi
             ? s.snapshotRevision + 1
             : s.snapshotRevision
       }))
-      void get().loadOverview()
-      void get().loadHoldingsData()
+      // P0-13: Lightweight market-only valuation refresh preserves scroll, focus, and static tables
+      void refreshMarketValuationOnly()
     },
 
     handleAlertTriggered: (event) => {

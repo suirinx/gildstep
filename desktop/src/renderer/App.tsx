@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import type { DisplayCurrencyCode, TrayActionType, ViewScope } from '@shared/types/domain'
 import { formatDate } from '@shared/i18n'
+import { formatMoney } from './i18n'
 import { Badge } from './components/common/Badge'
 import { MaskedValue } from './components/common/MaskedValue'
 import { ToastStack } from './components/common/ToastStack'
@@ -24,9 +25,16 @@ import { RecoveryScreen } from './components/layout/RecoveryScreen'
 import { Sidebar } from './components/layout/Sidebar'
 import { StatusBar } from './components/layout/StatusBar'
 import { TitleBar } from './components/layout/TitleBar'
+import { WorkspaceContextHeader } from './components/layout/WorkspaceContextHeader'
 import { BrokerTradeApprovalModal } from './components/v191/BrokerTradeApprovalModal'
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard'
-import { DEFAULT_UI_THEME_FALLBACK, UI_ZOOM_PCT_OPTIONS } from './stores/slices/sharedTypes'
+import {
+  DEFAULT_UI_THEME_FALLBACK,
+  UI_ZOOM_PCT_OPTIONS,
+  applyDensityModeToDocument,
+  applyThemePaletteToDocument,
+  loadStoredSidebarCollapsed
+} from './stores/slices/sharedTypes'
 import { useAppStore, type NavViewId } from './stores/useAppStore'
 import { OverviewView } from './views/OverviewView'
 
@@ -867,8 +875,13 @@ export default function App({ views, renderModals }: AppProps) {
   const groupScopeKey = useAppStore((s) => s.groupScopeKey)
   const displayCurrency = useAppStore((s) => s.displayCurrency)
   const themeMode = useAppStore((s) => s.themeMode)
+  const themePalette = useAppStore((s) => s.themePalette)
+  const densityMode = useAppStore((s) => s.densityMode)
+  const uiPreferences = useAppStore((s) => s.uiPreferences)
+  const overview = useAppStore((s) => s.overview)
   const accentPreset = useAppStore((s) => s.accentPreset)
   const uiZoomPct = useAppStore((s) => s.uiZoomPct)
+  const setSidebarCollapsed = useAppStore((s) => s.setSidebarCollapsed)
   const aiDrawerOpen = useAppStore((s) => s.aiDrawerOpen)
   const colorConvention = useAppStore((s) => s.colorConvention)
   const ledgerGeneration = useAppStore((s) => s.ledgerGeneration)
@@ -1245,8 +1258,63 @@ export default function App({ views, renderModals }: AppProps) {
   }, [themeMode, setResolvedTheme])
 
   useEffect(() => {
+    applyThemePaletteToDocument(themePalette)
+  }, [themePalette])
+
+  useEffect(() => {
+    applyDensityModeToDocument(densityMode)
+  }, [densityMode])
+
+  // A16: Sync adaptive market-hours polling interval preference with main process scheduler
+  useEffect(() => {
+    if (!bootstrapped || security.isLocked) return
+    void window.gildstepMarket?.setAdaptivePollIntervalSec?.({
+      intervalSec: uiPreferences.quoteRefreshIntervalSec
+    })
+  }, [bootstrapped, security.isLocked, uiPreferences.quoteRefreshIntervalSec])
+
+  // C13: Push privacy-safe portfolio summary to Windows System Tray (zero canary leak when masked/locked)
+  useEffect(() => {
+    if (!bootstrapped) return
+    if (security.isLocked || security.privacyBlur) {
+      void window.gildstepMarket?.updateTraySummary?.({
+        totalText: '',
+        todayPnlText: '',
+        privacyBlur: true
+      })
+      return
+    }
+    const summary = overview
+    if (!summary) return
+    const ccy = summary.baseCurrency
+    void window.gildstepMarket?.updateTraySummary?.({
+      totalText: formatMoney(summary.totalAssetsBaseMinor, ccy, { showSymbol: true }),
+      todayPnlText: formatMoney(summary.dailyChangeBaseMinor ?? 0, ccy, {
+        showSymbol: true,
+        showSign: true
+      }),
+      privacyBlur: false
+    })
+  }, [bootstrapped, overview, security.isLocked, security.privacyBlur])
+
+  useEffect(() => {
     document.documentElement.dataset.accentPreset = accentPreset
   }, [accentPreset])
+
+  // B01: Auto-compact sidebar strictly on narrow windows (< 1040px) without clobbering manual user preference
+  useEffect(() => {
+    const syncResponsiveSidebar = () => {
+      if (typeof window === 'undefined') return
+      if (window.innerWidth < 1040) {
+        setSidebarCollapsed(true, { persist: false })
+      } else {
+        setSidebarCollapsed(loadStoredSidebarCollapsed(), { persist: false })
+      }
+    }
+    syncResponsiveSidebar()
+    window.addEventListener('resize', syncResponsiveSidebar)
+    return () => window.removeEventListener('resize', syncResponsiveSidebar)
+  }, [setSidebarCollapsed])
 
   useEffect(() => {
     window.folioApi?.setZoomFactor?.(uiZoomPct / 100)
@@ -1305,6 +1373,10 @@ export default function App({ views, renderModals }: AppProps) {
 
       if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) {
         if (key === 'k' && dbHealthy) {
+          // Never clobber an open form/confirmation modal with Ctrl+K (B09)
+          if (state.activeModal !== null && state.activeModal !== 'command_palette') {
+            return
+          }
           e.preventDefault()
           if (state.activeModal === 'command_palette') {
             state.closeModal()
@@ -1388,21 +1460,25 @@ export default function App({ views, renderModals }: AppProps) {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        <main className="min-w-0 flex-1 overflow-y-auto">
-          <div
-            className={`min-h-full transition-opacity duration-150 ${
-              viewTransitionReady ? 'opacity-100' : 'opacity-80'
-            }`}
-          >
-            <Suspense fallback={<ViewLoadingSkeleton />}>
-              <ActiveViewComponent
-                viewScope={viewScope}
-                groupScopeKey={groupScopeKey}
-                displayCurrency={displayCurrency}
-              />
-            </Suspense>
-          </div>
-        </main>
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <WorkspaceContextHeader />
+          <main className="min-w-0 flex-1 overflow-y-auto">
+            <div
+              key={activeView}
+              className={`fv-view-enter min-h-full transition-opacity duration-150 ${
+                viewTransitionReady ? 'opacity-100' : 'opacity-85'
+              }`}
+            >
+              <Suspense fallback={<ViewLoadingSkeleton />}>
+                <ActiveViewComponent
+                  viewScope={viewScope}
+                  groupScopeKey={groupScopeKey}
+                  displayCurrency={displayCurrency}
+                />
+              </Suspense>
+            </div>
+          </main>
+        </div>
       </div>
 
       <StatusBar />

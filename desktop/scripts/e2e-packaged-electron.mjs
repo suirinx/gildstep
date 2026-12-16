@@ -578,18 +578,43 @@ async function main() {
       `Unexpected default sidebar nav IDs: ${JSON.stringify(defaultNavIds)}`
     )
 
-    // K2 aesthetic defaults: dark theme & brass accent preset
+    // K2 aesthetic defaults: dark theme, pine-champagne palette, comfortable density, expanded sidebar
     const initialTokens = await win.evaluate(() => ({
       theme: document.documentElement.dataset.theme,
-      accentPreset: document.documentElement.dataset.accentPreset
+      themePalette: document.documentElement.dataset.themePalette,
+      density: document.documentElement.dataset.density,
+      accentPreset: document.documentElement.dataset.accentPreset,
+      sidebarCollapsed: document.querySelector('aside')?.getAttribute('data-collapsed')
     }))
     assertCondition(
       initialTokens.theme === 'dark',
       `Expected default theme 'dark', got '${String(initialTokens.theme)}'`
     )
     assertCondition(
+      initialTokens.themePalette === 'pine-champagne',
+      `Expected default themePalette 'pine-champagne', got '${String(initialTokens.themePalette)}'`
+    )
+    assertCondition(
+      initialTokens.density === 'comfortable',
+      `Expected default density 'comfortable', got '${String(initialTokens.density)}'`
+    )
+    assertCondition(
+      initialTokens.sidebarCollapsed === 'false',
+      `Expected default expanded sidebar (data-collapsed="false"), got '${String(initialTokens.sidebarCollapsed)}'`
+    )
+    assertCondition(
       initialTokens.accentPreset === 'brass',
       `Expected default accentPreset 'brass', got '${String(initialTokens.accentPreset)}'`
+    )
+
+    // B02: Slim TitleBar + WorkspaceContextHeader (honest storage badge, never "仅本机离线")
+    await win.locator('[data-testid="titlebar-search-btn"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="workspace-context-header"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="workspace-quote-status"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    const headerText = await win.locator('[data-testid="workspace-context-header"]').innerText()
+    assertCondition(
+      !headerText.includes('仅本机离线'),
+      `Unexpected misleading "仅本机离线" text in WorkspaceContextHeader: ${headerText}`
     )
 
     await win.locator('header').first().waitFor({ state: 'visible', timeout: timeoutMs })
@@ -625,9 +650,11 @@ async function main() {
     await win.locator('[data-testid="onboarding-complete-btn"]').click()
     await wizard.waitFor({ state: 'hidden', timeout: timeoutMs })
 
-    // Completing Step 3 with default task ('holding') opens lazy-loaded TransactionModal — wait for dialog then close cleanly
+    // Completing Step 3 with default task ('holding') opens lazy-loaded TransactionModal in OPENING_POSITION mode
     const txDialog = win.locator('#record-trade-form')
     await txDialog.waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="trade-quick-mode-OPENING_POSITION"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="symbol-search-combobox"]').waitFor({ state: 'visible', timeout: timeoutMs })
     await win.keyboard.press('Escape')
     await txDialog.waitFor({ state: 'hidden', timeout: timeoutMs })
 
@@ -759,7 +786,7 @@ async function main() {
     }
     await captureVerificationScreenshot('04-privacy-masked.png')
 
-    // Verify MaskedNumberInput inside TransactionModal also masks 8362517 when privacy blur is ON!
+    // Verify MaskedNumberInput inside TransactionModal also masks 8362517 & B09 dirty-form guard triggers cleanly!
     await win.locator('[data-testid="titlebar-record-btn"]').click()
     await win.locator('#record-trade-form').waitFor({ state: 'visible', timeout: timeoutMs })
     const maskedInputs = win.locator('#record-trade-form input[type="password"]')
@@ -771,6 +798,8 @@ async function main() {
       'Privacy canary 8362517 leaked inside TransactionModal while privacy blur is active!'
     )
     await win.keyboard.press('Escape')
+    await win.locator('[data-testid="trade-dirty-confirm-banner"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="trade-discard-close-btn"]').click()
     await win.locator('#record-trade-form').waitFor({ state: 'hidden', timeout: timeoutMs })
 
     // Disable Privacy Blur -> currency reveals cleanly
@@ -781,9 +810,17 @@ async function main() {
     })
     await waitForMainReady(win, 'overview', timeoutMs)
 
-    // Pro Mode master toggle ON/OFF in Settings -> Appearance
+    // Pro Mode master toggle ON/OFF + 5 Curated Themes + Density Toggle in Settings -> Appearance
     await waitForMainReady(win, 'settings', timeoutMs)
     await win.locator('[data-testid="settings-nav-appearance"]').click()
+    await win.locator('[data-testid="theme-palette-card-ivory-daylight"]').click()
+    await win.waitForFunction(() => document.documentElement.dataset.themePalette === 'ivory-daylight', undefined, { timeout: timeoutMs })
+    await win.locator('[data-testid="theme-palette-card-pine-champagne"]').click()
+    await win.waitForFunction(() => document.documentElement.dataset.themePalette === 'pine-champagne', undefined, { timeout: timeoutMs })
+    await win.locator('[data-testid="density-mode-compact"]').click()
+    await win.waitForFunction(() => document.documentElement.dataset.density === 'compact', undefined, { timeout: timeoutMs })
+    await win.locator('[data-testid="density-mode-comfortable"]').click()
+    await win.waitForFunction(() => document.documentElement.dataset.density === 'comfortable', undefined, { timeout: timeoutMs })
     const proToggle = win.locator('[data-testid="pro-mode-master-toggle"]')
     await proToggle.scrollIntoViewIfNeeded()
     await proToggle.waitFor({ state: 'visible', timeout: timeoutMs })
@@ -827,10 +864,18 @@ async function main() {
     await waitForMainReady(win, 'returns', timeoutMs)
     await win.locator('[data-testid="returns-view"]').waitFor({ state: 'visible', timeout: timeoutMs })
     await win.locator('[data-testid="returns-tab-calendar"]').click()
+    await win.locator('[data-testid="returns-tab-heatmap"]').click()
+    await win.locator('[data-testid="portfolio-heatmap-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="returns-tab-market-calendar"]').click()
+    await win.locator('[data-testid="market-calendar-related-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
     await win.locator('[data-testid="returns-tab-waterfall"]').click()
 
     await waitForMainReady(win, 'plan', timeoutMs)
     await win.locator('[data-testid="plan-view"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="plan-tab-dca-backtest"]').click()
+    await win.locator('[data-testid="dca-backtest-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
+    await win.locator('[data-testid="plan-tab-qdii-quota"]').click()
+    await win.locator('[data-testid="qdii-quota-board-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
     await win.locator('[data-testid="plan-tab-obligations"]').click()
     await win.locator('[data-testid="plan-tab-goals"]').click()
 

@@ -64,6 +64,7 @@ import { OhlcvService } from '../src/main/services/quotes/ohlcvService'
 import { QuoteService } from '../src/main/services/quotes/quoteService'
 import { QuoteSessionClient, type ElectronSessionLike } from '../src/main/services/quotes/sessionClient'
 import {
+  GILDSTEP_MARKET_CHANNELS,
   createGuardWriteGateBridge,
   createWindowEventBroadcaster,
   registerIpcHandlers,
@@ -404,8 +405,13 @@ describe('Gildstep v1.5.0 Backend Integration', () => {
     for (const ch of Object.values(SYNC_V1_CHANNELS)) {
       expect(h.handlers.has(ch), `Missing syncV1 handler for ${ch}`).toBe(true)
     }
+    for (const ch of Object.values(GILDSTEP_MARKET_CHANNELS)) {
+      expect(h.handlers.has(ch), `Missing market handler for ${ch}`).toBe(true)
+    }
     expect(h.handlers.size).toBe(
-      Object.keys(IPC_CHANNELS).length + Object.keys(SYNC_V1_CHANNELS).length
+      Object.keys(IPC_CHANNELS).length +
+        Object.keys(SYNC_V1_CHANNELS).length +
+        Object.keys(GILDSTEP_MARKET_CHANNELS).length
     )
 
     // Wire preload createFolioApi over a mock ipcRenderer and verify v1.5.0 push events + invokes

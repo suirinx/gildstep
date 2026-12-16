@@ -84,6 +84,7 @@ import { LocaleService } from './services/localeService'
 import { setAppLocale } from '../shared/i18n/locale'
 import {
   BackgroundScheduler,
+  isAnyTrackedMarketOpen,
   scanDueObligationRemindersPure,
   type DueReminderCandidate,
   type ReminderDedupeStore
@@ -928,7 +929,11 @@ if (isStep0Probe) {
             category: 'market_close_reminder'
           }
         },
-        quoteIntervalMinutes: DEFAULT_APP_SETTINGS.quoteRefreshIntervalMinutes
+        quoteIntervalMinutes: DEFAULT_APP_SETTINGS.quoteRefreshIntervalMinutes,
+        quoteIntervalSeconds: 30,
+        isWindowVisible: () =>
+          Boolean(mainWin && !mainWin.isDestroyed() && mainWin.isVisible() && !mainWin.isMinimized()),
+        isAnyMarketOpen: (now) => isAnyTrackedMarketOpen(now)
       })
 
       // 8. Register ALL guarded IPC channels BEFORE creating or loading the renderer window
@@ -941,6 +946,7 @@ if (isStep0Probe) {
       ipcRuntime = registerIpcHandlers({
         localeService,
         onLocaleChanged: () => trayHandle?.refreshMenu(),
+        onUpdateTraySummary: (summary) => trayHandle?.updateSummary(summary),
         ipcMain,
         appVersion: APP_VERSION,
         storagePaths,
@@ -1244,6 +1250,19 @@ if (isStep0Probe) {
           void scheduler.runCatchUpScan().catch(() => {
             safeLog('scheduler_catchup_failed', 'ERR')
           })
+          // A15: Immediate background quote fetch on boot ONLY when existing holdings exist
+          // (guarantees zero unsolicited network requests on empty fresh-install cold start!).
+          setTimeout(() => {
+            if (isQuitting || guard.isLocked()) return
+            const repos = ipcRuntime?.getRepositories()
+            if (!repos) return
+            const activeAssets = repos.portfolio.listAssets({ includeArchived: false })
+            if (activeAssets.length > 0) {
+              void ipcRuntime?.refreshQuotesAndEvaluateAlerts().catch(() => {
+                safeLog('startup_quote_refresh_failed', 'QUOTE_ERR')
+              })
+            }
+          }, 800)
         }
       } catch {
         safeLog('scheduler_start_failed', 'ERR')

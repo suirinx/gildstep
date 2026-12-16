@@ -71,7 +71,14 @@ import { DataCapabilityCenterSection } from '../components/settings/DataCapabili
 import { SyncCenterSection } from '../components/settings/SyncCenterSection'
 import { V5SettingsSections } from '../components/settings/V5SettingsSections'
 import { V7SettingsSections } from '../components/v7/V7SettingsSections'
-import type { AccentPresetId, AdvancedModuleKey } from '../stores/slices/sharedTypes'
+import {
+  THEME_PALETTE_DEFINITIONS,
+  type AccentPresetId,
+  type AdvancedModuleKey,
+  type QuoteRefreshIntervalSec,
+  type ThemePaletteId,
+  type UiDensityMode
+} from '../stores/slices/sharedTypes'
 import { UI_ZOOM_PCT_OPTIONS, useAppStore, type UiZoomPct } from '../stores/useAppStore'
 
 const GROUP_COLOR_SWATCHES = ['#D4B66A', '#86C09C', '#8EA6CF', '#B2A3D9', '#C88A78', '#A8A59B']
@@ -206,6 +213,9 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   const runSqliteMaintenance = useAppStore((s) => s.runSqliteMaintenance)
   const displayCurrency = useAppStore((s) => s.displayCurrency)
   const themeMode = useAppStore((s) => s.themeMode)
+  const themePalette = useAppStore((s) => s.themePalette)
+  const densityMode = useAppStore((s) => s.densityMode)
+  const uiPreferences = useAppStore((s) => s.uiPreferences)
   const accentPreset = useAppStore((s) => s.accentPreset)
   const uiExperienceMode = useAppStore((s) => s.uiExperienceMode)
   const uiZoomPct = useAppStore((s) => s.uiZoomPct)
@@ -220,6 +230,9 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
 
   const setDisplayCurrency = useAppStore((s) => s.setDisplayCurrency)
   const setThemeMode = useAppStore((s) => s.setThemeMode)
+  const setThemePalette = useAppStore((s) => s.setThemePalette)
+  const setDensityMode = useAppStore((s) => s.setDensityMode)
+  const updateUiPreferences = useAppStore((s) => s.updateUiPreferences)
   const setAccentPreset = useAppStore((s) => s.setAccentPreset)
   const setUiExperienceMode = useAppStore((s) => s.setUiExperienceMode)
   const setUiZoomPct = useAppStore((s) => s.setUiZoomPct)
@@ -1550,6 +1563,281 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                   </button>
                 )
               })}
+            </div>
+          </div>
+
+          {/* B04: 5 Curated Wealth-Grade Theme Palettes */}
+          <div className="space-y-3 py-3.5" data-testid="settings-theme-palettes">
+            <div>
+              <div className="text-[13px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:appearance.paletteTitle')}
+              </div>
+              <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:appearance.paletteDesc')}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
+              {THEME_PALETTE_DEFINITIONS.map((pal) => {
+                const selected = themePalette === pal.id
+                return (
+                  <button
+                    key={pal.id}
+                    type="button"
+                    data-testid={`theme-palette-card-${pal.id}`}
+                    aria-pressed={selected}
+                    onClick={() => void setThemePalette(pal.id as ThemePaletteId)}
+                    className="flex flex-col gap-2 rounded-[10px] border p-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{
+                      backgroundColor: selected ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                      borderColor: selected ? 'var(--accent)' : 'var(--border-hairline)'
+                    }}
+                  >
+                    <div className="flex items-center gap-1.5" aria-hidden="true">
+                      <span
+                        className="h-5 w-5 rounded-[5px] border"
+                        style={{ backgroundColor: pal.swatches[0], borderColor: 'var(--border-strong)' }}
+                      />
+                      <span
+                        className="h-5 w-5 rounded-[5px] border"
+                        style={{ backgroundColor: pal.swatches[1], borderColor: 'var(--border-strong)' }}
+                      />
+                      <span
+                        className="h-5 w-5 rounded-[5px] border"
+                        style={{ backgroundColor: pal.swatches[2], borderColor: 'var(--border-strong)' }}
+                      />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center justify-between gap-1">
+                        <span
+                          className="truncate text-[12px] font-semibold"
+                          style={{ color: 'var(--ink-primary)' }}
+                        >
+                          {t(`v1:appearance.palettes.${pal.id}.name`)}
+                        </span>
+                        {selected ? (
+                          <Check size={13} strokeWidth={2.25} style={{ color: 'var(--accent)' }} />
+                        ) : null}
+                      </div>
+                      <div
+                        className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug"
+                        style={{ color: 'var(--ink-muted)' }}
+                      >
+                        {t(`v1:appearance.palettes.${pal.id}.desc`)}
+                      </div>
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* B03: Comfortable (Default) vs Compact (Pro) Density Mode */}
+          <div
+            className="flex flex-wrap items-center justify-between gap-3 py-3.5"
+            data-testid="settings-density-section"
+          >
+            <div>
+              <div className="text-[13px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:appearance.densityTitle')}
+              </div>
+              <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:appearance.densityDesc')}
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              {(['comfortable', 'compact'] as readonly UiDensityMode[]).map((mode) => {
+                const active = densityMode === mode
+                return (
+                  <button
+                    key={mode}
+                    type="button"
+                    data-testid={`density-mode-${mode}`}
+                    aria-pressed={active}
+                    onClick={() => setDensityMode(mode)}
+                    className="flex flex-col items-start gap-0.5 rounded-[8px] border px-3 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                      borderColor: active ? 'var(--accent)' : 'var(--border-hairline)'
+                    }}
+                  >
+                    <span className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {mode === 'comfortable'
+                        ? t('v1:appearance.densityComfortable')
+                        : t('v1:appearance.densityCompact')}
+                    </span>
+                    <span className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      {mode === 'comfortable'
+                        ? t('v1:appearance.densityComfortableDesc')
+                        : t('v1:appearance.densityCompactDesc')}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {/* Market & Smart Assistance Preferences + Quote Poll Interval + C15 Overview Modules */}
+          <div className="space-y-3 py-3.5" data-testid="settings-market-prefs">
+            <div className="text-[13px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+              {t('v1:appearance.marketPrefsTitle')}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-[8px] border px-3 py-2.5 transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  backgroundColor: uiPreferences.allowOnlineSymbolSearch
+                    ? 'var(--accent-soft)'
+                    : 'var(--bg-subtle)',
+                  borderColor: uiPreferences.allowOnlineSymbolSearch
+                    ? 'var(--accent-border)'
+                    : 'var(--border-hairline)'
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:appearance.onlineSearchToggle')}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:appearance.onlineSearchDesc')}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="toggle-online-symbol-search"
+                  checked={uiPreferences.allowOnlineSymbolSearch}
+                  onChange={(e) => updateUiPreferences({ allowOnlineSymbolSearch: e.target.checked })}
+                  className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                />
+              </label>
+
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-[8px] border px-3 py-2.5 transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  backgroundColor: uiPreferences.qdiiEstimateEnabled
+                    ? 'var(--accent-soft)'
+                    : 'var(--bg-subtle)',
+                  borderColor: uiPreferences.qdiiEstimateEnabled
+                    ? 'var(--accent-border)'
+                    : 'var(--border-hairline)'
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:appearance.qdiiEstimateToggle')}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:appearance.qdiiEstimateDesc')}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="toggle-qdii-reference-estimate"
+                  checked={uiPreferences.qdiiEstimateEnabled}
+                  onChange={(e) =>
+                    updateUiPreferences({ qdiiEstimateEnabled: e.target.checked })
+                  }
+                  className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                />
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              <div>
+                <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v1:appearance.pollIntervalLabel')}
+                </div>
+                <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  {t('v1:appearance.pollIntervalDesc')}
+                </div>
+              </div>
+              <div className="fv-segmented" role="group" aria-label={t('v1:appearance.pollIntervalLabel')}>
+                {([15, 30, 60, 300] as readonly QuoteRefreshIntervalSec[]).map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    data-testid={`poll-interval-${sec}s`}
+                    data-active={uiPreferences.quoteRefreshIntervalSec === sec ? 'true' : undefined}
+                    onClick={() => updateUiPreferences({ quoteRefreshIntervalSec: sec })}
+                    className="fv-segmented-btn font-mono-num !h-7 !text-[11.5px]"
+                  >
+                    {t('v1:appearance.pollSeconds', { sec })}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* C15: Customizable Overview Module Order & Visibility */}
+            <div className="space-y-2 pt-2" data-testid="settings-overview-modules">
+              <div>
+                <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v1:appearance.overviewModulesTitle')}
+                </div>
+                <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  {t('v1:appearance.overviewModulesDesc')}
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5">
+                {uiPreferences.overviewModuleOrder.map((modId, idx) => {
+                  const hidden = uiPreferences.hiddenOverviewModules.includes(modId)
+                  const moveModule = (delta: -1 | 1) => {
+                    const nextIdx = idx + delta
+                    if (nextIdx < 0 || nextIdx >= uiPreferences.overviewModuleOrder.length) return
+                    const copy: string[] = [...uiPreferences.overviewModuleOrder]
+                    const [moved] = copy.splice(idx, 1)
+                    copy.splice(nextIdx, 0, moved)
+                    updateUiPreferences({ overviewModuleOrder: copy })
+                  }
+                  const toggleVisible = () => {
+                    const nextHidden = hidden
+                      ? uiPreferences.hiddenOverviewModules.filter((id) => id !== modId)
+                      : [...uiPreferences.hiddenOverviewModules, modId]
+                    updateUiPreferences({ hiddenOverviewModules: nextHidden })
+                  }
+                  return (
+                    <div
+                      key={modId}
+                      data-testid={`overview-module-row-${modId}`}
+                      className="flex items-center justify-between gap-2 rounded-[8px] border px-3 py-1.5"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-hairline)',
+                        opacity: hidden ? 0.6 : 1
+                      }}
+                    >
+                      <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+                        <input
+                          type="checkbox"
+                          checked={!hidden}
+                          onChange={toggleVisible}
+                          className="h-3.5 w-3.5 accent-[var(--accent)]"
+                        />
+                        <span style={{ color: 'var(--ink-primary)' }}>
+                          {t(`v1:appearance.moduleNames.${modId}`)}
+                        </span>
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={idx === 0}
+                          onClick={() => moveModule(-1)}
+                          className="fv-btn !h-6 !px-2 !text-[11px]"
+                        >
+                          {t('v1:appearance.moveUp')}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={idx === uiPreferences.overviewModuleOrder.length - 1}
+                          onClick={() => moveModule(1)}
+                          className="fv-btn !h-6 !px-2 !text-[11px]"
+                        >
+                          {t('v1:appearance.moveDown')}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           </div>
 

@@ -74,7 +74,15 @@
     "type": "Account type",
     "currency": "Default currency",
     "group": "Portfolio group",
-    "liquid": "Count as liquid cash"
+    "liquid": "Count as liquid cash",
+    "showArchived": "Show archived",
+    "archivedBadge": "Archived",
+    "editBtn": "Edit",
+    "archived": "Account archived (history remains queryable)",
+    "restored": "Account restored",
+    "archiveBtn": "Archive Account",
+    "restoreBtn": "Restore Account",
+    "saveChanges": "Save Changes"
   },
   "asset": {
     "required": "Enter the asset symbol and name and select an account.",

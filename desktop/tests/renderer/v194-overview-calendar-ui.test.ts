@@ -24,6 +24,7 @@ import {
 import { ReturnCalendarPanel } from '../../src/renderer/components/v194/ReturnCalendarPanel'
 import { OverviewView } from '../../src/renderer/views/OverviewView'
 import { TitleBar } from '../../src/renderer/components/layout/TitleBar'
+import { WorkspaceContextHeader } from '../../src/renderer/components/layout/WorkspaceContextHeader'
 import { HoldingsView } from '../../src/renderer/views/HoldingsView'
 import { KlineOverlayChart } from '../../src/renderer/components/dossier/KlineOverlayChart'
 import { AssetReviewDrawer } from '../../src/renderer/components/modals/AssetReviewDrawer'
@@ -617,27 +618,34 @@ describe('Gildstep v1.9.4 Everyday-Investor Visual & Interaction Delight Slice',
     expect(proHtml).toContain('data-y-axis-mode="nav"')
   })
 
-  it('4. TitleBar caps Simple-mode ticker to CSI300 + SP500 + +6 badge and expands strong brass active privacy pill', () => {
+  it('4. Slim TitleBar expands strong brass active privacy pill while WorkspaceContextHeader caps Simple-mode ticker to CSI300 + SP500 + +6 badge', () => {
     setLocale('en')
     applyStoreState({
-      activeProfile: 'demo',
+      activeProfile: 'real',
       uiExperienceMode: 'simple',
       security: { ...UNLOCKED_SEC, privacyBlur: false },
       benchmarkPulse: makeBenchmarkPulse8()
     })
 
-    const simpleHtml = renderToStaticMarkup(React.createElement(TitleBar))
-    expect(simpleHtml).toContain('data-testid="titlebar-index-chip-CSI300"')
-    expect(simpleHtml).toContain('data-testid="titlebar-index-chip-SP500"')
-    expect(simpleHtml).not.toContain('data-testid="titlebar-index-chip-HSI"')
-    expect(simpleHtml).not.toContain('data-testid="titlebar-index-chip-NDX100"')
-    expect(simpleHtml).toContain('data-testid="titlebar-index-more-btn"')
-    expect(simpleHtml).toContain('+6')
-    expect(simpleHtml).not.toContain('data-testid="demo-profile-banner"')
-    expect(simpleHtml).toContain('data-testid="titlebar-sync-badge"')
-    expect(simpleHtml).not.toContain('data-testid="titlebar-privacy-active-pill"')
-    expect(simpleHtml).not.toMatch(HAN_RE)
-    expect(simpleHtml).not.toMatch(EMOJI_RE)
+    const titleHtml = renderToStaticMarkup(React.createElement(TitleBar))
+    expect(titleHtml).toContain('data-testid="titlebar-search-btn"')
+    expect(titleHtml).toContain('data-testid="titlebar-record-btn"')
+    expect(titleHtml).not.toContain('data-testid="demo-profile-banner"')
+    expect(titleHtml).not.toContain('data-testid="titlebar-privacy-active-pill"')
+    expect(titleHtml).not.toMatch(HAN_RE)
+    expect(titleHtml).not.toMatch(EMOJI_RE)
+
+    const simpleHeaderHtml = renderToStaticMarkup(React.createElement(WorkspaceContextHeader))
+    expect(simpleHeaderHtml).toContain('data-testid="titlebar-index-chip-CSI300"')
+    expect(simpleHeaderHtml).toContain('data-testid="titlebar-index-chip-SP500"')
+    expect(simpleHeaderHtml).not.toContain('data-testid="titlebar-index-chip-HSI"')
+    expect(simpleHeaderHtml).not.toContain('data-testid="titlebar-index-chip-NDX100"')
+    expect(simpleHeaderHtml).toContain('data-testid="titlebar-index-more-btn"')
+    expect(simpleHeaderHtml).toContain('+6')
+    expect(simpleHeaderHtml).toContain('data-testid="titlebar-sync-badge"')
+    expect(simpleHeaderHtml).toContain('data-testid="workspace-quote-status"')
+    expect(simpleHeaderHtml).not.toMatch(HAN_RE)
+    expect(simpleHeaderHtml).not.toMatch(EMOJI_RE)
 
     // Privacy Blur ON -> expanded soft-brass pill with EyeOff + active label
     applyStoreState({
@@ -653,12 +661,12 @@ describe('Gildstep v1.9.4 Everyday-Investor Visual & Interaction Delight Slice',
       uiExperienceMode: 'pro',
       security: { ...UNLOCKED_SEC, privacyBlur: false }
     })
-    const proHtml = renderToStaticMarkup(React.createElement(TitleBar))
-    expect(proHtml).toContain('data-testid="titlebar-index-chip-CSI300"')
-    expect(proHtml).toContain('data-testid="titlebar-index-chip-HSI"')
-    expect(proHtml).toContain('data-testid="titlebar-index-chip-SP500"')
-    expect(proHtml).toContain('data-testid="titlebar-index-chip-NDX100"')
-    expect(proHtml).not.toContain('data-testid="titlebar-index-more-btn"')
+    const proHeaderHtml = renderToStaticMarkup(React.createElement(WorkspaceContextHeader))
+    expect(proHeaderHtml).toContain('data-testid="titlebar-index-chip-CSI300"')
+    expect(proHeaderHtml).toContain('data-testid="titlebar-index-chip-HSI"')
+    expect(proHeaderHtml).toContain('data-testid="titlebar-index-chip-SP500"')
+    expect(proHeaderHtml).toContain('data-testid="titlebar-index-chip-NDX100"')
+    expect(proHeaderHtml).not.toContain('data-testid="titlebar-index-more-btn"')
   })
 
   it('5. HoldingsView collapses per-row secondary actions into holding-row-menu-btn-* overflow menu', () => {

@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, Plus, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, Clock, Layers, Plus, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import {
   CURRENCIES,
   UNLINKED_BACKFILL_EVENT_TYPES,
   isNonInvestmentAssetClass,
+  type AssetRecord,
   type CurrencyCode,
   type FxRateRecord,
   type ParsedNlActionDraft,
@@ -31,8 +32,10 @@ import { formatDate } from '@shared/i18n'
 import { useLedgerText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'
+import type { GildstepSymbolSearchItem } from '../../types/gildstepMarket'
 import { Dialog } from '../common/Dialog'
 import { MaskedNumberInput } from '../common/MaskedNumberInput'
+import { SymbolSearchCombobox } from '../common/SymbolSearchCombobox'
 import { OverlapCalibrationModal } from '../onboarding/OverlapCalibrationModal'
 import {
   detectOpeningSnapshotOverlap,
@@ -41,8 +44,10 @@ import {
 import { NlActionDraftCards } from '../v19/NlActionDraftCards'
 
 const TRADE_MODE_OPTIONS = [
+  'OPENING_POSITION',
   'BUY',
   'SELL',
+  'CALIBRATE_SHARES',
   'DIVIDEND',
   'INTEREST',
   'DRIP',
@@ -256,10 +261,15 @@ export function TransactionModal({
   const settings = useAppStore((s) => s.settings)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const loadWorkbenchData = useAppStore((s) => s.loadWorkbenchData)
+  const refreshQuotesNow = useAppStore((s) => s.refreshQuotesNow)
   const pushToast = useAppStore((s) => s.pushToast)
 
   const isOpen = openProp ?? activeModal === 'quick_transaction'
-  const handleClose = () => {
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = useState(false)
+  const submitLockRef = useRef(false)
+
+  const forceClose = () => {
+    setConfirmDiscardOpen(false)
     setTransactionPrefill(null)
     if (onClose) onClose()
     else closeModal()
@@ -278,6 +288,7 @@ export function TransactionModal({
   const [eventDate, setEventDate] = useState(todayIso())
   const [accountId, setAccountId] = useState('')
   const [assetId, setAssetId] = useState('')
+  const [selectedCandidate, setSelectedCandidate] = useState<GildstepSymbolSearchItem | null>(null)
   const [targetAccountId, setTargetAccountId] = useState('')
   const [cashAccountId, setCashAccountId] = useState('')
   const [linkCashAccount, setLinkCashAccount] = useState(true)
@@ -349,8 +360,9 @@ export function TransactionModal({
               (!transactionPrefill.market || a.market === transactionPrefill.market)
           ) ?? null
         : null
+    // P0-09: NEVER silently fall back to unrelated assets[0]; only preselect an explicit prefill target
     const resolvedAsset =
-      assets.find((a) => a.id === preAssetId) ?? matchedBySymbol ?? assets[0] ?? null
+      assets.find((a) => a.id === preAssetId) ?? matchedBySymbol ?? null
     const resolvedAccount =
       accounts.find((a) => a.id === preAccountId) ??
       (resolvedAsset ? accounts.find((a) => a.id === resolvedAsset.accountId) : null) ??
@@ -368,14 +380,17 @@ export function TransactionModal({
       (typeof modalPayload?.eventType === 'string' ? modalPayload.eventType : undefined)
     const validPreMode = TRADE_MODE_OPTIONS.find((option) => option === rawPreMode) ?? 'BUY'
 
+    setConfirmDiscardOpen(false)
+    submitLockRef.current = false
     setMode(validPreMode)
     setEventDate(todayIso())
     setAssetId(resolvedAsset?.id ?? '')
+    setSelectedCandidate(null)
     setAccountId(resolvedAccount?.id ?? '')
     setCashAccountId(liquidAccounts[0]?.id ?? resolvedAccount?.id ?? '')
     setTargetAccountId(accounts.find((a) => a.id !== resolvedAccount?.id)?.id ?? '')
     setCurrency(initialCurrency)
-    setLinkCashAccount(true)
+    setLinkCashAccount(validPreMode !== 'OPENING_POSITION' && validPreMode !== 'CALIBRATE_SHARES')
     setUnlinkedType('OPENING_POSITION')
     setQuantityStr('')
     setUnitPriceStr(
@@ -415,20 +430,69 @@ export function TransactionModal({
     transactionPrefill
   ])
 
+  // A10: Clean mode switch clears hidden/unrelated fields so stale values never leak across modes
+  const handleSwitchMode = (nextMode: UiTradeMode) => {
+    setMode(nextMode)
+    setFormError(null)
+    setConfirmDiscardOpen(false)
+    setQuantityStr('')
+    setUnitPriceStr('')
+    setGrossAmountStr('')
+    setNetReceivedStr('')
+    setFeeStr('0')
+    setTaxStr('0')
+    setCostBasisOverrideStr('')
+    setIsSpecialDistribution(false)
+    setTaxUnknown(false)
+    if (nextMode === 'OPENING_POSITION' || nextMode === 'CALIBRATE_SHARES') {
+      setLinkCashAccount(false)
+    } else if (nextMode === 'BUY' || nextMode === 'SELL') {
+      setLinkCashAccount(true)
+    }
+  }
+
+  const isDirty = Boolean(
+    quantityStr.trim() ||
+      unitPriceStr.trim() ||
+      grossAmountStr.trim() ||
+      netReceivedStr.trim() ||
+      note.trim() ||
+      nlInput.trim() ||
+      selectedCandidate
+  )
+
+  const handleClose = () => {
+    if (isDirty && !confirmDiscardOpen && !submitting) {
+      setConfirmDiscardOpen(true)
+      return
+    }
+    forceClose()
+  }
+
   const isHistoricalDate = Boolean(eventDate && eventDate < todayIso())
 
-  // Sync currency & real FX lookup when user explicitly switches selected asset or currency (Invariant:)
-  // On historical dates (< today), NEVER auto-fill today's live spot FX so repository historical FX lookup runs.
-  const handleAssetChange = (nextAssetId: string) => {
-    setAssetId(nextAssetId)
-    const ast = assets.find((a) => a.id === nextAssetId)
-    if (ast) {
-      setCurrency(ast.currency)
-      setFxManuallyEdited(false)
-      setTxFxStr(
-        eventDate < todayIso() ? '' : lookupLiveFxText(ast.currency, baseCurrency, fxRates)
-      )
-      setAccountId(ast.accountId)
+  // Sync currency & real FX lookup when user explicitly switches selected asset or currency
+  const handleSelectExistingAsset = (ast: AssetRecord) => {
+    setAssetId(ast.id)
+    setSelectedCandidate(null)
+    setCurrency(ast.currency)
+    setFxManuallyEdited(false)
+    setTxFxStr(
+      eventDate < todayIso() ? '' : lookupLiveFxText(ast.currency, baseCurrency, fxRates)
+    )
+    setAccountId(ast.accountId)
+  }
+
+  const handleSelectSearchCandidate = (candidate: GildstepSymbolSearchItem) => {
+    setAssetId('')
+    setSelectedCandidate(candidate)
+    setCurrency(candidate.currency)
+    setFxManuallyEdited(false)
+    setTxFxStr(
+      eventDate < todayIso() ? '' : lookupLiveFxText(candidate.currency, baseCurrency, fxRates)
+    )
+    if (candidate.lastPriceScaled && candidate.lastPriceScaled > 0 && !unitPriceStr.trim()) {
+      setUnitPriceStr(fromScaledPrice(candidate.lastPriceScaled, 2))
     }
   }
 
@@ -454,6 +518,7 @@ export function TransactionModal({
   // Auto-calculate gross amount from quantity * unitPrice when both are valid
   useEffect(() => {
     if (
+      mode !== 'OPENING_POSITION' &&
       mode !== 'BUY' &&
       mode !== 'SELL' &&
       mode !== 'DRIP' &&
@@ -475,6 +540,8 @@ export function TransactionModal({
   }, [currency, mode, quantityStr, unitPriceStr])
 
   const needsAsset =
+    mode === 'OPENING_POSITION' ||
+    mode === 'CALIBRATE_SHARES' ||
     mode === 'BUY' ||
     mode === 'SELL' ||
     mode === 'DIVIDEND' ||
@@ -484,10 +551,27 @@ export function TransactionModal({
     mode === 'FUND_SUBSCRIBE_PENDING'
 
   const showAssetPicker = needsAsset || mode === 'TRANSFER_INTERNAL' || mode === 'INTEREST'
-  const isPureCashTransfer = mode === 'TRANSFER_INTERNAL' && !assetId
+  const isPureCashTransfer = mode === 'TRANSFER_INTERNAL' && !assetId && !selectedCandidate
 
   const needsQtyPrice =
-    mode === 'BUY' || mode === 'SELL' || mode === 'DRIP' || mode === 'TRANSFER_EXTERNAL'
+    mode === 'OPENING_POSITION' ||
+    mode === 'BUY' ||
+    mode === 'SELL' ||
+    mode === 'DRIP' ||
+    mode === 'TRANSFER_EXTERNAL'
+
+  const isOtcFundTarget = useMemo(() => {
+    if (selectedCandidate) {
+      return selectedCandidate.market === 'CN_OTC_FUND' || selectedCandidate.assetClass === 'mutual_fund'
+    }
+    const existing = assets.find((a) => a.id === assetId)
+    return Boolean(existing && (existing.market === 'CN_OTC_FUND' || existing.assetClass === 'mutual_fund'))
+  }, [assetId, assets, selectedCandidate])
+
+  const isAfter1500Local = useMemo(() => {
+    const now = new Date()
+    return now.getHours() >= 15
+  }, [])
 
   const isDividendOrInterest = mode === 'DIVIDEND' || mode === 'INTEREST'
 
@@ -674,16 +758,41 @@ export function TransactionModal({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (submitting) return
+    if (submitting || submitLockRef.current) return
+    submitLockRef.current = true
     setFormError(null)
-    setEntryMode(initialEntryMode)
-    setNlInput('')
-    setNlParseError(null)
-    setNlDrafts([])
-    setNlWarnings([])
-    setNlUnmatchedLines([])
+    setConfirmDiscardOpen(false)
 
-    if (!accountId) {
+    try {
+    let effectiveAccountId = accountId
+    if (!effectiveAccountId && accounts.length === 0) {
+      // Auto-create default account inline so zero-account users hit zero dead ends (A06/T05)
+      const targetGroupId =
+        groups.find((g) => g.isDefault)?.id ?? groups[0]?.id ?? 'grp-default-invest'
+      const createdAccRes = await runEpochGuarded(
+        (api) =>
+          api.upsertAccount({
+            name: t('v1:symbolSearch.quickCreateAccountDefaultName'),
+            institution: t('trade.defaultAccountInstitution', { defaultValue: 'Personal' }),
+            accountType: 'broker',
+            defaultCurrency: currency || baseCurrency,
+            isLiquidCash: true,
+            includeInInvestment: true,
+            groupId: targetGroupId
+          }),
+        (created) => {
+          effectiveAccountId = created.id
+          setAccountId(created.id)
+          setCashAccountId(created.id)
+        }
+      )
+      if (!createdAccRes || !createdAccRes.ok) {
+        setFormError(t('trade.accountRequired'))
+        return
+      }
+    }
+
+    if (!effectiveAccountId) {
       setFormError(t('trade.accountRequired'))
       return
     }
@@ -692,15 +801,56 @@ export function TransactionModal({
       setFormError(t('trade.futureDate', { today: formatDate(locale, maxAllowedDate) }))
       return
     }
-    if (needsAsset && !assetId) {
+    if (needsAsset && !assetId && !selectedCandidate) {
       setFormError(t('trade.assetRequired'))
       return
     }
-    if (mode === 'TRANSFER_INTERNAL' && (!targetAccountId || targetAccountId === accountId)) {
+    if (mode === 'TRANSFER_INTERNAL' && (!targetAccountId || targetAccountId === effectiveAccountId)) {
       setFormError(t('trade.differentAccount'))
       return
     }
 
+    // A06: Auto-create newly searched symbol before recording holding/trade
+    let effectiveAssetId = assetId
+    if (showAssetPicker && !effectiveAssetId && selectedCandidate) {
+      const cand = selectedCandidate
+      const createAssetRes = await runEpochGuarded(
+        (api) =>
+          api.upsertAsset({
+            symbol: cand.symbol.toUpperCase(),
+            name: cand.name || cand.symbol.toUpperCase(),
+            market: cand.market,
+            assetClass: cand.assetClass,
+            currency: cand.currency,
+            priceUnit: cand.market === 'CN_OTC_FUND' ? 'unit_nav' : 'share',
+            quoteMode: 'auto',
+            trackingMode: 'ledger',
+            lotSizeScaled:
+              cand.market === 'CN_A' || cand.market === 'CN_ETF' || cand.market === 'JP'
+                ? 100 * QTY_SCALE
+                : QTY_SCALE,
+            allowFractional:
+              cand.market === 'US' || cand.market === 'CRYPTO' || cand.market === 'CN_OTC_FUND',
+            defaultFeeBps: 3,
+            includeInInvestment: !isNonInvestmentAssetClass(cand.assetClass),
+            accountId: effectiveAccountId
+          }),
+        (created) => {
+          effectiveAssetId = created.id
+          setAssetId(created.id)
+        }
+      )
+      if (!createAssetRes || !createAssetRes.ok) {
+        setFormError(
+          createAssetRes && !createAssetRes.ok && createAssetRes.error !== 'LOCKED'
+            ? ipcErrorText(createAssetRes.error, locale)
+            : t('trade.createError')
+        )
+        return
+      }
+    }
+
+    // Strict account consistency: ensure selected existing asset matches owning account or allow cross-account opening cleanly
     let quantityScaled: number | undefined
     let unitPriceScaled: number | undefined
     let grossAmountMinor = 0
@@ -711,14 +861,18 @@ export function TransactionModal({
 
     let activeFieldLabel = t('trade.field.value')
     try {
-      if (needsQtyPrice || (mode === 'TRANSFER_INTERNAL' && Boolean(assetId))) {
+      if (
+        needsQtyPrice ||
+        mode === 'CALIBRATE_SHARES' ||
+        (mode === 'TRANSFER_INTERNAL' && Boolean(effectiveAssetId))
+      ) {
         if (!quantityStr.trim()) {
           setFormError(t('trade.quantityRequired'))
           return
         }
         activeFieldLabel = t('trade.field.quantity')
         quantityScaled = toScaledQty(quantityStr)
-        if (quantityScaled <= 0) {
+        if (quantityScaled <= 0 && mode !== 'CALIBRATE_SHARES') {
           setFormError(t('trade.positiveQuantity'))
           return
         }
@@ -737,7 +891,6 @@ export function TransactionModal({
       taxMinor = taxStr.trim() ? toMinorUnits(taxStr, currency) : 0
       if (currency !== baseCurrency) {
         if (isHistoricalDate) {
-          // Historical dates: only send explicit manual FX override when user typed one; otherwise let backend resolve fx_history!
           if (fxManuallyEdited && txFxStr.trim()) {
             activeFieldLabel = t('trade.field.rate')
             const parsedFx = toFxMicros(txFxStr)
@@ -768,7 +921,6 @@ export function TransactionModal({
         costBasisOverrideMinor = toMinorUnits(costBasisOverrideStr, currency)
       }
     } catch (err) {
-      // Hardening: Map strictly by error code & field label — never echo raw user digits under Privacy Blur
       setFormError(
         err instanceof MoneyMathError
           ? formatMoneyErrorLocalized(err.code, activeFieldLabel, locale)
@@ -777,13 +929,56 @@ export function TransactionModal({
       return
     }
 
-    // Spec §4.1: Unlinked holding backfill MUST carry explicit semantic eventType & cost basis
-    const resolvedEventType: RecordTradeInput['eventType'] = isUnlinkedBuyBackfill
-      ? unlinkedType
-      : mode
+    // Calibrate Total Shares first-class path -> routes to atomic CALIBRATE_SHARES trade event (zero cash deduction)
+    if (mode === 'CALIBRATE_SHARES') {
+      setSubmitting(true)
+      const calRes = await runEpochGuarded(
+        (api) =>
+          api.recordTrade({
+            eventType: 'CALIBRATE_SHARES',
+            eventDate,
+            accountId: effectiveAccountId,
+            assetId: effectiveAssetId,
+            linkCashAccount: false,
+            cashAccountId: null,
+            quantityScaled: quantityScaled ?? 0,
+            unitPriceScaled,
+            grossAmountMinor: 0,
+            feeMinor: 0,
+            taxMinor: 0,
+            currency,
+            txFxRateMicros,
+            note: note.trim() || null
+          }),
+        () => {
+          pushToast({ tone: 'ok', title: t('trade.recorded') })
+        }
+      )
+      setSubmitting(false)
+      if (calRes && calRes.ok) {
+        forceClose()
+        await loadWorkbenchData()
+        void refreshQuotesNow()
+      } else if (calRes && !calRes.ok && calRes.error !== 'LOCKED') {
+        setFormError(ipcErrorText(calRes.error, locale))
+      }
+      return
+    }
+
+    // Spec §4.1 & P0-05: OPENING_POSITION NEVER deducts account cash!
+    const resolvedEventType: RecordTradeInput['eventType'] =
+      mode === 'OPENING_POSITION'
+        ? 'OPENING_POSITION'
+        : isUnlinkedBuyBackfill
+          ? unlinkedType
+          : mode
 
     const resolvedLinkCash =
-      isUnlinkedBuyBackfill || mode === 'TRANSFER_EXTERNAL' || mode === 'SPLIT' || mode === 'DRIP'
+      resolvedEventType === 'OPENING_POSITION' ||
+      isUnlinkedBuyBackfill ||
+      mode === 'TRANSFER_EXTERNAL' ||
+      mode === 'SPLIT' ||
+      mode === 'DRIP'
         ? false
         : mode === 'DEPOSIT' || mode === 'WITHDRAW' || mode === 'FUND_SUBSCRIBE_PENDING'
           ? true
@@ -820,14 +1015,14 @@ export function TransactionModal({
     const payload: RecordTradeInput = {
       eventType: resolvedEventType,
       eventDate,
-      accountId,
-      assetId: showAssetPicker ? assetId || null : null,
+      accountId: effectiveAccountId,
+      assetId: showAssetPicker ? effectiveAssetId || null : null,
       targetAccountId: mode === 'TRANSFER_INTERNAL' ? targetAccountId : null,
       cashAccountId:
         mode === 'DEPOSIT' || mode === 'WITHDRAW'
-          ? accountId
+          ? effectiveAccountId
           : resolvedLinkCash
-            ? cashAccountId || accountId
+            ? cashAccountId || effectiveAccountId
             : null,
       linkCashAccount: resolvedLinkCash,
       quantityScaled,
@@ -838,6 +1033,13 @@ export function TransactionModal({
       currency,
       txFxRateMicros,
       costBasisOverrideMinor,
+      pendingConfirmation: mode === 'FUND_SUBSCRIBE_PENDING' ? true : undefined,
+      cutoffWindow:
+        isOtcFundTarget && (mode === 'BUY' || mode === 'FUND_SUBSCRIBE_PENDING')
+          ? isAfter1500Local
+            ? 'AFTER_1500'
+            : 'BEFORE_1500'
+          : undefined,
       splitRatioNumerator: mode === 'SPLIT' ? Math.max(1, Number.parseInt(splitNumStr, 10) || 1) : undefined,
       splitRatioDenominator: mode === 'SPLIT' ? Math.max(1, Number.parseInt(splitDenStr, 10) || 1) : undefined,
       isSpecialDistribution:
@@ -859,8 +1061,11 @@ export function TransactionModal({
 
       if (res && res.ok) {
         setPendingOverlapReview(null)
-        handleClose()
+        forceClose()
         await loadWorkbenchData()
+        if (finalPayload.assetId) {
+          void refreshQuotesNow()
+        }
       } else if (res && !res.ok && res.error !== 'LOCKED') {
         const msg =
           res.error === 'OVERSELL_ERROR'
@@ -876,12 +1081,10 @@ export function TransactionModal({
       }
     }
 
-    // Review Focus #4: Detect opening snapshot overlap when backfilling a historical BUY/SELL
-    // on or before an existing OPENING_POSITION date for the same account + asset.
     if (
       (resolvedEventType === 'BUY' || resolvedEventType === 'SELL') &&
-      accountId &&
-      assetId &&
+      effectiveAccountId &&
+      effectiveAssetId &&
       quantityScaled &&
       quantityScaled > 0
     ) {
@@ -893,8 +1096,8 @@ export function TransactionModal({
       const api = window.folioApi
       if (api && typeof api.listEvents === 'function') {
         const listRes = await api.listEvents({
-          accountId,
-          assetId,
+          accountId: effectiveAccountId,
+          assetId: effectiveAssetId,
           eventTypes: ['OPENING_POSITION'],
           limit: 50
         })
@@ -910,8 +1113,8 @@ export function TransactionModal({
               } | null => {
                 const pos = item.positionEntries.find(
                   (pe) =>
-                    pe.accountId === accountId &&
-                    pe.assetId === assetId &&
+                    pe.accountId === effectiveAccountId &&
+                    pe.assetId === effectiveAssetId &&
                     pe.quantityDeltaScaled > 0
                 )
                 if (!pos) return null
@@ -951,11 +1154,11 @@ export function TransactionModal({
           }
         })
         if (overlap.hasOverlap) {
-          const matchedAsset = assets.find((a) => a.id === assetId)
+          const matchedAsset = assets.find((a) => a.id === effectiveAssetId)
           setPendingOverlapReview({
             overlap,
             payload,
-            symbol: matchedAsset ? matchedAsset.symbol : assetId,
+            symbol: matchedAsset ? matchedAsset.symbol : selectedCandidate?.symbol ?? effectiveAssetId,
             currency
           })
           return
@@ -964,25 +1167,40 @@ export function TransactionModal({
     }
 
     await commitTradePayload(payload)
+    } finally {
+      submitLockRef.current = false
+    }
   }
 
   const handleConfirmOverlapCalibration = async () => {
-    if (!pendingOverlapReview) return
+    if (!pendingOverlapReview || submitting || submitLockRef.current) return
+    submitLockRef.current = true
     const { payload } = pendingOverlapReview
     setSubmitting(true)
-    const res = await runEpochGuarded(
-      (api) => api.recordTrade(payload),
-      () => {
-        pushToast({ tone: 'ok', title: t('trade.recorded') })
+    try {
+      const atomicPayload: RecordTradeInput = {
+        ...payload,
+        calibrateOpeningSnapshot: true
       }
-    )
-    setSubmitting(false)
-    if (res && res.ok) {
-      setPendingOverlapReview(null)
-      handleClose()
-      await loadWorkbenchData()
-    } else if (res && !res.ok && res.error !== 'LOCKED') {
-      setFormError(ipcErrorText(res.error, locale))
+      const res = await runEpochGuarded(
+        (api) => api.recordTrade(atomicPayload),
+        () => {
+          pushToast({ tone: 'ok', title: t('trade.recorded') })
+        }
+      )
+      if (res && res.ok) {
+        setPendingOverlapReview(null)
+        forceClose()
+        await loadWorkbenchData()
+        if (payload.assetId) {
+          void refreshQuotesNow()
+        }
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        setFormError(ipcErrorText(res.error, locale))
+      }
+    } finally {
+      setSubmitting(false)
+      submitLockRef.current = false
     }
   }
 
@@ -1241,6 +1459,97 @@ export function TransactionModal({
         </div>
       ) : (
       <form id="record-trade-form" onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+        {/* B09: Dirty-form close confirmation banner */}
+        {confirmDiscardOpen ? (
+          <div
+            role="alertdialog"
+            data-testid="trade-dirty-confirm-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3.5 py-2.5 text-[12px]"
+            style={{
+              backgroundColor: 'var(--status-warn-soft)',
+              borderColor: 'var(--status-warn-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <span>{t('v1:symbolSearch.dirtyCloseConfirm')}</span>
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                data-testid="trade-keep-editing-btn"
+                onClick={() => setConfirmDiscardOpen(false)}
+                className="fv-btn !h-7 !text-[11.5px]"
+              >
+                {t('v1:symbolSearch.keepEditingBtn')}
+              </button>
+              <button
+                type="button"
+                data-testid="trade-discard-close-btn"
+                onClick={forceClose}
+                className="fv-btn fv-btn-danger !h-7 !text-[11.5px]"
+              >
+                {t('v1:symbolSearch.discardBtn')}
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        {/* A07/P0-05: First-class 4-mode quick selector */}
+        <div
+          data-testid="trade-quick-mode-pills"
+          className="grid grid-cols-2 gap-1.5 sm:grid-cols-4"
+        >
+          {[
+            {
+              key: 'OPENING_POSITION' as const,
+              active: mode === 'OPENING_POSITION',
+              icon: Layers,
+              label: t('v1:symbolSearch.entryModeOpening')
+            },
+            {
+              key: 'BUY' as const,
+              active: mode === 'BUY' || mode === 'SELL' || mode === 'FUND_SUBSCRIBE_PENDING',
+              icon: Plus,
+              label: t('v1:symbolSearch.entryModeTrade')
+            },
+            {
+              key: 'CALIBRATE_SHARES' as const,
+              active: mode === 'CALIBRATE_SHARES',
+              icon: SlidersHorizontal,
+              label: t('v1:symbolSearch.entryModeCalibrate')
+            },
+            {
+              key: 'DEPOSIT' as const,
+              active:
+                mode === 'DEPOSIT' ||
+                mode === 'WITHDRAW' ||
+                mode === 'TRANSFER_INTERNAL' ||
+                mode === 'DIVIDEND' ||
+                mode === 'INTEREST',
+              icon: RefreshCw,
+              label: t('v1:symbolSearch.entryModeCash')
+            }
+          ].map((pill) => {
+            const Icon = pill.icon
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                data-testid={`trade-quick-mode-${pill.key}`}
+                aria-pressed={pill.active}
+                onClick={() => handleSwitchMode(pill.key)}
+                className="flex items-center justify-center gap-1.5 rounded-[8px] border px-2 py-2 text-[12px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  backgroundColor: pill.active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                  borderColor: pill.active ? 'var(--accent)' : 'var(--border-hairline)',
+                  color: pill.active ? 'var(--accent)' : 'var(--ink-secondary)'
+                }}
+              >
+                <Icon size={13} strokeWidth={1.9} />
+                <span className="truncate">{pill.label}</span>
+              </button>
+            )
+          })}
+        </div>
         {transactionPrefill ? (
           <div
             className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[12px]"
@@ -1330,22 +1639,16 @@ export function TransactionModal({
             <select
               id="tx-mode"
               value={mode}
-              onChange={(e) => {
-                const next = e.target.value as UiTradeMode
-                setMode(next)
-                setFormError(null)
-    setEntryMode(initialEntryMode)
-    setNlInput('')
-    setNlParseError(null)
-    setNlDrafts([])
-    setNlWarnings([])
-    setNlUnmatchedLines([])
-              }}
+              onChange={(e) => handleSwitchMode(e.target.value as UiTradeMode)}
               className="fv-select"
             >
               {TRADE_MODE_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
-                  {t(`trade.mode.${opt}`)}
+                  {opt === 'OPENING_POSITION'
+                    ? t('v1:symbolSearch.entryModeOpening')
+                    : opt === 'CALIBRATE_SHARES'
+                      ? t('v1:symbolSearch.entryModeCalibrate')
+                      : t(`trade.mode.${opt}`)}
                 </option>
               ))}
             </select>
@@ -1389,31 +1692,26 @@ export function TransactionModal({
 
           {showAssetPicker ? (
             <div className="flex flex-col gap-1">
-              <label htmlFor="tx-asset" className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
+              <label htmlFor="tx-asset-search" className="text-[12px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
                 {mode === 'TRANSFER_INTERNAL'
                   ? t('trade.transferAsset')
                   : mode === 'INTEREST'
                     ? t('trade.interestAsset')
-                    : t('trade.asset')}
+                    : t('v1:symbolSearch.label')}
               </label>
-              <select
-                id="tx-asset"
-                value={assetId}
-                onChange={(e) => handleAssetChange(e.target.value)}
-                className="fv-select"
-                required={needsAsset}
-              >
-                {mode === 'TRANSFER_INTERNAL' ? (
-                  <option value="">{t('trade.cashOnly')}</option>
-                ) : mode === 'INTEREST' ? (
-                  <option value="">{t('trade.interestOnly')}</option>
-                ) : null}
-                {assets.map((ast) => (
-                  <option key={ast.id} value={ast.id}>
-                    {ledgerText(ast.name)} ({ast.symbol} · {ast.currency})
-                  </option>
-                ))}
-              </select>
+              <SymbolSearchCombobox
+                id="tx-asset-search"
+                assets={assets}
+                selectedAssetId={assetId}
+                selectedCandidate={selectedCandidate}
+                privacyBlur={privacyBlur}
+                onSelectExistingAsset={handleSelectExistingAsset}
+                onSelectCandidate={handleSelectSearchCandidate}
+                onClear={() => {
+                  setAssetId('')
+                  setSelectedCandidate(null)
+                }}
+              />
             </div>
           ) : (
             <div className="flex flex-col gap-1">
@@ -1558,10 +1856,45 @@ export function TransactionModal({
           </div>
         ) : null}
 
+        {/* A13: OTC / QDII Fund 15:00 Cutoff Helper + Pending Confirmation Switch */}
+        {isOtcFundTarget && (mode === 'BUY' || mode === 'FUND_SUBSCRIBE_PENDING') ? (
+          <div
+            data-testid="otc-fund-cutoff-helper"
+            className="flex flex-col gap-2 rounded-[8px] border px-3 py-2.5 text-[12px]"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              borderColor: 'var(--accent-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <div className="flex items-center gap-1.5 font-semibold">
+              <Clock size={13.5} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
+              <span>{t('v1:symbolSearch.cutoffHeading')}</span>
+            </div>
+            <div className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+              {isAfter1500Local
+                ? t('v1:symbolSearch.cutoffAfter15')
+                : t('v1:symbolSearch.cutoffBefore15')}
+            </div>
+            <label className="flex cursor-pointer items-center gap-2 text-[12px]">
+              <input
+                type="checkbox"
+                data-testid="otc-pending-order-toggle"
+                checked={mode === 'FUND_SUBSCRIBE_PENDING'}
+                onChange={(e) => setMode(e.target.checked ? 'FUND_SUBSCRIBE_PENDING' : 'BUY')}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+              <span>{t('v1:symbolSearch.pendingOrderCheckbox')}</span>
+            </label>
+          </div>
+        ) : null}
+
         {/* Quantity, Unit Price, Gross Amount */}
         {mode !== 'SPLIT' && !isDividendOrInterest ? (
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {needsQtyPrice || (mode === 'TRANSFER_INTERNAL' && !isPureCashTransfer) ? (
+            {needsQtyPrice ||
+            mode === 'CALIBRATE_SHARES' ||
+            (mode === 'TRANSFER_INTERNAL' && !isPureCashTransfer) ? (
               <MaskedNumberInput
                 id="tx-qty"
                 label={t('trade.quantity')}
@@ -1572,7 +1905,7 @@ export function TransactionModal({
               />
             ) : null}
 
-            {needsQtyPrice ? (
+            {needsQtyPrice || mode === 'CALIBRATE_SHARES' ? (
               <MaskedNumberInput
                 label={t('trade.unitPrice', { currency })}
                 value={unitPriceStr}
@@ -1582,13 +1915,15 @@ export function TransactionModal({
               />
             ) : null}
 
-            <MaskedNumberInput
-              label={t('trade.amount', { currency })}
-              value={grossAmountStr}
-              onChange={setGrossAmountStr}
-              prefix={currency}
-              required={mode !== 'TRANSFER_INTERNAL' || isPureCashTransfer}
-            />
+            {mode !== 'CALIBRATE_SHARES' ? (
+              <MaskedNumberInput
+                label={t('trade.amount', { currency })}
+                value={grossAmountStr}
+                onChange={setGrossAmountStr}
+                prefix={currency}
+                required={mode !== 'TRANSFER_INTERNAL' || isPureCashTransfer}
+              />
+            ) : null}
           </div>
         ) : null}
 

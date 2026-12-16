@@ -74,7 +74,15 @@
     "type": "账户类型",
     "currency": "默认币种",
     "group": "组合分组",
-    "liquid": "可流动现金账户"
+    "liquid": "可流动现金账户",
+    "showArchived": "显示已归档账户",
+    "archivedBadge": "已归档",
+    "editBtn": "编辑",
+    "archived": "账户已归档（历史记录仍可查询）",
+    "restored": "账户已恢复",
+    "archiveBtn": "归档账户",
+    "restoreBtn": "恢复账户",
+    "saveChanges": "保存修改"
   },
   "asset": {
     "required": "请完整填写标的代码、名称与归属账户",

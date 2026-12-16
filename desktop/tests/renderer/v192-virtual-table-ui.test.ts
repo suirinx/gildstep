@@ -188,6 +188,7 @@ describe('Gildstep v1.9.2 Virtual Table Renderer Integration & SSR Determinism',
   it('HoldingsView renders all 120 positions deterministically in SSR and preserves all tabs & Split action', () => {
     setRendererLocale('en')
     applyStoreState({
+      uiExperienceMode: 'pro',
       localeState: { preference: 'en', resolvedLocale: 'en', systemLocale: 'en' },
       security: { ...UNLOCKED_SEC, privacyBlur: false },
       accounts: [makeAccount()],

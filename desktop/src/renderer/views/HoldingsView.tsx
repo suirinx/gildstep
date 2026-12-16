@@ -31,6 +31,7 @@ import {
   MARKETS,
   PRICE_UNITS,
   isNonInvestmentAssetClass,
+  type AccountRecord,
   type AssetClass,
   type ComputedPosition,
   type CurrencyCode,
@@ -70,6 +71,19 @@ import { ReconciliationLockPanel } from '../components/v7/ReconciliationLockPane
 import { RiskExposureBar } from '../components/v7/RiskExposureBar'
 import { ActivitiesExplorerPanel } from '../components/v19/ActivitiesExplorerPanel'
 import { BrokerLiveHubPanel } from '../components/v191/BrokerLiveHubPanel'
+import {
+  QdiiReferenceBanner,
+  type QdiiReferenceEstimate
+} from '../components/wavec/QdiiReferenceBanner'
+import {
+  FundOverlapAndDiscoveryPanel,
+  type FundWithDisclosures
+} from '../components/wavec/FundOverlapAndDiscoveryPanel'
+import {
+  BatchOcrReconcileModal,
+  type BatchOcrCommitPayload,
+  type OcrExtractedRow
+} from '../components/wavec/BatchOcrReconcileModal'
 import { useVirtualRows } from '../hooks/useVirtualRows'
 import { useAppStore } from '../stores/useAppStore'
 
@@ -160,6 +174,10 @@ export function HoldingsView({
   const cashBalances = useAppStore((s) => s.cashBalances)
   const fxRates = useAppStore((s) => s.fxRates)
   const settings = useAppStore((s) => s.settings)
+  const fundDisclosures = useAppStore((s) => s.fundDisclosures)
+  const uiPreferences = useAppStore((s) => s.uiPreferences)
+  const updateUiPreferences = useAppStore((s) => s.updateUiPreferences)
+  const pickAndParseOcrImage = useAppStore((s) => s.pickAndParseOcrImage)
   const timeMachineHoldings = useAppStore((s) => s.timeMachineHoldings)
   const loadingTimeMachine = useAppStore((s) => s.loadingTimeMachine)
   const loadHoldingsAsOfDate = useAppStore((s) => s.loadHoldingsAsOfDate)
@@ -369,8 +387,28 @@ export function HoldingsView({
   const [confirmMode, setConfirmMode] = useState<'confirmed' | 'cancelled'>('confirmed')
   const [confirmingFund, setConfirmingFund] = useState(false)
 
-  // Quick Create Account Dialog (extracted into AccountModal.tsx)
+  // Quick Create / Edit Account Dialog (extracted into AccountModal.tsx — A05 Multi-Account CRUD)
   const [showAccountDialog, setShowAccountDialog] = useState(false)
+  const [showBatchOcrModal, setShowBatchOcrModal] = useState(false)
+  const [editingAccount, setEditingAccount] = useState<AccountRecord | null>(null)
+  const [showArchivedAccounts, setShowArchivedAccounts] = useState(false)
+  const [allAccountsIncludingArchived, setAllAccountsIncludingArchived] = useState<AccountRecord[]>([])
+
+  useEffect(() => {
+    if (activeTab !== 'accounts') return
+    let cancelled = false
+    const api = window.folioApi
+    if (api && typeof api.listAccounts === 'function') {
+      void api.listAccounts({ includeArchived: true }).then((res) => {
+        if (!cancelled && res.ok) {
+          setAllAccountsIncludingArchived(res.data)
+        }
+      })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [accounts, activeTab])
 
   // Grouped View & Portfolio Time Machine (v1.9.5)
   const [positionsViewMode, setPositionsViewMode] = useState<'flat' | 'grouped'>(
@@ -1083,11 +1121,15 @@ export function HoldingsView({
       label: t('tabs.positions', { total: positions.length }),
       testId: 'holdings-positions-tab'
     },
-    {
-      id: 'broker_live' as const,
-      label: t('tabs.brokerLive', { defaultValue: 'Live Brokers' }),
-      testId: 'holdings-broker-live-tab'
-    },
+    ...(!isSimpleMode || activeTab === 'broker_live'
+      ? [
+          {
+            id: 'broker_live' as const,
+            label: t('tabs.brokerLive', { defaultValue: 'Live Brokers' }),
+            testId: 'holdings-broker-live-tab'
+          }
+        ]
+      : []),
     {
       id: 'activities' as const,
       label: t('tabs.activities', { defaultValue: 'Activities' }),
@@ -1454,33 +1496,45 @@ export function HoldingsView({
         <td
           className="px-3 py-2.5 text-right font-medium whitespace-nowrap"
           style={{
-            color: pnlUp
-              ? 'var(--pnl-up)'
-              : pnlDown
-                ? 'var(--pnl-down)'
-                : 'var(--ink-primary)'
+            color:
+              pos.missingPrice || pos.missingFx || pos.marketValueBaseMinor === null
+                ? 'var(--ink-muted)'
+                : pnlUp
+                  ? 'var(--pnl-up)'
+                  : pnlDown
+                    ? 'var(--pnl-down)'
+                    : 'var(--ink-primary)'
           }}
         >
-          <MaskedValue
-            value={formatDisplayFromBase(pos.totalNetPnlBaseMinor, {
-              showSign: true
-            })}
-          />
+          {pos.missingPrice || pos.missingFx || pos.marketValueBaseMinor === null ? (
+            <span data-testid={`holding-unpriced-pnl-${pos.asset.symbol}`}>—</span>
+          ) : (
+            <MaskedValue
+              value={formatDisplayFromBase(pos.totalNetPnlBaseMinor, {
+                showSign: true
+              })}
+            />
+          )}
         </td>
 
         <td
           className="px-3 py-2.5 text-right font-medium tabular-nums whitespace-nowrap"
           style={{
-            color: pnlUp
-              ? 'var(--pnl-up)'
-              : pnlDown
-                ? 'var(--pnl-down)'
-                : 'var(--ink-muted)'
+            color:
+              pos.missingPrice || pos.missingFx || pos.marketValueBaseMinor === null
+                ? 'var(--ink-muted)'
+                : pnlUp
+                  ? 'var(--pnl-up)'
+                  : pnlDown
+                    ? 'var(--pnl-down)'
+                    : 'var(--ink-muted)'
           }}
         >
-          {pos.returnRatio !== null
-            ? `${pos.returnRatio > 0 ? '+' : ''}${formatPercent(locale, pos.returnRatio)}`
-            : '--'}
+          {pos.missingPrice || pos.missingFx || pos.marketValueBaseMinor === null
+            ? '—'
+            : pos.returnRatio !== null
+              ? `${pos.returnRatio > 0 ? '+' : ''}${formatPercent(locale, pos.returnRatio)}`
+              : '—'}
         </td>
 
         <td
@@ -2069,6 +2123,15 @@ export function HoldingsView({
             ) : null}
             <button
               type="button"
+              data-testid="holdings-batch-ocr-btn"
+              onClick={() => setShowBatchOcrModal(true)}
+              className="fv-btn"
+            >
+              <ScanText size={13.5} strokeWidth={1.75} />
+              <span>{t('v1:progressive.quickBatchOcr')}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setShowAccountDialog(true)}
               className="fv-btn"
             >
@@ -2406,17 +2469,174 @@ export function HoldingsView({
 
       {activeTab === 'accounts' ? (
         <div data-testid="holdings-accounts-panel" className="flex flex-col gap-4">
+          {/* A05: Multi-Account Directory with Create, Edit, Archive & Restore */}
+          <section className="fv-panel overflow-hidden" data-testid="accounts-directory-section">
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+              style={{ borderColor: 'var(--border-hairline)' }}
+            >
+              <div className="flex items-center gap-2">
+                <Building2 size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+                <h2 className="m-0 text-[13px] font-semibold">
+                  {t('tabs.accounts', { defaultValue: 'Accounts & Cash' })}
+                </h2>
+                <Badge tone="neutral">{accounts.length}</Badge>
+              </div>
+              <div className="flex items-center gap-2">
+                <label className="flex cursor-pointer items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    data-testid="accounts-show-archived-toggle"
+                    checked={showArchivedAccounts}
+                    onChange={(e) => setShowArchivedAccounts(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  />
+                  <span>{t('account.showArchived', { defaultValue: 'Show archived' })}</span>
+                </label>
+                <button
+                  type="button"
+                  data-testid="accounts-create-btn"
+                  onClick={() => {
+                    setEditingAccount(null)
+                    setShowAccountDialog(true)
+                  }}
+                  className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  <Plus size={12.5} strokeWidth={2} />
+                  <span>{t('v1:progressive.quickCreateAccount')}</span>
+                </button>
+              </div>
+            </div>
+            {(showArchivedAccounts ? allAccountsIncludingArchived : accounts).length === 0 ? (
+              <div className="px-4 py-5 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('cash.empty')}
+              </div>
+            ) : (
+              <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                {(showArchivedAccounts ? allAccountsIncludingArchived : accounts).map((acc) => (
+                  <div
+                    key={acc.id}
+                    data-testid={`account-row-${acc.id}`}
+                    className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[12.5px]"
+                    style={{ opacity: acc.archived ? 0.65 : 1 }}
+                  >
+                    <div className="flex min-w-0 flex-col gap-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                          <MaskedValue value={ledgerText(acc.name)} />
+                        </span>
+                        <Badge tone="neutral">{t(`accountType.${acc.accountType}`)}</Badge>
+                        <Badge tone="neutral">{acc.defaultCurrency}</Badge>
+                        {acc.defaultTrackingMode ? (
+                          <Badge tone="accent">
+                            {t(`v1:trackingMode.${acc.defaultTrackingMode}.title`)}
+                          </Badge>
+                        ) : null}
+                        {acc.archived ? (
+                          <Badge tone="warn">
+                            {t('account.archivedBadge', { defaultValue: 'Archived' })}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                        <MaskedValue value={ledgerText(acc.institution)} />
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid={`account-edit-btn-${acc.id}`}
+                      onClick={() => {
+                        setEditingAccount(acc)
+                        setShowAccountDialog(true)
+                      }}
+                      className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                    >
+                      <Edit3 size={12} strokeWidth={1.85} />
+                      <span>{t('account.editBtn', { defaultValue: 'Edit' })}</span>
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
           {renderCashAccountsSection()}
-          {renderReconciliationSection()}
-          {renderRecentActivitySection()}
+          {!isSimpleMode ? renderReconciliationSection() : null}
+          {events.length > 0 ? renderRecentActivitySection() : null}
         </div>
       ) : null}
 
       {activeTab === 'taxonomy' ? <TaxonomyManagerPanel /> : null}
-      {activeTab === 'lookthrough' ? <LookthroughPanel /> : null}
+      {activeTab === 'lookthrough' ? (
+        <div className="flex flex-col gap-4">
+          <FundOverlapAndDiscoveryPanel
+            funds={fundDisclosures.map(
+              (fd): FundWithDisclosures => ({
+                fundCode: fd.fundSymbol,
+                fundName: fd.fundName,
+                disclosureDate: fd.disclosedAt,
+                holdings: fd.holdings.map((h) => ({
+                  symbol: h.underlyingSymbol,
+                  name: h.underlyingName,
+                  weightBps: h.weightBps
+                }))
+              })
+            )}
+            privacyBlur={privacyBlur}
+          />
+          <LookthroughPanel />
+        </div>
+      ) : null}
 
       {activeTab === 'positions' ? (
         <>
+          {/* C01+C07: Multi-session QDII / OTC Fund Reference Estimate Banner (isolated from official NAV/TWR/XIRR) */}
+          {positions.some(
+            (p) => p.asset.market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
+          ) ? (
+            <QdiiReferenceBanner
+              estimates={positions
+                .filter(
+                  (p) => p.asset.market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
+                )
+                .map(
+                  (p): QdiiReferenceEstimate => ({
+                    fundCode: p.asset.symbol,
+                    fundName: ledgerText(p.asset.name),
+                    quoteKind: 'reference_estimate',
+                    isOfficialNav: false,
+                    session: 'intraday',
+                    estimatedNavScaled: p.marketPriceScaled ?? p.avgCostUnitPriceScaled,
+                    prevOfficialNavScaled: p.marketPriceScaled ?? p.avgCostUnitPriceScaled,
+                    estimatedChangeBps: 0,
+                    estimatedHoldingPnlMinor: 0,
+                    holdingReturnBps:
+                      typeof p.returnRatio === 'number' && Number.isFinite(p.returnRatio)
+                        ? Math.round(p.returnRatio * 10_000)
+                        : 0,
+                    ytdReturnBps: 0,
+                    coverageBps: 6500,
+                    disclosureDate: todayIso(),
+                    fxPair: 'USD/CNY',
+                    fxChangeBps: 0,
+                    asOfBeijingTime: new Date().toLocaleTimeString('en-GB', {
+                      timeZone: 'Asia/Shanghai',
+                      hour: '2-digit',
+                      minute: '2-digit',
+                      hour12: false
+                    }),
+                    officialNavStatus: p.missingPrice ? 'pending' : 'updated'
+                  })
+                )}
+              deviations={[]}
+              enabled={uiPreferences.qdiiEstimateEnabled}
+              privacyBlur={privacyBlur}
+              onToggleEnabled={(next) =>
+                updateUiPreferences({ qdiiEstimateEnabled: next })
+              }
+              currency={baseCurrency}
+            />
+          ) : null}
+
           {/* Header Filter Toolbar (Above the Fold: Precision Holdings First) */}
           <div className="flex flex-wrap items-center justify-between gap-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -2650,14 +2870,34 @@ export function HoldingsView({
           <h2 className="m-0 text-[13px] font-semibold">
             {t('positions.title', { total: displayedRowCount })}
           </h2>
-          <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-            {isTimeMachineActive
-              ? t('timeMachine.tableHint', {
+          <div className="flex flex-wrap items-center gap-2">
+            {!isTimeMachineActive &&
+            positions.length > 0 &&
+            positions.some((p) => p.missingPrice || p.missingFx || p.marketValueBaseMinor === null) ? (
+              <Badge tone="warn">
+                <span data-testid="holdings-valuation-coverage">
+                  {t('v1:progressive.valuationCoverage', {
+                    priced: positions.filter(
+                      (p) => !p.missingPrice && !p.missingFx && p.marketValueBaseMinor !== null
+                    ).length,
+                    total: positions.length
+                  })}
+                </span>
+              </Badge>
+            ) : null}
+            {isTimeMachineActive ? (
+              <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('timeMachine.tableHint', {
                   date: timeMachineHoldings.asOfDate,
                   defaultValue: 'Historical point-in-time valuation ({{date}})'
-                })
-              : t('positions.precision')}
-          </span>
+                })}
+              </span>
+            ) : !isSimpleMode ? (
+              <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('positions.precision')}
+              </span>
+            ) : null}
+          </div>
         </div>
 
         {displayedRowCount === 0 ? (
@@ -2823,15 +3063,17 @@ export function HoldingsView({
         )}
       </section>
 
-      {/* Below-the-Fold Cash, Reconciliation, Risk & Recent Ledger Activity */}
-      {renderCashAccountsSection()}
-      {renderReconciliationSection()}
-      <RiskExposureBar
-        displayCurrency={requestedDisplayCurrency}
-        displayFxMicros={displayFxRateMicros}
-        displayFxMissing={displayFxMissing}
-      />
-      {renderRecentActivitySection()}
+      {/* Below-the-Fold Cash, Reconciliation, Risk & Recent Ledger Activity (B16: clean everyday & empty mode) */}
+      {accounts.length > 0 || positions.length > 0 ? renderCashAccountsSection() : null}
+      {!isSimpleMode && (accounts.length > 0 || positions.length > 0) ? renderReconciliationSection() : null}
+      {!isSimpleMode && (accounts.length > 0 || positions.length > 0) ? (
+        <RiskExposureBar
+          displayCurrency={requestedDisplayCurrency}
+          displayFxMicros={displayFxRateMicros}
+          displayFxMissing={displayFxMissing}
+        />
+      ) : null}
+      {events.length > 0 || positions.length > 0 ? renderRecentActivitySection() : null}
         </>
       ) : null}
 
@@ -2993,7 +3235,125 @@ export function HoldingsView({
       {/* Create Account Modal */}
       <AccountModal
         open={showAccountDialog}
-        onClose={() => setShowAccountDialog(false)}
+        editingAccount={editingAccount}
+        onClose={() => {
+          setShowAccountDialog(false)
+          setEditingAccount(null)
+        }}
+      />
+
+      <BatchOcrReconcileModal
+        open={showBatchOcrModal}
+        onClose={() => setShowBatchOcrModal(false)}
+        existingPositions={positions.map((p) => ({
+          accountId: p.asset.accountId,
+          symbol: p.asset.symbol,
+          name: ledgerText(p.asset.name),
+          quantity: Number(fromScaledQty(p.quantityScaled, true)) || 0,
+          avgCost: Number(fromScaledPrice(p.avgCostUnitPriceScaled, 4)) || null,
+          currency: p.asset.currency
+        }))}
+        accounts={accounts.map((a) => ({
+          id: a.id,
+          name: ledgerText(a.name),
+          currency: a.defaultCurrency
+        }))}
+        privacyBlur={privacyBlur}
+        onPickScreenshots={async (): Promise<OcrExtractedRow[]> => {
+          const parsed = await pickAndParseOcrImage({})
+          if (!parsed || !parsed.ok) return []
+          return parsed.data.candidates
+            .filter((r) => Boolean(r.symbol && r.symbol.trim()))
+            .map((r, idx) => ({
+              id: `ocr-${Date.now()}-${idx}`,
+              sourceFileName: parsed.data.engineUsed,
+              symbol: r.symbol ?? '',
+              name: r.name || r.symbol || '',
+              quantity: r.quantityText ? Number(r.quantityText) || 0 : 0,
+              avgCost: r.priceText ? Number(r.priceText) || 0 : 0,
+              currency: r.currencyGuess ?? baseCurrency
+            }))
+        }}
+        onCommitBatch={async (payload: BatchOcrCommitPayload) => {
+          const targetAcc = accounts.find((a) => a.id === payload.accountId)
+          for (const row of payload.rows) {
+            const symUpper = row.symbol.trim().toUpperCase()
+            if (!symUpper || row.quantity <= 0) continue
+            let targetAsset = assets.find(
+              (a) => a.symbol.toUpperCase() === symUpper && a.accountId === payload.accountId
+            )
+            if (!targetAsset) {
+              const createRes = await runEpochGuarded(
+                (api) =>
+                  api.upsertAsset({
+                    symbol: symUpper,
+                    name: row.name || symUpper,
+                    market: /^\d{6}$/.test(symUpper) ? 'CN_A' : /^\d{5}$/.test(symUpper) ? 'HK' : 'US',
+                    assetClass: /^\d{6}$/.test(symUpper) ? 'equity_cn' : /^\d{5}$/.test(symUpper) ? 'equity_hk' : 'equity_us',
+                    currency: targetAcc?.defaultCurrency ?? baseCurrency,
+                    priceUnit: 'share',
+                    quoteMode: 'auto',
+                    trackingMode: 'ledger',
+                    lotSizeScaled: /^\d{6}$/.test(symUpper) ? 100 * QTY_SCALE : QTY_SCALE,
+                    allowFractional: !/^\d{6}$/.test(symUpper),
+                    defaultFeeBps: 3,
+                    includeInInvestment: true,
+                    accountId: payload.accountId
+                  }),
+                (created) => {
+                  targetAsset = created
+                }
+              )
+              if (!createRes || !createRes.ok) continue
+            }
+            if (!targetAsset) continue
+            const qtyScaled = toScaledQty(String(row.quantity))
+            const costScaled = row.avgCost > 0 ? toScaledPrice(String(row.avgCost)) : undefined
+            if (row.action === 'calibrate_shares') {
+              await runEpochGuarded(
+                (api) =>
+                  api.recordTrade({
+                    eventType: 'CALIBRATE_SHARES',
+                    eventDate: todayIso(),
+                    accountId: payload.accountId,
+                    assetId: targetAsset!.id,
+                    linkCashAccount: false,
+                    cashAccountId: null,
+                    quantityScaled: qtyScaled,
+                    unitPriceScaled: costScaled,
+                    grossAmountMinor: 0,
+                    feeMinor: 0,
+                    taxMinor: 0,
+                    currency: targetAsset!.currency,
+                    note: 'Batch OCR reconcile'
+                  }),
+                () => {}
+              )
+            } else {
+              await runEpochGuarded(
+                (api) =>
+                  api.recordTrade({
+                    eventType: 'OPENING_POSITION',
+                    eventDate: todayIso(),
+                    accountId: payload.accountId,
+                    assetId: targetAsset!.id,
+                    linkCashAccount: false,
+                    cashAccountId: null,
+                    quantityScaled: qtyScaled,
+                    unitPriceScaled: costScaled,
+                    grossAmountMinor:
+                      row.avgCost > 0 ? toMinorUnits(String(row.quantity * row.avgCost), targetAsset!.currency) : 0,
+                    feeMinor: 0,
+                    taxMinor: 0,
+                    currency: targetAsset!.currency,
+                    note: 'Batch OCR reconcile'
+                  }),
+                () => {}
+              )
+            }
+          }
+          await loadWorkbenchData()
+        }}
       />
 
       {/* Create Asset Dialog */}

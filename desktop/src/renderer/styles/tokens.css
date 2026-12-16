@@ -142,7 +142,22 @@
   /* Motion */
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
   --duration-fast: 140ms;
-  --duration-normal: 190ms;
+  --duration-normal: 200ms;
+
+  /* Density defaults — Comfortable (everyday wealth-grade calm rhythm) */
+  --body-font-size: 14px;
+  --body-line-height: 1.5;
+  --btn-height: 36px;
+  --row-height: 46px;
+  --panel-pad: 18px;
+}
+
+:root[data-density='compact'] {
+  --body-font-size: 13px;
+  --body-line-height: 1.45;
+  --btn-height: 30px;
+  --row-height: 36px;
+  --panel-pad: 14px;
 }
 
 /* Primary Showcase Aesthetic — K2 Pine-Charcoal (#121718) + Champagne Brass (#D6B872) + Sage (#75B89A) */
@@ -406,4 +421,153 @@
   --preview-accent: #a8a59b;
   --preview-accent-soft: rgba(168, 165, 155, 0.18);
   --preview-series-2: #737067;
+}
+
+/* ========================================================================== */
+/* Wave B — 5 Curated Wealth-Grade Theme Palettes (WCAG AA >= 4.5:1 Contrast) */
+/* ========================================================================== */
+
+/* 1. 松烟香槟 Pine Champagne (K2 Signature Dark Default) */
+:root[data-theme-palette='pine-champagne'] {
+  color-scheme: dark;
+  --bg-canvas: #121718;
+  --bg-chrome: #0e1314;
+  --bg-surface: #181e20;
+  --bg-subtle: #1f272a;
+  --bg-hover: #263034;
+  --bg-active: #2e393e;
+  --bg-drawer: #151b1d;
+  --border-hairline: #273135;
+  --border-strong: #344146;
+  --ink-primary: #f0ebdd;
+  --ink-secondary: #c1c8c5;
+  --ink-muted: #95a2a1;
+  --ink-inverse: #121718;
+  --btn-primary-bg: #f0ebdd;
+  --btn-primary-hover: #e4decb;
+  --btn-primary-ink: #121718;
+  --accent: #d6b872;
+  --accent-hover: #e4ca89;
+  --accent-soft: rgba(214, 184, 114, 0.14);
+  --accent-border: rgba(214, 184, 114, 0.36);
+  --border-focus: #d6b872;
+  --chart-primary: #d6b872;
+  --chart-fill-top: rgba(214, 184, 114, 0.18);
+  --status-ok: #75b89a;
+}
+
+/* 2. 宣纸雅白 Ivory Daylight (Warm Architectural Paper Light) */
+:root[data-theme-palette='ivory-daylight'] {
+  color-scheme: light;
+  --bg-canvas: #f5f2ea;
+  --bg-chrome: #efece3;
+  --bg-surface: #fcfbf8;
+  --bg-subtle: #eae6dc;
+  --bg-hover: #e2ddd2;
+  --bg-active: #d9d3c6;
+  --bg-drawer: #f8f6ef;
+  --border-hairline: #e2ddd2;
+  --border-strong: #cfc9bc;
+  --ink-primary: #14191b;
+  --ink-secondary: #41494c;
+  --ink-muted: #545d60;
+  --ink-inverse: #fcfbf8;
+  --btn-primary-bg: #14191b;
+  --btn-primary-hover: #212a2d;
+  --btn-primary-ink: #f5f2ea;
+  --accent: #85681f;
+  --accent-hover: #6c5316;
+  --accent-soft: rgba(214, 184, 114, 0.16);
+  --accent-border: rgba(133, 104, 31, 0.34);
+  --border-focus: #85681f;
+  --chart-primary: #9c7d2e;
+  --chart-fill-top: rgba(214, 184, 114, 0.2);
+  --status-ok: #2c6b50;
+}
+
+/* 3. 雾灰青岚 Misty Slate (Calm Cool Mineral Light) */
+:root[data-theme-palette='mist-slate'] {
+  color-scheme: light;
+  --bg-canvas: #edf2f5;
+  --bg-chrome: #e5ecef;
+  --bg-surface: #f8fafc;
+  --bg-subtle: #e2e9ee;
+  --bg-hover: #d8e1e8;
+  --bg-active: #cdd8e0;
+  --bg-drawer: #f3f6f9;
+  --border-hairline: #d4dfe7;
+  --border-strong: #bccad6;
+  --ink-primary: #14202b;
+  --ink-secondary: #394b59;
+  --ink-muted: #516372;
+  --ink-inverse: #f8fafc;
+  --btn-primary-bg: #1b3145;
+  --btn-primary-hover: #244059;
+  --btn-primary-ink: #f8fafc;
+  --accent: #2e5d7c;
+  --accent-hover: #224963;
+  --accent-soft: rgba(46, 93, 124, 0.12);
+  --accent-border: rgba(46, 93, 124, 0.32);
+  --border-focus: #2e5d7c;
+  --chart-primary: #2e5d7c;
+  --chart-fill-top: rgba(46, 93, 124, 0.18);
+  --status-ok: #226451;
+}
+
+/* 4. 茶墨温棕 Warm Espresso (Deep Walnut Study Dark) */
+:root[data-theme-palette='warm-espresso'] {
+  color-scheme: dark;
+  --bg-canvas: #181412;
+  --bg-chrome: #130f0e;
+  --bg-surface: #211b18;
+  --bg-subtle: #2a221e;
+  --bg-hover: #342a25;
+  --bg-active: #3e332d;
+  --bg-drawer: #1d1715;
+  --border-hairline: #362c27;
+  --border-strong: #483b34;
+  --ink-primary: #f4ece3;
+  --ink-secondary: #cdc0b4;
+  --ink-muted: #a69689;
+  --ink-inverse: #181412;
+  --btn-primary-bg: #f4ece3;
+  --btn-primary-hover: #e6dacd;
+  --btn-primary-ink: #181412;
+  --accent: #dfb17b;
+  --accent-hover: #edc392;
+  --accent-soft: rgba(223, 177, 123, 0.15);
+  --accent-border: rgba(223, 177, 123, 0.36);
+  --border-focus: #dfb17b;
+  --chart-primary: #dfb17b;
+  --chart-fill-top: rgba(223, 177, 123, 0.18);
+  --status-ok: #84bd98;
+}
+
+/* 5. 暮梅暗紫 Berry Plum (Velvet Dusk Dark) */
+:root[data-theme-palette='berry-plum'] {
+  color-scheme: dark;
+  --bg-canvas: #16131c;
+  --bg-chrome: #110e16;
+  --bg-surface: #1e1926;
+  --bg-subtle: #272131;
+  --bg-hover: #31293d;
+  --bg-active: #3c324a;
+  --bg-drawer: #1a1521;
+  --border-hairline: #322a3f;
+  --border-strong: #433954;
+  --ink-primary: #f2edf7;
+  --ink-secondary: #c7bfd2;
+  --ink-muted: #9f94ae;
+  --ink-inverse: #16131c;
+  --btn-primary-bg: #f2edf7;
+  --btn-primary-hover: #e5dcf0;
+  --btn-primary-ink: #16131c;
+  --accent: #cca9e6;
+  --accent-hover: #dbbcef;
+  --accent-soft: rgba(204, 169, 230, 0.15);
+  --accent-border: rgba(204, 169, 230, 0.36);
+  --border-focus: #cca9e6;
+  --chart-primary: #cca9e6;
+  --chart-fill-top: rgba(204, 169, 230, 0.18);
+  --status-ok: #7ebda4;
 }

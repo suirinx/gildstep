@@ -1,0 +1,582 @@
+import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import {
+  Activity,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Eye,
+  EyeOff,
+  Globe,
+  Info,
+  ShieldAlert
+} from 'lucide-react'
+import { fromScaledPrice } from '@shared/engine/money'
+import type { CurrencyCode } from '@shared/types/domain'
+import { formatMoney } from '../../i18n'
+import { Badge, type BadgeTone } from '../common/Badge'
+import { MaskedValue } from '../common/MaskedValue'
+
+export type QdiiEstimateSession =
+  | 'pre_market'
+  | 'intraday'
+  | 'after_hours'
+  | 'overnight'
+  | 'close_estimate'
+
+export type OfficialNavStatus = 'pending' | 'updated'
+
+export interface QdiiReferenceEstimate {
+  fundCode: string
+  fundName: string
+  quoteKind: 'reference_estimate'
+  isOfficialNav: false
+  session: QdiiEstimateSession
+  estimatedNavScaled: number
+  prevOfficialNavScaled: number
+  estimatedChangeBps: number
+  estimatedHoldingPnlMinor: number
+  holdingReturnBps: number
+  ytdReturnBps: number
+  coverageBps: number
+  disclosureDate: string
+  fxPair: string
+  fxChangeBps: number
+  asOfBeijingTime: string
+  officialNavStatus: OfficialNavStatus
+}
+
+export interface EstimateDeviationRecord {
+  fundCode: string
+  fundName?: string
+  tradeDate: string
+  session: QdiiEstimateSession
+  estimatedChangeBps: number
+  officialChangeBps: number
+  deviationBps?: number
+}
+
+export interface QdiiReferenceBannerProps {
+  estimates: readonly QdiiReferenceEstimate[]
+  deviations: readonly EstimateDeviationRecord[]
+  enabled: boolean
+  privacyBlur: boolean
+  onToggleEnabled: (next: boolean) => void
+  currency: CurrencyCode
+  defaultDeviationOpen?: boolean
+}
+
+function formatBpsPct(bps: number, showSign = true): string {
+  const pct = bps / 100
+  const prefix = showSign && pct > 0 ? '+' : ''
+  return `${prefix}${pct.toFixed(2)}%`
+}
+
+function formatCoveragePct(bps: number): string {
+  return `${(bps / 100).toFixed(1)}%`
+}
+
+function formatNav(scaled: number): string {
+  return fromScaledPrice(scaled, 4)
+}
+
+function sessionBadgeTone(session: QdiiEstimateSession): BadgeTone {
+  switch (session) {
+    case 'intraday':
+      return 'accent'
+    case 'overnight':
+      return 'warn'
+    case 'close_estimate':
+      return 'neutral'
+    case 'pre_market':
+    case 'after_hours':
+      return 'neutral'
+  }
+}
+
+function computeLocalDeviationStats(records: readonly EstimateDeviationRecord[]) {
+  if (records.length === 0) {
+    return { sampleCount: 0, maeBps: 0, biasBps: 0, within50BpsHitRatePct: 0 }
+  }
+  let sumAbs = 0
+  let sumSigned = 0
+  let within50 = 0
+  for (const r of records) {
+    const dev =
+      typeof r.deviationBps === 'number' && Number.isFinite(r.deviationBps)
+        ? r.deviationBps
+        : r.estimatedChangeBps - r.officialChangeBps
+    const absDev = Math.abs(dev)
+    sumAbs += absDev
+    sumSigned += dev
+    if (absDev <= 50) within50 += 1
+  }
+  const n = records.length
+  return {
+    sampleCount: n,
+    maeBps: Math.round(sumAbs / n),
+    biasBps: Math.round(sumSigned / n),
+    within50BpsHitRatePct: Math.round((within50 / n) * 1000) / 10
+  }
+}
+
+export function QdiiReferenceBanner({
+  estimates,
+  deviations,
+  enabled,
+  privacyBlur,
+  onToggleEnabled,
+  currency,
+  defaultDeviationOpen = false
+}: QdiiReferenceBannerProps) {
+  const { t } = useTranslation('v1')
+  const [deviationOpen, setDeviationOpen] = useState(defaultDeviationOpen)
+
+  const stats = useMemo(() => computeLocalDeviationStats(deviations), [deviations])
+
+  const sessionLabel = (session: QdiiEstimateSession): string => {
+    switch (session) {
+      case 'pre_market':
+        return t('v1:wavec.qdii.sessionPreMarket', { defaultValue: 'Pre-Market' })
+      case 'intraday':
+        return t('v1:wavec.qdii.sessionIntraday', { defaultValue: 'Intraday' })
+      case 'after_hours':
+        return t('v1:wavec.qdii.sessionAfterHours', { defaultValue: 'After-Hours' })
+      case 'overnight':
+        return t('v1:wavec.qdii.sessionOvernight', { defaultValue: 'Overnight' })
+      case 'close_estimate':
+        return t('v1:wavec.qdii.sessionCloseEstimate', { defaultValue: 'Close Estimate' })
+    }
+  }
+
+  return (
+    <section
+      data-testid="qdii-reference-banner"
+      className="fv-panel flex flex-col gap-3 p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-2">
+          <Globe size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+          <h3
+            className="m-0 text-[14px] font-semibold tracking-[-0.01em]"
+            style={{ color: 'var(--ink-primary)' }}
+          >
+            {t('v1:wavec.qdii.title', { defaultValue: 'QDII / OTC Reference Estimate' })}
+          </h3>
+          <Badge tone="warn">
+            {t('v1:wavec.qdii.referenceOnlyBadge', { defaultValue: 'Reference Only' })}
+          </Badge>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            data-testid="qdii-toggle-enabled-btn"
+            onClick={() => onToggleEnabled(!enabled)}
+            aria-pressed={enabled}
+            className={`fv-btn !h-7 px-2.5 text-[12px] ${enabled ? 'fv-btn-primary' : ''}`}
+          >
+            {enabled ? (
+              <Eye size={13} strokeWidth={1.85} />
+            ) : (
+              <EyeOff size={13} strokeWidth={1.85} />
+            )}
+            <span>
+              {enabled
+                ? t('v1:wavec.qdii.toggleOn', { defaultValue: 'Estimates On' })
+                : t('v1:wavec.qdii.toggleOff', { defaultValue: 'Estimates Off' })}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {!enabled ? (
+        <p
+          data-testid="qdii-disabled-hint"
+          className="m-0 text-[12px]"
+          style={{ color: 'var(--ink-muted)' }}
+        >
+          {t('v1:wavec.qdii.disabledHint', {
+            defaultValue:
+              'Multi-session reference estimates are paused. Official fund NAV continues to power your ledger.'
+          })}
+        </p>
+      ) : (
+        <>
+          <div
+            data-testid="qdii-ledger-isolation-disclaimer"
+            className="flex items-start gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-[11.5px]"
+            style={{
+              backgroundColor: 'var(--status-warn-soft)',
+              borderColor: 'var(--status-warn-border)',
+              color: 'var(--ink-secondary)'
+            }}
+          >
+            <ShieldAlert
+              size={14}
+              strokeWidth={1.9}
+              className="mt-0.5 shrink-0"
+              style={{ color: 'var(--status-warn)' }}
+            />
+            <span>
+              {t('v1:wavec.qdii.disclaimer', {
+                defaultValue:
+                  'Reference estimates are derived from latest Top-10 disclosed holdings and FX moves. They never enter your official ledger, NAV history, TWR, or XIRR.'
+              })}
+            </span>
+          </div>
+
+          {estimates.length === 0 ? (
+            <div
+              className="rounded-[var(--radius-sm)] border px-3 py-4 text-center text-[12px]"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--ink-muted)'
+              }}
+            >
+              {t('v1:wavec.qdii.emptyEstimates', {
+                defaultValue: 'No QDII or OTC fund reference estimates available for current holdings.'
+              })}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {estimates.map((est) => {
+                const isUp = est.estimatedChangeBps >= 0
+                const pnlColor = isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                const holdingPnlText = formatMoney(est.estimatedHoldingPnlMinor, currency, {
+                  showSign: true
+                })
+
+                return (
+                  <div
+                    key={`${est.fundCode}-${est.session}`}
+                    data-testid={`qdii-estimate-card-${est.fundCode}`}
+                    className="flex flex-col gap-2 rounded-[var(--radius-sm)] border p-3"
+                    style={{
+                      backgroundColor: 'var(--bg-subtle)',
+                      borderColor: 'var(--border-hairline)'
+                    }}
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="font-mono-num text-[12px] font-semibold"
+                            style={{ color: 'var(--ink-primary)' }}
+                          >
+                            {est.fundCode}
+                          </span>
+                          <span
+                            className="truncate text-[12.5px] font-medium"
+                            style={{ color: 'var(--ink-primary)' }}
+                          >
+                            {est.fundName}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                          <Badge tone={sessionBadgeTone(est.session)}>
+                            <Activity size={11} strokeWidth={1.9} />
+                            <span>{sessionLabel(est.session)}</span>
+                          </Badge>
+                          <Badge tone={est.officialNavStatus === 'updated' ? 'ok' : 'warn'}>
+                            {est.officialNavStatus === 'updated'
+                              ? t('v1:wavec.qdii.officialNavUpdated', {
+                                  defaultValue: 'Official NAV Updated'
+                                })
+                              : t('v1:wavec.qdii.officialNavPending', {
+                                  defaultValue: 'Official NAV Pending'
+                                })}
+                          </Badge>
+                        </div>
+                      </div>
+
+                      <div className="text-right">
+                        <div
+                          className="font-mono-num tabular-nums text-[15px] font-semibold"
+                          style={{ color: pnlColor }}
+                        >
+                          {formatBpsPct(est.estimatedChangeBps)}
+                        </div>
+                        <div
+                          className="font-mono-num tabular-nums text-[11px]"
+                          style={{ color: 'var(--ink-muted)' }}
+                        >
+                          {t('v1:wavec.qdii.estNavLabel', {
+                            defaultValue: 'Est. NAV {{nav}}',
+                            nav: formatNav(est.estimatedNavScaled)
+                          })}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      className="grid grid-cols-3 gap-2 border-t pt-2 text-[11.5px]"
+                      style={{ borderColor: 'var(--border-hairline)' }}
+                    >
+                      <div>
+                        <div style={{ color: 'var(--ink-muted)' }}>
+                          {t('v1:wavec.qdii.estHoldingPnl', { defaultValue: 'Est. Holding P&L' })}
+                        </div>
+                        <div
+                          className="font-mono-num tabular-nums font-semibold"
+                          style={{ color: pnlColor }}
+                        >
+                          <MaskedValue value={holdingPnlText} forceMask={privacyBlur} />
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: 'var(--ink-muted)' }}>
+                          {t('v1:wavec.qdii.holdingReturn', { defaultValue: 'Holding Return' })}
+                        </div>
+                        <div
+                          className="font-mono-num tabular-nums font-medium"
+                          style={{
+                            color:
+                              est.holdingReturnBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                          }}
+                        >
+                          {formatBpsPct(est.holdingReturnBps)}
+                        </div>
+                      </div>
+                      <div>
+                        <div style={{ color: 'var(--ink-muted)' }}>
+                          {t('v1:wavec.qdii.ytdReturn', { defaultValue: 'YTD Return' })}
+                        </div>
+                        <div
+                          className="font-mono-num tabular-nums font-medium"
+                          style={{
+                            color: est.ytdReturnBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                          }}
+                        >
+                          {formatBpsPct(est.ytdReturnBps)}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div
+                      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      <span className="font-mono-num tabular-nums">
+                        {t('v1:wavec.qdii.coverageMeta', {
+                          defaultValue: 'Coverage {{pct}} ({{date}})',
+                          pct: formatCoveragePct(est.coverageBps),
+                          date: est.disclosureDate
+                        })}
+                      </span>
+                      <span className="font-mono-num tabular-nums">
+                        {t('v1:wavec.qdii.fxMeta', {
+                          defaultValue: 'FX {{pair}} {{delta}}',
+                          pair: est.fxPair,
+                          delta: formatBpsPct(est.fxChangeBps)
+                        })}
+                      </span>
+                      <span className="inline-flex items-center gap-1 font-mono-num tabular-nums">
+                        <Clock size={11} strokeWidth={1.8} />
+                        <span>{est.asOfBeijingTime}</span>
+                      </span>
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+
+          <div
+            className="rounded-[var(--radius-sm)] border"
+            style={{ borderColor: 'var(--border-hairline)' }}
+          >
+            <button
+              type="button"
+              data-testid="qdii-deviation-toggle"
+              onClick={() => setDeviationOpen((prev) => !prev)}
+              aria-expanded={deviationOpen}
+              className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12px] font-medium"
+              style={{ color: 'var(--ink-primary)' }}
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Info size={13} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+                <span>
+                  {t('v1:wavec.qdii.deviationReviewTitle', {
+                    defaultValue: 'Estimate vs. Official NAV Deviation Review'
+                  })}
+                </span>
+              </span>
+              <span
+                className="inline-flex items-center gap-2 font-mono-num tabular-nums text-[11px]"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                <span>
+                  {t('v1:wavec.qdii.maeSummary', {
+                    defaultValue: 'MAE {{mae}} bps · ±50bps Hit {{hit}}%',
+                    mae: String(stats.maeBps),
+                    hit: stats.within50BpsHitRatePct.toFixed(1)
+                  })}
+                </span>
+                {deviationOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </span>
+            </button>
+
+            {deviationOpen ? (
+              <div
+                data-testid="qdii-deviation-table-wrap"
+                className="border-t px-3 py-2.5"
+                style={{ borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="mb-2.5 grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  <div
+                    className="rounded-[var(--radius-xs)] px-2.5 py-1.5"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:wavec.qdii.statSamples', { defaultValue: 'Samples' })}
+                    </div>
+                    <div
+                      className="font-mono-num tabular-nums text-[13px] font-semibold"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {stats.sampleCount}
+                    </div>
+                  </div>
+                  <div
+                    className="rounded-[var(--radius-xs)] px-2.5 py-1.5"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:wavec.qdii.statMae', { defaultValue: 'Mean Abs Error' })}
+                    </div>
+                    <div
+                      className="font-mono-num tabular-nums text-[13px] font-semibold"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {stats.maeBps} bps
+                    </div>
+                  </div>
+                  <div
+                    className="rounded-[var(--radius-xs)] px-2.5 py-1.5"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:wavec.qdii.statBias', { defaultValue: 'Signed Bias' })}
+                    </div>
+                    <div
+                      className="font-mono-num tabular-nums text-[13px] font-semibold"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {stats.biasBps > 0 ? `+${stats.biasBps}` : stats.biasBps} bps
+                    </div>
+                  </div>
+                  <div
+                    className="rounded-[var(--radius-xs)] px-2.5 py-1.5"
+                    style={{ backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:wavec.qdii.statHitRate', { defaultValue: 'Within ±50bps' })}
+                    </div>
+                    <div
+                      className="font-mono-num tabular-nums text-[13px] font-semibold"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {stats.within50BpsHitRatePct.toFixed(1)}%
+                    </div>
+                  </div>
+                </div>
+
+                {deviations.length === 0 ? (
+                  <p className="m-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:wavec.qdii.noDeviations', {
+                      defaultValue: 'No settled official NAV comparisons recorded yet.'
+                    })}
+                  </p>
+                ) : (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-[12px]">
+                      <thead>
+                        <tr
+                          className="border-b text-left text-[11px]"
+                          style={{
+                            borderColor: 'var(--border-hairline)',
+                            color: 'var(--ink-muted)'
+                          }}
+                        >
+                          <th className="py-1.5 pr-2 font-medium">
+                            {t('v1:wavec.qdii.colDate', { defaultValue: 'Trade Date' })}
+                          </th>
+                          <th className="py-1.5 pr-2 font-medium">
+                            {t('v1:wavec.qdii.colFund', { defaultValue: 'Fund' })}
+                          </th>
+                          <th className="py-1.5 pr-2 font-medium">
+                            {t('v1:wavec.qdii.colSession', { defaultValue: 'Session' })}
+                          </th>
+                          <th className="py-1.5 pr-2 text-right font-medium">
+                            {t('v1:wavec.qdii.colEstimated', { defaultValue: 'Estimated' })}
+                          </th>
+                          <th className="py-1.5 pr-2 text-right font-medium">
+                            {t('v1:wavec.qdii.colOfficial', { defaultValue: 'Official' })}
+                          </th>
+                          <th className="py-1.5 text-right font-medium">
+                            {t('v1:wavec.qdii.colDeviation', { defaultValue: 'Deviation' })}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {deviations.map((row, idx) => {
+                          const dev =
+                            row.deviationBps ??
+                            row.estimatedChangeBps - row.officialChangeBps
+                          return (
+                            <tr
+                              key={`${row.fundCode}-${row.tradeDate}-${idx}`}
+                              className="fv-table-row"
+                            >
+                              <td
+                                className="py-1.5 pr-2 font-mono-num tabular-nums"
+                                style={{ color: 'var(--ink-secondary)' }}
+                              >
+                                {row.tradeDate}
+                              </td>
+                              <td
+                                className="py-1.5 pr-2 font-mono-num"
+                                style={{ color: 'var(--ink-primary)' }}
+                              >
+                                {row.fundCode}
+                                {row.fundName ? ` · ${row.fundName}` : ''}
+                              </td>
+                              <td className="py-1.5 pr-2">
+                                <Badge tone={sessionBadgeTone(row.session)}>
+                                  {sessionLabel(row.session)}
+                                </Badge>
+                              </td>
+                              <td className="py-1.5 pr-2 text-right font-mono-num tabular-nums">
+                                {formatBpsPct(row.estimatedChangeBps)}
+                              </td>
+                              <td className="py-1.5 pr-2 text-right font-mono-num tabular-nums">
+                                {formatBpsPct(row.officialChangeBps)}
+                              </td>
+                              <td
+                                className="py-1.5 text-right font-mono-num tabular-nums font-medium"
+                                style={{
+                                  color:
+                                    Math.abs(dev) <= 50
+                                      ? 'var(--status-ok)'
+                                      : 'var(--status-warn)'
+                                }}
+                              >
+                                {dev > 0 ? `+${dev}` : dev} bps
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            ) : null}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}

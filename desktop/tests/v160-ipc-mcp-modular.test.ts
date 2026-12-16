@@ -12,6 +12,7 @@ import { PrivacyNotifier } from '../src/main/services/notifier'
 import { QuoteService } from '../src/main/services/quotes/quoteService'
 import { QuoteSessionClient, type ElectronSessionLike } from '../src/main/services/quotes/sessionClient'
 import {
+  GILDSTEP_MARKET_CHANNELS,
   createGuardWriteGateBridge,
   createWindowEventBroadcaster,
   registerIpcHandlers,
@@ -569,8 +570,12 @@ describe('Gildstep v1.6.0 Modularization: MCP ApprovalManager, Privacy Helpers, 
   it('4. Domain IPC registrars: 100% IPC_CHANNELS + preload parity, zero duplicates, cross-domain flow & clean dispose', async () => {
     const h = createIpcHarness()
 
-    // 100% channel parity & zero duplicate registrations across all domain registrars + syncV1 + core
-    const expectedChannels = [...Object.values(IPC_CHANNELS), ...Object.values(SYNC_V1_CHANNELS)]
+    // 100% channel parity & zero duplicate registrations across all domain registrars + syncV1 + market + core
+    const expectedChannels = [
+      ...Object.values(IPC_CHANNELS),
+      ...Object.values(SYNC_V1_CHANNELS),
+      ...Object.values(GILDSTEP_MARKET_CHANNELS)
+    ]
     expect(h.duplicateChannels).toEqual([])
     expect(new Set(h.runtime.channels).size).toBe(expectedChannels.length)
     for (const ch of expectedChannels) {

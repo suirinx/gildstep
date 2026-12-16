@@ -6,6 +6,8 @@ import {
   acceptMonotonicSecurity,
   ACCENT_PRESET_IDS,
   applyAccentPresetToDocument,
+  applyDensityModeToDocument,
+  applyThemePaletteToDocument,
   applyUiZoomPct,
   createToastId,
   EMPTY_AGENT_STREAM_STATE,
@@ -14,11 +16,15 @@ import {
   isSecurityBlocked,
   persistAccentPreset,
   persistAdvancedModules,
+  persistDensityMode,
   persistExplicitThemeMode,
+  persistLocalUiPreferences,
   persistSidebarCollapsed,
+  persistThemePalette,
   persistUiExperienceMode,
   persistUiZoomPct,
   RESET_ASYNC_BUSY_FLAGS,
+  THEME_PALETTE_DEFINITIONS,
   UI_ZOOM_PCT_OPTIONS,
   type AppStoreActions,
   type StoreSliceContext
@@ -68,6 +74,9 @@ export const SECURITY_SLICE_ACTION_KEYS = [
   'setThemeMode',
   'setResolvedTheme',
   'setAccentPreset',
+  'setThemePalette',
+  'setDensityMode',
+  'updateUiPreferences',
   'setUiExperienceMode',
   'setUiZoomPct',
   'openSettingsSection',
@@ -78,6 +87,7 @@ export const SECURITY_SLICE_ACTION_KEYS = [
   'setColorConvention',
   'toggleColorConvention',
   'toggleSidebar',
+  'setSidebarCollapsed',
   'setIsWindowMaximized',
   'togglePrivacyBlur',
   'lockApp',
@@ -658,7 +668,69 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
       const next = (ACCENT_PRESET_IDS as readonly string[]).includes(preset) ? preset : 'brass'
       persistAccentPreset(next)
       applyAccentPresetToDocument(next)
-      set({ accentPreset: next })
+      set((s) => ({ accentPreset: next, preferencesRevision: s.preferencesRevision + 1 }))
+    },
+
+    setThemePalette: async (palette) => {
+      const def =
+        THEME_PALETTE_DEFINITIONS.find((item) => item.id === palette) ?? THEME_PALETTE_DEFINITIONS[0]
+      persistThemePalette(def.id)
+      applyThemePaletteToDocument(def.id)
+      persistAccentPreset(def.accentPreset)
+      applyAccentPresetToDocument(def.accentPreset)
+      persistExplicitThemeMode(def.baseTheme)
+      set((s) => ({
+        themePalette: def.id,
+        accentPreset: def.accentPreset,
+        themeMode: def.baseTheme,
+        resolvedTheme: def.baseTheme,
+        preferencesRevision: s.preferencesRevision + 1
+      }))
+      const api = apiProvider()
+      if (api && typeof api.updateSettings === 'function' && !isSecurityBlocked(get().security)) {
+        await runEpochGuarded(
+          (a) => a.updateSettings({ theme: def.baseTheme, themePalette: def.id }),
+          (settings) => set({ settings })
+        )
+      }
+    },
+
+    setDensityMode: (mode) => {
+      const next = mode === 'compact' ? 'compact' : 'comfortable'
+      persistDensityMode(next)
+      applyDensityModeToDocument(next)
+      set((s) => ({ densityMode: next, preferencesRevision: s.preferencesRevision + 1 }))
+      const api = apiProvider()
+      if (api && typeof api.updateSettings === 'function' && !isSecurityBlocked(get().security)) {
+        void runEpochGuarded(
+          (a) => a.updateSettings({ densityMode: next }),
+          (settings) => set({ settings })
+        )
+      }
+    },
+
+    updateUiPreferences: (patch) => {
+      let nextPrefs = get().uiPreferences
+      set((s) => {
+        nextPrefs = { ...s.uiPreferences, ...patch }
+        persistLocalUiPreferences(nextPrefs)
+        return { uiPreferences: nextPrefs, preferencesRevision: s.preferencesRevision + 1 }
+      })
+      const api = apiProvider()
+      if (api && typeof api.updateSettings === 'function' && !isSecurityBlocked(get().security)) {
+        void runEpochGuarded(
+          (a) =>
+            a.updateSettings({
+              allowOnlineSymbolSearch: nextPrefs.allowOnlineSymbolSearch,
+              qdiiEstimateEnabled: nextPrefs.qdiiEstimateEnabled,
+              quoteRefreshIntervalSec: nextPrefs.quoteRefreshIntervalSec,
+              overviewModules: nextPrefs.overviewModuleOrder.filter(
+                (id) => !nextPrefs.hiddenOverviewModules.includes(id)
+              )
+            }),
+          (settings) => set({ settings })
+        )
+      }
     },
 
     setUiExperienceMode: (mode) => {
@@ -739,6 +811,20 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
         persistSidebarCollapsed(nextCollapsed)
         return { sidebarCollapsed: nextCollapsed }
       }),
+
+    setSidebarCollapsed: (collapsed, options) => {
+      if (options?.persist) {
+        persistSidebarCollapsed(collapsed)
+        const api = apiProvider()
+        if (api && typeof api.updateSettings === 'function' && !isSecurityBlocked(get().security)) {
+          void runEpochGuarded(
+            (a) => a.updateSettings({ sidebarCollapsed: collapsed }),
+            (settings) => set({ settings })
+          )
+        }
+      }
+      set({ sidebarCollapsed: collapsed })
+    },
     setIsWindowMaximized: (isWindowMaximized) => set({ isWindowMaximized }),
 
     togglePrivacyBlur: async (next) => {

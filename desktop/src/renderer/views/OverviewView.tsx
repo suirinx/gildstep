@@ -21,7 +21,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  Sparkles,
   Stethoscope,
   TrendingDown,
   TrendingUp,
@@ -459,7 +458,6 @@ export function OverviewView({
   const refreshBenchmarks = useAppStore((s) => s.refreshBenchmarks)
   const bumpSnapshotRevision = useAppStore((s) => s.bumpSnapshotRevision)
   const setActiveView = useAppStore((s) => s.setActiveView)
-  const setAiDrawerOpen = useAppStore((s) => s.setAiDrawerOpen)
   const openModal = useAppStore((s) => s.openModal)
   const openAssetReviewDrawer = useAppStore((s) => s.openAssetReviewDrawer)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -1086,20 +1084,16 @@ export function OverviewView({
     }
   }
 
-  // Constructive 30-Second Onboarding for Empty Personal Real Profile
+  // State 1 (B06): Zero Accounts — Calm, single-focus starter canvas (zero AI wall, zero fabricated cards)
   if (!loadingOverview && activeProfile === 'real' && accounts.length === 0 && positions.length === 0) {
     return (
       <div className="fv-page-container flex h-full flex-col justify-center px-4 py-8 lg:px-6 2xl:px-8">
         <section
           data-testid="empty-real-onboarding"
-          className="fv-panel mx-auto w-full max-w-[860px] space-y-5 p-6 sm:p-7"
+          className="fv-panel mx-auto w-full max-w-[820px] space-y-5 p-6 sm:p-7"
         >
           <div className="flex flex-col gap-2 text-center sm:text-left">
             <div className="flex flex-wrap items-center justify-center gap-2 sm:justify-start">
-              <Badge tone="accent">
-                <Sparkles size={11.5} strokeWidth={1.9} />
-                <span>{t('ov.onboardingBadge', { defaultValue: '30-Second Quick Start' })}</span>
-              </Badge>
               <Badge tone="neutral">
                 <ShieldCheck size={11.5} strokeWidth={1.9} />
                 <span>{t('ov.onboardingLocalOnly', { defaultValue: '100% Local-First Ledger' })}</span>
@@ -1109,21 +1103,18 @@ export function OverviewView({
               className="m-0 text-[22px] font-semibold tracking-[-0.02em]"
               style={{ color: 'var(--ink-primary)' }}
             >
-              {t('ov.onboardingTitle', { defaultValue: 'Start in 30 Seconds' })}
+              {t('v1:progressive.zeroAccountsTitle')}
             </h1>
-            <p className="m-0 text-[13px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
-              {t('ov.onboardingSubtitle', {
-                defaultValue:
-                  'Choose the easiest way to record your first holding or cash balance — all data stays strictly on your computer.'
-              })}
+            <p className="m-0 text-[13.5px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+              {t('v1:progressive.zeroAccountsDesc')}
             </p>
           </div>
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <button
               type="button"
-              data-testid="onboarding-ai-record-btn"
-              onClick={() => setAiDrawerOpen(true)}
+              data-testid="onboarding-add-holding-btn"
+              onClick={() => openModal('quick_transaction', { eventType: 'OPENING_POSITION' })}
               className="group flex flex-col items-start justify-between gap-3 rounded-[10px] border p-4 text-left transition-colors hover:bg-[var(--bg-hover)]"
               style={{
                 backgroundColor: 'var(--accent-soft)',
@@ -1138,24 +1129,21 @@ export function OverviewView({
                   color: 'var(--accent)'
                 }}
               >
-                <Sparkles size={17} strokeWidth={1.85} />
+                <Layers size={17} strokeWidth={1.85} />
               </span>
               <div className="space-y-1">
-                <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                  {t('ov.onboardingAiTitle', { defaultValue: 'Record with AI in 1 Sentence' })}
+                <div className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v1:progressive.quickAddHolding')}
                 </div>
                 <div className="text-[12px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
-                  {t('ov.onboardingAiHint', {
-                    defaultValue:
-                      'Open Local AI Copilot to describe your holdings or ask portfolio questions.'
-                  })}
+                  {t('v1:symbolSearch.entryModeOpeningHint')}
                 </div>
               </div>
               <span
                 className="inline-flex items-center gap-1 text-[12px] font-semibold"
                 style={{ color: 'var(--accent)' }}
               >
-                <span>{t('ov.onboardingAiCta', { defaultValue: 'Open Local AI' })}</span>
+                <span>{t('v1:progressive.quickAddHolding')}</span>
                 <ArrowRight size={13} strokeWidth={2} />
               </span>
             </button>
@@ -1181,7 +1169,7 @@ export function OverviewView({
                 <Upload size={17} strokeWidth={1.85} />
               </span>
               <div className="space-y-1">
-                <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                <div className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
                   {t('ov.onboardingImportTitle', {
                     defaultValue: 'Import Broker Statement / Screenshot'
                   })}
@@ -1205,7 +1193,7 @@ export function OverviewView({
             <button
               type="button"
               data-testid="onboarding-manual-btn"
-              onClick={() => openModal('quick_transaction')}
+              onClick={() => openModal('quick_transaction', { eventType: 'BUY' })}
               className="group flex flex-col items-start justify-between gap-3 rounded-[10px] border p-4 text-left transition-colors hover:bg-[var(--bg-hover)]"
               style={{
                 backgroundColor: 'var(--bg-subtle)',
@@ -1223,14 +1211,11 @@ export function OverviewView({
                 <Plus size={17} strokeWidth={2} />
               </span>
               <div className="space-y-1">
-                <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                  {t('ov.onboardingManualTitle', { defaultValue: 'Record First Entry Manually' })}
+                <div className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v1:progressive.quickRecordTrade')}
                 </div>
                 <div className="text-[12px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
-                  {t('ov.onboardingManualHint', {
-                    defaultValue:
-                      'Auto-create a default primary account in one click and log your first trade or deposit.'
-                  })}
+                  {t('v1:symbolSearch.entryModeTradeHint')}
                 </div>
               </div>
               <span
@@ -1242,44 +1227,62 @@ export function OverviewView({
               </span>
             </button>
           </div>
+        </section>
+      </div>
+    )
+  }
 
-          <button
-            type="button"
-            data-testid="onboarding-starter-example-chip"
-            onClick={() => openModal('quick_transaction')}
-            className="flex w-full flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3.5 py-2 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              borderColor: 'var(--border-hairline)',
-              color: 'var(--ink-secondary)'
-            }}
-          >
-            <span className="inline-flex min-w-0 items-center gap-2">
-              <Sparkles
-                size={13}
-                strokeWidth={1.85}
-                className="shrink-0"
-                style={{ color: 'var(--accent)' }}
-              />
-              <span
-                className="truncate font-mono text-[11.5px]"
-                style={{ color: 'var(--ink-primary)' }}
-              >
-                {t('ov.onboardingStarterExample', {
-                  defaultValue:
-                    'Try pasting: Deposit 50,000 CNY to CMB; hold 200 shares 600519 cost 1480'
-                })}
-              </span>
-            </span>
-            <span
-              className="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-medium"
-              style={{ color: 'var(--accent)' }}
+  // State 2 (B06): Accounts Exist, Zero Holdings — Focused prompt to add first holding
+  if (
+    !loadingOverview &&
+    activeProfile === 'real' &&
+    accounts.length > 0 &&
+    positions.length === 0 &&
+    overview !== null &&
+    overview.totalAssetsBaseMinor === 0
+  ) {
+    return (
+      <div className="fv-page-container flex h-full flex-col justify-center px-4 py-8 lg:px-6 2xl:px-8">
+        <section
+          data-testid="empty-holdings-progressive-state"
+          className="fv-panel mx-auto w-full max-w-[680px] space-y-4 p-6"
+        >
+          <div className="space-y-1.5">
+            <h1 className="m-0 text-[20px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {t('v1:progressive.zeroHoldingsTitle')}
+            </h1>
+            <p className="m-0 text-[13.5px]" style={{ color: 'var(--ink-secondary)' }}>
+              {t('v1:progressive.zeroHoldingsDesc')}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              data-testid="zero-holdings-add-opening-btn"
+              onClick={() => openModal('quick_transaction', { eventType: 'OPENING_POSITION' })}
+              className="fv-btn fv-btn-primary"
             >
-              <span>{t('ov.onboardingStarterCta', { defaultValue: 'Quick Record' })}</span>
-              <ArrowRight size={12} strokeWidth={2} />
-            </span>
-          </button>
-
+              <Layers size={14} strokeWidth={2} />
+              <span>{t('v1:progressive.quickAddHolding')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="zero-holdings-add-trade-btn"
+              onClick={() => openModal('quick_transaction', { eventType: 'BUY' })}
+              className="fv-btn"
+            >
+              <Plus size={14} strokeWidth={2} />
+              <span>{t('v1:progressive.quickRecordTrade')}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => openModal('csv_import')}
+              className="fv-btn"
+            >
+              <Upload size={14} strokeWidth={1.85} />
+              <span>{t('v1:progressive.quickImportCsv')}</span>
+            </button>
+          </div>
         </section>
       </div>
     )

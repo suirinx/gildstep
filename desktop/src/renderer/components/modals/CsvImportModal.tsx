@@ -789,6 +789,7 @@ export function CsvImportModal({
         rows: rowsToCommit,
         includeSuspectedRowIndices: chosenSuspectedIndices,
         linkCashAccount,
+        autoCreateMissingEntities: true,
         repaymentResolutions:
           Object.keys(effectiveResolutionMap).length > 0 ? effectiveResolutionMap : undefined,
         rowOverrides: rowOverrides.length > 0 ? rowOverrides : undefined

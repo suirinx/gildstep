@@ -269,6 +269,27 @@ export function HealthCenterModal({
 
   const handleRunFix = async (issue: HealthCenterIssue) => {
     const action = issue.fixAction
+    if (issue.id.startsWith('cost:missing:') || issue.titleKey === 'healthCenter.issue.missingCostBasis.title') {
+      openModal('calibration')
+      return
+    }
+    if (
+      issue.id.startsWith('fund:pending_nav:') ||
+      issue.titleKey === 'healthCenter.issue.pendingOtcFundNav.title' ||
+      issue.titleKey === 'healthCenter.issue.unconfirmedCorporateAction.title'
+    ) {
+      handleClose()
+      navigateToViewTab('holdings', 'positions')
+      return
+    }
+    if (
+      issue.id.startsWith('import:duplicate:') ||
+      issue.titleKey === 'healthCenter.issue.duplicateImport.title'
+    ) {
+      handleClose()
+      navigateToViewTab('holdings', 'activities')
+      return
+    }
     switch (action.type) {
       case 'refresh_quotes':
       case 'refresh_fx':

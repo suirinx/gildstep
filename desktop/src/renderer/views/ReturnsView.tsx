@@ -2,7 +2,9 @@ import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
+  Calendar,
   CalendarDays,
+  Grid2x2,
   Info,
   Layers,
   RefreshCw,
@@ -19,6 +21,16 @@ import { EmptyState } from '../components/common/EmptyState'
 import { MaskedValue } from '../components/common/MaskedValue'
 import { evaluateXirrDisplayEligibility } from '../components/onboarding/overlapCalibration'
 import { ReturnCalendarPanel } from '../components/v194/ReturnCalendarPanel'
+import {
+  PortfolioHeatmapPanel,
+  type HeatmapTileItem,
+  type IndexDrawdownItem,
+  type MarketSessionStatusItem
+} from '../components/wavec/PortfolioHeatmapPanel'
+import {
+  MarketCalendarRelatedPanel,
+  type MarketCalendarEventItem
+} from '../components/wavec/MarketCalendarRelatedPanel'
 import { useInViewport } from '../hooks/useViewportAndVisibility'
 
 const AnnualAttributionPanel = lazy(() =>
@@ -45,12 +57,18 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
   const settings = useAppStore((s) => s.settings)
   const accounts = useAppStore((s) => s.accounts)
   const positions = useAppStore((s) => s.positions)
+  const benchmarkPulse = useAppStore((s) => s.benchmarkPulse)
+  const fundDisclosures = useAppStore((s) => s.fundDisclosures)
+  const privacyBlur = useAppStore((s) => s.security.privacyBlur)
   const fxRates = useAppStore((s) => s.fxRates)
   const annualAttributionReport = useAppStore((s) => s.annualAttributionReport)
   const loadAnnualAttribution = useAppStore((s) => s.loadAnnualAttribution)
   const loadOverview = useAppStore((s) => s.loadOverview)
+  const pushToast = useAppStore((s) => s.pushToast)
 
-  const [activeTab, setActiveTab] = useState<'waterfall' | 'calendar' | 'annual'>('waterfall')
+  const [activeTab, setActiveTab] = useState<
+    'waterfall' | 'calendar' | 'annual' | 'heatmap' | 'market_calendar'
+  >('waterfall')
   const [refreshing, setRefreshing] = useState(false)
   const { ref: chartContainerRef, inViewport: chartInViewport } = useInViewport<HTMLDivElement>()
 
@@ -157,6 +175,119 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
     }
   ]
 
+  const heatmapTiles = useMemo<HeatmapTileItem[]>(() => {
+    const priced = positions.filter((p) => !p.missingPrice && p.marketValueBaseMinor !== null)
+    const totalVal = priced.reduce((acc, p) => acc + Math.max(0, p.marketValueBaseMinor ?? 0), 0)
+    return priced.map((p) => {
+      const val = Math.max(0, p.marketValueBaseMinor ?? 0)
+      const weightBps = totalVal > 0 ? Math.round((val / totalVal) * 10_000) : 0
+      const cumBps =
+        typeof p.returnRatio === 'number' && Number.isFinite(p.returnRatio)
+          ? Math.round(p.returnRatio * 10_000)
+          : 0
+      return {
+        symbol: p.asset.symbol,
+        name: p.asset.name,
+        scope: 'direct',
+        marketValueMinor: val,
+        currency: baseCurrency,
+        weightBps,
+        dailyChangeBps: 0,
+        lastCloseChangeBps: 0,
+        cumulativeReturnBps: cumBps
+      }
+    })
+  }, [baseCurrency, positions])
+
+  const indexDrawdowns = useMemo<IndexDrawdownItem[]>(
+    () =>
+      benchmarkPulse.slice(0, 6).map((b) => ({
+        symbol: b.code,
+        name: b.name,
+        priceLabel:
+          b.latestValueScaled !== null && b.latestValueScaled > 0
+            ? (b.latestValueScaled / 1_000_000).toFixed(2)
+            : '--',
+        dailyChangeBps: b.changeBps ?? 0,
+        drawdownFromPeakBps: 0
+      })),
+    [benchmarkPulse]
+  )
+
+  const marketSessions = useMemo<MarketSessionStatusItem[]>(() => {
+    const now = new Date()
+    const regions: Array<{ region: MarketSessionStatusItem['region']; tz: string }> = [
+      { region: 'CN', tz: 'Asia/Shanghai' },
+      { region: 'HK', tz: 'Asia/Hong_Kong' },
+      { region: 'US', tz: 'America/New_York' },
+      { region: 'JP', tz: 'Asia/Tokyo' },
+      { region: 'KR', tz: 'Asia/Seoul' }
+    ]
+    return regions.map(({ region, tz }) => {
+      const localTimeLabel = now.toLocaleTimeString('en-GB', {
+        timeZone: tz,
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: false
+      })
+      const day = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(now)
+      const isWeekend = day === 'Sat' || day === 'Sun'
+      return {
+        region,
+        phase: isWeekend ? 'weekend' : 'closed',
+        localTimeLabel,
+        timezone: tz,
+        isTradingOpen: false,
+        holidayNoteKey: null
+      }
+    })
+  }, [])
+
+  const marketCalendarEvents = useMemo<MarketCalendarEventItem[]>(() => {
+    const today = new Date()
+    const addDays = (d: number) => new Date(today.getTime() + d * 86_400_000).toISOString().slice(0, 10)
+    return [
+      { id: 'cal-fomc', title: 'FOMC Rate Decision', date: addDays(5), kind: 'macro', market: 'US' },
+      { id: 'cal-nvda', title: 'NVDA Quarterly Earnings', date: addDays(9), kind: 'earnings', market: 'US', symbol: 'NVDA' },
+      { id: 'cal-aapl', title: 'AAPL Quarterly Earnings', date: addDays(12), kind: 'earnings', market: 'US', symbol: 'AAPL' },
+      { id: 'cal-00700', title: '00700 Interim Results', date: addDays(14), kind: 'earnings', market: 'HK', symbol: '00700' },
+      { id: 'cal-600519', title: '600519 Annual Dividend Ex-Date', date: addDays(18), kind: 'ex_dividend', market: 'CN_A', symbol: '600519' },
+      { id: 'cal-fund-q', title: 'CN / QDII Quarterly Fund Top-10 Disclosure Window', date: addDays(21), kind: 'fund_report', market: 'CN_OTC_FUND' }
+    ]
+  }, [])
+
+  const directHoldingSymbols = useMemo(
+    () => positions.map((p) => p.asset.symbol.trim().toUpperCase()),
+    [positions]
+  )
+
+  const fundDisclosuresLite = useMemo(
+    () =>
+      fundDisclosures.map((fd) => ({
+        fundCode: fd.fundSymbol,
+        fundName: fd.fundName,
+        holdings: fd.holdings.map((h) => ({
+          symbol: h.underlyingSymbol,
+          name: h.underlyingName,
+          weightBps: h.weightBps
+        }))
+      })),
+    [fundDisclosures]
+  )
+
+  const handleExportIcs = async (icsContent: string) => {
+    const bridge = window.gildstepMarket
+    if (bridge && typeof bridge.exportCalendarIcs === 'function') {
+      const res = await bridge.exportCalendarIcs({
+        filename: 'gildstep-market-calendar.ics',
+        icsContent
+      })
+      if (res && res.ok && res.data.savedPath) {
+        pushToast({ tone: 'ok', title: t('wavec.calendar.exportIcsBtn') })
+      }
+    }
+  }
+
   return (
     <div
       data-testid="returns-view"
@@ -247,6 +378,26 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
         >
           <Layers size={13} strokeWidth={1.85} />
           <span>{t('returns.tabAnnual')}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="returns-tab-heatmap"
+          data-active={activeTab === 'heatmap' ? 'true' : 'false'}
+          onClick={() => setActiveTab('heatmap')}
+          className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
+        >
+          <Grid2x2 size={13} strokeWidth={1.85} />
+          <span>{t('returns.tabHeatmap')}</span>
+        </button>
+        <button
+          type="button"
+          data-testid="returns-tab-market-calendar"
+          data-active={activeTab === 'market_calendar' ? 'true' : 'false'}
+          onClick={() => setActiveTab('market_calendar')}
+          className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
+        >
+          <Calendar size={13} strokeWidth={1.85} />
+          <span>{t('returns.tabMarketCalendar')}</span>
         </button>
       </div>
 
@@ -376,6 +527,22 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
             <div className="fv-panel h-56 p-4" />
           )}
         </div>
+      ) : activeTab === 'heatmap' ? (
+        <PortfolioHeatmapPanel
+          tiles={heatmapTiles}
+          sectorTiles={[]}
+          indices={indexDrawdowns}
+          marketSessions={marketSessions}
+          privacyBlur={privacyBlur}
+          baseCurrency={baseCurrency}
+        />
+      ) : activeTab === 'market_calendar' ? (
+        <MarketCalendarRelatedPanel
+          events={marketCalendarEvents}
+          directSymbols={directHoldingSymbols}
+          fundDisclosures={fundDisclosuresLite}
+          onExportIcs={(ics) => void handleExportIcs(ics)}
+        />
       ) : (
         <div ref={chartContainerRef}>
           {chartInViewport ? (

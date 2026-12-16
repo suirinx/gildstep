@@ -227,6 +227,11 @@ export class DesktopSyncRuntime {
   private boundEngine: SqliteEngine | null = null
   private syncBundle: GildstepSyncEngineBundle | null = null
   private gdriveOAuth: GoogleDriveOAuth | null = null
+  private onStateMaterializedCallback: (() => void) | null = null
+
+  public setOnStateMaterialized(cb: (() => void) | null): void {
+    this.onStateMaterializedCallback = cb
+  }
   private directServer: SyncHttpServer | null = null
   private directServerMeta: {
     policy: 'TailscalePolicy' | 'LocalLanPolicy'
@@ -323,7 +328,10 @@ export class DesktopSyncRuntime {
             : 'windows',
       protector,
       isLocked: this.isLocked,
-      nowProvider: this.nowProvider
+      nowProvider: this.nowProvider,
+      onStateMaterialized: () => {
+        this.onStateMaterializedCallback?.()
+      }
     })
 
     const gdriveOAuth = new GoogleDriveOAuth({
@@ -448,7 +456,39 @@ export class DesktopSyncRuntime {
    * Security Redline: Immediately invalidate ALL authenticated HTTP sync sessions
    * and stop direct HTTP listeners when the device locks or enters system sleep!
    */
+  private mutationSyncTimer: ReturnType<typeof setTimeout> | null = null
+
+  /**
+   * P0-17 / A20: Triggered automatically when normal Desktop UI writes mutate the ledger.
+   * Debounces a silent background sync push whenever sync is enabled and unlocked.
+   */
+  public notifyLocalLedgerMutated(): void {
+    if (this.isProxyBlocked()) return
+    if (this.mutationSyncTimer) {
+      clearTimeout(this.mutationSyncTimer)
+    }
+    this.mutationSyncTimer = setTimeout(() => {
+      this.mutationSyncTimer = null
+      if (this.isProxyBlocked()) return
+      try {
+        const status = this.getSyncV1Status()
+        const hasConfiguredTransport =
+          status.trustedDevices.some((d) => !d.revokedAt) ||
+          status.googleDrive.connected ||
+          this.getLegacySettings().enabled
+        if (!hasConfiguredTransport) return
+        void this.syncNow().catch(() => undefined)
+      } catch {
+        // Non-fatal background sync trigger
+      }
+    }, 1500)
+  }
+
   public onDeviceLockedOrSleep(): void {
+    if (this.mutationSyncTimer) {
+      clearTimeout(this.mutationSyncTimer)
+      this.mutationSyncTimer = null
+    }
     this.directServer?.invalidateAllSessions()
     this.activePairingQr = null
     if (this.directServer) {

@@ -82,6 +82,7 @@ import { DesktopSyncRuntime, SYNC_V1_CHANNELS } from '../../src/main/ipc/syncRun
 import { seedTestRealLedger } from '../helpers/testLedgerFixture'
 import { PrivacyNotifier } from '../../src/main/services/notifier'
 import {
+  GILDSTEP_MARKET_CHANNELS,
   createGuardWriteGateBridge,
   registerIpcHandlers,
   type DesktopDialogsLike,
@@ -399,7 +400,11 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
   it('registers EVERY SINGLE channel in IPC_CHANNELS (0 missing) and rejects untrusted senders', async () => {
     const h = track(createHarness())
 
-    const expectedChannels = [...Object.values(IPC_CHANNELS), ...Object.values(SYNC_V1_CHANNELS)]
+    const expectedChannels = [
+      ...Object.values(IPC_CHANNELS),
+      ...Object.values(SYNC_V1_CHANNELS),
+      ...Object.values(GILDSTEP_MARKET_CHANNELS)
+    ]
     for (const ch of expectedChannels) {
       expect(h.handlers.has(ch)).toBe(true)
     }

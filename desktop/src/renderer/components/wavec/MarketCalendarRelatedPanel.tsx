@@ -1,0 +1,400 @@
+import { useMemo, useState } from 'react'
+import { useTranslation } from 'react-i18next'
+import { Calendar, Download, Filter, Sparkles } from 'lucide-react'
+import { Badge, type BadgeTone } from '../common/Badge'
+
+export type MarketCalendarEventKind =
+  | 'earnings'
+  | 'dividend'
+  | 'ex_dividend'
+  | 'macro'
+  | 'holiday'
+  | 'ipo'
+  | 'fund_report'
+
+export interface MarketCalendarEventItem {
+  id: string
+  title: string
+  date: string
+  startTimeUtc?: string
+  endTimeUtc?: string
+  kind: MarketCalendarEventKind
+  market?: string
+  symbol?: string
+  description?: string
+}
+
+export interface FundDisclosureLite {
+  fundCode: string
+  fundName: string
+  holdings: ReadonlyArray<{ symbol: string; name?: string; weightBps: number }>
+}
+
+export interface MarketCalendarRelatedPanelProps {
+  events: readonly MarketCalendarEventItem[]
+  directSymbols: readonly string[]
+  fundDisclosures: readonly FundDisclosureLite[]
+  onExportIcs?: (
+    icsContent: string,
+    exportedEvents: readonly MarketCalendarEventItem[]
+  ) => void
+  initialRelatedOnly?: boolean
+}
+
+function normalizeSymbol(symbol: string): string {
+  const upper = symbol.trim().toUpperCase()
+  const idx = upper.indexOf('.')
+  return idx > 0 ? upper.slice(0, idx) : upper
+}
+
+function escapeIcs(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n/g, '\\n')
+    .replace(/\r/g, '\\n')
+    .replace(/\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+}
+
+function foldLine(line: string): string {
+  if (line.length <= 75) return line
+  const chunks: string[] = []
+  let i = 0
+  while (i < line.length) {
+    const len = i === 0 ? 75 : 74
+    chunks.push((i === 0 ? '' : ' ') + line.slice(i, i + len))
+    i += len
+  }
+  return chunks.join('\r\n')
+}
+
+function buildIcsPayload(events: readonly MarketCalendarEventItem[]): string {
+  const dtStamp = new Date()
+    .toISOString()
+    .replace(/[-:]/g, '')
+    .replace(/\.\d+Z$/, 'Z')
+
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Gildstep//Market Calendar//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH'
+  ]
+
+  for (const ev of events) {
+    const uid = ev.id.replace(/[^A-Za-z0-9._-]/g, '_') || 'event'
+    const compact = ev.date.replace(/[^0-9]/g, '').slice(0, 8) || '20260101'
+    const nextMs = Date.parse(`${ev.date}T00:00:00Z`) + 24 * 60 * 60 * 1000
+    const nextCompact = Number.isFinite(nextMs)
+      ? new Date(nextMs).toISOString().slice(0, 10).replace(/-/g, '')
+      : compact
+
+    lines.push('BEGIN:VEVENT')
+    lines.push(foldLine(`UID:${uid}@gildstep.local`))
+    lines.push(`DTSTAMP:${dtStamp}`)
+    if (ev.startTimeUtc) {
+      const start = ev.startTimeUtc.replace(/[^0-9]/g, '').padEnd(6, '0').slice(0, 6)
+      const end = (ev.endTimeUtc ?? ev.startTimeUtc)
+        .replace(/[^0-9]/g, '')
+        .padEnd(6, '0')
+        .slice(0, 6)
+      lines.push(`DTSTART:${compact}T${start}Z`)
+      lines.push(`DTEND:${compact}T${end}Z`)
+    } else {
+      lines.push(`DTSTART;VALUE=DATE:${compact}`)
+      lines.push(`DTEND;VALUE=DATE:${nextCompact}`)
+    }
+    const prefix = ev.symbol ? `[${ev.symbol}] ` : ''
+    lines.push(foldLine(`SUMMARY:${escapeIcs(prefix + ev.title)}`))
+    if (ev.description) {
+      lines.push(foldLine(`DESCRIPTION:${escapeIcs(ev.description)}`))
+    }
+    lines.push(foldLine(`CATEGORIES:${escapeIcs(ev.kind.toUpperCase())}`))
+    lines.push('END:VEVENT')
+  }
+
+  lines.push('END:VCALENDAR')
+  return lines.join('\r\n') + '\r\n'
+}
+
+function kindTone(kind: MarketCalendarEventKind): BadgeTone {
+  switch (kind) {
+    case 'earnings':
+      return 'accent'
+    case 'dividend':
+    case 'ex_dividend':
+      return 'ok'
+    case 'macro':
+    case 'fund_report':
+      return 'warn'
+    case 'holiday':
+    case 'ipo':
+      return 'neutral'
+  }
+}
+
+export function MarketCalendarRelatedPanel({
+  events,
+  directSymbols,
+  fundDisclosures,
+  onExportIcs,
+  initialRelatedOnly = false
+}: MarketCalendarRelatedPanelProps) {
+  const { t } = useTranslation('v1')
+  const [relatedOnly, setRelatedOnly] = useState(initialRelatedOnly)
+
+  const matchedEvents = useMemo(() => {
+    const directSet = new Set(directSymbols.map(normalizeSymbol))
+    const bySymbol = new Map<
+      string,
+      Array<{ fundCode: string; fundName: string; weightBps: number }>
+    >()
+    for (const fund of fundDisclosures) {
+      for (const h of fund.holdings) {
+        const key = normalizeSymbol(h.symbol)
+        const arr = bySymbol.get(key) ?? []
+        arr.push({
+          fundCode: fund.fundCode,
+          fundName: fund.fundName,
+          weightBps: h.weightBps
+        })
+        bySymbol.set(key, arr)
+      }
+    }
+
+    return [...events]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((event) => {
+        if (!event.symbol) {
+          return {
+            event,
+            isRelated: false,
+            isDirectMatch: false,
+            viaFunds: [] as Array<{ fundCode: string; fundName: string; weightBps: number }>
+          }
+        }
+        const key = normalizeSymbol(event.symbol)
+        const isDirectMatch = directSet.has(key)
+        const viaFunds = [...(bySymbol.get(key) ?? [])].sort(
+          (a, b) => b.weightBps - a.weightBps
+        )
+        return {
+          event,
+          isRelated: isDirectMatch || viaFunds.length > 0,
+          isDirectMatch,
+          viaFunds
+        }
+      })
+  }, [events, directSymbols, fundDisclosures])
+
+  const relatedCount = useMemo(
+    () => matchedEvents.filter((m) => m.isRelated).length,
+    [matchedEvents]
+  )
+
+  const visibleEntries = useMemo(
+    () => (relatedOnly ? matchedEvents.filter((m) => m.isRelated) : matchedEvents),
+    [matchedEvents, relatedOnly]
+  )
+
+  const kindLabel = (kind: MarketCalendarEventKind): string => {
+    switch (kind) {
+      case 'earnings':
+        return t('v1:wavec.calendar.kindEarnings', { defaultValue: 'Earnings' })
+      case 'dividend':
+        return t('v1:wavec.calendar.kindDividend', { defaultValue: 'Dividend' })
+      case 'ex_dividend':
+        return t('v1:wavec.calendar.kindExDividend', { defaultValue: 'Ex-Dividend' })
+      case 'macro':
+        return t('v1:wavec.calendar.kindMacro', { defaultValue: 'Macro' })
+      case 'holiday':
+        return t('v1:wavec.calendar.kindHoliday', { defaultValue: 'Market Holiday' })
+      case 'ipo':
+        return t('v1:wavec.calendar.kindIpo', { defaultValue: 'IPO' })
+      case 'fund_report':
+        return t('v1:wavec.calendar.kindFundReport', { defaultValue: 'Fund Report' })
+    }
+  }
+
+  const handleExportIcs = () => {
+    const exportedEvents = visibleEntries.map((item) => item.event)
+    const icsText = buildIcsPayload(exportedEvents)
+    if (onExportIcs) {
+      onExportIcs(icsText, exportedEvents)
+      return
+    }
+    if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
+      const blob = new Blob([icsText], { type: 'text/calendar;charset=utf-8' })
+      const url = URL.createObjectURL(blob)
+      const anchor = document.createElement('a')
+      anchor.href = url
+      anchor.download = 'gildstep-market-calendar.ics'
+      document.body.appendChild(anchor)
+      anchor.click()
+      document.body.removeChild(anchor)
+      URL.revokeObjectURL(url)
+    }
+  }
+
+  return (
+    <section
+      data-testid="market-calendar-related-panel"
+      className="fv-panel flex flex-col gap-3.5 p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Calendar size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+          <h3
+            className="m-0 text-[14px] font-semibold tracking-[-0.01em]"
+            style={{ color: 'var(--ink-primary)' }}
+          >
+            {t('v1:wavec.calendar.title', { defaultValue: 'Market & Earnings Calendar' })}
+          </h3>
+          <Badge tone="neutral">
+            {t('v1:wavec.calendar.eventCount', {
+              defaultValue: '{{count}} events',
+              count: String(visibleEntries.length)
+            })}
+          </Badge>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="calendar-related-toggle"
+            aria-pressed={relatedOnly}
+            onClick={() => setRelatedOnly((prev) => !prev)}
+            className={`fv-btn !h-7 px-2.5 text-[12px] ${
+              relatedOnly ? 'fv-btn-primary' : ''
+            }`}
+          >
+            <Filter size={13} strokeWidth={1.85} />
+            <span>
+              {t('v1:wavec.calendar.relatedToMeBtn', {
+                defaultValue: 'Related to Me ({{count}})',
+                count: String(relatedCount)
+              })}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            data-testid="calendar-export-ics-btn"
+            disabled={visibleEntries.length === 0}
+            onClick={handleExportIcs}
+            className="fv-btn !h-7 px-2.5 text-[12px]"
+          >
+            <Download size={13} strokeWidth={1.85} />
+            <span>
+              {t('v1:wavec.calendar.exportIcsBtn', { defaultValue: 'Export .ics' })}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {visibleEntries.length === 0 ? (
+        <div
+          className="rounded-[var(--radius-sm)] border px-4 py-6 text-center text-[12.5px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)',
+            color: 'var(--ink-muted)'
+          }}
+        >
+          {relatedOnly
+            ? t('v1:wavec.calendar.emptyRelated', {
+                defaultValue:
+                  'No upcoming calendar events match your direct holdings or fund Top-10 lookthrough.'
+              })
+            : t('v1:wavec.calendar.emptyAll', {
+                defaultValue: 'No upcoming market events scheduled.'
+              })}
+        </div>
+      ) : (
+        <div className="flex flex-col divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+          {visibleEntries.map(({ event, isDirectMatch, viaFunds }) => (
+            <div
+              key={event.id}
+              data-testid={`calendar-event-row-${event.id}`}
+              className="fv-table-row flex flex-wrap items-start justify-between gap-2 py-2.5 px-2"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <div
+                  className="shrink-0 rounded-[var(--radius-xs)] border px-2 py-1 text-center font-mono-num tabular-nums"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-hairline)'
+                  }}
+                >
+                  <div
+                    className="text-[11.5px] font-semibold"
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
+                    {event.date}
+                  </div>
+                  {event.startTimeUtc ? (
+                    <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                      {event.startTimeUtc} UTC
+                    </div>
+                  ) : null}
+                </div>
+
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Badge tone={kindTone(event.kind)}>{kindLabel(event.kind)}</Badge>
+                    {event.symbol ? (
+                      <span
+                        className="font-mono-num text-[12px] font-semibold"
+                        style={{ color: 'var(--ink-primary)' }}
+                      >
+                        {event.symbol}
+                      </span>
+                    ) : null}
+                    <span
+                      className="text-[13px] font-medium"
+                      style={{ color: 'var(--ink-primary)' }}
+                    >
+                      {event.title}
+                    </span>
+                  </div>
+
+                  {event.description ? (
+                    <p
+                      className="mt-1 mb-0 text-[11.5px]"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      {event.description}
+                    </p>
+                  ) : null}
+
+                  {isDirectMatch || viaFunds.length > 0 ? (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                      {isDirectMatch ? (
+                        <Badge tone="accent">
+                          <Sparkles size={10} strokeWidth={1.9} />
+                          <span>
+                            {t('v1:wavec.calendar.chipDirect', { defaultValue: 'Direct' })}
+                          </span>
+                        </Badge>
+                      ) : null}
+                      {viaFunds.map((fund) => (
+                        <Badge key={fund.fundCode} tone="neutral">
+                          {t('v1:wavec.calendar.chipViaFund', {
+                            defaultValue: 'Via Fund: {{fundName}}',
+                            fundName: fund.fundName
+                          })}
+                        </Badge>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}

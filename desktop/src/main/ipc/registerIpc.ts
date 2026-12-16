@@ -147,7 +147,21 @@ import {
 } from '../services/agent/localAgentService'
 import type { PrivacyNotifier } from '../services/notifier'
 import type { BackgroundScheduler } from '../services/scheduler'
-import { isAllowedExplorerPath, resolveExplorerTargetPath } from '../window/desktopShell'
+import {
+  isAllowedExplorerPath,
+  resolveExplorerTargetPath,
+  type TrayPortfolioSummary
+} from '../window/desktopShell'
+import { searchSymbolsUnified } from '../services/quotes/symbolSearchService'
+import { fetchQdiiQuotaBoard } from '../services/quotes/wavecPublicMarketService'
+
+export const GILDSTEP_MARKET_CHANNELS = {
+  QUOTES_SEARCH_SYMBOLS: 'quotes:searchSymbols',
+  QUOTES_SET_ADAPTIVE_POLL: 'quotes:setAdaptivePollIntervalSec',
+  MARKET_FETCH_QDII_QUOTA_BOARD: 'market:fetchQdiiQuotaBoard',
+  MARKET_EXPORT_CALENDAR_ICS: 'market:exportCalendarIcs',
+  WINDOW_UPDATE_TRAY_SUMMARY: 'window:updateTraySummary'
+} as const
 
 export interface IpcRegisterFn {
   <T>(
@@ -253,6 +267,7 @@ export function createWindowEventBroadcaster(
 export interface RegisterIpcDependencies {
   localeService?: LocaleService
   onLocaleChanged?: () => void
+  onUpdateTraySummary?: (summary: TrayPortfolioSummary | null) => void
   ipcMain: IpcMainRegistrarLike
   appVersion: string
   storagePaths: FolioStoragePaths
@@ -280,7 +295,9 @@ export interface RegisterIpcDependencies {
   redactedWebhookService?: RedactedWebhookService
   safeStorage?: SafeStorageLike | null
   notifier: PrivacyNotifier
-  scheduler?: Pick<BackgroundScheduler, 'pause' | 'resume' | 'updateQuoteInterval'>
+  scheduler?: Pick<BackgroundScheduler, 'pause' | 'resume' | 'updateQuoteInterval'> & {
+    updateQuoteIntervalSeconds?: (seconds: number) => void
+  }
   dialogs: DesktopDialogsLike
   windowControls: WindowControlsLike
   openPathInOsExplorer: (dirPath: string) => Promise<string>
@@ -532,6 +549,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     openPathInOsExplorer,
     openExternalUrl,
     broadcaster,
+    onUpdateTraySummary,
     onSafeLog
   } = deps
   const nowProvider = deps.nowProvider ?? (() => new Date())
@@ -684,6 +702,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     clearPortfolioCsvPreviewTokens()
     brokerSyncService.invalidatePreviews()
     invalidateExtraPreviews()
+    syncRuntime.notifyLocalLedgerMutated()
   }
 
   const assertNotFutureActualDate = (isoDate: string, fieldLabel: string): void => {
@@ -909,6 +928,33 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       getLedgerGeneration: () => guard.getLedgerGeneration()
     })
     repositories.portfolio.agentResearch.setMarketCache(marketCacheDb)
+    // P0-17 / A20: Wire normal-UI PortfolioRepository writes directly into signed sync outbox,
+    // and invalidate read cache + notify renderer immediately when remote peer operations materialize.
+    try {
+      const syncBundle = syncRuntime.getBundle()
+      if (syncBundle?.outboxWriter) {
+        repositories.portfolio.setSyncOutboxWriter(syncBundle.outboxWriter)
+      }
+      syncRuntime.setOnStateMaterialized(() => {
+        repositories?.portfolio.invalidateReadCache()
+        ledgerMutationRevision += 1
+        clearPortfolioCsvPreviewTokens()
+        brokerSyncService.invalidatePreviews()
+        invalidateExtraPreviews()
+        broadcaster.sendQuotesUpdated({
+          refreshedAt: nowProvider().toISOString(),
+          updatedCount: 0,
+          failedCount: 0,
+          fxUpdatedCount: 0,
+          offlineMode: false,
+          proxyMode: 'system',
+          errors: [],
+          ledgerGeneration: guard.getLedgerGeneration()
+        })
+      })
+    } catch {
+      onSafeLog?.('sync_outbox_attach_deferred', 'WARN')
+    }
     return repositories
   }
 
@@ -2276,6 +2322,86 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       }
     }
   )
+
+  // -------------------------------------------------------------------------
+  // 4b. Wave A/B/C Symbol Search, Market Calendar .ics, Adaptive Poll & Tray Summary
+  // -------------------------------------------------------------------------
+
+  register(GILDSTEP_MARKET_CHANNELS.QUOTES_SEARCH_SYMBOLS, { allowStaleContext: true }, async (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      query?: unknown
+      allowOnline?: unknown
+      limit?: unknown
+    }
+    const query = typeof body.query === 'string' ? body.query.slice(0, 80) : ''
+    const allowOnline = Boolean(body.allowOnline) && !proxyOutageBlocked
+    const limit = typeof body.limit === 'number' && Number.isFinite(body.limit) ? body.limit : 16
+    const localAssets = repositories ? repositories.portfolio.listAssets({ includeArchived: false }) : []
+    return searchSymbolsUnified({
+      query,
+      localAssets,
+      allowOnline,
+      limit
+    })
+  })
+
+  register(GILDSTEP_MARKET_CHANNELS.QUOTES_SET_ADAPTIVE_POLL, { allowStaleContext: true }, (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      intervalSec?: unknown
+    }
+    const raw = typeof body.intervalSec === 'number' && Number.isFinite(body.intervalSec) ? body.intervalSec : 30
+    const normalized = Math.max(15, Math.min(3600, Math.floor(raw)))
+    scheduler?.updateQuoteIntervalSeconds?.(normalized)
+    return { intervalSec: normalized }
+  })
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_QDII_QUOTA_BOARD, { allowStaleContext: true }, async () => {
+    if (proxyOutageBlocked) {
+      return fetchQdiiQuotaBoard({
+        fetcher: () => Promise.reject(new Error('OFFLINE_PROXY_BLOCKED'))
+      })
+    }
+    return fetchQdiiQuotaBoard()
+  })
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_EXPORT_CALENDAR_ICS, {}, async (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      filename?: unknown
+      icsContent?: unknown
+    }
+    const icsContent = typeof body.icsContent === 'string' ? body.icsContent : ''
+    if (!icsContent.includes('BEGIN:VCALENDAR')) {
+      throw new GuardIpcError('VALIDATION_ERROR', 'Invalid RFC 5545 calendar content')
+    }
+    const defaultName =
+      typeof body.filename === 'string' && /^[a-zA-Z0-9._-]+\.ics$/.test(body.filename)
+        ? body.filename
+        : 'gildstep-market-calendar.ics'
+    const saveRes = await dialogs.showSaveDialog({
+      title: 'Export Market Calendar (.ics)',
+      defaultPath: defaultName,
+      filters: [{ name: 'iCalendar', extensions: ['ics'] }]
+    })
+    if (saveRes.canceled || !saveRes.filePath) {
+      return { savedPath: null }
+    }
+    writeTextFileAtomically(saveRes.filePath, icsContent)
+    return { savedPath: saveRes.filePath }
+  })
+
+  register(GILDSTEP_MARKET_CHANNELS.WINDOW_UPDATE_TRAY_SUMMARY, { allowStaleContext: true }, (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      totalText?: unknown
+      todayPnlText?: unknown
+      privacyBlur?: unknown
+    }
+    onUpdateTraySummary?.({
+      totalText: typeof body.totalText === 'string' ? body.totalText : '',
+      todayPnlText: typeof body.todayPnlText === 'string' ? body.todayPnlText : '',
+      privacyBlur: Boolean(body.privacyBlur) || guard.isPrivacyBlurred()
+    })
+    return { updated: true }
+  })
 
   return {
     channels: registeredChannels,

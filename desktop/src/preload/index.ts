@@ -547,7 +547,28 @@ export function createGildstepSyncApi(ipc: IpcRendererLike) {
   }
 }
 
+export function createGildstepMarketApi(ipc: IpcRendererLike) {
+  const invoke = <T>(channel: string, payload?: unknown): Promise<IpcResult<T>> =>
+    ipc.invoke(channel, payload) as Promise<IpcResult<T>>
+
+  return {
+    searchSymbols: (input: { query: string; allowOnline?: boolean; limit?: number }) =>
+      invoke<unknown>('quotes:searchSymbols', input),
+    fetchQdiiQuotaBoard: () => invoke<unknown>('market:fetchQdiiQuotaBoard'),
+    exportCalendarIcs: (input: { filename?: string; icsContent: string }) =>
+      invoke<{ savedPath: string | null }>('market:exportCalendarIcs', input),
+    setAdaptivePollIntervalSec: (input: { intervalSec: number }) =>
+      invoke<{ intervalSec: number }>('quotes:setAdaptivePollIntervalSec', input),
+    updateTraySummary: (input: {
+      totalText: string
+      todayPnlText: string
+      privacyBlur: boolean
+    }) => invoke<{ updated: boolean }>('window:updateTraySummary', input)
+  }
+}
+
 if (typeof contextBridge?.exposeInMainWorld === 'function') {
   contextBridge.exposeInMainWorld('folioApi', createFolioApi(ipcRenderer))
   contextBridge.exposeInMainWorld('gildstepSync', createGildstepSyncApi(ipcRenderer))
+  contextBridge.exposeInMainWorld('gildstepMarket', createGildstepMarketApi(ipcRenderer))
 }

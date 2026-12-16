@@ -15,11 +15,18 @@ import {
 import {
   fromFxMicros,
   fromMinorUnits,
-  fromScaledPrice,
   fromScaledQty
 } from '../../../shared/engine/money'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import type { SyncOutboxWriter } from '../../services/sync/SyncContracts'
+import {
+  emitSyncedAccountArchiveOp,
+  emitSyncedAccountOp,
+  emitSyncedAssetOp,
+  emitSyncedReversalOps,
+  emitSyncedSplitOp,
+  emitSyncedWritePlan
+} from '../../services/sync/SyncOutboxEmitter'
 import {
   queryBenchmarkPointsMapForRegime,
   queryBenchmarkPulse
@@ -387,175 +394,17 @@ export class PortfolioRepository {
     linkCashAccount?: boolean
   }): void {
     if (!this.syncOutboxWriter) return
-    const { plan, sourceAccount, targetAccount = null, asset = null } = ctx
-
-    for (const ev of plan.events) {
-      const posForEvent = plan.positionEntries.filter((p) => p.eventId === ev.id)
-      const cashForEvent = plan.cashEntries.filter((c) => c.eventId === ev.id)
-
-      // Atomic two-leg cash TRANSFER_INTERNAL -> emit 2 signed batchId legs matching Android wire schema
-      if (ev.eventType === 'TRANSFER_INTERNAL' && posForEvent.length === 0 && cashForEvent.length === 2) {
-        const outLeg = cashForEvent.find((c) => c.amountDeltaMinor < 0) ?? cashForEvent[0]
-        const inLeg = cashForEvent.find((c) => c.amountDeltaMinor > 0) ?? cashForEvent[1]
-        const batchId = ev.transferPairId ?? this.idGenerator()
-        const outAbs = Math.abs(outLeg.amountDeltaMinor)
-        const inAbs = Math.abs(inLeg.amountDeltaMinor)
-        const outGrossStr = `-${fromMinorUnits(outAbs, outLeg.currency)}`
-        const inGrossStr = fromMinorUnits(inAbs, inLeg.currency)
-
-        const outOp = this.syncOutboxWriter.emitOperation({
-          businessDate: ev.eventDate,
-          opType: 'TRANSFER_INTERNAL',
-          entityType: 'ledger_event',
-          entityId: `${ev.id}:out`,
-          batchId,
-          batchSize: 2,
-          batchIndex: 0,
-          intradaySequence: ev.seqInDay,
-          payload: {
-            leg: 'outgoing',
-            transferDirection: 'out',
-            direction: 'out',
-            accountId: outLeg.accountId,
-            counterpartyAccountId: inLeg.accountId,
-            currency: outLeg.currency,
-            grossAmount: outGrossStr,
-            amount: outGrossStr,
-            txFxRate: fromFxMicros(outLeg.txFxRateMicros),
-            note: ev.note
-          }
-        })
-
-        this.syncOutboxWriter.emitOperation({
-          businessDate: ev.eventDate,
-          opType: 'TRANSFER_INTERNAL',
-          entityType: 'ledger_event',
-          entityId: `${ev.id}:in`,
-          batchId,
-          batchSize: 2,
-          batchIndex: 1,
-          intradaySequence: ev.seqInDay,
-          payload: {
-            leg: 'incoming',
-            transferDirection: 'in',
-            direction: 'in',
-            accountId: inLeg.accountId,
-            counterpartyAccountId: outLeg.accountId,
-            currency: inLeg.currency,
-            grossAmount: inGrossStr,
-            amount: inGrossStr,
-            txFxRate: fromFxMicros(inLeg.txFxRateMicros),
-            note: ev.note
-          }
-        })
-
-        this.engine.run(
-          `UPDATE ledger_events
-           SET source_operation_id = ?, operation_hash = ?, batch_id = ?
-           WHERE id = ?`,
-          outOp.operationId,
-          outOp.operationHash,
-          batchId,
-          ev.id
-        )
-        continue
-      }
-
-      const primaryPos = posForEvent[0] ?? null
-      const primaryCash = cashForEvent[0] ?? null
-      const resolvedAsset =
-        primaryPos && asset && primaryPos.assetId === asset.id
-          ? asset
-          : primaryPos
-            ? this.getAssetById(primaryPos.assetId)
-            : asset
-      const resolvedAccount =
-        primaryPos && primaryPos.accountId !== sourceAccount.id
-          ? (this.getAccountById(primaryPos.accountId) ?? sourceAccount)
-          : primaryCash && primaryCash.accountId !== sourceAccount.id
-            ? (this.getAccountById(primaryCash.accountId) ?? sourceAccount)
-            : sourceAccount
-
-      const payload: Record<string, unknown> = {
-        accountId: resolvedAccount.id,
-        accountName: resolvedAccount.name,
-        note: ev.note
-      }
-
-      if (primaryPos) {
-        const currency = primaryPos.currency
-        const qtyStr =
-          ev.eventType === 'CALIBRATION'
-            ? fromScaledQty(primaryPos.quantityDeltaScaled, true)
-            : fromScaledQty(Math.abs(primaryPos.quantityDeltaScaled), true)
-        payload.currency = currency
-        payload.quantity = qtyStr
-        payload.unitPrice = fromScaledPrice(primaryPos.unitPriceScaled, 2)
-        payload.grossAmount = fromMinorUnits(Math.abs(primaryPos.grossAmountMinor), currency)
-        payload.fee = fromMinorUnits(primaryPos.feeMinor, currency)
-        payload.tax = fromMinorUnits(primaryPos.taxMinor, currency)
-        payload.txFxRate = fromFxMicros(primaryPos.txFxRateMicros)
-        const hasCashSettlement = cashForEvent.length > 0
-        payload.linkCashAccount = hasCashSettlement
-        payload.settleCashAutomatically = hasCashSettlement
-        if (primaryPos.splitRatioMicros != null && primaryPos.splitRatioMicros > 0) {
-          payload.splitRatio = fromFxMicros(primaryPos.splitRatioMicros)
-          payload.splitRatioMicros = primaryPos.splitRatioMicros
-        }
-        if (resolvedAsset) {
-          const norm = normalizeInstrumentIdentity({
-            symbol: resolvedAsset.symbol,
-            market: resolvedAsset.market,
-            currency: resolvedAsset.currency
-          })
-          payload.assetId = resolvedAsset.id
-          payload.instrumentId = resolvedAsset.instrumentId ?? norm.identityKey
-          payload.instrumentIdentityKey = norm.identityKey
-          payload.symbol = resolvedAsset.symbol
-          payload.market = resolvedAsset.market
-          payload.assetName = resolvedAsset.name
-          payload.assetClass = resolvedAsset.assetClass
-        }
-      } else if (primaryCash) {
-        const absAmt = Math.abs(primaryCash.amountDeltaMinor)
-        const amtStr = fromMinorUnits(absAmt, primaryCash.currency)
-        payload.currency = primaryCash.currency
-        payload.grossAmount = amtStr
-        payload.amount = amtStr
-        payload.txFxRate = fromFxMicros(primaryCash.txFxRateMicros)
-        payload.linkCashAccount = true
-        payload.settleCashAutomatically = true
-      }
-
-      if (targetAccount && ev.eventType === 'TRANSFER_INTERNAL') {
-        payload.counterpartyAccountId = targetAccount.id
-      }
-      if (ev.transferPairId && ev.eventType === 'FUND_SUBSCRIBE_CONFIRM') {
-        payload.pendingEventId = ev.transferPairId
-      }
-      if (ev.institutionCode) payload.institutionCode = ev.institutionCode
-      if (ev.externalAccountRef) payload.externalAccountRef = ev.externalAccountRef
-      if (ev.externalTxId) {
-        payload.externalTxId = ev.externalTxId
-        payload.brokerOrderId = ev.externalTxId
-      }
-
-      const op = this.syncOutboxWriter.emitOperation({
-        businessDate: ev.eventDate,
-        opType: ev.eventType,
-        entityType: 'ledger_event',
-        entityId: ev.id,
-        intradaySequence: ev.seqInDay,
-        payload
-      })
-
-      this.engine.run(
-        `UPDATE ledger_events SET source_operation_id = ?, operation_hash = ? WHERE id = ?`,
-        op.operationId,
-        op.operationHash,
-        ev.id
-      )
-    }
+    emitSyncedWritePlan({
+      writer: this.syncOutboxWriter,
+      engine: this.engine,
+      idGenerator: this.idGenerator,
+      getAccountById: (id) => this.getAccountById(id),
+      getAssetById: (id) => this.getAssetById(id),
+      plan: ctx.plan,
+      sourceAccount: ctx.sourceAccount,
+      targetAccount: ctx.targetAccount,
+      asset: ctx.asset
+    })
   }
 
   private getCurrentLedgerGeneration(): number {
@@ -867,74 +716,15 @@ export class PortfolioRepository {
         })
       },
       onSplitApplied: ({ input, result, asset }) => {
-        if (!this.syncOutboxWriter) return
-        const norm = normalizeInstrumentIdentity({
-          symbol: asset.symbol,
-          market: asset.market,
-          currency: asset.currency
-        })
-        const op = this.syncOutboxWriter.emitOperation({
-          businessDate: input.eventDate,
-          opType: 'SPLIT',
-          entityType: 'ledger_event',
-          entityId: result.eventId,
-          payload: {
-            accountId: asset.accountId,
-            assetId: asset.id,
-            instrumentId: asset.instrumentId ?? norm.identityKey,
-            instrumentIdentityKey: norm.identityKey,
-            symbol: asset.symbol,
-            market: asset.market,
-            assetName: asset.name,
-            currency: asset.currency,
-            ratioNumerator: String(input.ratioNumerator),
-            ratioDenominator: String(input.ratioDenominator),
-            splitRatio: fromFxMicros(result.splitRatioMicros),
-            splitRatioMicros: result.splitRatioMicros,
-            note: input.note ?? null
-          }
-        })
-        this.engine.run(
-          `UPDATE ledger_events SET source_operation_id = ?, operation_hash = ? WHERE id = ?`,
-          op.operationId,
-          op.operationHash,
-          result.eventId
-        )
+        if (this.syncOutboxWriter) emitSyncedSplitOp(this.syncOutboxWriter, this.engine, input, result, asset)
       },
       onPendingFundConfirmed: ({ plan, asset }) => {
-        if (!this.syncOutboxWriter) return
         const acc = asset ? this.getAccountById(asset.accountId) : null
-        if (!acc) return
-        this.emitSyncedWritePlanInternal({
-          plan,
-          sourceAccount: acc,
-          asset
-        })
+        if (acc) this.emitSyncedWritePlanInternal({ plan, sourceAccount: acc, asset })
       },
       onEventsReversed: ({ reversedEvents, reversalPlans, note }) => {
-        if (!this.syncOutboxWriter) return
-        for (let i = 0; i < reversedEvents.length; i += 1) {
-          const orig = reversedEvents[i]
-          const revEv = reversalPlans[i]?.events[0]
-          if (!revEv) continue
-          const op = this.syncOutboxWriter.emitOperation({
-            businessDate: revEv.eventDate,
-            opType: 'REVERSAL',
-            entityType: 'ledger_event',
-            entityId: revEv.id,
-            payload: {
-              reversesEventId: orig.event.id,
-              reversesEntityId: orig.event.id,
-              reason: note ?? 'Reversed',
-              note: note ?? null
-            }
-          })
-          this.engine.run(
-            `UPDATE ledger_events SET source_operation_id = ?, operation_hash = ? WHERE id = ?`,
-            op.operationId,
-            op.operationHash,
-            revEv.id
-          )
+        if (this.syncOutboxWriter) {
+          emitSyncedReversalOps(this.syncOutboxWriter, this.engine, reversedEvents, reversalPlans, note)
         }
       }
     }
@@ -973,61 +763,8 @@ export class PortfolioRepository {
       syncSplitDeltasForAssets: (assetIds) => this.syncSplitDeltasForAssets(assetIds),
       markSnapshotsDirtyFrom: (fromDate) => this.markSnapshotsDirtyFrom(fromDate),
       bumpDbLedgerGeneration: () => this.bumpDbLedgerGeneration(),
-      autoCreateAccountForImport: (accInput) => {
-        const defaultGroup =
-          this.engine.get<{ id: string }>(
-            "SELECT id FROM portfolio_groups WHERE scope = 'investment' ORDER BY is_default DESC, sort_order ASC LIMIT 1"
-          ) ??
-          this.engine.get<{ id: string }>(
-            'SELECT id FROM portfolio_groups ORDER BY is_default DESC, sort_order ASC LIMIT 1'
-          )
-        const groupId = defaultGroup?.id ?? 'grp-investment'
-        return this.upsertAccount({
-          id: accInput.id,
-          name: accInput.name,
-          institution: accInput.institution,
-          accountType: accInput.accountType,
-          defaultCurrency: accInput.defaultCurrency,
-          defaultTrackingMode: 'transactions_full',
-          isLiquidCash:
-            accInput.accountType === 'bank' ||
-            accInput.accountType === 'broker' ||
-            accInput.accountType === 'cash_wallet',
-          includeInInvestment: accInput.accountType !== 'credit_card',
-          groupId
-        })
-      },
-      autoCreateAssetForImport: (assetInput) => {
-        const priceUnit: PriceUnit =
-          assetInput.market === 'GOLD_CN'
-            ? 'gram'
-            : assetInput.market === 'GOLD_INTL'
-              ? 'oz'
-              : assetInput.market === 'CN_OTC_FUND' || assetInput.assetClass === 'mutual_fund'
-                ? 'unit_nav'
-                : assetInput.market === 'CRYPTO'
-                  ? 'coin'
-                  : assetInput.market === 'CASH_FI'
-                    ? 'fiat'
-                    : 'share'
-        const acc = this.getAccountById(assetInput.accountId)
-        const includeInInv = isNonInvestmentAssetClass(assetInput.assetClass)
-          ? false
-          : (acc?.includeInInvestment ?? true)
-        return this.upsertAsset({
-          symbol: assetInput.symbol,
-          market: assetInput.market,
-          assetClass: assetInput.assetClass,
-          name: assetInput.name,
-          currency: assetInput.currency,
-          priceUnit,
-          quoteMode: 'auto',
-          trackingMode: assetInput.trackingMode,
-          includeInInvestment: includeInInv,
-          accountId: assetInput.accountId,
-          groupId: acc?.groupId ?? null
-        })
-      },
+      upsertAccountForImport: (accInput) => this.upsertAccount(accInput),
+      upsertAssetForImport: (assetInput) => this.upsertAsset(assetInput),
       onImportedPlanCommitted: ({ plan, sourceAccount, asset, linkCashAccount }) => {
         this.emitSyncedWritePlanInternal({
           plan,
@@ -1359,26 +1096,7 @@ export class PortfolioRepository {
             existing.id
           )!
         )
-        if (this.syncOutboxWriter) {
-          this.syncOutboxWriter.emitOperation({
-            businessDate: this.getTodayIso(),
-            opType: 'ACCOUNT_UPDATE',
-            entityType: 'account',
-            entityId: updatedAcc.id,
-            payload: {
-              accountId: updatedAcc.id,
-              name: updatedAcc.name,
-              institution: updatedAcc.institution,
-              accountType: updatedAcc.accountType,
-              defaultCurrency: updatedAcc.defaultCurrency,
-              defaultTrackingMode: updatedAcc.defaultTrackingMode,
-              isLiquidCash: updatedAcc.isLiquidCash,
-              includeInInvestment: updatedAcc.includeInInvestment,
-              archived: updatedAcc.archived,
-              notes: updatedAcc.notes
-            }
-          })
-        }
+        if (this.syncOutboxWriter) emitSyncedAccountOp(this.syncOutboxWriter, this.getTodayIso(), updatedAcc, true)
         return updatedAcc
       }
 
@@ -1405,26 +1123,7 @@ export class PortfolioRepository {
           id
         )!
       )
-      if (this.syncOutboxWriter) {
-        this.syncOutboxWriter.emitOperation({
-          businessDate: this.getTodayIso(),
-          opType: 'ACCOUNT_CREATE',
-          entityType: 'account',
-          entityId: createdAcc.id,
-          payload: {
-            accountId: createdAcc.id,
-            name: createdAcc.name,
-            institution: createdAcc.institution,
-            accountType: createdAcc.accountType,
-            defaultCurrency: createdAcc.defaultCurrency,
-            defaultTrackingMode: createdAcc.defaultTrackingMode,
-            isLiquidCash: createdAcc.isLiquidCash,
-            includeInInvestment: createdAcc.includeInInvestment,
-            archived: false,
-            notes: createdAcc.notes
-          }
-        })
-      }
+      if (this.syncOutboxWriter) emitSyncedAccountOp(this.syncOutboxWriter, this.getTodayIso(), createdAcc, false)
       return createdAcc
     })
   }
@@ -1442,19 +1141,7 @@ export class PortfolioRepository {
           id
         )!
       )
-      if (this.syncOutboxWriter) {
-        this.syncOutboxWriter.emitOperation({
-          businessDate: this.getTodayIso(),
-          opType: archived ? 'ACCOUNT_ARCHIVE' : 'ACCOUNT_UPDATE',
-          entityType: 'account',
-          entityId: updated.id,
-          payload: {
-            accountId: updated.id,
-            name: updated.name,
-            archived: updated.archived
-          }
-        })
-      }
+      if (this.syncOutboxWriter) emitSyncedAccountArchiveOp(this.syncOutboxWriter, this.getTodayIso(), updated, archived)
       return updated
     })
   }
@@ -1564,34 +1251,7 @@ export class PortfolioRepository {
         const updatedAsset = mapAssetRow(
           this.engine.get<AssetRow>('SELECT * FROM assets WHERE id = ?', existing.id)!
         )
-        if (this.syncOutboxWriter) {
-          const norm = normalizeInstrumentIdentity({
-            symbol: updatedAsset.symbol,
-            market: updatedAsset.market,
-            currency: updatedAsset.currency
-          })
-          this.syncOutboxWriter.emitOperation({
-            businessDate: this.getTodayIso(),
-            opType: 'ASSET_UPSERT',
-            entityType: 'asset',
-            entityId: updatedAsset.id,
-            payload: {
-              accountId: updatedAsset.accountId,
-              assetId: updatedAsset.id,
-              instrumentId: updatedAsset.instrumentId ?? norm.identityKey,
-              instrumentIdentityKey: norm.identityKey,
-              symbol: updatedAsset.symbol,
-              market: updatedAsset.market,
-              assetClass: updatedAsset.assetClass,
-              assetName: updatedAsset.name,
-              name: updatedAsset.name,
-              currency: updatedAsset.currency,
-              priceUnit: updatedAsset.priceUnit,
-              trackingMode: updatedAsset.trackingMode,
-              includeInInvestment: updatedAsset.includeInInvestment
-            }
-          })
-        }
+        if (this.syncOutboxWriter) emitSyncedAssetOp(this.syncOutboxWriter, this.getTodayIso(), updatedAsset)
         return updatedAsset
       }
 
@@ -1632,34 +1292,7 @@ export class PortfolioRepository {
       const createdAsset = mapAssetRow(
         this.engine.get<AssetRow>('SELECT * FROM assets WHERE id = ?', id)!
       )
-      if (this.syncOutboxWriter) {
-        const norm = normalizeInstrumentIdentity({
-          symbol: createdAsset.symbol,
-          market: createdAsset.market,
-          currency: createdAsset.currency
-        })
-        this.syncOutboxWriter.emitOperation({
-          businessDate: this.getTodayIso(),
-          opType: 'ASSET_UPSERT',
-          entityType: 'asset',
-          entityId: createdAsset.id,
-          payload: {
-            accountId: createdAsset.accountId,
-            assetId: createdAsset.id,
-            instrumentId: createdAsset.instrumentId ?? norm.identityKey,
-            instrumentIdentityKey: norm.identityKey,
-            symbol: createdAsset.symbol,
-            market: createdAsset.market,
-            assetClass: createdAsset.assetClass,
-            assetName: createdAsset.name,
-            name: createdAsset.name,
-            currency: createdAsset.currency,
-            priceUnit: createdAsset.priceUnit,
-            trackingMode: createdAsset.trackingMode,
-            includeInInvestment: createdAsset.includeInInvestment
-          }
-        })
-      }
+      if (this.syncOutboxWriter) emitSyncedAssetOp(this.syncOutboxWriter, this.getTodayIso(), createdAsset)
       return createdAsset
     })
   }

@@ -14,10 +14,17 @@ import type {
   ImportRuleRecord,
   LedgerEventRecord,
   Market,
+  PriceUnit,
   RepaymentPaymentRecord,
   UpdateImportRuleInput
 } from '../../../shared/types/domain'
-import type { CsvCommitImportInput, RecordTradeInput } from '../../../shared/types/ipc'
+import { isNonInvestmentAssetClass } from '../../../shared/types/domain'
+import type {
+  CsvCommitImportInput,
+  RecordTradeInput,
+  UpsertAccountInput,
+  UpsertAssetInput
+} from '../../../shared/types/ipc'
 import { FX_SCALE } from '../../../shared/engine/money'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import {
@@ -63,23 +70,9 @@ export interface PortfolioImportDeps {
   syncSplitDeltasForAssets: (assetIds: Iterable<string>) => void
   markSnapshotsDirtyFrom: (fromDate: string) => void
   bumpDbLedgerGeneration: () => number
-  /** A12 / P0-07: Optional atomic entity creators invoked inside the SAME CSV import transaction. */
-  autoCreateAccountForImport?: (input: {
-    id: string
-    name: string
-    institution: string
-    accountType: AccountType
-    defaultCurrency: CurrencyCode
-  }) => AccountRecord
-  autoCreateAssetForImport?: (input: {
-    accountId: string
-    symbol: string
-    market: Market
-    assetClass: AssetClass
-    name: string
-    currency: CurrencyCode
-    trackingMode: 'ledger' | 'calibration'
-  }) => AssetRecord
+  /** A12 / P0-07: Optional entity upserters invoked inside the SAME CSV import transaction. */
+  upsertAccountForImport?: (input: UpsertAccountInput) => AccountRecord
+  upsertAssetForImport?: (input: UpsertAssetInput) => AssetRecord
   /** A20 / P0-17: Optional atomic sync emission hook per imported plan inside the SAME SQLite tx. */
   onImportedPlanCommitted?: (ctx: {
     plan: LedgerWritePlan
@@ -367,13 +360,26 @@ export function commitCsvImportHelper(
 
         let sourceAccount = accountsById.get(row.accountId)
         if (!sourceAccount) {
-          if (autoCreate && deps.autoCreateAccountForImport) {
-            sourceAccount = deps.autoCreateAccountForImport({
+          if (autoCreate && deps.upsertAccountForImport) {
+            const defaultGroup =
+              deps.engine.get<{ id: string }>(
+                "SELECT id FROM portfolio_groups WHERE scope = 'investment' ORDER BY is_default DESC, sort_order ASC LIMIT 1"
+              ) ??
+              deps.engine.get<{ id: string }>(
+                'SELECT id FROM portfolio_groups ORDER BY is_default DESC, sort_order ASC LIMIT 1'
+              )
+            const accType: AccountType = row.accountType ?? 'broker'
+            sourceAccount = deps.upsertAccountForImport({
               id: row.accountId,
               name: row.accountName?.trim() || row.accountId,
               institution: row.institutionCode?.trim() || 'Imported',
-              accountType: row.accountType ?? 'broker',
-              defaultCurrency: row.currency
+              accountType: accType,
+              defaultCurrency: row.currency,
+              defaultTrackingMode: 'transactions_full',
+              isLiquidCash:
+                accType === 'bank' || accType === 'broker' || accType === 'cash_wallet',
+              includeInInvestment: accType !== 'credit_card',
+              groupId: defaultGroup?.id ?? 'grp-investment'
             })
             accountsById.set(sourceAccount.id, sourceAccount)
             data.accounts.push(sourceAccount)
@@ -592,21 +598,40 @@ export function commitCsvImportHelper(
             `${row.accountId}::${row.symbol.trim().toUpperCase()}`
           )
           if (!foundAsset) {
-            if (autoCreate && deps.autoCreateAssetForImport && row.symbol.trim().length > 0) {
+            if (autoCreate && deps.upsertAssetForImport && row.symbol.trim().length > 0) {
               const inferred = inferMarketAndClass(
                 row.symbol.trim(),
                 row.currency,
                 row.market,
                 row.assetClass
               )
-              foundAsset = deps.autoCreateAssetForImport({
-                accountId: sourceAccount.id,
+              const priceUnit: PriceUnit =
+                inferred.market === 'GOLD_CN'
+                  ? 'gram'
+                  : inferred.market === 'GOLD_INTL'
+                    ? 'oz'
+                    : inferred.market === 'CN_OTC_FUND' || inferred.assetClass === 'mutual_fund'
+                      ? 'unit_nav'
+                      : inferred.market === 'CRYPTO'
+                        ? 'coin'
+                        : inferred.market === 'CASH_FI'
+                          ? 'fiat'
+                          : 'share'
+              const includeInInv = isNonInvestmentAssetClass(inferred.assetClass)
+                ? false
+                : sourceAccount.includeInInvestment
+              foundAsset = deps.upsertAssetForImport({
                 symbol: row.symbol.trim(),
                 market: inferred.market,
                 assetClass: inferred.assetClass,
                 name: row.assetName?.trim() || row.symbol.trim(),
                 currency: row.currency,
-                trackingMode: 'ledger'
+                priceUnit,
+                quoteMode: 'auto',
+                trackingMode: 'ledger',
+                includeInInvestment: includeInInv,
+                accountId: sourceAccount.id,
+                groupId: sourceAccount.groupId
               })
               assetsByAccountAndSymbol.set(
                 `${sourceAccount.id}::${foundAsset.symbol.trim().toUpperCase()}`,

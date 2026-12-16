@@ -35,11 +35,11 @@
 
 | Area | Highlights |
 | :--- | :--- |
-| **Zero-Demo Cold Start** | Fresh installs start cleanly with a 3-step self-guided setup (language, base currency, color convention, theme, valuation timezone, and optional first holding/trade with inline account creation). |
-| **Unified Fixed-Scale Financial Kernel** | Deterministic `BigInt` / `BigInteger` (`Half-Even`) accounting across Windows TypeScript and Android Kotlin (`QTY_SCALE=1e8`, `PRICE_SCALE=1e6`, `FX_SCALE=1e6`, 0-decimal `JPY`/`KRW`, canonical 8-field `InstrumentIdentity`, clock-free intraday total ordering). |
-| **Everyday-First Windows Desktop** | Clean 5-item primary navigation (**Overview · Holdings · Ledger · Returns · Plan**), `Ctrl+K` Chinese/Pinyin asset search, `+ Record`, 1-click `P` Privacy Blur, plain-language Return Attribution Waterfall, 11-item Data Health Center, and collapsible **Pro Mode** (off by default: Rebalance Lab, 22 quant strategies, multi-model AI research, broker APIs, 46-tool local MCP, isolated paper sandbox). |
-| **Standalone Offline-First Android App** | Independent `SQLiteOpenHelper` WAL ledger (`gildstep_ledger.db`) and rebuildable market cache (`gildstep_market_cache.db`), 15 independent local calculations, 5-tab labeled bottom nav (**Overview · Holdings · ＋ · Ledger · Returns**), bundled zero-GMS offline Chinese/English OCR (verified 16 KB ELF page alignment), full broker CSV presets, Fail-Closed biometric + mandatory PIN lock, `FLAG_SECURE`, and zero-plaintext Glance widgets. |
-| **Peer-to-Peer Encrypted Sync (`Operation Log v1`)** | End-to-end encrypted (`scrypt` + HKDF-SHA256 + `AES-256-GCM`) `.gsop` (`GSOP1`) and `.gsbackup` (`GSBACKUP`) envelopes, 5-state sync cursors, 14-case bucket-scoped conflict engine, atomic `batchId` transfers, passphrase-authorized `keyEpoch` rotation & device revocation, across **Tailscale** (Serve HTTPS / Direct IP), **Google Drive** (`drive.appdata` / opt-in `drive.file`), **LAN**, **HTTPS WebDAV**, and **SAF Folder**. |
+| **Zero-Demo Cold Start & Calm Defaults** | Fresh installs start cleanly with a 3-step self-guided setup (language, base currency, color convention, 5 curated themes, `Asia/Shanghai` default timezone for `zh-CN`, and optional first opening holding/trade with inline account creation), displaying real unmasked numbers by default with instant 1-click Privacy Mask. |
+| **Unified Fixed-Scale Financial Kernel** | Deterministic `BigInt` / `BigInteger` (`Half-Even`) accounting across Windows TypeScript and Android Kotlin (`QTY_SCALE=1e8`, `PRICE_SCALE=1e6`, `FX_SCALE=1e6`, 0-decimal `JPY`/`KRW`, canonical 8-field `InstrumentIdentity` with `920xxx -> BJ`, clock-free intraday total ordering, atomic `as_of_date` overlap calibration, and zero phantom loss on missing quotes). |
+| **Everyday-First Windows Desktop** | Expanded labeled 5-item primary navigation (**Overview · Holdings · Ledger · Returns · Plan**), slim 44px TitleBar, live `<50ms` local + debounced online symbol/fund search, `+ Record`, isolated multi-session QDII reference estimates, QDII quota board, fund Top-10 QoQ look-through & overlap matrix, Market Calendar (`.ics`), DCA historical backtest, 11-item Data Health Center, and collapsible **Pro Mode** (off by default). |
+| **Standalone Offline-First Android App** | Independent `SQLiteOpenHelper` WAL ledger (`gildstep_ledger.db`) and rebuildable market cache (`gildstep_market_cache.db`), 15 independent local calculations, 5-tab labeled bottom nav with predictive left-edge back, bundled zero-GMS offline Chinese/English OCR (verified 16 KB ELF page alignment), full broker CSV presets, Fail-Closed biometric + mandatory PIN lock, opt-in screenshot guard (enforced on sensitive screens), and customizable Glance widgets. |
+| **Peer-to-Peer Encrypted Sync (`Operation Log v1`)** | End-to-end encrypted (`scrypt` + HKDF-SHA256 + `AES-256-GCM`) `.gsop` (`GSOP1`) and `.gsbackup` (`GSBACKUP`) envelopes, automatic normal-UI outbox publishing, 5-state sync cursors, 14-case bucket-scoped conflict engine, atomic `batchId` transfers, passphrase-authorized `keyEpoch` rotation & device revocation, across **Tailscale** (Serve HTTPS / Direct IP), **Google Drive** (`drive.appdata` / opt-in `drive.file`), **LAN**, **HTTPS WebDAV**, and **SAF Folder**. |
 
 ---
 
@@ -82,9 +82,9 @@ python scripts/check-apk-16kb.py android\app\build\outputs\apk\release\app-relea
 
 ---
 
-## Security & Privacy
+## Quality Assurance, Security & Privacy
 
-See [PRIVACY.md](./PRIVACY.md) and [SECURITY.md](./SECURITY.md) for our threat model, fail-closed database corruption recovery guarantees, and private vulnerability reporting instructions.
+See [docs/user-qa-matrix.md](./docs/user-qa-matrix.md) for the 20 ordinary-user acceptance scenarios (T01–T20) and smoothness budgets, and see [PRIVACY.md](./PRIVACY.md) and [SECURITY.md](./SECURITY.md) for our threat model, fail-closed database corruption recovery guarantees, and private vulnerability reporting instructions.
 
 ## License
 

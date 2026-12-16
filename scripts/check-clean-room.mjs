@@ -26,8 +26,36 @@ const BINARY_EXTS = new Set([
   '.exe', '.dll', '.so', '.pdf'
 ])
 
-// Build legacy / competitor / policy patterns dynamically so the scanner itself stays clean.
+// Build legacy / competitor / codename / policy patterns dynamically so the scanner itself stays clean.
 const tok = (...parts) => parts.join('')
+
+// Explicit allowlist of Desktop Local-CLI Agent integration modules where local CLI executable
+// identifiers are legitimate runtime provider options (strictly disallowed in Android, docs,
+// README, CHANGELOG, sync, quotes, views, and all other files).
+const LOCAL_AGENT_CLI_ALLOWLIST = [
+  /^plugin\//,
+  /^ARCHITECTURE\.md$/,
+  /^PRIVACY\.md$/,
+  /^CONTRIBUTING\.md$/,
+  /^SKILL\.md$/,
+  /^desktop\/DESIGN\.md$/,
+  /^desktop\/src\/main\/services\/agent\//,
+  /^desktop\/src\/main\/services\/mcp\//,
+  /^desktop\/src\/main\/ipc\/registerResearchAndExecutionIpc\.ts$/,
+  /^desktop\/src\/main\/db\/(?:schema|migrations)\.ts$/,
+  /^desktop\/src\/preload\/index\.ts$/,
+  /^desktop\/src\/shared\/engine\/agentContext\.ts$/,
+  /^desktop\/src\/shared\/types\/(?:ipc\.ts|domain\/agent\.ts)$/,
+  /^desktop\/src\/shared\/schemas\/ipc\.ts$/,
+  /^desktop\/src\/shared\/i18n\/locales\/(?:en|zh-CN)\/(?:shell|intel)\.json$/,
+  /^desktop\/src\/renderer\/stores\/slices\/sharedTypes\.ts$/,
+  /^desktop\/src\/renderer\/components\/(?:layout\/TitleBar|layout\/AiCopilotDrawer|v7\/AgentDecisionWorkbench|common\/CommandPaletteModal)\.tsx$/,
+  /^desktop\/tests\//
+]
+
+function isLocalAgentCliAllowed(rel) {
+  return LOCAL_AGENT_CLI_ALLOWLIST.some((re) => re.test(rel))
+}
 
 const FORBIDDEN_FILE_PATTERNS = [
   { name: 'database-file', re: /\.(db|db-wal|db-shm|sqlite|sqlite3)$/i },
@@ -36,7 +64,8 @@ const FORBIDDEN_FILE_PATTERNS = [
   { name: 'legacy-archive', re: new RegExp(`\\.(${tok('hf', 'backup')}|${tok('hf', 'draft')}|${tok('hf', 'proj')}|${tok('hf', 'delta')}|${tok('fv', 'backup')}|${tok('fv', 'delta')})$`, 'i') },
   { name: 'runtime-secret-file', re: /(^|\/)(sync-secrets\.enc\.json|ocr-byok\.bin|credentials\.json|secrets\.json|keystore\.properties|signing\.properties|\.env(\..+)?)$/i },
   { name: 'legacy-policy-doc', re: new RegExp(tok('CODE_', 'SIGNING_', 'POLICY\\.md$'), 'i') },
-  { name: 'legacy-brand-filename', re: new RegExp(`(${tok('heng', 'folio')}|${tok('folio', 'vault')}|${tok('kin', 'mint')})`, 'i') }
+  { name: 'prohibited-signing-script-file', re: new RegExp(tok('windows-release-', 'signing'), 'i') },
+  { name: 'legacy-brand-filename', re: new RegExp(`(${tok('heng', 'folio')}|${tok('folio', 'vault')}|${tok('kin', 'mint')}|${tok('wealth', 'folio')}|${tok('ghost', 'folio')}|${tok('with', 'lees')})`, 'i') }
 ]
 
 const FORBIDDEN_CONTENT_RULES = [
@@ -59,22 +88,30 @@ const FORBIDDEN_CONTENT_RULES = [
   { name: 'prohibited-signing-vendor', re: new RegExp(`\\b(${tok('sign', 'path')}|${tok('cer', 'tum')}|${tok('simply', 'sign')}|${tok('ssl', 'com')}|${tok('smart', 'screen')})\\b`, 'i') },
   { name: 'prohibited-signing-env', re: new RegExp(tok('WINDOWS_', 'SIGNING_'), 'i') },
 
-  // Competitor names (word-bounded)
+  // Competitor & third-party portfolio app names
   {
     name: 'competitor-name',
     re: new RegExp(
-      `\\b(${tok('ghost', 'folio')}|${tok('qian', 'ji')}|${tok('bean', 'count')}|${tok('fire', 'fly')}[\\s_-]?iii|${tok('actual', 'budget')}|${tok('ku', 'bera')}|${tok('share', 'sight')}|${tok('par', 'qet')}|${tok('get', 'quin')}|${tok('wealth', 'front')}|${tok('personal ', 'capital')}|${tok('mint', '\\.com')}|${tok('yn', 'ab')})\\b`,
+      `\\b(${tok('wealth', 'folio')}|${tok('ghost', 'folio')}|${tok('with', 'lees')}|${tok('qian', 'ji')}|${tok('bean', 'count')}|${tok('fire', 'fly')}[\\s_-]?iii|${tok('actual', '[\\s_-]?budget')}|${tok('ku', 'bera')}|${tok('share', 'sight')}|${tok('par', 'qet')}|${tok('get', 'quin')}|${tok('wealth', 'front')}|${tok('personal ', 'capital')}|${tok('mint', '\\.com')}|${tok('yn', 'ab')}|${tok('money', 'wiz')}|${tok('coin', 'stats')})\\b`,
       'i'
     )
   },
   {
     name: 'competitor-name-zh',
-    re: new RegExp(`(${tok('\u968f\u624b', '\u8bb0')}|${tok('\u6316', '\u8d22')}|${tok('\u6709\u77e5', '\u6709\u884c')}|${tok('\u94b1', '\u8ff9')}|${tok('\u4e14', '\u6162')})`)
+    re: new RegExp(
+      `(${tok('\u6301\u4ed3\u8bb0\u5f55', '\u52a9\u624b')}|${tok('\u968f\u624b', '\u8bb0')}|${tok('\u6316', '\u8d22')}|${tok('\u6709\u77e5', '\u6709\u884c')}|${tok('\u94b1', '\u8ff9')}|${tok('\u4e14', '\u6162')}|${tok('\u5c0f\u718a', '\u8bb0\u8d26')})`
+    )
   },
   { name: 'competitor-portfolio-performance', re: new RegExp(`\\b${tok('Portfolio ', 'Performance')}\\b`) },
 
   // Internal model / harness codenames
-  { name: 'internal-codename', re: new RegExp(`\\b(${tok('gpt-6', '\\.3-astra')}|${tok('consult-', 'astra')}|${tok('as', 'tra')}|${tok('gpt-', '6')})\\b`, 'i') },
+  {
+    name: 'internal-codename',
+    re: new RegExp(
+      `\\b(${tok('gpt-6', '\\.3-astra')}|${tok('consult-', 'astra')}|${tok('as', 'tra')}|${tok('gpt-', '6')}|${tok('ne', 'on')}|${tok('car', 'bon')}|${tok('hydro', 'gen')}|${tok('clau', 'de-opus')})\\b`,
+      'i'
+    )
+  },
 
   // Secrets & private keys (real PEM key payloads are checked multiline below)
   { name: 'github-token', re: /\b(?:ghp_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})\b/ },
@@ -84,6 +121,11 @@ const FORBIDDEN_CONTENT_RULES = [
   // Hardcoded personal local machine paths
   { name: 'local-machine-path', re: /(?:[A-Za-z]:\\Users\\(?!<|user\b|username\b|example\b|alice\b|bob\b|test\b)[^\\\s"'`<>]+\\|\/Users\/(?!<|user\b|username\b|example\b|alice\b|bob\b|test\b)[^/\s"'`<>]+\/)/i }
 ]
+
+const AGENT_HARNESS_NAME_RULE = {
+  name: 'agent-harness-name',
+  re: new RegExp(`\\b(${tok('co', 'dex')}|${tok('clau', 'de')})\\b`, 'i')
+}
 
 function walkFiles(dir, relBase = '', acc = []) {
   const entries = fs.readdirSync(dir, { withFileTypes: true })
@@ -99,7 +141,104 @@ function walkFiles(dir, relBase = '', acc = []) {
   return acc
 }
 
+function scanContent(rel, raw) {
+  const found = []
+  let lines = raw.split(/\r?\n/)
+  if (rel === 'desktop/THIRD-PARTY-LICENSES.txt') {
+    lines = lines.slice(0, 5)
+  } else if (rel === 'desktop/package-lock.json') {
+    lines = lines.slice(0, 15)
+  }
+
+  if (rel !== 'desktop/THIRD-PARTY-LICENSES.txt' && rel !== 'desktop/package-lock.json') {
+    const pemRe = /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{24,}/
+    if (pemRe.test(raw)) {
+      found.push({
+        rel,
+        line: 1,
+        rule: 'private-key-block',
+        snippet: 'PEM private key material detected'
+      })
+    }
+  }
+
+  const checkAgentHarness = !isLocalAgentCliAllowed(rel)
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]
+    for (const rule of FORBIDDEN_CONTENT_RULES) {
+      if (rule.re.test(line)) {
+        found.push({
+          rel,
+          line: i + 1,
+          rule: rule.name,
+          snippet: line.trim().slice(0, 140)
+        })
+      }
+    }
+    if (checkAgentHarness && AGENT_HARNESS_NAME_RULE.re.test(line)) {
+      found.push({
+        rel,
+        line: i + 1,
+        rule: AGENT_HARNESS_NAME_RULE.name,
+        snippet: line.trim().slice(0, 140)
+      })
+    }
+  }
+  return found
+}
+
+function runSelfTest() {
+  const mustReject = [
+    ['docs/sample.md', tok('wealth', 'folio')],
+    ['docs/sample.md', tok('ghost', 'folio')],
+    ['docs/sample.md', tok('actual ', 'budget')],
+    ['docs/sample.md', tok('Portfolio ', 'Performance')],
+    ['docs/sample.md', tok('\u6301\u4ed3\u8bb0\u5f55', '\u52a9\u624b')],
+    ['docs/sample.md', tok('with', 'lees')],
+    ['docs/sample.md', tok('heng', 'folio')],
+    ['docs/sample.md', tok('\u8861', '\u7b56')],
+    ['docs/sample.md', `.${tok('hf', 'backup')}`],
+    ['docs/sample.md', `.${tok('hf', 'draft')}`],
+    ['docs/sample.md', tok('as', 'tra')],
+    ['docs/sample.md', tok('gpt-', '6')],
+    ['docs/sample.md', tok('ne', 'on')],
+    ['docs/sample.md', tok('co', 'dex')],
+    ['android/app/src/main/kotlin/Sample.kt', tok('clau', 'de')],
+    ['docs/sample.md', tok('code ', 'signing')],
+    ['docs/sample.md', tok('signing ', 'certificate')]
+  ]
+
+  const mustAccept = [
+    ['docs/sample.md', 'Gildstep local-first portfolio performance summary and QDII reference estimate.'],
+    ['android/app/src/main/kotlin/Sample.kt', 'val ledgerPath = "gildstep_ledger.db" // clean-room Kotlin file']
+  ]
+
+  let failed = false
+  for (const [rel, sample] of mustReject) {
+    const hits = scanContent(rel, sample)
+    if (hits.length === 0) {
+      console.error(`[check-clean-room] SELF-TEST FAIL: expected rejection for (${rel})`)
+      failed = true
+    }
+  }
+  for (const [rel, sample] of mustAccept) {
+    const hits = scanContent(rel, sample)
+    if (hits.length > 0) {
+      console.error(`[check-clean-room] SELF-TEST FAIL: unexpected rejection for (${rel}): ${hits.map((h) => h.rule).join(', ')}`)
+      failed = true
+    }
+  }
+  if (failed) process.exit(1)
+  console.log(`[check-clean-room] SELF-TEST PASS (${mustReject.length} blocked patterns caught, ${mustAccept.length} clean samples passed).`)
+}
+
 function main() {
+  if (process.argv.includes('--self-test')) {
+    runSelfTest()
+    return
+  }
+
   const files = walkFiles(REPO_ROOT)
   const violations = []
 
@@ -123,40 +262,7 @@ function main() {
       continue
     }
 
-    // For third-party license text and package-lock.json, inspect only the header lines
-    // so third-party upstream license notices are preserved verbatim.
-    let lines = raw.split(/\r?\n/)
-    if (rel === 'desktop/THIRD-PARTY-LICENSES.txt') {
-      lines = lines.slice(0, 5)
-    } else if (rel === 'desktop/package-lock.json') {
-      lines = lines.slice(0, 15)
-    }
-
-    if (rel !== 'desktop/THIRD-PARTY-LICENSES.txt' && rel !== 'desktop/package-lock.json') {
-      const pemRe = /-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED )?PRIVATE KEY-----\r?\n[A-Za-z0-9+/=\r\n]{24,}/
-      if (pemRe.test(raw)) {
-        violations.push({
-          rel,
-          line: 1,
-          rule: 'private-key-block',
-          snippet: 'PEM private key material detected'
-        })
-      }
-    }
-
-    for (let i = 0; i < lines.length; i += 1) {
-      const line = lines[i]
-      for (const rule of FORBIDDEN_CONTENT_RULES) {
-        if (rule.re.test(line)) {
-          violations.push({
-            rel,
-            line: i + 1,
-            rule: rule.name,
-            snippet: line.trim().slice(0, 140)
-          })
-        }
-      }
-    }
+    violations.push(...scanContent(rel, raw))
   }
 
   if (violations.length > 0) {

@@ -5,6 +5,7 @@ import io.github.suirinx.gildstep.domain.analytics.FundLookthroughAndOverlapEngi
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.market.models.MarketQuoteRedlines
 import io.github.suirinx.gildstep.model.AssetRecord
 import io.github.suirinx.gildstep.sync.NetworkPolicies
@@ -43,7 +44,17 @@ data class SymbolSearchResult(
     val isLocalHolding: Boolean = false,
     val isOnlineResult: Boolean = false,
     val lastPriceScaled: Long? = null,
-)
+    val nameEn: String = "",
+    val searchAliases: List<String> = emptyList(),
+) {
+    fun displayName(isZh: Boolean): String = UsStockNamePolicy.resolveCanonicalDisplayName(
+        symbol = symbol,
+        market = market,
+        nameZh = name,
+        nameEn = nameEn,
+        localeIsZh = isZh,
+    )
+}
 
 /**
  * Fast offline-first instrument & fund search engine (A06 + C09):
@@ -152,6 +163,8 @@ class SymbolSearchService(
             val hit = entry.symbol.equals(trimmed, ignoreCase = true) ||
                 FundLookthroughAndOverlapEngine.normalizeSymbolKey(entry.symbol, entry.market) == directNorm ||
                 entry.name.lowercase(Locale.ROOT).contains(qLower) ||
+                entry.nameEn.lowercase(Locale.ROOT).contains(qLower) ||
+                entry.searchAliases.any { it.lowercase(Locale.ROOT).contains(qLower) } ||
                 entry.pinyinFull.contains(qLower) ||
                 entry.pinyinInitials == qLower ||
                 (qLower.length >= 2 && entry.pinyinInitials.startsWith(qLower))
@@ -230,13 +243,24 @@ class SymbolSearchService(
         return withContext(Dispatchers.IO) {
             val collected = linkedMapOf<String, SymbolSearchResult>()
 
-            fun absorb(items: List<SymbolSearchResult>) {
-                for (item in items) {
+            fun absorb(items: List<SymbolSearchResult>, preferAuthenticEnglishForUs: Boolean = false) {
+                for (rawItem in items) {
+                    val item = normalizeOnlineResultNaming(rawItem)
                     val existing = collected[item.identityKey]
                     if (existing == null) {
                         collected[item.identityKey] = item
-                    } else if (existing.lastPriceScaled == null && item.lastPriceScaled != null) {
-                        collected[item.identityKey] = existing.copy(lastPriceScaled = item.lastPriceScaled)
+                    } else {
+                        val preferNewUsName = preferAuthenticEnglishForUs &&
+                            UsStockNamePolicy.isUsMarket(item.market) &&
+                            item.name.isNotBlank() &&
+                            !UsStockNamePolicy.containsHan(item.name)
+                        collected[item.identityKey] = existing.copy(
+                            name = if (preferNewUsName) item.name else existing.name,
+                            nameEn = if (preferNewUsName) item.nameEn.ifBlank { item.name } else existing.nameEn.ifBlank { item.nameEn },
+                            lastPriceScaled = existing.lastPriceScaled ?: item.lastPriceScaled,
+                            pinyinFull = existing.pinyinFull.ifEmpty { item.pinyinFull },
+                            pinyinInitials = existing.pinyinInitials.ifEmpty { item.pinyinInitials },
+                        )
                     }
                 }
             }
@@ -244,7 +268,11 @@ class SymbolSearchService(
             absorb(runCatching { queryEastMoneySuggest(trimmed) }.getOrDefault(emptyList()))
             absorb(runCatching { queryEastMoneyFundSuggest(trimmed) }.getOrDefault(emptyList()))
             absorb(runCatching { queryTencentSmartbox(trimmed) }.getOrDefault(emptyList()))
-            absorb(runCatching { queryYahooSearch(trimmed) }.getOrDefault(emptyList()))
+            // Yahoo Search carries official English US names — ALWAYS override EastMoney/Tencent Chinese US translations!
+            absorb(
+                runCatching { queryYahooSearch(trimmed) }.getOrDefault(emptyList()),
+                preferAuthenticEnglishForUs = true,
+            )
 
             collected.values.take(limit.coerceAtLeast(1))
         }
@@ -263,12 +291,24 @@ class SymbolSearchService(
         for (local in localResults) {
             merged[local.identityKey] = local
         }
-        for (online in onlineResults) {
+        for (rawOnline in onlineResults) {
+            val online = normalizeOnlineResultNaming(rawOnline)
             val existing = merged[online.identityKey]
             if (existing == null) {
                 merged[online.identityKey] = online
             } else {
+                val keepAuthenticUs = if (UsStockNamePolicy.isUsMarket(existing.market)) {
+                    UsStockNamePolicy.resolveCanonicalUsName(
+                        symbol = existing.symbol,
+                        nameEn = existing.nameEn.ifBlank { online.nameEn },
+                        rawName = existing.name.takeIf { !UsStockNamePolicy.containsHan(it) } ?: online.name,
+                    )
+                } else {
+                    existing.name
+                }
                 merged[online.identityKey] = existing.copy(
+                    name = keepAuthenticUs,
+                    nameEn = existing.nameEn.ifBlank { online.nameEn },
                     lastPriceScaled = existing.lastPriceScaled ?: online.lastPriceScaled,
                     pinyinFull = existing.pinyinFull.ifEmpty { online.pinyinFull },
                     pinyinInitials = existing.pinyinInitials.ifEmpty { online.pinyinInitials },
@@ -358,9 +398,15 @@ class SymbolSearchService(
             }
 
             val id = InstrumentIdentityResolver.resolve(code, marketAndType.first, marketAndType.second)
+            val canonicalName = if (UsStockNamePolicy.isUsMarket(id.market)) {
+                UsStockNamePolicy.resolveCanonicalUsName(id.standardSymbol, rawName = name)
+            } else {
+                name
+            }
+            val aliasList = if (UsStockNamePolicy.isUsMarket(id.market) && name != canonicalName) listOf(name) else emptyList()
             out += SymbolSearchResult(
                 symbol = id.standardSymbol,
-                name = name,
+                name = canonicalName,
                 market = id.market,
                 exchange = id.exchange,
                 assetClass = id.defaultAssetClass,
@@ -370,6 +416,8 @@ class SymbolSearchService(
                 pinyinInitials = py,
                 isLocalHolding = false,
                 isOnlineResult = true,
+                nameEn = if (UsStockNamePolicy.isUsMarket(id.market)) canonicalName else "",
+                searchAliases = aliasList,
             )
         }
         return out
@@ -446,9 +494,15 @@ class SymbolSearchService(
 
             if (runCatching { MarketQuoteRedlines.assertNotFuturesOrPerpetual(cleanCode) }.isFailure) continue
             val id = InstrumentIdentityResolver.resolve(cleanCode, market, assetType)
+            val canonicalName = if (UsStockNamePolicy.isUsMarket(id.market)) {
+                UsStockNamePolicy.resolveCanonicalUsName(id.standardSymbol, rawName = name)
+            } else {
+                name
+            }
+            val aliasList = if (UsStockNamePolicy.isUsMarket(id.market) && name != canonicalName) listOf(name) else emptyList()
             out += SymbolSearchResult(
                 symbol = id.standardSymbol,
-                name = name,
+                name = canonicalName,
                 market = id.market,
                 exchange = id.exchange,
                 assetClass = id.defaultAssetClass,
@@ -458,6 +512,8 @@ class SymbolSearchService(
                 pinyinInitials = py,
                 isLocalHolding = false,
                 isOnlineResult = true,
+                nameEn = if (UsStockNamePolicy.isUsMarket(id.market)) canonicalName else "",
+                searchAliases = aliasList,
             )
         }
         return out
@@ -497,18 +553,24 @@ class SymbolSearchService(
             }
 
             val id = InstrumentIdentityResolver.resolve(upper, market, assetType)
+            val canonicalName = if (UsStockNamePolicy.isUsMarket(id.market)) {
+                UsStockNamePolicy.resolveCanonicalUsName(id.standardSymbol, nameEn = name, rawName = name)
+            } else {
+                name
+            }
             out += SymbolSearchResult(
                 symbol = id.standardSymbol,
-                name = name,
+                name = canonicalName,
                 market = id.market,
                 exchange = id.exchange,
                 assetClass = id.defaultAssetClass,
                 currency = id.currency,
                 identityKey = id.identityKey,
-                pinyinFull = name.lowercase(Locale.ROOT).filter { it in 'a'..'z' },
+                pinyinFull = canonicalName.lowercase(Locale.ROOT).filter { it in 'a'..'z' },
                 pinyinInitials = "",
                 isLocalHolding = false,
                 isOnlineResult = true,
+                nameEn = canonicalName,
             )
         }
         return out
@@ -563,23 +625,38 @@ class SymbolSearchService(
             }
             .toSet()
 
+    private fun normalizeOnlineResultNaming(item: SymbolSearchResult): SymbolSearchResult {
+        if (!UsStockNamePolicy.isUsMarket(item.market)) return item
+        val official = UsStockNamePolicy.resolveCanonicalUsName(
+            symbol = item.symbol,
+            nameEn = item.nameEn,
+            rawName = item.name,
+        )
+        return item.copy(
+            name = official,
+            nameEn = official,
+        )
+    }
+
     private fun scoreMatch(item: SymbolSearchResult, qLower: String, qNormSym: String): Int {
         val symLower = item.symbol.lowercase(Locale.ROOT)
         val normItemSym = FundLookthroughAndOverlapEngine.normalizeSymbolKey(item.symbol, item.market)
         val nameLower = item.name.lowercase(Locale.ROOT)
+        val nameEnLower = item.nameEn.lowercase(Locale.ROOT)
+        val aliasesLower = item.searchAliases.map { it.lowercase(Locale.ROOT) }
         val pyFull = item.pinyinFull.lowercase(Locale.ROOT)
         val pyInit = item.pinyinInitials.lowercase(Locale.ROOT)
 
         return when {
             symLower == qLower || (qNormSym.isNotEmpty() && normItemSym == qNormSym) -> 100
             symLower.startsWith(qLower) -> 90
-            nameLower == qLower -> 88
+            nameLower == qLower || (nameEnLower.isNotEmpty() && nameEnLower == qLower) || aliasesLower.any { it == qLower } -> 88
             pyInit.isNotEmpty() && pyInit == qLower -> 85
             pyFull.isNotEmpty() && pyFull == qLower -> 82
-            nameLower.startsWith(qLower) -> 78
+            nameLower.startsWith(qLower) || (nameEnLower.isNotEmpty() && nameEnLower.startsWith(qLower)) || aliasesLower.any { it.startsWith(qLower) } -> 78
             pyInit.isNotEmpty() && pyInit.startsWith(qLower) -> 75
             pyFull.isNotEmpty() && pyFull.startsWith(qLower) -> 72
-            nameLower.contains(qLower) -> 65
+            nameLower.contains(qLower) || (nameEnLower.isNotEmpty() && nameEnLower.contains(qLower)) || aliasesLower.any { it.contains(qLower) } -> 65
             symLower.contains(qLower) -> 60
             pyInit.isNotEmpty() && pyInit.contains(qLower) -> 55
             pyFull.isNotEmpty() && pyFull.contains(qLower) -> 50
@@ -663,11 +740,23 @@ class SymbolSearchService(
             assetType: String? = null,
             themes: List<String> = emptyList(),
             topHoldingSymbols: List<String> = emptyList(),
+            nameEn: String = "",
+            searchAliases: List<String> = emptyList(),
         ): SymbolSearchResult {
             val id = InstrumentIdentityResolver.resolve(symbol, market, assetType)
+            val effectiveName = if (UsStockNamePolicy.isUsMarket(id.market)) {
+                UsStockNamePolicy.resolveCanonicalUsName(id.standardSymbol, nameEn = nameEn.ifBlank { name }, rawName = name)
+            } else {
+                name
+            }
+            val effectiveNameEn = if (UsStockNamePolicy.isUsMarket(id.market)) {
+                effectiveName
+            } else {
+                nameEn.ifBlank { effectiveName }
+            }
             return SymbolSearchResult(
                 symbol = id.standardSymbol,
-                name = name,
+                name = effectiveName,
                 market = id.market,
                 exchange = id.exchange,
                 assetClass = id.defaultAssetClass,
@@ -679,239 +768,288 @@ class SymbolSearchService(
                 topHoldingSymbols = topHoldingSymbols,
                 isLocalHolding = false,
                 isOnlineResult = false,
+                nameEn = effectiveNameEn,
+                searchAliases = searchAliases,
             )
         }
 
         /**
          * Curated 75-instrument offline catalog spanning CN A-shares, BSE `920xxx`, HK, US, JP, KR,
          * CN/HK/US ETFs, CN OTC & QDII funds, Gold, and Crypto spot.
+         * Rule #2: ALL `market == "US"` entries use authentic official English names (0 Han);
+         * Chinese/pinyin terms live ONLY in `searchAliases`/`pinyinFull`/`pinyinInitials`.
          */
         val CURATED_CATALOG: List<SymbolSearchResult> = listOf(
             // --- China A-Shares (SH / SZ) ---
-            catalogEntry("600519", "贵州茅台", "CN_A", "guizhoumaotai", "gzmt"),
-            catalogEntry("300750", "宁德时代", "CN_A", "ningdeshidai", "ndsd"),
-            catalogEntry("002594", "比亚迪", "CN_A", "biyadi", "byd"),
-            catalogEntry("601318", "中国平安", "CN_A", "zhongguopingan", "zgpa"),
-            catalogEntry("600036", "招商银行", "CN_A", "zhaoshangyinhang", "zsyh"),
-            catalogEntry("000858", "五粮液", "CN_A", "wuliangye", "wly"),
-            catalogEntry("600900", "长江电力", "CN_A", "changjiangdianli", "cjdl"),
-            catalogEntry("601899", "紫金矿业", "CN_A", "zijinkuangye", "zjky"),
-            catalogEntry("000333", "美的集团", "CN_A", "meidijituan", "mdjt"),
-            catalogEntry("600276", "恒瑞医药", "CN_A", "hengruiyiyao", "hryy"),
-            catalogEntry("601398", "工商银行", "CN_A", "gongshangyinhang", "gsyh"),
-            catalogEntry("688981", "中芯国际", "CN_A", "zhongxinguoji", "zxgj"),
-            catalogEntry("300059", "东方财富", "CN_A", "dongfangcaifu", "dfcf"),
-            catalogEntry("002475", "立讯精密", "CN_A", "lixunjingmi", "lxjm"),
-            catalogEntry("601138", "工业富联", "CN_A", "gongyefulian", "gyfl"),
+            catalogEntry("600519", "贵州茅台", "CN_A", "guizhoumaotai", "gzmt", nameEn = "Kweichow Moutai"),
+            catalogEntry("300750", "宁德时代", "CN_A", "ningdeshidai", "ndsd", nameEn = "CATL"),
+            catalogEntry("002594", "比亚迪", "CN_A", "biyadi", "byd", nameEn = "BYD Co."),
+            catalogEntry("601318", "中国平安", "CN_A", "zhongguopingan", "zgpa", nameEn = "Ping An Insurance"),
+            catalogEntry("600036", "招商银行", "CN_A", "zhaoshangyinhang", "zsyh", nameEn = "China Merchants Bank"),
+            catalogEntry("000858", "五粮液", "CN_A", "wuliangye", "wly", nameEn = "Wuliangye Yibin"),
+            catalogEntry("600900", "长江电力", "CN_A", "changjiangdianli", "cjdl", nameEn = "China Yangtze Power"),
+            catalogEntry("601899", "紫金矿业", "CN_A", "zijinkuangye", "zjky", nameEn = "Zijin Mining"),
+            catalogEntry("000333", "美的集团", "CN_A", "meidijituan", "mdjt", nameEn = "Midea Group"),
+            catalogEntry("600276", "恒瑞医药", "CN_A", "hengruiyiyao", "hryy", nameEn = "Hengrui Pharmaceuticals"),
+            catalogEntry("601398", "工商银行", "CN_A", "gongshangyinhang", "gsyh", nameEn = "ICBC"),
+            catalogEntry("688981", "中芯国际", "CN_A", "zhongxinguoji", "zxgj", nameEn = "SMIC"),
+            catalogEntry("300059", "东方财富", "CN_A", "dongfangcaifu", "dfcf", nameEn = "East Money Information"),
+            catalogEntry("002475", "立讯精密", "CN_A", "lixunjingmi", "lxjm", nameEn = "Luxshare Precision"),
+            catalogEntry("601138", "工业富联", "CN_A", "gongyefulian", "gyfl", nameEn = "Foxconn Industrial Internet"),
             // --- Beijing Stock Exchange (BSE 920xxx -> BJ) ---
-            catalogEntry("920001", "纬达光电", "CN_A", "weidaguangdian", "wdgd"),
-            catalogEntry("920002", "万达轴承", "CN_A", "wandazhoucheng", "wdzc"),
-            catalogEntry("920008", "成电光信", "CN_A", "chengdianguangxin", "cdgx"),
-            catalogEntry("920019", "铜冠矿建", "CN_A", "tongguankuangjian", "tgkj"),
+            catalogEntry("920001", "纬达光电", "CN_A", "weidaguangdian", "wdgd", nameEn = "Weida Optoelectronics"),
+            catalogEntry("920002", "万达轴承", "CN_A", "wandazhoucheng", "wdzc", nameEn = "Wanda Bearing"),
+            catalogEntry("920008", "成电光信", "CN_A", "chengdianguangxin", "cdgx", nameEn = "Chengdian Guangxin"),
+            catalogEntry("920019", "铜冠矿建", "CN_A", "tongguankuangjian", "tgkj", nameEn = "Tongguan Mine Construction"),
             // --- Hong Kong Stocks (HKEX) ---
-            catalogEntry("00700", "腾讯控股", "HK", "tengxunkonggu", "txkg"),
-            catalogEntry("09988", "阿里巴巴-W", "HK", "alibaba", "albb"),
-            catalogEntry("03690", "美团-W", "HK", "meituan", "mt"),
-            catalogEntry("01810", "小米集团-W", "HK", "xiaomijituan", "xmjt"),
-            catalogEntry("09618", "京东集团-SW", "HK", "jingdongjituan", "jdjt"),
-            catalogEntry("09999", "网易-S", "HK", "wangyi", "wy"),
-            catalogEntry("00941", "中国移动", "HK", "zhongguoyidong", "zgyd"),
-            catalogEntry("00883", "中国海洋石油", "HK", "zhongguohaiyangshiyou", "zghysy"),
-            catalogEntry("00981", "中芯国际(港)", "HK", "zhongxinguoji", "zxgj"),
-            catalogEntry("01211", "比亚迪股份", "HK", "biyadigufen", "bydgf"),
-            catalogEntry("00388", "香港交易所", "HK", "xianggangjiaoyisuo", "xgjys"),
-            // --- US Megacaps ---
-            catalogEntry("NVDA", "英伟达 NVIDIA", "US", "yingweidanvidia", "ywd"),
-            catalogEntry("AAPL", "苹果 Apple", "US", "pingguoapple", "pg"),
-            catalogEntry("MSFT", "微软 Microsoft", "US", "weiruanmicrosoft", "wr"),
-            catalogEntry("AMZN", "亚马逊 Amazon", "US", "yamaxunamazon", "ymx"),
-            catalogEntry("GOOGL", "谷歌 Alphabet", "US", "gugealphabet", "gg"),
-            catalogEntry("META", "Meta Platforms", "US", "metaplatforms", "meta"),
-            catalogEntry("TSLA", "特斯拉 Tesla", "US", "tesilatesla", "tsl"),
-            catalogEntry("AVGO", "博通 Broadcom", "US", "botongbroadcom", "bt"),
-            catalogEntry("TSM", "台积电 TSMC", "US", "taijidiantsmc", "tjd"),
-            catalogEntry("BRK.B", "伯克希尔 Berkshire B", "US", "bokexierberkshire", "bkxe"),
-            catalogEntry("LLY", "礼来 Eli Lilly", "US", "lilaielililly", "ll"),
-            catalogEntry("AMD", "超威半导体 AMD", "US", "chaoweibandaotiamd", "cwbdt"),
-            catalogEntry("COST", "开市客 Costco", "US", "kaishikecostco", "ksk"),
-            catalogEntry("NFLX", "奈飞 Netflix", "US", "naifeinetflix", "nf"),
+            catalogEntry("00700", "腾讯控股", "HK", "tengxunkonggu", "txkg", nameEn = "Tencent Holdings"),
+            catalogEntry("09988", "阿里巴巴-W", "HK", "alibaba", "albb", nameEn = "Alibaba Group (HK)"),
+            catalogEntry("03690", "美团-W", "HK", "meituan", "mt", nameEn = "Meituan"),
+            catalogEntry("01810", "小米集团-W", "HK", "xiaomijituan", "xmjt", nameEn = "Xiaomi Corp."),
+            catalogEntry("09618", "京东集团-SW", "HK", "jingdongjituan", "jdjt", nameEn = "JD.com (HK)"),
+            catalogEntry("09999", "网易-S", "HK", "wangyi", "wy", nameEn = "NetEase (HK)"),
+            catalogEntry("00941", "中国移动", "HK", "zhongguoyidong", "zgyd", nameEn = "China Mobile"),
+            catalogEntry("00883", "中国海洋石油", "HK", "zhongguohaiyangshiyou", "zghysy", nameEn = "CNOOC Ltd."),
+            catalogEntry("00981", "中芯国际(港)", "HK", "zhongxinguoji", "zxgj", nameEn = "SMIC (HK)"),
+            catalogEntry("01211", "比亚迪股份", "HK", "biyadigufen", "bydgf", nameEn = "BYD Co. (HK)"),
+            catalogEntry("00388", "香港交易所", "HK", "xianggangjiaoyisuo", "xgjys", nameEn = "HKEX"),
+            // --- US Megacaps (Rule #2: Authentic Official English Names ONLY; Chinese/pinyin in searchAliases) ---
+            catalogEntry("NVDA", "NVIDIA Corp.", "US", "yingweidanvidia", "ywd", nameEn = "NVIDIA Corp.", searchAliases = listOf("英伟达", "NVIDIA")),
+            catalogEntry("AAPL", "Apple Inc.", "US", "pingguoapple", "pg", nameEn = "Apple Inc.", searchAliases = listOf("苹果", "Apple")),
+            catalogEntry("MSFT", "Microsoft Corp.", "US", "weiruanmicrosoft", "wr", nameEn = "Microsoft Corp.", searchAliases = listOf("微软", "Microsoft")),
+            catalogEntry("AMZN", "Amazon.com Inc.", "US", "yamaxunamazon", "ymx", nameEn = "Amazon.com Inc.", searchAliases = listOf("亚马逊", "Amazon")),
+            catalogEntry("GOOGL", "Alphabet Inc.", "US", "gugealphabet", "gg", nameEn = "Alphabet Inc.", searchAliases = listOf("谷歌", "Google", "Alphabet")),
+            catalogEntry("META", "Meta Platforms", "US", "metaplatforms", "meta", nameEn = "Meta Platforms", searchAliases = listOf("脸书", "Meta")),
+            catalogEntry("TSLA", "Tesla Inc.", "US", "tesilatesla", "tsl", nameEn = "Tesla Inc.", searchAliases = listOf("特斯拉", "Tesla")),
+            catalogEntry("AVGO", "Broadcom Inc.", "US", "botongbroadcom", "bt", nameEn = "Broadcom Inc.", searchAliases = listOf("博通", "Broadcom")),
+            catalogEntry("TSM", "Taiwan Semiconductor (TSM)", "US", "taijidiantsmc", "tjd", nameEn = "Taiwan Semiconductor (TSM)", searchAliases = listOf("台积电", "TSMC")),
+            catalogEntry("BRK.B", "Berkshire Hathaway B", "US", "bokexierberkshire", "bkxe", nameEn = "Berkshire Hathaway B", searchAliases = listOf("伯克希尔", "巴菲特", "Berkshire")),
+            catalogEntry("LLY", "Eli Lilly", "US", "lilaielililly", "ll", nameEn = "Eli Lilly", searchAliases = listOf("礼来")),
+            catalogEntry("AMD", "Advanced Micro Devices", "US", "chaoweibandaotiamd", "cwbdt", nameEn = "Advanced Micro Devices", searchAliases = listOf("超威半导体", "AMD")),
+            catalogEntry("COST", "Costco Wholesale", "US", "kaishikecostco", "ksk", nameEn = "Costco Wholesale", searchAliases = listOf("开市客", "好市多", "Costco")),
+            catalogEntry("NFLX", "Netflix Inc.", "US", "naifeinetflix", "nf", nameEn = "Netflix Inc.", searchAliases = listOf("奈飞", "网飞", "Netflix")),
+            catalogEntry("ORCL", "Oracle Corp.", "US", "jiaguwenoracle", "jgw", nameEn = "Oracle Corp.", searchAliases = listOf("甲骨文", "Oracle")),
+            catalogEntry("JPM", "JPMorgan Chase", "US", "mogendatongjpm", "mgdt", nameEn = "JPMorgan Chase", searchAliases = listOf("摩根大通", "JPMorgan")),
             // --- Japan & Korea Stocks/ETFs ---
-            catalogEntry("7203", "丰田汽车 Toyota", "JP", "fengtianqichetoyota", "ftqc"),
-            catalogEntry("6758", "索尼 Sony", "JP", "suonisony", "sn"),
-            catalogEntry("1306", "TOPIX 东证ETF", "JP", "topixdongzhengetf", "dzetf", assetType = "etf", themes = listOf("global")),
-            catalogEntry("005930", "三星电子 Samsung", "KR", "sanxingdianzisamsung", "sxdz"),
-            catalogEntry("000660", "SK海力士 SK Hynix", "KR", "skhailishi", "skhls"),
-            catalogEntry("069500", "KODEX 200 ETF", "KR", "kodex200etf", "kodex", assetType = "etf", themes = listOf("global")),
+            catalogEntry("7203", "丰田汽车", "JP", "fengtianqichetoyota", "ftqc", nameEn = "Toyota Motor Corp.", searchAliases = listOf("Toyota")),
+            catalogEntry("6758", "索尼集团", "JP", "suonisony", "sn", nameEn = "Sony Group Corp.", searchAliases = listOf("Sony")),
+            catalogEntry("1306", "东证指数ETF", "JP", "topixdongzhengetf", "dzetf", assetType = "etf", themes = listOf("global"), nameEn = "NEXT FUNDS TOPIX ETF", searchAliases = listOf("TOPIX")),
+            catalogEntry("005930", "三星电子", "KR", "sanxingdianzisamsung", "sxdz", nameEn = "Samsung Electronics", searchAliases = listOf("Samsung")),
+            catalogEntry("000660", "SK海力士", "KR", "skhailishi", "skhls", nameEn = "SK Hynix Inc.", searchAliases = listOf("SK Hynix")),
+            catalogEntry("069500", "韩国KODEX 200 ETF", "KR", "kodex200etf", "kodex", assetType = "etf", themes = listOf("global"), nameEn = "KODEX 200 ETF"),
             // --- China On-Exchange ETFs ---
             catalogEntry(
                 "510300", "华泰柏瑞沪深300ETF", "CN_ETF", "huataibairuihushen300etf", "hs300etf",
                 themes = listOf("china_core"),
                 topHoldingSymbols = listOf("600519", "300750", "601318", "600036", "600900", "002594", "000333", "601899"),
+                nameEn = "Huatai-PineBridge CSI 300 ETF",
             ),
             catalogEntry(
                 "510500", "南方中证500ETF", "CN_ETF", "nanfangzhongzheng500etf", "zz500etf",
                 themes = listOf("china_core"),
                 topHoldingSymbols = listOf("601899", "688981"),
+                nameEn = "China Southern CSI 500 ETF",
             ),
             catalogEntry(
                 "159915", "易方达创业板ETF", "CN_ETF", "yifangdachuangyebanetf", "cybetf",
                 themes = listOf("china_core", "tech"),
                 topHoldingSymbols = listOf("300750", "300059"),
+                nameEn = "E Fund ChiNext ETF",
             ),
             catalogEntry(
                 "588000", "华夏科创50ETF", "CN_ETF", "huaxiakechuang50etf", "kc50etf",
                 themes = listOf("tech", "china_core"),
                 topHoldingSymbols = listOf("688981"),
+                nameEn = "ChinaAMC STAR 50 ETF",
             ),
             catalogEntry(
                 "510880", "华泰柏瑞红利ETF", "CN_ETF", "huataibairuihonglietf", "hletf",
                 themes = listOf("dividend", "china_core"),
                 topHoldingSymbols = listOf("601398", "600900", "600036", "00941"),
+                nameEn = "Huatai-PineBridge Dividend ETF",
             ),
             catalogEntry(
                 "512890", "华泰柏瑞红利低波ETF", "CN_ETF", "huataibairuihonglidiboetf", "hldbetf",
                 themes = listOf("dividend", "china_core"),
                 topHoldingSymbols = listOf("601398", "600900", "600036"),
+                nameEn = "Huatai-PineBridge Low-Vol Dividend ETF",
             ),
             catalogEntry(
                 "518880", "华安黄金ETF", "CN_ETF", "huaanhuangjinetf", "hjetf",
                 themes = listOf("gold"),
                 topHoldingSymbols = listOf("AU99.99"),
+                nameEn = "HuaAn Gold ETF",
             ),
             catalogEntry(
                 "513100", "国泰纳斯达克100ETF", "CN_ETF", "guotainasidake100etf", "nsdketf",
                 themes = listOf("nasdaq100", "tech", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AMZN", "AVGO", "META", "GOOGL", "TSLA", "COST", "NFLX"),
+                nameEn = "Guotai Nasdaq-100 ETF",
             ),
             catalogEntry(
                 "513500", "博时标普500ETF", "CN_ETF", "boshibiaopu500etf", "bp500etf",
                 themes = listOf("sp500", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "BRK.B", "AVGO", "TSLA", "LLY"),
+                nameEn = "Bosera S&P 500 ETF",
             ),
             catalogEntry(
                 "513180", "华夏恒生科技指数ETF", "CN_ETF", "huaxiahengshengkejizhishuetf", "hskjetf",
                 themes = listOf("tech", "china_core"),
                 topHoldingSymbols = listOf("00700", "09988", "03690", "01810", "09618", "09999", "00981"),
+                nameEn = "ChinaAMC Hang Seng Tech ETF",
             ),
             catalogEntry(
                 "513050", "易方达中概互联网ETF", "CN_ETF", "yifangdazhonggaihlwetf", "zghlwetf",
                 themes = listOf("tech", "china_core", "global"),
                 topHoldingSymbols = listOf("00700", "09988", "03690", "09618", "09999"),
+                nameEn = "E Fund CSI Overseas China Internet ETF",
             ),
             catalogEntry(
                 "513520", "华夏野村日经225ETF", "CN_ETF", "huaxiayecunrijing225etf", "rj225etf",
                 themes = listOf("global"),
                 topHoldingSymbols = listOf("7203", "6758"),
+                nameEn = "ChinaAMC Nomura Nikkei 225 ETF",
             ),
             // --- HK & US ETFs ---
             catalogEntry(
-                "02800", "盈富基金 Tracker Fund", "HK", "yingfujijin", "yfjj",
+                "02800", "盈富基金", "HK", "yingfujijin", "yfjj",
                 assetType = "etf",
                 themes = listOf("china_core", "dividend"),
                 topHoldingSymbols = listOf("00700", "09988", "03690", "00941", "00388"),
+                nameEn = "Tracker Fund of Hong Kong",
             ),
             catalogEntry(
                 "03033", "南方恒生科技ETF", "HK", "nanfanghengshengkejietf", "nfhskj",
                 assetType = "etf",
                 themes = listOf("tech", "china_core"),
                 topHoldingSymbols = listOf("00700", "09988", "03690", "01810", "09618"),
+                nameEn = "CSOP Hang Seng Tech ETF",
             ),
             catalogEntry(
-                "QQQ", "Invesco QQQ Trust (纳指100)", "US", "invescoqqqnasdaq100", "qqq",
+                "QQQ", "Invesco QQQ Trust", "US", "invescoqqqnasdaq100", "qqq",
                 assetType = "etf",
                 themes = listOf("nasdaq100", "tech", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AMZN", "AVGO", "META", "GOOGL", "TSLA", "COST", "NFLX"),
+                nameEn = "Invesco QQQ Trust",
+                searchAliases = listOf("纳指100", "纳斯达克100", "景顺QQQ"),
             ),
             catalogEntry(
-                "VOO", "Vanguard S&P 500 ETF (标普500)", "US", "vanguardsp500etf", "voo",
+                "VOO", "Vanguard S&P 500 ETF", "US", "vanguardsp500etf", "voo",
                 assetType = "etf",
                 themes = listOf("sp500", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "BRK.B", "AVGO", "TSLA", "LLY"),
+                nameEn = "Vanguard S&P 500 ETF",
+                searchAliases = listOf("标普500", "先锋标普500"),
             ),
             catalogEntry(
                 "SPY", "SPDR S&P 500 ETF Trust", "US", "spdrsp500etf", "spy",
                 assetType = "etf",
                 themes = listOf("sp500", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "BRK.B", "AVGO", "TSLA", "LLY"),
+                nameEn = "SPDR S&P 500 ETF Trust",
+                searchAliases = listOf("标普500", "道富标普500"),
             ),
             catalogEntry(
                 "SCHD", "Schwab US Dividend Equity ETF", "US", "schwabdividendetf", "schd",
                 assetType = "etf",
                 themes = listOf("dividend", "global"),
                 topHoldingSymbols = listOf("AVGO", "LLY"),
+                nameEn = "Schwab US Dividend Equity ETF",
+                searchAliases = listOf("嘉信红利", "美股红利ETF"),
             ),
             catalogEntry(
                 "GLD", "SPDR Gold Shares", "US", "spdrgoldshares", "gld",
                 assetType = "etf",
                 themes = listOf("gold", "global"),
                 topHoldingSymbols = listOf("XAU"),
+                nameEn = "SPDR Gold Shares",
+                searchAliases = listOf("黄金ETF", "道富黄金"),
+            ),
+            catalogEntry(
+                "TLT", "iShares 20+ Year Treasury ETF", "US", "isharestreasurybondetf", "tlt",
+                assetType = "etf",
+                themes = listOf("global"),
+                nameEn = "iShares 20+ Year Treasury ETF",
+                searchAliases = listOf("美国长期国债", "美债ETF"),
             ),
             // --- CN OTC & QDII Mutual Funds ---
             catalogEntry(
                 "016532", "嘉实纳斯达克100ETF联接(QDII)A", "CN_OTC_FUND", "jiashinasidake100etflianjie", "jsnsdk",
                 themes = listOf("nasdaq100", "tech", "global"),
                 topHoldingSymbols = listOf("513100", "AAPL", "NVDA", "MSFT", "AMZN", "AVGO", "META", "GOOGL", "TSLA"),
+                nameEn = "Harvest Nasdaq-100 ETF Feeder (QDII) A",
             ),
             catalogEntry(
                 "270042", "广发纳斯达克100ETF联接(QDII)A", "CN_OTC_FUND", "guangfanasidake100etflianjie", "gfnsdk",
                 themes = listOf("nasdaq100", "tech", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AMZN", "AVGO", "META", "GOOGL", "TSLA"),
+                nameEn = "GF Nasdaq-100 ETF Feeder (QDII) A",
             ),
             catalogEntry(
                 "040046", "华安纳斯达克100ETF联接(QDII)A", "CN_OTC_FUND", "huaannasidake100etflianjie", "hansdk",
                 themes = listOf("nasdaq100", "tech", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AMZN", "AVGO", "META", "GOOGL"),
+                nameEn = "HuaAn Nasdaq-100 ETF Feeder (QDII) A",
             ),
             catalogEntry(
                 "050025", "博时标普500ETF联接(QDII)A", "CN_OTC_FUND", "boshibiaopu500etflianjie", "bsbp",
                 themes = listOf("sp500", "global"),
                 topHoldingSymbols = listOf("513500", "AAPL", "NVDA", "MSFT", "AMZN", "META", "GOOGL", "BRK.B", "LLY"),
+                nameEn = "Bosera S&P 500 ETF Feeder (QDII) A",
             ),
             catalogEntry(
                 "017091", "景顺长城纳斯达克科技ETF联接(QDII)A", "CN_OTC_FUND", "jingshunchangchengnasidakekeji", "jscckj",
                 themes = listOf("nasdaq100", "tech", "global"),
                 topHoldingSymbols = listOf("NVDA", "AAPL", "MSFT", "AVGO", "META", "GOOGL", "AMD"),
+                nameEn = "Invesco Great Wall Nasdaq Tech Feeder (QDII) A",
             ),
             catalogEntry(
                 "161128", "易方达标普信息科技指数(QDII-LOF)A", "CN_OTC_FUND", "yifangdabiaopuxinxikeji", "yfdbpkj",
                 themes = listOf("sp500", "tech", "global"),
                 topHoldingSymbols = listOf("AAPL", "NVDA", "MSFT", "AVGO", "AMD"),
+                nameEn = "E Fund S&P Info Tech Index (QDII-LOF) A",
             ),
             catalogEntry(
                 "110011", "易方达蓝筹精选混合", "CN_OTC_FUND", "yifangdalanchoujingxuan", "yfdlc",
                 themes = listOf("china_core"),
                 topHoldingSymbols = listOf("00700", "600519", "000858", "00883", "09988"),
+                nameEn = "E Fund Blue Chip Select Mixed",
             ),
             catalogEntry(
                 "110020", "易方达沪深300ETF联接A", "CN_OTC_FUND", "yifangdahushen300etflianjie", "yfdhs300",
                 themes = listOf("china_core"),
                 topHoldingSymbols = listOf("600519", "300750", "601318", "600036", "600900", "002594"),
+                nameEn = "E Fund CSI 300 ETF Feeder A",
             ),
             catalogEntry(
                 "000216", "华安黄金易ETF联接A", "CN_OTC_FUND", "huaanhuangjinyietflianjie", "hahjy",
                 themes = listOf("gold"),
                 topHoldingSymbols = listOf("518880", "AU99.99"),
+                nameEn = "HuaAn Gold Easy ETF Feeder A",
             ),
             catalogEntry(
                 "007466", "华泰柏瑞中证红利低波ETF联接A", "CN_OTC_FUND", "huataibairuihonglidiboetflianjie", "htbrhldb",
                 themes = listOf("dividend", "china_core"),
                 topHoldingSymbols = listOf("512890", "601398", "600900", "600036", "00941"),
+                nameEn = "Huatai-PineBridge Low-Vol Dividend Feeder A",
             ),
             catalogEntry(
                 "012348", "天弘恒生科技指数(QDII)A", "CN_OTC_FUND", "tianhonghengshengkeji", "thhskj",
                 themes = listOf("tech", "china_core", "global"),
                 topHoldingSymbols = listOf("00700", "09988", "03690", "01810", "09618", "09999"),
+                nameEn = "TianHong Hang Seng Tech Index (QDII) A",
             ),
             catalogEntry(
                 "016452", "南方全球精选配置股票(QDII)", "CN_OTC_FUND", "nanfangquanqiujingxuan", "nfqqjx",
                 themes = listOf("global", "dividend"),
                 topHoldingSymbols = listOf("MSFT", "AAPL", "NVDA", "00700", "7203"),
+                nameEn = "China Southern Global Select Equity (QDII)",
             ),
             // --- Gold & Crypto Spot ---
-            catalogEntry("AU99.99", "上海金现货 AU99.99", "GOLD_CN", "shanghaijinxianhuo", "shj"),
-            catalogEntry("XAU", "国际现货黄金 XAU/USD", "GOLD_INTL", "guojixianhuohuangjin", "gjhj"),
-            catalogEntry("BTC", "比特币 Bitcoin", "CRYPTO", "bitebibitcoin", "btb"),
-            catalogEntry("ETH", "以太坊 Ethereum", "CRYPTO", "yitaifangethereum", "ytf"),
+            catalogEntry("AU99.99", "上海金现货", "GOLD_CN", "shanghaijinxianhuo", "shj", nameEn = "Shanghai Gold Spot AU99.99"),
+            catalogEntry("XAU", "国际现货黄金", "GOLD_INTL", "guojixianhuohuangjin", "gjhj", nameEn = "Spot Gold XAU/USD"),
+            catalogEntry("BTC", "比特币", "CRYPTO", "bitebibitcoin", "btb", nameEn = "Bitcoin", searchAliases = listOf("Bitcoin")),
+            catalogEntry("ETH", "以太坊", "CRYPTO", "yitaifangethereum", "ytf", nameEn = "Ethereum", searchAliases = listOf("Ethereum")),
         )
     }
 }

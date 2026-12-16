@@ -3,6 +3,8 @@ package io.github.suirinx.gildstep.viewmodel
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient
+import io.github.suirinx.gildstep.broker.AndroidSchwabClient
 import io.github.suirinx.gildstep.crypto.AndroidKeystoreSecretCipher
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
@@ -16,11 +18,14 @@ import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
 import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
 import io.github.suirinx.gildstep.domain.importer.OcrEngine
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
+import io.github.suirinx.gildstep.market.MarketNewsflashService
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinator
 import io.github.suirinx.gildstep.market.MarketQuoteService
 import io.github.suirinx.gildstep.market.QuoteBatchRefreshReport
 import io.github.suirinx.gildstep.market.QdiiQuotaAndDisclosureFetcher
+import io.github.suirinx.gildstep.market.RealtimeTranslationService
 import io.github.suirinx.gildstep.market.SymbolSearchService
+import io.github.suirinx.gildstep.market.models.UnifiedQuote
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.VaultStateMode
 import io.github.suirinx.gildstep.security.DeviceLockManager
@@ -86,7 +91,7 @@ class GildstepAppContainer(
     dbName: String = GildstepConstants.LEDGER_DB_NAME,
     cacheDbName: String = GildstepConstants.MARKET_CACHE_DB_NAME,
     databaseDirOverride: File? = null,
-    secretCipher: SecretCipher = AndroidKeystoreSecretCipher(),
+    val secretCipher: SecretCipher = AndroidKeystoreSecretCipher(),
     pinStorageOverride: PinEnvelopeStorage? = null,
 ) {
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -192,10 +197,67 @@ class GildstepAppContainer(
         _marketRevision.value = _marketRevision.value + 1L
     }
 
+    fun notifyPreferencesChanged() {
+        preferencesRepo.bumpRevision()
+    }
+
+    val marketNewsflashService: MarketNewsflashService by lazy {
+        MarketNewsflashService()
+    }
+
+    val realtimeTranslationService: RealtimeTranslationService by lazy {
+        RealtimeTranslationService(cacheDbHelper = marketCacheDbHelper)
+    }
+
+    val schwabClient: AndroidSchwabClient by lazy {
+        AndroidSchwabClient(
+            context = appContext,
+            secretCipher = secretCipher,
+            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
+            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock },
+        )
+    }
+
+    val ibkrFlexClient: AndroidIbkrFlexClient by lazy {
+        AndroidIbkrFlexClient(
+            context = appContext,
+            secretCipher = secretCipher,
+            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
+        )
+    }
+
     val marketQuoteService: MarketQuoteService by lazy {
         MarketQuoteService(
             marketCacheDbHelper = marketCacheDbHelper,
             onCacheUpdated = { notifyMarketUpdated() },
+            getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
+            schwabQuoteProvider = { identity ->
+                if (!schwabClient.isReadyForQuotes()) {
+                    null
+                } else {
+                    val eq = runCatching {
+                        schwabClient.fetchExtendedQuotes(listOf(identity.standardSymbol))[identity.standardSymbol]
+                    }.getOrNull()
+                    eq?.let { q ->
+                        UnifiedQuote(
+                            instrumentId = identity.identityKey,
+                            source = "schwab",
+                            originalSymbol = q.symbol,
+                            market = "US",
+                            currency = q.currency,
+                            priceUnit = "share",
+                            priceScaled = q.lastPriceScaled,
+                            prevCloseScaled = q.prevCloseScaled,
+                            priceType = "spot",
+                            marketTradeDate = q.marketTradeDate,
+                            observedAt = q.fetchedAtUtc,
+                            fetchedAt = q.fetchedAtUtc,
+                            firstAvailableAt = q.fetchedAtUtc,
+                            quality = "live",
+                        )
+                    }
+                }
+            },
         )
     }
 
@@ -241,6 +303,9 @@ class GildstepAppContainer(
     private val _pendingDeepLinkPairingUri = MutableStateFlow<String?>(null)
     val pendingDeepLinkPairingUri: StateFlow<String?> = _pendingDeepLinkPairingUri.asStateFlow()
 
+    private val _pendingSchwabCallbackUri = MutableStateFlow<String?>(null)
+    val pendingSchwabCallbackUri: StateFlow<String?> = _pendingSchwabCallbackUri.asStateFlow()
+
     private val _bootReady = MutableStateFlow(false)
     val bootReady: StateFlow<Boolean> = _bootReady.asStateFlow()
 
@@ -255,6 +320,16 @@ class GildstepAppContainer(
     fun consumePendingDeepLinkPairingUri(): String? {
         val current = _pendingDeepLinkPairingUri.value
         _pendingDeepLinkPairingUri.value = null
+        return current
+    }
+
+    fun submitPendingSchwabCallbackUri(uri: String) {
+        _pendingSchwabCallbackUri.value = uri
+    }
+
+    fun consumePendingSchwabCallbackUri(): String? {
+        val current = _pendingSchwabCallbackUri.value
+        _pendingSchwabCallbackUri.value = null
         return current
     }
 
@@ -609,6 +684,7 @@ class GildstepAppContainer(
                 displayTodayPnlText = displayTodayPnlText,
                 displayReturnText = displayReturnText,
                 displayTodayDirection = displayTodayDirection,
+                localeTag = prefs.locale.languageTag,
             ),
         )
     }

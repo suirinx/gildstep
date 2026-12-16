@@ -428,8 +428,8 @@ fun SyncSettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = if (isZh) {
-                                "• 局域网直连同步（同一 Wi-Fi 下扫码配对）\n" +
-                                    "• 私人网盘加密同步（支持 HTTPS WebDAV 服务）\n" +
+                                "• 局域网直连同步（同一无线网络下扫码配对）\n" +
+                                    "• 私人网络磁盘加密同步（支持加密网络磁盘服务）\n" +
                                     "• 同步文件夹与便携加密备份文件"
                             } else {
                                 "• Local Wi-Fi Direct Sync (QR pairing on the same network)\n" +
@@ -451,7 +451,7 @@ fun SyncSettingsScreen(
                     if (state.trustedDevices.isEmpty()) {
                         Text(
                             text = if (isZh) {
-                                "暂未配对其他设备，可通过扫码或 Tailscale 与电脑端星阶建立永久加密配对。"
+                                "暂未配对其他设备，可通过扫码或私有组网直连与电脑端星阶建立永久加密配对。"
                             } else {
                                 "No paired devices yet. Pair with Gildstep on your computer via QR code or Tailscale."
                             },
@@ -652,9 +652,9 @@ fun SyncSettingsScreen(
     }
 }
 
-private fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
+internal fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "BACKUP_SAVED" -> if (isZh) "已完成本机快照备份。" else "Local snapshot backup saved."
-    raw.startsWith("SQLITE_SNAPSHOT_SAVED:") -> if (isZh) "已保存本机 SQLite 快照（${raw.substringAfter(":")}）。" else "Local SQLite snapshot saved (${raw.substringAfter(":")})."
+    raw.startsWith("SQLITE_SNAPSHOT_SAVED:") -> if (isZh) "已保存本机数据库快照（${raw.substringAfter(":")}）。" else "Local SQLite snapshot saved (${raw.substringAfter(":")})."
     raw.startsWith("GSBACKUP_SAVED:") -> if (isZh) "已生成口令加密备份（${raw.substringAfter(":")}）。" else "Encrypted .gsbackup archive created (${raw.substringAfter(":")})."
     raw == "GSBACKUP_RESTORED" -> if (isZh) "已从加密备份安全恢复账本。" else "Ledger restored cleanly from encrypted backup."
     raw == "PASSPHRASE_TOO_SHORT" -> if (isZh) "恢复口令至少需要 8 个字符。" else "Passphrase must be at least 8 characters."
@@ -662,6 +662,17 @@ private fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "SAS_READY" -> if (isZh) "请核对上方 6 位验证码是否与电脑端一致。" else "Compare the 6-digit code above with your computer."
     raw == "CONFLICT_RESOLVED" -> if (isZh) "冲突已处理并重新计算账本。" else "Conflict resolved and ledger updated."
     raw == "KEYSTORE_LOCKED" -> if (isZh) "硬件密钥库不可用，同步已锁定保护。" else "Hardware keystore unavailable; sync remains locked."
+    raw == "GDRIVE_BYO_SAVED" -> if (isZh) "已保存自有云盘配置。" else "Custom Drive client ID saved."
+    raw == "PAIRING_FAILED" -> if (isZh) "配对连接失败，请检查网络与二维码后重试。" else "Pairing failed. Check network reachability and retry."
+    raw == "SAS_CONFIRM_FAILED" -> if (isZh) "验证码确认未完成，请重新扫码配对。" else "Verification code confirmation failed. Please scan again."
+    raw == "SYNC_FAILED" || raw == "NETWORK_ERROR" || raw == "SERVER_ERROR" -> if (isZh) "同步未完成，请确认电脑端已开启同步服务后重试。" else "Sync did not complete. Ensure your paired peer is online and retry."
+    raw == "AUTH_REQUIRED" || raw == "AUTH_REVOKED" || raw == "DEVICE_REVOKED" -> if (isZh) "设备授权已失效，请重新扫码配对。" else "Device authorization expired. Please pair again."
+    raw == "DB_READONLY" -> if (isZh) "当前处于只读恢复模式，已暂停写入同步。" else "Read-only recovery mode active; sync writes are paused."
+    raw == "LOCKED" -> if (isZh) "硬件密钥库已锁定，同步暂不可用。" else "Keystore is locked; sync unavailable."
+    raw == "CONFLICT_RESOLVE_FAILED" -> if (isZh) "冲突处理未完成，请刷新后重试。" else "Could not resolve conflict. Please refresh and retry."
+    raw == "BACKUP_FAILED" -> if (isZh) "本地备份未完成，请检查存储空间后重试。" else "Local backup failed. Check available storage and retry."
+    raw == "RESTORE_FAILED" -> if (isZh) "备份恢复失败，请检查口令与文件完整性。" else "Backup restore failed. Check your passphrase and archive integrity."
+    raw == "GDRIVE_SAVE_FAILED" -> if (isZh) "云盘配置保存失败，请检查输入格式。" else "Could not save Drive client ID."
     raw.startsWith("SYNC_OK:") -> if (isZh) "同步完成。" else "Sync completed."
-    else -> raw
+    else -> if (isZh) "同步状态已更新，请稍后重试。" else "Sync status updated. Please retry."
 }

@@ -47,6 +47,17 @@
                     android:pathPrefix="/v1"
                     android:scheme="gildstep" />
             </intent-filter>
+
+            <!-- Charles Schwab OAuth 2.0 callback deep link: gildstep://schwab/callback?code=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="schwab"
+                    android:pathPrefix="/callback"
+                    android:scheme="gildstep" />
+            </intent-filter>
         </activity>
 
         <!-- Per-app runtime locale storage on Android 12 and below -->

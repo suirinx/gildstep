@@ -1,7 +1,9 @@
 package io.github.suirinx.gildstep.widget
 
 import android.content.Context
+import android.content.res.Configuration
 import androidx.compose.runtime.Composable
+import java.util.Locale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
@@ -55,12 +57,23 @@ class GildstepGlanceWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val status = WidgetSnapshotStore.readSafeStatus(context)
+        val localizedContext = resolveLocalizedWidgetContext(context, status.localeTag)
         provideContent {
             GildstepAdaptiveWidgetContent(
-                context = context,
+                context = localizedContext,
                 status = status,
             )
         }
+    }
+
+    private fun resolveLocalizedWidgetContext(context: Context, localeTag: String): Context {
+        val tag = localeTag.trim().ifBlank { return context }
+        return runCatching {
+            val locale = Locale.forLanguageTag(tag)
+            val cfg = Configuration(context.resources.configuration)
+            cfg.setLocale(locale)
+            context.createConfigurationContext(cfg)
+        }.getOrDefault(context)
     }
 
     companion object {

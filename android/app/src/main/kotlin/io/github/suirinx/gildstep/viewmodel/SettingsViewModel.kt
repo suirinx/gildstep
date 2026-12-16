@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
@@ -10,7 +11,9 @@ import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
+import io.github.suirinx.gildstep.model.UsMarketDataSource
 import io.github.suirinx.gildstep.model.UserPreferences
+import io.github.suirinx.gildstep.widget.GildstepGlanceWidget
 import io.github.suirinx.gildstep.worker.SyncWorkScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -94,7 +97,33 @@ class SettingsViewModel(
     fun setLocale(locale: AppLocale, onApplyLocale: (AppLocale) -> Unit) {
         viewModelScope.launch {
             container.preferencesRepo.update { it.copy(locale = locale) }
+            container.notifyPreferencesChanged()
+            withContext(Dispatchers.IO) {
+                container.refreshSafeWidgetStatusSuspending()
+                runCatching { GildstepGlanceWidget().updateAll(container.appContext) }
+            }
             onApplyLocale(locale)
+        }
+    }
+
+    fun setRealtimeTranslationEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(realtimeTranslationEnabled = enabled) }
+            container.notifyPreferencesChanged()
+        }
+    }
+
+    fun setUsMarketDataSource(source: UsMarketDataSource) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(usMarketDataSource = source) }
+            container.notifyPreferencesChanged()
+        }
+    }
+
+    fun setBrokerReadOnlyLock(locked: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(brokerReadOnlyLock = locked) }
+            container.notifyPreferencesChanged()
         }
     }
 

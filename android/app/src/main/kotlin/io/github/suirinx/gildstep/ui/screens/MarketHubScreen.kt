@@ -25,10 +25,12 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Translate
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,6 +68,7 @@ import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.market.QdiiCategory
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
 import io.github.suirinx.gildstep.market.SymbolSearchService
+import io.github.suirinx.gildstep.market.TranslationStatus
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -97,6 +100,7 @@ fun MarketHubScreen(
     privacyMasked: Boolean,
     onBack: () -> Unit,
     onSelectSymbolForQuickRecord: (symbol: String, name: String, market: String, currency: String) -> Unit = { _, _, _, _ -> },
+    onOpenBrokerConnect: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -126,6 +130,18 @@ fun MarketHubScreen(
                 },
                 title = { Text(if (isZh) "行情与研究" else "Market & Research Hub") },
                 actions = {
+                    IconButton(
+                        onClick = onOpenBrokerConnect,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_market_hub_brokers"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AccountBalance,
+                            contentDescription = if (isZh) "券商直连" else "Broker Connect",
+                            tint = colors.accent,
+                        )
+                    }
                     IconButton(
                         onClick = { viewModel.refreshLive() },
                         enabled = !state.isRefreshing,
@@ -167,6 +183,7 @@ fun MarketHubScreen(
                     labelProvider = { sec ->
                         when (sec) {
                             MarketHubSection.INDICES_AND_HEATMAP -> if (isZh) "大盘·热力图" else "Indices & Map"
+                            MarketHubSection.LIVE_NEWS -> if (isZh) "实时快讯" else "Live News"
                             MarketHubSection.QDII_ESTIMATE_AND_QUOTA -> if (isZh) "QDII估值·限额" else "QDII & Quotas"
                             MarketHubSection.FUND_OVERLAP_AND_DISCOVERY -> if (isZh) "基金穿透·重合" else "Fund Overlap"
                             MarketHubSection.DISCLOSURES_13F -> if (isZh) "机构13F·公告" else "13F & Filings"
@@ -300,7 +317,137 @@ fun MarketHubScreen(
                             HeatmapGrid(
                                 tiles = state.heatmapTiles.take(12),
                                 metricMode = state.heatmapMetric,
+                                isZh = isZh,
                             )
+                        }
+                    }
+                }
+
+                MarketHubSection.LIVE_NEWS -> {
+                    item {
+                        SectionCard(
+                            title = if (isZh) "全球市场实时快讯" else "Global Live Market Wire",
+                            subtitle = if (isZh) {
+                                if (state.realtimeTranslationEnabled) {
+                                    "已启用实时双向同步翻译（美股官方英文名与代码原样保留，绝不上传个人账本数据）。"
+                                } else {
+                                    "已在设置中暂停联网翻译，仅展示本地金融模板与原文。"
+                                }
+                            } else {
+                                if (state.realtimeTranslationEnabled) {
+                                    "Real-time bidirectional translation active (US stock official names & tickers preserved verbatim; zero ledger data sent)."
+                                } else {
+                                    "Online translation paused in Settings; showing offline templates and original text."
+                                }
+                            },
+                            borderColor = colors.accentBorder,
+                        ) {
+                            if (state.newsflashes.isEmpty()) {
+                                Text(
+                                    text = if (isZh) "暂无最新快讯，点击右上角刷新获取公开市场快讯。" else "No live headlines yet. Tap refresh to fetch public market wire.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            } else {
+                                state.newsflashes.forEachIndexed { idx, news ->
+                                    if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 10.dp))
+                                    val expanded = news.id in state.expandedOriginalNewsIds
+                                    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = news.displaySourceName(isZh),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            when (news.titleStatus) {
+                                                TranslationStatus.UNTRANSLATED -> StatusPill(
+                                                    text = if (isZh) "原文" else "Original",
+                                                    color = colors.statusWarn,
+                                                    backgroundColor = colors.statusWarnSoft,
+                                                )
+                                                TranslationStatus.L1_TEMPLATE,
+                                                TranslationStatus.CACHED,
+                                                TranslationStatus.TRANSLATED,
+                                                -> StatusPill(
+                                                    text = if (isZh) "已同步翻译" else "Translated",
+                                                    color = colors.accent,
+                                                    backgroundColor = colors.accentSoft,
+                                                )
+                                                TranslationStatus.NATIVE -> Unit
+                                            }
+                                        }
+                                        Text(
+                                            text = news.displayTitle,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.inkPrimary,
+                                        )
+                                        if (news.displaySummary.isNotBlank() && news.displaySummary != news.displayTitle) {
+                                            Text(
+                                                text = news.displaySummary,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.inkSecondary,
+                                            )
+                                        }
+                                        if (news.hasOriginalToggle) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { viewModel.toggleOriginalNews(news.id) }
+                                                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Translate,
+                                                    contentDescription = null,
+                                                    tint = colors.accent,
+                                                    modifier = Modifier.size(14.dp),
+                                                )
+                                                Text(
+                                                    text = if (expanded) {
+                                                        if (isZh) "收起原文" else "Hide Original"
+                                                    } else {
+                                                        if (isZh) "查看原文" else "Original"
+                                                    },
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.accent,
+                                                )
+                                            }
+                                            if (expanded) {
+                                                Surface(
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    color = colors.elevated,
+                                                    border = BorderStroke(1.dp, colors.border),
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier.padding(10.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = news.originalTitle,
+                                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                            color = colors.inkSecondary,
+                                                        )
+                                                        if (news.originalSummary.isNotBlank() && news.originalSummary != news.originalTitle) {
+                                                            Text(
+                                                                text = news.originalSummary,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = colors.inkMuted,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -311,7 +458,7 @@ fun MarketHubScreen(
                         SectionCard(
                             title = if (isZh) "QDII / 场外基金盘中参考估值" else "QDII / OTC Multi-Session Reference Estimates",
                             subtitle = if (isZh) {
-                                "仅供参考估算（非官方净值），严格隔离，绝不计入正式账本、TWR/XIRR 或份额确认。"
+                                "仅供参考估算（非官方净值），严格隔离，绝不计入正式账本、收益率核算或份额确认。"
                             } else {
                                 "Reference estimate only (not official NAV). Strictly isolated from official ledger, TWR/XIRR, and share confirmation."
                             },
@@ -498,7 +645,7 @@ fun MarketHubScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text("${q.fundName} (${q.fundCode})", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                                            Text("${q.displayName(isZh)} (${q.fundCode})", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                                             Row(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -536,7 +683,7 @@ fun MarketHubScreen(
                         item {
                             SectionCard(
                                 title = if (isZh) "多基金重合度矩阵" else "Multi-Fund Overlap Matrix",
-                                subtitle = if (isZh) "基于最新季度前十大重仓股计算交集权重（sum min），标注披露覆盖率" else "Pairwise overlap (sum min) across latest Top-10 disclosures",
+                                subtitle = if (isZh) "基于最新季度前十大重仓股计算交集重合权重，并标注披露覆盖率" else "Pairwise overlap (sum min) across latest Top-10 disclosures",
                                 borderColor = colors.accentBorder,
                             ) {
                                 matrix.pairs.take(6).forEachIndexed { idx, pair ->
@@ -584,7 +731,7 @@ fun MarketHubScreen(
                     state.fundDisclosures.take(3).forEach { disc ->
                         item {
                             SectionCard(
-                                title = "${disc.fundName} (${disc.fundCode})",
+                                title = "${disc.displayName(isZh)} (${disc.fundCode})",
                                 subtitle = if (isZh) {
                                     "${disc.reportPeriod} 季报前十重仓 · 披露覆盖 ${disc.coverageBps / 100}%"
                                 } else {
@@ -606,7 +753,7 @@ fun MarketHubScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
                                         Text(
-                                            text = "${p.name} (${p.symbol})",
+                                            text = "${p.displayName(isZh)} (${p.symbol})",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.inkPrimary,
                                             modifier = Modifier.weight(1f),
@@ -655,14 +802,14 @@ fun MarketHubScreen(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable {
-                                            onSelectSymbolForQuickRecord(fund.symbol, fund.name, fund.market, fund.currency)
+                                            onSelectSymbolForQuickRecord(fund.symbol, fund.displayName(isZh), fund.market, fund.currency)
                                         }
                                         .padding(vertical = 4.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text("${fund.name} (${fund.symbol})", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                                        Text("${fund.displayName(isZh)} (${fund.symbol})", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
                                         Text("${fund.market} · ${fund.currency}", style = GildstepType.tabularLabel, color = colors.inkMuted)
                                     }
                                     StatusPill(
@@ -706,7 +853,7 @@ fun MarketHubScreen(
                                         color = colors.inkSecondary,
                                     )
                                     Text(
-                                        text = "${entry.filingQuarter} · ${entry.filingDate} · ${entry.sourceNote}",
+                                        text = "${entry.filingQuarter} · ${entry.filingDate} · ${entry.displaySourceNote(isZh)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkMuted,
                                     )
@@ -742,7 +889,7 @@ fun MarketHubScreen(
                                         color = colors.inkSecondary,
                                     )
                                     Text(
-                                        text = "${d.dateIso} · ${d.symbol} · ${d.sourceName}",
+                                        text = "${d.dateIso} · ${d.displayEntityName(isZh)} (${d.symbol}) · ${d.displaySourceName(isZh)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkMuted,
                                     )
@@ -851,6 +998,7 @@ fun MarketHubScreen(
 private fun HeatmapGrid(
     tiles: List<HeatmapTile>,
     metricMode: HeatmapMetricMode,
+    isZh: Boolean,
 ) {
     val colors = GildstepThemeTokens.colors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -892,7 +1040,7 @@ private fun HeatmapGrid(
                                 )
                             }
                             Text(
-                                text = tile.name,
+                                text = tile.displayName(isZh),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = colors.inkPrimary,
                                 maxLines = 1,

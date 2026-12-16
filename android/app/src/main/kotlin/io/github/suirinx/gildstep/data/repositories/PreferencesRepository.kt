@@ -61,6 +61,10 @@ class PreferencesRepository(
         resolved
     }
 
+    fun bumpRevision() {
+        _preferencesRevision.value = _preferencesRevision.value + 1L
+    }
+
     suspend fun update(transform: (UserPreferences) -> UserPreferences): UserPreferences = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         val next = transform(_preferences.value)

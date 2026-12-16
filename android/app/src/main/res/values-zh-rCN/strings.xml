@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- 品牌 -->
-    <string name="app_name">星阶 · Gildstep</string>
+    <string name="app_name">星阶</string>
     <string name="app_tagline">离线优先的个人加密资产账本</string>
 
     <!-- 5 项带文字标签底部导航 -->
@@ -57,16 +57,16 @@
 
     <!-- 严格 Fail-Closed 锁屏 -->
     <string name="biometric_lock_title">星阶账本已锁定</string>
-    <string name="biometric_lock_subtitle">请通过生物识别或本机 PIN 码解锁您的加密资产账本。</string>
+    <string name="biometric_lock_subtitle">请通过生物识别或本机安全密码解锁您的加密资产账本。</string>
     <string name="biometric_prompt_title">解锁星阶</string>
     <string name="biometric_prompt_subtitle">验证身份以查看本机资产账本</string>
-    <string name="lock_use_pin_instead">改用本机 PIN 码</string>
-    <string name="lock_pin_label">请输入本机 PIN 码</string>
-    <string name="lock_pin_unlock_btn">使用 PIN 码解锁</string>
+    <string name="lock_use_pin_instead">改用本机安全密码</string>
+    <string name="lock_pin_label">请输入本机安全密码</string>
+    <string name="lock_pin_unlock_btn">使用安全密码解锁</string>
     <string name="lock_biometric_btn">使用生物识别解锁</string>
-    <string name="lock_biometric_unavailable_use_pin">生物识别暂不可用，请输入本机 PIN 码解锁（绝不跳过验证）。</string>
-    <string name="lock_biometric_failed_use_pin">生物识别未通过，请重试或改用本机 PIN 码。</string>
-    <string name="lock_keystore_degraded_banner">设备硬件密钥库暂不可用。云端同步与生物识别已保持锁定；输入本机 PIN 码可离线查账。</string>
+    <string name="lock_biometric_unavailable_use_pin">生物识别暂不可用，请输入本机安全密码解锁（绝不跳过验证）。</string>
+    <string name="lock_biometric_failed_use_pin">生物识别未通过，请重试或改用本机安全密码。</string>
+    <string name="lock_keystore_degraded_banner">设备硬件密钥库暂不可用。云端同步与生物识别已保持锁定；输入本机安全密码可离线查账。</string>
 
     <!-- 损坏只读恢复页 -->
     <string name="recovery_title">账本只读恢复模式</string>
@@ -151,8 +151,8 @@
     <string name="returns_fx">汇率影响</string>
     <string name="returns_fees_tax">费用税费</string>
     <string name="returns_net_profit">真实赚到的钱</string>
-    <string name="returns_twr">时间加权收益率 (TWR)</string>
-    <string name="returns_xirr">年化内部收益率 (XIRR)</string>
+    <string name="returns_twr">时间加权收益率</string>
+    <string name="returns_xirr">年化内部收益率</string>
     <string name="returns_calendar_title">每日收益日历</string>
 
     <!-- 快速记账与导入 -->
@@ -171,7 +171,7 @@
     <string name="field_fee">手续费</string>
     <string name="field_tax">税费</string>
     <string name="field_currency">币种</string>
-    <string name="field_date">发生日期（YYYY-MM-DD）</string>
+    <string name="field_date">发生日期（年-月-日）</string>
     <string name="field_note">备注</string>
     <string name="overlap_title">检测到历史持仓重叠</string>
     <string name="overlap_body">该笔交易日期早于或等于期初持仓基准日，确认校准后将避免份额重复累加。</string>
@@ -187,23 +187,23 @@
     <string name="import_title">离线导入与截图识别</string>
     <string name="import_ocr_card_title">离线截图识别（无需谷歌服务）</string>
     <string name="import_pick_image">选择交割单 / 持仓截图</string>
-    <string name="import_csv_card_title">全券商 CSV / TSV 账单导入</string>
+    <string name="import_csv_card_title">全券商表格文件导入</string>
     <string name="import_pick_csv">选择账单文件</string>
     <string name="import_paste_card_title">剪贴板粘贴记账</string>
     <string name="import_commit_batch">确认导入 %1$d 条新记录</string>
     <string name="sync_screen_title">多端同步与备份</string>
-    <string name="sync_tailscale_title">Tailscale 跨网私密直连（推荐）</string>
+    <string name="sync_tailscale_title">私有组网直连同步（推荐）</string>
     <string name="sync_tailscale_desc">永久信任设备后，手机与电脑随时加密直连同步，无需反复扫码。</string>
-    <string name="sync_gdrive_title">Google Drive 加密云同步</string>
-    <string name="sync_gdrive_prebuilt_note">当前公开预编译版未内置官方 Google Cloud 项目凭据，推荐使用 Tailscale、局域网、WebDAV 或同步文件夹；自编译用户可配置自有项目。</string>
-    <string name="sync_more_options">更多同步方式（局域网 · WebDAV · 同步文件夹）</string>
+    <string name="sync_gdrive_title">谷歌云盘加密同步</string>
+    <string name="sync_gdrive_prebuilt_note">当前公开预编译版未内置官方谷歌云项目凭据，推荐使用私有组网直连、局域网、网络磁盘同步或同步文件夹；自编译用户可配置自有项目。</string>
+    <string name="sync_more_options">更多同步方式（局域网 · 网络磁盘同步 · 同步文件夹）</string>
     <string name="sync_conflicts_title">待核对冲突（%1$d）</string>
     <string name="settings_title">外观与安全设置</string>
     <string name="settings_appearance">外观与涨跌配色</string>
     <string name="settings_security">应用锁与隐私保护</string>
     <string name="settings_accounts">账户管理与追踪模式</string>
     <string name="settings_backups">自动本地备份</string>
-    <string name="footer_version_clean">星阶 · Gildstep v1.0.0 · 离线优先加密账本</string>
+    <string name="footer_version_clean">星阶 v1.0.0 · 离线优先加密账本</string>
 
     <!-- 零明文桌面微件 -->
     <string name="widget_description">隐私保护的星阶账本状态微件</string>

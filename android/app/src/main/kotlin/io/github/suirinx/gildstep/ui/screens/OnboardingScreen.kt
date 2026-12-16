@@ -477,7 +477,7 @@ fun OnboardingScreen(
                     OnboardingTaskCard(
                         icon = Icons.Rounded.DocumentScanner,
                         title = stringResource(R.string.onboard_action_import_records),
-                        subtitle = if (isZh) "离线截图识别或券商 CSV 账单批量导入" else "Offline screenshot OCR or broker CSV batch import",
+                        subtitle = if (isZh) "离线截图识别或券商表格账单批量导入" else "Offline screenshot OCR or broker CSV batch import",
                         selected = selectedTask == "IMPORT",
                         onClick = { selectedTask = "IMPORT" },
                         testTag = "card_onboard_task_import",

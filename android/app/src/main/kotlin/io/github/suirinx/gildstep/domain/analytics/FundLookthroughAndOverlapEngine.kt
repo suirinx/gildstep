@@ -31,7 +31,17 @@ data class DisclosedStockPosition(
     val liveChangeBps: Int? = null,
     val sector: String? = null,
     val region: String? = null,
-)
+    val nameEn: String = "",
+) {
+    fun displayName(isZh: Boolean): String =
+        io.github.suirinx.gildstep.domain.money.UsStockNamePolicy.resolveCanonicalDisplayName(
+            symbol = symbol,
+            market = market,
+            nameZh = name,
+            nameEn = nameEn,
+            localeIsZh = isZh,
+        )
+}
 
 /**
  * Directly held user portfolio position input for recursive look-through aggregation.

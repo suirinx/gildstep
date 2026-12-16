@@ -83,6 +83,11 @@ class SyncViewModel(
                 if (it > 0L) loadState()
             }
         }
+        viewModelScope.launch {
+            container.preferencesRevision.collectLatest {
+                if (it > 0L) loadState()
+            }
+        }
     }
 
     /**
@@ -123,12 +128,12 @@ class SyncViewModel(
                         statusNotice = "SAS_READY",
                     )
                 }
-            }.onFailure { err ->
+            }.onFailure {
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
                         pendingSasCode = null,
-                        statusNotice = err.message ?: "Pairing failed",
+                        statusNotice = "PAIRING_FAILED",
                     )
                 }
             }
@@ -200,11 +205,11 @@ class SyncViewModel(
                     )
                 }
                 refresh()
-            }.onFailure { err ->
+            }.onFailure {
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
-                        statusNotice = err.message ?: "SAS confirmation failed",
+                        statusNotice = "SAS_CONFIRM_FAILED",
                     )
                 }
             }
@@ -273,16 +278,16 @@ class SyncViewModel(
                         statusNotice = if (summary.succeeded) {
                             "SYNC_OK:+${summary.appliedOps}/↑${summary.uploadedOps}"
                         } else {
-                            summary.errorMessage ?: summary.errorCode ?: "SYNC_FAILED"
+                            summary.errorCode?.takeIf { code -> code.isNotBlank() } ?: "SYNC_FAILED"
                         },
                     )
                 }
                 refresh()
-            }.onFailure { err ->
+            }.onFailure {
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
-                        statusNotice = err.message ?: "SYNC_FAILED",
+                        statusNotice = "SYNC_FAILED",
                     )
                 }
             }
@@ -296,8 +301,8 @@ class SyncViewModel(
             }.onSuccess {
                 _uiState.update { it.copy(statusNotice = "GDRIVE_BYO_SAVED") }
                 refresh()
-            }.onFailure { err ->
-                _uiState.update { it.copy(statusNotice = err.message) }
+            }.onFailure {
+                _uiState.update { it.copy(statusNotice = "GDRIVE_SAVE_FAILED") }
             }
         }
     }
@@ -323,8 +328,8 @@ class SyncViewModel(
             }.onSuccess {
                 _uiState.update { it.copy(statusNotice = "CONFLICT_RESOLVED") }
                 refresh()
-            }.onFailure { err ->
-                _uiState.update { it.copy(statusNotice = err.message) }
+            }.onFailure {
+                _uiState.update { it.copy(statusNotice = "CONFLICT_RESOLVE_FAILED") }
             }
         }
     }
@@ -352,8 +357,8 @@ class SyncViewModel(
                     )
                 }
                 refresh()
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBackupBusy = false, statusNotice = err.message) }
+            }.onFailure {
+                _uiState.update { it.copy(isBackupBusy = false, statusNotice = "BACKUP_FAILED") }
             }
         }
     }
@@ -390,8 +395,8 @@ class SyncViewModel(
                     )
                 }
                 refresh()
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBackupBusy = false, statusNotice = err.message) }
+            }.onFailure {
+                _uiState.update { it.copy(isBackupBusy = false, statusNotice = "BACKUP_FAILED") }
             }
         }
     }
@@ -417,11 +422,11 @@ class SyncViewModel(
                     )
                 }
                 refresh()
-            }.onFailure { err ->
+            }.onFailure {
                 _uiState.update {
                     it.copy(
                         isBackupBusy = false,
-                        statusNotice = err.message ?: "Restore failed",
+                        statusNotice = "RESTORE_FAILED",
                     )
                 }
             }

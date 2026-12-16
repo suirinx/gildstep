@@ -1,0 +1,491 @@
+package io.github.suirinx.gildstep.broker
+
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import java.math.BigDecimal
+import java.math.BigInteger
+import java.math.RoundingMode
+import java.net.URI
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import kotlinx.serialization.Serializable
+
+@Serializable
+enum class BrokerProviderId {
+    SCHWAB,
+    IBKR_FLEX,
+}
+
+@Serializable
+enum class BrokerPriceHistoryInterval(
+    val apiPeriodType: String,
+    val apiPeriod: Int,
+    val apiFrequencyType: String,
+    val apiFrequency: Int,
+    val label: String,
+) {
+    M1(apiPeriodType = "day", apiPeriod = 1, apiFrequencyType = "minute", apiFrequency = 1, label = "1m"),
+    M5(apiPeriodType = "day", apiPeriod = 5, apiFrequencyType = "minute", apiFrequency = 5, label = "5m"),
+    M15(apiPeriodType = "day", apiPeriod = 10, apiFrequencyType = "minute", apiFrequency = 15, label = "15m"),
+    M30(apiPeriodType = "day", apiPeriod = 10, apiFrequencyType = "minute", apiFrequency = 30, label = "30m"),
+    D1(apiPeriodType = "year", apiPeriod = 1, apiFrequencyType = "daily", apiFrequency = 1, label = "1D"),
+    W1(apiPeriodType = "year", apiPeriod = 5, apiFrequencyType = "weekly", apiFrequency = 1, label = "1W"),
+    MO1(apiPeriodType = "year", apiPeriod = 10, apiFrequencyType = "monthly", apiFrequency = 1, label = "1M"),
+}
+
+class BrokerReadOnlyLockedException(
+    val errorCode: String = "ORDER_LIMIT_ZERO_LOCKED",
+    override val message: String = "Broker order submission is locked (Order Limit = 0)",
+) : IllegalStateException(message)
+
+class BrokerApiException(
+    val errorCode: String,
+    override val message: String,
+    val httpStatus: Int? = null,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
+
+@Serializable
+data class BrokerPositionItem(
+    val symbol: String,
+    val assetName: String,
+    val assetType: String,
+    val market: String = "US",
+    val currency: String = "USD",
+    val quantityScaled: Long,
+    val averagePriceScaled: Long,
+    val marketPriceScaled: Long? = null,
+    val marketValueMinor: Long? = null,
+    val unrealizedPnlMinor: Long? = null,
+    val underlyingSymbol: String? = null,
+    val optionType: String? = null,
+    val strikePriceScaled: Long? = null,
+    val expirationDate: String? = null,
+    val multiplier: Int = 1,
+)
+
+@Serializable
+data class BrokerAccountSnapshot(
+    val provider: BrokerProviderId,
+    val accountId: String,
+    val accountHash: String = "",
+    val accountName: String,
+    val currency: String = "USD",
+    val netLiquidationMinor: Long = 0L,
+    val cashBalanceMinor: Long = 0L,
+    val buyingPowerMinor: Long = 0L,
+    val maintenanceRequirementMinor: Long = 0L,
+    val excessLiquidityMinor: Long = 0L,
+    val positions: List<BrokerPositionItem> = emptyList(),
+    val fetchedAtUtc: String,
+)
+
+@Serializable
+data class BrokerTransactionItem(
+    val externalId: String,
+    val provider: BrokerProviderId,
+    val accountId: String,
+    val eventType: String,
+    val businessDate: String,
+    val symbol: String? = null,
+    val assetName: String? = null,
+    val assetType: String? = null,
+    val market: String = "US",
+    val currency: String = "USD",
+    val quantityScaled: Long? = null,
+    val unitPriceScaled: Long? = null,
+    val grossAmountMinor: Long,
+    val feeMinor: Long = 0L,
+    val taxMinor: Long = 0L,
+    val note: String? = null,
+)
+
+@Serializable
+data class BrokerWorkingOrderItem(
+    val orderId: String,
+    val symbol: String,
+    val side: String,
+    val orderType: String,
+    val status: String,
+    val quantityScaled: Long,
+    val filledQuantityScaled: Long = 0L,
+    val limitPriceScaled: Long? = null,
+    val enteredTimeUtc: String = "",
+)
+
+@Serializable
+data class BrokerExtendedQuote(
+    val symbol: String,
+    val assetName: String,
+    val currency: String = "USD",
+    val lastPriceScaled: Long,
+    val prevCloseScaled: Long? = null,
+    val bidPriceScaled: Long? = null,
+    val askPriceScaled: Long? = null,
+    val volume: Long? = null,
+    val preMarketPriceScaled: Long? = null,
+    val preMarketChangeBps: Int? = null,
+    val afterHoursPriceScaled: Long? = null,
+    val afterHoursChangeBps: Int? = null,
+    val peRatioMillis: Long? = null,
+    val divYieldBps: Int? = null,
+    val week52HighScaled: Long? = null,
+    val week52LowScaled: Long? = null,
+    val epsMinor: Long? = null,
+    val marketCapMinor: Long? = null,
+    val marketTradeDate: String,
+    val fetchedAtUtc: String,
+)
+
+@Serializable
+data class BrokerOptionContract(
+    val contractSymbol: String,
+    val underlyingSymbol: String,
+    val putCall: String,
+    val expirationDate: String,
+    val strikePriceScaled: Long,
+    val bidScaled: Long? = null,
+    val askScaled: Long? = null,
+    val markScaled: Long? = null,
+    val impliedVolatilityBps: Int? = null,
+    val deltaMillis: Int? = null,
+    val gammaMillis: Int? = null,
+    val thetaMillis: Int? = null,
+    val vegaMillis: Int? = null,
+    val openInterest: Long = 0L,
+    val volume: Long = 0L,
+    val inTheMoney: Boolean = false,
+)
+
+@Serializable
+data class BrokerOptionChainSnapshot(
+    val underlyingSymbol: String,
+    val underlyingPriceScaled: Long? = null,
+    val expirationDates: List<String>,
+    val calls: List<BrokerOptionContract>,
+    val puts: List<BrokerOptionContract>,
+    val fetchedAtUtc: String,
+)
+
+@Serializable
+data class BrokerPriceHistoryBar(
+    val timestampEpochMs: Long,
+    val dateIso: String,
+    val openScaled: Long,
+    val highScaled: Long,
+    val lowScaled: Long,
+    val closeScaled: Long,
+    val volume: Long,
+)
+
+@Serializable
+data class BrokerPriceHistoryResponse(
+    val symbol: String,
+    val interval: BrokerPriceHistoryInterval,
+    val bars: List<BrokerPriceHistoryBar>,
+    val fetchedAtUtc: String,
+)
+
+data class BrokerConnectionStatus(
+    val provider: BrokerProviderId,
+    val connected: Boolean,
+    val accountLabel: String? = null,
+    val tokenExpiresAtEpochMs: Long? = null,
+    val lastError: String? = null,
+)
+
+internal data class ParsedOccOptionSymbol(
+    val underlyingSymbol: String,
+    val expirationDate: String,
+    val putCall: String,
+    val strikePriceScaled: Long,
+)
+
+/**
+ * Deterministic fixed-point numeric, date, URL, and OCC option parsing helpers shared by
+ * [AndroidSchwabClient] and [AndroidIbkrFlexClient].
+ *
+ * Uses exact [BigDecimal] + Banker's Rounding (`RoundingMode.HALF_EVEN`) aligned with
+ * [MoneyMath.PRICE_SCALE], [MoneyMath.QTY_SCALE], and [MoneyMath.currencyDecimals].
+ */
+internal object BrokerParsingUtils {
+
+    private val LONG_MIN_BI = BigInteger.valueOf(Long.MIN_VALUE)
+    private val LONG_MAX_BI = BigInteger.valueOf(Long.MAX_VALUE)
+    private val INT_MIN_BI = BigInteger.valueOf(Int.MIN_VALUE.toLong())
+    private val INT_MAX_BI = BigInteger.valueOf(Int.MAX_VALUE.toLong())
+    private val SENTINEL_ABS_THRESHOLD = BigDecimal("900")
+    private val IV_PERCENT_THRESHOLD = BigDecimal("2")
+    private val SAFE_PATH_SEGMENT_RE = Regex("^[A-Za-z0-9._~-]{1,256}$")
+    private val OCC_OPTION_RE = Regex("^([A-Z]{1,6})\\s*(\\d{2})(\\d{2})(\\d{2})([CP])(\\d{8})$")
+    private val ISO_DATE_PREFIX_RE = Regex("^(\\d{4}-\\d{2}-\\d{2}).*$")
+    private val COMPACT_DATE_PREFIX_RE = Regex("^(\\d{4})(\\d{2})(\\d{2})(?:[;T\\s].*)?$")
+    private val US_SLASH_DATE_RE = Regex("^(\\d{1,2})/(\\d{1,2})/(\\d{4}).*$")
+    private val LEADING_ISIN_TICKER_RE = Regex("^([A-Z0-9.]{1,10})\\([A-Z0-9]{9,12}\\)")
+    internal val US_EASTERN_ZONE: ZoneId = ZoneId.of("America/New_York")
+    private val ISO_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+
+    fun parseBigDecimal(raw: String?): BigDecimal? {
+        if (raw == null) return null
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() ||
+            trimmed.equals("null", ignoreCase = true) ||
+            trimmed.equals("NaN", ignoreCase = true) ||
+            trimmed.equals("Infinity", ignoreCase = true) ||
+            trimmed.equals("-Infinity", ignoreCase = true) ||
+            trimmed == "--"
+        ) {
+            return null
+        }
+        val cleaned = MoneyMath.sanitizeNumericInput(trimmed)
+        if (cleaned.isEmpty()) return null
+        return try {
+            BigDecimal(cleaned)
+        } catch (_: NumberFormatException) {
+            null
+        }
+    }
+
+    fun parsePriceScaled(raw: String?): Long? {
+        val bd = parseBigDecimal(raw) ?: return null
+        return scaleToLongHalfEven(bd, MoneyMath.PRICE_DECIMALS)
+    }
+
+    fun parseQuantityScaled(raw: String?): Long? {
+        val bd = parseBigDecimal(raw) ?: return null
+        return scaleToLongHalfEven(bd, MoneyMath.QTY_DECIMALS)
+    }
+
+    fun parseMinorUnits(raw: String?, currency: String = "USD"): Long? {
+        val bd = parseBigDecimal(raw) ?: return null
+        val decimals = MoneyMath.currencyDecimals(currency)
+        return scaleToLongHalfEven(bd, decimals)
+    }
+
+    fun parseLong(raw: String?): Long? {
+        val bd = parseBigDecimal(raw) ?: return null
+        return scaleToLongHalfEven(bd, 0)
+    }
+
+    fun parseMillisLong(raw: String?): Long? {
+        val bd = parseBigDecimal(raw) ?: return null
+        return scaleToLongHalfEven(bd, 3)
+    }
+
+    fun parseGreekMillisInt(raw: String?): Int? {
+        val bd = parseBigDecimal(raw) ?: return null
+        if (bd.abs() >= SENTINEL_ABS_THRESHOLD) return null
+        return scaleToIntHalfEven(bd, 3)
+    }
+
+    /**
+     * Converts a percentage point figure (e.g. `0.52` meaning `0.52%`, or `-1.35` meaning `-1.35%`)
+     * into basis points (`52`, `-135`).
+     */
+    fun parsePercentToBps(raw: String?): Int? {
+        val bd = parseBigDecimal(raw) ?: return null
+        return scaleToIntHalfEven(bd, 2)
+    }
+
+    /**
+     * Converts Schwab option implied volatility into basis points.
+     * Supports both percentage points (e.g. `28.45` -> `2845` bps) and decimal ratio (`0.2845` -> `2845` bps),
+     * while rejecting Schwab's `-999.0` sentinel.
+     */
+    fun parseImpliedVolatilityToBps(raw: String?): Int? {
+        val bd = parseBigDecimal(raw) ?: return null
+        if (bd.signum() < 0) return null
+        return if (bd > IV_PERCENT_THRESHOLD) {
+            scaleToIntHalfEven(bd, 2)
+        } else {
+            scaleToIntHalfEven(bd, 4)
+        }
+    }
+
+    fun computeChangeBps(currentScaled: Long, referenceScaled: Long?): Int? {
+        if (referenceScaled == null || referenceScaled <= 0L) return null
+        val diff = BigInteger.valueOf(currentScaled).subtract(BigInteger.valueOf(referenceScaled))
+        val bps = MoneyMath.mulDivHalfEven(
+            diff,
+            BigInteger.valueOf(MoneyMath.BPS_SCALE),
+            BigInteger.valueOf(referenceScaled),
+        )
+        if (bps < INT_MIN_BI || bps > INT_MAX_BI) return null
+        return bps.toInt()
+    }
+
+    fun calcGrossMinor(
+        quantityScaled: Long,
+        unitPriceScaled: Long,
+        multiplier: Int = 1,
+        currency: String = "USD",
+    ): Long {
+        val safeMult = if (multiplier > 0) multiplier.toLong() else 1L
+        val factor = BigInteger.valueOf(MoneyMath.currencyMinorFactor(currency))
+        val num = BigInteger.valueOf(kotlin.math.abs(quantityScaled))
+            .multiply(BigInteger.valueOf(kotlin.math.abs(unitPriceScaled)))
+            .multiply(BigInteger.valueOf(safeMult))
+            .multiply(factor)
+        val denom = BigInteger.valueOf(MoneyMath.QTY_SCALE)
+            .multiply(BigInteger.valueOf(MoneyMath.PRICE_SCALE))
+        return bigIntegerToLongOrNull(MoneyMath.mulDivHalfEven(num, BigInteger.ONE, denom)) ?: 0L
+    }
+
+    fun deriveUnitPriceScaled(
+        marketValueMinor: Long?,
+        quantityScaled: Long,
+        multiplier: Int = 1,
+        currency: String = "USD",
+    ): Long? {
+        if (marketValueMinor == null || quantityScaled == 0L) return null
+        val safeMult = if (multiplier > 0) multiplier.toLong() else 1L
+        val factor = BigInteger.valueOf(MoneyMath.currencyMinorFactor(currency))
+        val num = BigInteger.valueOf(kotlin.math.abs(marketValueMinor))
+            .multiply(BigInteger.valueOf(MoneyMath.PRICE_SCALE))
+            .multiply(BigInteger.valueOf(MoneyMath.QTY_SCALE))
+        val denom = BigInteger.valueOf(kotlin.math.abs(quantityScaled))
+            .multiply(BigInteger.valueOf(safeMult))
+            .multiply(factor)
+        if (denom == BigInteger.ZERO) return null
+        return bigIntegerToLongOrNull(MoneyMath.mulDivHalfEven(num, BigInteger.ONE, denom))
+    }
+
+    fun normalizeBrokerDate(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+
+        ISO_DATE_PREFIX_RE.matchEntire(trimmed)?.let { m ->
+            return m.groupValues[1]
+        }
+        COMPACT_DATE_PREFIX_RE.matchEntire(trimmed)?.let { m ->
+            return "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}"
+        }
+        US_SLASH_DATE_RE.matchEntire(trimmed)?.let { m ->
+            val month = m.groupValues[1].padStart(2, '0')
+            val day = m.groupValues[2].padStart(2, '0')
+            val year = m.groupValues[3]
+            return "$year-$month-$day"
+        }
+        return null
+    }
+
+    fun epochMsToTradeDate(epochMs: Long?, zone: ZoneId = US_EASTERN_ZONE): String {
+        if (epochMs == null || epochMs <= 0L) {
+            return LocalDate.now(ZoneOffset.UTC).format(ISO_DATE_FMT)
+        }
+        return Instant.ofEpochMilli(epochMs).atZone(zone).toLocalDate().format(ISO_DATE_FMT)
+    }
+
+    fun parseOccOptionSymbol(rawSymbol: String): ParsedOccOptionSymbol? {
+        val normalized = rawSymbol.trim().uppercase(Locale.US)
+        val match = OCC_OPTION_RE.matchEntire(normalized) ?: return null
+        val underlying = match.groupValues[1]
+        val yy = match.groupValues[2]
+        val mm = match.groupValues[3]
+        val dd = match.groupValues[4]
+        val cp = if (match.groupValues[5] == "P") "PUT" else "CALL"
+        val strikeRawThousandths = match.groupValues[6].toLongOrNull() ?: return null
+        // OCC strike is 5 integer digits + 3 fractional digits (1/1000 USD); PRICE_SCALE is 1e6 -> multiply by 1000
+        val strikePriceScaled = strikeRawThousandths * 1_000L
+        return ParsedOccOptionSymbol(
+            underlyingSymbol = underlying,
+            expirationDate = "20$yy-$mm-$dd",
+            putCall = cp,
+            strikePriceScaled = strikePriceScaled,
+        )
+    }
+
+    fun extractLeadingTickerFromDescription(description: String?): String? {
+        val trimmed = description?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        return LEADING_ISIN_TICKER_RE.find(trimmed)?.groupValues?.getOrNull(1)
+    }
+
+    fun inferMarket(symbol: String, exchange: String?, currency: String): String {
+        val ex = exchange?.trim()?.uppercase(Locale.US).orEmpty()
+        val cur = currency.trim().uppercase(Locale.US)
+        return when {
+            ex.contains("SEHK") && !ex.contains("NTL") && !ex.contains("SZSE") -> "HK"
+            ex.contains("SEHKNTL") || ex.contains("SEHKSZSE") || ex == "SSE" || ex == "SZSE" -> "CN"
+            ex == "TSEJ" || ex == "TSE" && cur == "JPY" -> "JP"
+            ex == "LSE" || ex == "LSEETF" -> "UK"
+            cur == "HKD" -> "HK"
+            cur == "CNY" || cur == "CNH" -> "CN"
+            cur == "JPY" -> "JP"
+            cur == "GBP" -> "UK"
+            cur == "EUR" -> "EU"
+            symbol.endsWith(".HK", ignoreCase = true) -> "HK"
+            else -> "US"
+        }
+    }
+
+    fun normalizeCurrency(raw: String?, fallback: String = "USD"): String {
+        val trimmed = raw?.trim()?.uppercase(Locale.US).orEmpty()
+        return if (trimmed.length == 3 && trimmed.all { it in 'A'..'Z' }) trimmed else fallback
+    }
+
+    fun normalizeOptionPutCall(raw: String?): String? {
+        return when (raw?.trim()?.uppercase(Locale.US)) {
+            "C", "CALL" -> "CALL"
+            "P", "PUT" -> "PUT"
+            else -> null
+        }
+    }
+
+    fun assertSafePathSegment(segment: String, label: String): String {
+        val trimmed = segment.trim()
+        if (!SAFE_PATH_SEGMENT_RE.matches(trimmed)) {
+            throw BrokerApiException(
+                errorCode = "INVALID_PARAMETER",
+                message = "Invalid broker $label format",
+            )
+        }
+        return trimmed
+    }
+
+    fun urlEncode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    fun urlDecodeQueryComponent(value: String): String =
+        URLDecoder.decode(value.replace("+", "%2B"), "UTF-8")
+
+    fun redactUrlForLog(rawUrl: String): String {
+        return try {
+            val uri = URI(rawUrl.trim())
+            val scheme = uri.scheme ?: "https"
+            val host = uri.host ?: "unknown"
+            val portPart = if (uri.port != -1) ":${uri.port}" else ""
+            val path = uri.rawPath.orEmpty()
+            "$scheme://$host$portPart$path"
+        } catch (_: Exception) {
+            "[invalid-url]"
+        }
+    }
+
+    private fun scaleToLongHalfEven(value: BigDecimal, decimals: Int): Long? {
+        return try {
+            val scaled = value.movePointRight(decimals).setScale(0, RoundingMode.HALF_EVEN)
+            bigIntegerToLongOrNull(scaled.toBigInteger())
+        } catch (_: ArithmeticException) {
+            null
+        }
+    }
+
+    private fun scaleToIntHalfEven(value: BigDecimal, decimals: Int): Int? {
+        return try {
+            val scaled = value.movePointRight(decimals).setScale(0, RoundingMode.HALF_EVEN).toBigInteger()
+            if (scaled < INT_MIN_BI || scaled > INT_MAX_BI) null else scaled.toInt()
+        } catch (_: ArithmeticException) {
+            null
+        }
+    }
+
+    private fun bigIntegerToLongOrNull(value: BigInteger): Long? {
+        if (value < LONG_MIN_BI || value > LONG_MAX_BI) return null
+        return value.toLong()
+    }
+}

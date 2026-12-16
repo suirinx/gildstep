@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Edit
@@ -66,6 +67,7 @@ import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
+import io.github.suirinx.gildstep.model.UsMarketDataSource
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
@@ -74,6 +76,7 @@ import io.github.suirinx.gildstep.ui.localizedAccountType
 import io.github.suirinx.gildstep.ui.localizedOverviewSection
 import io.github.suirinx.gildstep.ui.localizedThemeMode
 import io.github.suirinx.gildstep.ui.localizedThemePreset
+import io.github.suirinx.gildstep.ui.localizedUsMarketDataSource
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.viewmodel.SettingsViewModel
 
@@ -88,6 +91,7 @@ fun SettingsScreen(
     onApplyLocale: (AppLocale) -> Unit,
     onLockNow: () -> Unit,
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
+    onOpenBrokerConnect: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
@@ -97,6 +101,7 @@ fun SettingsScreen(
 
     var newPin by rememberSaveable { mutableStateOf("") }
     var showCreateAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var showUnlockBrokerConfirm by rememberSaveable { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountRecord?>(null) }
 
     // A02: Enforce FLAG_SECURE only while user is actively typing a new PIN
@@ -194,13 +199,19 @@ fun SettingsScreen(
                 }
             }
 
-            // 2. Live Quotes, Online Search & QDII Reference Settings (A06/A15/C01)
+            // 2. Live Quotes, Online Search, Real-Time News Translation & Broker Quote Switch (A06/A15/C01/T24/T25)
             item {
-                SectionCard(title = if (isZh) "行情刷新与标的搜索" else "Market Quotes & Symbol Search") {
+                SectionCard(title = if (isZh) "行情、翻译与券商连接" else "Market Quotes, Translation & Brokers") {
                     SettingToggleRow(
                         title = if (isZh) "允许联网搜索标的与公开行情" else "Allow Online Symbol Search & Quotes",
                         checked = prefs.allowOnlineSymbolSearch,
                         onCheckedChange = { viewModel.setAllowOnlineSymbolSearch(it) },
+                    )
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+                    SettingToggleRow(
+                        title = if (isZh) "实时讯息自动同步翻译" else "Real-Time Market News Translation",
+                        checked = prefs.realtimeTranslationEnabled,
+                        onCheckedChange = { viewModel.setRealtimeTranslationEnabled(it) },
                     )
                     HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
                     SettingToggleRow(
@@ -209,6 +220,46 @@ fun SettingsScreen(
                         onCheckedChange = { viewModel.setQdiiEstimateEnabled(it) },
                     )
                     HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+                    Text(
+                        text = if (isZh) "美股行情数据源（普通持仓默认公网免费源）" else "US Market Data Source (Public by Default)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SegmentedPillBar(
+                        items = UsMarketDataSource.entries,
+                        selectedItem = prefs.usMarketDataSource,
+                        onSelect = { viewModel.setUsMarketDataSource(it) },
+                        labelProvider = { localizedUsMarketDataSource(it, isZh) },
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SettingToggleRow(
+                        title = if (isZh) "券商只读安全锁（下单限额 = 0，默认开启）" else "Broker Read-Only Lock (Order Limit = 0)",
+                        checked = prefs.brokerReadOnlyLock,
+                        onCheckedChange = { wantLocked ->
+                            if (wantLocked) {
+                                viewModel.setBrokerReadOnlyLock(true)
+                            } else {
+                                showUnlockBrokerConfirm = true
+                            }
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = onOpenBrokerConnect,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_settings_broker_connect"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        Icon(Icons.Rounded.AccountBalance, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isZh) "管理券商官方连接（嘉信理财 / 盈透证券）" else "Manage Broker Connections (Schwab / IBKR Flex)")
+                    }
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
                     Text(
                         text = if (isZh) "交易时段前台刷新间隔" else "Market-Hours Refresh Interval",
                         style = MaterialTheme.typography.labelSmall,
@@ -257,7 +308,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = newPin,
                         onValueChange = { newPin = it },
-                        label = { Text(if (isZh) "设置本地解锁 PIN（6位及以上）" else "Set Local PIN (6+ digits)") },
+                        label = { Text(if (isZh) "设置本地解锁安全密码（6位及以上）" else "Set Local PIN (6+ digits)") },
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
                         singleLine = true,
@@ -287,16 +338,16 @@ fun SettingsScreen(
                         }
                         Text(
                             text = if (prefs.pinLockEnabled) {
-                                if (isZh) "更新本机 PIN 码" else "Update Local PIN"
+                                if (isZh) "更新本机安全密码" else "Update Local PIN"
                             } else {
-                                if (isZh) "启用本机 PIN 码" else "Enable Local PIN"
+                                if (isZh) "启用本机安全密码" else "Enable Local PIN"
                             },
                         )
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
                     SettingToggleRow(
-                        title = if (isZh) "生物识别锁（需先配置本地 PIN）" else "Biometric Lock (Requires Local PIN)",
+                        title = if (isZh) "生物识别锁（需先配置本地安全密码）" else "Biometric Lock (Requires Local PIN)",
                         checked = prefs.biometricLockEnabled,
                         onCheckedChange = { viewModel.setBiometricLockEnabled(it) },
                     )
@@ -321,7 +372,7 @@ fun SettingsScreen(
                     state.statusMessage?.let { msg ->
                         Spacer(modifier = Modifier.height(8.dp))
                         val displayMsg = when (msg) {
-                            "PIN_CONFIGURED" -> if (isZh) "本机 PIN 码已保存。" else "Local PIN saved."
+                            "PIN_CONFIGURED" -> if (isZh) "本机安全密码已保存。" else "Local PIN saved."
                             "ACCOUNT_CREATED" -> if (isZh) "已新建账户。" else "Account created."
                             "ACCOUNT_UPDATED" -> if (isZh) "账户信息已更新。" else "Account updated."
                             else -> msg
@@ -448,6 +499,47 @@ fun SettingsScreen(
                 )
             }
         }
+    }
+
+    // Risk confirmation dialog before disabling Broker Read-Only Lock (Order Limit = 0)
+    if (showUnlockBrokerConfirm) {
+        AlertDialog(
+            onDismissRequest = { showUnlockBrokerConfirm = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = if (isZh) "确认解除券商只读安全锁？" else "Disable Broker Read-Only Lock?",
+                    color = colors.inkPrimary,
+                )
+            },
+            text = {
+                Text(
+                    text = if (isZh) {
+                        "默认情况下「下单限额 = 0」将彻底禁止通过券商接口提交、修改或撤销真实订单（仅允许只读查账、行情、期权链与历史对账导入）。如无必要，建议保持开启。"
+                    } else {
+                        "By default, Order Limit = 0 blocks all order submission, replacement, and cancellation through broker APIs while keeping read-only accounts, quotes, option chains, and statement imports fully enabled. Keep this locked unless explicitly needed."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.setBrokerReadOnlyLock(false)
+                        showUnlockBrokerConfirm = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.statusWarn, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "确认解除" else "Unlock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnlockBrokerConfirm = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
     }
 
     // Create Account Dialog

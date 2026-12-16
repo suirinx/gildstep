@@ -58,6 +58,12 @@ enum class AppLocale(val languageTag: String) {
 }
 
 @Serializable
+enum class UsMarketDataSource {
+    PUBLIC,
+    SCHWAB,
+}
+
+@Serializable
 enum class PortfolioScope(val dbValue: String) {
     INVESTMENT("investment"),
     NET_WORTH("net_worth"),
@@ -132,6 +138,9 @@ data class UserPreferences(
     val lastBackupAt: String? = null,
     val lastBackupPath: String? = null,
     val recoveryPassphraseConfigured: Boolean = false,
+    val realtimeTranslationEnabled: Boolean = true,
+    val usMarketDataSource: UsMarketDataSource = UsMarketDataSource.PUBLIC,
+    val brokerReadOnlyLock: Boolean = true,
 ) {
     companion object {
         val DEFAULT_OVERVIEW_SECTIONS: List<String> = listOf(

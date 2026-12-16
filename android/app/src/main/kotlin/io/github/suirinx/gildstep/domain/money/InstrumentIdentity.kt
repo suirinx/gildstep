@@ -272,7 +272,11 @@ object InstrumentIdentityResolver {
             ),
             displaySymbol = standard,
             identityKey = "US:US:$resolvedAssetType:$standard",
-            defaultAssetClass = if (resolvedAssetType == "etf") "etf" else "equity_us",
+            defaultAssetClass = when (resolvedAssetType) {
+                "etf" -> "etf"
+                "option" -> "option"
+                else -> "equity_us"
+            },
         )
     }
 

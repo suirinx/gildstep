@@ -4,13 +4,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.importer.BuiltinCsvPresetId
 import io.github.suirinx.gildstep.domain.ledger.OverlapDetector
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppThemePreset
+import io.github.suirinx.gildstep.model.PortfolioGroupRecord
 import io.github.suirinx.gildstep.model.SyncConflictRecord
 import io.github.suirinx.gildstep.model.ThemeMode
+import io.github.suirinx.gildstep.model.UsMarketDataSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -296,4 +299,22 @@ fun formatTargetWeightsHumanReadable(rawJson: String, isZh: Boolean): String {
         val pct = if (bps % 100 == 0) "${bps / 100}%" else "${bps / 100.0}%"
         "${localizedAssetClassLabel(k, isZh)} $pct"
     }
+}
+
+/**
+ * Dynamically localizes built-in default portfolio group IDs (`grp_investment`, `grp_net_worth`)
+ * so switching to English never displays hardcoded Chinese group names stored in SQLite (T22).
+ */
+fun localizedPortfolioGroupName(groupId: String, rawName: String, isZh: Boolean): String = when (groupId) {
+    AccountRepository.DEFAULT_INVESTMENT_GROUP_ID -> if (isZh) "投资资产" else "Investment Portfolio"
+    AccountRepository.DEFAULT_NET_WORTH_GROUP_ID -> if (isZh) "生活与负债" else "Personal & Liabilities"
+    else -> rawName
+}
+
+fun localizedPortfolioGroupName(group: PortfolioGroupRecord, isZh: Boolean): String =
+    localizedPortfolioGroupName(group.id, group.name, isZh)
+
+fun localizedUsMarketDataSource(source: UsMarketDataSource, isZh: Boolean): String = when (source) {
+    UsMarketDataSource.PUBLIC -> if (isZh) "公网免费源（默认）" else "Public Free Feeds (Default)"
+    UsMarketDataSource.SCHWAB -> if (isZh) "嘉信官方接口（需授权）" else "Charles Schwab Official API"
 }

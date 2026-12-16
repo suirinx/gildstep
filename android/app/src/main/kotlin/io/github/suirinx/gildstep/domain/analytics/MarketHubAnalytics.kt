@@ -103,7 +103,18 @@ data class HeatmapTile(
     val cumulativeReturnBps: Int? = null,
     val isLookthrough: Boolean,
     val monogram: String,
-)
+    val nameEn: String = "",
+) {
+    fun displayName(isZh: Boolean): String = if (isZh) name else nameEn.ifBlank {
+        io.github.suirinx.gildstep.domain.money.UsStockNamePolicy.resolveCanonicalDisplayName(
+            symbol = symbol,
+            market = market,
+            nameZh = name,
+            nameEn = nameEn,
+            localeIsZh = false,
+        )
+    }
+}
 
 /**
  * Public SEC Form 13F institutional holding disclosure summary.
@@ -123,7 +134,10 @@ data class Institutional13FEntry(
     val summaryZh: String,
     val summaryEn: String,
     val sourceNote: String,
-)
+    val sourceNoteZh: String = "美国证监会 EDGAR 13F 季报",
+) {
+    fun displaySourceNote(isZh: Boolean): String = if (isZh) sourceNoteZh else sourceNote
+}
 
 /**
  * Public exchange, fund-manager, or regulatory disclosure entry.
@@ -135,6 +149,7 @@ data class PublicDisclosureEntry(
     val market: String,
     val symbol: String,
     val entityName: String,
+    val entityNameEn: String = "",
     val categoryZh: String,
     val categoryEn: String,
     val titleZh: String,
@@ -142,7 +157,20 @@ data class PublicDisclosureEntry(
     val summaryZh: String,
     val summaryEn: String,
     val sourceName: String,
-)
+    val sourceNameEn: String = "",
+) {
+    fun displayEntityName(isZh: Boolean): String =
+        io.github.suirinx.gildstep.domain.money.UsStockNamePolicy.resolveCanonicalDisplayName(
+            symbol = symbol,
+            market = market,
+            nameZh = entityName,
+            nameEn = entityNameEn,
+            localeIsZh = isZh,
+        )
+
+    fun displaySourceName(isZh: Boolean): String =
+        if (isZh) sourceName else sourceNameEn.ifBlank { "Public Regulatory Filing" }
+}
 
 /**
  * Pure deterministic analytics & curated public reference models for the Market Hub (C04 + C11 + 13F/Disclosures).
@@ -576,16 +604,16 @@ object MarketHubAnalytics {
             return customTiles.sortedByDescending { it.weightBps }
         }
         return listOf(
-            HeatmapTile("sec:SEMI", "SOX", "半导体与算力", "SEMICONDUCTORS", "US", 1850, 168, 2840, false, "SE"),
-            HeatmapTile("sec:TECH", "XLK", "云计算与软件", "TECHNOLOGY", "US", 1600, 92, 1920, false, "IT"),
-            HeatmapTile("sec:COMM", "HSTECH", "互联网与通信", "COMMUNICATION", "HK", 1250, 134, 1510, false, "CM"),
-            HeatmapTile("sec:FIN", "XLF", "银行与高股息金融", "FINANCIALS", "CN", 1150, 45, 1180, false, "FN"),
-            HeatmapTile("sec:CONS", "CSI-CS", "必需消费与白酒", "CONSUMER_STAPLES", "CN", 950, -38, -240, false, "CS"),
-            HeatmapTile("sec:HEALTH", "XLV", "创新药与医疗", "HEALTHCARE", "US", 850, 61, 890, false, "HC"),
-            HeatmapTile("sec:IND", "XLI", "新能源与高端制造", "INDUSTRIALS", "CN", 800, 74, 960, false, "IN"),
-            HeatmapTile("sec:GOLD", "XAU", "黄金与贵金属", "GOLD", "GLOBAL", 650, 52, 2240, false, "AU"),
-            HeatmapTile("sec:ENERGY", "XLE", "能源与油气", "ENERGY", "GLOBAL", 500, -24, 410, false, "EN"),
-            HeatmapTile("sec:UTIL", "XLU", "公用事业与电力", "UTILITIES", "CN", 400, 18, 760, false, "UT"),
+            HeatmapTile("sec:SEMI", "SOX", "半导体与算力", "SEMICONDUCTORS", "US", 1850, 168, 2840, false, "SE", "Semiconductors & AI"),
+            HeatmapTile("sec:TECH", "XLK", "云计算与软件", "TECHNOLOGY", "US", 1600, 92, 1920, false, "IT", "Cloud & Software"),
+            HeatmapTile("sec:COMM", "HSTECH", "互联网与通信", "COMMUNICATION", "HK", 1250, 134, 1510, false, "CM", "Internet & Comms"),
+            HeatmapTile("sec:FIN", "XLF", "银行与高股息金融", "FINANCIALS", "CN", 1150, 45, 1180, false, "FN", "Banks & Financials"),
+            HeatmapTile("sec:CONS", "CSI-CS", "必需消费与白酒", "CONSUMER_STAPLES", "CN", 950, -38, -240, false, "CS", "Consumer Staples"),
+            HeatmapTile("sec:HEALTH", "XLV", "创新药与医疗", "HEALTHCARE", "US", 850, 61, 890, false, "HC", "Healthcare & Biotech"),
+            HeatmapTile("sec:IND", "XLI", "新能源与高端制造", "INDUSTRIALS", "CN", 800, 74, 960, false, "IN", "Industrials & Clean Tech"),
+            HeatmapTile("sec:GOLD", "XAU", "黄金与贵金属", "GOLD", "GLOBAL", 650, 52, 2240, false, "AU", "Gold & Precious Metals"),
+            HeatmapTile("sec:ENERGY", "XLE", "能源与油气", "ENERGY", "GLOBAL", 500, -24, 410, false, "EN", "Energy & Oil"),
+            HeatmapTile("sec:UTIL", "XLU", "公用事业与电力", "UTILITIES", "CN", 400, 18, 760, false, "UT", "Utilities & Power"),
         )
     }
 
@@ -611,7 +639,7 @@ object MarketHubAnalytics {
             dateIso = referenceDate.plusDays(3).toString(),
             kind = MarketCalendarEventKind.EARNINGS,
             symbol = "NVDA",
-            titleZh = "英伟达（NVDA）季度财报与业绩会",
+            titleZh = "NVIDIA (NVDA) 季度财报与业绩会",
             titleEn = "NVIDIA (NVDA) Quarterly Earnings Call",
             summaryZh = "披露数据中心算力收入、毛利率与下季指引。",
             summaryEn = "Reports data center revenue, gross margin, and next-quarter outlook.",
@@ -622,7 +650,7 @@ object MarketHubAnalytics {
             dateIso = referenceDate.plusDays(5).toString(),
             kind = MarketCalendarEventKind.DIVIDEND,
             symbol = "AAPL",
-            titleZh = "苹果（AAPL）季度现金分红除权日",
+            titleZh = "Apple (AAPL) 季度现金分红除权日",
             titleEn = "Apple (AAPL) Quarterly Dividend Ex-Date",
             summaryZh = "美股季度现金分红除权，注意跨境税率与到账时效。",
             summaryEn = "Quarterly cash dividend ex-date for AAPL common shareholders.",
@@ -780,6 +808,7 @@ object MarketHubAnalytics {
             market = "CN_OTC_FUND",
             symbol = "016532",
             entityName = "嘉实纳斯达克100ETF联接(QDII)A",
+            entityNameEn = "Harvest Nasdaq-100 ETF Feeder (QDII) A",
             categoryZh = "QDII 限额公告",
             categoryEn = "QDII Quota Notice",
             titleZh = "关于调整单日单个基金账户申购限额的公告",
@@ -787,6 +816,7 @@ object MarketHubAnalytics {
             summaryZh = "受外汇投资额度约束，单日单账户申购上限维持 500 元人民币，赎回业务正常办理。",
             summaryEn = "Daily subscription cap set at CNY 500 per account due to QDII foreign exchange quota; redemptions unaffected.",
             sourceName = "基金管理人公开公告",
+            sourceNameEn = "Fund Manager Official Filing",
         ),
         PublicDisclosureEntry(
             id = "disc-q3-513100",
@@ -794,13 +824,15 @@ object MarketHubAnalytics {
             market = "CN_ETF",
             symbol = "513100",
             entityName = "国泰纳斯达克100ETF",
+            entityNameEn = "Guotai Nasdaq-100 ETF",
             categoryZh = "季度持仓披露",
             categoryEn = "Quarterly Holdings",
             titleZh = "2026 年第三季度报告及前十大重仓披露",
             titleEn = "Q3 2026 Report & Top-10 Holdings Disclosure",
-            summaryZh = "前十大重仓合计占比约 52.4%，英伟达、苹果、微软位列前三。",
-            summaryEn = "Top-10 disclosed holdings represent ~52.4% of NAV, led by NVDA, AAPL, and MSFT.",
+            summaryZh = "前十大重仓合计占比约 52.4%，NVIDIA Corp.、Apple Inc.、Microsoft Corp. 位列前三。",
+            summaryEn = "Top-10 disclosed holdings represent ~52.4% of NAV, led by NVIDIA Corp., Apple Inc., and Microsoft Corp.",
             sourceName = "交易所公开信息披露",
+            sourceNameEn = "Exchange Public Disclosure",
         ),
         PublicDisclosureEntry(
             id = "disc-hk-00700",
@@ -808,13 +840,15 @@ object MarketHubAnalytics {
             market = "HK",
             symbol = "00700",
             entityName = "腾讯控股",
+            entityNameEn = "Tencent Holdings",
             categoryZh = "股份回购披露",
             categoryEn = "Share Buyback Filing",
             titleZh = "翌日披露报表：持续执行公开市场股份回购",
             titleEn = "Next Day Disclosure Return: Ongoing Open-Market Repurchase",
             summaryZh = "按香港联交所上市规则披露最新回购股份数量与注销进度。",
             summaryEn = "Published latest repurchased share count and cancellation status per HKEX Listing Rules.",
-            sourceName = "HKEXnews 公开披露",
+            sourceName = "港交所披露易",
+            sourceNameEn = "HKEXnews Official Filing",
         ),
         PublicDisclosureEntry(
             id = "disc-cn-510300",
@@ -822,6 +856,7 @@ object MarketHubAnalytics {
             market = "CN_ETF",
             symbol = "510300",
             entityName = "华泰柏瑞沪深300ETF",
+            entityNameEn = "Huatai-PineBridge CSI 300 ETF",
             categoryZh = "分红公告",
             categoryEn = "Distribution Notice",
             titleZh = "年度收益分配方案及除息日公告",
@@ -829,6 +864,7 @@ object MarketHubAnalytics {
             summaryZh = "依据基金合同收益分配条款实施现金分红，默认现金红利发放到位。",
             summaryEn = "Annual cash distribution declared under fund contract terms.",
             sourceName = "上交所公开公告",
+            sourceNameEn = "Shanghai Stock Exchange Filing",
         ),
     )
 

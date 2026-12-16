@@ -51,10 +51,12 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedAlertRuleKind
@@ -103,8 +105,28 @@ fun AssetDetailScreen(
                     }
                 },
                 title = {
+                    val isOption = holding.assetClass.equals("option", ignoreCase = true) ||
+                        holding.assetClass.equals("options", ignoreCase = true) ||
+                        Regex("""^[A-Z]{1,6}\s*\d{6}[CP]\d{8}$""").matches(holding.symbol.trim())
+                    val displayName = if (UsStockNamePolicy.isUsMarket(holding.market) && !isOption) {
+                        UsStockNamePolicy.resolveCanonicalUsName(holding.symbol, rawName = holding.name)
+                    } else {
+                        holding.name
+                    }
                     Column {
-                        Text(holding.name, style = MaterialTheme.typography.titleMedium)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(displayName, style = MaterialTheme.typography.titleMedium)
+                            if (isOption) {
+                                StatusPill(
+                                    text = if (isZh) "期权合约" else "Option",
+                                    color = colors.accent,
+                                    backgroundColor = colors.accentSoft,
+                                )
+                            }
+                        }
                         val subtitleParts = listOfNotNull(
                             holding.symbol,
                             detail.accountName.takeIf { it.isNotBlank() },

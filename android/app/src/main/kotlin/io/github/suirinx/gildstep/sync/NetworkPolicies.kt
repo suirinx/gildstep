@@ -16,6 +16,7 @@ enum class NetworkPolicyId {
     LOCAL_LAN_POLICY,
     WEBDAV_POLICY,
     AI_PROVIDER_POLICY,
+    BROKER_API_POLICY,
 }
 
 class NetworkPolicyViolationException(
@@ -46,6 +47,12 @@ object NetworkPolicies {
         "accounts.google.com",
     )
 
+    private val BROKER_API_ALLOWED_HOSTS = setOf(
+        "api.schwabapi.com",
+        "ndcdyn.interactivebrokers.com",
+        "gdcdyn.interactivebrokers.com",
+    )
+
     private val MARKET_DATA_ALLOWED_HOSTS = setOf(
         "push2.eastmoney.com",
         "push2his.eastmoney.com",
@@ -54,15 +61,19 @@ object NetworkPolicies {
         "api.fund.eastmoney.com",
         "fundf10.eastmoney.com",
         "fundmobapi.eastmoney.com",
+        "np-listapi.eastmoney.com",
         "smartbox.gtimg.cn",
         "qt.gtimg.cn",
         "query1.finance.yahoo.com",
         "query2.finance.yahoo.com",
+        "feeds.finance.yahoo.com",
         "www.okx.com",
         "api.binance.com",
         "api.coingecko.com",
         "api.frankfurter.app",
         "open.er-api.com",
+        "api.mymemory.translated.net",
+        "translate.googleapis.com",
     )
 
     fun assertOutboundUrl(
@@ -169,6 +180,21 @@ object NetworkPolicies {
                     throw NetworkPolicyViolationException(policy, "AiProviderPolicy requires HTTPS")
                 }
             }
+
+            NetworkPolicyId.BROKER_API_POLICY -> {
+                if (options.allowLoopbackForTest && isLoopback(rawHost) && (scheme == "http" || scheme == "https")) {
+                    return uri
+                }
+                if (scheme != "https") {
+                    throw NetworkPolicyViolationException(policy, "BrokerApiPolicy requires HTTPS")
+                }
+                if (uri.port != -1 && uri.port != 443) {
+                    throw NetworkPolicyViolationException(policy, "Custom ports are forbidden under BrokerApiPolicy")
+                }
+                if (rawHost !in BROKER_API_ALLOWED_HOSTS) {
+                    throw NetworkPolicyViolationException(policy, "Host '$rawHost' is not allowlisted for BrokerApiPolicy")
+                }
+            }
         }
         return uri
     }
@@ -212,6 +238,7 @@ object NetworkPolicies {
 
             NetworkPolicyId.WEBDAV_POLICY,
             NetworkPolicyId.GOOGLE_DRIVE_POLICY,
+            NetworkPolicyId.BROKER_API_POLICY,
             -> {
                 // Strict zero-redirect policy prevents credential leakage across 3xx redirects
                 builder.followRedirects(false)

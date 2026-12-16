@@ -84,6 +84,7 @@ import io.github.suirinx.gildstep.ui.components.FailClosedLockOverlay
 import io.github.suirinx.gildstep.ui.components.GildstepBrandMark
 import io.github.suirinx.gildstep.ui.components.SyncBadgeChip
 import io.github.suirinx.gildstep.ui.screens.AssetDetailScreen
+import io.github.suirinx.gildstep.ui.screens.BrokerConnectScreen
 import io.github.suirinx.gildstep.ui.screens.ConflictResolutionScreen
 import io.github.suirinx.gildstep.ui.screens.DataHealthScreen
 import io.github.suirinx.gildstep.ui.screens.HoldingsScreen
@@ -101,6 +102,7 @@ import io.github.suirinx.gildstep.ui.screens.SettingsScreen
 import io.github.suirinx.gildstep.ui.screens.SyncSettingsScreen
 import io.github.suirinx.gildstep.ui.theme.GildstepTheme
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+import io.github.suirinx.gildstep.viewmodel.BrokerConnectViewModel
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.viewmodel.HoldingsViewModel
 import io.github.suirinx.gildstep.viewmodel.ImportOcrViewModel
@@ -146,6 +148,7 @@ private object GildstepRoutes {
     const val QR_SCANNER = "qr_scanner"
     const val CONFLICTS = "conflicts"
     const val SETTINGS = "settings"
+    const val BROKER_CONNECT = "broker_connect"
 
     fun importOcr(tab: String = "ocr"): String = "import_ocr/$tab"
 }
@@ -292,6 +295,8 @@ private fun GildstepMainNavigationShell(
     val syncVmLazy = remember(container) { lazy { SyncViewModel(container) } }
     val settingsVmLazy = remember(container) { lazy { SettingsViewModel(container) } }
     val marketHubVmLazy = remember(container) { lazy { MarketHubViewModel(container) } }
+    val brokerConnectVmLazy = remember(container) { lazy { BrokerConnectViewModel(container) } }
+    val pendingSchwabCallback by container.pendingSchwabCallbackUri.collectAsStateWithLifecycle()
 
     val overviewState by overviewVm.uiState.collectAsStateWithLifecycle()
     val holdingsState by holdingsVm.uiState.collectAsStateWithLifecycle()
@@ -339,6 +344,17 @@ private fun GildstepMainNavigationShell(
             if (!uri.isNullOrBlank()) {
                 syncVmLazy.value.startQrPairing(uri)
                 navController.navigate(GildstepRoutes.SYNC) { launchSingleTop = true }
+            }
+        }
+    }
+
+    // Handle incoming gildstep://schwab/callback OAuth deep links cleanly
+    LaunchedEffect(pendingSchwabCallback) {
+        if (!pendingSchwabCallback.isNullOrBlank()) {
+            val uri = container.consumePendingSchwabCallbackUri()
+            if (!uri.isNullOrBlank()) {
+                brokerConnectVmLazy.value.handleSchwabCallbackUri(uri)
+                navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
             }
         }
     }
@@ -654,6 +670,9 @@ private fun GildstepMainNavigationShell(
                                 )
                                 showQuickRecordSheet = true
                             },
+                            onOpenBrokerConnect = {
+                                navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                            },
                         )
                     }
 
@@ -745,6 +764,18 @@ private fun GildstepMainNavigationShell(
                             onBack = { navController.popBackStack() },
                             onApplyLocale = onApplyLocale,
                             onLockNow = { container.lockManager.lockApp("User tapped lock") },
+                            onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
+                            onOpenBrokerConnect = {
+                                navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                            },
+                        )
+                    }
+
+                    composable(GildstepRoutes.BROKER_CONNECT) {
+                        BrokerConnectScreen(
+                            viewModel = brokerConnectVmLazy.value,
+                            privacyMasked = privacyMasked,
+                            onBack = { navController.popBackStack() },
                             onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
                         )
                     }

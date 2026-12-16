@@ -65,7 +65,10 @@ data class QdiiQuotaItem(
     val limitChangedNoticeEn: String? = null,
     val updatedDate: String,
     val isLive: Boolean = false,
-)
+    val fundNameEn: String = "",
+) {
+    fun displayName(isZh: Boolean): String = if (isZh) fundName else fundNameEn.ifBlank { "Fund $fundCode" }
+}
 
 /**
  * Quarterly Top-10 fund holding disclosure bundle including optional prior quarter for QoQ diffing.
@@ -80,7 +83,10 @@ data class FundTopHoldingsDisclosure(
     val positions: List<DisclosedStockPosition>,
     val previousPositions: List<DisclosedStockPosition> = emptyList(),
     val isLive: Boolean = false,
-)
+    val fundNameEn: String = "",
+) {
+    fun displayName(isZh: Boolean): String = if (isZh) fundName else fundNameEn.ifBlank { "Fund $fundCode" }
+}
 
 /**
  * Public market fetcher under strict `MARKET_DATA_POLICY` (C08 + C02 + C04):
@@ -131,7 +137,7 @@ class QdiiQuotaAndDisclosureFetcher(
 
         return withContext(Dispatchers.IO) {
             val live = runCatching { fetchFundF10TopHoldingsLive(cleanCode, fallback.fundName) }.getOrNull()
-            live ?: fallback
+            live?.copy(fundNameEn = fallback.fundNameEn) ?: fallback
         }
     }
 
@@ -454,6 +460,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "016532",
                 fundName = "嘉实纳斯达克100ETF联接(QDII)A",
+                fundNameEn = "Harvest Nasdaq-100 ETF Feeder (QDII) A",
                 category = QdiiCategory.NASDAQ100,
                 status = QdiiQuotaStatus.LIMITED,
                 dailyLimitMinor = 500_00L,
@@ -468,6 +475,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "270042",
                 fundName = "广发纳斯达克100ETF联接(QDII)A",
+                fundNameEn = "GF Nasdaq-100 ETF Feeder (QDII) A",
                 category = QdiiCategory.NASDAQ100,
                 status = QdiiQuotaStatus.LIMITED,
                 dailyLimitMinor = 100_00L,
@@ -482,6 +490,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "040046",
                 fundName = "华安纳斯达克100ETF联接(QDII)A",
+                fundNameEn = "HuaAn Nasdaq-100 ETF Feeder (QDII) A",
                 category = QdiiCategory.NASDAQ100,
                 status = QdiiQuotaStatus.LIMITED,
                 dailyLimitMinor = 1_000_00L,
@@ -496,6 +505,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "050025",
                 fundName = "博时标普500ETF联接(QDII)A",
+                fundNameEn = "Bosera S&P 500 ETF Feeder (QDII) A",
                 category = QdiiCategory.SP500,
                 status = QdiiQuotaStatus.LIMITED,
                 dailyLimitMinor = 1_000_00L,
@@ -510,6 +520,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "019304",
                 fundName = "摩根标普500指数(QDII)A",
+                fundNameEn = "JPMorgan S&P 500 Index (QDII) A",
                 category = QdiiCategory.SP500,
                 status = QdiiQuotaStatus.OPEN,
                 dailyLimitMinor = null,
@@ -524,6 +535,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "017091",
                 fundName = "景顺长城纳斯达克科技ETF联接(QDII)A",
+                fundNameEn = "Invesco Great Wall Nasdaq Tech Feeder (QDII) A",
                 category = QdiiCategory.TECH,
                 status = QdiiQuotaStatus.SUSPENDED,
                 dailyLimitMinor = 0L,
@@ -538,6 +550,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "161128",
                 fundName = "易方达标普信息科技指数(QDII-LOF)A",
+                fundNameEn = "E Fund S&P Info Tech Index (QDII-LOF) A",
                 category = QdiiCategory.TECH,
                 status = QdiiQuotaStatus.LIMITED,
                 dailyLimitMinor = 200_00L,
@@ -552,6 +565,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "016452",
                 fundName = "南方全球精选配置股票(QDII)",
+                fundNameEn = "China Southern Global Select Equity (QDII)",
                 category = QdiiCategory.GLOBAL,
                 status = QdiiQuotaStatus.LIMITED,
                 dailyLimitMinor = 10_000_00L,
@@ -566,6 +580,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "012348",
                 fundName = "天弘恒生科技指数(QDII)A",
+                fundNameEn = "TianHong Hang Seng Tech Index (QDII) A",
                 category = QdiiCategory.TECH,
                 status = QdiiQuotaStatus.OPEN,
                 dailyLimitMinor = null,
@@ -580,6 +595,7 @@ class QdiiQuotaAndDisclosureFetcher(
             QdiiQuotaItem(
                 fundCode = "161116",
                 fundName = "易方达黄金主题(QDII-LOF)A",
+                fundNameEn = "E Fund Gold Theme (QDII-LOF) A",
                 category = QdiiCategory.GOLD,
                 status = QdiiQuotaStatus.LIMITED,
                 dailyLimitMinor = 5_000_00L,
@@ -658,6 +674,12 @@ class QdiiQuotaAndDisclosureFetcher(
                             "513100" -> "国泰纳斯达克100ETF"
                             else -> "嘉实纳斯达克100ETF联接(QDII)A"
                         },
+                        fundNameEn = when (clean) {
+                            "270042" -> "GF Nasdaq-100 ETF Feeder (QDII) A"
+                            "040046" -> "HuaAn Nasdaq-100 ETF Feeder (QDII) A"
+                            "513100" -> "Guotai Nasdaq-100 ETF"
+                            else -> "Harvest Nasdaq-100 ETF Feeder (QDII) A"
+                        },
                         reportPeriod = "2026Q3",
                         disclosureDate = "2026-09-30",
                         coverageBps = curr.sumOf { it.weightBps },
@@ -696,6 +718,7 @@ class QdiiQuotaAndDisclosureFetcher(
                     FundTopHoldingsDisclosure(
                         fundCode = clean,
                         fundName = if (clean == "513500") "博时标普500ETF" else "博时标普500ETF联接(QDII)A",
+                        fundNameEn = if (clean == "513500") "Bosera S&P 500 ETF" else "Bosera S&P 500 ETF Feeder (QDII) A",
                         reportPeriod = "2026Q3",
                         disclosureDate = "2026-09-30",
                         coverageBps = curr.sumOf { it.weightBps },
@@ -707,25 +730,26 @@ class QdiiQuotaAndDisclosureFetcher(
 
                 "510300", "110020" -> {
                     val prev = listOf(
-                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 510, sector = "CONSUMER_STAPLES", region = "CN"),
-                        DisclosedStockPosition("300750", "宁德时代", "CN_A", 340, sector = "INDUSTRIALS", region = "CN"),
-                        DisclosedStockPosition("601318", "中国平安", "CN_A", 285, sector = "FINANCIALS", region = "CN"),
-                        DisclosedStockPosition("600036", "招商银行", "CN_A", 250, sector = "FINANCIALS", region = "CN"),
-                        DisclosedStockPosition("600900", "长江电力", "CN_A", 210, sector = "UTILITIES", region = "CN"),
-                        DisclosedStockPosition("000333", "美的集团", "CN_A", 190, sector = "CONSUMER_DISCRETIONARY", region = "CN"),
+                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 510, sector = "CONSUMER_STAPLES", region = "CN", nameEn = "Kweichow Moutai"),
+                        DisclosedStockPosition("300750", "宁德时代", "CN_A", 340, sector = "INDUSTRIALS", region = "CN", nameEn = "CATL"),
+                        DisclosedStockPosition("601318", "中国平安", "CN_A", 285, sector = "FINANCIALS", region = "CN", nameEn = "Ping An Insurance"),
+                        DisclosedStockPosition("600036", "招商银行", "CN_A", 250, sector = "FINANCIALS", region = "CN", nameEn = "China Merchants Bank"),
+                        DisclosedStockPosition("600900", "长江电力", "CN_A", 210, sector = "UTILITIES", region = "CN", nameEn = "China Yangtze Power"),
+                        DisclosedStockPosition("000333", "美的集团", "CN_A", 190, sector = "CONSUMER_DISCRETIONARY", region = "CN", nameEn = "Midea Group"),
                     )
                     val curr = listOf(
-                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 495, liveChangeBps = 35, sector = "CONSUMER_STAPLES", region = "CN"),
-                        DisclosedStockPosition("300750", "宁德时代", "CN_A", 365, liveChangeBps = 128, sector = "INDUSTRIALS", region = "CN"),
-                        DisclosedStockPosition("601318", "中国平安", "CN_A", 295, liveChangeBps = 62, sector = "FINANCIALS", region = "CN"),
-                        DisclosedStockPosition("600036", "招商银行", "CN_A", 255, liveChangeBps = 40, sector = "FINANCIALS", region = "CN"),
-                        DisclosedStockPosition("600900", "长江电力", "CN_A", 215, liveChangeBps = 15, sector = "UTILITIES", region = "CN"),
-                        DisclosedStockPosition("002594", "比亚迪", "CN_A", 205, liveChangeBps = 90, sector = "CONSUMER_DISCRETIONARY", region = "CN"),
+                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 495, liveChangeBps = 35, sector = "CONSUMER_STAPLES", region = "CN", nameEn = "Kweichow Moutai"),
+                        DisclosedStockPosition("300750", "宁德时代", "CN_A", 365, liveChangeBps = 128, sector = "INDUSTRIALS", region = "CN", nameEn = "CATL"),
+                        DisclosedStockPosition("601318", "中国平安", "CN_A", 295, liveChangeBps = 62, sector = "FINANCIALS", region = "CN", nameEn = "Ping An Insurance"),
+                        DisclosedStockPosition("600036", "招商银行", "CN_A", 255, liveChangeBps = 40, sector = "FINANCIALS", region = "CN", nameEn = "China Merchants Bank"),
+                        DisclosedStockPosition("600900", "长江电力", "CN_A", 215, liveChangeBps = 15, sector = "UTILITIES", region = "CN", nameEn = "China Yangtze Power"),
+                        DisclosedStockPosition("002594", "比亚迪", "CN_A", 205, liveChangeBps = 90, sector = "CONSUMER_DISCRETIONARY", region = "CN", nameEn = "BYD Co."),
                     )
                     val diffed = FundLookthroughAndOverlapEngine.computeQuarterlyHoldingsDiff(curr, prev)
                     FundTopHoldingsDisclosure(
                         fundCode = clean,
                         fundName = if (clean == "510300") "华泰柏瑞沪深300ETF" else "易方达沪深300ETF联接A",
+                        fundNameEn = if (clean == "510300") "Huatai-PineBridge CSI 300 ETF" else "E Fund CSI 300 ETF Feeder A",
                         reportPeriod = "2026Q3",
                         disclosureDate = "2026-09-30",
                         coverageBps = curr.sumOf { it.weightBps },
@@ -737,25 +761,26 @@ class QdiiQuotaAndDisclosureFetcher(
 
                 "513180", "012348" -> {
                     val prev = listOf(
-                        DisclosedStockPosition("00700", "腾讯控股", "HK", 850, sector = "COMMUNICATION", region = "HK"),
-                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 820, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
-                        DisclosedStockPosition("03690", "美团-W", "HK", 790, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
-                        DisclosedStockPosition("01810", "小米集团-W", "HK", 760, sector = "TECHNOLOGY", region = "HK"),
-                        DisclosedStockPosition("09618", "京东集团-SW", "HK", 680, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
-                        DisclosedStockPosition("09999", "网易-S", "HK", 540, sector = "COMMUNICATION", region = "HK"),
+                        DisclosedStockPosition("00700", "腾讯控股", "HK", 850, sector = "COMMUNICATION", region = "HK", nameEn = "Tencent Holdings"),
+                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 820, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "Alibaba Group (HK)"),
+                        DisclosedStockPosition("03690", "美团-W", "HK", 790, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "Meituan"),
+                        DisclosedStockPosition("01810", "小米集团-W", "HK", 760, sector = "TECHNOLOGY", region = "HK", nameEn = "Xiaomi Corp."),
+                        DisclosedStockPosition("09618", "京东集团-SW", "HK", 680, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "JD.com (HK)"),
+                        DisclosedStockPosition("09999", "网易-S", "HK", 540, sector = "COMMUNICATION", region = "HK", nameEn = "NetEase (HK)"),
                     )
                     val curr = listOf(
-                        DisclosedStockPosition("00700", "腾讯控股", "HK", 860, liveChangeBps = 115, sector = "COMMUNICATION", region = "HK"),
-                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 830, liveChangeBps = 140, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
-                        DisclosedStockPosition("01810", "小米集团-W", "HK", 810, liveChangeBps = 210, sector = "TECHNOLOGY", region = "HK"),
-                        DisclosedStockPosition("03690", "美团-W", "HK", 780, liveChangeBps = 95, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
-                        DisclosedStockPosition("09618", "京东集团-SW", "HK", 670, liveChangeBps = 75, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
-                        DisclosedStockPosition("00981", "中芯国际(港)", "HK", 560, liveChangeBps = 185, sector = "SEMICONDUCTORS", region = "HK"),
+                        DisclosedStockPosition("00700", "腾讯控股", "HK", 860, liveChangeBps = 115, sector = "COMMUNICATION", region = "HK", nameEn = "Tencent Holdings"),
+                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 830, liveChangeBps = 140, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "Alibaba Group (HK)"),
+                        DisclosedStockPosition("01810", "小米集团-W", "HK", 810, liveChangeBps = 210, sector = "TECHNOLOGY", region = "HK", nameEn = "Xiaomi Corp."),
+                        DisclosedStockPosition("03690", "美团-W", "HK", 780, liveChangeBps = 95, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "Meituan"),
+                        DisclosedStockPosition("09618", "京东集团-SW", "HK", 670, liveChangeBps = 75, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "JD.com (HK)"),
+                        DisclosedStockPosition("00981", "中芯国际(港)", "HK", 560, liveChangeBps = 185, sector = "SEMICONDUCTORS", region = "HK", nameEn = "SMIC (HK)"),
                     )
                     val diffed = FundLookthroughAndOverlapEngine.computeQuarterlyHoldingsDiff(curr, prev)
                     FundTopHoldingsDisclosure(
                         fundCode = clean,
                         fundName = if (clean == "513180") "华夏恒生科技指数ETF" else "天弘恒生科技指数(QDII)A",
+                        fundNameEn = if (clean == "513180") "ChinaAMC Hang Seng Tech ETF" else "TianHong Hang Seng Tech Index (QDII) A",
                         reportPeriod = "2026Q3",
                         disclosureDate = "2026-09-30",
                         coverageBps = curr.sumOf { it.weightBps },
@@ -767,27 +792,28 @@ class QdiiQuotaAndDisclosureFetcher(
 
                 "017091", "161128" -> {
                     val prev = listOf(
-                        DisclosedStockPosition("NVDA", "NVIDIA Corp.", "US", 1040, sector = "SEMICONDUCTORS", region = "US"),
-                        DisclosedStockPosition("AAPL", "Apple Inc.", "US", 980, sector = "TECHNOLOGY", region = "US"),
-                        DisclosedStockPosition("MSFT", "Microsoft Corp.", "US", 950, sector = "TECHNOLOGY", region = "US"),
-                        DisclosedStockPosition("AVGO", "Broadcom Inc.", "US", 720, sector = "SEMICONDUCTORS", region = "US"),
-                        DisclosedStockPosition("META", "Meta Platforms", "US", 640, sector = "COMMUNICATION", region = "US"),
-                        DisclosedStockPosition("GOOGL", "Alphabet Inc.", "US", 590, sector = "COMMUNICATION", region = "US"),
-                        DisclosedStockPosition("AMD", "AMD Inc.", "US", 420, sector = "SEMICONDUCTORS", region = "US"),
+                        DisclosedStockPosition("NVDA", "NVIDIA Corp.", "US", 1040, sector = "SEMICONDUCTORS", region = "US", nameEn = "NVIDIA Corp."),
+                        DisclosedStockPosition("AAPL", "Apple Inc.", "US", 980, sector = "TECHNOLOGY", region = "US", nameEn = "Apple Inc."),
+                        DisclosedStockPosition("MSFT", "Microsoft Corp.", "US", 950, sector = "TECHNOLOGY", region = "US", nameEn = "Microsoft Corp."),
+                        DisclosedStockPosition("AVGO", "Broadcom Inc.", "US", 720, sector = "SEMICONDUCTORS", region = "US", nameEn = "Broadcom Inc."),
+                        DisclosedStockPosition("META", "Meta Platforms", "US", 640, sector = "COMMUNICATION", region = "US", nameEn = "Meta Platforms"),
+                        DisclosedStockPosition("GOOGL", "Alphabet Inc.", "US", 590, sector = "COMMUNICATION", region = "US", nameEn = "Alphabet Inc."),
+                        DisclosedStockPosition("AMD", "Advanced Micro Devices", "US", 420, sector = "SEMICONDUCTORS", region = "US", nameEn = "Advanced Micro Devices"),
                     )
                     val curr = listOf(
-                        DisclosedStockPosition("NVDA", "NVIDIA Corp.", "US", 1120, liveChangeBps = 185, sector = "SEMICONDUCTORS", region = "US"),
-                        DisclosedStockPosition("AAPL", "Apple Inc.", "US", 970, liveChangeBps = 64, sector = "TECHNOLOGY", region = "US"),
-                        DisclosedStockPosition("MSFT", "Microsoft Corp.", "US", 930, liveChangeBps = 72, sector = "TECHNOLOGY", region = "US"),
-                        DisclosedStockPosition("AVGO", "Broadcom Inc.", "US", 790, liveChangeBps = 148, sector = "SEMICONDUCTORS", region = "US"),
-                        DisclosedStockPosition("META", "Meta Platforms", "US", 650, liveChangeBps = 95, sector = "COMMUNICATION", region = "US"),
-                        DisclosedStockPosition("GOOGL", "Alphabet Inc.", "US", 610, liveChangeBps = 80, sector = "COMMUNICATION", region = "US"),
-                        DisclosedStockPosition("TSM", "TSMC ADR", "US", 380, liveChangeBps = 135, sector = "SEMICONDUCTORS", region = "US"),
+                        DisclosedStockPosition("NVDA", "NVIDIA Corp.", "US", 1120, liveChangeBps = 185, sector = "SEMICONDUCTORS", region = "US", nameEn = "NVIDIA Corp."),
+                        DisclosedStockPosition("AAPL", "Apple Inc.", "US", 970, liveChangeBps = 64, sector = "TECHNOLOGY", region = "US", nameEn = "Apple Inc."),
+                        DisclosedStockPosition("MSFT", "Microsoft Corp.", "US", 930, liveChangeBps = 72, sector = "TECHNOLOGY", region = "US", nameEn = "Microsoft Corp."),
+                        DisclosedStockPosition("AVGO", "Broadcom Inc.", "US", 790, liveChangeBps = 148, sector = "SEMICONDUCTORS", region = "US", nameEn = "Broadcom Inc."),
+                        DisclosedStockPosition("META", "Meta Platforms", "US", 650, liveChangeBps = 95, sector = "COMMUNICATION", region = "US", nameEn = "Meta Platforms"),
+                        DisclosedStockPosition("GOOGL", "Alphabet Inc.", "US", 610, liveChangeBps = 80, sector = "COMMUNICATION", region = "US", nameEn = "Alphabet Inc."),
+                        DisclosedStockPosition("TSM", "Taiwan Semiconductor (TSM)", "US", 380, liveChangeBps = 135, sector = "SEMICONDUCTORS", region = "US", nameEn = "Taiwan Semiconductor (TSM)"),
                     )
                     val diffed = FundLookthroughAndOverlapEngine.computeQuarterlyHoldingsDiff(curr, prev)
                     FundTopHoldingsDisclosure(
                         fundCode = clean,
                         fundName = if (clean == "161128") "易方达标普信息科技指数(QDII-LOF)A" else "景顺长城纳斯达克科技ETF联接(QDII)A",
+                        fundNameEn = if (clean == "161128") "E Fund S&P Info Tech Index (QDII-LOF) A" else "Invesco Great Wall Nasdaq Tech Feeder (QDII) A",
                         reportPeriod = "2026Q3",
                         disclosureDate = "2026-09-30",
                         coverageBps = curr.sumOf { it.weightBps },
@@ -799,23 +825,24 @@ class QdiiQuotaAndDisclosureFetcher(
 
                 "110011" -> {
                     val prev = listOf(
-                        DisclosedStockPosition("00700", "腾讯控股", "HK", 960, sector = "COMMUNICATION", region = "HK"),
-                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 920, sector = "CONSUMER_STAPLES", region = "CN"),
-                        DisclosedStockPosition("000858", "五粮液", "CN_A", 860, sector = "CONSUMER_STAPLES", region = "CN"),
-                        DisclosedStockPosition("00883", "中国海洋石油", "HK", 790, sector = "ENERGY", region = "HK"),
-                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 740, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
+                        DisclosedStockPosition("00700", "腾讯控股", "HK", 960, sector = "COMMUNICATION", region = "HK", nameEn = "Tencent Holdings"),
+                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 920, sector = "CONSUMER_STAPLES", region = "CN", nameEn = "Kweichow Moutai"),
+                        DisclosedStockPosition("000858", "五粮液", "CN_A", 860, sector = "CONSUMER_STAPLES", region = "CN", nameEn = "Wuliangye Yibin"),
+                        DisclosedStockPosition("00883", "中国海洋石油", "HK", 790, sector = "ENERGY", region = "HK", nameEn = "CNOOC Ltd."),
+                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 740, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "Alibaba Group (HK)"),
                     )
                     val curr = listOf(
-                        DisclosedStockPosition("00700", "腾讯控股", "HK", 980, liveChangeBps = 115, sector = "COMMUNICATION", region = "HK"),
-                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 910, liveChangeBps = 35, sector = "CONSUMER_STAPLES", region = "CN"),
-                        DisclosedStockPosition("000858", "五粮液", "CN_A", 860, liveChangeBps = 20, sector = "CONSUMER_STAPLES", region = "CN"),
-                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 810, liveChangeBps = 140, sector = "CONSUMER_DISCRETIONARY", region = "HK"),
-                        DisclosedStockPosition("00883", "中国海洋石油", "HK", 760, liveChangeBps = -15, sector = "ENERGY", region = "HK"),
+                        DisclosedStockPosition("00700", "腾讯控股", "HK", 980, liveChangeBps = 115, sector = "COMMUNICATION", region = "HK", nameEn = "Tencent Holdings"),
+                        DisclosedStockPosition("600519", "贵州茅台", "CN_A", 910, liveChangeBps = 35, sector = "CONSUMER_STAPLES", region = "CN", nameEn = "Kweichow Moutai"),
+                        DisclosedStockPosition("000858", "五粮液", "CN_A", 860, liveChangeBps = 20, sector = "CONSUMER_STAPLES", region = "CN", nameEn = "Wuliangye Yibin"),
+                        DisclosedStockPosition("09988", "阿里巴巴-W", "HK", 810, liveChangeBps = 140, sector = "CONSUMER_DISCRETIONARY", region = "HK", nameEn = "Alibaba Group (HK)"),
+                        DisclosedStockPosition("00883", "中国海洋石油", "HK", 760, liveChangeBps = -15, sector = "ENERGY", region = "HK", nameEn = "CNOOC Ltd."),
                     )
                     val diffed = FundLookthroughAndOverlapEngine.computeQuarterlyHoldingsDiff(curr, prev)
                     FundTopHoldingsDisclosure(
                         fundCode = clean,
                         fundName = "易方达蓝筹精选混合",
+                        fundNameEn = "E Fund Blue Chip Select Mixed",
                         reportPeriod = "2026Q3",
                         disclosureDate = "2026-09-30",
                         coverageBps = curr.sumOf { it.weightBps },
@@ -828,6 +855,7 @@ class QdiiQuotaAndDisclosureFetcher(
                 else -> FundTopHoldingsDisclosure(
                     fundCode = clean,
                     fundName = "基金 $clean",
+                    fundNameEn = "Fund $clean",
                     reportPeriod = "2026Q3",
                     disclosureDate = "2026-09-30",
                     coverageBps = 0,

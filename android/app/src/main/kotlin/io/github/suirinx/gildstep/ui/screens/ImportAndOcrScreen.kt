@@ -170,7 +170,7 @@ fun ImportAndOcrScreen(
                     labelProvider = { tab ->
                         when (tab) {
                             "ocr" -> if (isZh) "截图识别" else "Screenshot OCR"
-                            "csv" -> if (isZh) "券商 CSV" else "Broker CSV"
+                            "csv" -> if (isZh) "券商账单" else "Broker CSV"
                             else -> if (isZh) "文本粘贴" else "Paste Text"
                         }
                     },

@@ -28,6 +28,8 @@ import io.github.suirinx.gildstep.market.QdiiCategory
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
 import io.github.suirinx.gildstep.market.SymbolSearchResult
+import io.github.suirinx.gildstep.market.TranslatedNewsflashItem
+import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.PortfolioScope
 import java.time.Instant
 import java.time.LocalDate
@@ -43,6 +45,7 @@ import kotlinx.coroutines.withContext
 
 enum class MarketHubSection {
     INDICES_AND_HEATMAP,
+    LIVE_NEWS,
     QDII_ESTIMATE_AND_QUOTA,
     FUND_OVERLAP_AND_DISCOVERY,
     DISCLOSURES_13F,
@@ -96,6 +99,10 @@ data class MarketHubUiState(
     // C11: Market Calendar with "与我相关"
     val onlyRelevantCalendar: Boolean = false,
     val calendarEvents: List<MatchedCalendarEvent> = emptyList(),
+    // T24: 3-Layer Bidirectional Real-Time Translated Newsflashes
+    val realtimeTranslationEnabled: Boolean = true,
+    val newsflashes: List<TranslatedNewsflashItem> = emptyList(),
+    val expandedOriginalNewsIds: Set<String> = emptySet(),
 )
 
 /**
@@ -192,8 +199,19 @@ class MarketHubViewModel(
     }
 
     fun toggleOnlyRelevantCalendar() {
-        _uiState.value = _uiState.value.copy(onlyRelevantCalendar = !_uiState.value.onlyRelevantCalendar)
+        _uiState.update { it.copy(onlyRelevantCalendar = !it.onlyRelevantCalendar) }
         trigger.value += 1L
+    }
+
+    fun toggleOriginalNews(newsId: String) {
+        _uiState.update { cur ->
+            val next = if (newsId in cur.expandedOriginalNewsIds) {
+                cur.expandedOriginalNewsIds - newsId
+            } else {
+                cur.expandedOriginalNewsIds + newsId
+            }
+            cur.copy(expandedOriginalNewsIds = next)
+        }
     }
 
     fun refreshLive() {
@@ -271,10 +289,11 @@ class MarketHubViewModel(
                 }.getOrNull()
             }.filterNotNull()
 
+            val isZhPrefs = prefs.locale == AppLocale.ZH_CN
             val disclosureProfiles = disclosures.map { d ->
                 FundDisclosureProfile(
                     fundSymbol = d.fundCode,
-                    fundName = d.fundName,
+                    fundName = d.displayName(isZhPrefs),
                     reportPeriod = d.reportPeriod,
                     coverageBps = d.coverageBps,
                     holdings = d.positions,
@@ -326,7 +345,7 @@ class MarketHubViewModel(
             val holdingSets = disclosures.map { d ->
                 FundHoldingSet(
                     fundCode = d.fundCode,
-                    fundName = d.fundName,
+                    fundName = d.displayName(isZhPrefs),
                     coverageBps = d.coverageBps,
                     reportPeriod = d.reportPeriod,
                     holdings = d.positions,
@@ -340,26 +359,34 @@ class MarketHubViewModel(
             val ndxProxyBps = indices.firstOrNull { it.code.equals("NDX", ignoreCase = true) }?.changeBps ?: 65
             val spxProxyBps = indices.firstOrNull { it.code.equals("SPX", ignoreCase = true) }?.changeBps ?: 40
             val hstechProxyBps = indices.firstOrNull { it.code.equals("HSTECH", ignoreCase = true) }?.changeBps ?: 85
+            fun matchProxyBps(fundCode: String, fundName: String, fundNameEn: String = ""): Int {
+                val code = fundCode.trim().uppercase()
+                val combined = "$fundName $fundNameEn".lowercase()
+                return when {
+                    code in setOf("050025", "513500", "019304", "161128", "SPY", "VOO", "IVV") ||
+                        combined.contains("标普") || combined.contains("s&p") || combined.contains("sp500") -> spxProxyBps
+                    code in setOf("012348", "513180", "03033", "513050") ||
+                        combined.contains("恒生") || combined.contains("hang seng") || combined.contains("hstech") -> hstechProxyBps
+                    code in setOf("016532", "270042", "040046", "513100", "017091", "QQQ", "QQQM") ||
+                        combined.contains("纳斯达克") || combined.contains("纳指") || combined.contains("nasdaq") -> ndxProxyBps
+                    else -> ndxProxyBps
+                }
+            }
             val estimates = if (prefs.qdiiEstimateEnabled) {
                 val targetFundsForEstimate = if (heldFunds.isNotEmpty()) {
                     heldFunds.take(4).map { h ->
                         val normCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)
                         val disc = disclosures.firstOrNull { it.fundCode == normCode }
-                        val proxyBps = when {
-                            h.name.contains("纳斯达克") || h.name.contains("纳指") -> ndxProxyBps
-                            h.name.contains("标普") -> spxProxyBps
-                            h.name.contains("恒生") -> hstechProxyBps
-                            else -> ndxProxyBps
-                        }
+                        val proxyBps = matchProxyBps(normCode, h.name, disc?.fundNameEn.orEmpty())
                         QdiiReferenceEstimator.estimate(
                             QdiiEstimateInput(
                                 fundCode = normCode,
-                                fundName = h.name,
+                                fundName = disc?.displayName(isZhPrefs) ?: h.name,
                                 prevOfficialNavScaled = (h.marketPriceScaled ?: 1_500_000L).coerceAtLeast(1L),
                                 disclosedHoldings = disc?.positions?.map { p ->
                                     WeightedHoldingQuoteInput(
                                         symbol = p.symbol,
-                                        name = p.name,
+                                        name = p.displayName(isZhPrefs),
                                         weightBps = p.weightBps,
                                         intradayChangeBps = p.liveChangeBps ?: proxyBps,
                                     )
@@ -379,16 +406,16 @@ class MarketHubViewModel(
                 } else {
                     // Show 2 representative QDII reference cards when user hasn't added QDII funds yet
                     disclosures.take(2).map { disc ->
-                        val proxyBps = if (disc.fundName.contains("标普")) spxProxyBps else ndxProxyBps
+                        val proxyBps = matchProxyBps(disc.fundCode, disc.fundName, disc.fundNameEn)
                         QdiiReferenceEstimator.estimate(
                             QdiiEstimateInput(
                                 fundCode = disc.fundCode,
-                                fundName = disc.fundName,
+                                fundName = disc.displayName(isZhPrefs),
                                 prevOfficialNavScaled = 1_650_000L,
                                 disclosedHoldings = disc.positions.map { p ->
                                     WeightedHoldingQuoteInput(
                                         symbol = p.symbol,
-                                        name = p.name,
+                                        name = p.displayName(isZhPrefs),
                                         weightBps = p.weightBps,
                                         intradayChangeBps = p.liveChangeBps ?: proxyBps,
                                     )
@@ -432,6 +459,18 @@ class MarketHubViewModel(
                 onlyRelevant = cur.onlyRelevantCalendar,
             )
 
+            // T24: Fetch public newsflashes & run 3-layer bidirectional real-time translation for active locale
+            val rawNews = runCatching {
+                container.marketNewsflashService.fetchNewsflashes(allowOnline = allowOnline, limit = 10)
+            }.getOrDefault(emptyList())
+            val translatedNews = runCatching {
+                container.realtimeTranslationService.translateNewsflashes(
+                    items = rawNews,
+                    targetLocale = prefs.locale,
+                    realtimeTranslationEnabled = prefs.realtimeTranslationEnabled && allowOnline,
+                )
+            }.getOrDefault(emptyList())
+
             cur.copy(
                 isLoading = false,
                 baseCurrency = prefs.baseCurrency,
@@ -450,6 +489,8 @@ class MarketHubViewModel(
                 institutional13F = MarketHubAnalytics.defaultCurated13FEntries(),
                 publicDisclosures = MarketHubAnalytics.defaultCuratedDisclosures(),
                 calendarEvents = calEvents,
+                realtimeTranslationEnabled = prefs.realtimeTranslationEnabled,
+                newsflashes = translatedNews,
             )
         }
         _uiState.update { current ->
@@ -471,6 +512,8 @@ class MarketHubViewModel(
                 institutional13F = computed.institutional13F,
                 publicDisclosures = computed.publicDisclosures,
                 calendarEvents = computed.calendarEvents,
+                realtimeTranslationEnabled = computed.realtimeTranslationEnabled,
+                newsflashes = computed.newsflashes,
             )
         }
     }

@@ -35,6 +35,7 @@ data class WidgetSafeStatus(
     val displayTodayPnlText: String? = null,
     val displayReturnText: String? = null,
     val displayTodayDirection: Int = 0, // >0 up, <0 down, 0 flat
+    val localeTag: String = "zh-CN",
 )
 
 object WidgetSnapshotStore {

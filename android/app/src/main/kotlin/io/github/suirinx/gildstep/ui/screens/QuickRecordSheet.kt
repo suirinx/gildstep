@@ -417,7 +417,7 @@ fun QuickRecordSheet(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "${res.name} (${res.symbol})",
+                                                text = "${res.displayName(isZh)} (${res.symbol})",
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                                 color = colors.inkPrimary,
                                                 maxLines = 1,
@@ -481,7 +481,7 @@ fun QuickRecordSheet(
                             OutlinedTextField(
                                 value = state.fundCompanyQuery,
                                 onValueChange = { viewModel.discoverFundsByCompany(it) },
-                                label = { Text(if (isZh) "输入公司名/代码找含该股的基金（如 英伟达 / NVDA / 茅台）" else "Find funds holding a company (e.g. NVDA, AAPL)") },
+                                label = { Text(if (isZh) "输入公司名/代码找含该股的基金（如 NVIDIA / NVDA / 茅台）" else "Find funds holding a company (e.g. NVDA, AAPL)") },
                                 singleLine = true,
                                 colors = gildstepFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
@@ -507,7 +507,7 @@ fun QuickRecordSheet(
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
                                                 Text(
-                                                    text = "${fund.name} (${fund.symbol})",
+                                                    text = "${fund.displayName(isZh)} (${fund.symbol})",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = colors.inkPrimary,
                                                     modifier = Modifier.weight(1f),

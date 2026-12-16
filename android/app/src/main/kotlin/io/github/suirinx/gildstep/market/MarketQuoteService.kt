@@ -16,6 +16,7 @@ import io.github.suirinx.gildstep.market.providers.FxProvider
 import io.github.suirinx.gildstep.market.providers.TencentProvider
 import io.github.suirinx.gildstep.market.providers.YahooProvider
 import io.github.suirinx.gildstep.model.QuoteHistoryRecord
+import io.github.suirinx.gildstep.model.UsMarketDataSource
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -71,6 +72,8 @@ class MarketQuoteService(
     private val perRequestTimeoutMs: Long = 6_000L,
     private val batchTimeoutMs: Long = 20_000L,
     private val onCacheUpdated: () -> Unit = {},
+    private val getUsMarketDataSource: () -> UsMarketDataSource = { UsMarketDataSource.PUBLIC },
+    private val schwabQuoteProvider: (suspend (InstrumentIdentity) -> UnifiedQuote?)? = null,
 ) {
     private val semaphore = Semaphore(maxConcurrency)
 
@@ -95,10 +98,15 @@ class MarketQuoteService(
                 yahooProvider.sourceId to { yahooProvider.fetchQuote(identity) },
             )
 
-            "US" -> listOf(
-                yahooProvider.sourceId to { yahooProvider.fetchQuote(identity) },
-                tencentProvider.sourceId to { tencentProvider.fetchQuote(identity) },
-            )
+            "US" -> buildList {
+                // Opt-in US official broker quote routing (T25): ordinary holdings stay strictly on public
+                // Yahoo/Tencent feeds by default (`UsMarketDataSource.PUBLIC`) until user explicitly enables Schwab!
+                if (getUsMarketDataSource() == UsMarketDataSource.SCHWAB && schwabQuoteProvider != null) {
+                    add("schwab" to { schwabQuoteProvider.invoke(identity) })
+                }
+                add(yahooProvider.sourceId to { yahooProvider.fetchQuote(identity) })
+                add(tencentProvider.sourceId to { tencentProvider.fetchQuote(identity) })
+            }
 
             "JP", "KR" -> listOf(
                 yahooProvider.sourceId to { yahooProvider.fetchQuote(identity) },

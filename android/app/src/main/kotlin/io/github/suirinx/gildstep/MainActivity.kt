@@ -59,6 +59,7 @@ class MainActivity : AppCompatActivity() {
             val sensitiveScreen by container.sensitiveScreenActive.collectAsStateWithLifecycle()
             val ledgerRevision by container.ledgerRevision.collectAsStateWithLifecycle()
             val marketRevision by container.marketRevision.collectAsStateWithLifecycle()
+            val preferencesRevision by container.preferencesRevision.collectAsStateWithLifecycle()
 
             LaunchedEffect(Unit) {
                 container.boot()
@@ -71,8 +72,8 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            // C06 fix: strictly await snapshot persistence BEFORE triggering Glance widget redraw!
-            LaunchedEffect(ledgerRevision, marketRevision, lockState.isLocked, prefs.widgetShowAmounts, prefs.themeMode) {
+            // C06 + T22 Instant Locale+Widget Sync: strictly await snapshot persistence (with new localeTag) BEFORE triggering Glance widget redraw!
+            LaunchedEffect(ledgerRevision, marketRevision, preferencesRevision, lockState.isLocked, prefs.widgetShowAmounts, prefs.themeMode, prefs.locale) {
                 withContext(Dispatchers.IO) {
                     container.refreshSafeWidgetStatusSuspending()
                     try {
@@ -124,8 +125,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleIncomingPairingIntent(intent: Intent?) {
         val data = intent?.dataString?.trim() ?: return
-        if (data.startsWith("gildstep://pair/v1", ignoreCase = true)) {
-            container.submitPendingDeepLinkPairingUri(data)
+        when {
+            data.startsWith("gildstep://pair/v1", ignoreCase = true) -> {
+                container.submitPendingDeepLinkPairingUri(data)
+            }
+            data.startsWith("gildstep://schwab/callback", ignoreCase = true) -> {
+                container.submitPendingSchwabCallbackUri(data)
+            }
         }
     }
 

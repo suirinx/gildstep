@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
@@ -422,17 +423,33 @@ private fun HoldingCompactRow(
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
         Column(modifier = Modifier.weight(1f)) {
+            val isZh = isChineseLocale()
+            val isOptionPosition = holding.assetClass.equals("option", ignoreCase = true) ||
+                holding.assetClass.equals("options", ignoreCase = true) ||
+                OCC_OPTION_SYMBOL_REGEX.matches(holding.symbol.trim())
+            val resolvedName = if (UsStockNamePolicy.isUsMarket(holding.market) && !isOptionPosition) {
+                UsStockNamePolicy.resolveCanonicalUsName(holding.symbol, rawName = holding.name)
+            } else {
+                holding.name
+            }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = holding.name,
+                    text = resolvedName,
                     style = MaterialTheme.typography.titleSmall,
                     color = colors.inkPrimary,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                if (isOptionPosition) {
+                    StatusPill(
+                        text = if (isZh) "期权" else "OPT",
+                        color = colors.accent,
+                        backgroundColor = colors.accentSoft,
+                    )
+                }
                 Text(
                     text = holding.symbol,
                     style = GildstepType.tabularLabel,
@@ -502,5 +519,8 @@ internal fun assetClassLabel(assetClass: String): String = when (assetClass) {
     "bank_wealth" -> stringResource(R.string.asset_class_bank_wealth)
     "real_estate" -> stringResource(R.string.asset_class_real_estate)
     "liability" -> stringResource(R.string.asset_class_liability)
+    "option", "options" -> if (isChineseLocale()) "期权合约" else "Options"
     else -> stringResource(R.string.asset_class_other)
 }
+
+private val OCC_OPTION_SYMBOL_REGEX = Regex("""^[A-Z]{1,6}\s*\d{6}[CP]\d{8}$""")

@@ -6,6 +6,8 @@ import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
+import io.github.suirinx.gildstep.model.DcaPlanHistoryEntry
+import io.github.suirinx.gildstep.model.PersistedValuationDeviation
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.UserPreferences
 import java.time.Instant
@@ -15,6 +17,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /**
@@ -93,6 +96,52 @@ class PreferencesRepository(
         }
     }
 
+    suspend fun listValuationDeviations(): List<PersistedValuationDeviation> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_VALUATION_DEVIATIONS) ?: return@withContext emptyList()
+        runCatching {
+            json.decodeFromString(ListSerializer(PersistedValuationDeviation.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun recordValuationDeviation(entry: PersistedValuationDeviation): List<PersistedValuationDeviation> =
+        withContext(Dispatchers.IO) {
+            recoveryGuard.ensureWritable()
+            val existing = listValuationDeviations()
+            val deduped = existing.filterNot {
+                it.fundCode.equals(entry.fundCode, ignoreCase = true) && it.tradeDate == entry.tradeDate
+            }
+            val updated = (deduped + entry)
+                .sortedByDescending { it.tradeDate }
+                .take(400)
+            setKeyValue(
+                KEY_VALUATION_DEVIATIONS,
+                json.encodeToString(ListSerializer(PersistedValuationDeviation.serializer()), updated),
+            )
+            bumpRevision()
+            updated
+        }
+
+    suspend fun listDcaPlanHistory(): List<DcaPlanHistoryEntry> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_DCA_PLAN_HISTORY) ?: return@withContext emptyList()
+        runCatching {
+            json.decodeFromString(ListSerializer(DcaPlanHistoryEntry.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun appendDcaPlanHistory(entry: DcaPlanHistoryEntry): List<DcaPlanHistoryEntry> =
+        withContext(Dispatchers.IO) {
+            recoveryGuard.ensureWritable()
+            val existing = listDcaPlanHistory()
+            val updated = (listOf(entry) + existing).take(120)
+            setKeyValue(
+                KEY_DCA_PLAN_HISTORY,
+                json.encodeToString(ListSerializer(DcaPlanHistoryEntry.serializer()), updated),
+            )
+            updated
+        }
+
     private fun saveInternal(prefs: UserPreferences) {
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
@@ -146,5 +195,7 @@ class PreferencesRepository(
         const val KEY_ONBOARDING_COMPLETED = "onboarding_completed"
         const val KEY_PIN_HASH_ENVELOPE = "local_pin_scrypt_v1"
         const val KEY_DISMISSED_HEALTH_IDS = "dismissed_health_ids_v1"
+        const val KEY_VALUATION_DEVIATIONS = "valuation_deviations_v1"
+        const val KEY_DCA_PLAN_HISTORY = "dca_plan_history_v1"
     }
 }

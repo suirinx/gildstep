@@ -2085,6 +2085,83 @@ class LedgerRepository(
         notifyChanged()
     }
 
+    suspend fun deleteDcaPlan(planId: String) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        dbHelper.writableDatabase.delete("dca_plans", "id = ?", arrayOf(planId))
+        notifyChanged()
+    }
+
+    /**
+     * Idempotently settles a single Auto-SIP candidate when a confirmed official NAV has arrived.
+     * Guarded by both `dca_plans.last_settled_nav_date` AND `brokerOrderId = "autosip:<planId>:<navDate>"`
+     * so re-running NEVER double-posts shares or cash!
+     */
+    suspend fun settleAutoSipCandidate(
+        candidate: io.github.suirinx.gildstep.domain.analytics.AutoSipSettlementEngine.AutoSipSettlementCandidate,
+    ): io.github.suirinx.gildstep.model.AutoSipSettlementReceipt? = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        if (candidate.alreadySettled) return@withContext null
+
+        // Re-check persisted last_settled_nav_date inside IO to prevent concurrent double-settlement
+        val latestPlans = listDcaPlans(includePaused = true)
+        val persisted = latestPlans.firstOrNull { it.id == candidate.plan.id } ?: return@withContext null
+        if (!persisted.active || !persisted.autoPostOnNav) return@withContext null
+        if (persisted.lastSettledNavDate != null && persisted.lastSettledNavDate >= candidate.navDate) {
+            return@withContext null
+        }
+
+        val orderKey = "autosip:${persisted.id}:${candidate.navDate}"
+        val alreadyExists = dbHelper.readableDatabase.rawQuery(
+            "SELECT id FROM ledger_events WHERE broker_order_id = ? AND materialized_status = 'active' LIMIT 1",
+            arrayOf(orderKey),
+        ).use { it.moveToFirst() }
+        if (alreadyExists) return@withContext null
+
+        val commit = writeOperationAndProject(
+            RecordEconomicEventInput(
+                accountId = persisted.accountId,
+                eventType = "BUY",
+                businessDate = candidate.navDate,
+                currency = persisted.currency,
+                symbol = candidate.asset.symbol,
+                market = candidate.asset.market,
+                assetName = candidate.asset.name,
+                assetType = candidate.asset.assetClass,
+                quantityScaled = candidate.computedSharesScaled,
+                unitPriceScaled = candidate.officialNavScaled,
+                grossAmountMinor = persisted.amountMinor,
+                feeMinor = 0L,
+                taxMinor = 0L,
+                source = "system",
+                brokerOrderId = orderKey,
+                note = "Auto-SIP ${candidate.navDate}",
+                settleCashAutomatically = true,
+            ),
+        )
+
+        val now = Instant.now().toString()
+        upsertDcaPlan(
+            persisted.copy(
+                nextRunDate = candidate.nextRunDateAfterSettle,
+                lastSettledNavDate = candidate.navDate,
+                lastExecutedAt = now,
+                updatedAt = now,
+            ),
+        )
+
+        io.github.suirinx.gildstep.model.AutoSipSettlementReceipt(
+            planId = persisted.id,
+            assetId = persisted.assetId,
+            symbol = candidate.asset.symbol,
+            navDate = candidate.navDate,
+            amountMinor = persisted.amountMinor,
+            currency = persisted.currency,
+            officialNavScaled = candidate.officialNavScaled,
+            sharesScaled = candidate.computedSharesScaled,
+            eventId = commit.eventId,
+        )
+    }
+
     suspend fun listDcaPlans(includePaused: Boolean = true): List<DcaPlanRecord> = withContext(Dispatchers.IO) {
         val out = mutableListOf<DcaPlanRecord>()
         val whereClause = if (includePaused) "" else "WHERE active = 1 "

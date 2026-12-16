@@ -74,6 +74,7 @@ import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.ui.components.GildstepBrandMark
+import io.github.suirinx.gildstep.ui.components.LiveThemePreviewGrid
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
@@ -419,11 +420,11 @@ fun OnboardingScreen(
                             },
                         )
                         Spacer(modifier = Modifier.height(8.dp))
-                        SegmentedPillBar(
-                            items = AppThemePreset.entries,
-                            selectedItem = state.themePreset,
-                            onSelect = { viewModel.setThemePreset(it) },
-                            labelProvider = { localizedThemePreset(it, isZh) },
+                        LiveThemePreviewGrid(
+                            selectedPreset = state.themePreset,
+                            themeMode = state.themeMode,
+                            colorConvention = state.colorConvention,
+                            onSelectPreset = { viewModel.setThemePreset(it) },
                         )
                     }
 

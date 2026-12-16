@@ -16,7 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -87,6 +89,7 @@ private val LEDGER_FILTERS = listOf<String?>(
 fun LedgerScreen(
     viewModel: LedgerViewModel,
     privacyMasked: Boolean,
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -94,6 +97,7 @@ fun LedgerScreen(
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .testTag("screen_ledger"),

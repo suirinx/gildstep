@@ -5,9 +5,13 @@
     <string name="app_tagline">离线优先的个人加密资产账本</string>
 
     <!-- 5 项带文字标签底部导航 -->
+    <string name="nav_valuation">估值</string>
+    <string name="nav_market">行情</string>
+    <string name="nav_record">记一笔</string>
+    <string name="nav_book">账本</string>
+    <string name="nav_more">更多</string>
     <string name="nav_overview">总览</string>
     <string name="nav_holdings">持仓</string>
-    <string name="nav_record">记一笔</string>
     <string name="nav_ledger">流水</string>
     <string name="nav_returns">收益</string>
 

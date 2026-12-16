@@ -68,6 +68,7 @@ import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.model.UsMarketDataSource
+import io.github.suirinx.gildstep.ui.components.LiveThemePreviewGrid
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
@@ -155,13 +156,13 @@ fun SettingsScreen(
                         labelProvider = { localizedThemeMode(it, isZh) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(if (isZh) "精选配色主题（5款）" else "Curated Theme Presets (5)", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    SegmentedPillBar(
-                        items = AppThemePreset.entries,
-                        selectedItem = prefs.themePreset,
-                        onSelect = { viewModel.setThemePreset(it) },
-                        labelProvider = { preset -> localizedThemePreset(preset, isZh) },
+                    Text(if (isZh) "精选配色主题（实时预览）" else "Curated Theme Presets (Live Preview)", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LiveThemePreviewGrid(
+                        selectedPreset = prefs.themePreset,
+                        themeMode = prefs.themeMode,
+                        colorConvention = prefs.colorConvention,
+                        onSelectPreset = { viewModel.setThemePreset(it) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(if (isZh) "涨跌色习惯" else "P&L Color Convention", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)

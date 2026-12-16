@@ -21,22 +21,13 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.AddCircle
-import androidx.compose.material.icons.rounded.Assessment
-import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Explore
-import androidx.compose.material.icons.rounded.Flag
-import androidx.compose.material.icons.rounded.HealthAndSafety
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PieChart
-import androidx.compose.material.icons.rounded.ReceiptLong
-import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.TrendingUp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material.icons.rounded.Widgets
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,25 +72,30 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.database.VaultBootState
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.ui.components.FailClosedLockOverlay
+import io.github.suirinx.gildstep.ui.components.FindFundWizardSheet
 import io.github.suirinx.gildstep.ui.components.GildstepBrandMark
 import io.github.suirinx.gildstep.ui.components.SyncBadgeChip
 import io.github.suirinx.gildstep.ui.screens.AssetDetailScreen
+import io.github.suirinx.gildstep.ui.screens.BookHubScreen
+import io.github.suirinx.gildstep.ui.screens.BookSegment
 import io.github.suirinx.gildstep.ui.screens.BrokerConnectScreen
 import io.github.suirinx.gildstep.ui.screens.ConflictResolutionScreen
 import io.github.suirinx.gildstep.ui.screens.DataHealthScreen
-import io.github.suirinx.gildstep.ui.screens.HoldingsScreen
+import io.github.suirinx.gildstep.ui.screens.FundQuotaScreen
 import io.github.suirinx.gildstep.ui.screens.ImportAndOcrScreen
-import io.github.suirinx.gildstep.ui.screens.LedgerScreen
 import io.github.suirinx.gildstep.ui.screens.MarketHubScreen
+import io.github.suirinx.gildstep.ui.screens.MoreScreen
 import io.github.suirinx.gildstep.ui.screens.OnboardingScreen
 import io.github.suirinx.gildstep.ui.screens.OverviewScreen
 import io.github.suirinx.gildstep.ui.screens.PlanScreen
+import io.github.suirinx.gildstep.ui.screens.PortfolioCompositionScreen
 import io.github.suirinx.gildstep.ui.screens.QrScannerScreen
 import io.github.suirinx.gildstep.ui.screens.QuickRecordSheet
 import io.github.suirinx.gildstep.ui.screens.RecoveryScreen
-import io.github.suirinx.gildstep.ui.screens.ReturnsScreen
 import io.github.suirinx.gildstep.ui.screens.SettingsScreen
 import io.github.suirinx.gildstep.ui.screens.SyncSettingsScreen
+import io.github.suirinx.gildstep.ui.screens.UiCustomizationScreen
+import io.github.suirinx.gildstep.ui.screens.ValuationCalibrationScreen
 import io.github.suirinx.gildstep.ui.theme.GildstepTheme
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectViewModel
@@ -107,6 +103,7 @@ import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.viewmodel.HoldingsViewModel
 import io.github.suirinx.gildstep.viewmodel.ImportOcrViewModel
 import io.github.suirinx.gildstep.viewmodel.LedgerViewModel
+import io.github.suirinx.gildstep.viewmodel.MarketHubSection
 import io.github.suirinx.gildstep.viewmodel.MarketHubViewModel
 import io.github.suirinx.gildstep.viewmodel.OnboardingViewModel
 import io.github.suirinx.gildstep.viewmodel.OverviewViewModel
@@ -126,21 +123,24 @@ enum class PrimaryTab(
     val labelRes: Int,
     val icon: ImageVector,
 ) {
-    OVERVIEW("overview", "nav_tab_overview", R.string.nav_overview, Icons.Rounded.AccountBalanceWallet),
-    HOLDINGS("holdings", "nav_tab_holdings", R.string.nav_holdings, Icons.Rounded.PieChart),
+    VALUATION("valuation", "nav_tab_valuation", R.string.nav_valuation, Icons.Rounded.TrendingUp),
+    MARKET("market", "nav_tab_market", R.string.nav_market, Icons.Rounded.Explore),
     RECORD("record", "nav_tab_record", R.string.nav_record, Icons.Rounded.AddCircle),
-    LEDGER("ledger", "nav_tab_ledger", R.string.nav_ledger, Icons.Rounded.ReceiptLong),
-    RETURNS("returns", "nav_tab_returns", R.string.nav_returns, Icons.Rounded.Assessment),
+    BOOK("book", "nav_tab_book", R.string.nav_book, Icons.Rounded.MenuBook),
+    MORE("more", "nav_tab_more", R.string.nav_more, Icons.Rounded.Widgets),
 }
 
 private object GildstepRoutes {
-    const val OVERVIEW = "overview"
-    const val HOLDINGS = "holdings"
+    const val VALUATION = "valuation"
+    const val MARKET = "market"
     const val RECORD = "record"
-    const val LEDGER = "ledger"
-    const val RETURNS = "returns"
+    const val BOOK = "book"
+    const val MORE = "more"
     const val ASSET_DETAIL = "asset_detail"
-    const val MARKET_HUB = "market_hub"
+    const val FUND_QUOTA = "fund_quota"
+    const val PORTFOLIO_COMPOSITION = "portfolio_composition"
+    const val VALUATION_CALIBRATION = "valuation_calibration"
+    const val UI_CUSTOMIZATION = "ui_customization"
     const val PLAN = "plan"
     const val DATA_HEALTH = "data_health"
     const val IMPORT_OCR = "import_ocr/{tab}"
@@ -289,24 +289,41 @@ private fun GildstepMainNavigationShell(
     val ledgerVm = remember(container) { LedgerViewModel(container) }
     val returnsVm = remember(container) { ReturnsViewModel(container) }
     val quickRecordVm = remember(container) { QuickRecordViewModel(container) }
+    val marketHubVm = remember(container) { MarketHubViewModel(container) }
+    val settingsVm = remember(container) { SettingsViewModel(container) }
 
     val planVmLazy = remember(container) { lazy { PlanViewModel(container) } }
     val importOcrVmLazy = remember(container) { lazy { ImportOcrViewModel(container) } }
     val syncVmLazy = remember(container) { lazy { SyncViewModel(container) } }
-    val settingsVmLazy = remember(container) { lazy { SettingsViewModel(container) } }
-    val marketHubVmLazy = remember(container) { lazy { MarketHubViewModel(container) } }
     val brokerConnectVmLazy = remember(container) { lazy { BrokerConnectViewModel(container) } }
     val pendingSchwabCallback by container.pendingSchwabCallbackUri.collectAsStateWithLifecycle()
 
+    val prefs by container.preferencesRepo.preferences.collectAsStateWithLifecycle()
     val overviewState by overviewVm.uiState.collectAsStateWithLifecycle()
     val holdingsState by holdingsVm.uiState.collectAsStateWithLifecycle()
+    val marketHubState by marketHubVm.uiState.collectAsStateWithLifecycle()
 
-    var overflowExpanded by remember { mutableStateOf(false) }
     var showQuickRecordSheet by rememberSaveable { mutableStateOf(false) }
+    var showFindFundSheet by rememberSaveable { mutableStateOf(false) }
+    var activeBookSegment by rememberSaveable { mutableStateOf(BookSegment.HOLDINGS) }
+
+    val visiblePrimaryTabs = remember(prefs.hiddenBottomTabs) {
+        val hidden = prefs.hiddenBottomTabs.map { it.lowercase() }.toSet()
+        PrimaryTab.entries.filter { tab ->
+            tab == PrimaryTab.VALUATION || tab == PrimaryTab.RECORD || tab == PrimaryTab.MORE || tab.route !in hidden
+        }
+    }
+    val initialLandingRoute = remember {
+        val prefTab = prefs.defaultLandingTab.lowercase()
+        val allowed = setOf(GildstepRoutes.VALUATION, GildstepRoutes.MARKET, GildstepRoutes.BOOK, GildstepRoutes.MORE)
+        if (prefTab in allowed && prefTab !in prefs.hiddenBottomTabs) prefTab else GildstepRoutes.VALUATION
+    }
 
     val backStackEntry by navController.currentBackStackEntryAsState()
-    val currentRoute = backStackEntry?.destination?.route ?: GildstepRoutes.OVERVIEW
-    val primaryRoutes = remember { setOf(GildstepRoutes.OVERVIEW, GildstepRoutes.HOLDINGS, GildstepRoutes.LEDGER, GildstepRoutes.RETURNS) }
+    val currentRoute = backStackEntry?.destination?.route ?: initialLandingRoute
+    val primaryRoutes = remember {
+        setOf(GildstepRoutes.VALUATION, GildstepRoutes.MARKET, GildstepRoutes.BOOK, GildstepRoutes.MORE)
+    }
     val isTopLevelRoute = currentRoute in primaryRoutes
 
     fun navigateToPrimaryTab(tab: PrimaryTab) {
@@ -323,6 +340,11 @@ private fun GildstepMainNavigationShell(
             launchSingleTop = true
             restoreState = true
         }
+    }
+
+    fun openBookAt(segment: BookSegment) {
+        activeBookSegment = segment
+        navigateToPrimaryTab(PrimaryTab.BOOK)
     }
 
     // Honor Step 3 CTA destination if user just completed onboarding
@@ -359,20 +381,23 @@ private fun GildstepMainNavigationShell(
         }
     }
 
-    // A03: Predictive / System Back priority: Sheet -> non-Overview primary tab -> Overview -> exit ONLY at Overview!
-    BackHandler(enabled = showQuickRecordSheet) {
+    // A03: Predictive / System Back priority: FindFundSheet -> QuickRecordSheet -> non-Valuation primary tab -> Valuation
+    BackHandler(enabled = showFindFundSheet) {
+        showFindFundSheet = false
+    }
+    BackHandler(enabled = !showFindFundSheet && showQuickRecordSheet) {
         showQuickRecordSheet = false
     }
-    BackHandler(enabled = !showQuickRecordSheet && isTopLevelRoute && currentRoute != GildstepRoutes.OVERVIEW) {
-        navigateToPrimaryTab(PrimaryTab.OVERVIEW)
+    BackHandler(enabled = !showFindFundSheet && !showQuickRecordSheet && isTopLevelRoute && currentRoute != GildstepRoutes.VALUATION) {
+        navigateToPrimaryTab(PrimaryTab.VALUATION)
     }
 
     val activeTab = when {
         showQuickRecordSheet -> PrimaryTab.RECORD
-        currentRoute == GildstepRoutes.HOLDINGS -> PrimaryTab.HOLDINGS
-        currentRoute == GildstepRoutes.LEDGER -> PrimaryTab.LEDGER
-        currentRoute == GildstepRoutes.RETURNS -> PrimaryTab.RETURNS
-        else -> PrimaryTab.OVERVIEW
+        currentRoute == GildstepRoutes.MARKET -> PrimaryTab.MARKET
+        currentRoute == GildstepRoutes.BOOK -> PrimaryTab.BOOK
+        currentRoute == GildstepRoutes.MORE -> PrimaryTab.MORE
+        else -> PrimaryTab.VALUATION
     }
 
     val shellContent: @Composable () -> Unit = {
@@ -384,6 +409,7 @@ private fun GildstepMainNavigationShell(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
                 if (isTopLevelRoute) {
+                    // Round 5 Batch 2: Clean zero-clutter TopAppBar (ONLY Brand + Sync pill + Privacy Eye; ZERO MoreVert!)
                     TopAppBar(
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = colors.canvas,
@@ -427,91 +453,18 @@ private fun GildstepMainNavigationShell(
                                     tint = if (privacyMasked) colors.accent else colors.inkSecondary,
                                 )
                             }
-                            Box {
-                                IconButton(
-                                    onClick = { overflowExpanded = true },
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .testTag("btn_overflow_menu"),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = stringResource(R.string.cd_more_menu),
-                                        tint = colors.inkPrimary,
-                                    )
-                                }
-                                DropdownMenu(
-                                    expanded = overflowExpanded,
-                                    onDismissRequest = { overflowExpanded = false },
-                                    containerColor = colors.card,
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (isChineseLocale()) "行情与研究" else "Market Hub",
-                                                color = colors.inkPrimary,
-                                            )
-                                        },
-                                        leadingIcon = { Icon(Icons.Rounded.Explore, null, tint = colors.accent) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            navController.navigate(GildstepRoutes.MARKET_HUB) { launchSingleTop = true }
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.menu_plan), color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Flag, null, tint = colors.accent) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            navController.navigate(GildstepRoutes.PLAN) { launchSingleTop = true }
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.menu_data_health), color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.HealthAndSafety, null, tint = colors.sageAccent) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            navController.navigate(GildstepRoutes.DATA_HEALTH) { launchSingleTop = true }
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.menu_import_ocr), color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.DocumentScanner, null, tint = colors.accent) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            navController.navigate(GildstepRoutes.importOcr("ocr")) { launchSingleTop = true }
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.menu_sync), color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Sync, null, tint = colors.inkSecondary) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            navController.navigate(GildstepRoutes.SYNC) { launchSingleTop = true }
-                                        },
-                                    )
-                                    DropdownMenuItem(
-                                        text = { Text(stringResource(R.string.menu_settings), color = colors.inkPrimary) },
-                                        leadingIcon = { Icon(Icons.Rounded.Settings, null, tint = colors.inkSecondary) },
-                                        onClick = {
-                                            overflowExpanded = false
-                                            navController.navigate(GildstepRoutes.SETTINGS) { launchSingleTop = true }
-                                        },
-                                    )
-                                }
-                            }
                         },
                     )
                 }
             },
             bottomBar = {
-                // Phone compact bottom nav (5 labeled tabs; Tablet uses left NavigationRail!)
+                // Phone compact bottom nav (5 labeled tabs: 估值 · 行情 · ＋记一笔 · 账本 · 更多; Tablet uses left NavigationRail!)
                 if (isTopLevelRoute && !isTabletOrWide) {
                     NavigationBar(
                         containerColor = colors.card,
                         tonalElevation = 0.dp,
                     ) {
-                        PrimaryTab.entries.forEach { tab ->
+                        visiblePrimaryTabs.forEach { tab ->
                             val selected = tab == activeTab
                             val isCenterAdd = tab == PrimaryTab.RECORD
                             NavigationBarItem(
@@ -558,7 +511,7 @@ private fun GildstepMainNavigationShell(
             ) {
                 NavHost(
                     navController = navController,
-                    startDestination = GildstepRoutes.OVERVIEW,
+                    startDestination = initialLandingRoute,
                     enterTransition = {
                         fadeIn(animationSpec = tween(180)) +
                             slideIntoContainer(AnimatedContentTransitionScope.SlideDirection.Start, tween(220)) { it / 6 }
@@ -574,7 +527,7 @@ private fun GildstepMainNavigationShell(
                             slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.End, tween(200)) { it / 6 }
                     },
                 ) {
-                    composable(GildstepRoutes.OVERVIEW) {
+                    composable(GildstepRoutes.VALUATION) {
                         OverviewScreen(
                             viewModel = overviewVm,
                             privacyMasked = privacyMasked,
@@ -583,17 +536,22 @@ private fun GildstepMainNavigationShell(
                                 showQuickRecordSheet = true
                             },
                             onOpenImport = { navController.navigate(GildstepRoutes.importOcr("ocr")) { launchSingleTop = true } },
-                            onOpenReturns = { navigateToPrimaryTab(PrimaryTab.RETURNS) },
-                            onOpenHoldings = { navigateToPrimaryTab(PrimaryTab.HOLDINGS) },
+                            onOpenReturns = { openBookAt(BookSegment.RETURNS) },
+                            onOpenHoldings = { openBookAt(BookSegment.HOLDINGS) },
                             onOpenDataHealth = { navController.navigate(GildstepRoutes.DATA_HEALTH) { launchSingleTop = true } },
-                            onOpenMarketHub = { navController.navigate(GildstepRoutes.MARKET_HUB) { launchSingleTop = true } },
-                        )
-                    }
-
-                    composable(GildstepRoutes.HOLDINGS) {
-                        HoldingsScreen(
-                            viewModel = holdingsVm,
-                            privacyMasked = privacyMasked,
+                            onOpenMarketHub = { navigateToPrimaryTab(PrimaryTab.MARKET) },
+                            qdiiPortfolioSummary = marketHubState.qdiiPortfolioSummary,
+                            qdiiEstimates = marketHubState.qdiiEstimates,
+                            onOpenPortfolioComposition = {
+                                navController.navigate(GildstepRoutes.PORTFOLIO_COMPOSITION) { launchSingleTop = true }
+                            },
+                            onOpenFundQuota = {
+                                navController.navigate(GildstepRoutes.FUND_QUOTA) { launchSingleTop = true }
+                            },
+                            onOpenFindFund = { showFindFundSheet = true },
+                            onOpenValuationCalibration = {
+                                navController.navigate(GildstepRoutes.VALUATION_CALIBRATION) { launchSingleTop = true }
+                            },
                             onSelectHolding = { h ->
                                 holdingsVm.openAssetDetail(h)
                                 navController.navigate(GildstepRoutes.ASSET_DETAIL) { launchSingleTop = true }
@@ -601,23 +559,140 @@ private fun GildstepMainNavigationShell(
                         )
                     }
 
-                    composable(GildstepRoutes.LEDGER) {
-                        LedgerScreen(
-                            viewModel = ledgerVm,
+                    composable(GildstepRoutes.MARKET) {
+                        MarketHubScreen(
+                            viewModel = marketHubVm,
                             privacyMasked = privacyMasked,
+                            onBack = { navigateToPrimaryTab(PrimaryTab.VALUATION) },
+                            onSelectSymbolForQuickRecord = { sym, name, market, cur, livePriceText ->
+                                quickRecordVm.prefillFromCandidate(
+                                    eventType = "BUY",
+                                    symbol = sym,
+                                    market = market,
+                                    name = name,
+                                    quantityText = null,
+                                    priceText = livePriceText,
+                                    amountText = null,
+                                    currency = cur,
+                                    businessDate = LocalDate.now().toString(),
+                                    note = null,
+                                )
+                                showQuickRecordSheet = true
+                            },
+                            onOpenBrokerConnect = {
+                                navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                            },
+                            embeddedInMainTabs = true,
+                            onOpenFundQuota = {
+                                navController.navigate(GildstepRoutes.FUND_QUOTA) { launchSingleTop = true }
+                            },
+                            onOpenFindFund = { showFindFundSheet = true },
                         )
                     }
 
-                    composable(GildstepRoutes.RETURNS) {
-                        ReturnsScreen(
-                            viewModel = returnsVm,
+                    composable(GildstepRoutes.BOOK) {
+                        BookHubScreen(
+                            selectedSegment = activeBookSegment,
+                            onSelectSegment = { activeBookSegment = it },
+                            holdingsViewModel = holdingsVm,
+                            ledgerViewModel = ledgerVm,
+                            returnsViewModel = returnsVm,
                             privacyMasked = privacyMasked,
+                            hideTrendCharts = prefs.hideTrendCharts,
+                            onSelectHolding = { h ->
+                                holdingsVm.openAssetDetail(h)
+                                navController.navigate(GildstepRoutes.ASSET_DETAIL) { launchSingleTop = true }
+                            },
+                            onOpenAddHolding = { showFindFundSheet = true },
+                        )
+                    }
+
+                    composable(GildstepRoutes.MORE) {
+                        MoreScreen(
+                            preferences = prefs,
+                            privacyMasked = privacyMasked,
+                            openConflictCount = overviewState.openConflictCount,
+                            watchedQuotaCount = marketHubState.quotaAlertFundCodes.size,
+                            onTogglePrivacy = { container.togglePrivacyMask() },
+                            onToggleHideTrendCharts = { settingsVm.setHideTrendCharts(it) },
+                            onOpenSettings = { navController.navigate(GildstepRoutes.SETTINGS) { launchSingleTop = true } },
+                            onOpenUiCustomization = { navController.navigate(GildstepRoutes.UI_CUSTOMIZATION) { launchSingleTop = true } },
+                            onOpenFindFund = { showFindFundSheet = true },
+                            onOpenOcrImport = { navController.navigate(GildstepRoutes.importOcr("ocr")) { launchSingleTop = true } },
+                            onOpenCsvImport = { navController.navigate(GildstepRoutes.importOcr("csv")) { launchSingleTop = true } },
+                            onOpenBrokerConnect = { navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true } },
+                            onOpenPlanAutoSip = { navController.navigate(GildstepRoutes.PLAN) { launchSingleTop = true } },
+                            onOpenPortfolioComposition = { navController.navigate(GildstepRoutes.PORTFOLIO_COMPOSITION) { launchSingleTop = true } },
+                            onOpenFundCompare = {
+                                marketHubVm.selectSection(MarketHubSection.FUND_OVERLAP_AND_DISCOVERY)
+                                navigateToPrimaryTab(PrimaryTab.MARKET)
+                            },
+                            onOpenFundQuota = { navController.navigate(GildstepRoutes.FUND_QUOTA) { launchSingleTop = true } },
+                            onOpenValuationCalibration = { navController.navigate(GildstepRoutes.VALUATION_CALIBRATION) { launchSingleTop = true } },
+                            onOpenDisclosures = {
+                                marketHubVm.selectSection(MarketHubSection.DISCLOSURES_13F)
+                                navigateToPrimaryTab(PrimaryTab.MARKET)
+                            },
+                            onOpenDataHealth = { navController.navigate(GildstepRoutes.DATA_HEALTH) { launchSingleTop = true } },
+                            onOpenSync = { navController.navigate(GildstepRoutes.SYNC) { launchSingleTop = true } },
+                            onOpenConflicts = { navController.navigate(GildstepRoutes.CONFLICTS) { launchSingleTop = true } },
+                        )
+                    }
+
+                    composable(GildstepRoutes.FUND_QUOTA) {
+                        FundQuotaScreen(
+                            viewModel = marketHubVm,
+                            onBack = { navController.popBackStack() },
+                            onInspectFund = { code, name ->
+                                quickRecordVm.prefillFromCandidate(
+                                    eventType = "BUY",
+                                    symbol = code,
+                                    market = "CN_OTC_FUND",
+                                    name = name,
+                                    quantityText = null,
+                                    priceText = null,
+                                    amountText = null,
+                                    currency = "CNY",
+                                    businessDate = LocalDate.now().toString(),
+                                    note = null,
+                                )
+                                showQuickRecordSheet = true
+                            },
+                        )
+                    }
+
+                    composable(GildstepRoutes.PORTFOLIO_COMPOSITION) {
+                        PortfolioCompositionScreen(
+                            snapshot = marketHubState.portfolioComposition,
+                            privacyMasked = privacyMasked,
+                            hideTrendCharts = prefs.hideTrendCharts,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(GildstepRoutes.VALUATION_CALIBRATION) {
+                        ValuationCalibrationScreen(
+                            viewModel = marketHubVm,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(GildstepRoutes.UI_CUSTOMIZATION) {
+                        UiCustomizationScreen(
+                            viewModel = settingsVm,
+                            onBack = { navController.popBackStack() },
                         )
                     }
 
                     composable(GildstepRoutes.ASSET_DETAIL) {
                         val selectedDetail = holdingsState.selectedDetail
                         if (selectedDetail != null) {
+                            val cleanCode = selectedDetail.holding.symbol.trim().uppercase().removeSuffix(".OF")
+                            val fundEst = marketHubState.qdiiEstimates.firstOrNull { it.fundCode.equals(cleanCode, ignoreCase = true) }
+                            val fundDisc = marketHubState.fundDisclosures.firstOrNull { it.fundCode.equals(cleanCode, ignoreCase = true) }
+                            val fundQuota = marketHubState.qdiiQuotas.firstOrNull { it.fundCode.equals(cleanCode, ignoreCase = true) }
+                            val planState = planVmLazy.value.uiState.collectAsStateWithLifecycle().value
+                            val fundSip = planState.dcaPlans.firstOrNull { it.assetId == selectedDetail.holding.assetId }
                             AssetDetailScreen(
                                 detail = selectedDetail,
                                 baseCurrency = holdingsState.baseCurrency,
@@ -627,8 +702,6 @@ private fun GildstepMainNavigationShell(
                                     navController.popBackStack()
                                 },
                                 onQuickAction = { eventType ->
-                                    // A09 + Round 3: Strictly pass holding.accountId and live chart price if loaded
-                                    // (or null so QuickRecordViewModel auto-fetches live price!).
                                     val livePriceText = selectedDetail.chartSnapshot?.lastPriceScaled
                                         ?.takeIf { it > 0L }
                                         ?.let { io.github.suirinx.gildstep.domain.money.MoneyMath.formatDisplayPrice(it) }
@@ -656,34 +729,30 @@ private fun GildstepMainNavigationShell(
                                 onRefreshChart = {
                                     holdingsVm.refreshAssetDetailChart()
                                 },
+                                hideTrendCharts = prefs.hideTrendCharts,
+                                fundEstimate = fundEst,
+                                fundDisclosure = fundDisc,
+                                allFundDisclosures = marketHubState.fundDisclosures,
+                                quotaItem = fundQuota,
+                                isQuotaWatched = cleanCode in marketHubState.quotaAlertFundCodes,
+                                persistedDeviations = marketHubState.persistedDeviations,
+                                upcomingCalendarEvents = marketHubState.calendarEvents,
+                                fundSipPlan = fundSip,
+                                onOpenOfficialReturns = {
+                                    navController.popBackStack()
+                                    openBookAt(BookSegment.RETURNS)
+                                },
+                                onOpenCompareFunds = { code ->
+                                    marketHubVm.toggleOverlapFundSelection(code)
+                                    marketHubVm.selectSection(MarketHubSection.FUND_OVERLAP_AND_DISCOVERY)
+                                    navController.popBackStack()
+                                    navigateToPrimaryTab(PrimaryTab.MARKET)
+                                },
+                                onToggleQuotaWatch = { code -> marketHubVm.toggleQuotaAlert(code) },
+                                onOpenSipManager = { navController.navigate(GildstepRoutes.PLAN) { launchSingleTop = true } },
+                                onOpenCalibration = { navController.navigate(GildstepRoutes.VALUATION_CALIBRATION) { launchSingleTop = true } },
                             )
                         }
-                    }
-
-                    composable(GildstepRoutes.MARKET_HUB) {
-                        MarketHubScreen(
-                            viewModel = marketHubVmLazy.value,
-                            privacyMasked = privacyMasked,
-                            onBack = { navController.popBackStack() },
-                            onSelectSymbolForQuickRecord = { sym, name, market, cur, livePriceText ->
-                                quickRecordVm.prefillFromCandidate(
-                                    eventType = "BUY",
-                                    symbol = sym,
-                                    market = market,
-                                    name = name,
-                                    quantityText = null,
-                                    priceText = livePriceText,
-                                    amountText = null,
-                                    currency = cur,
-                                    businessDate = LocalDate.now().toString(),
-                                    note = null,
-                                )
-                                showQuickRecordSheet = true
-                            },
-                            onOpenBrokerConnect = {
-                                navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
-                            },
-                        )
                     }
 
                     composable(GildstepRoutes.PLAN) {
@@ -704,11 +773,11 @@ private fun GildstepMainNavigationShell(
                             onOpenSync = { navController.navigate(GildstepRoutes.SYNC) { launchSingleTop = true } },
                             onOpenHoldings = {
                                 navController.popBackStack()
-                                navigateToPrimaryTab(PrimaryTab.HOLDINGS)
+                                openBookAt(BookSegment.HOLDINGS)
                             },
                             onOpenLedger = {
                                 navController.popBackStack()
-                                navigateToPrimaryTab(PrimaryTab.LEDGER)
+                                openBookAt(BookSegment.LEDGER)
                             },
                         )
                     }
@@ -770,7 +839,7 @@ private fun GildstepMainNavigationShell(
 
                     composable(GildstepRoutes.SETTINGS) {
                         SettingsScreen(
-                            viewModel = settingsVmLazy.value,
+                            viewModel = settingsVm,
                             onBack = { navController.popBackStack() },
                             onApplyLocale = onApplyLocale,
                             onLockNow = { container.lockManager.lockApp("User tapped lock") },
@@ -794,7 +863,7 @@ private fun GildstepMainNavigationShell(
         }
     }
 
-    // C14: Tablet / Landscape Adaptive Two-Pane Layout with NavigationRail
+    // C14: Tablet / Landscape Adaptive Two-Pane Layout with NavigationRail (5 tabs: 估值 · 行情 · ＋记一笔 · 账本 · 更多)
     if (isTabletOrWide && isTopLevelRoute) {
         Row(
             modifier = Modifier
@@ -806,7 +875,7 @@ private fun GildstepMainNavigationShell(
                 modifier = Modifier.fillMaxHeight(),
             ) {
                 Spacer(modifier = Modifier.height(12.dp))
-                PrimaryTab.entries.forEach { tab ->
+                visiblePrimaryTabs.forEach { tab ->
                     val selected = tab == activeTab
                     val isCenterAdd = tab == PrimaryTab.RECORD
                     NavigationRailItem(
@@ -846,7 +915,39 @@ private fun GildstepMainNavigationShell(
         shellContent()
     }
 
-    // B04: Material 3 ModalBottomSheet for `+` Quick Record (preserves underlying tab scroll state!)
+    // Unified 4-in-1 Find Fund / Add Holding Material 3 Bottom Sheet
+    if (showFindFundSheet) {
+        FindFundWizardSheet(
+            disclosures = marketHubState.fundDisclosures,
+            quotaItems = marketHubState.qdiiQuotas,
+            onDismiss = { showFindFundSheet = false },
+            onAddHolding = { sym, name, market, currency ->
+                quickRecordVm.prefillFromCandidate(
+                    eventType = "OPENING_POSITION",
+                    symbol = sym,
+                    market = market,
+                    name = name,
+                    quantityText = null,
+                    priceText = null,
+                    amountText = null,
+                    currency = currency,
+                    businessDate = LocalDate.now().toString(),
+                    note = null,
+                )
+                showQuickRecordSheet = true
+            },
+            onCompareFunds = { codes ->
+                marketHubVm.selectOverlapFunds(codes)
+                marketHubVm.selectSection(MarketHubSection.FUND_OVERLAP_AND_DISCOVERY)
+                navigateToPrimaryTab(PrimaryTab.MARKET)
+            },
+            onOpenOcrImport = {
+                navController.navigate(GildstepRoutes.importOcr("ocr")) { launchSingleTop = true }
+            },
+        )
+    }
+
+    // B04: Material 3 ModalBottomSheet for `+` Quick Record (preserves underlying tab scroll state & returns to original tab!)
     if (showQuickRecordSheet) {
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(

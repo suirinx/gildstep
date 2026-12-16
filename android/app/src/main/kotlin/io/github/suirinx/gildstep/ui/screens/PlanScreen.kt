@@ -22,7 +22,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -36,6 +41,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -55,9 +61,11 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.AutoSipSettlementEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
+import io.github.suirinx.gildstep.model.DcaPlanRecord
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -93,6 +101,45 @@ fun PlanScreen(
     var goalName by rememberSaveable { mutableStateOf("") }
     var goalAmount by rememberSaveable { mutableStateOf("") }
     var goalDate by rememberSaveable { mutableStateOf(LocalDate.now().plusYears(3).toString()) }
+
+    // Multi-Fund Auto-SIP Create/Edit Dialog State
+    var showSipDialog by rememberSaveable { mutableStateOf(false) }
+    var editingSipId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sipAssetId by rememberSaveable { mutableStateOf("") }
+    var sipAccountId by rememberSaveable { mutableStateOf("") }
+    var sipAmountText by rememberSaveable { mutableStateOf("500") }
+    var sipFrequency by rememberSaveable { mutableStateOf(AutoSipSettlementEngine.FREQ_DAILY_TRADING_DAY) }
+    var sipDayOfPeriodText by rememberSaveable { mutableStateOf("1") }
+    var sipNextRunDate by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
+    var sipAutoPostOnNav by rememberSaveable { mutableStateOf(true) }
+    var sipNote by rememberSaveable { mutableStateOf("") }
+
+    fun openNewSipDialog() {
+        editingSipId = null
+        val defaultAsset = state.assetsById.values.firstOrNull()
+        sipAssetId = defaultAsset?.id.orEmpty()
+        sipAccountId = defaultAsset?.accountId ?: state.accounts.firstOrNull()?.id.orEmpty()
+        sipAmountText = "500"
+        sipFrequency = AutoSipSettlementEngine.FREQ_DAILY_TRADING_DAY
+        sipDayOfPeriodText = "1"
+        sipNextRunDate = LocalDate.now().toString()
+        sipAutoPostOnNav = true
+        sipNote = ""
+        showSipDialog = true
+    }
+
+    fun openEditSipDialog(plan: DcaPlanRecord) {
+        editingSipId = plan.id
+        sipAssetId = plan.assetId
+        sipAccountId = plan.accountId
+        sipAmountText = MoneyMath.formatCanonicalMinor(plan.amountMinor, plan.currency)
+        sipFrequency = plan.frequency
+        sipDayOfPeriodText = plan.dayOfPeriod.toString()
+        sipNextRunDate = plan.nextRunDate
+        sipAutoPostOnNav = plan.autoPostOnNav
+        sipNote = plan.note.orEmpty()
+        showSipDialog = true
+    }
 
     Scaffold(
         modifier = Modifier
@@ -369,44 +416,216 @@ fun PlanScreen(
                 }
             }
 
-            // DCA Plans
+            // Round 5 Batch 3: Multi-Fund Auto-SIP Management Workbench
             item {
-                SectionCard(title = stringResource(R.string.plan_dca_section)) {
+                val kpis = state.sipSummaryKpis
+                val dueCount = state.dueSettlementCandidates.count { !it.alreadySettled && !it.quotaWarning.isPaused }
+                SectionCard(
+                    modifier = Modifier.testTag("card_auto_sip_manager"),
+                    title = if (isZh) "多基金自动定投管理" else "Multi-Fund Auto-SIP Plans",
+                    subtitle = if (isZh) {
+                        "活跃 ${kpis.activePlanCount} 个 · 暂停 ${kpis.pausedPlanCount} 个 · 本月进度 ${kpis.monthActualCount}/${kpis.monthPlannedCount}"
+                    } else {
+                        "${kpis.activePlanCount} active · ${kpis.pausedPlanCount} paused · Month ${kpis.monthActualCount}/${kpis.monthPlannedCount}"
+                    },
+                    borderColor = colors.accentBorder,
+                    trailing = {
+                        IconButton(
+                            onClick = { openNewSipDialog() },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("btn_add_sip_plan"),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = if (isZh) "新建定投计划" else "New SIP plan", tint = colors.accent)
+                        }
+                    },
+                ) {
+                    // Top Summary Row: 每日计划投入金额 / 今日实记 / 本月进度
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(if (isZh) "每日计划投入" else "Daily Planned", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                                MaskedAmountText(
+                                    amountMinor = kpis.dailyPlannedMinor,
+                                    currency = state.baseCurrency,
+                                    privacyMasked = privacyMasked,
+                                    style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
+                                    animated = false,
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(if (isZh) "今日实记" else "Posted Today", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                                MaskedAmountText(
+                                    amountMinor = kpis.todayActualPostedMinor,
+                                    currency = state.baseCurrency,
+                                    privacyMasked = privacyMasked,
+                                    style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.sageAccent,
+                                    animated = false,
+                                )
+                            }
+                        }
+                        Surface(
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Text(if (isZh) "本月进度" else "Month", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                                Text(
+                                    text = "${kpis.monthActualCount}/${kpis.monthPlannedCount}",
+                                    style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.inkPrimary,
+                                )
+                            }
+                        }
+                    }
+
+                    if (dueCount > 0) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = { viewModel.settleDueAutoSipPlansNow() },
+                            enabled = !state.isRepairing,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_settle_due_sip"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        ) {
+                            Text(
+                                text = if (isZh) {
+                                    "按官方确认净值自动结算到期定投 ($dueCount 笔)"
+                                } else {
+                                    "Auto-Settle Due SIPs on Official NAV ($dueCount)"
+                                },
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
                     if (state.dcaPlans.isEmpty()) {
                         Text(
-                            text = if (isZh) "暂无定投计划。" else "No recurring investment plans configured.",
+                            text = if (isZh) {
+                                "暂无自动定投计划。点击右上角 + 为不同基金分别设置“每个交易日 / 每周 / 双周 / 每月”自动定投，节假日自动顺延并在官方净值公布后按“金额 ÷ 官方净值”自动幂等记账。"
+                            } else {
+                                "No recurring Auto-SIP plans yet. Tap + to create per-fund daily/weekly/biweekly/monthly schedules with holiday deferral and idempotent official-NAV settlement."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
                     } else {
-                        state.dcaPlans.forEach { plan ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                val pausedSuffix = if (!plan.active) {
-                                    if (isZh) "（已暂停）" else " (Paused)"
-                                } else {
-                                    ""
-                                }
-                                Text(
-                                    text = if (isZh) {
-                                        "${localizedDcaFrequency(plan.frequency, true)}$pausedSuffix · 下次 ${plan.nextRunDate}"
-                                    } else {
-                                        "${localizedDcaFrequency(plan.frequency, false)}$pausedSuffix · Next ${plan.nextRunDate}"
-                                    },
-                                    color = if (plan.active) colors.inkPrimary else colors.inkMuted,
-                                )
-                                MaskedAmountText(
-                                    amountMinor = plan.amountMinor,
-                                    currency = plan.currency,
-                                    privacyMasked = privacyMasked,
-                                    style = GildstepType.tableNumber,
-                                    animated = false,
-                                )
+                        state.dcaPlans.forEachIndexed { idx, plan ->
+                            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                            val asset = state.assetsById[plan.assetId]
+                            val normCode = asset?.symbol?.trim()?.uppercase()?.removeSuffix(".OF").orEmpty()
+                            val quotaWarn = AutoSipSettlementEngine.evaluateQuotaWarning(plan, state.quotaByFundCode[normCode])
+                            val freqText = when (plan.frequency.lowercase()) {
+                                AutoSipSettlementEngine.FREQ_DAILY_TRADING_DAY -> if (isZh) "每个交易日" else "Trading Day"
+                                AutoSipSettlementEngine.FREQ_BIWEEKLY -> if (isZh) "每两周" else "Biweekly"
+                                else -> localizedDcaFrequency(plan.frequency, isZh)
                             }
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = asset?.let { "${it.name} (${it.symbol})" } ?: plan.assetId,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (plan.active) colors.inkPrimary else colors.inkMuted,
+                                        )
+                                        Text(
+                                            text = if (isZh) {
+                                                "$freqText · 下次 ${plan.nextRunDate}" +
+                                                    (if (plan.autoPostOnNav) " · 官方净值自动记账" else "") +
+                                                    (if (!plan.active) " · 已暂停" else "")
+                                            } else {
+                                                "$freqText · Next ${plan.nextRunDate}" +
+                                                    (if (plan.autoPostOnNav) " · Auto-NAV" else "") +
+                                                    (if (!plan.active) " · Paused" else "")
+                                            },
+                                            style = GildstepType.tabularLabel,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                    MaskedAmountText(
+                                        amountMinor = plan.amountMinor,
+                                        currency = plan.currency,
+                                        privacyMasked = privacyMasked,
+                                        style = GildstepType.tableNumber.copy(fontWeight = FontWeight.Bold),
+                                        animated = false,
+                                    )
+                                }
+
+                                if (quotaWarn.exceedsDailyLimit) {
+                                    val msg = if (isZh) quotaWarn.messageZh else quotaWarn.messageEn
+                                    if (!msg.isNullOrBlank()) {
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.statusWarn,
+                                        )
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End,
+                                ) {
+                                    IconButton(onClick = { openEditSipDialog(plan) }, modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = if (isZh) "编辑" else "Edit", tint = colors.inkSecondary)
+                                    }
+                                    IconButton(onClick = { viewModel.toggleDcaPlanActive(plan) }, modifier = Modifier.size(40.dp)) {
+                                        Icon(
+                                            imageVector = if (plan.active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                                            contentDescription = if (plan.active) (if (isZh) "暂停" else "Pause") else (if (isZh) "恢复" else "Resume"),
+                                            tint = colors.accent,
+                                        )
+                                    }
+                                    IconButton(onClick = { viewModel.skipNextDcaPlanRun(plan) }, modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Rounded.SkipNext, contentDescription = if (isZh) "跳过本期" else "Skip next", tint = colors.inkSecondary)
+                                    }
+                                    IconButton(onClick = { viewModel.deleteDcaPlan(plan) }, modifier = Modifier.size(40.dp)) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = if (isZh) "删除" else "Delete", tint = colors.statusDanger)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (state.dcaPlanHistory.isNotEmpty()) {
+                        HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                        Text(
+                            text = if (isZh) "定投调整与结算日志" else "SIP Edit & Settlement History",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.inkSecondary,
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        state.dcaPlanHistory.take(5).forEach { h ->
+                            Text(
+                                text = "${h.recordedAtUtc.take(10)} · ${h.assetSymbol} · ${h.action} · ${h.summary}",
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkMuted,
+                            )
                         }
                     }
                 }
@@ -504,6 +723,120 @@ fun PlanScreen(
                 }
             }
         }
+    }
+
+    if (showSipDialog) {
+        val assetOptions = state.assetsById.values.toList()
+        AlertDialog(
+            onDismissRequest = { showSipDialog = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = if (editingSipId == null) {
+                        if (isZh) "新建自动定投计划" else "New Auto-SIP Plan"
+                    } else {
+                        if (isZh) "编辑自动定投计划" else "Edit Auto-SIP Plan"
+                    },
+                    color = colors.inkPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (assetOptions.isEmpty()) {
+                        Text(
+                            text = if (isZh) "请先在账本中添加至少 1 只基金或持仓资产后再设置定投计划。" else "Add at least one holding asset first before creating a SIP plan.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWarn,
+                        )
+                    } else {
+                        SegmentedPillBar(
+                            items = assetOptions.take(6).map { it.id },
+                            selectedItem = sipAssetId.ifBlank { assetOptions.first().id },
+                            onSelect = { id ->
+                                sipAssetId = id
+                                state.assetsById[id]?.let { sipAccountId = it.accountId }
+                            },
+                            labelProvider = { id -> state.assetsById[id]?.symbol ?: id },
+                        )
+                    }
+                    SegmentedPillBar(
+                        items = AutoSipSettlementEngine.SUPPORTED_FREQUENCIES,
+                        selectedItem = sipFrequency,
+                        onSelect = { sipFrequency = it },
+                        labelProvider = { f ->
+                            when (f) {
+                                AutoSipSettlementEngine.FREQ_DAILY_TRADING_DAY -> if (isZh) "交易日" else "Daily"
+                                AutoSipSettlementEngine.FREQ_WEEKLY -> if (isZh) "每周" else "Weekly"
+                                AutoSipSettlementEngine.FREQ_BIWEEKLY -> if (isZh) "双周" else "2W"
+                                else -> if (isZh) "每月" else "Monthly"
+                            }
+                        },
+                    )
+                    OutlinedTextField(
+                        value = sipAmountText,
+                        onValueChange = { sipAmountText = it },
+                        label = { Text(if (isZh) "每期定投金额" else "Amount Per Run") },
+                        visualTransformation = sensitiveTransformation,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = sipNextRunDate,
+                        onValueChange = { sipNextRunDate = it },
+                        label = { Text(if (isZh) "下次扣款日 (YYYY-MM-DD，节假日自动顺延)" else "Next Run Date (YYYY-MM-DD)") },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isZh) "官方净值公布后自动记账" else "Auto-post on Official NAV",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkPrimary,
+                        )
+                        Switch(checked = sipAutoPostOnNav, onCheckedChange = { sipAutoPostOnNav = it })
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = assetOptions.isNotEmpty(),
+                    onClick = {
+                        val chosenAsset = state.assetsById[sipAssetId] ?: assetOptions.firstOrNull() ?: return@Button
+                        val parsed = MoneyMath.parseMinorUnits(sipAmountText, chosenAsset.currency)
+                        if (parsed is MoneyParseResult.Ok && parsed.value > 0L) {
+                            viewModel.saveDcaPlan(
+                                existingId = editingSipId,
+                                assetId = chosenAsset.id,
+                                accountId = sipAccountId.ifBlank { chosenAsset.accountId },
+                                amountMinor = parsed.value,
+                                currency = chosenAsset.currency,
+                                frequency = sipFrequency,
+                                dayOfPeriod = sipDayOfPeriodText.toIntOrNull() ?: 1,
+                                nextRunDate = sipNextRunDate.trim().ifBlank { LocalDate.now().toString() },
+                                autoPostOnNav = sipAutoPostOnNav,
+                                note = sipNote,
+                            )
+                            showSipDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSipDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
     }
 
     if (showAddGoalDialog) {

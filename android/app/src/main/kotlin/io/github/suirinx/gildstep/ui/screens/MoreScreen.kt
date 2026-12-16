@@ -1,0 +1,425 @@
+package io.github.suirinx.gildstep.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountBalance
+import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Analytics
+import androidx.compose.material.icons.rounded.AutoGraph
+import androidx.compose.material.icons.rounded.Balance
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CompareArrows
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.DonutLarge
+import androidx.compose.material.icons.rounded.EventRepeat
+import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import io.github.suirinx.gildstep.model.UserPreferences
+import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+
+/**
+ * Round 5 Batch 2: Clean 7-Group **更多 (Tools & Settings Hub)** Screen.
+ *
+ * Permanently replaces the cluttered global top-right `⋮` overflow menu so every investment tool,
+ * import pipeline, personal wealth workflow, and customization setting has a clean, thumb-reachable home.
+ */
+@Composable
+fun MoreScreen(
+    preferences: UserPreferences,
+    privacyMasked: Boolean,
+    openConflictCount: Int,
+    watchedQuotaCount: Int,
+    onTogglePrivacy: () -> Unit,
+    onToggleHideTrendCharts: (Boolean) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenUiCustomization: () -> Unit,
+    onOpenFindFund: () -> Unit,
+    onOpenOcrImport: () -> Unit,
+    onOpenCsvImport: () -> Unit,
+    onOpenBrokerConnect: () -> Unit,
+    onOpenPlanAutoSip: () -> Unit,
+    onOpenPortfolioComposition: () -> Unit,
+    onOpenFundCompare: () -> Unit,
+    onOpenFundQuota: () -> Unit,
+    onOpenValuationCalibration: () -> Unit,
+    onOpenDisclosures: () -> Unit,
+    onOpenDataHealth: () -> Unit,
+    onOpenSync: () -> Unit,
+    onOpenConflicts: () -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("screen_more"),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        // Group 1: 常用设置 (Quick Settings)
+        item {
+            SectionCard(title = if (isZh) "常用设置" else "Quick Settings") {
+                MoreToggleRow(
+                    icon = Icons.Rounded.Shield,
+                    title = if (isZh) "隐私脱敏模式" else "Privacy Mask",
+                    subtitle = if (isZh) "隐藏全站金额、份数与盈亏明细" else "Mask balances, quantities, and P&L everywhere",
+                    checked = privacyMasked,
+                    onCheckedChange = { onTogglePrivacy() },
+                    testTag = "more_toggle_privacy",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreToggleRow(
+                    icon = Icons.Rounded.AutoGraph,
+                    title = if (isZh) "关闭走势图绘制" else "Disable Trend Charts",
+                    subtitle = if (isZh) "低功耗紧凑模式，仅展示数值卡片" else "Compact low-overhead numeric mode",
+                    checked = preferences.hideTrendCharts,
+                    onCheckedChange = onToggleHideTrendCharts,
+                    testTag = "more_toggle_hide_charts",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.Tune,
+                    title = if (isZh) "界面与导航自定义" else "UI & Navigation Customization",
+                    subtitle = if (isZh) "默认启动页、模块顺序与底部栏精简" else "Default tab, module order & bottom bar",
+                    onClick = onOpenUiCustomization,
+                    testTag = "more_item_ui_customization",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.Palette,
+                    title = if (isZh) "主题、涨跌色与桌面小组件" else "Theme, Colors, Lock & Widgets",
+                    subtitle = if (isZh) "5 套预设主题实时预览、隐私锁、常驻估值" else "Live theme presets, PIN/biometric lock & widgets",
+                    onClick = onOpenSettings,
+                    testTag = "more_item_settings",
+                )
+            }
+        }
+
+        // Group 2: 添加与导入 (Add & Import)
+        item {
+            SectionCard(title = if (isZh) "添加与导入" else "Add & Import") {
+                MoreActionRow(
+                    icon = Icons.Rounded.Search,
+                    title = if (isZh) "找基金（四合一发现与添加）" else "Find Fund (4-in-1 Wizard)",
+                    subtitle = if (isZh) "按方向 / 按重仓公司(最多8家) / 搜索 / 截图导入" else "By direction, up to 8 companies, search, or OCR",
+                    onClick = onOpenFindFund,
+                    testTag = "more_item_find_fund",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.DocumentScanner,
+                    title = if (isZh) "离线截图 OCR 识别持仓" else "Offline Screenshot OCR Import",
+                    subtitle = if (isZh) "端侧离线解析持仓与成交截图，无云端上传" else "On-device offline parser with zero cloud upload",
+                    onClick = onOpenOcrImport,
+                    testTag = "more_item_ocr_import",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.UploadFile,
+                    title = if (isZh) "券商 CSV / TSV 流水导入" else "Broker CSV / TSV Import",
+                    subtitle = if (isZh) "内置主流券商模板与自定义映射" else "Built-in broker presets & custom mappings",
+                    onClick = onOpenCsvImport,
+                    testTag = "more_item_csv_import",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.AccountBalance,
+                    title = if (isZh) "账户与券商只读直连" else "Accounts & Read-Only Brokers",
+                    subtitle = if (isZh) "只读对账，绝不持有交易下单权限" else "Read-only reconciliation; never places orders",
+                    onClick = onOpenBrokerConnect,
+                    testTag = "more_item_brokers",
+                )
+            }
+        }
+
+        // Group 3: 投资工具 (Investment Tools)
+        item {
+            SectionCard(title = if (isZh) "投资工具" else "Investment Tools") {
+                MoreActionRow(
+                    icon = Icons.Rounded.EventRepeat,
+                    title = if (isZh) "自动定投管理与历史回测" else "Auto-SIP Plans & Backtest",
+                    subtitle = if (isZh) "多基金日/周/月定投、官方净值自动结算、限额提示" else "Daily/weekly/monthly SIP, official-NAV settlement & backtest",
+                    onClick = onOpenPlanAutoSip,
+                    testTag = "more_item_auto_sip",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.DonutLarge,
+                    title = if (isZh) "持仓构成与集中度" else "Portfolio Composition",
+                    subtitle = if (isZh) "按实际市值加权的品种、方向、区域与穿透分布" else "Market-value-weighted type, theme, region & look-through",
+                    onClick = onOpenPortfolioComposition,
+                    testTag = "more_item_composition",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.CompareArrows,
+                    title = if (isZh) "多基金重合度对比（最多10只）" else "Fund Overlap Compare (Up to 10)",
+                    subtitle = if (isZh) "重合矩阵、共同重仓股与多季度持仓变化" else "Pairwise overlap matrix & shared top holdings",
+                    onClick = onOpenFundCompare,
+                    testTag = "more_item_fund_compare",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.Analytics,
+                    title = if (isZh) "估值误差复盘与组合校准" else "Valuation Deviation & Calibration",
+                    subtitle = if (isZh) "历史估算-官方净值偏差与 10+ 样本门控校准诊断" else "Real estimate-vs-official residuals & diagnostic accordion",
+                    onClick = onOpenValuationCalibration,
+                    testTag = "more_item_calibration",
+                )
+            }
+        }
+
+        // Group 4: 提醒与报告 (Alerts & Reports)
+        item {
+            SectionCard(title = if (isZh) "提醒与报告" else "Alerts & Reports") {
+                MoreActionRow(
+                    icon = Icons.Rounded.NotificationsActive,
+                    title = if (isZh) "QDII 基金申购额度提醒" else "QDII Quota Board & Alerts",
+                    subtitle = if (isZh) {
+                        if (watchedQuotaCount > 0) "已关注 $watchedQuotaCount 只基金额度状态" else "追踪纳指/标普/全球/黄金每日限额变动"
+                    } else {
+                        if (watchedQuotaCount > 0) "$watchedQuotaCount fund quota alerts active" else "Track daily subscription caps & status"
+                    },
+                    onClick = onOpenFundQuota,
+                    testTag = "more_item_fund_quota",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.AccountBalanceWallet,
+                    title = if (isZh) "公开披露（13F / Form 4 / 议员披露）" else "Public Disclosures (13F / Form 4)",
+                    subtitle = if (isZh) "机构季度重仓变动与个人持仓相关性高亮" else "Institutional 13F & executive filings matched to portfolio",
+                    onClick = onOpenDisclosures,
+                    testTag = "more_item_disclosures",
+                )
+            }
+        }
+
+        // Group 5: 个人资产管理 (Personal Wealth Management)
+        item {
+            SectionCard(title = if (isZh) "个人资产管理" else "Personal Wealth") {
+                MoreActionRow(
+                    icon = Icons.Rounded.Balance,
+                    title = if (isZh) "目标、再平衡、固定账单与应急交接" else "Goals, Rebalance & Obligations",
+                    subtitle = if (isZh) "财务目标进度、目标配置偏离度与固定负债" else "Savings goals, drift targets & fixed obligations",
+                    onClick = onOpenPlanAutoSip,
+                    testTag = "more_item_personal_wealth",
+                )
+            }
+        }
+
+        // Group 6: 数据与同步 (Data & Sync)
+        item {
+            SectionCard(title = if (isZh) "数据与同步" else "Data & Sync") {
+                MoreActionRow(
+                    icon = Icons.Rounded.HealthAndSafety,
+                    title = if (isZh) "数据健康中心（11 项核查）" else "Data Health Center (11 Checks)",
+                    subtitle = if (isZh) "缺失行情/汇率一键修复、对账异常与本地备份" else "1-tap quote/FX repair, checks & local backups",
+                    onClick = onOpenDataHealth,
+                    testTag = "more_item_data_health",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.Sync,
+                    title = if (isZh) "多端加密同步与加密备份" else "Multi-Device Sync & Encrypted Backup",
+                    subtitle = if (isZh) "端到端 XChaCha20 加密，绝不托管明文账本" else "End-to-end encrypted sync & zero-cloud lock-in",
+                    onClick = onOpenSync,
+                    testTag = "more_item_sync",
+                )
+                if (openConflictCount > 0) {
+                    HorizontalDivider(color = colors.border)
+                    MoreActionRow(
+                        icon = Icons.Rounded.Warning,
+                        title = if (isZh) "同步冲突处理 ($openConflictCount)" else "Sync Conflicts ($openConflictCount)",
+                        subtitle = if (isZh) "隔离冲突需要人工确认后合入" else "Quarantined conflicts awaiting review",
+                        onClick = onOpenConflicts,
+                        testTag = "more_item_conflicts",
+                    )
+                }
+            }
+        }
+
+        // Group 7: 关于 (About)
+        item {
+            SectionCard(title = if (isZh) "关于星阶" else "About Gildstep") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.accent)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (isZh) "星阶 · Gildstep v1.0.0（MIT 开源协议）" else "Gildstep v1.0.0 (MIT Open Source)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.inkPrimary,
+                        )
+                        Text(
+                            text = if (isZh) {
+                                "离线优先、零云端锁定、固定精度 BigInteger 财务核引擎。实时估算仅供参考，正式收益与账本严格以官方确认净值为准。"
+                            } else {
+                                "Offline-first encrypted wealth ledger with deterministic fixed-scale accounting. Intraday estimates are reference-only; official NAV governs realized P&L."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    val colors = GildstepThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .testTag(testTag)
+            .clickable(onClick = onClick)
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = colors.accentSoft,
+            border = BorderStroke(1.dp, colors.accentBorder),
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.padding(8.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = colors.inkMuted,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
+private fun MoreToggleRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    testTag: String,
+) {
+    val colors = GildstepThemeTokens.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .padding(vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = colors.elevated,
+            border = BorderStroke(1.dp, colors.border),
+            modifier = Modifier.size(36.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.inkPrimary,
+                modifier = Modifier.padding(8.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.testTag(testTag),
+        )
+    }
+}

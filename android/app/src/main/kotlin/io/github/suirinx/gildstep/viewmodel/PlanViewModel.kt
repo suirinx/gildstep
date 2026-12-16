@@ -3,6 +3,7 @@ package io.github.suirinx.gildstep.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.data.database.VaultBootState
+import io.github.suirinx.gildstep.domain.analytics.AutoSipSettlementEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestResult
@@ -12,7 +13,11 @@ import io.github.suirinx.gildstep.domain.ledger.HealthCheckId
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
+import io.github.suirinx.gildstep.market.QdiiQuotaItem
+import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.AssetRecord
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
+import io.github.suirinx.gildstep.model.DcaPlanHistoryEntry
 import io.github.suirinx.gildstep.model.DcaPlanRecord
 import io.github.suirinx.gildstep.model.GoalRecord
 import io.github.suirinx.gildstep.model.ObligationRecord
@@ -37,6 +42,21 @@ data class PlanUiState(
     val baseCurrency: String = "CNY",
     val goals: List<GoalRecord> = emptyList(),
     val dcaPlans: List<DcaPlanRecord> = emptyList(),
+    val dcaPlanHistory: List<DcaPlanHistoryEntry> = emptyList(),
+    val sipSummaryKpis: AutoSipSettlementEngine.AutoSipSummaryKpis = AutoSipSettlementEngine.AutoSipSummaryKpis(
+        activePlanCount = 0,
+        pausedPlanCount = 0,
+        dailyPlannedMinor = 0L,
+        todayActualPostedMinor = 0L,
+        monthActualCount = 0,
+        monthPlannedCount = 0,
+        quotaWarningCount = 0,
+        duePendingCount = 0,
+    ),
+    val dueSettlementCandidates: List<AutoSipSettlementEngine.AutoSipSettlementCandidate> = emptyList(),
+    val assetsById: Map<String, AssetRecord> = emptyMap(),
+    val accounts: List<AccountRecord> = emptyList(),
+    val quotaByFundCode: Map<String, QdiiQuotaItem> = emptyMap(),
     val obligations: List<ObligationRecord> = emptyList(),
     val rebalanceTargets: List<RebalanceTargetRecord> = emptyList(),
     val healthReport: DataHealthReport? = null,
@@ -183,6 +203,168 @@ class PlanViewModel(
         }
     }
 
+    fun saveDcaPlan(
+        existingId: String? = null,
+        assetId: String,
+        accountId: String,
+        amountMinor: Long,
+        currency: String,
+        frequency: String,
+        dayOfPeriod: Int,
+        nextRunDate: String,
+        autoPostOnNav: Boolean,
+        note: String? = null,
+    ) {
+        if (assetId.isBlank() || accountId.isBlank() || amountMinor <= 0L) return
+        viewModelScope.launch {
+            val now = Instant.now().toString()
+            val prev = existingId?.let { id -> _uiState.value.dcaPlans.firstOrNull { it.id == id } }
+            val planId = prev?.id ?: "dca-${UUID.randomUUID().toString().take(10)}"
+            val asset = _uiState.value.assetsById[assetId]
+            val normalizedNext = runCatching {
+                AutoSipSettlementEngine.adjustToTradingDay(LocalDate.parse(nextRunDate), asset?.market ?: "CN").toString()
+            }.getOrDefault(nextRunDate)
+            val record = DcaPlanRecord(
+                id = planId,
+                assetId = assetId,
+                accountId = accountId,
+                amountMinor = amountMinor,
+                currency = currency.uppercase(),
+                frequency = frequency.lowercase(),
+                dayOfPeriod = dayOfPeriod.coerceIn(1, 28),
+                nextRunDate = normalizedNext,
+                active = prev?.active ?: true,
+                autoPostOnNav = autoPostOnNav,
+                lastSettledNavDate = prev?.lastSettledNavDate,
+                note = note?.trim()?.takeIf { it.isNotBlank() },
+                lastExecutedAt = prev?.lastExecutedAt,
+                createdAt = prev?.createdAt ?: now,
+                updatedAt = now,
+            )
+            container.ledgerRepo.upsertDcaPlan(record)
+            runCatching {
+                container.preferencesRepo.appendDcaPlanHistory(
+                    DcaPlanHistoryEntry(
+                        id = "dcah-${UUID.randomUUID().toString().take(8)}",
+                        planId = planId,
+                        assetSymbol = asset?.symbol ?: assetId,
+                        action = if (prev == null) "CREATED" else "UPDATED",
+                        summary = "${record.frequency} · ${MoneyMath.formatCanonicalMinor(amountMinor, currency)} $currency",
+                        recordedAtUtc = now,
+                    ),
+                )
+            }
+            _uiState.update { it.copy(statusMessage = if (prev == null) "SIP_CREATED" else "SIP_UPDATED") }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun toggleDcaPlanActive(plan: DcaPlanRecord) {
+        viewModelScope.launch {
+            val now = Instant.now().toString()
+            val nextActive = !plan.active
+            container.ledgerRepo.upsertDcaPlan(plan.copy(active = nextActive, updatedAt = now))
+            val sym = _uiState.value.assetsById[plan.assetId]?.symbol ?: plan.assetId
+            runCatching {
+                container.preferencesRepo.appendDcaPlanHistory(
+                    DcaPlanHistoryEntry(
+                        id = "dcah-${UUID.randomUUID().toString().take(8)}",
+                        planId = plan.id,
+                        assetSymbol = sym,
+                        action = if (nextActive) "RESUMED" else "PAUSED",
+                        summary = if (nextActive) "Resumed" else "Paused",
+                        recordedAtUtc = now,
+                    ),
+                )
+            }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun skipNextDcaPlanRun(plan: DcaPlanRecord) {
+        viewModelScope.launch {
+            val now = Instant.now().toString()
+            val market = _uiState.value.assetsById[plan.assetId]?.market ?: "CN"
+            val nextDate = AutoSipSettlementEngine.computeNextRunDate(
+                frequency = plan.frequency,
+                dayOfPeriod = plan.dayOfPeriod,
+                fromDateIso = plan.nextRunDate,
+                market = market,
+            )
+            container.ledgerRepo.upsertDcaPlan(plan.copy(nextRunDate = nextDate, updatedAt = now))
+            val sym = _uiState.value.assetsById[plan.assetId]?.symbol ?: plan.assetId
+            runCatching {
+                container.preferencesRepo.appendDcaPlanHistory(
+                    DcaPlanHistoryEntry(
+                        id = "dcah-${UUID.randomUUID().toString().take(8)}",
+                        planId = plan.id,
+                        assetSymbol = sym,
+                        action = "SKIPPED",
+                        summary = "${plan.nextRunDate} -> $nextDate",
+                        recordedAtUtc = now,
+                    ),
+                )
+            }
+            _uiState.update { it.copy(statusMessage = "SIP_SKIPPED") }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun deleteDcaPlan(plan: DcaPlanRecord) {
+        viewModelScope.launch {
+            val now = Instant.now().toString()
+            container.ledgerRepo.deleteDcaPlan(plan.id)
+            val sym = _uiState.value.assetsById[plan.assetId]?.symbol ?: plan.assetId
+            runCatching {
+                container.preferencesRepo.appendDcaPlanHistory(
+                    DcaPlanHistoryEntry(
+                        id = "dcah-${UUID.randomUUID().toString().take(8)}",
+                        planId = plan.id,
+                        assetSymbol = sym,
+                        action = "DELETED",
+                        summary = "Deleted plan",
+                        recordedAtUtc = now,
+                    ),
+                )
+            }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun settleDueAutoSipPlansNow() {
+        viewModelScope.launch {
+            if (_uiState.value.isRepairing || container.recoveryGuard.isWriteBlocked) return@launch
+            _uiState.update { it.copy(isRepairing = true, statusMessage = null) }
+            val due = _uiState.value.dueSettlementCandidates.filter { !it.alreadySettled && !it.quotaWarning.isPaused }
+            var settledCount = 0
+            for (cand in due) {
+                val receipt = runCatching { container.ledgerRepo.settleAutoSipCandidate(cand) }.getOrNull()
+                if (receipt != null) {
+                    settledCount += 1
+                    runCatching {
+                        container.preferencesRepo.appendDcaPlanHistory(
+                            DcaPlanHistoryEntry(
+                                id = "dcah-${UUID.randomUUID().toString().take(8)}",
+                                planId = receipt.planId,
+                                assetSymbol = receipt.symbol,
+                                action = "SETTLED",
+                                summary = "${receipt.navDate} · ${MoneyMath.formatCanonicalMinor(receipt.amountMinor, receipt.currency)} ${receipt.currency}",
+                                recordedAtUtc = Instant.now().toString(),
+                            ),
+                        )
+                    }
+                }
+            }
+            _uiState.update {
+                it.copy(
+                    isRepairing = false,
+                    statusMessage = if (settledCount > 0) "SIP_SETTLED:$settledCount" else "SIP_NONE_DUE",
+                )
+            }
+            manualTrigger.value += 1L
+        }
+    }
+
     fun createGoal(name: String, category: String, targetMinor: Long, currency: String, targetDate: String) {
         viewModelScope.launch {
             if (name.isBlank() || targetMinor <= 0L) return@launch
@@ -267,6 +449,12 @@ class PlanViewModel(
         val baseCurrency: String?,
         val goals: List<GoalRecord>?,
         val dcaPlans: List<DcaPlanRecord>?,
+        val dcaPlanHistory: List<DcaPlanHistoryEntry>?,
+        val sipSummaryKpis: AutoSipSettlementEngine.AutoSipSummaryKpis?,
+        val dueSettlementCandidates: List<AutoSipSettlementEngine.AutoSipSettlementCandidate>?,
+        val assetsById: Map<String, AssetRecord>?,
+        val accounts: List<AccountRecord>?,
+        val quotaByFundCode: Map<String, QdiiQuotaItem>?,
         val obligations: List<ObligationRecord>?,
         val rebalanceTargets: List<RebalanceTargetRecord>?,
         val healthReport: DataHealthReport,
@@ -304,6 +492,12 @@ class PlanViewModel(
                     baseCurrency = null,
                     goals = null,
                     dcaPlans = null,
+                    dcaPlanHistory = null,
+                    sipSummaryKpis = null,
+                    dueSettlementCandidates = null,
+                    assetsById = null,
+                    accounts = null,
+                    quotaByFundCode = null,
                     obligations = null,
                     rebalanceTargets = null,
                     healthReport = report,
@@ -349,10 +543,41 @@ class PlanViewModel(
                 dismissedIds = dismissedSnapshot,
             )
 
+            val dcaPlans = container.ledgerRepo.listDcaPlans()
+            val dcaHistory = runCatching { container.preferencesRepo.listDcaPlanHistory() }.getOrDefault(emptyList())
+            val assetsById = assets.associateBy { it.id }
+            val quotas: List<QdiiQuotaItem> = runCatching {
+                container.qdiiFetcher.fetchQdiiQuotaList(allowOnline = false)
+            }.getOrDefault(emptyList())
+            val quotaByFundCode = quotas.associateBy { q -> q.fundCode.trim().uppercase() }
+            val todayIso = LocalDate.now().toString()
+            val eventGrossById = pos.groupBy { it.eventId }.mapValues { (_, list) -> list.sumOf { it.grossAmountMinor } }
+            val dueCandidates = AutoSipSettlementEngine.evaluateDueSettlements(
+                plans = dcaPlans,
+                assetsById = assetsById,
+                officialQuotesByInstrumentId = quotes,
+                quotaByFundCode = quotaByFundCode,
+                todayIso = todayIso,
+            )
+            val sipKpis = AutoSipSettlementEngine.computeSummaryKpis(
+                plans = dcaPlans,
+                assetsById = assetsById,
+                quotaByFundCode = quotaByFundCode,
+                activeEvents = events,
+                eventGrossMinorById = eventGrossById,
+                todayIso = todayIso,
+            )
+
             PlanComputedSnapshot(
                 baseCurrency = prefs.baseCurrency,
                 goals = container.ledgerRepo.listGoals(),
-                dcaPlans = container.ledgerRepo.listDcaPlans(),
+                dcaPlans = dcaPlans,
+                dcaPlanHistory = dcaHistory,
+                sipSummaryKpis = sipKpis,
+                dueSettlementCandidates = dueCandidates,
+                assetsById = assetsById,
+                accounts = accounts,
+                quotaByFundCode = quotaByFundCode,
                 obligations = container.ledgerRepo.listObligations(),
                 rebalanceTargets = container.ledgerRepo.listRebalanceTargets(),
                 healthReport = report,
@@ -364,6 +589,12 @@ class PlanViewModel(
                 baseCurrency = computed.baseCurrency ?: current.baseCurrency,
                 goals = computed.goals ?: current.goals,
                 dcaPlans = computed.dcaPlans ?: current.dcaPlans,
+                dcaPlanHistory = computed.dcaPlanHistory ?: current.dcaPlanHistory,
+                sipSummaryKpis = computed.sipSummaryKpis ?: current.sipSummaryKpis,
+                dueSettlementCandidates = computed.dueSettlementCandidates ?: current.dueSettlementCandidates,
+                assetsById = computed.assetsById ?: current.assetsById,
+                accounts = computed.accounts ?: current.accounts,
+                quotaByFundCode = computed.quotaByFundCode ?: current.quotaByFundCode,
                 obligations = computed.obligations ?: current.obligations,
                 rebalanceTargets = computed.rebalanceTargets ?: current.rebalanceTargets,
                 healthReport = computed.healthReport,

@@ -5,9 +5,13 @@
     <string name="app_tagline">Offline-First Personal Wealth Ledger</string>
 
     <!-- 5-Tab Bottom Navigation (All Labeled) -->
+    <string name="nav_valuation">Valuation</string>
+    <string name="nav_market">Market</string>
+    <string name="nav_record">Record</string>
+    <string name="nav_book">Book</string>
+    <string name="nav_more">More</string>
     <string name="nav_overview">Overview</string>
     <string name="nav_holdings">Holdings</string>
-    <string name="nav_record">Record</string>
     <string name="nav_ledger">Ledger</string>
     <string name="nav_returns">Returns</string>
 

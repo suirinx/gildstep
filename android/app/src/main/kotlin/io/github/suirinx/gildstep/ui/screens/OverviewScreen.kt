@@ -18,17 +18,24 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddCircleOutline
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Explore
 import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.NotificationsActive
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.ShowChart
+import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -36,6 +43,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -47,6 +57,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.DataQuality
+import io.github.suirinx.gildstep.domain.analytics.QdiiPortfolioEstimateSummary
+import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
+import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.ui.components.AssetCurveCard
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
@@ -67,6 +83,18 @@ import java.time.format.DateTimeFormatter
 
 private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
 
+private enum class ValuationHoldingFilter {
+    ALL,
+    QDII_FUNDS,
+    US_DIRECT,
+    OTHER_MARKETS,
+}
+
+private enum class ValuationHoldingSort {
+    BY_VALUE,
+    BY_RETURN,
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OverviewScreen(
@@ -78,11 +106,21 @@ fun OverviewScreen(
     onOpenHoldings: () -> Unit,
     onOpenDataHealth: () -> Unit,
     onOpenMarketHub: () -> Unit = {},
+    qdiiPortfolioSummary: QdiiPortfolioEstimateSummary? = null,
+    qdiiEstimates: List<QdiiReferenceEstimate> = emptyList(),
+    onOpenPortfolioComposition: () -> Unit = {},
+    onOpenFundQuota: () -> Unit = {},
+    onOpenFindFund: () -> Unit = {},
+    onOpenValuationCalibration: () -> Unit = {},
+    onSelectHolding: (ComputedHolding) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
     val haptic = LocalHapticFeedback.current
+    var holdingFilter by rememberSaveable { mutableStateOf(ValuationHoldingFilter.ALL) }
+    var holdingSort by rememberSaveable { mutableStateOf(ValuationHoldingSort.BY_VALUE) }
+    val estimateByCode = qdiiEstimates.associateBy { it.fundCode.trim().uppercase() }
 
     val lastRefreshFormatted = state.quoteCoordinatorState.lastRefreshAtUtc?.let { iso ->
         runCatching {
@@ -358,6 +396,187 @@ fun OverviewScreen(
                     }
                 }
 
+                // Always-available Quick Action Pills (NEVER hidden even if all optional overview modules are toggled off!)
+                item {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("row_valuation_quick_actions"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ValuationQuickActionChip(
+                            label = if (isZh) "持仓构成" else "Composition",
+                            icon = Icons.Rounded.DonutLarge,
+                            onClick = onOpenPortfolioComposition,
+                            testTag = "pill_quick_composition",
+                            modifier = Modifier.weight(1f),
+                        )
+                        ValuationQuickActionChip(
+                            label = if (isZh) "基金额度" else "Quotas",
+                            icon = Icons.Rounded.NotificationsActive,
+                            onClick = onOpenFundQuota,
+                            testTag = "pill_quick_fund_quota",
+                            modifier = Modifier.weight(1f),
+                        )
+                        ValuationQuickActionChip(
+                            label = if (isZh) "正式收益" else "Returns",
+                            icon = Icons.Rounded.ShowChart,
+                            onClick = onOpenReturns,
+                            testTag = "pill_quick_official_returns",
+                            modifier = Modifier.weight(1f),
+                        )
+                        ValuationQuickActionChip(
+                            label = if (isZh) "找基金" else "Find Fund",
+                            icon = Icons.Rounded.Search,
+                            onClick = onOpenFindFund,
+                            testTag = "pill_quick_find_fund",
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                // Elevated Today's Reference Valuation Hero Card (strictly separated from Official NAV P&L!)
+                if (state.qdiiEstimateEnabled && "qdii_reference" in state.visibleSections) {
+                    item {
+                        val estSummary = qdiiPortfolioSummary
+                        val totalHoldings = estSummary?.cards?.size ?: 0
+                        val coveredCount = (totalHoldings - (estSummary?.unavailableFundCount ?: 0)).coerceAtLeast(0)
+                        val hasOvernight = estSummary != null && (estSummary.overnightEstimatedPnlBaseMinor != 0L || estSummary.overnightChangeBps != 0)
+                        val sessionBadge = when {
+                            estSummary == null || coveredCount == 0 ->
+                                if (isZh) "等待净值/行情" else "Pending Quotes"
+                            hasOvernight ->
+                                if (isZh) "含美股夜盘参考" else "Overnight Ref"
+                            else ->
+                                if (isZh) "今日盘中/盘后参考" else "Intraday Ref"
+                        }
+                        SectionCard(
+                            modifier = Modifier
+                                .testTag("card_today_reference_valuation")
+                                .clickable(onClick = onOpenValuationCalibration),
+                            title = if (isZh) "今日参考估值" else "Today's Reference Valuation",
+                            subtitle = if (estSummary != null && totalHoldings > 0) {
+                                if (isZh) {
+                                    "覆盖 $coveredCount/$totalHoldings 只基金 · 估算仅供参考，以官方净值为准"
+                                } else {
+                                    "$coveredCount/$totalHoldings funds covered · Reference estimate only"
+                                }
+                            } else {
+                                if (isZh) "持仓包含 QDII/公募基金后将展示盘中与夜盘参考估算" else "Add QDII or mutual funds to view intraday/overnight reference estimates"
+                            },
+                            borderColor = colors.accentBorder,
+                            trailing = {
+                                StatusPill(
+                                    text = sessionBadge,
+                                    color = colors.accent,
+                                    backgroundColor = colors.accentSoft,
+                                )
+                            },
+                        ) {
+                            if (estSummary != null && coveredCount > 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = if (isZh) "今日参考盈亏" else "Ref Est. P&L",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                        MaskedAmountText(
+                                            amountMinor = estSummary.totalEstimatedPnlBaseMinor,
+                                            currency = estSummary.baseCurrency,
+                                            privacyMasked = privacyMasked,
+                                            signed = true,
+                                            style = GildstepType.metricValue.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.pnlColor(estSummary.totalEstimatedPnlBaseMinor),
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        PnlBadge(bps = estSummary.totalEstimatedChangeBps)
+                                        if (hasOvernight) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            Text(
+                                                text = if (isZh) {
+                                                    "夜盘参考 ${PrivacyFormatters.formatMinorCurrency(estSummary.overnightEstimatedPnlBaseMinor, estSummary.baseCurrency, privacyMasked, signed = true)}"
+                                                } else {
+                                                    "Overnight ${PrivacyFormatters.formatMinorCurrency(estSummary.overnightEstimatedPnlBaseMinor, estSummary.baseCurrency, privacyMasked, signed = true)}"
+                                                },
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.inkSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            } else {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (isZh) "点击查看估值误差复盘与组合校准" else "Tap to inspect valuation deviation & calibration",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary,
+                                    )
+                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = colors.inkMuted)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Clickable Official Returns Summary Card (`正式收益 >`)
+                if ("official_returns_summary" in state.visibleSections) {
+                    item {
+                        SectionCard(
+                            modifier = Modifier
+                                .testTag("card_official_returns_summary")
+                                .clickable(onClick = onOpenReturns),
+                            title = if (isZh) "正式收益（官方确认净值口径）" else "Official Returns (Confirmed NAV)",
+                            trailing = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(
+                                        text = if (isZh) "详情" else "Details",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = colors.accent,
+                                    )
+                                    Icon(
+                                        Icons.Rounded.ChevronRight,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            },
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                val cumulativeOfficialPnl = summary.realizedPnlBaseMinor +
+                                    summary.holdings.sumOf { it.unrealizedPnlBaseMinor ?: 0L }
+                                MetricMiniTile(
+                                    label = if (isZh) "累计盈亏" else "Total P&L",
+                                    amountMinor = cumulativeOfficialPnl,
+                                    currency = state.baseCurrency,
+                                    privacyMasked = privacyMasked,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                MetricMiniTile(
+                                    label = if (isZh) "当日正式盈亏" else "Daily Official",
+                                    amountMinor = summary.dailyPnlBaseMinor,
+                                    currency = state.baseCurrency,
+                                    privacyMasked = privacyMasked,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                        }
+                    }
+                }
+
                 // A19 + C15: Itemized True Investable Cash
                 if ("investable_cash" in state.visibleSections) {
                     item {
@@ -431,8 +650,8 @@ fun OverviewScreen(
                     }
                 }
 
-                // Asset Trend Curve (gated by C15 & progressive state)
-                if ("curve" in state.visibleSections && state.curvePoints.isNotEmpty()) {
+                // Asset Trend Curve (gated by C15, hideTrendCharts & progressive state)
+                if (!state.hideTrendCharts && "curve" in state.visibleSections && state.curvePoints.isNotEmpty()) {
                     item {
                         AssetCurveCard(
                             points = state.curvePoints,
@@ -444,58 +663,137 @@ fun OverviewScreen(
                     }
                 }
 
-                // Market Hub (Indices / QDII Estimate & Quotas / Heatmap / Overlap / Calendar) Shortcut
-                item {
-                    MarketHubEntryBanner(isZh = isZh, onClick = onOpenMarketHub)
+                // Market Hub Shortcut
+                if ("market_hub_entry" in state.visibleSections) {
+                    item {
+                        MarketHubEntryBanner(isZh = isZh, onClick = onOpenMarketHub)
+                    }
                 }
 
-                // Top Holdings Preview (C15)
-                if ("top_holdings" in state.visibleSections && state.topHoldings.isNotEmpty()) {
+                // Inline Holdings Valuation List (`全部 | QDII 基金 | 美股直接持仓 | 其他市场` + `+` + sort)
+                if ("top_holdings" in state.visibleSections && state.allHoldings.isNotEmpty()) {
                     item {
+                        val filteredHoldings = state.allHoldings.filter { h ->
+                            when (holdingFilter) {
+                                ValuationHoldingFilter.ALL -> true
+                                ValuationHoldingFilter.QDII_FUNDS -> h.market == "CN_OTC_FUND" || h.assetClass.equals("fund", ignoreCase = true)
+                                ValuationHoldingFilter.US_DIRECT -> h.market.equals("US", ignoreCase = true)
+                                ValuationHoldingFilter.OTHER_MARKETS -> h.market != "CN_OTC_FUND" && !h.market.equals("US", ignoreCase = true)
+                            }
+                        }.let { list ->
+                            when (holdingSort) {
+                                ValuationHoldingSort.BY_VALUE -> list.sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor ?: 0L }
+                                ValuationHoldingSort.BY_RETURN -> list.sortedByDescending { it.returnBps ?: Int.MIN_VALUE }
+                            }
+                        }
+
                         SectionCard(
-                            title = if (isZh) "核心持仓速览" else "Top Holdings",
+                            modifier = Modifier.testTag("card_valuation_holdings_list"),
+                            title = if (isZh) "持仓估值列表" else "Holdings Valuation",
                             trailing = {
-                                Text(
-                                    text = if (isZh) "全部持仓" else "All",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.accent,
-                                    modifier = Modifier.clickable(onClick = onOpenHoldings),
-                                )
-                            },
-                        ) {
-                            state.topHoldings.forEachIndexed { idx, h ->
-                                if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable(onClick = onOpenHoldings),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = h.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.inkPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${h.symbol} · ${h.currency}",
-                                            style = GildstepType.tabularLabel,
-                                            color = colors.inkMuted,
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    IconButton(
+                                        onClick = {
+                                            holdingSort = if (holdingSort == ValuationHoldingSort.BY_VALUE) {
+                                                ValuationHoldingSort.BY_RETURN
+                                            } else {
+                                                ValuationHoldingSort.BY_VALUE
+                                            }
+                                        },
+                                        modifier = Modifier.size(40.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.SwapVert,
+                                            contentDescription = if (isZh) "切换排序" else "Toggle sort",
+                                            tint = colors.inkSecondary,
                                         )
                                     }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        MaskedAmountText(
-                                            amountMinor = h.marketValueBaseMinor,
-                                            currency = state.baseCurrency,
-                                            privacyMasked = privacyMasked,
-                                            style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
-                                            animated = false,
+                                    IconButton(
+                                        onClick = onOpenFindFund,
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .testTag("btn_valuation_add_holding"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = if (isZh) "添加持仓或找基金" else "Add holding",
+                                            tint = colors.accent,
                                         )
-                                        if (h.returnBps != null) {
-                                            PnlBadge(bps = h.returnBps)
+                                    }
+                                }
+                            },
+                        ) {
+                            SegmentedPillBar(
+                                items = ValuationHoldingFilter.entries,
+                                selectedItem = holdingFilter,
+                                onSelect = { holdingFilter = it },
+                                labelProvider = { f ->
+                                    when (f) {
+                                        ValuationHoldingFilter.ALL -> if (isZh) "全部" else "All"
+                                        ValuationHoldingFilter.QDII_FUNDS -> if (isZh) "QDII基金" else "QDII"
+                                        ValuationHoldingFilter.US_DIRECT -> if (isZh) "美股直接" else "US Direct"
+                                        ValuationHoldingFilter.OTHER_MARKETS -> if (isZh) "其他市场" else "Other"
+                                    }
+                                },
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            if (filteredHoldings.isEmpty()) {
+                                Text(
+                                    text = if (isZh) "该分类下暂无持仓，点击右上角 + 添加或导入。" else "No holdings in this category yet. Tap + to add.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            } else {
+                                filteredHoldings.take(12).forEachIndexed { idx, h ->
+                                    if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                                    val displayName = if (UsStockNamePolicy.isUsMarket(h.market)) {
+                                        UsStockNamePolicy.resolveCanonicalUsName(h.symbol, rawName = h.name)
+                                    } else {
+                                        h.name
+                                    }
+                                    val est = estimateByCode[h.symbol.trim().uppercase().removeSuffix(".OF")]
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onSelectHolding(h) },
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = displayName,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append(h.symbol)
+                                                    append(" · ")
+                                                    append(h.currency)
+                                                    if (est != null && est.dataQuality != DataQuality.UNAVAILABLE) {
+                                                        append(if (isZh) " · 估 " else " · Est ")
+                                                        append(PrivacyFormatters.formatReturnBps(est.estimatedChangeBps))
+                                                    }
+                                                },
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.inkMuted,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            MaskedAmountText(
+                                                amountMinor = h.marketValueBaseMinor,
+                                                currency = state.baseCurrency,
+                                                privacyMasked = privacyMasked,
+                                                style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                                                animated = false,
+                                            )
+                                            if (h.returnBps != null) {
+                                                PnlBadge(bps = h.returnBps)
+                                            }
                                         }
                                     }
                                 }
@@ -692,6 +990,46 @@ private fun MetricMiniTile(
                 style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.inkPrimary,
                 animated = false,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ValuationQuickActionChip(
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    testTag: String,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GildstepThemeTokens.colors
+    Surface(
+        modifier = modifier
+            .heightIn(min = 54.dp)
+            .testTag(testTag)
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(14.dp),
+        color = colors.card,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = colors.accent,
+                modifier = Modifier.size(18.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                color = colors.inkPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }

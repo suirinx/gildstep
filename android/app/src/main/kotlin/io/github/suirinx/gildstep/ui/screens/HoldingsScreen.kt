@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -79,6 +81,8 @@ fun HoldingsScreen(
     viewModel: HoldingsViewModel,
     privacyMasked: Boolean,
     onSelectHolding: (ComputedHolding) -> Unit,
+    onOpenAddHolding: () -> Unit = {},
+    listState: LazyListState = rememberLazyListState(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -103,25 +107,47 @@ fun HoldingsScreen(
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("screen_holdings"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Header Bar: Title + Add Account + Time Machine
+            // Header Bar: Title + Add Holding (4-in-1) separated cleanly from Create Account + Time Machine
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = stringResource(R.string.holdings_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = colors.inkPrimary,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = stringResource(R.string.holdings_title),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = colors.inkPrimary,
+                        )
+                        Button(
+                            onClick = onOpenAddHolding,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_holdings_add_holding"),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isZh) "添加持仓" else "Add Holding", maxLines = 1)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         OutlinedButton(
                             onClick = { showCreateAccountDialog = true },
                             modifier = Modifier
@@ -129,12 +155,12 @@ fun HoldingsScreen(
                                 .testTag("btn_holdings_add_account"),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 10.dp),
-                            border = BorderStroke(1.dp, colors.accentBorder),
-                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                            border = BorderStroke(1.dp, colors.borderStrong),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(if (isZh) "账户" else "Account", maxLines = 1)
+                            Text(if (isZh) "新建账户" else "New Account", maxLines = 1)
                         }
                         if (state.timeMachineDate != null) {
                             OutlinedButton(

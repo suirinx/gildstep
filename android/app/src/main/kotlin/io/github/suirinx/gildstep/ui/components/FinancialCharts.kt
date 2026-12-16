@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.domain.ledger.DailyAssetContribution
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.ReturnAttributionWaterfall
 import io.github.suirinx.gildstep.domain.ledger.ReturnCalendarDay
@@ -61,6 +62,8 @@ import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.OverviewCurvePeriod
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.temporal.WeekFields
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -310,6 +313,75 @@ internal fun buildNaturalMonthCalendarSlots(
     return slots
 }
 
+private enum class ReturnViewMode {
+    CALENDAR,
+    LIST,
+}
+
+private enum class ReturnGranularity {
+    DAY,
+    WEEK,
+    MONTH,
+}
+
+private enum class ReturnMetricMode {
+    AMOUNT,
+    RATE,
+}
+
+private data class ReturnPeriodBucket(
+    val key: String,
+    val label: String,
+    val pnlMinor: Long,
+    val returnBps: Int?,
+    val contributions: List<DailyAssetContribution>,
+)
+
+private fun aggregateAssetContributions(days: List<ReturnCalendarDay>): List<DailyAssetContribution> {
+    if (days.isEmpty()) return emptyList()
+    data class Acc(val assetId: String, val symbol: String, val name: String, var pnl: Long, var weightBps: Int?)
+    val map = linkedMapOf<String, Acc>()
+    for (d in days) {
+        for (c in d.assetContributions) {
+            val prev = map[c.assetId]
+            if (prev == null) {
+                map[c.assetId] = Acc(c.assetId, c.symbol, c.name, c.pnlBaseMinor, c.weightBps)
+            } else {
+                prev.pnl += c.pnlBaseMinor
+                if (c.weightBps != null) prev.weightBps = c.weightBps
+            }
+        }
+    }
+    return map.values
+        .map { DailyAssetContribution(it.assetId, it.symbol, it.name, it.pnl, it.weightBps) }
+        .sortedByDescending { abs(it.pnlBaseMinor) }
+}
+
+private fun buildWeeklyReturnBuckets(days: List<ReturnCalendarDay>): List<ReturnPeriodBucket> {
+    if (days.isEmpty()) return emptyList()
+    val wf = WeekFields.ISO
+    val grouped = linkedMapOf<String, MutableList<ReturnCalendarDay>>()
+    for (d in days) {
+        val ld = runCatching { LocalDate.parse(d.date) }.getOrNull() ?: continue
+        val wk = ld.get(wf.weekOfWeekBasedYear())
+        val wy = ld.get(wf.weekBasedYear())
+        val key = "$wy-W${wk.toString().padStart(2, '0')}"
+        grouped.getOrPut(key) { mutableListOf() } += d
+    }
+    return grouped.entries.map { (key, list) ->
+        val pnl = list.sumOf { it.pnlMinor }
+        val firstStart = list.first().closingNetWorthMinor - list.first().pnlMinor
+        val bps = if (firstStart > 0L) ((pnl.toDouble() / firstStart.toDouble()) * 10_000.0).toInt() else null
+        ReturnPeriodBucket(
+            key = key,
+            label = "$key (${list.first().date.takeLast(5)}~${list.last().date.takeLast(5)})",
+            pnlMinor = pnl,
+            returnBps = bps,
+            contributions = aggregateAssetContributions(list),
+        )
+    }.reversed()
+}
+
 @Composable
 fun ReturnCalendarSection(
     months: List<ReturnCalendarMonth>,
@@ -320,12 +392,37 @@ fun ReturnCalendarSection(
     if (months.isEmpty()) return
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
-    // Chronological ascending list: months.lastIndex is ALWAYS the LATEST calendar month!
     val latestYm = months.lastOrNull()?.yearMonth.orEmpty()
     var monthIndex by rememberSaveable(latestYm, months.size) { mutableIntStateOf(months.lastIndex) }
     val safeIdx = monthIndex.coerceIn(0, months.lastIndex)
     val current = months[safeIdx]
+
+    var viewMode by rememberSaveable { mutableStateOf(ReturnViewMode.CALENDAR) }
+    var granularity by rememberSaveable { mutableStateOf(ReturnGranularity.DAY) }
+    var metricMode by rememberSaveable { mutableStateOf(ReturnMetricMode.AMOUNT) }
     var selectedDate by remember(current.yearMonth) { mutableStateOf(current.days.lastOrNull()?.date) }
+    val allDays = remember(months) { months.flatMap { it.days } }
+    val weeklyBuckets = remember(allDays) { buildWeeklyReturnBuckets(allDays) }
+    val monthlyBuckets = remember(months) {
+        months.reversed().map { m ->
+            ReturnPeriodBucket(
+                key = m.yearMonth,
+                label = m.yearMonth,
+                pnlMinor = m.monthPnlMinor,
+                returnBps = m.monthReturnBps,
+                contributions = aggregateAssetContributions(m.days),
+            )
+        }
+    }
+    var selectedPeriodKey by remember(granularity, months.size) {
+        mutableStateOf(
+            when (granularity) {
+                ReturnGranularity.DAY -> current.days.lastOrNull()?.date
+                ReturnGranularity.WEEK -> weeklyBuckets.firstOrNull()?.key
+                ReturnGranularity.MONTH -> monthlyBuckets.firstOrNull()?.key
+            },
+        )
+    }
 
     SectionCard(
         modifier = modifier.testTag("card_return_calendar"),
@@ -333,166 +430,364 @@ fun ReturnCalendarSection(
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            IconButton(
-                onClick = { monthIndex = (safeIdx - 1).coerceAtLeast(0) },
-                enabled = safeIdx > 0,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronLeft,
-                    contentDescription = stringResource(R.string.cd_previous_month),
-                    tint = if (safeIdx > 0) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f),
-                )
-            }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                    text = current.yearMonth,
-                    style = GildstepType.metricSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.inkPrimary,
-                )
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    MaskedAmountText(
-                        amountMinor = current.monthPnlMinor,
-                        currency = currency,
-                        privacyMasked = privacyMasked,
-                        signed = true,
-                        style = GildstepType.tabularLabel,
-                        color = colors.pnlColor(current.monthPnlMinor),
-                    )
-                    current.monthReturnBps?.let { mBps ->
-                        PnlBadge(bps = mBps)
+            SegmentedPillBar(
+                items = ReturnViewMode.entries,
+                selectedItem = viewMode,
+                onSelect = { viewMode = it },
+                labelProvider = { m ->
+                    when (m) {
+                        ReturnViewMode.CALENDAR -> if (isZh) "日历" else "Calendar"
+                        ReturnViewMode.LIST -> if (isZh) "列表" else "List"
                     }
-                }
-            }
-            IconButton(
-                onClick = { monthIndex = (safeIdx + 1).coerceAtMost(months.lastIndex) },
-                enabled = safeIdx < months.lastIndex,
-                modifier = Modifier.size(48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = stringResource(R.string.cd_next_month),
-                    tint = if (safeIdx < months.lastIndex) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f),
-                )
-            }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("seg_returns_view_mode"),
+            )
+            SegmentedPillBar(
+                items = ReturnMetricMode.entries,
+                selectedItem = metricMode,
+                onSelect = { metricMode = it },
+                labelProvider = { m ->
+                    when (m) {
+                        ReturnMetricMode.AMOUNT -> if (isZh) "金额" else "Amount"
+                        ReturnMetricMode.RATE -> if (isZh) "收益率" else "Rate"
+                    }
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("seg_returns_metric_mode"),
+            )
         }
 
         Spacer(modifier = Modifier.height(8.dp))
-        // Mon–Sun natural weekday header row (P0-07)
-        val weekdayHeaders = if (isZh) {
-            listOf("一", "二", "三", "四", "五", "六", "日")
-        } else {
-            listOf("M", "T", "W", "T", "F", "S", "S")
-        }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            weekdayHeaders.forEach { label ->
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.inkMuted,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
+        SegmentedPillBar(
+            items = ReturnGranularity.entries,
+            selectedItem = granularity,
+            onSelect = {
+                granularity = it
+                selectedPeriodKey = when (it) {
+                    ReturnGranularity.DAY -> selectedDate ?: current.days.lastOrNull()?.date
+                    ReturnGranularity.WEEK -> weeklyBuckets.firstOrNull()?.key
+                    ReturnGranularity.MONTH -> monthlyBuckets.firstOrNull()?.key
+                }
+            },
+            labelProvider = { g ->
+                when (g) {
+                    ReturnGranularity.DAY -> if (isZh) "按日" else "Day"
+                    ReturnGranularity.WEEK -> if (isZh) "按周" else "Week"
+                    ReturnGranularity.MONTH -> if (isZh) "按月" else "Month"
+                }
+            },
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("seg_returns_granularity"),
+        )
 
-        Spacer(modifier = Modifier.height(4.dp))
-        val maxAbs = remember(current.days) {
-            current.days.maxOfOrNull { abs(it.pnlMinor) }?.coerceAtLeast(1L) ?: 1L
-        }
-        val slots = remember(current.yearMonth, current.days) {
-            buildNaturalMonthCalendarSlots(current.yearMonth, current.days)
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            slots.chunked(7).forEach { week ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+        Spacer(modifier = Modifier.height(8.dp))
+
+        if (granularity == ReturnGranularity.DAY && viewMode == ReturnViewMode.CALENDAR) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(
+                    onClick = { monthIndex = (safeIdx - 1).coerceAtLeast(0) },
+                    enabled = safeIdx > 0,
+                    modifier = Modifier.size(48.dp),
                 ) {
-                    for (col in 0 until 7) {
-                        val slot = week.getOrNull(col)
-                        if (slot == null) {
-                            Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
-                        } else {
-                            val day = slot.data
-                            if (day == null) {
-                                // Non-trading / weekend / holiday cell preserves exact weekday column alignment
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(colors.subtle.copy(alpha = 0.45f)),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${slot.dayOfMonth}",
-                                        style = GildstepType.tabularLabel,
-                                        color = colors.inkMuted.copy(alpha = 0.55f),
-                                    )
-                                }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = stringResource(R.string.cd_previous_month),
+                        tint = if (safeIdx > 0) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f),
+                    )
+                }
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = current.yearMonth,
+                        style = GildstepType.metricSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary,
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (metricMode == ReturnMetricMode.AMOUNT) {
+                            MaskedAmountText(
+                                amountMinor = current.monthPnlMinor,
+                                currency = currency,
+                                privacyMasked = privacyMasked,
+                                signed = true,
+                                style = GildstepType.tabularLabel,
+                                color = colors.pnlColor(current.monthPnlMinor),
+                            )
+                        }
+                        current.monthReturnBps?.let { mBps ->
+                            PnlBadge(bps = mBps)
+                        }
+                    }
+                }
+                IconButton(
+                    onClick = { monthIndex = (safeIdx + 1).coerceAtMost(months.lastIndex) },
+                    enabled = safeIdx < months.lastIndex,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = stringResource(R.string.cd_next_month),
+                        tint = if (safeIdx < months.lastIndex) colors.inkPrimary else colors.inkMuted.copy(alpha = 0.4f),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            val weekdayHeaders = if (isZh) {
+                listOf("一", "二", "三", "四", "五", "六", "日")
+            } else {
+                listOf("M", "T", "W", "T", "F", "S", "S")
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                weekdayHeaders.forEach { label ->
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(4.dp))
+            val maxAbs = remember(current.days) {
+                current.days.maxOfOrNull { abs(it.pnlMinor) }?.coerceAtLeast(1L) ?: 1L
+            }
+            val slots = remember(current.yearMonth, current.days) {
+                buildNaturalMonthCalendarSlots(current.yearMonth, current.days)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                slots.chunked(7).forEach { week ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        for (col in 0 until 7) {
+                            val slot = week.getOrNull(col)
+                            if (slot == null) {
+                                Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
                             } else {
-                                val selected = day.date == selectedDate
-                                val intensity = (abs(day.pnlMinor).toFloat() / maxAbs.toFloat()).coerceIn(0.18f, 0.85f)
-                                val bg = when {
-                                    day.pnlMinor > 0L -> colors.pnlUp.copy(alpha = intensity * 0.35f)
-                                    day.pnlMinor < 0L -> colors.pnlDown.copy(alpha = intensity * 0.35f)
-                                    else -> colors.elevated
-                                }
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .aspectRatio(1f)
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(bg)
-                                        .border(
-                                            width = if (selected) 1.5.dp else 0.5.dp,
-                                            color = if (selected) colors.accent else colors.border,
-                                            shape = RoundedCornerShape(8.dp),
+                                val day = slot.data
+                                if (day == null) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(colors.subtle.copy(alpha = 0.45f)),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = "${slot.dayOfMonth}",
+                                            style = GildstepType.tabularLabel,
+                                            color = colors.inkMuted.copy(alpha = 0.55f),
                                         )
-                                        .clickable { selectedDate = day.date },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Text(
-                                        text = "${slot.dayOfMonth}",
-                                        style = GildstepType.tabularLabel,
-                                        color = colors.inkPrimary,
-                                    )
+                                    }
+                                } else {
+                                    val selected = day.date == selectedDate
+                                    val intensity = (abs(day.pnlMinor).toFloat() / maxAbs.toFloat()).coerceIn(0.18f, 0.85f)
+                                    val bg = when {
+                                        day.pnlMinor > 0L -> colors.pnlUp.copy(alpha = intensity * 0.35f)
+                                        day.pnlMinor < 0L -> colors.pnlDown.copy(alpha = intensity * 0.35f)
+                                        else -> colors.elevated
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(bg)
+                                            .border(
+                                                width = if (selected) 1.5.dp else 0.5.dp,
+                                                color = if (selected) colors.accent else colors.border,
+                                                shape = RoundedCornerShape(8.dp),
+                                            )
+                                            .clickable {
+                                                selectedDate = day.date
+                                                selectedPeriodKey = day.date
+                                            },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text(
+                                                text = "${slot.dayOfMonth}",
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.inkPrimary,
+                                            )
+                                            if (metricMode == ReturnMetricMode.RATE && day.returnBps != null) {
+                                                Text(
+                                                    text = String.format(Locale.US, "%+.1f%%", day.returnBps / 100.0),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.pnlColor(day.returnBps),
+                                                    maxLines = 1,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+        } else {
+            val buckets: List<ReturnPeriodBucket> = when (granularity) {
+                ReturnGranularity.DAY -> current.days.reversed().map { d ->
+                    ReturnPeriodBucket(
+                        key = d.date,
+                        label = d.date,
+                        pnlMinor = d.pnlMinor,
+                        returnBps = d.returnBps,
+                        contributions = d.assetContributions,
+                    )
+                }
+                ReturnGranularity.WEEK -> weeklyBuckets.take(12)
+                ReturnGranularity.MONTH -> monthlyBuckets.take(12)
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                buckets.forEach { b ->
+                    val isSel = b.key == selectedPeriodKey
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (isSel) colors.accentSoft else colors.elevated)
+                            .border(
+                                width = 1.dp,
+                                color = if (isSel) colors.accentBorder else colors.border,
+                                shape = RoundedCornerShape(10.dp),
+                            )
+                            .clickable {
+                                selectedPeriodKey = b.key
+                                if (granularity == ReturnGranularity.DAY) selectedDate = b.key
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = b.label,
+                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Medium),
+                            color = colors.inkPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        if (metricMode == ReturnMetricMode.AMOUNT) {
+                            PnlBadge(
+                                bps = b.returnBps,
+                                amountMinor = b.pnlMinor,
+                                currency = currency,
+                                privacyMasked = privacyMasked,
+                            )
+                        } else {
+                            PnlBadge(bps = b.returnBps)
+                        }
+                    }
+                }
+            }
         }
-        val inspected = current.days.firstOrNull { it.date == selectedDate }
-        if (inspected != null) {
+
+        val inspectedBucket: ReturnPeriodBucket? = when (granularity) {
+            ReturnGranularity.DAY -> {
+                val d = current.days.firstOrNull { it.date == (selectedDate ?: selectedPeriodKey) }
+                d?.let {
+                    ReturnPeriodBucket(
+                        key = it.date,
+                        label = it.date,
+                        pnlMinor = it.pnlMinor,
+                        returnBps = it.returnBps,
+                        contributions = it.assetContributions,
+                    )
+                }
+            }
+            ReturnGranularity.WEEK -> weeklyBuckets.firstOrNull { it.key == selectedPeriodKey } ?: weeklyBuckets.firstOrNull()
+            ReturnGranularity.MONTH -> monthlyBuckets.firstOrNull { it.key == selectedPeriodKey } ?: monthlyBuckets.firstOrNull()
+        }
+
+        if (inspectedBucket != null) {
             Spacer(modifier = Modifier.height(10.dp))
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(12.dp))
                     .background(colors.elevated)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                    .border(1.dp, colors.border, RoundedCornerShape(12.dp))
+                    .padding(12.dp)
+                    .testTag("card_selected_period_contributions"),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text(text = inspected.date, style = GildstepType.tabularLabel, color = colors.inkSecondary)
-                PnlBadge(
-                    bps = inspected.returnBps,
-                    amountMinor = inspected.pnlMinor,
-                    currency = currency,
-                    privacyMasked = privacyMasked,
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = inspectedBucket.label,
+                        style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary,
+                    )
+                    PnlBadge(
+                        bps = inspectedBucket.returnBps,
+                        amountMinor = inspectedBucket.pnlMinor,
+                        currency = currency,
+                        privacyMasked = privacyMasked,
+                    )
+                }
+
+                if (inspectedBucket.contributions.isNotEmpty()) {
+                    HorizontalDivider(color = colors.border)
+                    Text(
+                        text = if (isZh) "收益贡献明细（按基金 / 资产）" else "Return Contribution by Asset",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkSecondary,
+                    )
+                    inspectedBucket.contributions.take(8).forEach { contrib ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "${contrib.name} (${contrib.symbol})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            MaskedAmountText(
+                                amountMinor = contrib.pnlBaseMinor,
+                                currency = currency,
+                                privacyMasked = privacyMasked,
+                                signed = true,
+                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.pnlColor(contrib.pnlBaseMinor),
+                                animated = false,
+                            )
+                        }
+                    }
+                } else {
+                    Text(
+                        text = if (isZh) "该周期暂无单资产拆分记录（可查看上方归因瀑布图）。" else "No per-asset breakdown recorded for this period.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                }
             }
         }
     }

@@ -135,6 +135,9 @@ fun MarketHubScreen(
     onBack: () -> Unit,
     onSelectSymbolForQuickRecord: (symbol: String, name: String, market: String, currency: String, livePriceText: String?) -> Unit = { _, _, _, _, _ -> },
     onOpenBrokerConnect: () -> Unit = {},
+    embeddedInMainTabs: Boolean = false,
+    onOpenFundQuota: () -> Unit = {},
+    onOpenFindFund: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -151,49 +154,51 @@ fun MarketHubScreen(
             .fillMaxSize()
             .testTag("screen_market_hub"),
         containerColor = colors.canvas,
-        contentWindowInsets = WindowInsets.safeDrawing,
+        contentWindowInsets = if (embeddedInMainTabs) WindowInsets(0, 0, 0, 0) else WindowInsets.safeDrawing,
         topBar = {
-            TopAppBar(
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = colors.canvas,
-                    titleContentColor = colors.inkPrimary,
-                ),
-                navigationIcon = {
-                    IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                            contentDescription = stringResource(R.string.action_back),
-                            tint = colors.inkPrimary,
-                        )
-                    }
-                },
-                title = { Text(if (isZh) "行情与研究" else "Market & Research Hub") },
-                actions = {
-                    IconButton(
-                        onClick = onOpenBrokerConnect,
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("btn_market_hub_brokers"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AccountBalance,
-                            contentDescription = if (isZh) "券商直连" else "Broker Connect",
-                            tint = colors.accent,
-                        )
-                    }
-                    IconButton(
-                        onClick = { viewModel.refreshLive() },
-                        enabled = !state.isRefreshing,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = if (isZh) "刷新" else "Refresh",
-                            tint = colors.accent,
-                        )
-                    }
-                },
-            )
+            if (!embeddedInMainTabs) {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = colors.canvas,
+                        titleContentColor = colors.inkPrimary,
+                    ),
+                    navigationIcon = {
+                        IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                contentDescription = stringResource(R.string.action_back),
+                                tint = colors.inkPrimary,
+                            )
+                        }
+                    },
+                    title = { Text(if (isZh) "行情与研究" else "Market & Research Hub") },
+                    actions = {
+                        IconButton(
+                            onClick = onOpenBrokerConnect,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("btn_market_hub_brokers"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AccountBalance,
+                                contentDescription = if (isZh) "券商直连" else "Broker Connect",
+                                tint = colors.accent,
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.refreshLive() },
+                            enabled = !state.isRefreshing,
+                            modifier = Modifier.size(48.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = if (isZh) "刷新" else "Refresh",
+                                tint = colors.accent,
+                            )
+                        }
+                    },
+                )
+            }
         },
     ) { innerPadding ->
         LazyColumn(
@@ -203,6 +208,52 @@ fun MarketHubScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // High-visibility Market Quick Action Strip (Entry #2 for 基金额度 + 4-in-1 找基金 + Refresh)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    OutlinedButton(
+                        onClick = onOpenFundQuota,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("btn_market_open_fund_quota"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        Text(if (isZh) "基金额度" else "Quotas", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    OutlinedButton(
+                        onClick = onOpenFindFund,
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 44.dp)
+                            .testTag("btn_market_open_find_fund"),
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        border = BorderStroke(1.dp, colors.borderStrong),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                    ) {
+                        Text(if (isZh) "找基金" else "Find Fund", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                    IconButton(
+                        onClick = { viewModel.refreshLive() },
+                        enabled = !state.isRefreshing,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = if (isZh) "刷新" else "Refresh",
+                            tint = colors.accent,
+                        )
+                    }
+                }
+            }
             if (state.isRefreshing) {
                 item {
                     LinearProgressIndicator(
@@ -1246,7 +1297,7 @@ fun MarketHubScreen(
                     item {
                         SectionCard(
                             title = if (isZh) "自选多基金重合度对比" else "Custom Multi-Fund Overlap Comparer",
-                            subtitle = if (isZh) "点选 2–5 只基金计算共同重仓交集、行业与区域权重分布" else "Pick 2–5 funds to compute shared holdings overlap, sector & region exposure",
+                            subtitle = if (isZh) "点选 2–10 只基金计算共同重仓交集、行业与区域权重分布" else "Pick 2–10 funds to compute shared holdings overlap, sector & region exposure",
                             borderColor = colors.accentBorder,
                             modifier = Modifier.testTag("card_custom_fund_overlap"),
                         ) {

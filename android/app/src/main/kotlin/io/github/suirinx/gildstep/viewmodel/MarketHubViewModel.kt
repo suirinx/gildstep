@@ -15,9 +15,11 @@ import io.github.suirinx.gildstep.domain.analytics.EstimateDeviationRecord
 import io.github.suirinx.gildstep.domain.analytics.EstimateDeviationStats
 import io.github.suirinx.gildstep.domain.analytics.EstimateVsOfficialTracker
 import io.github.suirinx.gildstep.domain.analytics.FearGreedSnapshot
+import io.github.suirinx.gildstep.domain.analytics.FundDiscoveryWizardEngine
 import io.github.suirinx.gildstep.domain.analytics.FundDisclosureProfile
 import io.github.suirinx.gildstep.domain.analytics.FundHoldingSet
 import io.github.suirinx.gildstep.domain.analytics.FundLookthroughAndOverlapEngine
+import io.github.suirinx.gildstep.domain.analytics.PortfolioCompositionEngine
 import io.github.suirinx.gildstep.domain.analytics.HeatmapTile
 import io.github.suirinx.gildstep.domain.analytics.HotConceptThemePerformance
 import io.github.suirinx.gildstep.domain.analytics.InsiderForm4Disclosure
@@ -58,6 +60,7 @@ import io.github.suirinx.gildstep.market.QdiiQuotaStatus
 import io.github.suirinx.gildstep.market.SymbolSearchResult
 import io.github.suirinx.gildstep.market.TranslatedNewsflashItem
 import io.github.suirinx.gildstep.model.AppLocale
+import io.github.suirinx.gildstep.model.PersistedValuationDeviation
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.ui.components.DcaPresetTarget
 import java.time.Instant
@@ -213,6 +216,10 @@ data class MarketHubUiState(
     val dcaSourceLabelEn: String = "",
     val dcaErrorZh: String? = null,
     val dcaErrorEn: String? = null,
+    // Round 5 Batch 3: Real Persisted Valuation Deviations, Per-Fund Calibration & Portfolio Composition
+    val persistedDeviations: List<PersistedValuationDeviation> = emptyList(),
+    val calibratedFundCodes: Set<String> = emptySet(),
+    val portfolioComposition: PortfolioCompositionEngine.PortfolioCompositionSnapshot? = null,
     val isRunningDcaBacktest: Boolean = false,
 ) {
     companion object {
@@ -333,7 +340,7 @@ class MarketHubViewModel(
         }
     }
 
-    // Round 4 G8: Custom Multi-Fund Overlap Selector & Manual Disclosure Calibration
+    // Round 4 G8 + Round 5 Batch 3: Custom Multi-Fund Overlap Selector (up to 10 funds!) & Manual Disclosure Calibration
     fun toggleOverlapFundSelection(fundCode: String) {
         val clean = FundLookthroughAndOverlapEngine.normalizeSymbolKey(fundCode, "CN_OTC_FUND")
         val isZh = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN
@@ -341,7 +348,7 @@ class MarketHubViewModel(
             val nextSet = if (clean in cur.selectedOverlapFundCodes) {
                 if (cur.selectedOverlapFundCodes.size <= 2) cur.selectedOverlapFundCodes else cur.selectedOverlapFundCodes - clean
             } else {
-                (cur.selectedOverlapFundCodes + clean).take(5).toSet()
+                (cur.selectedOverlapFundCodes + clean).take(FundDiscoveryWizardEngine.MAX_COMPARE_FUNDS).toSet()
             }
             val customOverlap = MarketRadarAnalytics.computeCustomFundsOverlap(
                 selectedFundCodes = nextSet.toList(),
@@ -352,6 +359,73 @@ class MarketHubViewModel(
                 selectedOverlapFundCodes = nextSet,
                 customOverlapResult = customOverlap,
             )
+        }
+    }
+
+    fun selectOverlapFunds(fundCodes: Collection<String>) {
+        val normalized = fundCodes
+            .map { FundLookthroughAndOverlapEngine.normalizeSymbolKey(it, "CN_OTC_FUND") }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(FundDiscoveryWizardEngine.MAX_COMPARE_FUNDS)
+            .toSet()
+        if (normalized.isEmpty()) return
+        val isZh = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN
+        _uiState.update { cur ->
+            val customOverlap = MarketRadarAnalytics.computeCustomFundsOverlap(
+                selectedFundCodes = normalized.toList(),
+                allDisclosures = cur.fundDisclosures,
+                isZh = isZh,
+            )
+            cur.copy(
+                selectedOverlapFundCodes = normalized,
+                customOverlapResult = customOverlap,
+            )
+        }
+    }
+
+    fun recordValuationDeviationObservation(
+        fundCode: String,
+        fundName: String,
+        tradeDate: String,
+        estimatedChangeBps: Int,
+        officialChangeBps: Int,
+    ) {
+        val cleanCode = fundCode.trim().uppercase()
+        if (cleanCode.isBlank()) return
+        viewModelScope.launch {
+            val entry = PersistedValuationDeviation(
+                id = "dev-$cleanCode-$tradeDate",
+                fundCode = cleanCode,
+                fundName = fundName.ifBlank { cleanCode },
+                tradeDate = tradeDate,
+                estimatedChangeBps = estimatedChangeBps,
+                officialChangeBps = officialChangeBps,
+                deviationBps = estimatedChangeBps - officialChangeBps,
+                recordedAtUtc = Instant.now().toString(),
+            )
+            runCatching { container.preferencesRepo.recordValuationDeviation(entry) }
+            trigger.value += 1L
+        }
+    }
+
+    fun toggleFundCalibration(fundCode: String) {
+        val clean = fundCode.trim().uppercase()
+        if (clean.isBlank()) return
+        val fundSampleCount = _uiState.value.persistedDeviations.count {
+            it.fundCode.equals(clean, ignoreCase = true)
+        }
+        // Strictly gate auto-calibration behind >= 10 real persisted observations!
+        if (fundSampleCount < MarketRadarAnalytics.MIN_BIAS_CALIBRATION_SAMPLES) return
+        viewModelScope.launch {
+            container.preferencesRepo.update { prefs ->
+                val next = if (clean in prefs.calibratedFundCodes) {
+                    prefs.calibratedFundCodes - clean
+                } else {
+                    prefs.calibratedFundCodes + clean
+                }
+                prefs.copy(calibratedFundCodes = next)
+            }
         }
     }
 
@@ -660,13 +734,27 @@ class MarketHubViewModel(
     }
 
     fun toggleQuotaAlert(fundCode: String) {
+        val norm = fundCode.trim().uppercase()
+        if (norm.isBlank()) return
         _uiState.update { state ->
-            val next = if (fundCode in state.quotaAlertFundCodes) {
-                state.quotaAlertFundCodes - fundCode
+            val next = if (norm in state.quotaAlertFundCodes) {
+                state.quotaAlertFundCodes - norm
             } else {
-                state.quotaAlertFundCodes + fundCode
+                state.quotaAlertFundCodes + norm
             }
             state.copy(quotaAlertFundCodes = next)
+        }
+        viewModelScope.launch {
+            runCatching {
+                container.preferencesRepo.update { prefs ->
+                    val next = if (norm in prefs.watchedQuotaFundCodes) {
+                        prefs.watchedQuotaFundCodes - norm
+                    } else {
+                        prefs.watchedQuotaFundCodes + norm
+                    }
+                    prefs.copy(watchedQuotaFundCodes = next)
+                }
+            }
         }
     }
 
@@ -1002,9 +1090,32 @@ class MarketHubViewModel(
                 emptyList()
             }
 
-            // P0-02 Honesty: NEVER fabricate 5-day deviation samples! Deviation stats remain null until
-            // real historical estimate-vs-official observations are persisted (>= 10 required for calibration).
-            val devStats: EstimateDeviationStats? = null
+            // Round 5 Batch 3: Load REAL persisted estimate-vs-official observations from local_preferences.
+            // Zero fabrication: when 0 real samples exist, devStats stays null (calibration remains strictly gated >= 10).
+            val persistedDeviations = runCatching {
+                container.preferencesRepo.listValuationDeviations()
+            }.getOrDefault(emptyList())
+            val devStats: EstimateDeviationStats? = if (persistedDeviations.isNotEmpty()) {
+                EstimateVsOfficialTracker.computeStats(
+                    records = persistedDeviations.map { d ->
+                        EstimateDeviationRecord(
+                            date = d.tradeDate,
+                            fundCode = d.fundCode,
+                            estimatedChangeBps = d.estimatedChangeBps,
+                            officialChangeBps = d.officialChangeBps,
+                            errorBps = d.deviationBps,
+                        )
+                    },
+                    recentLimit = 30,
+                )
+            } else {
+                null
+            }
+            val portfolioComposition = PortfolioCompositionEngine.compute(
+                summary = summary,
+                disclosures = disclosures,
+                isZh = isZhPrefs,
+            )
 
             // Round 4 G2 + P0-02: Full-Portfolio QDII 3-State Summary (ALL held funds, real FX only!)
             val nqFutureBps = usFutures.firstOrNull { it.symbol == "NQ=F" && it.isLive }?.changeBps
@@ -1173,6 +1284,7 @@ class MarketHubViewModel(
                 qdiiDeviationStats = devStats,
                 qdiiQuotas = quotas,
                 heldFundCodes = heldFundCodes,
+                quotaAlertFundCodes = prefs.watchedQuotaFundCodes.map { it.trim().uppercase() }.toSet(),
                 fundDisclosures = disclosures,
                 overlapMatrix = overlapMatrix,
                 discoveredFunds = discovered,
@@ -1196,6 +1308,9 @@ class MarketHubViewModel(
                 congressTrades = disclosureBundle.congressTrades,
                 insiderForm4Disclosures = disclosureBundle.insiderForm4,
                 portfolioRelevantSymbols = relevantSymbols,
+                persistedDeviations = persistedDeviations,
+                calibratedFundCodes = prefs.calibratedFundCodes.map { it.trim().uppercase() }.toSet(),
+                portfolioComposition = portfolioComposition,
             )
         }
         _uiState.update { current ->
@@ -1211,6 +1326,7 @@ class MarketHubViewModel(
                 qdiiDeviationStats = computed.qdiiDeviationStats,
                 qdiiQuotas = computed.qdiiQuotas,
                 heldFundCodes = computed.heldFundCodes,
+                quotaAlertFundCodes = computed.quotaAlertFundCodes,
                 fundDisclosures = computed.fundDisclosures,
                 overlapMatrix = computed.overlapMatrix,
                 discoveredFunds = computed.discoveredFunds,
@@ -1234,6 +1350,9 @@ class MarketHubViewModel(
                 congressTrades = computed.congressTrades,
                 insiderForm4Disclosures = computed.insiderForm4Disclosures,
                 portfolioRelevantSymbols = computed.portfolioRelevantSymbols,
+                persistedDeviations = computed.persistedDeviations,
+                calibratedFundCodes = computed.calibratedFundCodes,
+                portfolioComposition = computed.portfolioComposition,
             )
         }
     }

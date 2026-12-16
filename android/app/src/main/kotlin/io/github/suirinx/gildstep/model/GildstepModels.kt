@@ -141,11 +141,20 @@ data class UserPreferences(
     val realtimeTranslationEnabled: Boolean = true,
     val usMarketDataSource: UsMarketDataSource = UsMarketDataSource.PUBLIC,
     val brokerReadOnlyLock: Boolean = true,
+    // Round 5 Batch 2 & 3: UI Customization & Fund Tools Persistence
+    val defaultLandingTab: String = "valuation", // "valuation" | "market" | "book" | "more"
+    val hideTrendCharts: Boolean = false,
+    val overviewModuleOrder: List<String> = DEFAULT_OVERVIEW_SECTIONS,
+    val hiddenBottomTabs: List<String> = emptyList(),
+    val watchedQuotaFundCodes: List<String> = emptyList(),
+    val pinnedMoreTools: List<String> = emptyList(),
+    val calibratedFundCodes: List<String> = emptyList(),
 ) {
     companion object {
         val DEFAULT_OVERVIEW_SECTIONS: List<String> = listOf(
             "hero_net_worth",
             "qdii_reference",
+            "official_returns_summary",
             "investable_cash",
             "top_holdings",
             "recent_activity",
@@ -153,6 +162,41 @@ data class UserPreferences(
         )
     }
 }
+
+@Serializable
+data class PersistedValuationDeviation(
+    val id: String,
+    val fundCode: String,
+    val fundName: String,
+    val tradeDate: String,
+    val estimatedChangeBps: Int,
+    val officialChangeBps: Int,
+    val deviationBps: Int,
+    val recordedAtUtc: String,
+)
+
+@Serializable
+data class DcaPlanHistoryEntry(
+    val id: String,
+    val planId: String,
+    val assetSymbol: String,
+    val action: String, // "CREATED" | "UPDATED" | "PAUSED" | "RESUMED" | "SKIPPED" | "SETTLED" | "DELETED"
+    val summary: String,
+    val recordedAtUtc: String,
+)
+
+@Serializable
+data class AutoSipSettlementReceipt(
+    val planId: String,
+    val assetId: String,
+    val symbol: String,
+    val navDate: String,
+    val amountMinor: Long,
+    val currency: String,
+    val officialNavScaled: Long,
+    val sharesScaled: Long,
+    val eventId: String,
+)
 
 @Serializable
 data class PortfolioGroupRecord(

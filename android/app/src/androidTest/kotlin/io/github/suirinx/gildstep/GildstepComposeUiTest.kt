@@ -113,7 +113,7 @@ class GildstepComposeUiTest {
         composeRule.onNodeWithTag("screen_onboarding").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_onboard_create_new").performScrollTo().performClick()
 
-        // Step 2: 5 smart-default preferences — sticky bottom bar makes Next immediately visible without scrolling!
+        // Step 2: 5 smart-default preferences including live theme preview cards
         composeRule.waitUntil(5_000L) {
             runCatching { composeRule.onNodeWithTag("btn_onboard_step2_next").assertIsDisplayed(); true }.getOrDefault(false)
         }
@@ -125,24 +125,63 @@ class GildstepComposeUiTest {
         }
         composeRule.onNodeWithTag("btn_onboard_skip").performScrollTo().assertIsDisplayed().performClick()
 
-        // Verify all 5 labeled tabs navigate cleanly
+        // Verify new 5-tab architecture (估值 · 行情 · ＋记一笔 · 账本 · 更多) & ZERO top-right overflow menu!
         composeRule.waitUntil(3_000L) {
             runCatching { composeRule.onNodeWithTag("screen_overview").assertIsDisplayed(); true }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("nav_tab_holdings").performClick()
+        composeRule.onNodeWithTag("btn_overflow_menu").assertDoesNotExist()
+        composeRule.onNodeWithTag("row_valuation_quick_actions").assertIsDisplayed()
+
+        // Tab 2: Market
+        composeRule.onNodeWithTag("nav_tab_market").performClick()
+        composeRule.onNodeWithTag("screen_market_hub").assertIsDisplayed()
+
+        // Tab 4: Book Hub (3-segment switcher: 持仓 | 流水 | 收益)
+        composeRule.onNodeWithTag("nav_tab_book").performClick()
+        composeRule.onNodeWithTag("screen_book_hub").assertIsDisplayed()
         composeRule.onNodeWithTag("screen_holdings").assertIsDisplayed()
 
+        composeRule.onNodeWithTag("book_seg_ledger").performClick()
+        composeRule.onNodeWithTag("screen_ledger").assertIsDisplayed()
+
+        composeRule.onNodeWithTag("book_seg_returns").performClick()
+        composeRule.onNodeWithTag("screen_returns").assertIsDisplayed()
+
+        // Center Tab 3: Quick Record opens over Book and dismissing returns cleanly to Book -> Returns
         composeRule.onNodeWithTag("nav_tab_record").performClick()
         composeRule.onNodeWithTag("screen_quick_record").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("nav_tab_ledger").performClick()
-        composeRule.onNodeWithTag("screen_ledger").assertIsDisplayed()
+        // Tab 5: More Tools Hub
+        composeRule.onNodeWithTag("nav_tab_more").performClick()
+        composeRule.onNodeWithTag("screen_more").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("nav_tab_returns").performClick()
+        // Return to Tab 4: Book still preserves active segment (Returns)
+        composeRule.onNodeWithTag("nav_tab_book").performClick()
         composeRule.onNodeWithTag("screen_returns").assertIsDisplayed()
 
-        composeRule.onNodeWithTag("nav_tab_overview").performClick()
+        // Return to Tab 1: Valuation Home
+        composeRule.onNodeWithTag("nav_tab_valuation").performClick()
         composeRule.onNodeWithTag("screen_overview").assertIsDisplayed()
+    }
+
+    @Test
+    fun hidingAllOverviewModulesPreservesValuationQuickActions() {
+        val container = createIsolatedContainer(prepopulateCanary = true)
+        kotlinx.coroutines.runBlocking {
+            container.preferencesRepo.update {
+                it.copy(overviewVisibleSections = emptyList())
+            }
+        }
+        composeRule.setContent {
+            GildstepApp(container = container)
+        }
+        composeRule.waitUntil(5_000L) {
+            runCatching { composeRule.onNodeWithTag("screen_overview").assertIsDisplayed(); true }.getOrDefault(false)
+        }
+        // Quick actions remain visible even when all optional overview cards are hidden
+        composeRule.onNodeWithTag("row_valuation_quick_actions").assertIsDisplayed()
+        composeRule.onNodeWithTag("pill_quick_fund_quota").assertIsDisplayed()
+        composeRule.onNodeWithTag("pill_quick_find_fund").assertIsDisplayed()
     }
 
     @Test

@@ -52,6 +52,7 @@ data class OverviewUiState(
     val baseCurrency: String = "CNY",
     val summary: PortfolioValuationSummary? = null,
     val accounts: List<AccountRecord> = emptyList(),
+    val allHoldings: List<ComputedHolding> = emptyList(),
     val topHoldings: List<ComputedHolding> = emptyList(),
     val recentActivities: List<ActivityPageItem> = emptyList(),
     val curvePoints: List<DailyValuationPoint> = emptyList(),
@@ -61,6 +62,8 @@ data class OverviewUiState(
     val healthIssueCount: Int = 0,
     val quoteCoordinatorState: MarketQuoteCoordinatorState = MarketQuoteCoordinatorState(),
     val visibleSections: Set<String> = UserPreferences.DEFAULT_OVERVIEW_SECTIONS.toSet(),
+    val moduleOrder: List<String> = UserPreferences.DEFAULT_OVERVIEW_SECTIONS,
+    val hideTrendCharts: Boolean = false,
     val qdiiEstimateEnabled: Boolean = true,
 ) {
     val isEmptyPortfolio: Boolean
@@ -274,9 +277,9 @@ class OverviewViewModel(
                 else -> SyncBadgeStatus.OFFLINE_LOCAL
             }
 
-            val topHoldings = summary.holdings
+            val sortedHoldings = summary.holdings
                 .sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor ?: 0L }
-                .take(5)
+            val topHoldings = sortedHoldings.take(5)
 
             OverviewUiState(
                 isLoading = false,
@@ -288,6 +291,7 @@ class OverviewViewModel(
                 baseCurrency = baseCurrency,
                 summary = summary,
                 accounts = accounts,
+                allHoldings = sortedHoldings,
                 topHoldings = topHoldings,
                 recentActivities = recentActivities,
                 curvePoints = curve,
@@ -297,6 +301,8 @@ class OverviewViewModel(
                 healthIssueCount = conflicts.size + summary.missingPriceSymbols.size + summary.missingFxCurrencies.size,
                 quoteCoordinatorState = container.marketQuoteCoordinator.state.value,
                 visibleSections = prefs.overviewVisibleSections.toSet(),
+                moduleOrder = (prefs.overviewModuleOrder + UserPreferences.DEFAULT_OVERVIEW_SECTIONS).distinct(),
+                hideTrendCharts = prefs.hideTrendCharts,
                 qdiiEstimateEnabled = prefs.qdiiEstimateEnabled,
             )
         }

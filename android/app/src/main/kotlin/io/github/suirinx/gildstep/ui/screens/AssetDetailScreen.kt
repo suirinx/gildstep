@@ -49,10 +49,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.MatchedCalendarEvent
+import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
+import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
 import io.github.suirinx.gildstep.market.PublicChartInterval
+import io.github.suirinx.gildstep.market.QdiiQuotaItem
+import io.github.suirinx.gildstep.model.DcaPlanRecord
+import io.github.suirinx.gildstep.model.PersistedValuationDeviation
+import io.github.suirinx.gildstep.ui.components.FundDetailExtendedSections
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.PublicQuoteKlineCard
@@ -79,6 +86,20 @@ fun AssetDetailScreen(
     onAddAlert: (kind: String, priceScaled: Long) -> Unit,
     onSelectChartInterval: (PublicChartInterval) -> Unit = {},
     onRefreshChart: () -> Unit = {},
+    hideTrendCharts: Boolean = false,
+    fundEstimate: QdiiReferenceEstimate? = null,
+    fundDisclosure: FundTopHoldingsDisclosure? = null,
+    allFundDisclosures: List<FundTopHoldingsDisclosure> = emptyList(),
+    quotaItem: QdiiQuotaItem? = null,
+    isQuotaWatched: Boolean = false,
+    persistedDeviations: List<PersistedValuationDeviation> = emptyList(),
+    upcomingCalendarEvents: List<MatchedCalendarEvent> = emptyList(),
+    fundSipPlan: DcaPlanRecord? = null,
+    onOpenOfficialReturns: () -> Unit = {},
+    onOpenCompareFunds: (String) -> Unit = {},
+    onToggleQuotaWatch: (String) -> Unit = {},
+    onOpenSipManager: () -> Unit = {},
+    onOpenCalibration: () -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -239,8 +260,8 @@ fun AssetDetailScreen(
                 }
             }
 
-            // Round 3 Task 2: Free Public-Source Live Quote & Multi-Timeframe K-Line directly inside Asset Detail
-            if (holding.market !in setOf("CASH_FI", "NON_STANDARD") && holding.symbol.isNotBlank()) {
+            // Round 3 Task 2: Free Public-Source Live Quote & Multi-Timeframe K-Line (respects hideTrendCharts)
+            if (!hideTrendCharts && holding.market !in setOf("CASH_FI", "NON_STANDARD") && holding.symbol.isNotBlank()) {
                 item {
                     PublicQuoteKlineCard(
                         symbol = holding.symbol,
@@ -257,6 +278,34 @@ fun AssetDetailScreen(
                         errorMessage = detail.chartError,
                         onSelectInterval = onSelectChartInterval,
                         onRefresh = onRefreshChart,
+                    )
+                }
+            }
+
+            // Round 5 Batch 3: 12-Section Fund-Specific Detail Chain for mutual funds / QDII / ETFs
+            val isFundAsset = holding.market in setOf("CN_OTC_FUND", "CN_ETF") ||
+                holding.assetClass.lowercase() in setOf("fund", "etf") ||
+                fundDisclosure != null ||
+                quotaItem != null
+            if (isFundAsset) {
+                item {
+                    FundDetailExtendedSections(
+                        holding = holding,
+                        privacyMasked = privacyMasked,
+                        estimate = fundEstimate,
+                        disclosure = fundDisclosure,
+                        priorDisclosure = null,
+                        allDisclosures = allFundDisclosures,
+                        quotaItem = quotaItem,
+                        isQuotaWatched = isQuotaWatched,
+                        persistedDeviations = persistedDeviations,
+                        upcomingCalendarEvents = upcomingCalendarEvents,
+                        fundSipPlan = fundSipPlan,
+                        onOpenOfficialReturns = onOpenOfficialReturns,
+                        onOpenCompareFunds = onOpenCompareFunds,
+                        onToggleQuotaWatch = onToggleQuotaWatch,
+                        onOpenSipManager = onOpenSipManager,
+                        onOpenCalibration = onOpenCalibration,
                     )
                 }
             }

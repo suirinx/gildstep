@@ -200,9 +200,106 @@ class SettingsViewModel(
         }
     }
 
+    fun moveOverviewModule(sectionKey: String, moveUp: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { prefs ->
+                val baseOrder = (prefs.overviewModuleOrder + UserPreferences.DEFAULT_OVERVIEW_SECTIONS).distinct().toMutableList()
+                val idx = baseOrder.indexOf(sectionKey)
+                if (idx < 0) return@update prefs
+                val target = if (moveUp) idx - 1 else idx + 1
+                if (target !in baseOrder.indices) return@update prefs
+                val tmp = baseOrder[target]
+                baseOrder[target] = baseOrder[idx]
+                baseOrder[idx] = tmp
+                prefs.copy(overviewModuleOrder = baseOrder)
+            }
+        }
+    }
+
+    fun setDefaultLandingTab(tabRoute: String) {
+        val allowed = setOf("valuation", "market", "book", "more")
+        val normalized = tabRoute.trim().lowercase().takeIf { it in allowed } ?: "valuation"
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(defaultLandingTab = normalized) }
+        }
+    }
+
+    fun setHideTrendCharts(hide: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(hideTrendCharts = hide) }
+        }
+    }
+
+    fun toggleBottomTabHidden(tabRoute: String) {
+        // Valuation and More remain permanently accessible so the user can never lock themselves out!
+        val norm = tabRoute.trim().lowercase()
+        if (norm == "valuation" || norm == "more" || norm == "record") return
+        viewModelScope.launch {
+            container.preferencesRepo.update { prefs ->
+                val next = if (norm in prefs.hiddenBottomTabs) {
+                    prefs.hiddenBottomTabs - norm
+                } else {
+                    prefs.hiddenBottomTabs + norm
+                }
+                val safeLanding = if (prefs.defaultLandingTab in next) "valuation" else prefs.defaultLandingTab
+                prefs.copy(hiddenBottomTabs = next, defaultLandingTab = safeLanding)
+            }
+        }
+    }
+
+    fun toggleWatchedQuotaFund(fundCode: String) {
+        val norm = fundCode.trim().uppercase()
+        if (norm.isBlank()) return
+        viewModelScope.launch {
+            container.preferencesRepo.update { prefs ->
+                val next = if (norm in prefs.watchedQuotaFundCodes) {
+                    prefs.watchedQuotaFundCodes - norm
+                } else {
+                    prefs.watchedQuotaFundCodes + norm
+                }
+                prefs.copy(watchedQuotaFundCodes = next)
+            }
+        }
+    }
+
+    fun toggleCalibratedFund(fundCode: String, enabled: Boolean) {
+        val norm = fundCode.trim().uppercase()
+        if (norm.isBlank()) return
+        viewModelScope.launch {
+            container.preferencesRepo.update { prefs ->
+                val next = if (enabled) {
+                    (prefs.calibratedFundCodes + norm).distinct()
+                } else {
+                    prefs.calibratedFundCodes - norm
+                }
+                prefs.copy(calibratedFundCodes = next)
+            }
+        }
+    }
+
     fun resetOverviewSections() {
         viewModelScope.launch {
-            container.preferencesRepo.update { it.copy(overviewVisibleSections = UserPreferences.DEFAULT_OVERVIEW_SECTIONS) }
+            container.preferencesRepo.update {
+                it.copy(
+                    overviewVisibleSections = UserPreferences.DEFAULT_OVERVIEW_SECTIONS,
+                    overviewModuleOrder = UserPreferences.DEFAULT_OVERVIEW_SECTIONS,
+                )
+            }
+        }
+    }
+
+    fun resetUiCustomization() {
+        viewModelScope.launch {
+            container.preferencesRepo.update {
+                it.copy(
+                    defaultLandingTab = "valuation",
+                    hideTrendCharts = false,
+                    overviewVisibleSections = UserPreferences.DEFAULT_OVERVIEW_SECTIONS,
+                    overviewModuleOrder = UserPreferences.DEFAULT_OVERVIEW_SECTIONS,
+                    hiddenBottomTabs = emptyList(),
+                    pinnedMoreTools = emptyList(),
+                )
+            }
         }
     }
 

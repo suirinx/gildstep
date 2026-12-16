@@ -5,7 +5,9 @@
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
 import type { Market } from '../types/domain'
+import { BPS_SCALE_BIGINT, mulDivHalfEven, toSafeNumber } from './money'
 import { addDaysIso, parseIsoDate } from './obligations'
+import { normalizeUnderlyingKey } from './lookthrough'
 
 export interface MarketCalendarSchedule {
   timeZone: string
@@ -605,4 +607,352 @@ export function detectSplitLikeDailyJumps(
   }
 
   return findings
+}
+
+// ---------------------------------------------------------------------------
+// Wave C (C04 + C11): "与我相关" Calendar Matcher, Index Drawdown from High,
+// 5-Market Holiday/Session Status, and RFC 5545 .ics Builder
+// ---------------------------------------------------------------------------
+
+export type MajorMarketRegion = 'CN' | 'HK' | 'US' | 'JP' | 'KR'
+
+export type MarketCalendarEventKind =
+  | 'EARNINGS'
+  | 'DIVIDEND'
+  | 'EX_DIVIDEND'
+  | 'MACRO'
+  | 'HOLIDAY'
+  | 'FUND_REPORT'
+  | 'IPO'
+
+export interface MarketCalendarEventItem {
+  id: string
+  /** ISO date YYYY-MM-DD */
+  dateIso: string
+  /** Optional inclusive end date YYYY-MM-DD (defaults to dateIso). */
+  endDateIso?: string | null
+  kind: MarketCalendarEventKind
+  symbol?: string | null
+  market?: Market | MajorMarketRegion | null
+  title: string
+  summary?: string | null
+  location?: string | null
+}
+
+export interface FundDisclosureSymbolsInput {
+  fundCode: string
+  fundName: string
+  topHoldingSymbols: readonly string[]
+}
+
+export interface MatchedPortfolioCalendarEvent {
+  event: MarketCalendarEventItem
+  isDirectHolding: boolean
+  heldByFundCount: number
+  heldByFundNames: string[]
+  isRelatedToMe: boolean
+}
+
+function normalizeCalendarSymbolKey(symbol: string, market?: Market | MajorMarketRegion | null): string {
+  const mkt: Market | null =
+    market === 'CN'
+      ? 'CN_A'
+      : market === 'HK' || market === 'US' || market === 'JP' || market === 'KR'
+        ? market
+        : (market as Market | null | undefined) ?? null
+  return normalizeUnderlyingKey(symbol, mkt)
+}
+
+/**
+ * Matches market/earnings/dividend/macro calendar events against the user's direct holdings
+ * AND Top-10 fund disclosures for the "与我相关" toggle (C11).
+ */
+export function matchCalendarEventsToPortfolio(
+  events: readonly MarketCalendarEventItem[],
+  directHoldingSymbols: readonly string[],
+  fundDisclosures: readonly FundDisclosureSymbolsInput[],
+  options?: { onlyRelated?: boolean }
+): MatchedPortfolioCalendarEvent[] {
+  const directSet = new Set<string>()
+  for (const sym of directHoldingSymbols) {
+    const key = normalizeCalendarSymbolKey(sym)
+    if (key) directSet.add(key)
+  }
+
+  const fundsByUnderlyingKey = new Map<string, string[]>()
+  for (const fund of fundDisclosures) {
+    const label = fund.fundName.trim() || fund.fundCode.trim()
+    for (const sym of fund.topHoldingSymbols) {
+      const key = normalizeCalendarSymbolKey(sym)
+      if (!key) continue
+      const list = fundsByUnderlyingKey.get(key) ?? []
+      if (!list.includes(label)) list.push(label)
+      fundsByUnderlyingKey.set(key, list)
+    }
+  }
+
+  const matched: MatchedPortfolioCalendarEvent[] = []
+  for (const event of events) {
+    const symKey = event.symbol ? normalizeCalendarSymbolKey(event.symbol, event.market) : ''
+    const isDirectHolding = symKey.length > 0 && directSet.has(symKey)
+    const heldByFundNames = symKey.length > 0 ? [...(fundsByUnderlyingKey.get(symKey) ?? [])] : []
+    const heldByFundCount = heldByFundNames.length
+    const isRelatedToMe = isDirectHolding || heldByFundCount > 0
+
+    if (options?.onlyRelated && !isRelatedToMe) continue
+    matched.push({
+      event,
+      isDirectHolding,
+      heldByFundCount,
+      heldByFundNames,
+      isRelatedToMe
+    })
+  }
+
+  return matched.sort((a, b) =>
+    a.event.dateIso === b.event.dateIso
+      ? a.event.id.localeCompare(b.event.id)
+      : a.event.dateIso.localeCompare(b.event.dateIso)
+  )
+}
+
+export interface IndexDrawdownFromHighResult {
+  /** Signed drawdown from peak in basis points (0 at/above peak, negative below peak, e.g. -1250 = -12.50%). */
+  drawdownBps: number
+  /** Percentage value (e.g. -12.5 for -12.50%). */
+  drawdownPct: number
+  isAtPeak: boolean
+}
+
+/**
+ * Pure fixed-scale calculator for Major Index drawdown from 52W / cycle high (C04 / C11).
+ */
+export function computeIndexDrawdownFromHigh(input: {
+  currentPriceScaled: number
+  peakPriceScaled: number
+}): IndexDrawdownFromHighResult {
+  const curr = BigInt(Math.max(0, Math.trunc(input.currentPriceScaled)))
+  const peak = BigInt(Math.max(0, Math.trunc(input.peakPriceScaled)))
+  if (peak <= 0n || curr >= peak) {
+    return { drawdownBps: 0, drawdownPct: 0, isAtPeak: peak > 0n }
+  }
+  const diff = curr - peak // negative
+  const drawdownBps = toSafeNumber(
+    mulDivHalfEven(diff, BPS_SCALE_BIGINT, peak),
+    'calendar.indexDrawdownBps'
+  )
+  return {
+    drawdownBps,
+    drawdownPct: Math.round(drawdownBps) / 100,
+    isAtPeak: false
+  }
+}
+
+export type MarketSessionPhase =
+  | 'open'
+  | 'lunch_break'
+  | 'pre_market'
+  | 'after_hours'
+  | 'closed'
+  | 'holiday'
+  | 'weekend'
+
+export interface MarketHolidaySessionStatus {
+  region: MajorMarketRegion
+  market: Market
+  timeZone: string
+  localDate: string
+  localTime: string
+  isOpenNow: boolean
+  isHoliday: boolean
+  isWeekend: boolean
+  phase: MarketSessionPhase
+}
+
+const REGION_TRADING_HOURS: Readonly<
+  Record<
+    MajorMarketRegion,
+    {
+      market: Market
+      openMin: number
+      lunchStartMin: number | null
+      lunchEndMin: number | null
+      closeMin: number
+      preMarketMin: number | null
+      afterHoursEndMin: number | null
+    }
+  >
+> = {
+  CN: { market: 'CN_A', openMin: 9 * 60 + 30, lunchStartMin: 11 * 60 + 30, lunchEndMin: 13 * 60, closeMin: 15 * 60, preMarketMin: 9 * 60 + 15, afterHoursEndMin: null },
+  HK: { market: 'HK', openMin: 9 * 60 + 30, lunchStartMin: 12 * 60, lunchEndMin: 13 * 60, closeMin: 16 * 60, preMarketMin: 9 * 60, afterHoursEndMin: null },
+  US: { market: 'US', openMin: 9 * 60 + 30, lunchStartMin: null, lunchEndMin: null, closeMin: 16 * 60, preMarketMin: 4 * 60, afterHoursEndMin: 20 * 60 },
+  JP: { market: 'JP', openMin: 9 * 60, lunchStartMin: 11 * 60 + 30, lunchEndMin: 12 * 60 + 30, closeMin: 15 * 60 + 30, preMarketMin: null, afterHoursEndMin: null },
+  KR: { market: 'KR', openMin: 9 * 60, lunchStartMin: null, lunchEndMin: null, closeMin: 15 * 60 + 30, preMarketMin: 8 * 60 + 30, afterHoursEndMin: null }
+}
+
+/**
+ * Evaluates live holiday / weekend / open / lunch-break / pre-market / after-hours status
+ * for CN, HK, US, JP, or KR using official 2025-2027 holiday tables and exchange timezones.
+ */
+export function getMarketHolidayAndSessionStatus(
+  region: MajorMarketRegion,
+  now: Date = new Date()
+): MarketHolidaySessionStatus {
+  const cfg = REGION_TRADING_HOURS[region]
+  const schedule = getMarketCalendarSchedule(cfg.market)
+  const local = getMarketLocalDateTime(cfg.market, now)
+  const localTime = `${String(local.hour).padStart(2, '0')}:${String(local.minute).padStart(2, '0')}`
+  const weekend = isMarketWeekend(cfg.market, local.isoDate)
+  const holiday = isTradingHoliday(cfg.market, local.isoDate)
+
+  if (weekend) {
+    return {
+      region,
+      market: cfg.market,
+      timeZone: schedule.timeZone,
+      localDate: local.isoDate,
+      localTime,
+      isOpenNow: false,
+      isHoliday: holiday,
+      isWeekend: true,
+      phase: 'weekend'
+    }
+  }
+  if (holiday) {
+    return {
+      region,
+      market: cfg.market,
+      timeZone: schedule.timeZone,
+      localDate: local.isoDate,
+      localTime,
+      isOpenNow: false,
+      isHoliday: true,
+      isWeekend: false,
+      phase: 'holiday'
+    }
+  }
+
+  const mins = local.hour * 60 + local.minute
+  let phase: MarketSessionPhase = 'closed'
+  let isOpenNow = false
+
+  if (mins >= cfg.openMin && mins < cfg.closeMin) {
+    if (
+      cfg.lunchStartMin !== null &&
+      cfg.lunchEndMin !== null &&
+      mins >= cfg.lunchStartMin &&
+      mins < cfg.lunchEndMin
+    ) {
+      phase = 'lunch_break'
+    } else {
+      phase = 'open'
+      isOpenNow = true
+    }
+  } else if (cfg.preMarketMin !== null && mins >= cfg.preMarketMin && mins < cfg.openMin) {
+    phase = 'pre_market'
+  } else if (cfg.afterHoursEndMin !== null && mins >= cfg.closeMin && mins < cfg.afterHoursEndMin) {
+    phase = 'after_hours'
+  }
+
+  return {
+    region,
+    market: cfg.market,
+    timeZone: schedule.timeZone,
+    localDate: local.isoDate,
+    localTime,
+    isOpenNow,
+    isHoliday: false,
+    isWeekend: false,
+    phase
+  }
+}
+
+export function getAllMajorMarketStatuses(now: Date = new Date()): MarketHolidaySessionStatus[] {
+  const regions: readonly MajorMarketRegion[] = ['CN', 'HK', 'US', 'JP', 'KR']
+  return regions.map((r) => getMarketHolidayAndSessionStatus(r, now))
+}
+
+function escapeIcsText(raw: string): string {
+  return raw
+    .replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n')
+    .replace(/;/g, '\\;')
+    .replace(/,/g, '\\,')
+}
+
+function isoDateToIcsCompact(isoDate: string): string {
+  return isoDate.trim().slice(0, 10).replace(/-/g, '')
+}
+
+function isoTimestampToIcsUtc(isoTimestamp: string): string {
+  const d = new Date(isoTimestamp)
+  if (!Number.isFinite(d.getTime())) return '20260101T000000Z'
+  const yyyy = String(d.getUTCFullYear()).padStart(4, '0')
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0')
+  const dd = String(d.getUTCDate()).padStart(2, '0')
+  const hh = String(d.getUTCHours()).padStart(2, '0')
+  const mi = String(d.getUTCMinutes()).padStart(2, '0')
+  const ss = String(d.getUTCSeconds()).padStart(2, '0')
+  return `${yyyy}${mm}${dd}T${hh}${mi}${ss}Z`
+}
+
+/**
+ * Pure RFC 5545 `.ics` calendar builder (C11).
+ * Uses CRLF (`\r\n`) line endings, proper text escaping, exclusive `DTEND;VALUE=DATE`,
+ * and deterministic UIDs for clean import into Apple Calendar, Outlook, and Google Calendar.
+ */
+export function buildCalendarIcs(
+  events: readonly MarketCalendarEventItem[],
+  options?: {
+    calendarName?: string
+    prodId?: string
+    nowIso?: string
+  }
+): string {
+  const prodId = options?.prodId ?? '-//Gildstep//Market Calendar//EN'
+  const calName = options?.calendarName ?? 'Gildstep Market Calendar'
+  const dtStamp = isoTimestampToIcsUtc(options?.nowIso ?? '2026-03-15T00:00:00.000Z')
+
+  const lines: string[] = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    `PRODID:${prodId}`,
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${escapeIcsText(calName)}`
+  ]
+
+  const sorted = [...events].sort((a, b) =>
+    a.dateIso === b.dateIso ? a.id.localeCompare(b.id) : a.dateIso.localeCompare(b.dateIso)
+  )
+
+  for (const ev of sorted) {
+    if (!ISO_DATE_RE.test(ev.dateIso.trim())) continue
+    const startIso = ev.dateIso.trim().slice(0, 10)
+    const endInclusive =
+      ev.endDateIso && ISO_DATE_RE.test(ev.endDateIso.trim())
+        ? ev.endDateIso.trim().slice(0, 10)
+        : startIso
+    // RFC 5545 VALUE=DATE DTEND is non-inclusive, so add 1 day
+    const dtEndExclusive = addDaysIso(endInclusive, 1)
+    const safeUid = ev.id.replace(/[^A-Za-z0-9._-]/g, '-')
+
+    lines.push('BEGIN:VEVENT')
+    lines.push(`UID:${safeUid}@gildstep.local`)
+    lines.push(`DTSTAMP:${dtStamp}`)
+    lines.push(`DTSTART;VALUE=DATE:${isoDateToIcsCompact(startIso)}`)
+    lines.push(`DTEND;VALUE=DATE:${isoDateToIcsCompact(dtEndExclusive)}`)
+    lines.push(`SUMMARY:${escapeIcsText(ev.title)}`)
+    if (ev.summary && ev.summary.trim().length > 0) {
+      lines.push(`DESCRIPTION:${escapeIcsText(ev.summary.trim())}`)
+    }
+    if (ev.location && ev.location.trim().length > 0) {
+      lines.push(`LOCATION:${escapeIcsText(ev.location.trim())}`)
+    }
+    lines.push(`CATEGORIES:${escapeIcsText(ev.kind)}`)
+    lines.push('END:VEVENT')
+  }
+
+  lines.push('END:VCALENDAR')
+  return `${lines.join('\r\n')}\r\n`
 }

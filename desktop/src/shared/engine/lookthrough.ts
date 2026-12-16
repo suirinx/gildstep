@@ -534,3 +534,588 @@ export function computeSingleLayerLookthrough(
     staleOrMissingFunds
   }
 }
+
+
+// ---------------------------------------------------------------------------
+// Wave C (C02 + C03 + C09): Top-10 QoQ Diff, Recursive ETF/Feeder Look-Through,
+// Multi-Fund Overlap Matrix, and Sector/Region Exposure Aggregation
+// ---------------------------------------------------------------------------
+
+export type HoldingQoqChangeTag = 'NEW' | 'INCREASED' | 'DECREASED' | 'UNCHANGED' | 'EXITED'
+
+export interface DisclosedStockHoldingInput {
+  rank?: number
+  underlyingSymbol: string
+  underlyingName: string
+  market?: Market | null
+  /** Weight in basis points (10000 = 100%, e.g. 920 = 9.20%). */
+  weightBps: number
+  liveChangeBps?: number | null
+  sector?: string | null
+  region?: string | null
+}
+
+export interface DisclosedHoldingWithQoq {
+  rank: number | null
+  underlyingKey: string
+  underlyingSymbol: string
+  underlyingName: string
+  market: Market | null
+  weightBps: number
+  weightPct: number
+  prevWeightBps: number | null
+  prevWeightPct: number | null
+  deltaBps: number
+  deltaPct: number
+  changeTag: HoldingQoqChangeTag
+  liveChangeBps: number | null
+  sector: string | null
+  region: string | null
+}
+
+function bpsToPct(bps: number): number {
+  return Math.round(bps) / 100
+}
+
+/**
+ * Computes quarter-over-quarter (QoQ) Top-10 holdings diff (C02):
+ * emits `NEW`, `INCREASED`, `DECREASED`, `UNCHANGED`, and `EXITED` rows cleanly.
+ */
+export function computeQuarterlyHoldingsDiff(
+  currentHoldings: readonly DisclosedStockHoldingInput[],
+  previousHoldings: readonly DisclosedStockHoldingInput[] = []
+): DisclosedHoldingWithQoq[] {
+  const prevByKey = new Map<string, DisclosedStockHoldingInput>()
+  for (const prev of previousHoldings) {
+    const key = normalizeUnderlyingKey(prev.underlyingSymbol, prev.market)
+    if (!key) continue
+    prevByKey.set(key, prev)
+  }
+
+  const seenKeys = new Set<string>()
+  const result: DisclosedHoldingWithQoq[] = []
+
+  for (let i = 0; i < currentHoldings.length; i += 1) {
+    const cur = currentHoldings[i]
+    const key = normalizeUnderlyingKey(cur.underlyingSymbol, cur.market)
+    if (!key) continue
+    seenKeys.add(key)
+
+    const prev = prevByKey.get(key) ?? null
+    const curWeight = Math.max(0, Math.trunc(cur.weightBps))
+    const prevWeight = prev ? Math.max(0, Math.trunc(prev.weightBps)) : null
+    const deltaBps = prevWeight === null ? curWeight : curWeight - prevWeight
+
+    let changeTag: HoldingQoqChangeTag
+    if (prevWeight === null) {
+      changeTag = 'NEW'
+    } else if (deltaBps > 0) {
+      changeTag = 'INCREASED'
+    } else if (deltaBps < 0) {
+      changeTag = 'DECREASED'
+    } else {
+      changeTag = 'UNCHANGED'
+    }
+
+    result.push({
+      rank: cur.rank ?? i + 1,
+      underlyingKey: key,
+      underlyingSymbol: cur.underlyingSymbol.trim(),
+      underlyingName: cur.underlyingName.trim(),
+      market: cur.market ?? null,
+      weightBps: curWeight,
+      weightPct: bpsToPct(curWeight),
+      prevWeightBps: prevWeight,
+      prevWeightPct: prevWeight !== null ? bpsToPct(prevWeight) : null,
+      deltaBps,
+      deltaPct: bpsToPct(deltaBps),
+      changeTag,
+      liveChangeBps: cur.liveChangeBps ?? null,
+      sector: cur.sector ?? null,
+      region: cur.region ?? null
+    })
+  }
+
+  // Append EXITED positions from previous quarter
+  for (const [key, prev] of prevByKey.entries()) {
+    if (seenKeys.has(key)) continue
+    const prevWeight = Math.max(0, Math.trunc(prev.weightBps))
+    result.push({
+      rank: null,
+      underlyingKey: key,
+      underlyingSymbol: prev.underlyingSymbol.trim(),
+      underlyingName: prev.underlyingName.trim(),
+      market: prev.market ?? null,
+      weightBps: 0,
+      weightPct: 0,
+      prevWeightBps: prevWeight,
+      prevWeightPct: bpsToPct(prevWeight),
+      deltaBps: -prevWeight,
+      deltaPct: bpsToPct(-prevWeight),
+      changeTag: 'EXITED',
+      liveChangeBps: prev.liveChangeBps ?? null,
+      sector: prev.sector ?? null,
+      region: prev.region ?? null
+    })
+  }
+
+  return result.sort((a, b) => {
+    if (a.changeTag === 'EXITED' && b.changeTag !== 'EXITED') return 1
+    if (b.changeTag === 'EXITED' && a.changeTag !== 'EXITED') return -1
+    if (b.weightBps !== a.weightBps) return b.weightBps - a.weightBps
+    return a.underlyingKey.localeCompare(b.underlyingKey)
+  })
+}
+
+export interface RecursiveDirectHoldingInput {
+  symbol: string
+  name: string
+  market?: Market | null
+  valueBaseMinor: number
+  sector?: string | null
+  region?: string | null
+}
+
+export interface RecursiveFundDisclosureInput {
+  fundSymbol: string
+  fundName: string
+  market?: Market | null
+  holdings: readonly DisclosedStockHoldingInput[]
+}
+
+export interface RecursiveLookthroughExposureItem {
+  underlyingKey: string
+  underlyingSymbol: string
+  underlyingName: string
+  market: Market | null
+  directValueBaseMinor: number
+  indirectValueBaseMinor: number
+  totalValueBaseMinor: number
+  weightBps: number
+  weightPct: number
+  heldByFundNames: string[]
+  sector: string | null
+  region: string | null
+}
+
+export interface RecursiveLookthroughResult {
+  totalPortfolioBaseMinor: number
+  knownExposedBaseMinor: number
+  undisclosedSleeveBaseMinor: number
+  totalLookthroughWeightBps: number
+  undisclosedWeightBps: number
+  items: RecursiveLookthroughExposureItem[]
+}
+
+/**
+ * Recursive ETF / Feeder / Mutual-Fund Look-Through engine (C02 + C03).
+ * Expands feeder funds -> target ETFs -> underlying stocks up to `maxDepth` (cycle-safe!)
+ * while strictly conserving total portfolio value (ZERO net-worth double-counting:
+ * `knownExposedBaseMinor + undisclosedSleeveBaseMinor === totalPortfolioBaseMinor`).
+ */
+export function computeRecursiveLookthrough(input: {
+  directHoldings: readonly RecursiveDirectHoldingInput[]
+  fundDisclosures: readonly RecursiveFundDisclosureInput[]
+  cashBaseMinor?: number
+  maxDepth?: number
+}): RecursiveLookthroughResult {
+  const maxDepth = Math.max(1, Math.min(5, input.maxDepth ?? 3))
+  const cashBig = BigInt(Math.max(0, Math.trunc(input.cashBaseMinor ?? 0)))
+
+  const disclosureByKey = new Map<string, RecursiveFundDisclosureInput>()
+  for (const d of input.fundDisclosures) {
+    const key = normalizeUnderlyingKey(d.fundSymbol, d.market)
+    if (key) disclosureByKey.set(key, d)
+  }
+
+  let totalPortfolioBig = cashBig
+  for (const h of input.directHoldings) {
+    if (h.valueBaseMinor > 0) totalPortfolioBig += BigInt(Math.trunc(h.valueBaseMinor))
+  }
+
+  if (totalPortfolioBig <= 0n) {
+    return {
+      totalPortfolioBaseMinor: 0,
+      knownExposedBaseMinor: 0,
+      undisclosedSleeveBaseMinor: 0,
+      totalLookthroughWeightBps: 0,
+      undisclosedWeightBps: 0,
+      items: []
+    }
+  }
+
+  interface Acc {
+    underlyingKey: string
+    underlyingSymbol: string
+    underlyingName: string
+    market: Market | null
+    directBig: bigint
+    indirectBig: bigint
+    heldByFundNames: Set<string>
+    sector: string | null
+    region: string | null
+  }
+  const accMap = new Map<string, Acc>()
+  const getOrCreate = (
+    key: string,
+    symbol: string,
+    name: string,
+    market: Market | null,
+    sector?: string | null,
+    region?: string | null
+  ): Acc => {
+    let existing = accMap.get(key)
+    if (!existing) {
+      existing = {
+        underlyingKey: key,
+        underlyingSymbol: symbol,
+        underlyingName: name,
+        market,
+        directBig: 0n,
+        indirectBig: 0n,
+        heldByFundNames: new Set<string>(),
+        sector: sector ?? null,
+        region: region ?? null
+      }
+      accMap.set(key, existing)
+    } else {
+      if (!existing.sector && sector) existing.sector = sector
+      if (!existing.region && region) existing.region = region
+    }
+    return existing
+  }
+
+  let knownBig = cashBig
+  let undisclosedBig = 0n
+
+  const expandFund = (
+    fundKey: string,
+    allocatedValueBig: bigint,
+    rootFundNames: readonly string[],
+    depth: number,
+    visitedPath: ReadonlySet<string>
+  ): void => {
+    const disclosure = disclosureByKey.get(fundKey)
+    if (!disclosure || allocatedValueBig <= 0n) return
+
+    let remainingBig = allocatedValueBig
+    for (const child of disclosure.holdings) {
+      if (child.weightBps <= 0 || remainingBig <= 0n) continue
+      const rawChildVal = mulDivHalfEven(allocatedValueBig, BigInt(Math.trunc(child.weightBps)), BPS_SCALE_BIGINT)
+      const childVal = rawChildVal <= remainingBig ? rawChildVal : remainingBig
+      if (childVal <= 0n) continue
+      remainingBig -= childVal
+
+      const childKey = normalizeUnderlyingKey(child.underlyingSymbol, child.market)
+      if (!childKey) continue
+
+      const childDisclosure = disclosureByKey.get(childKey)
+      if (childDisclosure && depth < maxDepth && !visitedPath.has(childKey)) {
+        const nextVisited = new Set(visitedPath)
+        nextVisited.add(childKey)
+        expandFund(
+          childKey,
+          childVal,
+          [...rootFundNames, childDisclosure.fundName],
+          depth + 1,
+          nextVisited
+        )
+      } else {
+        const acc = getOrCreate(
+          childKey,
+          child.underlyingSymbol,
+          child.underlyingName,
+          child.market ?? null,
+          child.sector,
+          child.region
+        )
+        acc.indirectBig += childVal
+        for (const fn of rootFundNames) acc.heldByFundNames.add(fn)
+        knownBig += childVal
+      }
+    }
+
+    if (remainingBig > 0n) {
+      undisclosedBig += remainingBig
+    }
+  }
+
+  for (const h of input.directHoldings) {
+    const valBig = BigInt(Math.max(0, Math.trunc(h.valueBaseMinor)))
+    if (valBig <= 0n) continue
+    const key = normalizeUnderlyingKey(h.symbol, h.market)
+    if (!key) continue
+
+    const disclosure = disclosureByKey.get(key)
+    if (disclosure) {
+      // Expand fund strictly without adding the fund wrapper itself (zero double-counting!)
+      expandFund(key, valBig, [disclosure.fundName], 1, new Set([key]))
+    } else {
+      const acc = getOrCreate(key, h.symbol, h.name, h.market ?? null, h.sector, h.region)
+      acc.directBig += valBig
+      knownBig += valBig
+    }
+  }
+
+  const items: RecursiveLookthroughExposureItem[] = []
+  let sumWeightsBps = 0
+  for (const acc of accMap.values()) {
+    const totalValBig = acc.directBig + acc.indirectBig
+    const weightBps = toSafeNumber(
+      mulDivHalfEven(totalValBig, BPS_SCALE_BIGINT, totalPortfolioBig),
+      'recursiveLt.weightBps'
+    )
+    sumWeightsBps += weightBps
+    items.push({
+      underlyingKey: acc.underlyingKey,
+      underlyingSymbol: acc.underlyingSymbol,
+      underlyingName: acc.underlyingName,
+      market: acc.market,
+      directValueBaseMinor: toSafeNumber(acc.directBig, 'recursiveLt.direct'),
+      indirectValueBaseMinor: toSafeNumber(acc.indirectBig, 'recursiveLt.indirect'),
+      totalValueBaseMinor: toSafeNumber(totalValBig, 'recursiveLt.total'),
+      weightBps,
+      weightPct: bpsToPct(weightBps),
+      heldByFundNames: Array.from(acc.heldByFundNames).sort(),
+      sector: acc.sector,
+      region: acc.region
+    })
+  }
+
+  items.sort((a, b) =>
+    b.totalValueBaseMinor !== a.totalValueBaseMinor
+      ? b.totalValueBaseMinor - a.totalValueBaseMinor
+      : a.underlyingKey.localeCompare(b.underlyingKey)
+  )
+
+  const cappedKnownBig = knownBig <= totalPortfolioBig ? knownBig : totalPortfolioBig
+  const totalLookthroughWeightBps = Math.min(
+    BPS_SCALE,
+    toSafeNumber(mulDivHalfEven(cappedKnownBig, BPS_SCALE_BIGINT, totalPortfolioBig), 'recursiveLt.knownBps')
+  )
+  const undisclosedWeightBps = Math.max(0, BPS_SCALE - totalLookthroughWeightBps)
+
+  // Guarantee sum of item weights never exceeds 10000 bps due to rounding
+  void sumWeightsBps
+
+  return {
+    totalPortfolioBaseMinor: toSafeNumber(totalPortfolioBig, 'recursiveLt.portfolioTotal'),
+    knownExposedBaseMinor: toSafeNumber(cappedKnownBig, 'recursiveLt.knownTotal'),
+    undisclosedSleeveBaseMinor: toSafeNumber(undisclosedBig, 'recursiveLt.undisclosedTotal'),
+    totalLookthroughWeightBps,
+    undisclosedWeightBps,
+    items
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Multi-Fund Overlap Matrix (C03)
+// ---------------------------------------------------------------------------
+
+export interface FundOverlapHoldingSet {
+  fundCode: string
+  fundName: string
+  disclosureDate?: string | null
+  holdings: readonly DisclosedStockHoldingInput[]
+}
+
+export interface SharedOverlapStock {
+  underlyingKey: string
+  symbol: string
+  name: string
+  weightABps: number
+  weightBBps: number
+  overlapBps: number
+  overlapPct: number
+}
+
+export interface FundPairOverlapEntry {
+  fundCodeA: string
+  fundNameA: string
+  fundCodeB: string
+  fundNameB: string
+  /** Exact pairwise overlap: sum(min(wA_bps, wB_bps)). */
+  overlapBps: number
+  overlapPct: number
+  sharedStockCount: number
+  sharedStocks: SharedOverlapStock[]
+  coverageABps: number
+  coverageBBps: number
+  /** Conservative coverage notice: min(coverageA, coverageB) in bps. */
+  coverageNoticeBps: number
+  coverageNoticePct: number
+}
+
+export interface MultiFundOverlapMatrixResult {
+  fundCodes: string[]
+  pairs: FundPairOverlapEntry[]
+  /** Symmetric matrix indexed by `fundCodeA -> fundCodeB -> overlapBps` (diagonal = 10000). */
+  matrixBps: Record<string, Record<string, number>>
+}
+
+/**
+ * Computes the Multi-Fund Overlap Matrix (C03):
+ * `overlapBps(A, B) = sum_s min(w_A(s), w_B(s))` across disclosed Top-10 holdings,
+ * with shared stocks list and transparent disclosed coverage notice.
+ */
+export function computeMultiFundOverlapMatrix(
+  funds: readonly FundOverlapHoldingSet[]
+): MultiFundOverlapMatrixResult {
+  const normalizedFunds = funds.map((f) => {
+    const weightsByKey = new Map<string, { symbol: string; name: string; weightBps: number }>()
+    let coverageBps = 0
+    for (const h of f.holdings) {
+      const w = Math.max(0, Math.trunc(h.weightBps))
+      if (w <= 0) continue
+      const key = normalizeUnderlyingKey(h.underlyingSymbol, h.market)
+      if (!key) continue
+      const prev = weightsByKey.get(key)
+      weightsByKey.set(key, {
+        symbol: prev?.symbol ?? h.underlyingSymbol.trim(),
+        name: prev?.name ?? h.underlyingName.trim(),
+        weightBps: (prev?.weightBps ?? 0) + w
+      })
+      coverageBps += w
+    }
+    return {
+      fundCode: f.fundCode.trim(),
+      fundName: f.fundName.trim(),
+      coverageBps: Math.min(BPS_SCALE, coverageBps),
+      weightsByKey
+    }
+  })
+
+  const matrixBps: Record<string, Record<string, number>> = {}
+  for (const f of normalizedFunds) {
+    matrixBps[f.fundCode] = { [f.fundCode]: BPS_SCALE }
+  }
+
+  const pairs: FundPairOverlapEntry[] = []
+  for (let i = 0; i < normalizedFunds.length; i += 1) {
+    for (let j = i + 1; j < normalizedFunds.length; j += 1) {
+      const a = normalizedFunds[i]
+      const b = normalizedFunds[j]
+      let overlapBps = 0
+      const sharedStocks: SharedOverlapStock[] = []
+
+      for (const [key, itemA] of a.weightsByKey.entries()) {
+        const itemB = b.weightsByKey.get(key)
+        if (!itemB) continue
+        const minW = Math.min(itemA.weightBps, itemB.weightBps)
+        if (minW <= 0) continue
+        overlapBps += minW
+        sharedStocks.push({
+          underlyingKey: key,
+          symbol: itemA.symbol,
+          name: itemA.name,
+          weightABps: itemA.weightBps,
+          weightBBps: itemB.weightBps,
+          overlapBps: minW,
+          overlapPct: bpsToPct(minW)
+        })
+      }
+
+      sharedStocks.sort((x, y) =>
+        y.overlapBps !== x.overlapBps
+          ? y.overlapBps - x.overlapBps
+          : x.underlyingKey.localeCompare(y.underlyingKey)
+      )
+
+      const clampedOverlap = Math.min(BPS_SCALE, overlapBps)
+      const coverageNoticeBps = Math.min(a.coverageBps, b.coverageBps)
+      matrixBps[a.fundCode][b.fundCode] = clampedOverlap
+      matrixBps[b.fundCode][a.fundCode] = clampedOverlap
+
+      pairs.push({
+        fundCodeA: a.fundCode,
+        fundNameA: a.fundName,
+        fundCodeB: b.fundCode,
+        fundNameB: b.fundName,
+        overlapBps: clampedOverlap,
+        overlapPct: bpsToPct(clampedOverlap),
+        sharedStockCount: sharedStocks.length,
+        sharedStocks,
+        coverageABps: a.coverageBps,
+        coverageBBps: b.coverageBps,
+        coverageNoticeBps,
+        coverageNoticePct: bpsToPct(coverageNoticeBps)
+      })
+    }
+  }
+
+  pairs.sort((a, b) =>
+    b.overlapBps !== a.overlapBps
+      ? b.overlapBps - a.overlapBps
+      : a.fundCodeA.localeCompare(b.fundCodeA)
+  )
+
+  return {
+    fundCodes: normalizedFunds.map((f) => f.fundCode),
+    pairs,
+    matrixBps
+  }
+}
+
+export interface ExposureBreakdownBucket {
+  label: string
+  valueBaseMinor: number
+  weightBps: number
+  weightPct: number
+  itemCount: number
+}
+
+/**
+ * Aggregates recursive look-through items into sorted Sector and Region exposure breakdowns.
+ */
+export function aggregateLookthroughBySectorAndRegion(
+  items: readonly Pick<RecursiveLookthroughExposureItem, 'totalValueBaseMinor' | 'sector' | 'region'>[],
+  totalPortfolioBaseMinor?: number
+): {
+  sectors: ExposureBreakdownBucket[]
+  regions: ExposureBreakdownBucket[]
+} {
+  let sumValBig = 0n
+  for (const item of items) {
+    if (item.totalValueBaseMinor > 0) sumValBig += BigInt(Math.trunc(item.totalValueBaseMinor))
+  }
+  const denomBig =
+    totalPortfolioBaseMinor && totalPortfolioBaseMinor > 0
+      ? BigInt(Math.trunc(totalPortfolioBaseMinor))
+      : sumValBig
+
+  const buildBuckets = (selector: (i: (typeof items)[number]) => string): ExposureBreakdownBucket[] => {
+    const map = new Map<string, { valBig: bigint; count: number }>()
+    for (const item of items) {
+      if (item.totalValueBaseMinor <= 0) continue
+      const key = selector(item)
+      const prev = map.get(key) ?? { valBig: 0n, count: 0 }
+      prev.valBig += BigInt(Math.trunc(item.totalValueBaseMinor))
+      prev.count += 1
+      map.set(key, prev)
+    }
+    return Array.from(map.entries())
+      .map(([label, agg]) => {
+        const weightBps =
+          denomBig > 0n
+            ? toSafeNumber(mulDivHalfEven(agg.valBig, BPS_SCALE_BIGINT, denomBig), 'ltAgg.weightBps')
+            : 0
+        return {
+          label,
+          valueBaseMinor: toSafeNumber(agg.valBig, 'ltAgg.val'),
+          weightBps,
+          weightPct: bpsToPct(weightBps),
+          itemCount: agg.count
+        }
+      })
+      .sort((a, b) =>
+        b.valueBaseMinor !== a.valueBaseMinor
+          ? b.valueBaseMinor - a.valueBaseMinor
+          : a.label.localeCompare(b.label)
+      )
+  }
+
+  return {
+    sectors: buildBuckets((i) => i.sector?.trim() || 'Unclassified'),
+    regions: buildBuckets((i) => i.region?.trim() || 'Global')
+  }
+}

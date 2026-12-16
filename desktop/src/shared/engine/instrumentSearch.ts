@@ -2,7 +2,9 @@
 // and curated multi-market ticker/alias ranking engine (v0.10.0).
 // Zero Electron, DOM, SQLite, or external npm dependencies.
 
-import type { Market } from '../types/domain'
+import type { AssetClass, CurrencyCode, Market } from '../types/domain'
+import { normalizeInstrumentIdentity } from './instrumentIdentity'
+import { toPinyinFull, toPinyinInitials } from './pinyinSearch'
 
 // Canonical ICU zh-Hans-CN Pinyin initial anchor characters for letters A..Z (excluding I, U, V).
 const PINYIN_ANCHORS = '阿八嚓哒妸发旮哈讥咔垃妈拿噢妑七呥撒它哇夕丫匝'
@@ -376,4 +378,418 @@ export function scoreInstrumentMatch(
   }
 
   return 0
+}
+
+// ---------------------------------------------------------------------------
+// Wave C (A06 + C09): Multi-Market Seed Catalog, Full Pinyin / Initials Search,
+// Fund Discovery ("按方向找基金" / "按公司找基金"), and Local+Remote Merger
+// ---------------------------------------------------------------------------
+
+export interface CuratedInstrumentSeed {
+  symbol: string
+  name: string
+  englishName: string
+  market: Market
+  exchange: string
+  assetClass: AssetClass
+  currency: CurrencyCode
+  identityKey: string
+  pinyinFull: string
+  pinyinInitials: string
+  themes: readonly string[]
+  topHoldings: readonly string[]
+  aliases: readonly string[]
+}
+
+export interface MultiMarketSearchResult {
+  symbol: string
+  name: string
+  englishName?: string
+  market: Market
+  exchange: string
+  assetClass: AssetClass
+  currency: CurrencyCode
+  identityKey: string
+  score: number
+  source: 'local_holding' | 'curated_catalog' | 'remote_online'
+  themes: string[]
+  topHoldings: string[]
+}
+
+export interface LocalHoldingSearchInput {
+  symbol: string
+  name: string
+  market: Market
+  assetClass: AssetClass
+  currency: CurrencyCode
+  identityKey?: string
+}
+
+interface RawSeedEntry {
+  symbol: string
+  name: string
+  englishName: string
+  market: Market
+  assetClass: AssetClass
+  currency: CurrencyCode
+  themes?: readonly string[]
+  topHoldings?: readonly string[]
+  aliases?: readonly string[]
+}
+
+const RAW_MULTI_MARKET_SEEDS: readonly RawSeedEntry[] = [
+  // Mainland China A-Shares (SH / SZ / BJ 920xxx)
+  { symbol: '600519', name: '贵州茅台', englishName: 'Kweichow Moutai', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['china_core', 'consumer'], aliases: ['茅台', 'moutai', 'gzmt'] },
+  { symbol: '300750', name: '宁德时代', englishName: 'CATL', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['china_core', 'ev_battery'], aliases: ['宁德', 'catl', 'ndsd'] },
+  { symbol: '600036', name: '招商银行', englishName: 'China Merchants Bank', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['china_core', 'dividend'], aliases: ['招行', 'cmb', 'zsyh'] },
+  { symbol: '601318', name: '中国平安', englishName: 'Ping An Insurance', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['china_core', 'dividend'], aliases: ['平安', 'pingan', 'zgpa'] },
+  { symbol: '600900', name: '长江电力', englishName: 'China Yangtze Power', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['dividend', 'china_core'], aliases: ['长电', 'cjdl'] },
+  { symbol: '002594', name: '比亚迪', englishName: 'BYD Company', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['china_core', 'ev_battery'], aliases: ['byd'] },
+  { symbol: '000858', name: '五粮液', englishName: 'Wuliangye Yibin', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['china_core', 'consumer'], aliases: ['wly'] },
+  { symbol: '601398', name: '工商银行', englishName: 'ICBC', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['dividend'], aliases: ['工行', 'icbc', 'gsyh'] },
+  { symbol: '601939', name: '建设银行', englishName: 'China Construction Bank', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['dividend'], aliases: ['建行', 'ccb', 'jsyh'] },
+  { symbol: '601899', name: '紫金矿业', englishName: 'Zijin Mining', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['gold', 'china_core'], aliases: ['紫金', 'zjky'] },
+  { symbol: '000333', name: '美的集团', englishName: 'Midea Group', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['china_core', 'dividend'], aliases: ['美的', 'midea', 'mdjt'] },
+  { symbol: '688981', name: '中芯国际', englishName: 'SMIC', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['semiconductor', 'tech'], aliases: ['smic', 'zxgj'] },
+  { symbol: '920001', name: '北交所示例龙头', englishName: 'BSE Pioneer Tech', market: 'CN_A', assetClass: 'equity_cn', currency: 'CNY', themes: ['bse', 'china_core'], aliases: ['北交所', 'bse', '920'] },
+
+  // Hong Kong Megacaps & ETFs
+  { symbol: '00700', name: '腾讯控股', englishName: 'Tencent Holdings', market: 'HK', assetClass: 'equity_hk', currency: 'HKD', themes: ['china_tech', 'tech'], aliases: ['腾讯', 'tencent', 'txkg'] },
+  { symbol: '09988', name: '阿里巴巴-W', englishName: 'Alibaba Group', market: 'HK', assetClass: 'equity_hk', currency: 'HKD', themes: ['china_tech', 'tech'], aliases: ['阿里', 'alibaba', 'baba', 'albb'] },
+  { symbol: '03690', name: '美团-W', englishName: 'Meituan', market: 'HK', assetClass: 'equity_hk', currency: 'HKD', themes: ['china_tech'], aliases: ['美团', 'meituan', 'mt'] },
+  { symbol: '01810', name: '小米集团-W', englishName: 'Xiaomi Corp', market: 'HK', assetClass: 'equity_hk', currency: 'HKD', themes: ['china_tech', 'tech'], aliases: ['小米', 'xiaomi', 'xmjt'] },
+  { symbol: '00883', name: '中国海洋石油', englishName: 'CNOOC', market: 'HK', assetClass: 'equity_hk', currency: 'HKD', themes: ['dividend'], aliases: ['中海油', 'cnooc', 'zhy'] },
+  { symbol: '00941', name: '中国移动', englishName: 'China Mobile', market: 'HK', assetClass: 'equity_hk', currency: 'HKD', themes: ['dividend'], aliases: ['中移动', 'zgyd'] },
+  { symbol: '02800', name: '盈富基金', englishName: 'Tracker Fund of Hong Kong', market: 'HK', assetClass: 'etf', currency: 'HKD', themes: ['hk_core'], topHoldings: ['00700', '09988', '00005', '01299', '03690'], aliases: ['恒生etf', 'yfj'] },
+  { symbol: '03033', name: '南方恒生科技', englishName: 'CSOP Hang Seng Tech ETF', market: 'HK', assetClass: 'etf', currency: 'HKD', themes: ['china_tech', 'tech'], topHoldings: ['00700', '09988', '03690', '01810', '09618'], aliases: ['恒生科技etf', 'hstech'] },
+
+  // US Megacaps & Core ETFs
+  { symbol: 'NVDA', name: '英伟达', englishName: 'NVIDIA Corp', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'semiconductor', 'nasdaq100', 'sp500'], aliases: ['nvidia', 'ywd'] },
+  { symbol: 'AAPL', name: '苹果', englishName: 'Apple Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'nasdaq100', 'sp500'], aliases: ['apple', 'pg'] },
+  { symbol: 'MSFT', name: '微软', englishName: 'Microsoft Corp', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['microsoft', 'wr'] },
+  { symbol: 'AMZN', name: '亚马逊', englishName: 'Amazon.com Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'nasdaq100', 'sp500'], aliases: ['amazon', 'ymx'] },
+  { symbol: 'GOOGL', name: '谷歌', englishName: 'Alphabet Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['google', 'alphabet', 'gg'] },
+  { symbol: 'META', name: 'Meta平台', englishName: 'Meta Platforms', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['meta', 'facebook'] },
+  { symbol: 'TSLA', name: '特斯拉', englishName: 'Tesla Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ev_battery', 'nasdaq100', 'sp500'], aliases: ['tesla', 'tsl'] },
+  { symbol: 'AVGO', name: '博通', englishName: 'Broadcom Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'semiconductor', 'ai', 'nasdaq100', 'sp500'], aliases: ['broadcom', 'bt'] },
+  { symbol: 'TSM', name: '台积电', englishName: 'TSMC', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['semiconductor', 'ai', 'global'], aliases: ['tsmc', 'tjd'] },
+  { symbol: 'BRK.B', name: '伯克希尔-B', englishName: 'Berkshire Hathaway B', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['sp500', 'global'], aliases: ['berkshire', 'bkxe'] },
+  { symbol: 'QQQ', name: '纳斯达克100 ETF', englishName: 'Invesco QQQ Trust', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['nasdaq100', 'tech', 'ai'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'AVGO', 'META', 'GOOGL', 'TSLA'], aliases: ['纳指etf', 'nasdaq100'] },
+  { symbol: 'VOO', name: '标普500 ETF (Vanguard)', englishName: 'Vanguard S&P 500 ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B', 'AVGO'], aliases: ['标普500', 'sp500'] },
+  { symbol: 'SPY', name: '标普500 ETF (SPDR)', englishName: 'SPDR S&P 500 ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B', 'AVGO'], aliases: ['标普etf', 'sp500'] },
+  { symbol: 'VT', name: '全球股市 ETF', englishName: 'Vanguard Total World Stock ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'TSM', '00700'], aliases: ['全球etf', 'world'] },
+  { symbol: 'SCHD', name: '美国高股息 ETF', englishName: 'Schwab US Dividend Equity ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['dividend', 'global'], topHoldings: ['AVGO', 'ABBV', 'HD', 'KO', 'PEP'], aliases: ['美股红利'] },
+  { symbol: 'SMH', name: '半导体 ETF', englishName: 'VanEck Semiconductor ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['semiconductor', 'tech', 'ai'], topHoldings: ['NVDA', 'TSM', 'AVGO', 'AMD', 'ASML'], aliases: ['芯片etf', 'semiconductor'] },
+  { symbol: 'GLD', name: 'SPDR 黄金 ETF', englishName: 'SPDR Gold Shares', market: 'US', assetClass: 'gold', currency: 'USD', themes: ['gold'], aliases: ['黄金etf', 'gold'] },
+  { symbol: 'TLT', name: '美国20年期国债 ETF', englishName: 'iShares 20+ Year Treasury Bond ETF', market: 'US', assetClass: 'fixed_income', currency: 'USD', themes: ['bonds'], aliases: ['美债etf'] },
+
+  // JP & KR Benchmarks / Megacaps
+  { symbol: '1321', name: '日经225 ETF', englishName: 'NEXT FUNDS Nikkei 225 ETF', market: 'JP', assetClass: 'etf', currency: 'JPY', themes: ['global', 'japan'], topHoldings: ['9983', '8035', '9984', '6857'], aliases: ['日经225', 'nikkei', 'rj225'] },
+  { symbol: '7203', name: '丰田汽车', englishName: 'Toyota Motor', market: 'JP', assetClass: 'equity_global', currency: 'JPY', themes: ['japan', 'global'], aliases: ['toyota', 'ftqc'] },
+  { symbol: '005930', name: '三星电子', englishName: 'Samsung Electronics', market: 'KR', assetClass: 'equity_global', currency: 'KRW', themes: ['semiconductor', 'korea', 'global'], aliases: ['samsung', 'sxdz'] },
+  { symbol: '069500', name: 'KODEX 200 ETF', englishName: 'KODEX 200', market: 'KR', assetClass: 'etf', currency: 'KRW', themes: ['korea', 'global'], topHoldings: ['005930', '000660'], aliases: ['韩国200', 'kospi200'] },
+
+  // CN Exchange ETFs
+  { symbol: '510300', name: '华泰柏瑞沪深300ETF', englishName: 'CSI 300 ETF', market: 'CN_ETF', assetClass: 'etf', currency: 'CNY', themes: ['china_core'], topHoldings: ['600519', '300750', '601318', '600036', '600900', '000333'], aliases: ['沪深300', 'hs300'] },
+  { symbol: '510880', name: '华泰柏瑞红利ETF', englishName: 'SSE Dividend ETF', market: 'CN_ETF', assetClass: 'etf', currency: 'CNY', themes: ['dividend', 'china_core'], topHoldings: ['601398', '601939', '600900', '601088'], aliases: ['红利etf', 'hletf'] },
+  { symbol: '513100', name: '国泰纳斯达克100ETF', englishName: 'Guotai Nasdaq 100 ETF', market: 'CN_ETF', assetClass: 'etf', currency: 'CNY', themes: ['nasdaq100', 'tech', 'ai', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'AVGO', 'META', 'GOOGL', 'TSLA'], aliases: ['纳指etf', 'nzetf'] },
+  { symbol: '513500', name: '博时标普500ETF', englishName: 'Bosera S&P 500 ETF', market: 'CN_ETF', assetClass: 'etf', currency: 'CNY', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B'], aliases: ['标普500etf', 'bp500'] },
+  { symbol: '513050', name: '易方达中概互联ETF', englishName: 'China Internet ETF', market: 'CN_ETF', assetClass: 'etf', currency: 'CNY', themes: ['china_tech', 'tech'], topHoldings: ['00700', '09988', '03690', 'PDD', '01810'], aliases: ['中概互联', 'zghl'] },
+  { symbol: '518880', name: '华安黄金ETF', englishName: 'HuaAn Gold ETF', market: 'CN_ETF', assetClass: 'gold', currency: 'CNY', themes: ['gold'], aliases: ['黄金etf', 'hjetf'] },
+  { symbol: '588000', name: '华夏科创50ETF', englishName: 'STAR 50 ETF', market: 'CN_ETF', assetClass: 'etf', currency: 'CNY', themes: ['tech', 'semiconductor', 'china_core'], topHoldings: ['688981', '688041', '688008'], aliases: ['科创50', 'kc50'] },
+  { symbol: '512480', name: '国联安半导体ETF', englishName: 'CN Semiconductor ETF', market: 'CN_ETF', assetClass: 'etf', currency: 'CNY', themes: ['semiconductor', 'tech'], topHoldings: ['688981', '002371', '688041'], aliases: ['半导体etf', 'bdtetf'] },
+
+  // CN OTC & QDII Funds (tagged with themes & Top-10 holdings for "按方向找基金" / "按公司找基金")
+  { symbol: '270042', name: '广发纳斯达克100ETF联接A', englishName: 'GF Nasdaq 100 QDII A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['nasdaq100', 'tech', 'ai', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'AVGO', 'META', 'GOOGL', 'TSLA'], aliases: ['广发纳指', 'gfnz'] },
+  { symbol: '006479', name: '广发纳斯达克100ETF联接C', englishName: 'GF Nasdaq 100 QDII C', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['nasdaq100', 'tech', 'ai', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'AVGO', 'META', 'GOOGL', 'TSLA'], aliases: ['广发纳指c'] },
+  { symbol: '050025', name: '博时标普500ETF联接A', englishName: 'Bosera S&P 500 QDII A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B'], aliases: ['博时标普', 'bsbp'] },
+  { symbol: '000071', name: '华夏恒生ETF联接A', englishName: 'ChinaAMC Hang Seng QDII A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['hk_core', 'china_tech'], topHoldings: ['00700', '09988', '03690', '01299', '00005'], aliases: ['华夏恒生', 'hxhs'] },
+  { symbol: '013402', name: '华夏恒生科技ETF联接A', englishName: 'ChinaAMC Hang Seng Tech QDII A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['china_tech', 'tech'], topHoldings: ['00700', '09988', '03690', '01810', '09618'], aliases: ['恒科联接', 'hklj'] },
+  { symbol: '000614', name: '华安德国(DAX)联接A', englishName: 'HuaAn Germany DAX QDII A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['global', 'europe'], topHoldings: ['SAP', 'SIE', 'ALV'], aliases: ['德国dax', 'dgdax'] },
+  { symbol: '007280', name: '摩根日本精选股票(QDII)A', englishName: 'JPM Japan Select QDII A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['japan', 'global'], topHoldings: ['7203', '6758', '8035'], aliases: ['日本精选', 'rbjx'] },
+  { symbol: '001643', name: '汇丰晋信智造先锋A', englishName: 'HSBC Jintrust Smart Mfg A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['tech', 'ev_battery', 'china_core'], topHoldings: ['300750', '002594', '688981'], aliases: ['智造先锋', 'zzxf'] },
+  { symbol: '110011', name: '易方达中小盘混合', englishName: 'E Fund Quality Growth', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['china_core', 'consumer'], topHoldings: ['600519', '000858', '000333', '600036'], aliases: ['易方达优质', 'yfdzxp'] },
+  { symbol: '161725', name: '招商中证白酒指数A', englishName: 'CMS CSI Liquor Index A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['consumer', 'china_core'], topHoldings: ['600519', '000858', '000568', '600809'], aliases: ['白酒基金', 'zsbj'] },
+  { symbol: '000216', name: '华安黄金易ETF联接A', englishName: 'HuaAn Gold ETF Feeder A', market: 'CN_OTC_FUND', assetClass: 'gold', currency: 'CNY', themes: ['gold'], topHoldings: ['518880'], aliases: ['华安黄金', 'hahj'] },
+  { symbol: '007751', name: '易方达中证红利ETF联接A', englishName: 'E Fund CSI Dividend Feeder A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['dividend', 'china_core'], topHoldings: ['601398', '601939', '600900', '600036'], aliases: ['中证红利', 'zzhl'] },
+  { symbol: '003095', name: '中欧医疗健康混合A', englishName: 'ZhongOu Healthcare A', market: 'CN_OTC_FUND', assetClass: 'mutual_fund', currency: 'CNY', themes: ['healthcare', 'china_core'], topHoldings: ['603259', '300760', '600276'], aliases: ['中欧医疗', 'zoyl'] }
+]
+
+export const CURATED_MULTI_MARKET_SEED_CATALOG: readonly CuratedInstrumentSeed[] = RAW_MULTI_MARKET_SEEDS.map(
+  (entry) => {
+    const identity = normalizeInstrumentIdentity({
+      symbol: entry.symbol,
+      market: entry.market,
+      currency: entry.currency
+    })
+    const initialsCombined = new Set<string>([
+      toPinyinInitials(entry.name),
+      getChinesePinyinInitials(entry.name)
+    ])
+    const primaryInitials = Array.from(initialsCombined).filter(Boolean).join(' ')
+    return {
+      symbol: entry.symbol,
+      name: entry.name,
+      englishName: entry.englishName,
+      market: entry.market,
+      exchange: identity.exchange,
+      assetClass: entry.assetClass,
+      currency: entry.currency,
+      identityKey: identity.identityKey,
+      pinyinFull: toPinyinFull(entry.name),
+      pinyinInitials: primaryInitials,
+      themes: entry.themes ?? [],
+      topHoldings: entry.topHoldings ?? [],
+      aliases: entry.aliases ?? []
+    }
+  }
+)
+
+function scoreCatalogItem(query: string, item: CuratedInstrumentSeed): number {
+  const q = query.trim().toLowerCase()
+  if (!q) return 0
+  const qCompact = compactText(q)
+  const baseScore = scoreInstrumentMatch(query, {
+    symbol: item.symbol,
+    name: item.name,
+    market: item.market,
+    aliases: [item.englishName, ...item.aliases, ...item.themes]
+  })
+  let extraScore = 0
+  const pyFull = item.pinyinFull.toLowerCase()
+  const pyFullCompact = compactText(pyFull)
+  const pyInit = item.pinyinInitials.toLowerCase()
+  if (pyFull === q || (qCompact.length >= 2 && pyFullCompact === qCompact)) {
+    extraScore = Math.max(extraScore, 700)
+  } else if (pyFull.startsWith(q) || (qCompact.length >= 2 && pyFullCompact.startsWith(qCompact))) {
+    extraScore = Math.max(extraScore, 630)
+  } else if (qCompact.length >= 2 && pyFullCompact.includes(qCompact)) {
+    extraScore = Math.max(extraScore, 500)
+  }
+  if (qCompact.length >= 2 && pyInit.split(/\s+/).some((p) => p === qCompact)) {
+    extraScore = Math.max(extraScore, 650)
+  } else if (qCompact.length >= 2 && pyInit.split(/\s+/).some((p) => p.startsWith(qCompact))) {
+    extraScore = Math.max(extraScore, 580)
+  }
+  return Math.max(baseScore, extraScore)
+}
+
+/**
+ * Sub-50ms pure in-memory multi-market search matching symbol code, Chinese name, English name,
+ * full pinyin, pinyin initials, and aliases across local holdings + curated multi-market catalog.
+ */
+export function searchMultiMarketCatalog(
+  query: string,
+  options?: {
+    localHoldings?: readonly LocalHoldingSearchInput[]
+    markets?: readonly Market[]
+    limit?: number
+  }
+): MultiMarketSearchResult[] {
+  const trimmed = query.trim()
+  const limit = Math.max(1, Math.min(100, options?.limit ?? 20))
+  const marketFilter = options?.markets && options.markets.length > 0 ? new Set(options.markets) : null
+  const results = new Map<string, MultiMarketSearchResult>()
+
+  if (options?.localHoldings) {
+    for (const h of options.localHoldings) {
+      if (marketFilter && !marketFilter.has(h.market)) continue
+      const identity = normalizeInstrumentIdentity({
+        symbol: h.symbol,
+        market: h.market,
+        currency: h.currency
+      })
+      const idKey = h.identityKey ?? identity.identityKey
+      const seed: CuratedInstrumentSeed = {
+        symbol: h.symbol,
+        name: h.name,
+        englishName: h.name,
+        market: h.market,
+        exchange: identity.exchange,
+        assetClass: h.assetClass,
+        currency: h.currency,
+        identityKey: idKey,
+        pinyinFull: toPinyinFull(h.name),
+        pinyinInitials: `${toPinyinInitials(h.name)} ${getChinesePinyinInitials(h.name)}`.trim(),
+        themes: [],
+        topHoldings: [],
+        aliases: []
+      }
+      const score = trimmed ? scoreCatalogItem(trimmed, seed) : 500
+      if (score <= 0) continue
+      results.set(idKey, {
+        symbol: h.symbol,
+        name: h.name,
+        market: h.market,
+        exchange: identity.exchange,
+        assetClass: h.assetClass,
+        currency: h.currency,
+        identityKey: idKey,
+        score: score + 200, // Local holdings rank ahead of generic catalog matches
+        source: 'local_holding',
+        themes: [],
+        topHoldings: []
+      })
+    }
+  }
+
+  for (const seed of CURATED_MULTI_MARKET_SEED_CATALOG) {
+    if (marketFilter && !marketFilter.has(seed.market)) continue
+    const score = trimmed ? scoreCatalogItem(trimmed, seed) : 300
+    if (score <= 0) continue
+    const existing = results.get(seed.identityKey)
+    if (existing) {
+      existing.themes = [...seed.themes]
+      existing.topHoldings = [...seed.topHoldings]
+      existing.englishName = seed.englishName
+      existing.score = Math.max(existing.score, score + 200)
+    } else {
+      results.set(seed.identityKey, {
+        symbol: seed.symbol,
+        name: seed.name,
+        englishName: seed.englishName,
+        market: seed.market,
+        exchange: seed.exchange,
+        assetClass: seed.assetClass,
+        currency: seed.currency,
+        identityKey: seed.identityKey,
+        score,
+        source: 'curated_catalog',
+        themes: [...seed.themes],
+        topHoldings: [...seed.topHoldings]
+      })
+    }
+  }
+
+  return Array.from(results.values())
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.symbol.localeCompare(b.symbol)))
+    .slice(0, limit)
+}
+
+const THEME_SYNONYMS: Readonly<Record<string, readonly string[]>> = {
+  nasdaq100: ['nasdaq100', 'nasdaq', '纳指', '纳斯达克', '纳斯达克100'],
+  sp500: ['sp500', 's&p500', '标普', '标普500'],
+  tech: ['tech', 'ai', '科技', '人工智能'],
+  semiconductor: ['semiconductor', 'chip', '半导体', '芯片'],
+  china_tech: ['china_tech', '中概', '中概互联', '恒生科技', '港股科技'],
+  dividend: ['dividend', '红利', '高股息'],
+  gold: ['gold', '黄金'],
+  global: ['global', '全球', '海外', 'qdii'],
+  china_core: ['china_core', '沪深300', 'a股', '核心资产'],
+  healthcare: ['healthcare', '医疗', '医药'],
+  consumer: ['consumer', '消费', '白酒'],
+  japan: ['japan', '日本', '日经'],
+  korea: ['korea', '韩国']
+}
+
+function isFundOrEtfSeed(seed: CuratedInstrumentSeed): boolean {
+  return (
+    seed.assetClass === 'etf' ||
+    seed.assetClass === 'mutual_fund' ||
+    seed.market === 'CN_ETF' ||
+    seed.market === 'CN_OTC_FUND' ||
+    seed.assetClass === 'gold'
+  )
+}
+
+/**
+ * Fund Discovery: "按方向找基金" — returns matching ETFs, CN OTC funds, and QDII funds for a theme/direction.
+ */
+export function findFundsByTheme(
+  themeQuery: string,
+  extraCatalog?: readonly CuratedInstrumentSeed[]
+): CuratedInstrumentSeed[] {
+  const q = themeQuery.trim().toLowerCase()
+  const pool = extraCatalog
+    ? [...CURATED_MULTI_MARKET_SEED_CATALOG, ...extraCatalog]
+    : CURATED_MULTI_MARKET_SEED_CATALOG
+  const funds = pool.filter(isFundOrEtfSeed)
+  if (!q || q === 'all' || q === '全部') return [...funds]
+
+  const matchedCanonicalThemes = new Set<string>([q])
+  for (const [canonical, aliases] of Object.entries(THEME_SYNONYMS)) {
+    if (canonical === q || aliases.some((a) => a.includes(q) || q.includes(a))) {
+      matchedCanonicalThemes.add(canonical)
+    }
+  }
+
+  return funds.filter((f) =>
+    f.themes.some((t) => matchedCanonicalThemes.has(t.toLowerCase()) || t.toLowerCase().includes(q))
+  )
+}
+
+/**
+ * Fund Discovery: "按公司找基金" — finds all ETFs & mutual/QDII funds holding a given ticker or company name
+ * (e.g. `NVDA`, `英伟达`, `00700`, `腾讯`, `600519`, `茅台`).
+ */
+export function findFundsByHolding(
+  tickerOrCompanyQuery: string,
+  extraCatalog?: readonly CuratedInstrumentSeed[]
+): CuratedInstrumentSeed[] {
+  const q = tickerOrCompanyQuery.trim()
+  if (!q) return []
+  const pool = extraCatalog
+    ? [...CURATED_MULTI_MARKET_SEED_CATALOG, ...extraCatalog]
+    : CURATED_MULTI_MARKET_SEED_CATALOG
+
+  // Resolve company name / pinyin query to candidate canonical ticker(s) first
+  const targetSymbols = new Set<string>([q.toUpperCase(), normalizeSymbolBase(q).toUpperCase()])
+  for (const item of pool) {
+    if (!isFundOrEtfSeed(item) && scoreCatalogItem(q, item) >= 350) {
+      targetSymbols.add(item.symbol.toUpperCase())
+      targetSymbols.add(normalizeSymbolBase(item.symbol).toUpperCase())
+    }
+  }
+
+  return pool.filter((seed) => {
+    if (!isFundOrEtfSeed(seed) || seed.topHoldings.length === 0) return false
+    return seed.topHoldings.some((h) => {
+      const normH = normalizeSymbolBase(h).toUpperCase()
+      return targetSymbols.has(h.toUpperCase()) || targetSymbols.has(normH)
+    })
+  })
+}
+
+/**
+ * Merges local search results (holdings + curated catalog) with remote online autocomplete results,
+ * deduplicating by canonical `identityKey` (or `market:symbol`) while preserving local priority.
+ */
+export function mergeLocalAndRemoteSearchResults(
+  localResults: readonly MultiMarketSearchResult[],
+  remoteResults: readonly MultiMarketSearchResult[],
+  limit = 25
+): MultiMarketSearchResult[] {
+  const byKey = new Map<string, MultiMarketSearchResult>()
+  const keyFor = (item: MultiMarketSearchResult): string =>
+    item.identityKey || `${item.market}:${item.symbol.trim().toUpperCase()}`
+
+  for (const loc of localResults) {
+    byKey.set(keyFor(loc), { ...loc })
+  }
+  for (const rem of remoteResults) {
+    const key = keyFor(rem)
+    const existing = byKey.get(key)
+    if (existing) {
+      existing.score = Math.max(existing.score, rem.score)
+      if (!existing.englishName && rem.englishName) existing.englishName = rem.englishName
+      if (existing.themes.length === 0 && rem.themes.length > 0) existing.themes = [...rem.themes]
+      if (existing.topHoldings.length === 0 && rem.topHoldings.length > 0) {
+        existing.topHoldings = [...rem.topHoldings]
+      }
+    } else {
+      byKey.set(key, { ...rem, source: 'remote_online' })
+    }
+  }
+
+  const sourceRank = (src: MultiMarketSearchResult['source']): number =>
+    src === 'local_holding' ? 3 : src === 'curated_catalog' ? 2 : 1
+
+  return Array.from(byKey.values())
+    .sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score
+      const sr = sourceRank(b.source) - sourceRank(a.source)
+      if (sr !== 0) return sr
+      return a.symbol.localeCompare(b.symbol)
+    })
+    .slice(0, Math.max(1, limit))
 }

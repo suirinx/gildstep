@@ -1,5 +1,6 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -21,7 +22,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -40,12 +41,15 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -57,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
@@ -64,6 +69,7 @@ import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
+import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.ThemeMode
@@ -73,11 +79,14 @@ import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedAccountType
+import io.github.suirinx.gildstep.ui.localizedThemePreset
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.viewmodel.OnboardingViewModel
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private val COMMON_TIMEZONES = listOf(
     "Asia/Shanghai",
@@ -89,6 +98,8 @@ private val COMMON_TIMEZONES = listOf(
     "UTC",
 )
 
+private val GSBACKUP_MAGIC = "GSBACKUP".toByteArray(Charsets.US_ASCII)
+
 @Composable
 fun OnboardingScreen(
     viewModel: OnboardingViewModel,
@@ -97,6 +108,7 @@ fun OnboardingScreen(
     onNavigateToQuickRecord: (eventType: String) -> Unit,
     onNavigateToImport: () -> Unit,
     onRestoredExisting: () -> Unit = {},
+    onSensitiveScreenChanged: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -106,6 +118,19 @@ fun OnboardingScreen(
     val effectiveLocale = if (isZh) AppLocale.ZH_CN else AppLocale.EN
 
     var restoreMessage by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingGsbackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var restorePassphrase by rememberSaveable { mutableStateOf("") }
+
+    // A03: Predictive / System back unwinds Onboarding Step 3 -> Step 2 -> Step 1!
+    BackHandler(enabled = state.step > 1) {
+        viewModel.goBackStep()
+    }
+
+    // A02: Enforce FLAG_SECURE strictly while entering backup decryption passphrase
+    DisposableEffect(pendingGsbackupBytes != null) {
+        onSensitiveScreenChanged(pendingGsbackupBytes != null)
+        onDispose { onSensitiveScreenChanged(false) }
+    }
 
     val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -113,31 +138,78 @@ fun OnboardingScreen(
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             restoreMessage = null
-            val tmpFile = File(context.cacheDir, "restore-onboard-${UUID.randomUUID()}.db")
             try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tmpFile.outputStream().use { output -> input.copyTo(output) }
-                } ?: error("Cannot read selected file")
-                recoveryGuard.restoreFromVerifiedStagingFile(tmpFile)
-                onRestoredExisting()
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Cannot read selected file")
+                }
+                if (bytes.size >= GSBACKUP_MAGIC.size &&
+                    bytes.copyOfRange(0, GSBACKUP_MAGIC.size).contentEquals(GSBACKUP_MAGIC)
+                ) {
+                    // P0-18 / A22: Passphrase-encrypted portable `.gsbackup` archive
+                    pendingGsbackupBytes = bytes
+                    restorePassphrase = ""
+                } else {
+                    val tmpFile = File(context.cacheDir, "restore-onboard-${UUID.randomUUID()}.db")
+                    try {
+                        withContext(Dispatchers.IO) {
+                            tmpFile.writeBytes(bytes)
+                        }
+                        recoveryGuard.restoreFromVerifiedStagingFile(tmpFile)
+                        onRestoredExisting()
+                    } finally {
+                        tmpFile.delete()
+                    }
+                }
             } catch (e: Exception) {
                 restoreMessage = e.message ?: if (isZh) "备份文件校验失败" else "Backup file verification failed"
-            } finally {
-                tmpFile.delete()
             }
         }
     }
 
-    Surface(
+    Scaffold(
         modifier = Modifier
             .fillMaxSize()
             .testTag("screen_onboarding"),
-        color = colors.canvas,
-    ) {
+        containerColor = colors.canvas,
+        contentWindowInsets = WindowInsets.safeDrawing,
+        bottomBar = {
+            // B08: Sticky bottom CTA bar on Step 2 so "下一步" is ALWAYS visible even at fontScale = 1.5!
+            if (state.step == 2) {
+                Surface(
+                    color = colors.card,
+                    border = BorderStroke(1.dp, colors.border),
+                    shadowElevation = 4.dp,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 12.dp),
+                    ) {
+                        Button(
+                            onClick = { viewModel.savePreferencesAndAdvance() },
+                            enabled = !state.isBusy,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("btn_onboard_step2_next"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Text(text = stringResource(R.string.action_next), style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+        },
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(innerPadding)
                 .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 16.dp),
@@ -333,7 +405,7 @@ fun OnboardingScreen(
                         )
                     }
 
-                    SectionCard(title = if (isZh) "4. 外观主题" else "4. Theme") {
+                    SectionCard(title = if (isZh) "4. 外观与配色" else "4. Theme & Palette") {
                         SegmentedPillBar(
                             items = ThemeMode.entries,
                             selectedItem = state.themeMode,
@@ -345,6 +417,13 @@ fun OnboardingScreen(
                                     ThemeMode.SYSTEM -> if (isZh) "跟随系统" else "System"
                                 }
                             },
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        SegmentedPillBar(
+                            items = AppThemePreset.entries,
+                            selectedItem = state.themePreset,
+                            onSelect = { viewModel.setThemePreset(it) },
+                            labelProvider = { localizedThemePreset(it, isZh) },
                         )
                     }
 
@@ -359,22 +438,6 @@ fun OnboardingScreen(
                             onSelect = { viewModel.setValuationTimezone(it) },
                             labelProvider = { it },
                         )
-                    }
-
-                    Button(
-                        onClick = { viewModel.savePreferencesAndAdvance() },
-                        enabled = !state.isBusy,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 52.dp)
-                            .testTag("btn_onboard_step2_next"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.onAccent,
-                        ),
-                    ) {
-                        Text(text = stringResource(R.string.action_next), style = MaterialTheme.typography.labelLarge)
                     }
                 }
 
@@ -511,6 +574,52 @@ fun OnboardingScreen(
                 }
             }
         }
+    }
+
+    // P0-18 / A22: Passphrase Dialog for `.gsbackup` decryption
+    pendingGsbackupBytes?.let { archiveBytes ->
+        AlertDialog(
+            onDismissRequest = { pendingGsbackupBytes = null },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "解密便携加密备份 (.gsbackup)" else "Decrypt Portable Backup (.gsbackup)", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isZh) "请输入导出该备份时设置的恢复口令。" else "Enter the recovery passphrase used when exporting this backup.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    OutlinedTextField(
+                        value = restorePassphrase,
+                        onValueChange = { restorePassphrase = it },
+                        label = { Text(if (isZh) "恢复口令" else "Passphrase") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pwd = restorePassphrase
+                        pendingGsbackupBytes = null
+                        restorePassphrase = ""
+                        viewModel.restoreFromGsbackupBytes(archiveBytes, pwd, onRestoredExisting)
+                    },
+                    enabled = restorePassphrase.isNotEmpty() && !state.isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "解密并恢复" else "Decrypt & Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingGsbackupBytes = null }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
     }
 }
 

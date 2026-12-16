@@ -33,6 +33,9 @@ class PreferencesRepository(
     private val _preferences = MutableStateFlow(defaultPreferences())
     val preferences: StateFlow<UserPreferences> = _preferences.asStateFlow()
 
+    private val _preferencesRevision = MutableStateFlow(0L)
+    val preferencesRevision: StateFlow<Long> = _preferencesRevision.asStateFlow()
+
     suspend fun load(): UserPreferences = withContext(Dispatchers.IO) {
         if (recoveryGuard.isWriteBlocked) {
             return@withContext _preferences.value
@@ -54,6 +57,7 @@ class PreferencesRepository(
             loaded
         }
         _preferences.value = resolved
+        _preferencesRevision.value = _preferencesRevision.value + 1L
         resolved
     }
 
@@ -62,6 +66,7 @@ class PreferencesRepository(
         val next = transform(_preferences.value)
         saveInternal(next)
         _preferences.value = next
+        _preferencesRevision.value = _preferencesRevision.value + 1L
         next
     }
 
@@ -109,15 +114,22 @@ class PreferencesRepository(
     }
 
     private fun defaultPreferences(): UserPreferences {
-        val tz = runCatching { ZoneId.systemDefault().id }.getOrDefault("Asia/Shanghai")
+        val isZhSystem = java.util.Locale.getDefault().language.equals("zh", ignoreCase = true)
+        val tz = if (isZhSystem) {
+            "Asia/Shanghai"
+        } else {
+            runCatching { ZoneId.systemDefault().id }.getOrDefault("Asia/Shanghai")
+        }
         return UserPreferences(
-            locale = AppLocale.ZH_CN,
-            baseCurrency = "CNY",
-            colorConvention = ColorConvention.CN_RED_UP,
+            locale = if (isZhSystem) AppLocale.ZH_CN else AppLocale.EN,
+            baseCurrency = if (isZhSystem) "CNY" else "USD",
+            colorConvention = if (isZhSystem) ColorConvention.CN_RED_UP else ColorConvention.INTL_GREEN_UP,
             themeMode = ThemeMode.DARK,
             themePreset = AppThemePreset.K2_CHAMPAGNE,
             valuationTimezone = tz,
-            privacyDefaultMasked = true,
+            privacyDefaultMasked = false,
+            blockScreenshots = false,
+            blurRecentsPreview = false,
             biometricLockEnabled = false,
             pinLockEnabled = false,
             backgroundSyncEnabled = false,

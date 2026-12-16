@@ -18,12 +18,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +34,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,16 +51,28 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
+import io.github.suirinx.gildstep.model.AccountType
+import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
+import io.github.suirinx.gildstep.ui.components.QuoteFreshnessStrip
 import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
+import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedAccountType
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.HoldingsViewModel
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 
+private val HOLDINGS_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HoldingsScreen(
     viewModel: HoldingsViewModel,
@@ -66,149 +81,213 @@ fun HoldingsScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val isZh = isChineseLocale()
     var showTimeMachineDialog by rememberSaveable { mutableStateOf(false) }
     var dateInput by rememberSaveable { mutableStateOf(state.timeMachineDate ?: LocalDate.now().minusMonths(1).toString()) }
+    var showCreateAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var newAccName by rememberSaveable { mutableStateOf("") }
+    var newAccInst by rememberSaveable { mutableStateOf("") }
+    var newAccType by rememberSaveable { mutableStateOf(AccountType.BROKER) }
+    var newAccCurrency by rememberSaveable { mutableStateOf(state.baseCurrency) }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .testTag("screen_holdings"),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+    val lastRefreshFormatted = state.quoteCoordinatorState.lastRefreshAtUtc?.let { iso ->
+        runCatching {
+            Instant.parse(iso).atZone(ZoneId.systemDefault()).format(HOLDINGS_TIME_FMT)
+        }.getOrNull()
+    }
+
+    PullToRefreshBox(
+        isRefreshing = state.isRefreshingQuotes,
+        onRefresh = { viewModel.refreshLiveQuotes() },
+        modifier = Modifier.fillMaxSize(),
     ) {
-        // Time Machine Header Bar
-        item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = stringResource(R.string.holdings_title),
-                    style = MaterialTheme.typography.titleLarge,
-                    color = colors.inkPrimary,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.timeMachineDate != null) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("screen_holdings"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            // Header Bar: Title + Add Account + Time Machine
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(R.string.holdings_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = colors.inkPrimary,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         OutlinedButton(
-                            onClick = { viewModel.setTimeMachineDate(null) },
-                            modifier = Modifier.heightIn(min = 48.dp),
+                            onClick = { showCreateAccountDialog = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_holdings_add_account"),
                             shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
                             border = BorderStroke(1.dp, colors.accentBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                         ) {
-                            Text(stringResource(R.string.holdings_time_machine_live))
+                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(if (isZh) "账户" else "Account", maxLines = 1)
+                        }
+                        if (state.timeMachineDate != null) {
+                            OutlinedButton(
+                                onClick = { viewModel.setTimeMachineDate(null) },
+                                modifier = Modifier.heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp),
+                                border = BorderStroke(1.dp, colors.accentBorder),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                            ) {
+                                Text(stringResource(R.string.holdings_time_machine_live))
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { showTimeMachineDialog = true },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_time_machine"),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp),
+                            border = BorderStroke(1.dp, colors.borderStrong),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                        ) {
+                            Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(stringResource(R.string.holdings_time_machine), maxLines = 1)
                         }
                     }
-                    OutlinedButton(
-                        onClick = { showTimeMachineDialog = true },
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_time_machine"),
+                }
+            }
+
+            // A05: Multi-Account Filter Strip
+            if (state.accounts.isNotEmpty()) {
+                item {
+                    val accountOptions: List<String?> = listOf(null) + state.accounts.map { it.id }
+                    SegmentedPillBar(
+                        items = accountOptions,
+                        selectedItem = state.selectedAccountFilterId,
+                        onSelect = { viewModel.setAccountFilter(it) },
+                        labelProvider = { id ->
+                            if (id == null) {
+                                if (isZh) "全部账户 (${state.accounts.size})" else "All Accounts (${state.accounts.size})"
+                            } else {
+                                state.accounts.firstOrNull { it.id == id }?.name ?: id
+                            }
+                        },
+                    )
+                }
+            }
+
+            // A15/A16: Live Quote Freshness Strip
+            item {
+                QuoteFreshnessStrip(
+                    isRefreshing = state.isRefreshingQuotes,
+                    lastRefreshLabel = lastRefreshFormatted,
+                    pollingActive = state.quoteCoordinatorState.pollingActive,
+                    isZh = isZh,
+                    onRefreshClick = { viewModel.refreshLiveQuotes() },
+                )
+            }
+
+            state.timeMachineDate?.let { replayDate ->
+                item {
+                    Surface(
                         shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.borderStrong),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                        color = colors.accentSoft,
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Icon(Icons.Rounded.History, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(stringResource(R.string.holdings_time_machine))
+                        Text(
+                            text = stringResource(R.string.holdings_time_machine_active, replayDate),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = colors.accent,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        )
                     }
                 }
             }
-        }
 
-        state.timeMachineDate?.let { replayDate ->
-            item {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = colors.accentSoft,
-                    border = BorderStroke(1.dp, colors.accentBorder),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(
-                        text = stringResource(R.string.holdings_time_machine_active, replayDate),
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.accent,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    )
-                }
-            }
-        }
-
-        if (!state.isLoading && state.groups.isEmpty()) {
-            item {
-                SectionCard {
-                    Text(
-                        text = stringResource(R.string.holdings_empty),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkSecondary,
-                    )
-                }
-            }
-        }
-
-        items(state.groups, key = { it.assetClass }) { group ->
-            SectionCard(contentPadding = PaddingValues(0.dp)) {
-                // Collapsible Asset Class Header
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 54.dp)
-                        .clickable { viewModel.toggleGroupExpanded(group.assetClass) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        modifier = Modifier.weight(1f),
-                    ) {
-                        Icon(
-                            imageVector = if (group.expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = stringResource(R.string.cd_expand_group),
-                            tint = colors.inkSecondary,
-                        )
+            if (!state.isLoading && state.groups.isEmpty()) {
+                item {
+                    SectionCard {
                         Text(
-                            text = assetClassLabel(group.assetClass),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        StatusPill(
-                            text = "${group.holdings.size}",
+                            text = stringResource(R.string.holdings_empty),
+                            style = MaterialTheme.typography.bodyMedium,
                             color = colors.inkSecondary,
-                            backgroundColor = colors.elevated,
-                        )
-                    }
-                    if (group.subtotalBaseMinor == null) {
-                        Text(
-                            text = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "--",
-                            style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkMuted,
-                            maxLines = 1,
-                        )
-                    } else {
-                        MaskedAmountText(
-                            amountMinor = group.subtotalBaseMinor,
-                            currency = state.baseCurrency,
-                            privacyMasked = privacyMasked,
-                            style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.inkPrimary,
                         )
                     }
                 }
+            }
 
-                if (group.expanded) {
-                    group.holdings.forEach { holding ->
-                        HorizontalDivider(color = colors.border)
-                        HoldingCompactRow(
-                            holding = holding,
-                            baseCurrency = state.baseCurrency,
-                            privacyMasked = privacyMasked,
-                            onClick = { onSelectHolding(holding) },
-                        )
+            items(state.groups, key = { it.assetClass }) { group ->
+                SectionCard(contentPadding = PaddingValues(0.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 54.dp)
+                            .clickable { viewModel.toggleGroupExpanded(group.assetClass) }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(
+                                imageVector = if (group.expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = stringResource(R.string.cd_expand_group),
+                                tint = colors.inkSecondary,
+                            )
+                            Text(
+                                text = assetClassLabel(group.assetClass),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            StatusPill(
+                                text = "${group.holdings.size}",
+                                color = colors.inkSecondary,
+                                backgroundColor = colors.elevated,
+                            )
+                        }
+                        if (group.subtotalBaseMinor == null) {
+                            Text(
+                                text = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "--",
+                                style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkMuted,
+                                maxLines = 1,
+                            )
+                        } else {
+                            MaskedAmountText(
+                                amountMinor = group.subtotalBaseMinor,
+                                currency = state.baseCurrency,
+                                privacyMasked = privacyMasked,
+                                style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkPrimary,
+                                animated = false,
+                            )
+                        }
+                    }
+
+                    if (group.expanded) {
+                        group.holdings.forEach { holding ->
+                            HorizontalDivider(color = colors.border)
+                            HoldingCompactRow(
+                                holding = holding,
+                                baseCurrency = state.baseCurrency,
+                                privacyMasked = privacyMasked,
+                                onClick = { onSelectHolding(holding) },
+                            )
+                        }
                     }
                 }
             }
@@ -251,6 +330,73 @@ fun HoldingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showTimeMachineDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    // A05: Create Account Dialog directly from Holdings
+    if (showCreateAccountDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateAccountDialog = false },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "新建账户" else "Create Account", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(
+                        value = newAccName,
+                        onValueChange = { newAccName = it },
+                        label = { Text(if (isZh) "账户名称（如 招商证券/天天基金）" else "Account Name") },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
+                        value = newAccInst,
+                        onValueChange = { newAccInst = it },
+                        label = { Text(if (isZh) "所属机构（可选）" else "Institution (Optional)") },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    SegmentedPillBar(
+                        items = listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE, AccountType.CREDIT_CARD),
+                        selectedItem = newAccType,
+                        onSelect = { newAccType = it },
+                        labelProvider = { localizedAccountType(it, isZh) },
+                    )
+                    SegmentedPillBar(
+                        items = GildstepConstants.SUPPORTED_CURRENCIES.take(6),
+                        selectedItem = newAccCurrency,
+                        onSelect = { newAccCurrency = it },
+                        labelProvider = { it },
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (newAccName.isNotBlank()) {
+                            viewModel.createAccount(
+                                name = newAccName,
+                                institution = newAccInst,
+                                accountType = newAccType,
+                                currency = newAccCurrency,
+                            )
+                            newAccName = ""
+                            newAccInst = ""
+                            showCreateAccountDialog = false
+                        }
+                    },
+                    enabled = newAccName.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateAccountDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },
@@ -308,7 +454,7 @@ private fun HoldingCompactRow(
         Spacer(modifier = Modifier.width(10.dp))
         Column(horizontalAlignment = Alignment.End) {
             if (holding.missingFx && !holding.missingPrice) {
-                val isZh = io.github.suirinx.gildstep.ui.isChineseLocale()
+                val isZh = isChineseLocale()
                 StatusPill(
                     text = if (isZh) "缺少汇率" else "FX Pending",
                     color = colors.statusWarn,
@@ -327,6 +473,7 @@ private fun HoldingCompactRow(
                     privacyMasked = privacyMasked,
                     style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
                     color = colors.inkPrimary,
+                    animated = false,
                 )
                 Spacer(modifier = Modifier.height(3.dp))
                 PnlBadge(

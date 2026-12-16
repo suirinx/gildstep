@@ -124,12 +124,13 @@ class MarketQuoteService(
 
         for ((sourceName, fetcher) in steps) {
             if (!circuitBreaker.allowRequest(sourceName)) continue
+            var threwException = false
             val quote = try {
                 withTimeout(perRequestTimeoutMs) { fetcher() }
             } catch (e: MarketRedlineException) {
                 throw e
             } catch (_: Exception) {
-                circuitBreaker.recordFailure(sourceName)
+                threwException = true
                 null
             }
             if (quote != null) {
@@ -137,7 +138,9 @@ class MarketQuoteService(
                 persistQuoteIfConfirmed(quote)
                 return quote
             } else {
+                // Record failure strictly ONCE per attempt (eliminates double-counting!)
                 circuitBreaker.recordFailure(sourceName)
+                if (threwException) continue
             }
         }
         return null
@@ -192,7 +195,6 @@ class MarketQuoteService(
             val fx = try {
                 withTimeout(perRequestTimeoutMs) { fetcher() }
             } catch (_: Exception) {
-                circuitBreaker.recordFailure(sourceName)
                 null
             }
             if (fx != null) {

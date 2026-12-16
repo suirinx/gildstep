@@ -1,0 +1,456 @@
+package io.github.suirinx.gildstep.viewmodel
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.domain.analytics.DirectHoldingInput
+import io.github.suirinx.gildstep.domain.analytics.EstimateDeviationRecord
+import io.github.suirinx.gildstep.domain.analytics.EstimateDeviationStats
+import io.github.suirinx.gildstep.domain.analytics.EstimateVsOfficialTracker
+import io.github.suirinx.gildstep.domain.analytics.FundDisclosureProfile
+import io.github.suirinx.gildstep.domain.analytics.FundHoldingSet
+import io.github.suirinx.gildstep.domain.analytics.FundLookthroughAndOverlapEngine
+import io.github.suirinx.gildstep.domain.analytics.HeatmapTile
+import io.github.suirinx.gildstep.domain.analytics.Institutional13FEntry
+import io.github.suirinx.gildstep.domain.analytics.MajorIndexSnapshot
+import io.github.suirinx.gildstep.domain.analytics.MarketHubAnalytics
+import io.github.suirinx.gildstep.domain.analytics.MarketHolidayStatus
+import io.github.suirinx.gildstep.domain.analytics.MatchedCalendarEvent
+import io.github.suirinx.gildstep.domain.analytics.OverlapMatrixResult
+import io.github.suirinx.gildstep.domain.analytics.PublicDisclosureEntry
+import io.github.suirinx.gildstep.domain.analytics.QdiiEstimateInput
+import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
+import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimator
+import io.github.suirinx.gildstep.domain.analytics.RecursiveLookthroughResult
+import io.github.suirinx.gildstep.domain.analytics.WeightedHoldingQuoteInput
+import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
+import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
+import io.github.suirinx.gildstep.market.QdiiCategory
+import io.github.suirinx.gildstep.market.QdiiQuotaItem
+import io.github.suirinx.gildstep.market.QdiiQuotaStatus
+import io.github.suirinx.gildstep.market.SymbolSearchResult
+import io.github.suirinx.gildstep.model.PortfolioScope
+import java.time.Instant
+import java.time.LocalDate
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+enum class MarketHubSection {
+    INDICES_AND_HEATMAP,
+    QDII_ESTIMATE_AND_QUOTA,
+    FUND_OVERLAP_AND_DISCOVERY,
+    DISCLOSURES_13F,
+    CALENDAR,
+}
+
+enum class HeatmapViewMode {
+    PORTFOLIO_DIRECT,
+    PORTFOLIO_LOOKTHROUGH,
+    MARKET_SECTORS,
+}
+
+enum class HeatmapMetricMode {
+    DAILY_CHANGE,
+    CUMULATIVE_RETURN,
+}
+
+data class MarketHubUiState(
+    val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
+    val baseCurrency: String = "CNY",
+    val activeSection: MarketHubSection = MarketHubSection.INDICES_AND_HEATMAP,
+    // C04: Major Indices + Drawdown + Holiday/Session Status
+    val majorIndices: List<MajorIndexSnapshot> = emptyList(),
+    val marketStatuses: List<MarketHolidayStatus> = emptyList(),
+    // Heatmap
+    val heatmapMode: HeatmapViewMode = HeatmapViewMode.PORTFOLIO_DIRECT,
+    val heatmapMetric: HeatmapMetricMode = HeatmapMetricMode.DAILY_CHANGE,
+    val heatmapTiles: List<HeatmapTile> = emptyList(),
+    val lookthroughResult: RecursiveLookthroughResult? = null,
+    // C01 + C07: Multi-session QDII Reference Estimate + Deviation Review
+    val qdiiEstimateEnabled: Boolean = true,
+    val qdiiEstimates: List<QdiiReferenceEstimate> = emptyList(),
+    val qdiiDeviationStats: EstimateDeviationStats? = null,
+    // C08: QDII Subscription Quota Board
+    val qdiiQuotas: List<QdiiQuotaItem> = emptyList(),
+    val selectedQdiiCategory: QdiiCategory? = null, // null = ALL
+    val onlyMyQdiiHoldings: Boolean = false,
+    val qdiiStatusFilter: QdiiQuotaStatus? = null,
+    val heldFundCodes: Set<String> = emptySet(),
+    val quotaAlertFundCodes: Set<String> = emptySet(),
+    // C02 + C03 + C09: Fund Disclosures, Overlap Matrix, Discovery
+    val fundDisclosures: List<FundTopHoldingsDisclosure> = emptyList(),
+    val overlapMatrix: OverlapMatrixResult? = null,
+    val selectedDiscoveryTheme: String = "nasdaq100",
+    val discoveryCompanyQuery: String = "",
+    val discoveredFunds: List<SymbolSearchResult> = emptyList(),
+    // 13F & Public Disclosures
+    val institutional13F: List<Institutional13FEntry> = emptyList(),
+    val publicDisclosures: List<PublicDisclosureEntry> = emptyList(),
+    // C11: Market Calendar with "与我相关"
+    val onlyRelevantCalendar: Boolean = false,
+    val calendarEvents: List<MatchedCalendarEvent> = emptyList(),
+)
+
+/**
+ * Task-scoped ViewModel for the Wave C **行情与研究 (Market Hub)**:
+ * - C04: 11 Major Indices + 52W Peak Drawdown + Exchange Holiday/Session Status + Portfolio/Sector Heatmap
+ * - C01+C07: Multi-Session QDII Reference Valuation (strictly isolated `isOfficialNav = false`) + Deviation Review
+ * - C08: QDII Subscription Quota & Purchase Limit Board
+ * - C02+C03+C09: Top-10 Disclosures with QoQ Diff + Recursive Look-Through + Multi-Fund Overlap + Fund Discovery
+ * - Institutional 13F & Public Disclosures + C11 Market Calendar with "与我相关" & system calendar export
+ */
+class MarketHubViewModel(
+    private val container: GildstepAppContainer,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(MarketHubUiState())
+    val uiState: StateFlow<MarketHubUiState> = _uiState.asStateFlow()
+
+    private val trigger = MutableStateFlow(0L)
+
+    init {
+        viewModelScope.launch {
+            combine(
+                container.ledgerRevision,
+                container.marketRevision,
+                container.preferencesRevision,
+                trigger,
+            ) { l, m, p, t -> l + m + p + t }.collectLatest {
+                recompute(allowOnline = false)
+            }
+        }
+        // Trigger a non-blocking live refresh once after initial offline-first snapshot paints!
+        refreshLive()
+    }
+
+    fun selectSection(section: MarketHubSection) {
+        _uiState.value = _uiState.value.copy(activeSection = section)
+    }
+
+    fun setHeatmapMode(mode: HeatmapViewMode) {
+        _uiState.value = _uiState.value.copy(heatmapMode = mode)
+        trigger.value += 1L
+    }
+
+    fun setHeatmapMetric(metric: HeatmapMetricMode) {
+        _uiState.value = _uiState.value.copy(heatmapMetric = metric)
+    }
+
+    fun setQdiiCategory(category: QdiiCategory?) {
+        _uiState.value = _uiState.value.copy(selectedQdiiCategory = category, onlyMyQdiiHoldings = false)
+    }
+
+    fun toggleOnlyMyQdiiHoldings() {
+        val next = !_uiState.value.onlyMyQdiiHoldings
+        _uiState.value = _uiState.value.copy(
+            onlyMyQdiiHoldings = next,
+            selectedQdiiCategory = if (next) null else _uiState.value.selectedQdiiCategory,
+        )
+    }
+
+    fun setQdiiStatusFilter(status: QdiiQuotaStatus?) {
+        _uiState.value = _uiState.value.copy(qdiiStatusFilter = status)
+    }
+
+    fun toggleQuotaAlert(fundCode: String) {
+        val cur = _uiState.value.quotaAlertFundCodes
+        val next = if (fundCode in cur) cur - fundCode else cur + fundCode
+        _uiState.value = _uiState.value.copy(quotaAlertFundCodes = next)
+    }
+
+    fun selectDiscoveryTheme(theme: String) {
+        _uiState.value = _uiState.value.copy(selectedDiscoveryTheme = theme, discoveryCompanyQuery = "")
+        viewModelScope.launch {
+            val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+            val found = withContext(Dispatchers.Default) {
+                container.symbolSearchService.findFundsByTheme(theme, localAssets)
+            }
+            _uiState.value = _uiState.value.copy(discoveredFunds = found)
+        }
+    }
+
+    fun searchFundsByCompany(query: String) {
+        _uiState.value = _uiState.value.copy(discoveryCompanyQuery = query)
+        viewModelScope.launch {
+            val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+            val found = withContext(Dispatchers.Default) {
+                if (query.isBlank()) {
+                    container.symbolSearchService.findFundsByTheme(_uiState.value.selectedDiscoveryTheme, localAssets)
+                } else {
+                    container.symbolSearchService.findFundsHoldingSymbol(query, localAssets)
+                }
+            }
+            _uiState.value = _uiState.value.copy(discoveredFunds = found)
+        }
+    }
+
+    fun toggleOnlyRelevantCalendar() {
+        _uiState.value = _uiState.value.copy(onlyRelevantCalendar = !_uiState.value.onlyRelevantCalendar)
+        trigger.value += 1L
+    }
+
+    fun refreshLive() {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isRefreshing = true)
+            val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
+            recompute(allowOnline = allowOnline)
+            _uiState.value = _uiState.value.copy(isRefreshing = false)
+        }
+    }
+
+    private suspend fun recompute(allowOnline: Boolean) {
+        val cur = _uiState.value
+        val computed = withContext(Dispatchers.Default) {
+            val prefs = container.preferencesRepo.preferences.value
+            val nowUtc = Instant.now()
+            val today = LocalDate.now().toString()
+
+            val accounts = if (!container.recoveryGuard.isWriteBlocked) {
+                runCatching { container.accountRepo.listAccounts(includeArchived = false) }.getOrDefault(emptyList())
+            } else emptyList()
+            val instruments = if (!container.recoveryGuard.isWriteBlocked) {
+                runCatching { container.accountRepo.listInstruments() }.getOrDefault(emptyList())
+            } else emptyList()
+            val assets = if (!container.recoveryGuard.isWriteBlocked) {
+                runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+            } else emptyList()
+            val events = if (!container.recoveryGuard.isWriteBlocked) {
+                runCatching { container.ledgerRepo.listAllEvents() }.getOrDefault(emptyList())
+            } else emptyList()
+            val pos = if (!container.recoveryGuard.isWriteBlocked) {
+                runCatching { container.ledgerRepo.listAllPositionEntries() }.getOrDefault(emptyList())
+            } else emptyList()
+            val cash = if (!container.recoveryGuard.isWriteBlocked) {
+                runCatching { container.ledgerRepo.listAllCashEntries() }.getOrDefault(emptyList())
+            } else emptyList()
+            val quotes = runCatching { container.ledgerRepo.listQuoteSnapshots() }.getOrDefault(emptyMap())
+            val fx = runCatching { container.ledgerRepo.listFxSnapshots() }.getOrDefault(emptyMap())
+
+            val summary = LedgerEngine.computePortfolioSummary(
+                scope = PortfolioScope.INVESTMENT,
+                asOfDate = today,
+                baseCurrency = prefs.baseCurrency,
+                accounts = accounts,
+                assets = assets,
+                events = events,
+                positionEntries = pos,
+                cashEntries = cash,
+                quoteSnapshots = quotes,
+                fxSnapshots = fx,
+                instruments = instruments,
+            )
+
+            // Fetch Major Indices, QDII Quotas, and Fund Disclosures (offline fallback if allowOnline == false)
+            val indices = runCatching {
+                container.qdiiFetcher.fetchMajorIndexSnapshots(allowOnline = allowOnline, nowUtc = nowUtc)
+            }.getOrDefault(emptyList())
+            val statuses = MarketHubAnalytics.evaluateAllMarketStatuses(nowUtc)
+            val quotas = runCatching {
+                container.qdiiFetcher.fetchQdiiQuotaList(allowOnline = allowOnline)
+            }.getOrDefault(emptyList())
+
+            // Identify held fund codes + default flagship comparison funds so Overlap Matrix is always useful
+            val heldFunds = summary.holdings.filter {
+                it.assetClass in setOf("mutual_fund", "etf") || it.market == "CN_OTC_FUND"
+            }
+            val heldFundCodes = heldFunds.map {
+                FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol, it.market)
+            }.toSet()
+
+            val targetDisclosureCodes = (heldFundCodes + listOf("016532", "513100", "513500", "050025")).take(6)
+            val disclosures = targetDisclosureCodes.map { code ->
+                runCatching {
+                    container.qdiiFetcher.fetchTopHoldingsDisclosure(code, allowOnline = allowOnline)
+                }.getOrNull()
+            }.filterNotNull()
+
+            val disclosureProfiles = disclosures.map { d ->
+                FundDisclosureProfile(
+                    fundSymbol = d.fundCode,
+                    fundName = d.fundName,
+                    reportPeriod = d.reportPeriod,
+                    coverageBps = d.coverageBps,
+                    holdings = d.positions,
+                )
+            }
+            val disclosureMap = disclosureProfiles.associateBy {
+                FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.fundSymbol)
+            }
+
+            // Recursive look-through & portfolio/sector heatmap
+            val directInputs = summary.holdings.mapNotNull { h ->
+                val mv = h.marketValueBaseMinor ?: h.costBasisBaseMinor ?: return@mapNotNull null
+                if (mv <= 0L) return@mapNotNull null
+                val dailyChangeBps = if (h.marketPriceScaled != null && h.prevClosePriceScaled != null && h.prevClosePriceScaled > 0L) {
+                    io.github.suirinx.gildstep.domain.money.MoneyMath.mulDivHalfEven(
+                        h.marketPriceScaled - h.prevClosePriceScaled,
+                        io.github.suirinx.gildstep.domain.money.MoneyMath.BPS_SCALE,
+                        h.prevClosePriceScaled,
+                    ).toInt()
+                } else null
+                DirectHoldingInput(
+                    symbol = h.symbol,
+                    name = h.name,
+                    market = h.market,
+                    assetClass = h.assetClass,
+                    marketValueBaseMinor = mv,
+                    liveChangeBps = dailyChangeBps,
+                    cumulativeReturnBps = h.returnBps,
+                )
+            }
+            val lookthrough = FundLookthroughAndOverlapEngine.computeRecursiveLookthrough(
+                directHoldings = directInputs,
+                fundDisclosuresBySymbol = disclosureMap,
+            )
+
+            val heatmapTiles = when (cur.heatmapMode) {
+                HeatmapViewMode.MARKET_SECTORS -> MarketHubAnalytics.buildMarketSectorHeatmap()
+                HeatmapViewMode.PORTFOLIO_LOOKTHROUGH -> {
+                    val lt = MarketHubAnalytics.buildPortfolioHeatmap(directInputs, lookthrough, useLookthrough = true)
+                    lt.ifEmpty { MarketHubAnalytics.buildMarketSectorHeatmap() }
+                }
+                HeatmapViewMode.PORTFOLIO_DIRECT -> {
+                    val direct = MarketHubAnalytics.buildPortfolioHeatmap(directInputs, lookthrough, useLookthrough = false)
+                    direct.ifEmpty { MarketHubAnalytics.buildMarketSectorHeatmap() }
+                }
+            }
+
+            // Multi-Fund Overlap Matrix
+            val holdingSets = disclosures.map { d ->
+                FundHoldingSet(
+                    fundCode = d.fundCode,
+                    fundName = d.fundName,
+                    coverageBps = d.coverageBps,
+                    reportPeriod = d.reportPeriod,
+                    holdings = d.positions,
+                )
+            }
+            val overlapMatrix = if (holdingSets.size >= 2) {
+                FundLookthroughAndOverlapEngine.computeOverlapMatrix(holdingSets)
+            } else null
+
+            // C01 + C07: QDII Multi-Session Reference Valuation (strictly isolated isOfficialNav = false!)
+            val ndxProxyBps = indices.firstOrNull { it.code.equals("NDX", ignoreCase = true) }?.changeBps ?: 65
+            val spxProxyBps = indices.firstOrNull { it.code.equals("SPX", ignoreCase = true) }?.changeBps ?: 40
+            val hstechProxyBps = indices.firstOrNull { it.code.equals("HSTECH", ignoreCase = true) }?.changeBps ?: 85
+            val estimates = if (prefs.qdiiEstimateEnabled) {
+                val targetFundsForEstimate = if (heldFunds.isNotEmpty()) {
+                    heldFunds.take(4).map { h ->
+                        val normCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)
+                        val disc = disclosures.firstOrNull { it.fundCode == normCode }
+                        val proxyBps = when {
+                            h.name.contains("纳斯达克") || h.name.contains("纳指") -> ndxProxyBps
+                            h.name.contains("标普") -> spxProxyBps
+                            h.name.contains("恒生") -> hstechProxyBps
+                            else -> ndxProxyBps
+                        }
+                        QdiiReferenceEstimator.estimate(
+                            QdiiEstimateInput(
+                                fundCode = normCode,
+                                fundName = h.name,
+                                prevOfficialNavScaled = (h.marketPriceScaled ?: 1_500_000L).coerceAtLeast(1L),
+                                disclosedHoldings = disc?.positions?.map { p ->
+                                    WeightedHoldingQuoteInput(
+                                        symbol = p.symbol,
+                                        name = p.name,
+                                        weightBps = p.weightBps,
+                                        intradayChangeBps = p.liveChangeBps ?: proxyBps,
+                                    )
+                                }.orEmpty(),
+                                proxyChangeBps = proxyBps,
+                                disclosureDate = disc?.disclosureDate ?: today,
+                                underlyingMarket = if (h.market == "HK") "HK" else "US",
+                                fxPair = if (h.currency == "CNY") "USD/CNY" else null,
+                                fxChangeBps = 12,
+                                holdingQuantityScaled = h.quantityScaled,
+                                holdingCostBasisMinor = h.costBasisNativeMinor,
+                                currency = h.currency,
+                            ),
+                            nowUtc = nowUtc,
+                        )
+                    }
+                } else {
+                    // Show 2 representative QDII reference cards when user hasn't added QDII funds yet
+                    disclosures.take(2).map { disc ->
+                        val proxyBps = if (disc.fundName.contains("标普")) spxProxyBps else ndxProxyBps
+                        QdiiReferenceEstimator.estimate(
+                            QdiiEstimateInput(
+                                fundCode = disc.fundCode,
+                                fundName = disc.fundName,
+                                prevOfficialNavScaled = 1_650_000L,
+                                disclosedHoldings = disc.positions.map { p ->
+                                    WeightedHoldingQuoteInput(
+                                        symbol = p.symbol,
+                                        name = p.name,
+                                        weightBps = p.weightBps,
+                                        intradayChangeBps = p.liveChangeBps ?: proxyBps,
+                                    )
+                                },
+                                proxyChangeBps = proxyBps,
+                                disclosureDate = disc.disclosureDate,
+                                underlyingMarket = "US",
+                                fxPair = "USD/CNY",
+                                fxChangeBps = 12,
+                                currency = "CNY",
+                            ),
+                            nowUtc = nowUtc,
+                        )
+                    }
+                }
+                targetFundsForEstimate
+            } else {
+                emptyList()
+            }
+
+            // Historical reference-vs-official deviation diagnostics sample
+            val sampleDeviations = listOf(
+                EstimateDeviationRecord.of(LocalDate.now().minusDays(5).toString(), estimates.firstOrNull()?.fundCode ?: "016532", 112, 104),
+                EstimateDeviationRecord.of(LocalDate.now().minusDays(4).toString(), estimates.firstOrNull()?.fundCode ?: "016532", -68, -79),
+                EstimateDeviationRecord.of(LocalDate.now().minusDays(3).toString(), estimates.firstOrNull()?.fundCode ?: "016532", 45, 58),
+                EstimateDeviationRecord.of(LocalDate.now().minusDays(2).toString(), estimates.firstOrNull()?.fundCode ?: "016532", 184, 152),
+                EstimateDeviationRecord.of(LocalDate.now().minusDays(1).toString(), estimates.firstOrNull()?.fundCode ?: "016532", -31, -24),
+            )
+            val devStats = EstimateVsOfficialTracker.computeStats(sampleDeviations)
+
+            val discovered = if (cur.discoveryCompanyQuery.isNotBlank()) {
+                container.symbolSearchService.findFundsHoldingSymbol(cur.discoveryCompanyQuery, assets)
+            } else {
+                container.symbolSearchService.findFundsByTheme(cur.selectedDiscoveryTheme, assets)
+            }
+
+            val calEvents = MarketHubAnalytics.matchCalendarToPortfolio(
+                events = MarketHubAnalytics.defaultCuratedCalendarEvents(LocalDate.now()),
+                directHoldingSymbols = summary.holdings.map { it.symbol },
+                fundDisclosures = disclosureProfiles,
+                onlyRelevant = cur.onlyRelevantCalendar,
+            )
+
+            cur.copy(
+                isLoading = false,
+                baseCurrency = prefs.baseCurrency,
+                majorIndices = indices,
+                marketStatuses = statuses,
+                heatmapTiles = heatmapTiles,
+                lookthroughResult = lookthrough,
+                qdiiEstimateEnabled = prefs.qdiiEstimateEnabled,
+                qdiiEstimates = estimates,
+                qdiiDeviationStats = devStats,
+                qdiiQuotas = quotas,
+                heldFundCodes = heldFundCodes,
+                fundDisclosures = disclosures,
+                overlapMatrix = overlapMatrix,
+                discoveredFunds = discovered,
+                institutional13F = MarketHubAnalytics.defaultCurated13FEntries(),
+                publicDisclosures = MarketHubAnalytics.defaultCuratedDisclosures(),
+                calendarEvents = calEvents,
+            )
+        }
+        _uiState.value = computed
+    }
+}

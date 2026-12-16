@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
 import io.github.suirinx.gildstep.model.GildstepConstants
+import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -266,6 +267,51 @@ class CorruptionRecoveryGuard(
 
         inspectAtStartupBlocking()
     }
+
+    /**
+     * P0-18: Decrypts a passphrase-protected portable `.gsbackup` archive into an isolated temp SQLite file,
+     * verifies `SQLite format 3\0` + `PRAGMA integrity_check` + `PRAGMA foreign_key_check`,
+     * quarantines existing files, and atomically restores it.
+     */
+    suspend fun restoreFromGsbackupBytes(
+        archiveBytes: ByteArray,
+        passphrase: String,
+    ): VaultBootState = withContext(Dispatchers.IO) {
+        require(passphrase.isNotEmpty()) { "Passphrase is required to decrypt a .gsbackup archive." }
+        val decoded = SyncCrypto.decodeGsbackupArchive(archiveBytes, passphrase)
+        if (!cacheDir.exists()) cacheDir.mkdirs()
+        val stagedFile = File(cacheDir, "gsb-restore-${UUID.randomUUID().toString().take(8)}.db")
+        try {
+            FileOutputStream(stagedFile).use { fos ->
+                fos.write(decoded.plaintext)
+                fos.flush()
+                fos.fd.sync()
+            }
+            restoreFromVerifiedStagingFile(stagedFile)
+        } finally {
+            decoded.plaintext.fill(0)
+            stagedFile.delete()
+        }
+    }
+
+    /**
+     * P0-18: Creates a portable passphrase-encrypted `.gsbackup` archive (`scrypt + HKDF + AES-256-GCM`)
+     * distinct from local `.sqlite.bak` snapshots.
+     */
+    suspend fun createPassphraseEncryptedGsbackup(
+        dbHelper: GildstepLedgerDbHelper,
+        passphrase: String,
+    ): LocalBackupReceipt = createAutomaticLocalBackup(
+        dbHelper = dbHelper,
+        trigger = AutoBackupTrigger.DAILY,
+        encryptTransform = { rawSqliteBytes ->
+            SyncCrypto.encodeGsbackupArchive(
+                plaintextBytes = rawSqliteBytes,
+                passphrase = passphrase,
+                compression = "gzip",
+            ).frame
+        },
+    )
 
     /**
      * Explicitly archives corrupted files into quarantine and resets the active DB slot ONLY after

@@ -105,8 +105,13 @@ fun AssetDetailScreen(
                 title = {
                     Column {
                         Text(holding.name, style = MaterialTheme.typography.titleMedium)
+                        val subtitleParts = listOfNotNull(
+                            holding.symbol,
+                            detail.accountName.takeIf { it.isNotBlank() },
+                            holding.currency,
+                        ).joinToString(" · ")
                         Text(
-                            text = "${holding.symbol} · ${holding.market} · ${holding.currency}",
+                            text = subtitleParts,
                             style = GildstepType.tabularLabel,
                             color = colors.inkMuted,
                         )
@@ -192,6 +197,18 @@ fun AssetDetailScreen(
                         ) {
                             Text(localizedEventType("DIVIDEND", isZh))
                         }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { onQuickAction("CALIBRATE_SHARES") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        Text(if (isZh) "校准总份额（不扣减现金）" else "Calibrate Total Shares (Zero Cash Impact)")
                     }
                 }
             }

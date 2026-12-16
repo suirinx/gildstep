@@ -49,8 +49,12 @@ object NetworkPolicies {
     private val MARKET_DATA_ALLOWED_HOSTS = setOf(
         "push2.eastmoney.com",
         "push2his.eastmoney.com",
-        "fundgz.1234567.com.cn",
+        "searchapi.eastmoney.com",
+        "fundsuggest.eastmoney.com",
         "api.fund.eastmoney.com",
+        "fundf10.eastmoney.com",
+        "fundmobapi.eastmoney.com",
+        "smartbox.gtimg.cn",
         "qt.gtimg.cn",
         "query1.finance.yahoo.com",
         "query2.finance.yahoo.com",

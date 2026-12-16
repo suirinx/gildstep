@@ -2,7 +2,9 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
@@ -10,22 +12,26 @@ import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.model.UserPreferences
 import io.github.suirinx.gildstep.worker.SyncWorkScheduler
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class SettingsUiState(
     val preferences: UserPreferences = UserPreferences(),
     val accounts: List<AccountRecord> = emptyList(),
     val autoBackupCount: Int = 0,
+    val isPinBusy: Boolean = false,
     val statusMessage: String? = null,
 )
 
 /**
- * Task-scoped ViewModel for Appearance, Locale, Base Currency, Valuation Timezone,
- * Fail-Closed Security (Mandatory PIN + Biometric), Account Tracking Modes, and Auto Backups.
+ * Task-scoped ViewModel for Appearance (5 curated themes), Locale, Base Currency, Valuation Timezone,
+ * Privacy & Screenshot Controls (A01/A02), Fail-Closed Security (B17 background scrypt PIN + Biometric),
+ * Live Quote & QDII Preferences, Overview Section Customization (C15), Multi-Account CRUD (A05), and Auto Backups.
  */
 class SettingsViewModel(
     private val container: GildstepAppContainer,
@@ -41,22 +47,28 @@ class SettingsViewModel(
             }
         }
         viewModelScope.launch {
-            container.ledgerRepo.revisionFlow.collectLatest {
-                refreshAccountsAndBackups()
+            container.ledgerRevision.collectLatest {
+                loadAccountsAndBackups()
             }
         }
     }
 
     fun refreshAccountsAndBackups() {
         viewModelScope.launch {
-            if (container.recoveryGuard.isWriteBlocked) return@launch
-            val accs = container.accountRepo.listAccounts(includeArchived = true)
-            val backups = container.recoveryGuard.listAutomaticBackups().size
-            _uiState.value = _uiState.value.copy(
-                accounts = accs,
-                autoBackupCount = backups,
-            )
+            loadAccountsAndBackups()
         }
+    }
+
+    private suspend fun loadAccountsAndBackups() {
+        if (container.recoveryGuard.isWriteBlocked) return
+        val (accs, backups) = withContext(Dispatchers.IO) {
+            container.accountRepo.listAccounts(includeArchived = true) to
+                container.recoveryGuard.listAutomaticBackups().size
+        }
+        _uiState.value = _uiState.value.copy(
+            accounts = accs,
+            autoBackupCount = backups,
+        )
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -88,14 +100,13 @@ class SettingsViewModel(
 
     fun setBaseCurrency(currency: String) {
         viewModelScope.launch {
-            container.preferencesRepo.update { it.copy(baseCurrency = currency) }
-            container.ledgerRepo.notifyChanged()
+            container.preferencesRepo.update { it.copy(baseCurrency = currency.trim().uppercase()) }
         }
     }
 
     fun setValuationTimezone(tz: String) {
         viewModelScope.launch {
-            container.preferencesRepo.update { it.copy(valuationTimezone = tz) }
+            container.preferencesRepo.update { it.copy(valuationTimezone = tz.trim()) }
         }
     }
 
@@ -106,6 +117,91 @@ class SettingsViewModel(
         }
     }
 
+    fun setBlockScreenshots(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(blockScreenshots = enabled) }
+        }
+    }
+
+    fun setBlurRecentsPreview(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(blurRecentsPreview = enabled) }
+        }
+    }
+
+    fun setAllowOnlineSymbolSearch(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(allowOnlineSymbolSearch = enabled) }
+        }
+    }
+
+    fun setQdiiEstimateEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(qdiiEstimateEnabled = enabled) }
+        }
+    }
+
+    fun setQuoteRefreshIntervalSec(seconds: Int) {
+        val clamped = seconds.coerceIn(15, 300)
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(quoteRefreshIntervalSec = clamped) }
+        }
+    }
+
+    fun setWidgetShowAmounts(show: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(widgetShowAmounts = show) }
+            container.refreshSafeWidgetStatusSuspending()
+        }
+    }
+
+    fun setPersistentTickerNotification(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(persistentTickerNotification = enabled) }
+        }
+    }
+
+    fun toggleOverviewSection(sectionKey: String) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { prefs ->
+                val cur = prefs.overviewVisibleSections
+                val next = if (sectionKey in cur) cur - sectionKey else cur + sectionKey
+                prefs.copy(overviewVisibleSections = next)
+            }
+        }
+    }
+
+    fun resetOverviewSections() {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(overviewVisibleSections = UserPreferences.DEFAULT_OVERVIEW_SECTIONS) }
+        }
+    }
+
+    /**
+     * B17: Runs heavy `scrypt(16384, 8, 1, 32)` PIN hashing off the UI thread (`Dispatchers.Default`)
+     * with an explicit `isPinBusy` indicator so Android never drops frames.
+     */
+    fun configureLocalPinAsync(pin: String, onDone: (Result<Unit>) -> Unit = {}) {
+        if (_uiState.value.isPinBusy) return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isPinBusy = true, statusMessage = null)
+            val res = withContext(Dispatchers.Default) {
+                container.lockManager.configureLocalPin(pin)
+            }
+            if (res.isSuccess) {
+                container.preferencesRepo.update { it.copy(pinLockEnabled = true) }
+                _uiState.value = _uiState.value.copy(isPinBusy = false, statusMessage = "PIN_CONFIGURED")
+            } else {
+                _uiState.value = _uiState.value.copy(
+                    isPinBusy = false,
+                    statusMessage = res.exceptionOrNull()?.message,
+                )
+            }
+            onDone(res)
+        }
+    }
+
+    /** Synchronous wrapper retained for unit tests. */
     fun configureLocalPin(pin: String): Result<Unit> {
         val res = container.lockManager.configureLocalPin(pin)
         if (res.isSuccess) {
@@ -139,6 +235,61 @@ class SettingsViewModel(
         }
     }
 
+    // A05: Full Multi-Account CRUD
+    fun createAccount(
+        name: String,
+        institution: String = "",
+        accountType: AccountType = AccountType.BROKER,
+        defaultCurrency: String = _uiState.value.preferences.baseCurrency,
+        defaultTrackingMode: TrackingMode = AccountRepository.defaultTrackingModeFor(accountType),
+        includeInInvestment: Boolean = accountType != AccountType.CREDIT_CARD,
+    ) {
+        viewModelScope.launch {
+            if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.createAccount(
+                    name = name.trim(),
+                    institution = institution.trim(),
+                    accountType = accountType,
+                    defaultCurrency = defaultCurrency.trim().uppercase(),
+                    defaultTrackingMode = defaultTrackingMode,
+                    includeInInvestment = includeInInvestment,
+                )
+            }.onSuccess {
+                _uiState.value = _uiState.value.copy(statusMessage = "ACCOUNT_CREATED")
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(statusMessage = err.message)
+            }
+        }
+    }
+
+    fun updateAccountDetails(
+        accountId: String,
+        name: String,
+        institution: String,
+        defaultCurrency: String,
+        defaultTrackingMode: TrackingMode,
+        includeInInvestment: Boolean,
+    ) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.updateAccount(
+                    accountId = accountId,
+                    name = name.trim().takeIf { it.isNotEmpty() },
+                    institution = institution.trim(),
+                    defaultCurrency = defaultCurrency.trim().uppercase(),
+                    defaultTrackingMode = defaultTrackingMode,
+                    includeInInvestment = includeInInvestment,
+                )
+            }.onSuccess {
+                _uiState.value = _uiState.value.copy(statusMessage = "ACCOUNT_UPDATED")
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(statusMessage = err.message)
+            }
+        }
+    }
+
     fun updateAccountTrackingMode(accountId: String, mode: TrackingMode) {
         viewModelScope.launch {
             container.accountRepo.updateAccount(accountId = accountId, defaultTrackingMode = mode)
@@ -149,5 +300,9 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.accountRepo.updateAccount(accountId = accountId, archived = archived)
         }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.value = _uiState.value.copy(statusMessage = null)
     }
 }

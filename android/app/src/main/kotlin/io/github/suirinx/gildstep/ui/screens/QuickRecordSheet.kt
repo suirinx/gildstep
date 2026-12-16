@@ -1,6 +1,8 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,23 +23,35 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -45,10 +59,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.market.SymbolSearchService
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedAccountType
@@ -56,16 +72,18 @@ import io.github.suirinx.gildstep.ui.localizedEventType
 import io.github.suirinx.gildstep.ui.localizedOverlapAction
 import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.QuickRecordViewModel
 
 private val RECORD_ACTION_TYPES = listOf(
     "BUY",
     "SELL",
+    "OPENING_POSITION",
+    "CALIBRATE_SHARES",
     "DIVIDEND",
     "DEPOSIT",
     "WITHDRAW",
     "TRANSFER_INTERNAL",
-    "OPENING_POSITION",
     "FEE",
 )
 
@@ -73,13 +91,18 @@ private val RECORD_ACTION_TYPES = listOf(
 fun QuickRecordSheet(
     viewModel: QuickRecordViewModel,
     privacyMasked: Boolean = false,
-    onOpenImportOcr: () -> Unit,
+    onOpenImportOcr: (initialTab: String) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val haptic = LocalHapticFeedback.current
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
-    val needsSymbol = state.eventType in setOf("BUY", "SELL", "DIVIDEND", "OPENING_POSITION")
+    val needsSymbol = state.eventType in setOf("BUY", "SELL", "DIVIDEND", "OPENING_POSITION", "CALIBRATE_SHARES")
+    val isCalibrateMode = state.eventType == "CALIBRATE_SHARES"
+    val isOpeningMode = state.eventType == "OPENING_POSITION"
+    val isOtcFundTrade = state.market.equals("CN_OTC_FUND", ignoreCase = true) && state.eventType in setOf("BUY", "SELL")
+    var showFundDiscovery by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -108,6 +131,7 @@ fun QuickRecordSheet(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f),
                         ) {
                             Icon(Icons.Rounded.CheckCircle, null, tint = colors.statusOk, modifier = Modifier.size(20.dp))
                             Text(
@@ -127,14 +151,14 @@ fun QuickRecordSheet(
             }
         }
 
-        // Quick shortcuts to Offline OCR & Broker CSV
+        // Quick shortcuts to Offline OCR & Broker CSV (honors OCR vs CSV tab routing!)
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 OutlinedButton(
-                    onClick = onOpenImportOcr,
+                    onClick = { onOpenImportOcr("ocr") },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 52.dp)
@@ -155,7 +179,7 @@ fun QuickRecordSheet(
                     )
                 }
                 OutlinedButton(
-                    onClick = onOpenImportOcr,
+                    onClick = { onOpenImportOcr("csv") },
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 52.dp)
@@ -222,6 +246,7 @@ fun QuickRecordSheet(
             item {
                 SectionCard(
                     title = stringResource(R.string.onboard_inline_account_title),
+                    subtitle = if (isZh) "不填也可直接记账，系统将自动创建默认投资账户。" else "Optional — saving directly will auto-create a default account for you.",
                     borderColor = colors.accentBorder,
                 ) {
                     OutlinedTextField(
@@ -259,15 +284,38 @@ fun QuickRecordSheet(
             }
         }
 
-        // Structured Confirm-Once Form
+        // Structured Confirm-Once Form (B04: focused 4 core fields upfront, advanced options collapsible)
         item {
             SectionCard(title = stringResource(R.string.record_title)) {
                 SegmentedPillBar(
                     items = RECORD_ACTION_TYPES,
                     selectedItem = state.eventType,
-                    onSelect = { ev -> viewModel.updateField { it.copy(eventType = ev) } },
-                    labelProvider = { localizedEventType(it, isZh) },
+                    onSelect = { ev ->
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        viewModel.selectEventType(ev)
+                    },
+                    labelProvider = { ev ->
+                        if (ev == "CALIBRATE_SHARES") {
+                            if (isZh) "校准总份额" else "Calibrate"
+                        } else {
+                            localizedEventType(ev, isZh)
+                        }
+                    },
                 )
+
+                // Mode hint pill for Opening Position & Calibrate Shares (A08)
+                if (isOpeningMode || isCalibrateMode) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = if (isCalibrateMode) {
+                            if (isZh) "直接输入最新总份额（如红利再投/拆股后），仅调整份额，不扣减现金。" else "Enter your exact current total shares; updates position only with zero cash impact."
+                        } else {
+                            if (isZh) "登记已有持仓：仅建仓与记录均价成本，不会扣减账户现金。" else "Opening position: records shares and average cost without deducting account cash."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.sageAccent,
+                    )
+                }
 
                 if (state.accounts.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
@@ -306,31 +354,174 @@ fun QuickRecordSheet(
                     }
                 }
 
+                // A06: Live Symbol Search Combobox + Fund Discovery
                 if (needsSymbol) {
                     Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedTextField(
+                        value = state.symbol,
+                        onValueChange = { s -> viewModel.onSymbolSearchQueryChanged(s) },
+                        label = { Text(if (isZh) "搜索标的（代码 / 名称 / 拼音首字母）" else "Search Symbol (Ticker / Name / Pinyin)") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null, tint = colors.inkMuted) },
+                        trailingIcon = {
+                            if (state.isSearchingOnline) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                            }
+                        },
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_record_symbol"),
+                    )
+
+                    if (state.assetName.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            StatusPill(
+                                text = "${state.assetName} · ${state.market} · ${state.currency}",
+                                color = colors.accent,
+                                backgroundColor = colors.accentSoft,
+                            )
+                            state.referencePriceHint?.let { ref ->
+                                Text(
+                                    text = if (isZh) "参考价 $ref" else "Ref $ref",
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+                    }
+
+                    // Instant local + online autocomplete suggestions
+                    if (state.symbolSearchResults.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column {
+                                state.symbolSearchResults.take(6).forEachIndexed { idx, res ->
+                                    if (idx > 0) HorizontalDivider(color = colors.border)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { viewModel.selectSearchResult(res) }
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${res.name} (${res.symbol})",
+                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Text(
+                                                text = "${res.market} · ${res.currency}" + if (res.isLocalHolding) {
+                                                    if (isZh) " · 已持有" else " · Held"
+                                                } else "",
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                        StatusPill(
+                                            text = if (res.isOnlineResult) {
+                                                if (isZh) "联网" else "Live"
+                                            } else {
+                                                if (isZh) "本地" else "Fast"
+                                            },
+                                            color = colors.accent,
+                                            backgroundColor = colors.accentSoft,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // C09: "按方向/按公司找基金" quick collapsible helper
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showFundDiscovery = !showFundDiscovery }
+                            .padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        OutlinedTextField(
-                            value = state.symbol,
-                            onValueChange = { s -> viewModel.updateField { it.copy(symbol = s) } },
-                            label = { Text(stringResource(R.string.field_symbol)) },
-                            singleLine = true,
-                            colors = gildstepFieldColors(),
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("input_record_symbol"),
+                        Text(
+                            text = if (isZh) "按方向或按持仓公司找基金" else "Discover Funds by Theme or Company",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = colors.accent,
                         )
-                        OutlinedTextField(
-                            value = state.market,
-                            onValueChange = { m -> viewModel.updateField { it.copy(market = m) } },
-                            label = { Text(stringResource(R.string.field_market)) },
-                            singleLine = true,
-                            colors = gildstepFieldColors(),
-                            modifier = Modifier.weight(0.8f),
+                        Icon(
+                            imageVector = if (showFundDiscovery) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(18.dp),
                         )
                     }
+                    AnimatedVisibility(visible = showFundDiscovery) {
+                        Column(
+                            modifier = Modifier.padding(top = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            SegmentedPillBar(
+                                items = SymbolSearchService.SUPPORTED_FUND_THEMES,
+                                selectedItem = state.activeFundDiscoveryTheme ?: "",
+                                onSelect = { viewModel.discoverFundsByTheme(it) },
+                                labelProvider = { themeLabel(it, isZh) },
+                            )
+                            OutlinedTextField(
+                                value = state.fundCompanyQuery,
+                                onValueChange = { viewModel.discoverFundsByCompany(it) },
+                                label = { Text(if (isZh) "输入公司名/代码找含该股的基金（如 英伟达 / NVDA / 茅台）" else "Find funds holding a company (e.g. NVDA, AAPL)") },
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            if (state.fundDiscoveryResults.isNotEmpty()) {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = colors.elevated,
+                                    border = BorderStroke(1.dp, colors.border),
+                                ) {
+                                    Column {
+                                        state.fundDiscoveryResults.take(5).forEachIndexed { i, fund ->
+                                            if (i > 0) HorizontalDivider(color = colors.border)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clickable {
+                                                        viewModel.selectSearchResult(fund)
+                                                        showFundDiscovery = false
+                                                    }
+                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Text(
+                                                    text = "${fund.name} (${fund.symbol})",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.inkPrimary,
+                                                    modifier = Modifier.weight(1f),
+                                                )
+                                                Text(fund.currency, style = GildstepType.tabularLabel, color = colors.accent)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Core Quantity & Price fields
                     Spacer(modifier = Modifier.height(8.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -339,7 +530,15 @@ fun QuickRecordSheet(
                         OutlinedTextField(
                             value = state.quantityText,
                             onValueChange = { q -> viewModel.updateField { it.copy(quantityText = q) } },
-                            label = { Text(stringResource(R.string.field_quantity)) },
+                            label = {
+                                Text(
+                                    if (isCalibrateMode) {
+                                        if (isZh) "校准后总份额" else "Calibrated Total Shares"
+                                    } else {
+                                        stringResource(R.string.field_quantity)
+                                    },
+                                )
+                            },
                             visualTransformation = sensitiveTransformation,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -351,7 +550,15 @@ fun QuickRecordSheet(
                         OutlinedTextField(
                             value = state.unitPriceText,
                             onValueChange = { p -> viewModel.updateField { it.copy(unitPriceText = p) } },
-                            label = { Text(stringResource(R.string.field_unit_price)) },
+                            label = {
+                                Text(
+                                    if (isOpeningMode) {
+                                        if (isZh) "持仓成本均价" else "Avg Cost Price"
+                                    } else {
+                                        stringResource(R.string.field_unit_price)
+                                    },
+                                )
+                            },
                             visualTransformation = sensitiveTransformation,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
@@ -363,77 +570,147 @@ fun QuickRecordSheet(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = state.amountText,
-                    onValueChange = { a -> viewModel.updateField { it.copy(amountText = a) } },
-                    label = { Text(stringResource(R.string.field_amount)) },
-                    visualTransformation = sensitiveTransformation,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    colors = gildstepFieldColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("input_record_amount"),
-                )
-
-                Spacer(modifier = Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
+                // Core Amount field (shown for cash flows & optional override for trades)
+                if (!isCalibrateMode) {
+                    Spacer(modifier = Modifier.height(8.dp))
                     OutlinedTextField(
-                        value = state.feeText,
-                        onValueChange = { f -> viewModel.updateField { it.copy(feeText = f) } },
-                        label = { Text(stringResource(R.string.field_fee)) },
+                        value = state.amountText,
+                        onValueChange = { a -> viewModel.updateField { it.copy(amountText = a) } },
+                        label = { Text(stringResource(R.string.field_amount)) },
                         visualTransformation = sensitiveTransformation,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         colors = gildstepFieldColors(),
-                        modifier = Modifier.weight(1f),
-                    )
-                    OutlinedTextField(
-                        value = state.taxText,
-                        onValueChange = { t -> viewModel.updateField { it.copy(taxText = t) } },
-                        label = { Text(stringResource(R.string.field_tax)) },
-                        visualTransformation = sensitiveTransformation,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_record_amount"),
                     )
                 }
 
+                // A08: CN OTC Fund 15:00 Cutoff & Pending Confirmation controls
+                if (isOtcFundTrade) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    SegmentedPillBar(
+                        items = listOf("before_1500", "after_1500"),
+                        selectedItem = state.cutoffWindow ?: "before_1500",
+                        onSelect = { w -> viewModel.updateField { it.copy(cutoffWindow = w) } },
+                        labelProvider = { w ->
+                            if (w == "before_1500") {
+                                if (isZh) "15:00 前下单（按当日净值）" else "Before 15:00 (Today NAV)"
+                            } else {
+                                if (isZh) "15:00 后下单（顺延下交易日）" else "After 15:00 (Next Day NAV)"
+                            }
+                        },
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = if (isZh) "标记为「待确认交易」（等待官方净值确认份额）" else "Mark as Pending Confirmation (Awaiting Official NAV)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Switch(
+                            checked = state.pendingConfirmation,
+                            onCheckedChange = { checked -> viewModel.updateField { it.copy(pendingConfirmation = checked) } },
+                        )
+                    }
+                }
+
+                // Core Date field
                 Spacer(modifier = Modifier.height(8.dp))
-                SegmentedPillBar(
-                    items = GildstepConstants.SUPPORTED_CURRENCIES,
-                    selectedItem = state.currency,
-                    onSelect = { c -> viewModel.updateField { it.copy(currency = c) } },
-                    labelProvider = { it },
+                OutlinedTextField(
+                    value = state.businessDate,
+                    onValueChange = { d -> viewModel.updateField { it.copy(businessDate = d) } },
+                    label = { Text(stringResource(R.string.field_date)) },
+                    singleLine = true,
+                    colors = gildstepFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
                 )
 
+                // B04: Collapsible Advanced Options (Fee / Tax / Currency / Market / Note)
                 Spacer(modifier = Modifier.height(8.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .clickable { viewModel.updateField { it.copy(showAdvancedFields = !it.showAdvancedFields) } },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    OutlinedTextField(
-                        value = state.businessDate,
-                        onValueChange = { d -> viewModel.updateField { it.copy(businessDate = d) } },
-                        label = { Text(stringResource(R.string.field_date)) },
-                        singleLine = true,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier.weight(1f),
+                    Text(
+                        text = if (state.showAdvancedFields) {
+                            if (isZh) "收起更多选项（费用 / 税费 / 币种 / 备注）" else "Hide More Options (Fee / Tax / Currency / Note)"
+                        } else {
+                            if (isZh) "展开更多选项（费用 / 税费 / 币种 / 备注）" else "Show More Options (Fee / Tax / Currency / Note)"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.inkSecondary,
                     )
-                    OutlinedTextField(
-                        value = state.note,
-                        onValueChange = { n -> viewModel.updateField { it.copy(note = n) } },
-                        label = { Text(stringResource(R.string.field_note)) },
-                        visualTransformation = sensitiveTransformation,
-                        singleLine = true,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier.weight(1f),
+                    Icon(
+                        imageVector = if (state.showAdvancedFields) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                        contentDescription = null,
+                        tint = colors.inkSecondary,
                     )
+                }
+
+                AnimatedVisibility(visible = state.showAdvancedFields) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (needsSymbol) {
+                            OutlinedTextField(
+                                value = state.market,
+                                onValueChange = { m -> viewModel.updateField { it.copy(market = m) } },
+                                label = { Text(stringResource(R.string.field_market)) },
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = state.feeText,
+                                onValueChange = { f -> viewModel.updateField { it.copy(feeText = f) } },
+                                label = { Text(stringResource(R.string.field_fee)) },
+                                visualTransformation = sensitiveTransformation,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                            OutlinedTextField(
+                                value = state.taxText,
+                                onValueChange = { t -> viewModel.updateField { it.copy(taxText = t) } },
+                                label = { Text(stringResource(R.string.field_tax)) },
+                                visualTransformation = sensitiveTransformation,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        SegmentedPillBar(
+                            items = GildstepConstants.SUPPORTED_CURRENCIES,
+                            selectedItem = state.currency,
+                            onSelect = { c -> viewModel.updateField { it.copy(currency = c) } },
+                            labelProvider = { it },
+                        )
+                        OutlinedTextField(
+                            value = state.note,
+                            onValueChange = { n -> viewModel.updateField { it.copy(note = n) } },
+                            label = { Text(stringResource(R.string.field_note)) },
+                            visualTransformation = sensitiveTransformation,
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
                 }
 
                 state.validationError?.let { err ->
@@ -457,7 +734,10 @@ fun QuickRecordSheet(
 
                 Spacer(modifier = Modifier.height(14.dp))
                 Button(
-                    onClick = { viewModel.submit() },
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        viewModel.submit()
+                    },
                     enabled = !state.isSubmitting,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -478,7 +758,7 @@ fun QuickRecordSheet(
         }
     }
 
-    // Opening Snapshot `as_of_date` Overlap Calibration Preview Dialog (Review Focus #4)
+    // Opening Snapshot `as_of_date` Overlap Calibration Preview Dialog
     state.pendingOverlapPreview?.let { preview ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissOverlapPreview() },
@@ -525,4 +805,15 @@ fun QuickRecordSheet(
             },
         )
     }
+}
+
+internal fun themeLabel(themeKey: String, isZh: Boolean): String = when (themeKey) {
+    "nasdaq100" -> if (isZh) "纳斯达克100" else "Nasdaq 100"
+    "sp500" -> if (isZh) "标普500" else "S&P 500"
+    "tech" -> if (isZh) "全球科技" else "Global Tech"
+    "global" -> if (isZh) "全球宽基" else "Global Equity"
+    "dividend" -> if (isZh) "红利低波" else "Dividend"
+    "gold" -> if (isZh) "黄金贵金属" else "Gold"
+    "china_core" -> if (isZh) "中国核心" else "China Core"
+    else -> themeKey
 }

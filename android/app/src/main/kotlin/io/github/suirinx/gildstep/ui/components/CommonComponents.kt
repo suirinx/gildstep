@@ -1,5 +1,10 @@
 package io.github.suirinx.gildstep.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -33,10 +38,12 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -180,6 +187,7 @@ fun MaskedAmountText(
     style: TextStyle = GildstepType.metricValue,
     color: Color = GildstepThemeTokens.colors.inkPrimary,
     maxLines: Int = 1,
+    animated: Boolean = true,
 ) {
     val formatted = PrivacyFormatters.formatMinorCurrency(
         amountMinor = amountMinor,
@@ -187,14 +195,104 @@ fun MaskedAmountText(
         privacyMasked = privacyMasked,
         signed = signed,
     )
-    Text(
-        text = formatted,
-        modifier = modifier,
-        style = style.copy(fontFeatureSettings = "tnum"),
-        color = color,
-        maxLines = maxLines,
-        overflow = TextOverflow.Ellipsis,
-    )
+    if (animated) {
+        AnimatedContent(
+            targetState = formatted,
+            transitionSpec = {
+                fadeIn(animationSpec = tween(200)) togetherWith fadeOut(animationSpec = tween(140))
+            },
+            label = "masked_amount_anim",
+            modifier = modifier,
+        ) { target ->
+            Text(
+                text = target,
+                style = style.copy(fontFeatureSettings = "tnum"),
+                color = color,
+                maxLines = maxLines,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else {
+        Text(
+            text = formatted,
+            modifier = modifier,
+            style = style.copy(fontFeatureSettings = "tnum"),
+            color = color,
+            maxLines = maxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/**
+ * Compact live quote freshness bar (A15/A16): displays live polling / last-refresh timestamp
+ * and a 1-tap refresh trigger without any raw engineering jargon.
+ */
+@Composable
+fun QuoteFreshnessStrip(
+    isRefreshing: Boolean,
+    lastRefreshLabel: String?,
+    pollingActive: Boolean,
+    isZh: Boolean,
+    onRefreshClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GildstepThemeTokens.colors
+    val statusText = when {
+        isRefreshing -> if (isZh) "正在刷新最新行情…" else "Refreshing live quotes..."
+        !lastRefreshLabel.isNullOrBlank() -> if (isZh) {
+            "行情更新于 $lastRefreshLabel" + if (pollingActive) " · 交易时段自动刷新" else ""
+        } else {
+            "Quotes updated $lastRefreshLabel" + if (pollingActive) " · Live polling" else ""
+        }
+        else -> if (isZh) "下拉或点击即可刷新最新行情与汇率" else "Pull or tap to refresh live quotes & FX"
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.elevated)
+            .border(1.dp, colors.border, RoundedCornerShape(10.dp))
+            .clickable(enabled = !isRefreshing, onClick = onRefreshClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f),
+        ) {
+            if (isRefreshing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(14.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.accent,
+                )
+            } else {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(if (pollingActive) colors.statusOk else colors.inkMuted),
+                )
+            }
+            Text(
+                text = statusText,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Icon(
+            imageVector = Icons.Rounded.Refresh,
+            contentDescription = if (isZh) "刷新行情" else "Refresh quotes",
+            tint = colors.accent,
+            modifier = Modifier.size(16.dp),
+        )
+    }
 }
 
 @Composable
@@ -493,6 +591,7 @@ fun FailClosedLockOverlay(
     onRequestBiometricUnlock: () -> Unit,
     onSubmitPin: (String) -> Unit,
     modifier: Modifier = Modifier,
+    isVerifyingPin: Boolean = false,
 ) {
     val colors = GildstepThemeTokens.colors
     var pinInput by rememberSaveable { mutableStateOf("") }
@@ -589,7 +688,7 @@ fun FailClosedLockOverlay(
                         onSubmitPin(pinInput)
                         pinInput = ""
                     },
-                    enabled = pinInput.length >= 4,
+                    enabled = pinInput.length >= 4 && !isVerifyingPin,
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
@@ -600,6 +699,14 @@ fun FailClosedLockOverlay(
                         contentColor = colors.onAccent,
                     ),
                 ) {
+                    if (isVerifyingPin) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = colors.onAccent,
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
                     Text(
                         text = stringResource(R.string.lock_pin_unlock_btn),
                         style = MaterialTheme.typography.labelLarge,

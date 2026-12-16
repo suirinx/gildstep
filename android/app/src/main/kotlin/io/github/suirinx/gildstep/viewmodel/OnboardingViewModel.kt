@@ -5,15 +5,18 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
+import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
 import java.time.ZoneId
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 private fun detectInitialAppLocale(): AppLocale {
     val appLocales = runCatching { AppCompatDelegate.getApplicationLocales() }.getOrNull()
@@ -21,21 +24,29 @@ private fun detectInitialAppLocale(): AppLocale {
     return if (effective?.language.equals("zh", ignoreCase = true)) AppLocale.ZH_CN else AppLocale.EN
 }
 
+private fun defaultValuationTimezoneFor(locale: AppLocale): String =
+    if (locale == AppLocale.ZH_CN) {
+        "Asia/Shanghai"
+    } else {
+        runCatching { ZoneId.systemDefault().id }.getOrDefault("America/New_York")
+    }
+
 data class OnboardingUiState(
     val step: Int = 1, // 1 = Start, 2 = 5 Smart-Default Preferences, 3 = First Asset (skippable)
     val locale: AppLocale = detectInitialAppLocale(),
     val baseCurrency: String = if (detectInitialAppLocale() == AppLocale.ZH_CN) "CNY" else "USD",
     val colorConvention: ColorConvention = if (detectInitialAppLocale() == AppLocale.ZH_CN) ColorConvention.CN_RED_UP else ColorConvention.INTL_GREEN_UP,
     val themeMode: ThemeMode = ThemeMode.DARK,
-    val valuationTimezone: String = runCatching { ZoneId.systemDefault().id }.getOrDefault("Asia/Shanghai"),
+    val themePreset: AppThemePreset = AppThemePreset.K2_CHAMPAGNE,
+    val valuationTimezone: String = defaultValuationTimezoneFor(detectInitialAppLocale()),
     val isBusy: Boolean = false,
     val errorMessage: String? = null,
     val completed: Boolean = false,
 )
 
 /**
- * Task-scoped ViewModel for Zero-Demo 3-Step Self-Guided Onboarding (Spec §4.2):
- * Step 1: Create new ledger OR Open/Restore existing ledger
+ * Task-scoped ViewModel for Zero-Demo 3-Step Self-Guided Onboarding (Spec §4.2 & Wave A A04/A22):
+ * Step 1: Create new ledger OR Open/Restore existing `.sqlite.bak` or passphrase-encrypted `.gsbackup`
  * Step 2: 5 smart-default preferences (Language, Base Currency, P&L Colors, Theme, Valuation Timezone)
  * Step 3: Task-oriented first asset entry (with inline minimal account creation) or Skip
  */
@@ -47,11 +58,14 @@ class OnboardingViewModel(
     val uiState: StateFlow<OnboardingUiState> = _uiState.asStateFlow()
 
     fun setLocale(locale: AppLocale) {
-        _uiState.value = _uiState.value.copy(locale = locale)
+        _uiState.value = _uiState.value.copy(
+            locale = locale,
+            valuationTimezone = defaultValuationTimezoneFor(locale),
+        )
     }
 
     fun setBaseCurrency(currency: String) {
-        _uiState.value = _uiState.value.copy(baseCurrency = currency)
+        _uiState.value = _uiState.value.copy(baseCurrency = currency.trim().uppercase())
     }
 
     fun setColorConvention(convention: ColorConvention) {
@@ -62,8 +76,12 @@ class OnboardingViewModel(
         _uiState.value = _uiState.value.copy(themeMode = mode)
     }
 
+    fun setThemePreset(preset: AppThemePreset) {
+        _uiState.value = _uiState.value.copy(themePreset = preset)
+    }
+
     fun setValuationTimezone(tz: String) {
-        _uiState.value = _uiState.value.copy(valuationTimezone = tz)
+        _uiState.value = _uiState.value.copy(valuationTimezone = tz.trim())
     }
 
     fun startNewLedger() {
@@ -78,7 +96,11 @@ class OnboardingViewModel(
                         baseCurrency = cur.baseCurrency,
                         colorConvention = cur.colorConvention,
                         themeMode = cur.themeMode,
+                        themePreset = cur.themePreset,
                         valuationTimezone = cur.valuationTimezone,
+                        privacyDefaultMasked = false,
+                        blockScreenshots = false,
+                        blurRecentsPreview = false,
                         onboardingCompleted = false,
                     )
                 }
@@ -102,6 +124,7 @@ class OnboardingViewModel(
                         baseCurrency = cur.baseCurrency,
                         colorConvention = cur.colorConvention,
                         themeMode = cur.themeMode,
+                        themePreset = cur.themePreset,
                         valuationTimezone = cur.valuationTimezone,
                     )
                 }
@@ -109,6 +132,37 @@ class OnboardingViewModel(
                 _uiState.value = _uiState.value.copy(step = 3, isBusy = false)
             }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(isBusy = false, errorMessage = err.message)
+            }
+        }
+    }
+
+    /**
+     * P0-18 / A22: Restores an encrypted `.gsbackup` archive with user passphrase during Onboarding Step 1.
+     */
+    fun restoreFromGsbackupBytes(
+        archiveBytes: ByteArray,
+        passphrase: String,
+        onRestored: () -> Unit,
+    ) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isBusy = true, errorMessage = null)
+            runCatching {
+                runCatching { container.ledgerDbHelper.close() }
+                withContext(Dispatchers.Default) {
+                    container.recoveryGuard.restoreFromGsbackupBytes(archiveBytes, passphrase)
+                }
+                val prefs = container.preferencesRepo.load()
+                container.setPrivacyMasked(prefs.privacyDefaultMasked)
+                container.ledgerRepo.notifyChanged()
+                container.refreshSafeWidgetStatusSuspending()
+            }.onSuccess {
+                _uiState.value = _uiState.value.copy(isBusy = false, completed = true)
+                onRestored()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isBusy = false,
+                    errorMessage = err.message ?: "Failed to decrypt or verify backup archive.",
+                )
             }
         }
     }
@@ -126,6 +180,7 @@ class OnboardingViewModel(
                 return@launch
             }
             _uiState.value = _uiState.value.copy(isBusy = true, errorMessage = null)
+            val cur = _uiState.value
             runCatching {
                 val acc = container.accountRepo.createAccount(
                     name = accountName.trim(),
@@ -133,9 +188,19 @@ class OnboardingViewModel(
                     defaultCurrency = currency,
                     defaultTrackingMode = trackingMode,
                 )
-                container.preferencesRepo.update { it.copy(onboardingCompleted = true) }
+                container.preferencesRepo.update { prefs ->
+                    prefs.copy(
+                        locale = cur.locale,
+                        baseCurrency = cur.baseCurrency,
+                        colorConvention = cur.colorConvention,
+                        themeMode = cur.themeMode,
+                        themePreset = cur.themePreset,
+                        valuationTimezone = cur.valuationTimezone,
+                        onboardingCompleted = true,
+                    )
+                }
                 container.recoveryGuard.inspectAtStartup()
-                container.refreshSafeWidgetStatusAsync()
+                container.refreshSafeWidgetStatusSuspending()
                 acc.id
             }.onSuccess { accId ->
                 _uiState.value = _uiState.value.copy(isBusy = false, completed = true)
@@ -149,11 +214,22 @@ class OnboardingViewModel(
     fun finishOnboardingEmpty(onDone: () -> Unit = {}) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isBusy = true, errorMessage = null)
+            val cur = _uiState.value
             runCatching {
                 container.ledgerRepo.initializeFreshVaultIdentity()
-                container.preferencesRepo.update { it.copy(onboardingCompleted = true) }
+                container.preferencesRepo.update { prefs ->
+                    prefs.copy(
+                        locale = cur.locale,
+                        baseCurrency = cur.baseCurrency,
+                        colorConvention = cur.colorConvention,
+                        themeMode = cur.themeMode,
+                        themePreset = cur.themePreset,
+                        valuationTimezone = cur.valuationTimezone,
+                        onboardingCompleted = true,
+                    )
+                }
                 container.recoveryGuard.inspectAtStartup()
-                container.refreshSafeWidgetStatusAsync()
+                container.refreshSafeWidgetStatusSuspending()
             }.onSuccess {
                 _uiState.value = _uiState.value.copy(isBusy = false, completed = true)
                 onDone()
@@ -163,10 +239,13 @@ class OnboardingViewModel(
         }
     }
 
-    fun goBackStep() {
+    fun goBackStep(): Boolean {
         val s = _uiState.value.step
-        if (s > 1) {
+        return if (s > 1) {
             _uiState.value = _uiState.value.copy(step = s - 1, errorMessage = null)
+            true
+        } else {
+            false
         }
     }
 }

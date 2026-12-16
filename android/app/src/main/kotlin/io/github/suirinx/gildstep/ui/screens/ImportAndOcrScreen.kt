@@ -24,10 +24,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Collections
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -71,12 +73,15 @@ import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.ImportOcrViewModel
 
+private val IMPORT_TABS = listOf("ocr", "csv", "paste")
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ImportAndOcrScreen(
     viewModel: ImportOcrViewModel,
     accounts: List<AccountRecord>,
     privacyMasked: Boolean = false,
+    initialTab: String = "ocr",
     onBack: () -> Unit,
     onSendCandidateToQuickRecord: (OcrCandidateRecord) -> Unit,
 ) {
@@ -86,12 +91,13 @@ fun ImportAndOcrScreen(
     val isZh = isChineseLocale()
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
+    var activeTab by rememberSaveable(initialTab) { mutableStateOf(if (initialTab in IMPORT_TABS) initialTab else "ocr") }
     var selectedAccountId by rememberSaveable(accounts.size) {
         mutableStateOf(accounts.firstOrNull()?.id.orEmpty())
     }
     var pasteInput by rememberSaveable { mutableStateOf(state.clipboardText) }
-    var lastCsvBytes by rememberSaveable { mutableStateOf<ByteArray?>(null) }
 
+    // Single-screenshot offline OCR
     val imagePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent(),
     ) { uri ->
@@ -100,15 +106,24 @@ fun ImportAndOcrScreen(
         }
     }
 
+    // C05: Multi-screenshot batch OCR & holdings diff reconciliation
+    val multiImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetMultipleContents(),
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            viewModel.recognizeMultipleImageUris(context, uris)
+        }
+    }
+
+    // P0-07: Off-UI-thread CSV file read & parse (ZERO ByteArray in rememberSaveable!)
     val csvPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return@rememberLauncherForActivityResult
-        lastCsvBytes = bytes
-        viewModel.previewCsvBytes(
-            bytes = bytes,
-            targetAccountId = selectedAccountId.ifBlank { "default" },
+        viewModel.loadCsvFromUri(
+            context = context,
+            uri = uri,
+            targetAccountId = selectedAccountId,
             forcedPreset = null,
         )
     }
@@ -146,6 +161,22 @@ fun ImportAndOcrScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // Mode Switcher honoring OCR vs CSV vs Paste entry point (A12)
+            item {
+                SegmentedPillBar(
+                    items = IMPORT_TABS,
+                    selectedItem = activeTab,
+                    onSelect = { activeTab = it },
+                    labelProvider = { tab ->
+                        when (tab) {
+                            "ocr" -> if (isZh) "截图识别" else "Screenshot OCR"
+                            "csv" -> if (isZh) "券商 CSV" else "Broker CSV"
+                            else -> if (isZh) "文本粘贴" else "Paste Text"
+                        }
+                    },
+                )
+            }
+
             if (accounts.isNotEmpty()) {
                 item {
                     SectionCard(title = stringResource(R.string.field_account)) {
@@ -159,121 +190,149 @@ fun ImportAndOcrScreen(
                 }
             }
 
-            // 1. Zero-GMS Bundled Offline Chinese/English OCR
-            item {
-                SectionCard(
-                    title = stringResource(R.string.import_ocr_card_title),
-                    subtitle = if (isZh) {
-                        "全部在本机离线识别，识别结果自动填入“记一笔”确认后再入账。"
-                    } else {
-                        "Recognized entirely on-device. Results open in Quick Record for one-tap review."
-                    },
-                ) {
-                    if (state.isProcessingOcr) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth(),
-                            color = colors.accent,
-                            trackColor = colors.elevated,
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
-                    Button(
-                        onClick = { imagePicker.launch("image/*") },
-                        enabled = !state.isProcessingOcr,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("btn_pick_ocr_image"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = colors.accent,
-                            contentColor = colors.onAccent,
-                        ),
+            // 1. Zero-GMS Bundled Offline Chinese/English OCR + C05 Multi-Screenshot Diff
+            if (activeTab == "ocr") {
+                item {
+                    SectionCard(
+                        title = stringResource(R.string.import_ocr_card_title),
+                        subtitle = if (isZh) {
+                            "全部在本机离线识别，支持单张确认或批量多图持仓对账（新增/校准/无变化）。"
+                        } else {
+                            "100% on-device offline recognition: single entry confirm or multi-screenshot holdings diff."
+                        },
                     ) {
-                        Icon(Icons.Rounded.DocumentScanner, null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.import_pick_image))
+                        if (state.isProcessingOcr) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.accent,
+                                trackColor = colors.elevated,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                        Button(
+                            onClick = { imagePicker.launch("image/*") },
+                            enabled = !state.isProcessingOcr,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("btn_pick_ocr_image"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent,
+                            ),
+                        ) {
+                            Icon(Icons.Rounded.DocumentScanner, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.import_pick_image))
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = { multiImagePicker.launch("image/*") },
+                            enabled = !state.isProcessingOcr,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_pick_multi_ocr"),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Icon(Icons.Rounded.Collections, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(if (isZh) "多张持仓截图批量识别与对账" else "Batch Multi-Screenshot Holdings Diff")
+                        }
                     }
                 }
             }
 
-            // 2. Full Broker CSV / TSV Presets
-            item {
-                SectionCard(
-                    title = stringResource(R.string.import_csv_card_title),
-                    subtitle = if (isZh) {
-                        "富途 · 老虎 · 盈透 · 嘉信 · 东方财富 · 同花顺 · A股交割单 · 天天基金 · 支付宝 · OKX · 币安"
-                    } else {
-                        "Futu · Tiger · IBKR · Schwab · Eastmoney · Tonghuashun · CN Broker · Tiantian · Alipay · OKX · Binance"
-                    },
-                ) {
-                    OutlinedButton(
-                        onClick = { csvPicker.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*")) },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                            .testTag("btn_pick_csv_file"),
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, colors.accentBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+            // 2. Full Broker CSV / TSV Presets (P0-07: off-UI-thread, zero rememberSaveable ByteArray!)
+            if (activeTab == "csv") {
+                item {
+                    SectionCard(
+                        title = stringResource(R.string.import_csv_card_title),
+                        subtitle = if (isZh) {
+                            "富途 · 老虎 · 盈透 · 嘉信 · 东方财富 · 同花顺 · A股交割单 · 天天基金 · 支付宝 · OKX · 币安"
+                        } else {
+                            "Futu · Tiger · IBKR · Schwab · Eastmoney · Tonghuashun · CN Broker · Tiantian · Alipay · OKX · Binance"
+                        },
                     ) {
-                        Icon(Icons.Rounded.UploadFile, null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.import_pick_csv))
-                    }
+                        if (state.isParsingCsv || state.isCommittingBatch) {
+                            LinearProgressIndicator(
+                                modifier = Modifier.fillMaxWidth(),
+                                color = colors.accent,
+                                trackColor = colors.elevated,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                        }
+                        OutlinedButton(
+                            onClick = { csvPicker.launch(arrayOf("text/*", "application/vnd.ms-excel", "*/*")) },
+                            enabled = !state.isParsingCsv && !state.isCommittingBatch,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 50.dp)
+                                .testTag("btn_pick_csv_file"),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Icon(Icons.Rounded.UploadFile, null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(stringResource(R.string.import_pick_csv))
+                        }
 
-                    if (lastCsvBytes != null) {
-                        Spacer(modifier = Modifier.height(10.dp))
-                        SegmentedPillBar(
-                            items = BuiltinCsvPresetId.entries,
-                            selectedItem = state.selectedPreset ?: BuiltinCsvPresetId.GENERIC,
-                            onSelect = { preset ->
-                                lastCsvBytes?.let { bytes ->
-                                    viewModel.previewCsvBytes(
-                                        bytes = bytes,
-                                        targetAccountId = selectedAccountId.ifBlank { "default" },
+                        if (state.hasCachedCsvFile) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            SegmentedPillBar(
+                                items = BuiltinCsvPresetId.entries,
+                                selectedItem = state.selectedPreset ?: BuiltinCsvPresetId.GENERIC,
+                                onSelect = { preset ->
+                                    viewModel.repreviewCachedCsvWithPreset(
+                                        targetAccountId = selectedAccountId,
                                         forcedPreset = preset,
                                     )
-                                }
-                            },
-                            labelProvider = { localizedCsvPreset(it, isZh) },
-                        )
+                                },
+                                labelProvider = { localizedCsvPreset(it, isZh) },
+                            )
+                        }
                     }
                 }
             }
 
             // 3. Clipboard / Text Paste Parser
-            item {
-                SectionCard(title = stringResource(R.string.import_paste_card_title)) {
-                    OutlinedTextField(
-                        value = pasteInput,
-                        onValueChange = { pasteInput = it },
-                        visualTransformation = sensitiveTransformation,
-                        minLines = 3,
-                        maxLines = 6,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input_import_paste"),
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = {
-                            viewModel.parseRawOcrOrClipboardText(
-                                rawText = pasteInput,
-                                targetAccountId = selectedAccountId.ifBlank { "default" },
-                            )
-                        },
-                        enabled = pasteInput.isNotBlank(),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("btn_parse_paste"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.borderStrong),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
-                    ) {
-                        Text(stringResource(R.string.action_parse))
+            if (activeTab == "paste") {
+                item {
+                    SectionCard(title = stringResource(R.string.import_paste_card_title)) {
+                        OutlinedTextField(
+                            value = pasteInput,
+                            onValueChange = { pasteInput = it },
+                            visualTransformation = sensitiveTransformation,
+                            minLines = 3,
+                            maxLines = 6,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("input_import_paste"),
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.parseRawOcrOrClipboardText(
+                                    rawText = pasteInput,
+                                    targetAccountId = selectedAccountId.ifBlank { "default" },
+                                )
+                            },
+                            enabled = pasteInput.isNotBlank(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_parse_paste"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.borderStrong),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                        ) {
+                            Text(stringResource(R.string.action_parse))
+                        }
                     }
                 }
             }
@@ -310,6 +369,70 @@ fun ImportAndOcrScreen(
                             color = colors.inkPrimary,
                             modifier = Modifier.padding(12.dp),
                         )
+                    }
+                }
+            }
+
+            // C05: Multi-Screenshot Holdings Diff Reconciliation Cards
+            if (state.ocrDiffItems.isNotEmpty()) {
+                item {
+                    val selectedCount = state.ocrDiffItems.count { it.selected && it.diffKind != "UNCHANGED" }
+                    SectionCard(
+                        title = if (isZh) "多图持仓对账结果（共 ${state.batchImageCount} 张）" else "Holdings Diff (${state.batchImageCount} screenshots)",
+                        borderColor = colors.accentBorder,
+                    ) {
+                        state.ocrDiffItems.forEachIndexed { idx, item ->
+                            val (tagText, tagColor, tagBg) = when (item.diffKind) {
+                                "NEW" -> Triple(if (isZh) "新增持仓" else "New", colors.statusOk, colors.statusOkSoft)
+                                "CALIBRATE" -> Triple(if (isZh) "份额校准" else "Calibrate", colors.accent, colors.accentSoft)
+                                else -> Triple(if (isZh) "无变化" else "Unchanged", colors.inkMuted, colors.elevated)
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Checkbox(
+                                    checked = item.selected,
+                                    enabled = item.diffKind != "UNCHANGED",
+                                    onCheckedChange = { viewModel.toggleDiffItemSelected(idx) },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${item.candidate.name.ifBlank { item.candidate.symbol ?: "" }} (${item.candidate.symbol ?: ""})",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = colors.inkPrimary,
+                                    )
+                                    val qtyStr = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (item.candidate.quantityText ?: "-")
+                                    Text(
+                                        text = if (isZh) "识别份额 $qtyStr · ${item.candidate.currency}" else "Detected qty $qtyStr · ${item.candidate.currency}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkSecondary,
+                                    )
+                                }
+                                StatusPill(text = tagText, color = tagColor, backgroundColor = tagBg)
+                            }
+                        }
+                        if (selectedCount > 0) {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = { viewModel.applySelectedOcrDiffItems(selectedAccountId) },
+                                enabled = !state.isCommittingBatch,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .testTag("btn_apply_ocr_diff"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = colors.onAccent,
+                                ),
+                            ) {
+                                Text(if (isZh) "一键应用已选 $selectedCount 项持仓变更" else "Apply $selectedCount Selected Holding Updates")
+                            }
+                        }
                     }
                 }
             }
@@ -367,7 +490,7 @@ fun ImportAndOcrScreen(
                 }
             }
 
-            // CSV Batch Import Preview with 4-Layer Dedup Status
+            // CSV Batch Import Preview with 4-Layer Dedup Status (works even with 0 accounts -> auto-creates default!)
             state.csvPreview?.let { preview ->
                 item {
                     SectionCard(
@@ -416,10 +539,11 @@ fun ImportAndOcrScreen(
                                 }
                             }
                         }
-                        if (preview.importableCount > 0 && selectedAccountId.isNotBlank()) {
+                        if (preview.importableCount > 0) {
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = { viewModel.commitCsvPreviewBatch(selectedAccountId) },
+                                enabled = !state.isCommittingBatch,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 50.dp)

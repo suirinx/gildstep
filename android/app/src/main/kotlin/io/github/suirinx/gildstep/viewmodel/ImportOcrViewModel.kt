@@ -10,18 +10,35 @@ import io.github.suirinx.gildstep.domain.importer.ClipboardPasteParser
 import io.github.suirinx.gildstep.domain.importer.CsvImportEngine
 import io.github.suirinx.gildstep.domain.importer.CsvImportPreviewResult
 import io.github.suirinx.gildstep.domain.importer.OcrCandidateRecord
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
 import java.time.LocalDate
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class OcrDiffItem(
+    val candidate: OcrCandidateRecord,
+    val diffKind: String, // "NEW" | "CALIBRATE" | "UNCHANGED"
+    val existingQtyScaled: Long = 0L,
+    val selected: Boolean = true,
+)
 
 data class ImportOcrUiState(
     val isProcessingOcr: Boolean = false,
+    val isParsingCsv: Boolean = false,
+    val isCommittingBatch: Boolean = false,
+    val hasCachedCsvFile: Boolean = false,
+    val batchImageCount: Int = 0,
+    val ocrProgressLabel: String? = null,
     val ocrRawText: String = "",
     val ocrCandidates: List<OcrCandidateRecord> = emptyList(),
+    val ocrDiffItems: List<OcrDiffItem> = emptyList(),
     val selectedPreset: BuiltinCsvPresetId? = null,
     val csvPreview: CsvImportPreviewResult? = null,
     val clipboardText: String = "",
@@ -44,26 +61,53 @@ class ImportOcrViewModel(
     private val _uiState = MutableStateFlow(ImportOcrUiState())
     val uiState: StateFlow<ImportOcrUiState> = _uiState.asStateFlow()
 
+    private var cachedCsvBytes: ByteArray? = null
+
     fun recognizeImageUri(context: Context, uri: Uri) {
+        recognizeMultipleImageUris(context, listOf(uri))
+    }
+
+    /**
+     * C05: Multi-screenshot batch offline OCR + holdings diff preview (`NEW` / `CALIBRATE` / `UNCHANGED`).
+     * Runs strictly off the UI thread (`Dispatchers.Default`) and cancels immediately on app lock!
+     */
+    fun recognizeMultipleImageUris(context: Context, uris: List<Uri>) {
+        if (uris.isEmpty()) return
         val job = viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isProcessingOcr = true, errorMessage = null)
+            _uiState.value = _uiState.value.copy(
+                isProcessingOcr = true,
+                ocrProgressLabel = "0 / ${uris.size}",
+                errorMessage = null,
+            )
             try {
-                val out = container.ocrEngine.recognizeAndParseUri(
-                    context = context,
-                    imageUri = uri,
-                    defaultDateIso = LocalDate.now().toString(),
-                )
+                val allCandidates = mutableListOf<OcrCandidateRecord>()
+                uris.forEachIndexed { idx, uri ->
+                    _uiState.value = _uiState.value.copy(ocrProgressLabel = "${idx + 1} / ${uris.size}")
+                    val out = withContext(Dispatchers.Default) {
+                        container.ocrEngine.recognizeAndParseUri(
+                            context = context,
+                            imageUri = uri,
+                            defaultDateIso = LocalDate.now().toString(),
+                        )
+                    }
+                    allCandidates += out.candidates
+                }
+                val diffItems = buildOcrHoldingsDiff(allCandidates)
                 _uiState.value = _uiState.value.copy(
                     isProcessingOcr = false,
-                    ocrCandidates = out.candidates,
-                    errorMessage = if (out.candidates.isEmpty()) "No recognizable trade rows found in image." else null,
+                    batchImageCount = uris.size,
+                    ocrProgressLabel = null,
+                    ocrCandidates = allCandidates,
+                    ocrDiffItems = diffItems,
+                    errorMessage = if (allCandidates.isEmpty()) "No recognizable trade or holding rows found in images." else null,
                 )
             } catch (c: CancellationException) {
-                _uiState.value = _uiState.value.copy(isProcessingOcr = false)
+                _uiState.value = _uiState.value.copy(isProcessingOcr = false, ocrProgressLabel = null)
                 throw c
             } catch (e: Exception) {
                 _uiState.value = _uiState.value.copy(
                     isProcessingOcr = false,
+                    ocrProgressLabel = null,
                     errorMessage = e.message ?: "Offline OCR failed",
                 )
             }
@@ -71,44 +115,142 @@ class ImportOcrViewModel(
         container.lockManager.registerSensitiveJob("ocr_image_recognition", job)
     }
 
+    fun toggleDiffItemSelected(index: Int) {
+        val list = _uiState.value.ocrDiffItems
+        if (index !in list.indices) return
+        val updated = list.mapIndexed { i, item -> if (i == index) item.copy(selected = !item.selected) else item }
+        _uiState.value = _uiState.value.copy(ocrDiffItems = updated)
+    }
+
+    fun applySelectedOcrDiffItems(targetAccountId: String) {
+        val selected = _uiState.value.ocrDiffItems.filter { it.selected && it.diffKind != "UNCHANGED" }
+        if (selected.isEmpty()) return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProcessingOcr = true, errorMessage = null)
+            runCatching {
+                val resolvedAccountId = ensureTargetAccountExists(targetAccountId)
+                container.recoveryGuard.createAutomaticLocalBackup(
+                    dbHelper = container.ledgerDbHelper,
+                    trigger = AutoBackupTrigger.PRE_BATCH_IMPORT,
+                )
+                var applied = 0
+                for (item in selected) {
+                    val c = item.candidate
+                    val sym = c.symbol?.takeIf { it.isNotBlank() } ?: continue
+                    val qty = c.quantityScaled ?: continue
+                    val price = c.unitPriceScaled ?: 0L
+                    val mkt = c.market ?: "CN_A"
+                    if (item.diffKind == "CALIBRATE") {
+                        container.ledgerRepo.calibrateSharesAtomically(
+                            accountId = resolvedAccountId,
+                            symbol = sym,
+                            market = mkt,
+                            assetName = c.name,
+                            targetQuantityScaled = qty,
+                            unitPriceScaled = price,
+                            currency = c.currency,
+                            businessDate = c.businessDate,
+                            note = "Batch OCR calibration",
+                        )
+                    } else {
+                        val gross = c.grossAmountMinor ?: if (qty > 0L && price > 0L) {
+                            MoneyMath.calcGrossMinor(qty, price, c.currency)
+                        } else 0L
+                        container.ledgerRepo.writeOperationAndProject(
+                            io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                                accountId = resolvedAccountId,
+                                eventType = "OPENING_POSITION",
+                                businessDate = c.businessDate,
+                                currency = c.currency,
+                                symbol = sym,
+                                market = mkt,
+                                assetName = c.name,
+                                quantityScaled = qty,
+                                unitPriceScaled = price,
+                                grossAmountMinor = gross,
+                                settleCashAutomatically = false,
+                                source = "ocr",
+                                note = "Batch OCR import",
+                            ),
+                        )
+                    }
+                    applied += 1
+                }
+                container.refreshSafeWidgetStatusSuspending()
+                applied
+            }.onSuccess { count ->
+                _uiState.value = _uiState.value.copy(
+                    isProcessingOcr = false,
+                    importedCount = count,
+                    ocrCandidates = emptyList(),
+                    ocrDiffItems = emptyList(),
+                    errorMessage = null,
+                )
+                container.marketQuoteCoordinator.triggerRefreshNow(force = true)
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isProcessingOcr = false,
+                    errorMessage = err.message,
+                )
+            }
+        }
+    }
+
+    private suspend fun buildOcrHoldingsDiff(candidates: List<OcrCandidateRecord>): List<OcrDiffItem> =
+        withContext(Dispatchers.Default) {
+            val assets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+            val events = runCatching { container.ledgerRepo.listAllEvents() }.getOrDefault(emptyList())
+            val pos = runCatching { container.ledgerRepo.listAllPositionEntries() }.getOrDefault(emptyList())
+            val activeEventIds = events.filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
+                .map { it.id }.toSet()
+            val qtyBySymbol = mutableMapOf<String, Long>()
+            val assetById = assets.associateBy { it.id }
+            for (pe in pos) {
+                if (pe.eventId !in activeEventIds || pe.pendingStatus != "settled") continue
+                val sym = assetById[pe.assetId]?.symbol?.uppercase() ?: continue
+                qtyBySymbol[sym] = (qtyBySymbol[sym] ?: 0L) + pe.quantityDeltaScaled
+            }
+            candidates.map { c ->
+                val symKey = c.symbol?.trim()?.uppercase().orEmpty()
+                val existing = qtyBySymbol[symKey] ?: 0L
+                val candQty = c.quantityScaled ?: 0L
+                val kind = when {
+                    existing <= 0L -> "NEW"
+                    candQty > 0L && candQty == existing -> "UNCHANGED"
+                    else -> "CALIBRATE"
+                }
+                OcrDiffItem(
+                    candidate = c,
+                    diffKind = kind,
+                    existingQtyScaled = existing,
+                    selected = kind != "UNCHANGED",
+                )
+            }
+        }
+
     fun parseRawOcrOrClipboardText(rawText: String, targetAccountId: String) {
         val job = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(clipboardText = rawText, errorMessage = null)
-            val existingFps = runCatching { container.ledgerRepo.listActiveEventFingerprints() }.getOrDefault(emptySet())
-            when (
-                val outcome = ClipboardPasteParser.parse(
+            val outcome = withContext(Dispatchers.Default) {
+                val existingFps = runCatching { container.ledgerRepo.listActiveEventFingerprints() }.getOrDefault(emptySet())
+                ClipboardPasteParser.parse(
                     rawClipboard = rawText,
                     targetAccountId = targetAccountId,
                     defaultCurrency = container.preferencesRepo.preferences.value.baseCurrency,
                     existingFingerprints = existingFps,
                 )
-            ) {
+            }
+            when (outcome) {
                 is ClipboardParseOutcome.TabularCsv -> {
-                    _uiState.value = _uiState.value.copy(csvPreview = outcome.preview, ocrCandidates = emptyList())
+                    _uiState.value = _uiState.value.copy(csvPreview = outcome.preview, ocrCandidates = emptyList(), ocrDiffItems = emptyList())
                 }
                 is ClipboardParseOutcome.OcrCandidates -> {
-                    _uiState.value = _uiState.value.copy(ocrCandidates = outcome.output.candidates, csvPreview = null)
+                    val diff = buildOcrHoldingsDiff(outcome.output.candidates)
+                    _uiState.value = _uiState.value.copy(ocrCandidates = outcome.output.candidates, ocrDiffItems = diff, csvPreview = null)
                 }
                 is ClipboardParseOutcome.SingleSentence -> {
-                    val d = outcome.draft
-                    val candidate = OcrCandidateRecord(
-                        rowIndex = 0,
-                        businessDate = d.eventDate,
-                        eventType = if (d.eventType == "NOTE") "BUY" else d.eventType,
-                        symbol = d.symbol,
-                        market = d.market,
-                        name = d.symbol ?: d.note.take(16),
-                        currency = d.currency,
-                        quantityText = d.quantity?.toPlainString(),
-                        priceText = d.unitPrice?.toPlainString(),
-                        amountText = if (d.amountMinor > 0L) d.amountMinor.toString() else null,
-                        quantityScaled = d.quantityScaled,
-                        unitPriceScaled = d.unitPriceScaled,
-                        grossAmountMinor = d.amountMinor.takeIf { it > 0L },
-                        confidence = if (d.confidence >= 0.8f) "high" else "medium",
-                        rawLine = rawText,
-                    )
-                    _uiState.value = _uiState.value.copy(ocrCandidates = listOf(candidate), csvPreview = null)
+                    val candidate = buildSingleSentenceCandidate(outcome.draft, rawText)
+                    _uiState.value = _uiState.value.copy(ocrCandidates = listOf(candidate), ocrDiffItems = emptyList(), csvPreview = null)
                 }
                 ClipboardParseOutcome.Empty -> {
                     _uiState.value = _uiState.value.copy(errorMessage = "Nothing to parse")
@@ -118,36 +260,120 @@ class ImportOcrViewModel(
         container.lockManager.registerSensitiveJob("ocr_text_parse", job)
     }
 
+    /**
+     * P0-07: Reads CSV/TSV file strictly on `Dispatchers.IO` (NEVER on Main thread, NEVER stored in `rememberSaveable`).
+     */
+    fun loadCsvFromUri(
+        context: Context,
+        uri: Uri,
+        targetAccountId: String,
+        forcedPreset: BuiltinCsvPresetId? = null,
+    ) {
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isParsingCsv = true, errorMessage = null)
+            runCatching {
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Unable to read selected file")
+                }
+                cachedCsvBytes = bytes
+                parseCsvBytesInternal(bytes, targetAccountId, forcedPreset)
+            }.onSuccess { preview ->
+                _uiState.value = _uiState.value.copy(
+                    isParsingCsv = false,
+                    hasCachedCsvFile = true,
+                    selectedPreset = forcedPreset ?: preview.detectedPreset.presetId,
+                    csvPreview = preview,
+                    importedCount = null,
+                    errorMessage = null,
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isParsingCsv = false,
+                    errorMessage = err.message ?: "CSV read failed",
+                )
+            }
+        }
+    }
+
+    fun repreviewCachedCsvWithPreset(targetAccountId: String, forcedPreset: BuiltinCsvPresetId) =
+        reparseCachedCsvWithPreset(targetAccountId, forcedPreset)
+
+    fun reparseCachedCsvWithPreset(targetAccountId: String, forcedPreset: BuiltinCsvPresetId) {
+        val bytes = cachedCsvBytes ?: return
+        previewCsvBytes(bytes, targetAccountId, forcedPreset)
+    }
+
     fun previewCsvBytes(
         bytes: ByteArray,
         targetAccountId: String,
         forcedPreset: BuiltinCsvPresetId? = null,
     ) {
+        cachedCsvBytes = bytes
         viewModelScope.launch {
-            val rawText = CsvImportEngine.decodeRawBytes(bytes)
-            val existingFps = container.ledgerRepo.listActiveEventFingerprints()
-            val fileSha = CsvImportEngine.sha256Hex(rawText.toByteArray(Charsets.UTF_8))
-            val dupFile = container.ledgerRepo.hasImportBatchFileSha(fileSha)
-            val preview = CsvImportEngine.previewImport(
-                rawText = rawText,
-                targetAccountId = targetAccountId,
-                existingFingerprints = existingFps,
-                existingFileHashes = if (dupFile) setOf(fileSha) else emptySet(),
-                forcedPresetId = forcedPreset,
-                defaultCurrency = container.preferencesRepo.preferences.value.baseCurrency,
-            )
-            _uiState.value = _uiState.value.copy(
-                selectedPreset = forcedPreset ?: preview.detectedPreset.presetId,
-                csvPreview = preview,
-                importedCount = null,
-                errorMessage = null,
-            )
+            _uiState.value = _uiState.value.copy(isParsingCsv = true, errorMessage = null)
+            runCatching {
+                parseCsvBytesInternal(bytes, targetAccountId, forcedPreset)
+            }.onSuccess { preview ->
+                _uiState.value = _uiState.value.copy(
+                    isParsingCsv = false,
+                    hasCachedCsvFile = true,
+                    selectedPreset = forcedPreset ?: preview.detectedPreset.presetId,
+                    csvPreview = preview,
+                    importedCount = null,
+                    errorMessage = null,
+                )
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isParsingCsv = false,
+                    errorMessage = err.message,
+                )
+            }
         }
+    }
+
+    private suspend fun parseCsvBytesInternal(
+        bytes: ByteArray,
+        targetAccountId: String,
+        forcedPreset: BuiltinCsvPresetId?,
+    ): CsvImportPreviewResult = withContext(Dispatchers.Default) {
+        val rawText = CsvImportEngine.decodeRawBytes(bytes)
+        val existingFps = container.ledgerRepo.listActiveEventFingerprints()
+        val fileSha = CsvImportEngine.sha256Hex(rawText.toByteArray(Charsets.UTF_8))
+        val dupFile = container.ledgerRepo.hasImportBatchFileSha(fileSha)
+        CsvImportEngine.previewImport(
+            rawText = rawText,
+            targetAccountId = targetAccountId,
+            existingFingerprints = existingFps,
+            existingFileHashes = if (dupFile) setOf(fileSha) else emptySet(),
+            forcedPresetId = forcedPreset,
+            defaultCurrency = container.preferencesRepo.preferences.value.baseCurrency,
+        )
+    }
+
+    /**
+     * P0-07: Automatically ensures a target account exists (creating a clean default broker account
+     * when zero accounts exist so batch import is NEVER blocked by an empty account wall!).
+     */
+    private suspend fun ensureTargetAccountExists(targetAccountId: String): String {
+        val existing = container.accountRepo.listAccounts(includeArchived = false)
+        if (targetAccountId.isNotBlank() && existing.any { it.id == targetAccountId }) {
+            return targetAccountId
+        }
+        existing.firstOrNull()?.let { return it.id }
+        val prefs = container.preferencesRepo.preferences.value
+        val defaultName = if (prefs.locale == io.github.suirinx.gildstep.model.AppLocale.ZH_CN) "默认证券账户" else "Default Broker Account"
+        return container.accountRepo.createAccount(
+            name = defaultName,
+            accountType = AccountType.BROKER,
+            defaultCurrency = prefs.baseCurrency,
+        ).id
     }
 
     /**
      * Commits all non-duplicate rows from the current [CsvImportPreviewResult] after taking
      * the mandatory `PRE_BATCH_IMPORT` automatic local backup (Spec §6.5).
+     * Auto-creates missing account & assets seamlessly.
      */
     fun commitCsvPreviewBatch(targetAccountId: String) {
         val preview = _uiState.value.csvPreview ?: return
@@ -155,7 +381,9 @@ class ImportOcrViewModel(
         if (toImport.isEmpty()) return
 
         viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isParsingCsv = true, errorMessage = null)
             runCatching {
+                val resolvedAccountId = ensureTargetAccountExists(targetAccountId)
                 // Automatic Backup Trigger #3: Pre-Batch Import
                 container.recoveryGuard.createAutomaticLocalBackup(
                     dbHelper = container.ledgerDbHelper,
@@ -164,7 +392,7 @@ class ImportOcrViewModel(
                 var count = 0
                 for (item in toImport) {
                     container.ledgerRepo.writeOperationAndProject(
-                        CsvImportEngine.toRecordEconomicEventInput(item.row, targetAccountId),
+                        CsvImportEngine.toRecordEconomicEventInput(item.row, resolvedAccountId),
                     )
                     count += 1
                 }
@@ -176,17 +404,53 @@ class ImportOcrViewModel(
                     skippedDuplicateCount = preview.duplicateCount,
                     rowHashesJson = toImport.joinToString(prefix = "[", postfix = "]") { "\"${it.rowSha256}\"" },
                 )
-                container.refreshSafeWidgetStatusAsync()
+                container.refreshSafeWidgetStatusSuspending()
                 count
             }.onSuccess { imported ->
                 _uiState.value = _uiState.value.copy(
+                    isParsingCsv = false,
                     importedCount = imported,
                     csvPreview = null,
                     errorMessage = null,
                 )
+                container.marketQuoteCoordinator.triggerRefreshNow(force = true)
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(errorMessage = err.message)
+                _uiState.value = _uiState.value.copy(
+                    isParsingCsv = false,
+                    errorMessage = err.message,
+                )
             }
         }
+    }
+
+    companion object {
+        /**
+         * A11 (P0-08) Fix: Formats `draft.amountMinor` using `MoneyMath.formatCanonicalMinor`
+         * (`10_000L` CNY -> `"100.00"`, NEVER `"10000"`!) so QuickRecord NEVER multiplies by 100×!
+         */
+        fun buildSingleSentenceCandidate(
+            draft: io.github.suirinx.gildstep.domain.ParsedNlDraft,
+            rawText: String,
+        ): OcrCandidateRecord = OcrCandidateRecord(
+            rowIndex = 0,
+            businessDate = draft.eventDate,
+            eventType = if (draft.eventType == "NOTE") "BUY" else draft.eventType,
+            symbol = draft.symbol,
+            market = draft.market,
+            name = draft.symbol ?: draft.note.take(16),
+            currency = draft.currency,
+            quantityText = draft.quantity?.stripTrailingZeros()?.toPlainString(),
+            priceText = draft.unitPrice?.stripTrailingZeros()?.toPlainString(),
+            amountText = if (draft.amountMinor > 0L) {
+                MoneyMath.formatCanonicalMinor(draft.amountMinor, draft.currency)
+            } else {
+                null
+            },
+            quantityScaled = draft.quantityScaled,
+            unitPriceScaled = draft.unitPriceScaled,
+            grossAmountMinor = draft.amountMinor.takeIf { it > 0L },
+            confidence = if (draft.confidence >= 0.8f) "high" else "medium",
+            rawLine = rawText,
+        )
     }
 }

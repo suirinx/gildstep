@@ -20,10 +20,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -34,11 +38,14 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -51,6 +58,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
@@ -61,9 +70,15 @@ import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedAccountType
+import io.github.suirinx.gildstep.ui.localizedOverviewSection
 import io.github.suirinx.gildstep.ui.localizedThemeMode
+import io.github.suirinx.gildstep.ui.localizedThemePreset
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.viewmodel.SettingsViewModel
+
+private val REFRESH_INTERVAL_OPTIONS = listOf(15, 30, 60, 120)
+private val OVERVIEW_CUSTOM_SECTIONS = listOf("curve", "investable_cash", "top_holdings", "recent_activity")
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -72,6 +87,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onApplyLocale: (AppLocale) -> Unit,
     onLockNow: () -> Unit,
+    onSensitiveScreenChanged: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
@@ -80,6 +96,14 @@ fun SettingsScreen(
     val effectiveLocale = if (isZh) AppLocale.ZH_CN else AppLocale.EN
 
     var newPin by rememberSaveable { mutableStateOf("") }
+    var showCreateAccountDialog by rememberSaveable { mutableStateOf(false) }
+    var editingAccount by remember { mutableStateOf<AccountRecord?>(null) }
+
+    // A02: Enforce FLAG_SECURE only while user is actively typing a new PIN
+    DisposableEffect(newPin.isNotEmpty()) {
+        onSensitiveScreenChanged(newPin.isNotEmpty())
+        onDispose { onSensitiveScreenChanged(false) }
+    }
 
     Scaffold(
         modifier = Modifier
@@ -114,7 +138,7 @@ fun SettingsScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Appearance & Display
+            // 1. Appearance & 5 Curated Themes
             item {
                 SectionCard(title = stringResource(R.string.settings_appearance)) {
                     Text(if (isZh) "明暗模式" else "Theme Mode", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
@@ -126,20 +150,13 @@ fun SettingsScreen(
                         labelProvider = { localizedThemeMode(it, isZh) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
-                    Text(if (isZh) "配色方案" else "Color Palette", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                    Text(if (isZh) "精选配色主题（5款）" else "Curated Theme Presets (5)", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
                     Spacer(modifier = Modifier.height(6.dp))
                     SegmentedPillBar(
                         items = AppThemePreset.entries,
                         selectedItem = prefs.themePreset,
                         onSelect = { viewModel.setThemePreset(it) },
-                        labelProvider = { preset ->
-                            when (preset) {
-                                AppThemePreset.K2_CHAMPAGNE -> if (isZh) "松烟香槟" else "Champagne"
-                                AppThemePreset.N2_SLATE -> if (isZh) "星夜石板" else "Slate"
-                                AppThemePreset.K1_LAVENDER -> if (isZh) "霜紫" else "Lavender"
-                                AppThemePreset.K2_STONE -> if (isZh) "暖岩" else "Warm Stone"
-                            }
-                        },
+                        labelProvider = { preset -> localizedThemePreset(preset, isZh) },
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Text(if (isZh) "涨跌色习惯" else "P&L Color Convention", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
@@ -177,13 +194,63 @@ fun SettingsScreen(
                 }
             }
 
-            // Strict Fail-Closed Security & Privacy
+            // 2. Live Quotes, Online Search & QDII Reference Settings (A06/A15/C01)
+            item {
+                SectionCard(title = if (isZh) "行情刷新与标的搜索" else "Market Quotes & Symbol Search") {
+                    SettingToggleRow(
+                        title = if (isZh) "允许联网搜索标的与公开行情" else "Allow Online Symbol Search & Quotes",
+                        checked = prefs.allowOnlineSymbolSearch,
+                        onCheckedChange = { viewModel.setAllowOnlineSymbolSearch(it) },
+                    )
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+                    SettingToggleRow(
+                        title = if (isZh) "启用 QDII / 场外基金盘中参考估值" else "Enable QDII / OTC Reference Estimates",
+                        checked = prefs.qdiiEstimateEnabled,
+                        onCheckedChange = { viewModel.setQdiiEstimateEnabled(it) },
+                    )
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+                    Text(
+                        text = if (isZh) "交易时段前台刷新间隔" else "Market-Hours Refresh Interval",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SegmentedPillBar(
+                        items = REFRESH_INTERVAL_OPTIONS,
+                        selectedItem = prefs.quoteRefreshIntervalSec,
+                        onSelect = { viewModel.setQuoteRefreshIntervalSec(it) },
+                        labelProvider = { s -> if (isZh) "${s} 秒" else "${s}s" },
+                    )
+                }
+            }
+
+            // 3. Privacy, Screenshot Policy (A01/A02) & Fail-Closed Security (B17 background scrypt)
             item {
                 SectionCard(title = stringResource(R.string.settings_security)) {
                     SettingToggleRow(
-                        title = if (isZh) "启动时默认隐藏金额" else "Mask Amounts by Default",
+                        title = if (isZh) "启动时默认隐藏金额（隐私模式）" else "Mask Amounts by Default on Startup",
                         checked = prefs.privacyDefaultMasked,
                         onCheckedChange = { viewModel.setPrivacyDefaultMasked(it) },
+                    )
+                    SettingToggleRow(
+                        title = if (isZh) "禁止截屏与录屏" else "Block Screenshots & Screen Recording",
+                        checked = prefs.blockScreenshots,
+                        onCheckedChange = { viewModel.setBlockScreenshots(it) },
+                    )
+                    SettingToggleRow(
+                        title = if (isZh) "后台切换时模糊应用预览" else "Blur Preview in App Switcher",
+                        checked = prefs.blurRecentsPreview,
+                        onCheckedChange = { viewModel.setBlurRecentsPreview(it) },
+                    )
+                    SettingToggleRow(
+                        title = if (isZh) "桌面小组件显示脱敏汇总金额" else "Show Totals on Home-Screen Widget",
+                        checked = prefs.widgetShowAmounts,
+                        onCheckedChange = { viewModel.setWidgetShowAmounts(it) },
+                    )
+                    SettingToggleRow(
+                        title = if (isZh) "通知栏常驻行情状态（隐私安全）" else "Privacy-Safe Persistent Market Notification",
+                        checked = prefs.persistentTickerNotification,
+                        onCheckedChange = { viewModel.setPersistentTickerNotification(it) },
                     )
                     HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
 
@@ -200,11 +267,11 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(8.dp))
                     Button(
                         onClick = {
-                            if (viewModel.configureLocalPin(newPin).isSuccess) {
-                                newPin = ""
+                            viewModel.configureLocalPinAsync(newPin) { res ->
+                                if (res.isSuccess) newPin = ""
                             }
                         },
-                        enabled = newPin.length >= 6,
+                        enabled = newPin.length >= 6 && !state.isPinBusy,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 48.dp),
@@ -214,6 +281,10 @@ fun SettingsScreen(
                             contentColor = colors.onAccent,
                         ),
                     ) {
+                        if (state.isPinBusy) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = colors.onAccent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
                         Text(
                             text = if (prefs.pinLockEnabled) {
                                 if (isZh) "更新本机 PIN 码" else "Update Local PIN"
@@ -249,17 +320,55 @@ fun SettingsScreen(
 
                     state.statusMessage?.let { msg ->
                         Spacer(modifier = Modifier.height(8.dp))
-                        Text(text = msg, style = MaterialTheme.typography.bodySmall, color = colors.accent)
+                        val displayMsg = when (msg) {
+                            "PIN_CONFIGURED" -> if (isZh) "本机 PIN 码已保存。" else "Local PIN saved."
+                            "ACCOUNT_CREATED" -> if (isZh) "已新建账户。" else "Account created."
+                            "ACCOUNT_UPDATED" -> if (isZh) "账户信息已更新。" else "Account updated."
+                            else -> msg
+                        }
+                        Text(text = displayMsg, style = MaterialTheme.typography.bodySmall, color = colors.accent)
                     }
                 }
             }
 
-            // Accounts & Default Tracking Mode
+            // 4. C15: Customizable Overview Sections
             item {
-                SectionCard(title = stringResource(R.string.settings_accounts)) {
+                SectionCard(
+                    title = if (isZh) "总览模块定制" else "Customize Overview Sections",
+                    trailing = {
+                        TextButton(onClick = { viewModel.resetOverviewSections() }) {
+                            Text(if (isZh) "恢复默认" else "Reset", color = colors.accent)
+                        }
+                    },
+                ) {
+                    OVERVIEW_CUSTOM_SECTIONS.forEach { key ->
+                        SettingToggleRow(
+                            title = localizedOverviewSection(key, isZh),
+                            checked = key in prefs.overviewVisibleSections,
+                            onCheckedChange = { viewModel.toggleOverviewSection(key) },
+                        )
+                    }
+                }
+            }
+
+            // 5. A05: Full Multi-Account CRUD & Tracking Modes
+            item {
+                SectionCard(
+                    title = stringResource(R.string.settings_accounts),
+                    trailing = {
+                        IconButton(
+                            onClick = { showCreateAccountDialog = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("btn_settings_add_account"),
+                        ) {
+                            Icon(Icons.Rounded.Add, contentDescription = null, tint = colors.accent)
+                        }
+                    },
+                ) {
                     if (state.accounts.isEmpty()) {
                         Text(
-                            text = if (isZh) "暂未创建账户。" else "No accounts created yet.",
+                            text = if (isZh) "暂未创建账户，点击右上角 + 新建账户。" else "No accounts created yet. Tap + to create one.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
@@ -272,15 +381,27 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(
-                                        text = "${acc.name} (${acc.defaultCurrency})",
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = colors.inkPrimary,
-                                    )
-                                    Switch(
-                                        checked = !acc.archived,
-                                        onCheckedChange = { active -> viewModel.toggleAccountArchived(acc.id, !active) },
-                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "${acc.name} (${acc.defaultCurrency})",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (acc.archived) colors.inkMuted else colors.inkPrimary,
+                                        )
+                                        val sub = listOfNotNull(
+                                            localizedAccountType(acc.accountType, isZh),
+                                            acc.institution.takeIf { it.isNotBlank() },
+                                        ).joinToString(" · ")
+                                        Text(sub, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        IconButton(onClick = { editingAccount = acc }, modifier = Modifier.size(44.dp)) {
+                                            Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                        Switch(
+                                            checked = !acc.archived,
+                                            onCheckedChange = { active -> viewModel.toggleAccountArchived(acc.id, !active) },
+                                        )
+                                    }
                                 }
                                 SegmentedPillBar(
                                     items = TrackingMode.entries,
@@ -300,7 +421,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Local Auto Backups Count & Clean Footer
+            // 6. Local Auto Backups Count & Clean Footer
             item {
                 SectionCard(title = stringResource(R.string.settings_backups)) {
                     Text(
@@ -328,6 +449,154 @@ fun SettingsScreen(
             }
         }
     }
+
+    // Create Account Dialog
+    if (showCreateAccountDialog) {
+        AccountEditorDialog(
+            title = if (isZh) "新建账户" else "Create Account",
+            initialName = "",
+            initialInstitution = "",
+            initialType = AccountType.BROKER,
+            initialCurrency = prefs.baseCurrency,
+            initialTrackingMode = TrackingMode.TRANSACTIONS_FULL,
+            initialIncludeInInvestment = true,
+            isCreate = true,
+            isZh = isZh,
+            onDismiss = { showCreateAccountDialog = false },
+            onSave = { name, inst, type, currency, mode, includeInv ->
+                viewModel.createAccount(
+                    name = name,
+                    institution = inst,
+                    accountType = type,
+                    defaultCurrency = currency,
+                    defaultTrackingMode = mode,
+                    includeInInvestment = includeInv,
+                )
+                showCreateAccountDialog = false
+            },
+        )
+    }
+
+    // Edit Existing Account Dialog
+    editingAccount?.let { acc ->
+        AccountEditorDialog(
+            title = if (isZh) "编辑账户" else "Edit Account",
+            initialName = acc.name,
+            initialInstitution = acc.institution,
+            initialType = acc.accountType,
+            initialCurrency = acc.defaultCurrency,
+            initialTrackingMode = acc.defaultTrackingMode,
+            initialIncludeInInvestment = acc.includeInInvestment,
+            isCreate = false,
+            isZh = isZh,
+            onDismiss = { editingAccount = null },
+            onSave = { name, inst, _, currency, mode, includeInv ->
+                viewModel.updateAccountDetails(
+                    accountId = acc.id,
+                    name = name,
+                    institution = inst,
+                    defaultCurrency = currency,
+                    defaultTrackingMode = mode,
+                    includeInInvestment = includeInv,
+                )
+                editingAccount = null
+            },
+        )
+    }
+}
+
+@Composable
+private fun AccountEditorDialog(
+    title: String,
+    initialName: String,
+    initialInstitution: String,
+    initialType: AccountType,
+    initialCurrency: String,
+    initialTrackingMode: TrackingMode,
+    initialIncludeInInvestment: Boolean,
+    isCreate: Boolean,
+    isZh: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (String, String, AccountType, String, TrackingMode, Boolean) -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    var name by rememberSaveable { mutableStateOf(initialName) }
+    var institution by rememberSaveable { mutableStateOf(initialInstitution) }
+    var type by rememberSaveable { mutableStateOf(initialType) }
+    var currency by rememberSaveable { mutableStateOf(initialCurrency) }
+    var trackingMode by rememberSaveable { mutableStateOf(initialTrackingMode) }
+    var includeInv by rememberSaveable { mutableStateOf(initialIncludeInInvestment) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = colors.card,
+        title = { Text(title, color = colors.inkPrimary) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(if (isZh) "账户名称" else "Account Name") },
+                    singleLine = true,
+                    colors = gildstepFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = institution,
+                    onValueChange = { institution = it },
+                    label = { Text(if (isZh) "所属机构（可选）" else "Institution (Optional)") },
+                    singleLine = true,
+                    colors = gildstepFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (isCreate) {
+                    SegmentedPillBar(
+                        items = listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE, AccountType.CREDIT_CARD),
+                        selectedItem = type,
+                        onSelect = { type = it },
+                        labelProvider = { localizedAccountType(it, isZh) },
+                    )
+                }
+                SegmentedPillBar(
+                    items = GildstepConstants.SUPPORTED_CURRENCIES.take(6),
+                    selectedItem = currency,
+                    onSelect = { currency = it },
+                    labelProvider = { it },
+                )
+                SegmentedPillBar(
+                    items = TrackingMode.entries,
+                    selectedItem = trackingMode,
+                    onSelect = { trackingMode = it },
+                    labelProvider = { mode ->
+                        when (mode) {
+                            TrackingMode.BALANCE_ONLY -> if (isZh) "仅余额" else "Balance"
+                            TrackingMode.HOLDINGS_SNAPSHOT -> if (isZh) "持仓快照" else "Snapshot"
+                            TrackingMode.TRANSACTIONS_FULL -> if (isZh) "完整流水" else "Full Tx"
+                        }
+                    },
+                )
+                SettingToggleRow(
+                    title = if (isZh) "计入「投资资产」口径" else "Include in Investment Scope",
+                    checked = includeInv,
+                    onCheckedChange = { includeInv = it },
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(name, institution, type, currency, trackingMode, includeInv) },
+                enabled = name.isNotBlank(),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+            ) {
+                Text(stringResource(R.string.action_save))
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+            }
+        },
+    )
 }
 
 @Composable

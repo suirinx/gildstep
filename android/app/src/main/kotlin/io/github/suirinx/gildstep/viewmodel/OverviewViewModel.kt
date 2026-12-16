@@ -2,17 +2,25 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
 import io.github.suirinx.gildstep.domain.ledger.PortfolioValuationSummary
+import io.github.suirinx.gildstep.market.MarketQuoteCoordinatorState
+import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.AccountType
+import io.github.suirinx.gildstep.model.ActivityPageItem
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.model.SyncBadgeStatus
+import io.github.suirinx.gildstep.model.TrackingMode
+import io.github.suirinx.gildstep.model.UserPreferences
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -21,6 +29,16 @@ enum class OverviewCurvePeriod {
     M1,
     YTD,
     ALL,
+}
+
+/**
+ * B09: 4 progressive home-screen states so new users see calm guidance instead of 5 empty widgets.
+ */
+enum class OverviewProgressiveStage {
+    EMPTY,
+    ACCOUNT_ONLY,
+    SINGLE_HOLDING,
+    MATURE_PORTFOLIO,
 }
 
 data class OverviewUiState(
@@ -32,19 +50,40 @@ data class OverviewUiState(
     val eventCount: Int = 0,
     val baseCurrency: String = "CNY",
     val summary: PortfolioValuationSummary? = null,
+    val accounts: List<AccountRecord> = emptyList(),
+    val topHoldings: List<ComputedHolding> = emptyList(),
+    val recentActivities: List<ActivityPageItem> = emptyList(),
     val curvePoints: List<DailyValuationPoint> = emptyList(),
     val syncBadge: SyncBadgeStatus = SyncBadgeStatus.OFFLINE_LOCAL,
     val pendingOutboxCount: Int = 0,
     val openConflictCount: Int = 0,
     val healthIssueCount: Int = 0,
+    val quoteCoordinatorState: MarketQuoteCoordinatorState = MarketQuoteCoordinatorState(),
+    val visibleSections: Set<String> = UserPreferences.DEFAULT_OVERVIEW_SECTIONS.toSet(),
+    val qdiiEstimateEnabled: Boolean = true,
 ) {
     val isEmptyPortfolio: Boolean
         get() = accountCount == 0 && eventCount == 0
+
+    val progressiveStage: OverviewProgressiveStage
+        get() {
+            val activeHoldings = summary?.holdings?.size ?: 0
+            return when {
+                accountCount == 0 && eventCount == 0 -> OverviewProgressiveStage.EMPTY
+                activeHoldings == 0 && eventCount == 0 -> OverviewProgressiveStage.ACCOUNT_ONLY
+                activeHoldings <= 1 && accountCount <= 1 -> OverviewProgressiveStage.SINGLE_HOLDING
+                else -> OverviewProgressiveStage.MATURE_PORTFOLIO
+            }
+        }
 }
 
 /**
- * Task-scoped ViewModel for the Overview tab (`投资资产 / 个人净资产` toggle, Hero totals,
- * period curve, today's breakdown, True Investable Cash, and top sync status badge).
+ * Task-scoped ViewModel for the Overview tab:
+ * - B12: Subscribes to split `ledgerRevision`, `marketRevision`, `preferencesRevision` cleanly.
+ * - P0-12: Passes canonical `instruments` into `LedgerEngine` so quotes match holdings accurately.
+ * - A15/A16: Integrates `MarketQuoteCoordinator` + pull-to-refresh + freshness indicator.
+ * - A19: Surfaces itemized True Investable Cash (`liquidAvailableCash`, `reservedObligations`, `unpaidCreditCard`).
+ * - B09/C15: Progressive 4-stage layout + customizable overview sections.
  */
 class OverviewViewModel(
     private val container: GildstepAppContainer,
@@ -53,10 +92,25 @@ class OverviewViewModel(
     private val _uiState = MutableStateFlow(OverviewUiState())
     val uiState: StateFlow<OverviewUiState> = _uiState.asStateFlow()
 
+    private val manualTrigger = MutableStateFlow(0L)
+
     init {
         viewModelScope.launch {
-            container.ledgerRepo.revisionFlow.collectLatest {
-                refresh()
+            combine(
+                container.ledgerRevision,
+                container.marketRevision,
+                container.preferencesRevision,
+                manualTrigger,
+            ) { l, m, p, t -> l + m + p + t }.collectLatest {
+                computeAndEmit()
+            }
+        }
+        viewModelScope.launch {
+            container.marketQuoteCoordinator.state.collectLatest { qState ->
+                _uiState.value = _uiState.value.copy(
+                    isRefreshingQuotes = qState.isRefreshing,
+                    quoteCoordinatorState = qState,
+                )
             }
         }
     }
@@ -64,105 +118,187 @@ class OverviewViewModel(
     fun setScope(scope: PortfolioScope) {
         if (_uiState.value.scope != scope) {
             _uiState.value = _uiState.value.copy(scope = scope)
-            refresh()
+            manualTrigger.value += 1L
         }
     }
 
     fun setPeriod(period: OverviewCurvePeriod) {
-        _uiState.value = _uiState.value.copy(selectedPeriod = period)
+        if (_uiState.value.selectedPeriod != period) {
+            _uiState.value = _uiState.value.copy(selectedPeriod = period)
+            manualTrigger.value += 1L
+        }
     }
 
     fun refreshLiveQuotes() {
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.value = _uiState.value.copy(isRefreshingQuotes = true)
-            runCatching { container.refreshAllMarketQuotes() }
+            runCatching { container.marketQuoteCoordinator.refreshNow(force = true) }
             _uiState.value = _uiState.value.copy(isRefreshingQuotes = false)
-            refresh()
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun createQuickAccount(
+        name: String,
+        institution: String = "",
+        type: AccountType = AccountType.BROKER,
+        currency: String = _uiState.value.baseCurrency,
+        trackingMode: TrackingMode = io.github.suirinx.gildstep.data.repositories.AccountRepository.defaultTrackingModeFor(type),
+    ) {
+        viewModelScope.launch {
+            if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.createAccount(
+                    name = name.trim(),
+                    institution = institution.trim(),
+                    accountType = type,
+                    defaultCurrency = currency,
+                    defaultTrackingMode = trackingMode,
+                )
+            }
         }
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            if (container.recoveryGuard.isWriteBlocked) return@launch
-            val scope = _uiState.value.scope
-            val computed = withContext(Dispatchers.Default) {
-                val prefs = container.preferencesRepo.preferences.value
-                val accounts = container.accountRepo.listAccounts(includeArchived = false)
-                val assets = container.accountRepo.listAssets()
-                val events = container.ledgerRepo.listAllEvents()
-                val pos = container.ledgerRepo.listAllPositionEntries()
-                val cash = container.ledgerRepo.listAllCashEntries()
-                val quotes = container.ledgerRepo.listQuoteSnapshots()
-                val fx = container.ledgerRepo.listFxSnapshots()
-                val obligations = container.ledgerRepo.listObligations()
-                val pendingOutbox = container.syncStateRepo.countPendingOutbox()
-                val conflicts = container.syncStateRepo.listOpenConflicts()
+        manualTrigger.value += 1L
+    }
 
-                val today = LocalDate.now().toString()
-                val mandatoryBase = obligations.sumOf { ob ->
-                    if (ob.currency == prefs.baseCurrency) ob.amountMinor else 0L
+    private suspend fun computeAndEmit() {
+        if (container.recoveryGuard.isWriteBlocked) return
+        val cur = _uiState.value
+        val scope = cur.scope
+        val selectedPeriod = cur.selectedPeriod
+
+        val computed = withContext(Dispatchers.Default) {
+            val prefs = container.preferencesRepo.preferences.value
+            val baseCurrency = prefs.baseCurrency.uppercase()
+            val accounts = container.accountRepo.listAccounts(includeArchived = false)
+            val instruments = container.accountRepo.listInstruments()
+            val assets = container.accountRepo.listAssets()
+            val events = container.ledgerRepo.listAllEvents()
+            val pos = container.ledgerRepo.listAllPositionEntries()
+            val cash = container.ledgerRepo.listAllCashEntries()
+            val quotes = container.ledgerRepo.listQuoteSnapshots()
+            val histQuotes = container.ledgerRepo.listQuoteHistory()
+            val fx = container.ledgerRepo.listFxSnapshots()
+            val obligations = container.ledgerRepo.listObligations()
+            val pendingOutbox = container.syncStateRepo.countPendingOutbox()
+            val conflicts = container.syncStateRepo.listOpenConflicts()
+            val recentActivities = container.ledgerRepo.queryActivityPage(limit = 5, offset = 0)
+
+            val todayLocal = LocalDate.now()
+            val today = todayLocal.toString()
+
+            val mandatoryBase = obligations.sumOf { ob ->
+                ReturnsViewModel.convertMinorToBase(ob.amountMinor, ob.currency, baseCurrency, fx) ?: 0L
+            }
+
+            val summary = LedgerEngine.computePortfolioSummary(
+                scope = scope,
+                asOfDate = today,
+                baseCurrency = baseCurrency,
+                accounts = accounts,
+                assets = assets,
+                events = events,
+                positionEntries = pos,
+                cashEntries = cash,
+                quoteSnapshots = quotes,
+                fxSnapshots = fx,
+                mandatory30dObligationsBaseMinor = mandatoryBase,
+                instruments = instruments,
+            )
+
+            // Period-filtered valuation curve with accurate BOD external cashflow & historical quotes
+            val scopedAccountIds = when (scope) {
+                PortfolioScope.INVESTMENT -> accounts.filter { it.includeInInvestment }.map { it.id }.toSet()
+                PortfolioScope.NET_WORTH -> accounts.map { it.id }.toSet()
+            }
+            val activeEventById = events
+                .filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
+                .associateBy { it.id }
+            val extFlowByDate = LinkedHashMap<String, Long>()
+            for (ce in cash) {
+                if (ce.entryRole !in setOf("deposit_withdraw", "contribution_redemption")) continue
+                if (ce.accountId !in scopedAccountIds) continue
+                val ev = activeEventById[ce.eventId] ?: continue
+                val conv = ReturnsViewModel.convertMinorToBase(ce.amountDeltaMinor, ce.currency, baseCurrency, fx) ?: continue
+                extFlowByDate[ev.businessDate] = (extFlowByDate[ev.businessDate] ?: 0L) + conv
+            }
+
+            val startDateIso = when (selectedPeriod) {
+                OverviewCurvePeriod.W1 -> todayLocal.minusDays(7).toString()
+                OverviewCurvePeriod.M1 -> todayLocal.minusMonths(1).toString()
+                OverviewCurvePeriod.YTD -> LocalDate.of(todayLocal.year, 1, 1).toString()
+                OverviewCurvePeriod.ALL -> "1900-01-01"
+            }
+
+            val dates = (events.filter { it.materializedStatus == "active" }.map { it.businessDate } + today)
+                .filter { it <= today && it >= startDateIso }
+                .distinct()
+                .sorted()
+                .takeLast(90)
+
+            val curve = dates.map { d ->
+                val s = if (d == today) {
+                    summary
+                } else {
+                    LedgerEngine.computePortfolioSummary(
+                        scope = scope,
+                        asOfDate = d,
+                        baseCurrency = baseCurrency,
+                        accounts = accounts,
+                        assets = assets,
+                        events = events,
+                        positionEntries = pos,
+                        cashEntries = cash,
+                        quoteSnapshots = quotes,
+                        fxSnapshots = fx,
+                        historicalQuotesByInstrument = histQuotes,
+                        asOfTimestampUtc = "${d}T23:59:59Z",
+                        instruments = instruments,
+                    )
                 }
-
-                val summary = LedgerEngine.computePortfolioSummary(
-                    scope = scope,
-                    asOfDate = today,
-                    baseCurrency = prefs.baseCurrency,
-                    accounts = accounts,
-                    assets = assets,
-                    events = events,
-                    positionEntries = pos,
-                    cashEntries = cash,
-                    quoteSnapshots = quotes,
-                    fxSnapshots = fx,
-                    mandatory30dObligationsBaseMinor = mandatoryBase,
-                )
-
-                // Build curve points from distinct event dates + today
-                val dates = (events.map { it.businessDate } + today).distinct().sorted()
-                val curve = dates.takeLast(90).map { d ->
-                    val s = if (d == today) {
-                        summary
-                    } else {
-                        LedgerEngine.computePortfolioSummary(
-                            scope = scope,
-                            asOfDate = d,
-                            baseCurrency = prefs.baseCurrency,
-                            accounts = accounts,
-                            assets = assets,
-                            events = events,
-                            positionEntries = pos,
-                            cashEntries = cash,
-                            quoteSnapshots = quotes,
-                            fxSnapshots = fx,
-                        )
-                    }
-                    DailyValuationPoint(date = d, closingNetWorthMinor = s.netWorthBaseMinor)
-                }
-
-                val badge = when {
-                    container.lockManager.state.value.syncAndOAuthLocked -> SyncBadgeStatus.KEYSTORE_LOCKED
-                    conflicts.isNotEmpty() -> SyncBadgeStatus.CONFLICT
-                    pendingOutbox > 0 -> SyncBadgeStatus.PENDING_CHANGES
-                    else -> SyncBadgeStatus.OFFLINE_LOCAL
-                }
-
-                OverviewUiState(
-                    isLoading = false,
-                    scope = scope,
-                    selectedPeriod = _uiState.value.selectedPeriod,
-                    accountCount = accounts.size,
-                    eventCount = events.count { it.eventType != "REVERSAL" },
-                    baseCurrency = prefs.baseCurrency,
-                    summary = summary,
-                    curvePoints = curve,
-                    syncBadge = badge,
-                    pendingOutboxCount = pendingOutbox,
-                    openConflictCount = conflicts.size,
-                    healthIssueCount = conflicts.size + summary.missingPriceSymbols.size + summary.missingFxCurrencies.size,
+                DailyValuationPoint(
+                    date = d,
+                    closingNetWorthMinor = s.netWorthBaseMinor,
+                    bodExternalCashflowMinor = extFlowByDate[d] ?: 0L,
                 )
             }
-            _uiState.value = computed
+
+            val badge = when {
+                container.lockManager.state.value.syncAndOAuthLocked -> SyncBadgeStatus.KEYSTORE_LOCKED
+                conflicts.isNotEmpty() -> SyncBadgeStatus.CONFLICT
+                pendingOutbox > 0 -> SyncBadgeStatus.PENDING_CHANGES
+                else -> SyncBadgeStatus.OFFLINE_LOCAL
+            }
+
+            val topHoldings = summary.holdings
+                .sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor ?: 0L }
+                .take(5)
+
+            OverviewUiState(
+                isLoading = false,
+                isRefreshingQuotes = cur.isRefreshingQuotes,
+                scope = scope,
+                selectedPeriod = selectedPeriod,
+                accountCount = accounts.size,
+                eventCount = events.count { it.eventType != "REVERSAL" && it.materializedStatus == "active" },
+                baseCurrency = baseCurrency,
+                summary = summary,
+                accounts = accounts,
+                topHoldings = topHoldings,
+                recentActivities = recentActivities,
+                curvePoints = curve,
+                syncBadge = badge,
+                pendingOutboxCount = pendingOutbox,
+                openConflictCount = conflicts.size,
+                healthIssueCount = conflicts.size + summary.missingPriceSymbols.size + summary.missingFxCurrencies.size,
+                quoteCoordinatorState = container.marketQuoteCoordinator.state.value,
+                visibleSections = prefs.overviewVisibleSections.toSet(),
+                qdiiEstimateEnabled = prefs.qdiiEstimateEnabled,
+            )
         }
+        _uiState.value = computed
     }
 }

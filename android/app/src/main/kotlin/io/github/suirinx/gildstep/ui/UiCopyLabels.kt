@@ -8,6 +8,7 @@ import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.importer.BuiltinCsvPresetId
 import io.github.suirinx.gildstep.domain.ledger.OverlapDetector
 import io.github.suirinx.gildstep.model.AccountType
+import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.SyncConflictRecord
 import io.github.suirinx.gildstep.model.ThemeMode
 import kotlinx.serialization.json.Json
@@ -70,6 +71,24 @@ fun localizedThemeMode(mode: ThemeMode, isZh: Boolean): String = when (mode) {
     ThemeMode.DARK -> if (isZh) "深色" else "Dark"
     ThemeMode.LIGHT -> if (isZh) "浅色" else "Light"
     ThemeMode.SYSTEM -> if (isZh) "跟随系统" else "System"
+}
+
+fun localizedThemePreset(preset: AppThemePreset, isZh: Boolean): String = when (preset) {
+    AppThemePreset.K2_CHAMPAGNE -> if (isZh) "松烟香槟" else "Pine & Champagne"
+    AppThemePreset.IVORY_DAYLIGHT -> if (isZh) "宣纸雅白" else "Ivory Daylight"
+    AppThemePreset.N2_SLATE -> if (isZh) "雾灰青岚" else "Slate Mist"
+    AppThemePreset.K2_STONE -> if (isZh) "茶墨温棕" else "Warm Stone"
+    AppThemePreset.K1_LAVENDER -> if (isZh) "暮梅暗紫" else "Dusk Plum"
+}
+
+fun localizedOverviewSection(sectionKey: String, isZh: Boolean): String = when (sectionKey) {
+    "curve" -> if (isZh) "资产走势曲线" else "Net Worth Curve"
+    "today_breakdown" -> if (isZh) "今日盈亏拆分" else "Today's Breakdown"
+    "investable_cash" -> if (isZh) "真实可投现金" else "Investable Cash"
+    "qdii_reference" -> if (isZh) "QDII/场外参考估值" else "QDII Reference Estimates"
+    "top_holdings" -> if (isZh) "核心持仓速览" else "Top Holdings"
+    "recent_activity" -> if (isZh) "近期交易流水" else "Recent Activity"
+    else -> sectionKey
 }
 
 fun localizedAlertRuleKind(kind: String, isZh: Boolean): String = when (kind.lowercase()) {

@@ -18,11 +18,14 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Undo
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -44,6 +47,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,6 +61,7 @@ import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedEventType
+import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.LedgerViewModel
@@ -73,9 +78,10 @@ private val LEDGER_FILTERS = listOf<String?>(
 )
 
 /**
- * Paginated Ledger screen with compact 2-line cards (Spec §4.4):
- * NO giant dual edit/delete buttons on list rows; reversal lives cleanly inside
- * the tapped item's detail sheet overflow menu.
+ * Paginated Ledger screen with compact 2-line cards (Spec §4.4 + Wave A A13 / P0-10):
+ * NO giant dual edit/delete buttons on list rows; both Atomic Edit (reverse+replace)
+ * and Atomic Reversal (including paired 2-leg `TRANSFER_INTERNAL`) live cleanly inside
+ * the tapped item's detail dialog overflow menu.
  */
 @Composable
 fun LedgerScreen(
@@ -85,6 +91,7 @@ fun LedgerScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
+    val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
     LazyColumn(
         modifier = Modifier
@@ -114,6 +121,35 @@ fun LedgerScreen(
                 onSelect = { viewModel.setEventTypeFilter(it) },
                 labelProvider = { filter -> filter?.let { localizedEventType(it, isZh) } ?: stringResource(R.string.chart_range_all) },
             )
+        }
+
+        state.statusBanner?.let { banner ->
+            item {
+                val msg = when (banner) {
+                    "REVERSED" -> if (isZh) "已原子冲销记录，账本与持仓已重新计算。" else "Entry reversed atomically and ledger recalculated."
+                    "EDITED" -> if (isZh) "已原子更新记录并保留完整审计轨迹。" else "Entry updated atomically with full audit trail."
+                    else -> banner
+                }
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.statusOkSoft,
+                    border = BorderStroke(1.dp, colors.statusOk.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(msg, style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { viewModel.clearStatusBanner() }) {
+                            Text(stringResource(R.string.action_close), color = colors.accent)
+                        }
+                    }
+                }
+            }
         }
 
         if (!state.isLoading && state.items.isEmpty()) {
@@ -154,9 +190,10 @@ fun LedgerScreen(
         }
     }
 
-    // Detail dialog with overflow menu containing Reversal (append-only safe audit trail)
+    // Detail + Atomic Edit / Atomic Reversal Dialog
     state.selectedItem?.let { detail ->
         var overflowOpen by remember(detail.event.id) { mutableStateOf(false) }
+        val isTransfer = detail.event.eventType.equals("TRANSFER_INTERNAL", ignoreCase = true)
         AlertDialog(
             onDismissRequest = { viewModel.selectItem(null) },
             containerColor = colors.card,
@@ -168,12 +205,16 @@ fun LedgerScreen(
                 ) {
                     val typeLabel = localizedEventType(detail.event.eventType, isZh)
                     Text(
-                        text = detail.symbol?.let { "$it · $typeLabel" } ?: typeLabel,
+                        text = if (state.isEditingItem) {
+                            if (isZh) "编辑记录 · $typeLabel" else "Edit Entry · $typeLabel"
+                        } else {
+                            detail.symbol?.let { "$it · $typeLabel" } ?: typeLabel
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.inkPrimary,
                         modifier = Modifier.weight(1f),
                     )
-                    if (!detail.isReversed && detail.event.eventType != "REVERSAL") {
+                    if (!state.isEditingItem && !detail.isReversed && detail.event.eventType != "REVERSAL") {
                         Box {
                             IconButton(
                                 onClick = { overflowOpen = true },
@@ -192,8 +233,27 @@ fun LedgerScreen(
                                 onDismissRequest = { overflowOpen = false },
                                 containerColor = colors.elevated,
                             ) {
+                                if (!isTransfer) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isZh) "编辑记录" else "Edit Entry", color = colors.inkPrimary) },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                                        onClick = {
+                                            overflowOpen = false
+                                            viewModel.beginEditSelectedItem()
+                                        },
+                                    )
+                                }
                                 DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.action_reverse), color = colors.statusDanger) },
+                                    text = {
+                                        Text(
+                                            text = if (isTransfer) {
+                                                if (isZh) "冲销双边转账" else "Reverse Both Legs"
+                                            } else {
+                                                stringResource(R.string.action_reverse)
+                                            },
+                                            color = colors.statusDanger,
+                                        )
+                                    },
                                     leadingIcon = { Icon(Icons.Rounded.Undo, null, tint = colors.statusDanger) },
                                     onClick = {
                                         overflowOpen = false
@@ -206,50 +266,142 @@ fun LedgerScreen(
                 }
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    DetailLine(stringResource(R.string.field_date), detail.event.businessDate)
-                    DetailLine(stringResource(R.string.field_account), detail.accountName)
-                    detail.quantityScaled?.takeIf { it != 0L }?.let { q ->
-                        DetailLine(
-                            stringResource(R.string.field_quantity),
-                            PrivacyFormatters.formatQuantityScaled(q, privacyMasked),
+                if (state.isEditingItem) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = state.editDateText,
+                            onValueChange = { v -> viewModel.updateEditFields { it.copy(editDateText = v) } },
+                            label = { Text(stringResource(R.string.field_date)) },
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
                         )
+                        if (detail.quantityScaled != null && detail.quantityScaled != 0L) {
+                            OutlinedTextField(
+                                value = state.editQtyText,
+                                onValueChange = { v -> viewModel.updateEditFields { it.copy(editQtyText = v) } },
+                                label = { Text(stringResource(R.string.field_quantity)) },
+                                visualTransformation = sensitiveTransformation,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = state.editPriceText,
+                                onValueChange = { v -> viewModel.updateEditFields { it.copy(editPriceText = v) } },
+                                label = { Text(stringResource(R.string.field_unit_price)) },
+                                visualTransformation = sensitiveTransformation,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        OutlinedTextField(
+                            value = state.editAmountText,
+                            onValueChange = { v -> viewModel.updateEditFields { it.copy(editAmountText = v) } },
+                            label = { Text(stringResource(R.string.field_amount)) },
+                            visualTransformation = sensitiveTransformation,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = state.editFeeText,
+                            onValueChange = { v -> viewModel.updateEditFields { it.copy(editFeeText = v) } },
+                            label = { Text(stringResource(R.string.field_fee)) },
+                            visualTransformation = sensitiveTransformation,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        OutlinedTextField(
+                            value = state.editNoteText,
+                            onValueChange = { v -> viewModel.updateEditFields { it.copy(editNoteText = v) } },
+                            label = { Text(stringResource(R.string.field_note)) },
+                            visualTransformation = sensitiveTransformation,
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        state.editError?.let { err ->
+                            Text(err, style = MaterialTheme.typography.bodySmall, color = colors.statusDanger)
+                        }
                     }
-                    detail.unitPriceScaled?.takeIf { it > 0L }?.let { p ->
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        DetailLine(stringResource(R.string.field_date), detail.event.businessDate)
+                        DetailLine(stringResource(R.string.field_account), detail.accountName)
+                        detail.quantityScaled?.takeIf { it != 0L }?.let { q ->
+                            DetailLine(
+                                stringResource(R.string.field_quantity),
+                                PrivacyFormatters.formatQuantityScaled(q, privacyMasked),
+                            )
+                        }
+                        detail.unitPriceScaled?.takeIf { it > 0L }?.let { p ->
+                            DetailLine(
+                                stringResource(R.string.field_unit_price),
+                                PrivacyFormatters.formatPriceScaled(p, detail.currency, privacyMasked),
+                            )
+                        }
                         DetailLine(
-                            stringResource(R.string.field_unit_price),
-                            PrivacyFormatters.formatPriceScaled(p, detail.currency, privacyMasked),
+                            stringResource(R.string.field_amount),
+                            PrivacyFormatters.formatMinorCurrency(detail.grossAmountMinor, detail.currency, privacyMasked),
                         )
-                    }
-                    DetailLine(
-                        stringResource(R.string.field_amount),
-                        PrivacyFormatters.formatMinorCurrency(detail.grossAmountMinor, detail.currency, privacyMasked),
-                    )
-                    if (detail.feeMinor > 0L) {
-                        DetailLine(
-                            stringResource(R.string.field_fee),
-                            PrivacyFormatters.formatMinorCurrency(detail.feeMinor, detail.currency, privacyMasked),
-                        )
-                    }
-                    if (detail.taxMinor > 0L) {
-                        DetailLine(
-                            stringResource(R.string.field_tax),
-                            PrivacyFormatters.formatMinorCurrency(detail.taxMinor, detail.currency, privacyMasked),
-                        )
-                    }
-                    detail.event.note?.takeIf { it.isNotBlank() }?.let { n ->
-                        DetailLine(
-                            stringResource(R.string.field_note),
-                            PrivacyFormatters.maskSensitiveText(n, privacyMasked),
-                        )
+                        if (detail.feeMinor > 0L) {
+                            DetailLine(
+                                stringResource(R.string.field_fee),
+                                PrivacyFormatters.formatMinorCurrency(detail.feeMinor, detail.currency, privacyMasked),
+                            )
+                        }
+                        if (detail.taxMinor > 0L) {
+                            DetailLine(
+                                stringResource(R.string.field_tax),
+                                PrivacyFormatters.formatMinorCurrency(detail.taxMinor, detail.currency, privacyMasked),
+                            )
+                        }
+                        detail.event.note?.takeIf { it.isNotBlank() }?.let { n ->
+                            DetailLine(
+                                stringResource(R.string.field_note),
+                                PrivacyFormatters.maskSensitiveText(n, privacyMasked),
+                            )
+                        }
+                        if (isTransfer && !detail.isReversed) {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = if (isZh) "提示：冲销内部转账将原子级同步冲销转出与转入双边流水。" else "Note: Reversing an internal transfer atomically reverses both paired legs.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                            )
+                        }
                     }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { viewModel.selectItem(null) }) {
-                    Text(stringResource(R.string.action_close), color = colors.accent)
+                if (state.isEditingItem) {
+                    Button(
+                        onClick = { viewModel.commitAtomicEdit() },
+                        enabled = !state.isMutating,
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    ) {
+                        Text(stringResource(R.string.action_save))
+                    }
+                } else {
+                    TextButton(onClick = { viewModel.selectItem(null) }) {
+                        Text(stringResource(R.string.action_close), color = colors.accent)
+                    }
                 }
             },
+            dismissButton = if (state.isEditingItem) {
+                {
+                    TextButton(onClick = { viewModel.cancelEdit() }) {
+                        Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                    }
+                }
+            } else null,
         )
     }
 }
@@ -315,6 +467,7 @@ private fun LedgerCompactCard(
                 privacyMasked = privacyMasked,
                 style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
                 color = if (item.isReversed) colors.inkMuted else colors.inkPrimary,
+                animated = false,
             )
         }
     }

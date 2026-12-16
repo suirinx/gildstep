@@ -26,11 +26,13 @@ import kotlinx.coroutines.withContext
 /**
  * Main entry activity for 星阶 · Gildstep v1.0.0.
  *
- * Security invariants enforced:
- * - Edge-to-edge layout + predictive back
- * - `FLAG_SECURE` always enforced while masked, locked, or moving to background / Recents
+ * Security & usability invariants enforced:
+ * - Edge-to-edge layout + real predictive back (`enableOnBackInvokedCallback="true"`)
+ * - A01/A02: Screenshots ALLOWED by default; `FLAG_SECURE` and `setRecentsScreenshotEnabled`
+ *   are decoupled from the Privacy Eye toggle and enforced ONLY when user explicitly enables
+ *   `blockScreenshots` / `blurRecentsPreview`, when app is locked, or during sensitive PIN/passphrase entry
  * - Strict Fail-Closed biometrics (P0-04 & Gate #21): errors/unavailable NEVER unlock
- * - Zero outbound network requests on cold start; ML Kit OCR stays lazy
+ * - C06: Awaits widget snapshot save strictly BEFORE calling Glance `updateAll()`
  */
 class MainActivity : AppCompatActivity() {
 
@@ -39,29 +41,40 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        applySecureFlag(true)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            setRecentsScreenshotEnabled(false)
-        }
 
         container = GildstepAppContainer.getInstance(applicationContext)
+        handleIncomingPairingIntent(intent)
+
+        // Apply initial screenshot/recents policy strictly from decoupled security settings (default: ALLOWED!)
+        val initialPrefs = container.preferencesRepo.preferences.value
+        val initialLocked = container.lockManager.isLocked
+        applyWindowProtection(
+            blockScreenshots = initialPrefs.blockScreenshots || initialLocked || container.sensitiveScreenActive.value,
+            blurRecents = initialPrefs.blockScreenshots || initialPrefs.blurRecentsPreview || initialLocked,
+        )
 
         setContent {
-            val privacyMasked by container.privacyMasked.collectAsStateWithLifecycle()
+            val prefs by container.preferencesRepo.preferences.collectAsStateWithLifecycle()
             val lockState by container.lockManager.state.collectAsStateWithLifecycle()
-            val revision by container.ledgerRepo.revisionFlow.collectAsStateWithLifecycle()
+            val sensitiveScreen by container.sensitiveScreenActive.collectAsStateWithLifecycle()
+            val ledgerRevision by container.ledgerRevision.collectAsStateWithLifecycle()
+            val marketRevision by container.marketRevision.collectAsStateWithLifecycle()
 
             LaunchedEffect(Unit) {
                 container.boot()
             }
 
-            LaunchedEffect(privacyMasked, lockState.isLocked) {
-                applySecureFlag(privacyMasked || lockState.isLocked)
+            LaunchedEffect(prefs.blockScreenshots, prefs.blurRecentsPreview, lockState.isLocked, sensitiveScreen) {
+                applyWindowProtection(
+                    blockScreenshots = prefs.blockScreenshots || lockState.isLocked || sensitiveScreen,
+                    blurRecents = prefs.blockScreenshots || prefs.blurRecentsPreview || lockState.isLocked,
+                )
             }
 
-            LaunchedEffect(revision, lockState.isLocked) {
+            // C06 fix: strictly await snapshot persistence BEFORE triggering Glance widget redraw!
+            LaunchedEffect(ledgerRevision, marketRevision, lockState.isLocked, prefs.widgetShowAmounts, prefs.themeMode) {
                 withContext(Dispatchers.IO) {
-                    container.refreshSafeWidgetStatusAsync()
+                    container.refreshSafeWidgetStatusSuspending()
                     try {
                         GildstepGlanceWidget().updateAll(applicationContext)
                     } catch (_: Exception) {
@@ -80,31 +93,50 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val masked = container.privacyMasked.value
+        val prefs = container.preferencesRepo.preferences.value
         val locked = container.lockManager.isLocked
-        applySecureFlag(masked || locked)
+        val sensitive = container.sensitiveScreenActive.value
+        applyWindowProtection(
+            blockScreenshots = prefs.blockScreenshots || locked || sensitive,
+            blurRecents = prefs.blockScreenshots || prefs.blurRecentsPreview || locked,
+        )
+        container.marketQuoteCoordinator.onAppForegrounded()
     }
 
     override fun onPause() {
-        // Always set FLAG_SECURE before Recents switcher captures a snapshot
-        applySecureFlag(true)
+        container.marketQuoteCoordinator.onAppBackgrounded()
         val prefs = container.preferencesRepo.preferences.value
         if (prefs.biometricLockEnabled || prefs.pinLockEnabled) {
             container.lockManager.lockApp("App moved to background")
         }
+        val lockedNow = container.lockManager.isLocked
+        applyWindowProtection(
+            blockScreenshots = prefs.blockScreenshots || prefs.blurRecentsPreview || lockedNow,
+            blurRecents = prefs.blockScreenshots || prefs.blurRecentsPreview || lockedNow,
+        )
         super.onPause()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        // Reserved for permanent QR pairing deep links in Task 12
+        handleIncomingPairingIntent(intent)
     }
 
-    private fun applySecureFlag(secure: Boolean) {
-        if (secure) {
+    private fun handleIncomingPairingIntent(intent: Intent?) {
+        val data = intent?.dataString?.trim() ?: return
+        if (data.startsWith("gildstep://pair/v1", ignoreCase = true)) {
+            container.submitPendingDeepLinkPairingUri(data)
+        }
+    }
+
+    private fun applyWindowProtection(blockScreenshots: Boolean, blurRecents: Boolean) {
+        if (blockScreenshots) {
             window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            setRecentsScreenshotEnabled(!blurRecents)
         }
     }
 

@@ -30,6 +30,7 @@ class AccountRepository(
     private val dbHelper: GildstepLedgerDbHelper,
     private val recoveryGuard: CorruptionRecoveryGuard,
     private val onMutated: () -> Unit = {},
+    private val onAccountSyncOp: ((opType: String, account: AccountRecord) -> Unit)? = null,
 ) {
     private val json = Json { encodeDefaults = true }
     private val stringMapSer = MapSerializer(String.serializer(), String.serializer())
@@ -155,6 +156,7 @@ class AccountRepository(
         } finally {
             db.endTransaction()
         }
+        onAccountSyncOp?.invoke("ACCOUNT_CREATE", record)
         onMutated()
         record
     }
@@ -204,6 +206,8 @@ class AccountRepository(
             put("updated_at", updated.updatedAt)
         }
         db.update("accounts", cv, "id = ?", arrayOf(accountId))
+        val opType = if (archived == true && !existing.archived) "ACCOUNT_ARCHIVE" else "ACCOUNT_UPDATE"
+        onAccountSyncOp?.invoke(opType, updated)
         onMutated()
         updated
     }
@@ -271,25 +275,27 @@ class AccountRepository(
         val safeIncludeInv = if (assetClass in setOf("real_estate", "liability")) false else includeInInvestment
         val resolvedName = name?.trim()?.takeIf { it.isNotEmpty() } ?: resolved.displaySymbol
 
-        db.beginTransaction()
-        try {
-            val instrument = upsertInstrumentInTx(db, resolved, resolvedName, assetClass, now)
-            val asset = upsertAssetInTx(
-                db = db,
-                instrument = instrument,
-                account = account,
-                name = resolvedName,
-                assetClass = assetClass,
-                includeInInvestment = safeIncludeInv,
-                trackingModeOverride = trackingModeOverride,
-                now = now,
-            )
-            db.setTransactionSuccessful()
-            onMutated()
-            instrument to asset
-        } finally {
-            db.endTransaction()
+        val result = db.beginTransaction().let {
+            try {
+                val instrument = upsertInstrumentInTx(db, resolved, resolvedName, assetClass, now)
+                val asset = upsertAssetInTx(
+                    db = db,
+                    instrument = instrument,
+                    account = account,
+                    name = resolvedName,
+                    assetClass = assetClass,
+                    includeInInvestment = safeIncludeInv,
+                    trackingModeOverride = trackingModeOverride,
+                    now = now,
+                )
+                db.setTransactionSuccessful()
+                instrument to asset
+            } finally {
+                db.endTransaction()
+            }
         }
+        onMutated()
+        result
     }
 
     internal fun upsertInstrumentInTx(

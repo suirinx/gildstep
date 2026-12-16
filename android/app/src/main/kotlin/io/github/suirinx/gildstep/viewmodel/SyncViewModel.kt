@@ -15,13 +15,16 @@ import io.github.suirinx.gildstep.sync.pairing.DevicePairingQrPayload
 import io.github.suirinx.gildstep.sync.transports.DirectHttpTransport
 import io.github.suirinx.gildstep.sync.transports.PairingInitiateResult
 import io.github.suirinx.gildstep.sync.transports.TailscaleTransport
+import java.io.File
 import java.net.URI
 import java.time.Instant
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -31,6 +34,7 @@ import kotlinx.serialization.json.jsonPrimitive
 data class SyncUiState(
     val isLoading: Boolean = true,
     val isSyncing: Boolean = false,
+    val isBackupBusy: Boolean = false,
     val ledgerIdShort: String = "",
     val pendingOutboxCount: Int = 0,
     val openConflicts: List<SyncConflictRecord> = emptyList(),
@@ -42,12 +46,15 @@ data class SyncUiState(
     val pendingSasCode: String? = null,
     val pendingPeerEndpoint: String? = null,
     val lastBackupAt: String? = null,
+    val lastBackupFileName: String? = null,
+    val recentBackups: List<File> = emptyList(),
     val statusNotice: String? = null,
 )
 
 /**
  * Task-scoped ViewModel for Multi-Device Sync (Tailscale / LAN / WebDAV / SAF / Google Drive),
- * Zero-Secret QR + 6-Digit SAS Pairing, 1-Click Conflict Resolution, and Automatic Local Backups.
+ * Zero-Secret QR + 6-Digit SAS Pairing, 1-Click Conflict Resolution, and clearly separated
+ * local `.sqlite.bak` snapshots vs portable passphrase-encrypted `.gsbackup` archives (P0-18).
  */
 class SyncViewModel(
     private val container: GildstepAppContainer,
@@ -61,11 +68,17 @@ class SyncViewModel(
     private var activePairingQr: DevicePairingQrPayload? = null
     private var activePairingTransport: DirectHttpTransport? = null
     private var activePairingInit: PairingInitiateResult? = null
+    private val manualTrigger = MutableStateFlow(0L)
 
     init {
         viewModelScope.launch {
-            container.ledgerRepo.revisionFlow.collectLatest {
-                refresh()
+            container.ledgerRevision.collectLatest {
+                loadState()
+            }
+        }
+        viewModelScope.launch {
+            manualTrigger.collectLatest {
+                if (it > 0L) loadState()
             }
         }
     }
@@ -286,8 +299,11 @@ class SyncViewModel(
         }
     }
 
+    /** Local unencrypted SQLite snapshot (`.sqlite.bak`, device-local only). */
     fun triggerLocalAutoBackup() {
         viewModelScope.launch {
+            if (_uiState.value.isBackupBusy) return@launch
+            _uiState.value = _uiState.value.copy(isBackupBusy = true, statusNotice = null)
             runCatching {
                 val receipt = container.recoveryGuard.createAutomaticLocalBackup(
                     dbHelper = container.ledgerDbHelper,
@@ -297,11 +313,79 @@ class SyncViewModel(
                     it.copy(lastBackupAt = receipt.createdAtUtc, lastBackupPath = receipt.file.name)
                 }
                 receipt
-            }.onSuccess {
-                _uiState.value = _uiState.value.copy(statusNotice = "BACKUP_SAVED")
+            }.onSuccess { receipt ->
+                _uiState.value = _uiState.value.copy(
+                    isBackupBusy = false,
+                    lastBackupFileName = receipt.file.name,
+                    statusNotice = "SQLITE_SNAPSHOT_SAVED:${receipt.file.name}",
+                )
                 refresh()
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(statusNotice = err.message)
+                _uiState.value = _uiState.value.copy(isBackupBusy = false, statusNotice = err.message)
+            }
+        }
+    }
+
+    /**
+     * P0-18: Creates a portable passphrase-encrypted `.gsbackup` archive (`scrypt + AES-256-GCM`)
+     * interoperable with Desktop & Android recovery.
+     */
+    fun createPassphraseEncryptedGsbackup(passphrase: String) {
+        viewModelScope.launch {
+            if (_uiState.value.isBackupBusy) return@launch
+            if (passphrase.length < 8) {
+                _uiState.value = _uiState.value.copy(statusNotice = "PASSPHRASE_TOO_SHORT")
+                return@launch
+            }
+            _uiState.value = _uiState.value.copy(isBackupBusy = true, statusNotice = null)
+            runCatching {
+                val receipt = withContext(Dispatchers.Default) {
+                    container.recoveryGuard.createPassphraseEncryptedGsbackup(
+                        dbHelper = container.ledgerDbHelper,
+                        passphrase = passphrase,
+                    )
+                }
+                container.preferencesRepo.update {
+                    it.copy(lastBackupAt = receipt.createdAtUtc, lastBackupPath = receipt.file.name)
+                }
+                receipt
+            }.onSuccess { receipt ->
+                _uiState.value = _uiState.value.copy(
+                    isBackupBusy = false,
+                    lastBackupFileName = receipt.file.name,
+                    statusNotice = "GSBACKUP_SAVED:${receipt.file.name}",
+                )
+                refresh()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(isBackupBusy = false, statusNotice = err.message)
+            }
+        }
+    }
+
+    /** P0-18: Restores a portable `.gsbackup` archive using its passphrase. */
+    fun restorePassphraseEncryptedGsbackup(archiveBytes: ByteArray, passphrase: String) {
+        viewModelScope.launch {
+            if (_uiState.value.isBackupBusy) return@launch
+            _uiState.value = _uiState.value.copy(isBackupBusy = true, statusNotice = null)
+            runCatching {
+                runCatching { container.ledgerDbHelper.close() }
+                withContext(Dispatchers.Default) {
+                    container.recoveryGuard.restoreFromGsbackupBytes(archiveBytes, passphrase)
+                }
+                container.preferencesRepo.load()
+                container.ledgerRepo.notifyChanged()
+                container.refreshSafeWidgetStatusSuspending()
+            }.onSuccess {
+                _uiState.value = _uiState.value.copy(
+                    isBackupBusy = false,
+                    statusNotice = "GSBACKUP_RESTORED",
+                )
+                refresh()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(
+                    isBackupBusy = false,
+                    statusNotice = err.message ?: "Restore failed",
+                )
             }
         }
     }
@@ -335,14 +419,20 @@ class SyncViewModel(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            if (container.recoveryGuard.isWriteBlocked) return@launch
+        manualTrigger.value += 1L
+    }
+
+    private suspend fun loadState() {
+        if (container.recoveryGuard.isWriteBlocked) return
+        val prev = _uiState.value
+        val next = withContext(Dispatchers.IO) {
             val ledgerId = container.ledgerRepo.getLedgerId().orEmpty()
             val prefs = container.preferencesRepo.preferences.value
-            val prev = _uiState.value
-            _uiState.value = SyncUiState(
+            val backups = container.recoveryGuard.listAutomaticBackups()
+            SyncUiState(
                 isLoading = false,
                 isSyncing = prev.isSyncing,
+                isBackupBusy = prev.isBackupBusy,
                 ledgerIdShort = ledgerId.take(8),
                 pendingOutboxCount = container.syncStateRepo.countPendingOutbox(),
                 openConflicts = container.syncStateRepo.listOpenConflicts(),
@@ -354,8 +444,11 @@ class SyncViewModel(
                 pendingSasCode = prev.pendingSasCode,
                 pendingPeerEndpoint = prev.pendingPeerEndpoint,
                 lastBackupAt = prefs.lastBackupAt,
+                lastBackupFileName = prefs.lastBackupPath,
+                recentBackups = backups.take(8),
                 statusNotice = prev.statusNotice,
             )
         }
+        _uiState.value = next
     }
 }

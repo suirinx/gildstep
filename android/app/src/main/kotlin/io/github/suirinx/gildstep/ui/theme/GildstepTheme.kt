@@ -145,6 +145,34 @@ fun buildGildstepColors(
             )
         }
 
+        AppThemePreset.IVORY_DAYLIGHT -> if (isDark) {
+            AccentBundle(
+                accent = Color(0xFFE0C892),
+                accentSoft = Color(0x26E0C892),
+                accentBorder = Color(0x5CE0C892),
+                onAccent = Color(0xFF171612),
+                sage = Color(0xFF75B89A),
+                series1 = Color(0xFFE0C892),
+                series2 = Color(0xFF75B89A),
+                series3 = Color(0xFFF3EEE2),
+                series4 = Color(0xFFA7B8C8),
+                series5 = Color(0xFF938D7F),
+            )
+        } else {
+            AccentBundle(
+                accent = Color(0xFF7A5612),
+                accentSoft = Color(0x1E7A5612),
+                accentBorder = Color(0x527A5612),
+                onAccent = Color(0xFFFFFFFF),
+                sage = Color(0xFF1B6449),
+                series1 = Color(0xFF7A5612),
+                series2 = Color(0xFF1B6449),
+                series3 = Color(0xFF3E5570),
+                series4 = Color(0xFF6B5332),
+                series5 = Color(0xFF565E5B),
+            )
+        }
+
         AppThemePreset.N2_SLATE -> if (isDark) {
             AccentBundle(
                 accent = Color(0xFF9FB4CE),
@@ -281,19 +309,43 @@ fun buildGildstepColors(
     }
 
     return if (isDark) {
+        val surfaceColors = when (preset) {
+            AppThemePreset.N2_SLATE -> listOf(
+                Color(0xFF11161C), Color(0xFF171E26), Color(0xFF1E2732),
+                Color(0xFF253140), Color(0xFF2C3A4A), Color(0xFF3E5066),
+            )
+            AppThemePreset.K2_STONE -> listOf(
+                Color(0xFF181412), Color(0xFF201B18), Color(0xFF29221E),
+                Color(0xFF332B26), Color(0xFF3D342E), Color(0xFF52463E),
+            )
+            AppThemePreset.K1_LAVENDER -> listOf(
+                Color(0xFF16131B), Color(0xFF1D1924), Color(0xFF262030),
+                Color(0xFF30293D), Color(0xFF3A324A), Color(0xFF4F4563),
+            )
+            else -> listOf(
+                Color(0xFF121718), Color(0xFF171E20), Color(0xFF1E272A),
+                Color(0xFF253033), Color(0xFF2C383B), Color(0xFF3C4B4F),
+            )
+        }
+        val canvas = surfaceColors[0]
+        val card = surfaceColors[1]
+        val elevated = surfaceColors[2]
+        val subtle = surfaceColors[3]
+        val border = surfaceColors[4]
+        val borderStrong = surfaceColors[5]
         GildstepColorTokens(
             isDark = true,
-            canvas = Color(0xFF121718),
-            card = Color(0xFF171E20),
-            elevated = Color(0xFF1E272A),
-            subtle = Color(0xFF253033),
-            border = Color(0xFF2C383B),
-            borderStrong = Color(0xFF3C4B4F),
+            canvas = canvas,
+            card = card,
+            elevated = elevated,
+            subtle = subtle,
+            border = border,
+            borderStrong = borderStrong,
             surfaceRim = Color(0x14FFFFFF),
             inkPrimary = Color(0xFFF0EBDD),
             inkSecondary = Color(0xFFBAC4C0),
             inkMuted = Color(0xFF93A19C),
-            inkInverse = Color(0xFF121718),
+            inkInverse = canvas,
             primaryButtonBg = accentBundle.accent,
             primaryButtonInk = accentBundle.onAccent,
             accent = accentBundle.accent,
@@ -321,13 +373,27 @@ fun buildGildstepColors(
             series5 = accentBundle.series5,
         )
     } else {
+        val (canvas, elevated, subtle, border) = when (preset) {
+            AppThemePreset.IVORY_DAYLIGHT -> listOf(
+                Color(0xFFFAF7F0), Color(0xFFF2ECE0), Color(0xFFE8E0D1), Color(0xFFDFD7C6),
+            )
+            AppThemePreset.N2_SLATE -> listOf(
+                Color(0xFFF3F6F9), Color(0xFFE9EFF5), Color(0xFFDDE6EF), Color(0xFFCFD9E4),
+            )
+            AppThemePreset.K1_LAVENDER -> listOf(
+                Color(0xFFF6F4FA), Color(0xFFEDEAF4), Color(0xFFE2DDEC), Color(0xFFD4CEE2),
+            )
+            else -> listOf(
+                Color(0xFFF7F4EC), Color(0xFFEFEAE0), Color(0xFFE5DFD2), Color(0xFFDDD6C8),
+            )
+        }
         GildstepColorTokens(
             isDark = false,
-            canvas = Color(0xFFF7F4EC),
+            canvas = canvas,
             card = Color(0xFFFFFFFF),
-            elevated = Color(0xFFEFEAE0),
-            subtle = Color(0xFFE5DFD2),
-            border = Color(0xFFDDD6C8),
+            elevated = elevated,
+            subtle = subtle,
+            border = border,
             borderStrong = Color(0xFFC8BFAE),
             surfaceRim = Color(0xCCFFFFFF),
             inkPrimary = Color(0xFF14191B),

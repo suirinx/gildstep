@@ -36,11 +36,12 @@ object AttributionCalculator {
         events: List<LedgerEventRecord>,
         periodLabel: String,
     ): ReturnAttributionWaterfall {
-        val priceChange = summary.holdings.sumOf { h ->
-            h.realizedPricePnlBaseMinor + (h.unrealizedPricePnlBaseMinor ?: 0L)
+        // P0-15: Include realized P&L from BOTH open and fully-closed positions!
+        val priceChange = summary.realizedPricePnlBaseMinor + summary.holdings.sumOf { h ->
+            h.unrealizedPricePnlBaseMinor ?: 0L
         }
-        val fxImpact = summary.holdings.sumOf { h ->
-            h.realizedFxPnlBaseMinor + (h.unrealizedFxPnlBaseMinor ?: 0L)
+        val fxImpact = summary.realizedFxPnlBaseMinor + summary.holdings.sumOf { h ->
+            h.unrealizedFxPnlBaseMinor ?: 0L
         }
         val dividends = summary.dividendInterestBaseMinor
         val feesTax = summary.feesAndTaxBaseMinor

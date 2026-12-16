@@ -2,13 +2,18 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
+import io.github.suirinx.gildstep.market.MarketQuoteCoordinatorState
+import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.ActivityPageItem
 import io.github.suirinx.gildstep.model.AlertRuleRecord
 import io.github.suirinx.gildstep.model.FundDisclosureHoldingItem
 import io.github.suirinx.gildstep.model.FundDisclosureRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
+import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.model.WatchlistItemRecord
 import java.time.Instant
 import java.time.LocalDate
@@ -18,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
@@ -32,6 +38,7 @@ data class AssetClassHoldingGroup(
 
 data class AssetDetailState(
     val holding: ComputedHolding,
+    val accountName: String = "",
     val relatedEvents: List<ActivityPageItem> = emptyList(),
     val fundDisclosure: FundDisclosureRecord? = null,
     val etfTopHoldings: List<FundDisclosureHoldingItem> = emptyList(),
@@ -40,17 +47,24 @@ data class AssetDetailState(
 
 data class HoldingsUiState(
     val isLoading: Boolean = true,
+    val isRefreshingQuotes: Boolean = false,
     val baseCurrency: String = "CNY",
-    val timeMachineDate: String? = null, // null = live today; YYYY-MM-DD = historical replay!
+    val timeMachineDate: String? = null, // null = live today; YYYY-MM-DD = historical replay
+    val accounts: List<AccountRecord> = emptyList(),
+    val selectedAccountFilterId: String? = null, // null = all active accounts
     val groups: List<AssetClassHoldingGroup> = emptyList(),
     val allHoldings: List<ComputedHolding> = emptyList(),
     val watchlist: List<WatchlistItemRecord> = emptyList(),
     val selectedDetail: AssetDetailState? = null,
+    val quoteCoordinatorState: MarketQuoteCoordinatorState = MarketQuoteCoordinatorState(),
 )
 
 /**
- * Task-scoped ViewModel for Holdings (collapsible asset-class groups, Asset Detail,
- * ETF lookthrough `fund_disclosures`, Portfolio Time Machine replay, and price alerts).
+ * Task-scoped ViewModel for Holdings:
+ * - P0-12: Passes canonical `instruments` into `LedgerEngine` so quotes match holdings.
+ * - A05: Full multi-account filter & CRUD (`createAccount`, `renameAccount`, `archiveAccount`).
+ * - A15/A16: Pull-to-refresh + live `MarketQuoteCoordinator` freshness badge.
+ * - B12: Split revision channels & proper `collectLatest` cancellation.
  */
 class HoldingsViewModel(
     private val container: GildstepAppContainer,
@@ -62,10 +76,25 @@ class HoldingsViewModel(
     private val _uiState = MutableStateFlow(HoldingsUiState())
     val uiState: StateFlow<HoldingsUiState> = _uiState.asStateFlow()
 
+    private val triggerFlow = MutableStateFlow(0L)
+
     init {
         viewModelScope.launch {
-            container.ledgerRepo.revisionFlow.collectLatest {
-                refresh()
+            combine(
+                container.ledgerRevision,
+                container.marketRevision,
+                container.preferencesRevision,
+                triggerFlow,
+            ) { l, m, p, t -> l + m + p + t }.collectLatest {
+                computeAndEmit()
+            }
+        }
+        viewModelScope.launch {
+            container.marketQuoteCoordinator.state.collectLatest { qState ->
+                _uiState.value = _uiState.value.copy(
+                    isRefreshingQuotes = qState.isRefreshing,
+                    quoteCoordinatorState = qState,
+                )
             }
         }
     }
@@ -80,22 +109,90 @@ class HoldingsViewModel(
         _uiState.value = _uiState.value.copy(groups = updatedGroups)
     }
 
+    fun setAccountFilter(accountId: String?) {
+        if (_uiState.value.selectedAccountFilterId != accountId) {
+            _uiState.value = _uiState.value.copy(selectedAccountFilterId = accountId)
+            triggerFlow.value += 1L
+        }
+    }
+
     fun setTimeMachineDate(dateIso: String?) {
         _uiState.value = _uiState.value.copy(timeMachineDate = dateIso)
-        refresh()
+        triggerFlow.value += 1L
     }
 
     fun refreshLiveQuotes() {
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
-            runCatching { container.refreshAllMarketQuotes() }
-            refresh()
+            _uiState.value = _uiState.value.copy(isRefreshingQuotes = true)
+            runCatching { container.marketQuoteCoordinator.refreshNow(force = true) }
+            _uiState.value = _uiState.value.copy(isRefreshingQuotes = false)
+            triggerFlow.value += 1L
+        }
+    }
+
+    fun createAccount(
+        name: String,
+        institution: String = "",
+        accountType: AccountType = AccountType.BROKER,
+        currency: String = _uiState.value.baseCurrency,
+        trackingMode: TrackingMode = AccountRepository.defaultTrackingModeFor(accountType),
+        includeInInvestment: Boolean = accountType != AccountType.CREDIT_CARD,
+    ) {
+        viewModelScope.launch {
+            if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.createAccount(
+                    name = name.trim(),
+                    institution = institution.trim(),
+                    accountType = accountType,
+                    defaultCurrency = currency,
+                    defaultTrackingMode = trackingMode,
+                    includeInInvestment = includeInInvestment,
+                )
+            }
+        }
+    }
+
+    fun renameOrUpdateAccount(
+        accountId: String,
+        name: String,
+        institution: String? = null,
+        currency: String? = null,
+        trackingMode: TrackingMode? = null,
+        includeInInvestment: Boolean? = null,
+    ) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.updateAccount(
+                    accountId = accountId,
+                    name = name.trim().takeIf { it.isNotEmpty() },
+                    institution = institution,
+                    defaultCurrency = currency,
+                    defaultTrackingMode = trackingMode,
+                    includeInInvestment = includeInInvestment,
+                )
+            }
+        }
+    }
+
+    fun archiveAccount(accountId: String, archived: Boolean) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.updateAccount(accountId = accountId, archived = archived)
+                if (archived && _uiState.value.selectedAccountFilterId == accountId) {
+                    _uiState.value = _uiState.value.copy(selectedAccountFilterId = null)
+                }
+            }
         }
     }
 
     fun openAssetDetail(holding: ComputedHolding) {
         viewModelScope.launch {
             val detail = withContext(Dispatchers.Default) {
+                val accountName = container.accountRepo.getAccountById(holding.accountId)?.name.orEmpty()
                 val related = container.ledgerRepo.queryActivityPage(
                     limit = 50,
                     offset = 0,
@@ -110,6 +207,7 @@ class HoldingsViewModel(
                 val alerts = container.ledgerRepo.listAlertRules(holding.instrumentId)
                 AssetDetailState(
                     holding = holding,
+                    accountName = accountName,
                     relatedEvents = related,
                     fundDisclosure = disclosure,
                     etfTopHoldings = parsedTop,
@@ -145,62 +243,84 @@ class HoldingsViewModel(
     }
 
     fun refresh() {
-        viewModelScope.launch {
-            if (container.recoveryGuard.isWriteBlocked) return@launch
-            val replayDate = _uiState.value.timeMachineDate
-            val targetDate = replayDate ?: LocalDate.now().toString()
+        triggerFlow.value += 1L
+    }
 
-            val next = withContext(Dispatchers.Default) {
-                val prefs = container.preferencesRepo.preferences.value
-                val accounts = container.accountRepo.listAccounts()
-                val assets = container.accountRepo.listAssets()
-                val events = container.ledgerRepo.listAllEvents()
-                val pos = container.ledgerRepo.listAllPositionEntries()
-                val cash = container.ledgerRepo.listAllCashEntries()
-                val quotes = container.ledgerRepo.listQuoteSnapshots()
-                val fx = container.ledgerRepo.listFxSnapshots()
-                val histQuotes = if (replayDate != null) container.ledgerRepo.listQuoteHistory() else null
-                val watchlist = container.ledgerRepo.listWatchlist()
+    private suspend fun computeAndEmit() {
+        if (container.recoveryGuard.isWriteBlocked) return
+        val cur = _uiState.value
+        val replayDate = cur.timeMachineDate
+        val targetDate = replayDate ?: LocalDate.now().toString()
+        val filterAccId = cur.selectedAccountFilterId
 
-                val summary = LedgerEngine.computePortfolioSummary(
-                    scope = PortfolioScope.NET_WORTH,
-                    asOfDate = targetDate,
-                    baseCurrency = prefs.baseCurrency,
-                    accounts = accounts,
-                    assets = assets,
-                    events = events,
-                    positionEntries = pos,
-                    cashEntries = cash,
-                    quoteSnapshots = quotes,
-                    fxSnapshots = fx,
-                    historicalQuotesByInstrument = histQuotes,
-                    asOfTimestampUtc = if (replayDate != null) "${replayDate}T23:59:59Z" else null,
-                )
+        val next = withContext(Dispatchers.Default) {
+            val prefs = container.preferencesRepo.preferences.value
+            val accounts = container.accountRepo.listAccounts(includeArchived = false)
+            val instruments = container.accountRepo.listInstruments()
+            val assets = container.accountRepo.listAssets()
+            val events = container.ledgerRepo.listAllEvents()
+            val pos = container.ledgerRepo.listAllPositionEntries()
+            val cash = container.ledgerRepo.listAllCashEntries()
+            val quotes = container.ledgerRepo.listQuoteSnapshots()
+            val fx = container.ledgerRepo.listFxSnapshots()
+            val histQuotes = if (replayDate != null) container.ledgerRepo.listQuoteHistory() else null
+            val watchlist = container.ledgerRepo.listWatchlist()
 
-                val groups = summary.holdings
-                    .groupBy { it.assetClass }
-                    .map { (cls, list) ->
-                        AssetClassHoldingGroup(
-                            assetClass = cls,
-                            holdings = list,
-                            subtotalBaseMinor = computeGroupSubtotalBaseMinor(list),
-                            expanded = cls !in collapsedClasses,
-                        )
-                    }
-                    .sortedByDescending { it.subtotalBaseMinor ?: Long.MIN_VALUE }
+            val summary = LedgerEngine.computePortfolioSummary(
+                scope = PortfolioScope.NET_WORTH,
+                asOfDate = targetDate,
+                baseCurrency = prefs.baseCurrency,
+                accounts = accounts,
+                assets = assets,
+                events = events,
+                positionEntries = pos,
+                cashEntries = cash,
+                quoteSnapshots = quotes,
+                fxSnapshots = fx,
+                historicalQuotesByInstrument = histQuotes,
+                asOfTimestampUtc = if (replayDate != null) "${replayDate}T23:59:59Z" else null,
+                instruments = instruments,
+            )
 
-                HoldingsUiState(
-                    isLoading = false,
-                    baseCurrency = prefs.baseCurrency,
-                    timeMachineDate = replayDate,
-                    groups = groups,
-                    allHoldings = summary.holdings,
-                    watchlist = watchlist,
-                    selectedDetail = _uiState.value.selectedDetail,
-                )
+            val filteredHoldings = if (filterAccId != null) {
+                summary.holdings.filter { it.accountId == filterAccId }
+            } else {
+                summary.holdings
             }
-            _uiState.value = next
+
+            val groups = filteredHoldings
+                .groupBy { it.assetClass }
+                .map { (cls, list) ->
+                    AssetClassHoldingGroup(
+                        assetClass = cls,
+                        holdings = list,
+                        subtotalBaseMinor = computeGroupSubtotalBaseMinor(list),
+                        expanded = cls !in collapsedClasses,
+                    )
+                }
+                .sortedByDescending { it.subtotalBaseMinor ?: Long.MIN_VALUE }
+
+            // Keep selectedDetail fresh if an asset detail screen is currently open
+            val refreshedDetail = cur.selectedDetail?.let { existing ->
+                val latestHolding = summary.holdings.firstOrNull { it.assetId == existing.holding.assetId }
+                if (latestHolding != null) existing.copy(holding = latestHolding) else existing
+            }
+
+            HoldingsUiState(
+                isLoading = false,
+                isRefreshingQuotes = cur.isRefreshingQuotes,
+                baseCurrency = prefs.baseCurrency,
+                timeMachineDate = replayDate,
+                accounts = accounts,
+                selectedAccountFilterId = filterAccId?.takeIf { id -> accounts.any { it.id == id } },
+                groups = groups,
+                allHoldings = summary.holdings,
+                watchlist = watchlist,
+                selectedDetail = refreshedDetail,
+                quoteCoordinatorState = container.marketQuoteCoordinator.state.value,
+            )
         }
+        _uiState.value = next
     }
 
     companion object {

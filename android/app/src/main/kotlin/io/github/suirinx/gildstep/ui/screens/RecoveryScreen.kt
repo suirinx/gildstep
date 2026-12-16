@@ -36,12 +36,15 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -51,17 +54,21 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.VaultBootState
 import io.github.suirinx.gildstep.ui.components.SectionCard
+import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedRecoveryReason
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import java.io.File
 import java.util.UUID
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Strict Fail-Closed Read-Only Recovery Screen (Spec §4.2 & Review Focus #1):
@@ -74,6 +81,7 @@ fun RecoveryScreen(
     corruptedState: VaultBootState.CorruptedReadOnly,
     recoveryGuard: CorruptionRecoveryGuard,
     onRecoveredOrReset: () -> Unit,
+    onSensitiveScreenChanged: (Boolean) -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
@@ -83,23 +91,40 @@ fun RecoveryScreen(
     var statusNotice by rememberSaveable { mutableStateOf<String?>(null) }
     var showArchiveConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var confirmChecked by rememberSaveable { mutableStateOf(false) }
+    var pendingGsbackupBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var gsbackupPassphrase by rememberSaveable { mutableStateOf("") }
+
+    DisposableEffect(pendingGsbackupBytes != null) {
+        onSensitiveScreenChanged(pendingGsbackupBytes != null)
+        onDispose { onSensitiveScreenChanged(false) }
+    }
 
     val restorePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
-            val tmp = File(context.cacheDir, "recovery-restore-${UUID.randomUUID()}.db")
             try {
-                context.contentResolver.openInputStream(uri)?.use { input ->
-                    tmp.outputStream().use { output -> input.copyTo(output) }
-                } ?: error("Cannot read selected backup")
-                recoveryGuard.restoreFromVerifiedStagingFile(tmp)
-                onRecoveredOrReset()
+                val bytes = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("Cannot read selected backup")
+                }
+                val magic = "GSBACKUP".toByteArray(Charsets.US_ASCII)
+                if (bytes.size >= magic.size && bytes.copyOfRange(0, magic.size).contentEquals(magic)) {
+                    pendingGsbackupBytes = bytes
+                    gsbackupPassphrase = ""
+                } else {
+                    val tmp = File(context.cacheDir, "recovery-restore-${UUID.randomUUID()}.db")
+                    try {
+                        withContext(Dispatchers.IO) { tmp.writeBytes(bytes) }
+                        recoveryGuard.restoreFromVerifiedStagingFile(tmp)
+                        onRecoveredOrReset()
+                    } finally {
+                        tmp.delete()
+                    }
+                }
             } catch (e: Exception) {
                 statusNotice = e.message ?: if (isZh) "备份文件校验未通过" else "Backup file verification failed"
-            } finally {
-                tmp.delete()
             }
         }
     }
@@ -302,6 +327,53 @@ fun RecoveryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showArchiveConfirmDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    pendingGsbackupBytes?.let { archiveBytes ->
+        AlertDialog(
+            onDismissRequest = { pendingGsbackupBytes = null },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "解密便携加密备份 (.gsbackup)" else "Decrypt Portable Backup (.gsbackup)", color = colors.inkPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = gsbackupPassphrase,
+                    onValueChange = { gsbackupPassphrase = it },
+                    label = { Text(if (isZh) "恢复口令" else "Passphrase") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    colors = gildstepFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pwd = gsbackupPassphrase
+                        pendingGsbackupBytes = null
+                        gsbackupPassphrase = ""
+                        scope.launch {
+                            runCatching {
+                                withContext(Dispatchers.Default) {
+                                    recoveryGuard.restoreFromGsbackupBytes(archiveBytes, pwd)
+                                }
+                            }.onSuccess { onRecoveredOrReset() }
+                                .onFailure { err ->
+                                    statusNotice = err.message ?: if (isZh) "解密或校验失败" else "Decryption or verification failed"
+                                }
+                        }
+                    },
+                    enabled = gsbackupPassphrase.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "解密并恢复" else "Decrypt & Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingGsbackupBytes = null }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },

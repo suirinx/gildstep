@@ -9,12 +9,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
 /**
- * Strictly zero-demo, zero-plaintext status payload for [GildstepGlanceWidget].
+ * Privacy-safe snapshot payload for [GildstepGlanceWidget] (C06 + Gate #26).
  *
  * SECURITY REDLINE (Gate #26 & Spec §5.3 #6):
- * NEVER stores monetary balances, holding names, symbols, account names, or sensitive memos
- * on disk or in widget RemoteViews — guaranteeing zero leak of canary `8362517` across widgets
- * and notifications.
+ * - By default (`showAmounts = false`), NEVER stores monetary balances, holding names,
+ *   symbols, account names, or sensitive memos on disk or in widget RemoteViews —
+ *   guaranteeing zero leak of canary `8362517` across widgets and notifications.
+ * - Optional amount display fields (`displayTotalText`, `displayTodayPnlText`, `displayReturnText`)
+ *   are ONLY populated when the user explicitly toggles Settings -> `桌面小组件显示金额` ON
+ *   AND the app is unlocked AND Privacy Mask is OFF; otherwise they are strictly `null`.
  */
 @Serializable
 data class WidgetSafeStatus(
@@ -25,6 +28,13 @@ data class WidgetSafeStatus(
     val colorConvention: ColorConvention = ColorConvention.CN_RED_UP,
     val isDarkTheme: Boolean = true,
     val updatedAt: String = "",
+    val showAmounts: Boolean = false,
+    val positionCount: Int = 0,
+    val accountCount: Int = 0,
+    val displayTotalText: String? = null,
+    val displayTodayPnlText: String? = null,
+    val displayReturnText: String? = null,
+    val displayTodayDirection: Int = 0, // >0 up, <0 down, 0 flat
 )
 
 object WidgetSnapshotStore {
@@ -38,7 +48,24 @@ object WidgetSnapshotStore {
     }
 
     fun saveSafeStatus(context: Context, status: WidgetSafeStatus) {
-        saveSafeStatusToDir(File(context.applicationContext.filesDir, SNAPSHOT_DIR), status)
+        // Double fail-closed sanitization: NEVER persist plaintext amounts unless showAmounts == true
+        // and state is neither LOCKED nor CORRUPTED!
+        val sanitized = if (!status.showAmounts ||
+            status.stateMode == VaultStateMode.LOCKED ||
+            status.stateMode == VaultStateMode.CORRUPTED ||
+            status.stateMode == VaultStateMode.EMPTY
+        ) {
+            status.copy(
+                showAmounts = false,
+                displayTotalText = null,
+                displayTodayPnlText = null,
+                displayReturnText = null,
+                displayTodayDirection = 0,
+            )
+        } else {
+            status
+        }
+        saveSafeStatusToDir(File(context.applicationContext.filesDir, SNAPSHOT_DIR), sanitized)
     }
 
     fun saveSafeStatusToDir(dir: File, status: WidgetSafeStatus) {
@@ -102,6 +129,40 @@ object WidgetSnapshotStore {
             "星阶本地账本状态正常，所有资产数字均受隐私保护。"
         } else {
             "Gildstep local ledger is up to date. All amounts remain private."
+        }
+    }
+
+    /**
+     * C12 + C06: Builds a strictly privacy-safe local notification for Price / NAV / QDII Quota alerts
+     * or persistent market ticker (ZERO user balances, ZERO holding quantities, ZERO memos!).
+     */
+    fun formatPrivacySafeAlertNotification(
+        isZh: Boolean,
+        alertCategory: String, // "price" | "nav" | "quota" | "ticker"
+        symbolLabel: String,
+    ): Pair<String, String> = when (alertCategory) {
+        "quota" -> if (isZh) {
+            "星阶 · 限购额度变动提醒" to "$symbolLabel 申购限额状态有更新，点击查看详情。"
+        } else {
+            "Gildstep · Subscription Limit Update" to "Quota status updated for $symbolLabel. Tap to view."
+        }
+
+        "nav" -> if (isZh) {
+            "星阶 · 官方净值已更新" to "$symbolLabel 最新官方净值已公布，打开应用查看。"
+        } else {
+            "Gildstep · Official NAV Published" to "Latest official NAV for $symbolLabel is ready."
+        }
+
+        "ticker" -> if (isZh) {
+            "星阶 · 行情常驻提醒" to "已开启隐私保护模式，点按打开查看今日资产波动。"
+        } else {
+            "Gildstep · Live Market Status" to "Privacy protected. Tap to view today's portfolio change."
+        }
+
+        else -> if (isZh) {
+            "星阶 · 标的提醒触发" to "$symbolLabel 达到您设定的提醒条件，点按打开查看。"
+        } else {
+            "Gildstep · Price Alert Triggered" to "$symbolLabel reached your alert threshold. Tap to view."
         }
     }
 }

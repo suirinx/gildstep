@@ -107,11 +107,11 @@ class GildstepComposeUiTest {
         composeRule.onNodeWithTag("screen_onboarding").assertIsDisplayed()
         composeRule.onNodeWithTag("btn_onboard_create_new").performScrollTo().performClick()
 
-        // Step 2: 5 smart-default preferences (wait for node to enter tree, then scroll into view)
+        // Step 2: 5 smart-default preferences — sticky bottom bar makes Next immediately visible without scrolling!
         composeRule.waitUntil(5_000L) {
-            runCatching { composeRule.onNodeWithTag("btn_onboard_step2_next").assertExists(); true }.getOrDefault(false)
+            runCatching { composeRule.onNodeWithTag("btn_onboard_step2_next").assertIsDisplayed(); true }.getOrDefault(false)
         }
-        composeRule.onNodeWithTag("btn_onboard_step2_next").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithTag("btn_onboard_step2_next").performClick()
 
         // Step 3: Skip directly into empty dashboard
         composeRule.waitUntil(5_000L) {

@@ -1,8 +1,11 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -26,8 +29,10 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,31 +40,42 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.StatusPill
+import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedDeviceStatus
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.SyncViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -71,11 +87,38 @@ fun SyncSettingsScreen(
     onBack: () -> Unit,
     onOpenConflicts: () -> Unit,
     onOpenQrScanner: () -> Unit = {},
+    onSensitiveScreenChanged: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val isZh = isChineseLocale()
     var moreOptionsExpanded by rememberSaveable { mutableStateOf(false) }
+    var showCreateGsbackupDialog by rememberSaveable { mutableStateOf(false) }
+    var backupPassphrase by rememberSaveable { mutableStateOf("") }
+    var pendingRestoreBytes by remember { mutableStateOf<ByteArray?>(null) }
+    var restorePassphrase by rememberSaveable { mutableStateOf("") }
+
+    DisposableEffect(showCreateGsbackupDialog || pendingRestoreBytes != null) {
+        onSensitiveScreenChanged(showCreateGsbackupDialog || pendingRestoreBytes != null)
+        onDispose { onSensitiveScreenChanged(false) }
+    }
+
+    val gsbackupRestoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val bytes = withContext(Dispatchers.IO) {
+                context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            }
+            if (bytes != null) {
+                pendingRestoreBytes = bytes
+                restorePassphrase = ""
+            }
+        }
+    }
 
     val pairedPeerConfig = state.transportConfigs.firstOrNull {
         it.transportId == "tailscale" || it.transportId == "lan"
@@ -444,7 +487,7 @@ fun SyncSettingsScreen(
                 }
             }
 
-            // Manual Local Backup Trigger
+            // P0-18: Clear Separation of Local Quick Snapshot (.sqlite.bak) vs Portable Encrypted Backup (.gsbackup)
             item {
                 val lastBackupLabel = if (state.lastBackupAt.isNullOrBlank()) {
                     if (isZh) "上次备份：暂无" else "Last backup: Never"
@@ -455,30 +498,166 @@ fun SyncSettingsScreen(
                     title = stringResource(R.string.settings_backups),
                     subtitle = lastBackupLabel,
                 ) {
+                    Text(
+                        text = if (isZh) {
+                            "• 本机快速快照（.sqlite.bak）：仅存本机应用私有目录，用于快速回滚。\n" +
+                                "• 便携加密备份（.gsbackup）：采用口令端到端加密（scrypt + AES-256-GCM），支持与桌面端互导恢复。"
+                        } else {
+                            "• Local Snapshot (.sqlite.bak): Private on-device SQLite copy for quick rollback.\n" +
+                                "• Portable Encrypted Backup (.gsbackup): Passphrase-encrypted (scrypt + AES-256-GCM), compatible with Desktop & Android restore."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
                     Button(
-                        onClick = { viewModel.triggerLocalAutoBackup() },
+                        onClick = { showCreateGsbackupDialog = true },
+                        enabled = !state.isBackupBusy,
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 50.dp)
-                            .testTag("btn_sync_manual_backup"),
+                            .testTag("btn_sync_encrypted_gsbackup"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.accent,
                             contentColor = colors.onAccent,
                         ),
                     ) {
-                        Icon(Icons.Rounded.Backup, null)
+                        Icon(Icons.Rounded.Lock, null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(stringResource(R.string.action_backup_now))
+                        Text(if (isZh) "创建口令加密备份（.gsbackup）" else "Create Encrypted Backup (.gsbackup)")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { viewModel.triggerLocalAutoBackup() },
+                            enabled = !state.isBackupBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_sync_manual_backup"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.borderStrong),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                        ) {
+                            Icon(Icons.Rounded.Backup, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isZh) "本机快照" else "Local Snapshot", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                        OutlinedButton(
+                            onClick = { gsbackupRestoreLauncher.launch(arrayOf("*/*")) },
+                            enabled = !state.isBackupBusy,
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("btn_sync_restore_gsbackup"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Icon(Icons.Rounded.Restore, null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isZh) "恢复 .gsbackup" else "Restore .gsbackup", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
                     }
                 }
             }
         }
     }
+
+    if (showCreateGsbackupDialog) {
+        AlertDialog(
+            onDismissRequest = { showCreateGsbackupDialog = false },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "设置加密备份口令" else "Set Backup Passphrase", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isZh) "请设置至少 8 位口令，恢复时必须凭此口令解密（星阶不存储口令）。" else "Choose a passphrase of at least 8 characters. Required to decrypt when restoring.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    OutlinedTextField(
+                        value = backupPassphrase,
+                        onValueChange = { backupPassphrase = it },
+                        label = { Text(if (isZh) "恢复口令（8位及以上）" else "Passphrase (8+ chars)") },
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pwd = backupPassphrase
+                        backupPassphrase = ""
+                        showCreateGsbackupDialog = false
+                        viewModel.createPassphraseEncryptedGsbackup(pwd)
+                    },
+                    enabled = backupPassphrase.length >= 8,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "生成加密备份" else "Create Encrypted Backup")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCreateGsbackupDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    pendingRestoreBytes?.let { bytes ->
+        AlertDialog(
+            onDismissRequest = { pendingRestoreBytes = null },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "解密并恢复 .gsbackup" else "Decrypt & Restore .gsbackup", color = colors.inkPrimary) },
+            text = {
+                OutlinedTextField(
+                    value = restorePassphrase,
+                    onValueChange = { restorePassphrase = it },
+                    label = { Text(if (isZh) "恢复口令" else "Passphrase") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    colors = gildstepFieldColors(),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val pwd = restorePassphrase
+                        pendingRestoreBytes = null
+                        restorePassphrase = ""
+                        viewModel.restorePassphraseEncryptedGsbackup(bytes, pwd)
+                    },
+                    enabled = restorePassphrase.isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "解密并恢复" else "Decrypt & Restore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRestoreBytes = null }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
 }
 
 private fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
-    raw == "BACKUP_SAVED" -> if (isZh) "已完成本机加密快照备份。" else "Local snapshot backup saved."
+    raw == "BACKUP_SAVED" -> if (isZh) "已完成本机快照备份。" else "Local snapshot backup saved."
+    raw.startsWith("SQLITE_SNAPSHOT_SAVED:") -> if (isZh) "已保存本机 SQLite 快照（${raw.substringAfter(":")}）。" else "Local SQLite snapshot saved (${raw.substringAfter(":")})."
+    raw.startsWith("GSBACKUP_SAVED:") -> if (isZh) "已生成口令加密备份（${raw.substringAfter(":")}）。" else "Encrypted .gsbackup archive created (${raw.substringAfter(":")})."
+    raw == "GSBACKUP_RESTORED" -> if (isZh) "已从加密备份安全恢复账本。" else "Ledger restored cleanly from encrypted backup."
+    raw == "PASSPHRASE_TOO_SHORT" -> if (isZh) "恢复口令至少需要 8 个字符。" else "Passphrase must be at least 8 characters."
     raw == "PAIRING_COMPLETE" -> if (isZh) "设备配对完成，后续同步无需再次扫码。" else "Device paired permanently. Future syncs need no QR code."
     raw == "SAS_READY" -> if (isZh) "请核对上方 6 位验证码是否与电脑端一致。" else "Compare the 6-digit code above with your computer."
     raw == "CONFLICT_RESOLVED" -> if (isZh) "冲突已处理并重新计算账本。" else "Conflict resolved and ledger updated."

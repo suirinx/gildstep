@@ -215,7 +215,7 @@ class MarketQuoteAndFxRedlinesTest {
             }
         }
 
-        val fundProvider = CnFundOfficialNavProvider(officialNavBaseUrl = baseUrl, estimatedNavBaseUrl = baseUrl, validationOptions = loopOpts)
+        val fundProvider = CnFundOfficialNavProvider(officialNavBaseUrl = baseUrl, validationOptions = loopOpts)
         val yahoo = YahooProvider(baseUrl = baseUrl, validationOptions = loopOpts)
         val tencent = TencentProvider(baseUrl = baseUrl, validationOptions = loopOpts)
         val service = MarketQuoteService(
@@ -226,7 +226,14 @@ class MarketQuoteAndFxRedlinesTest {
         )
 
         val fund = InstrumentIdentityResolver.resolve("110011", "CN_OTC_FUND")
-        val estQuote = fundProvider.fetchIntradayEstimatedNavPreview(fund)!!
+        val estQuote = CnFundOfficialNavProvider.buildIsolatedReferenceEstimateQuote(
+            identity = fund,
+            estimatedNavScaled = 1_265000L,
+            prevOfficialNavScaled = 1_240000L,
+            tradeDate = "2026-12-16",
+            observedAtUtc = "2026-12-16T06:30:00Z",
+            fetchedAtUtc = "2026-12-16T06:30:00Z",
+        )
         assertTrue(estQuote.isEstimatedNav)
         assertEquals("pending_nav", estQuote.quality)
 

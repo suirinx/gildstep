@@ -83,6 +83,9 @@ data class RecordEconomicEventInput(
     val batchSize: Int? = null,
     val batchIndex: Int? = null,
     val settleCashAutomatically: Boolean = true,
+    val pendingConfirmation: Boolean = false,
+    val cutoffWindow: String? = null, // "BEFORE_1500" | "AFTER_1500"
+    val allowShortOrOversell: Boolean = false,
 )
 
 data class CommittedOperationReceipt(
@@ -183,37 +186,41 @@ class LedgerRepository(
         val now = Instant.now().toString()
         val identity = resolveIdentity()
 
-        db.beginTransaction()
-        try {
-            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
-            val keyManager = resolveKeyManager(ledgerId)
-            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
-            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
-                .coerceAtLeast(1)
-            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
-            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+        val receipt = db.run {
+            beginTransaction()
+            try {
+                val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+                val keyManager = resolveKeyManager(ledgerId)
+                val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+                val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                    .coerceAtLeast(1)
+                setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
 
-            val receipt = writeOperationInTx(
-                db = db,
-                input = input,
-                ledgerId = ledgerId,
-                identity = identity,
-                keyManager = keyManager,
-                actorEpoch = actorEpoch,
-                keyEpoch = keyEpoch,
-                now = now,
-            )
+                val out = writeOperationInTx(
+                    db = db,
+                    input = input,
+                    ledgerId = ledgerId,
+                    identity = identity,
+                    keyManager = keyManager,
+                    actorEpoch = actorEpoch,
+                    keyEpoch = keyEpoch,
+                    now = now,
+                )
 
-            if (simulateCrashBeforeCommit) {
-                throw RuntimeException("Simulated process crash prior to SQLite WAL commit")
+                if (simulateCrashBeforeCommit) {
+                    throw RuntimeException("Simulated process crash prior to SQLite WAL commit")
+                }
+
+                setTransactionSuccessful()
+                out
+            } finally {
+                endTransaction()
             }
-
-            db.setTransactionSuccessful()
-            notifyChanged()
-            receipt
-        } finally {
-            db.endTransaction()
         }
+        // P0-10: Fire revision notification strictly AFTER SQLite WAL commit completes!
+        notifyChanged()
+        receipt
     }
 
     /**
@@ -327,10 +334,11 @@ class LedgerRepository(
             insertWireOperationAndOutboxInTx(db, signedCalOp, keyManager, now)
 
             db.setTransactionSuccessful()
-            notifyChanged()
             tradeReceipt
         } finally {
             db.endTransaction()
+        }.also {
+            notifyChanged()
         }
     }
 
@@ -414,16 +422,20 @@ class LedgerRepository(
             )
 
             db.setTransactionSuccessful()
-            notifyChanged()
             batchId
         } finally {
             db.endTransaction()
+        }.also {
+            notifyChanged()
         }
     }
 
     /**
      * Idempotently reverses a prior ledger event via a signed immutable `REVERSAL` operation
      * AND enqueues its `GSOP1`-encrypted packet into `sync_outbox` inside one transaction (Gate #10).
+     *
+     * P0-10 Fix: Reversing EITHER leg of an atomic two-leg `TRANSFER_INTERNAL` (`batch_id != null`)
+     * atomically reverses BOTH legs inside the SAME SQLite WAL transaction!
      */
     suspend fun reverseEvent(targetEventId: String, reason: String): CommittedOperationReceipt = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
@@ -431,31 +443,235 @@ class LedgerRepository(
         val now = Instant.now().toString()
         val identity = resolveIdentity()
 
-        db.beginTransaction()
-        try {
-            val targetDate = db.rawQuery(
-                "SELECT business_date, materialized_status FROM ledger_events WHERE id = ?",
-                arrayOf(targetEventId),
-            ).use { c ->
-                if (!c.moveToFirst()) throw IllegalArgumentException("Event not found: $targetEventId")
-                c.getString(0) to c.getString(1)
+        val receipt = db.run {
+            beginTransaction()
+            try {
+                val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+                val keyManager = resolveKeyManager(ledgerId)
+                val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+                val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                    .coerceAtLeast(1)
+                setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+                val out = reverseEventInTx(
+                    db = db,
+                    targetEventId = targetEventId,
+                    reason = reason,
+                    ledgerId = ledgerId,
+                    identity = identity,
+                    keyManager = keyManager,
+                    actorEpoch = actorEpoch,
+                    keyEpoch = keyEpoch,
+                    now = now,
+                )
+                setTransactionSuccessful()
+                out
+            } finally {
+                endTransaction()
             }
+        }
+        notifyChanged()
+        receipt
+    }
 
-            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
-            val keyManager = resolveKeyManager(ledgerId)
-            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
-            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
-                .coerceAtLeast(1)
-            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
-            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+    /**
+     * P0-10 Atomic Transaction Edit: reverses [targetEventId] and writes [replacementInput]
+     * inside ONE single SQLite WAL transaction so no intermediate orphan state can ever occur.
+     */
+    suspend fun editEventAtomically(
+        targetEventId: String,
+        replacementInput: RecordEconomicEventInput,
+        reason: String = "Edited transaction",
+    ): CommittedOperationReceipt = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
 
+        val receipt = db.run {
+            beginTransaction()
+            try {
+                val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+                val keyManager = resolveKeyManager(ledgerId)
+                val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+                val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                    .coerceAtLeast(1)
+                setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+                reverseEventInTx(
+                    db = db,
+                    targetEventId = targetEventId,
+                    reason = reason,
+                    ledgerId = ledgerId,
+                    identity = identity,
+                    keyManager = keyManager,
+                    actorEpoch = actorEpoch,
+                    keyEpoch = keyEpoch,
+                    now = now,
+                )
+                val newReceipt = writeOperationInTx(
+                    db = db,
+                    input = replacementInput,
+                    ledgerId = ledgerId,
+                    identity = identity,
+                    keyManager = keyManager,
+                    actorEpoch = actorEpoch,
+                    keyEpoch = keyEpoch,
+                    now = now,
+                )
+                setTransactionSuccessful()
+                newReceipt
+            } finally {
+                endTransaction()
+            }
+        }
+        notifyChanged()
+        receipt
+    }
+
+    /**
+     * A08 First-Class Share Calibration (`校准总份额`):
+     * Atomically adjusts an account's holding for [symbol]/[market] to exact [targetQuantityScaled]
+     * without deducting or fabricating cash!
+     */
+    suspend fun calibrateSharesAtomically(
+        accountId: String,
+        symbol: String,
+        market: String,
+        assetName: String?,
+        targetQuantityScaled: Long,
+        unitPriceScaled: Long,
+        currency: String,
+        businessDate: String,
+        note: String? = null,
+    ): CommittedOperationReceipt = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        require(targetQuantityScaled >= 0L) { "Target share quantity cannot be negative" }
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
+
+        val receipt = db.run {
+            beginTransaction()
+            try {
+                val account = readAccountInTx(db, accountId)
+                    ?: throw IllegalArgumentException("Unknown account: $accountId")
+                val resolvedId = InstrumentIdentityResolver.resolve(symbol, market, currencyOverride = currency)
+                val inst = accountRepo.upsertInstrumentInTx(
+                    db = db,
+                    resolved = resolvedId,
+                    name = assetName?.takeIf { it.isNotBlank() } ?: resolvedId.displaySymbol,
+                    assetClass = resolvedId.defaultAssetClass,
+                    now = now,
+                )
+                val currentHeld = queryActiveHeldQuantityInTx(db, account.id, inst.id)
+                val deltaQty = targetQuantityScaled - currentHeld
+                if (deltaQty == 0L) {
+                    throw IllegalArgumentException("Current shares already match target quantity")
+                }
+
+                val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+                val keyManager = resolveKeyManager(ledgerId)
+                val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+                val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                    .coerceAtLeast(1)
+                setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+                val absDelta = kotlin.math.abs(deltaQty)
+                val grossMinor = if (unitPriceScaled > 0L) {
+                    MoneyMath.calcGrossMinor(absDelta, unitPriceScaled, currency)
+                } else {
+                    0L
+                }
+                val opType = if (deltaQty > 0L) "OPENING_POSITION" else "SELL"
+                val out = writeOperationInTx(
+                    db = db,
+                    input = RecordEconomicEventInput(
+                        accountId = account.id,
+                        eventType = opType,
+                        businessDate = businessDate,
+                        currency = currency,
+                        symbol = symbol,
+                        market = market,
+                        assetName = assetName,
+                        quantityScaled = absDelta,
+                        unitPriceScaled = unitPriceScaled,
+                        grossAmountMinor = grossMinor,
+                        settleCashAutomatically = false,
+                        note = note?.takeIf { it.isNotBlank() } ?: "Share calibration",
+                    ),
+                    ledgerId = ledgerId,
+                    identity = identity,
+                    keyManager = keyManager,
+                    actorEpoch = actorEpoch,
+                    keyEpoch = keyEpoch,
+                    now = now,
+                )
+                setTransactionSuccessful()
+                out
+            } finally {
+                endTransaction()
+            }
+        }
+        notifyChanged()
+        receipt
+    }
+
+    private fun reverseEventInTx(
+        db: SQLiteDatabase,
+        targetEventId: String,
+        reason: String,
+        ledgerId: String,
+        identity: DeviceIdentityKeys,
+        keyManager: VaultKeyManager,
+        actorEpoch: Int,
+        keyEpoch: Int,
+        now: String,
+    ): CommittedOperationReceipt {
+        data class TargetLeg(val id: String, val businessDate: String, val eventType: String, val batchId: String?)
+
+        val primary = db.rawQuery(
+            "SELECT id, business_date, event_type, batch_id FROM ledger_events WHERE id = ?",
+            arrayOf(targetEventId),
+        ).use { c ->
+            if (!c.moveToFirst()) throw IllegalArgumentException("Event not found: $targetEventId")
+            TargetLeg(
+                id = c.getString(0),
+                businessDate = c.getString(1),
+                eventType = c.getString(2),
+                batchId = if (c.isNull(3)) null else c.getString(3),
+            )
+        }
+
+        // P0-10: When reversing either leg of an atomic two-leg TRANSFER_INTERNAL, reverse BOTH legs atomically!
+        val targets = if (primary.eventType == "TRANSFER_INTERNAL" && !primary.batchId.isNullOrBlank()) {
+            val legs = mutableListOf<TargetLeg>()
+            db.rawQuery(
+                "SELECT id, business_date, event_type, batch_id FROM ledger_events WHERE batch_id = ? AND event_type = 'TRANSFER_INTERNAL' AND materialized_status = 'active'",
+                arrayOf(primary.batchId),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    legs += TargetLeg(c.getString(0), c.getString(1), c.getString(2), primary.batchId)
+                }
+            }
+            if (legs.isEmpty()) listOf(primary) else legs
+        } else {
+            listOf(primary)
+        }
+
+        var firstReceipt: CommittedOperationReceipt? = null
+        for (leg in targets) {
             val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
             val nextSeq = prevSeq + 1L
             val opId = UUID.randomUUID().toString()
             val revEventId = "evt-rev-${UUID.randomUUID().toString().take(10)}"
             val payloadObj = buildJsonObject {
                 put("reason", JsonPrimitive(reason))
-                put("reversesEventId", JsonPrimitive(targetEventId))
+                put("reversesEntityId", JsonPrimitive(leg.id))
+                put("reversesEventId", JsonPrimitive(leg.id))
             }
 
             val signedOp = buildSignedWireOperation(
@@ -465,7 +681,7 @@ class LedgerRepository(
                 identity = identity,
                 actorEpoch = actorEpoch,
                 actorSeq = nextSeq,
-                businessDate = targetDate.first,
+                businessDate = leg.businessDate,
                 opType = "REVERSAL",
                 entityType = "ledger_event",
                 entityId = revEventId,
@@ -479,24 +695,103 @@ class LedgerRepository(
                 put("id", revEventId)
                 put("source_operation_id", opId)
                 put("event_type", "REVERSAL")
-                put("business_date", targetDate.first)
+                put("business_date", leg.businessDate)
                 put("op_priority_rank", IntradayOrdering.priorityRank("REVERSAL"))
                 put("operation_hash", signedOp.operationHash)
                 put("recorded_at_utc", now)
-                put("reverses_event_id", targetEventId)
+                put("reverses_event_id", leg.id)
                 put("source", "manual")
-                put("content_fingerprint", "rev|$targetEventId")
+                put("content_fingerprint", "rev|${leg.id}|${opId.take(6)}")
                 put("note", reason)
                 put("materialized_status", "active")
             }
             db.insertOrThrow("ledger_events", null, evtCv)
 
             val upd = ContentValues().apply { put("materialized_status", "reversed") }
-            db.update("ledger_events", upd, "id = ?", arrayOf(targetEventId))
+            db.update("ledger_events", upd, "id = ?", arrayOf(leg.id))
 
+            if (firstReceipt == null) {
+                firstReceipt = CommittedOperationReceipt(opId, revEventId, signedOp.operationHash, nextSeq)
+            }
+        }
+        return firstReceipt!!
+    }
+
+    private fun queryActiveHeldQuantityInTx(db: SQLiteDatabase, accountId: String, instrumentId: String): Long =
+        db.rawQuery(
+            """
+            SELECT COALESCE(SUM(p.quantity_delta_scaled), 0)
+            FROM position_entries p
+            JOIN ledger_events e ON e.id = p.event_id
+            WHERE p.account_id = ?
+              AND p.instrument_id = ?
+              AND p.pending_status = 'settled'
+              AND e.materialized_status = 'active'
+              AND e.event_type != 'REVERSAL'
+            """.trimIndent(),
+            arrayOf(accountId, instrumentId),
+        ).use { c ->
+            if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+
+    /**
+     * P0-17 Reconciled Wire Contract (#47): Emits signed `ACCOUNT_CREATE` / `ACCOUNT_UPDATE` / `ACCOUNT_ARCHIVE`
+     * operations into `ledger_operations` + `sync_outbox` so Desktop & peer devices receive full account metadata.
+     */
+    fun emitAccountOperationSync(
+        opType: String,
+        account: io.github.suirinx.gildstep.model.AccountRecord,
+    ) {
+        if (recoveryGuard.isWriteBlocked) return
+        val normalizedOp = opType.trim().uppercase()
+        if (normalizedOp !in setOf("ACCOUNT_CREATE", "ACCOUNT_UPDATE", "ACCOUNT_ARCHIVE")) return
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val today = java.time.LocalDate.now().toString()
+        val identity = resolveIdentity()
+
+        db.beginTransaction()
+        try {
+            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
+            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                .coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+            val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
+            val nextSeq = prevSeq + 1L
+            val opId = UUID.randomUUID().toString()
+            val payloadObj = buildJsonObject {
+                put("accountId", JsonPrimitive(account.id))
+                put("accountType", JsonPrimitive(account.accountType.dbValue))
+                put("archived", JsonPrimitive(account.archived))
+                put("defaultCurrency", JsonPrimitive(account.defaultCurrency))
+                put("defaultTrackingMode", JsonPrimitive(account.defaultTrackingMode.dbValue))
+                put("includeInInvestment", JsonPrimitive(account.includeInInvestment))
+                put("institution", JsonPrimitive(account.institution))
+                put("isLiquidCash", JsonPrimitive(account.isLiquidCash))
+                put("name", JsonPrimitive(account.name))
+                account.notes?.let { put("notes", JsonPrimitive(it)) }
+            }
+            val signedOp = buildSignedWireOperation(
+                opId = opId,
+                ledgerId = ledgerId,
+                keyEpoch = keyEpoch,
+                identity = identity,
+                actorEpoch = actorEpoch,
+                actorSeq = nextSeq,
+                businessDate = today,
+                opType = normalizedOp,
+                entityType = "account",
+                entityId = account.id,
+                payloadObj = payloadObj,
+                recordedAtUtc = now,
+                previousHash = prevHash,
+            )
+            insertWireOperationAndOutboxInTx(db, signedOp, keyManager, now)
             db.setTransactionSuccessful()
-            notifyChanged()
-            CommittedOperationReceipt(opId, revEventId, signedOp.operationHash, nextSeq)
         } finally {
             db.endTransaction()
         }
@@ -551,6 +846,34 @@ class LedgerRepository(
                             if (db.update("accounts", cv, "id = ?", arrayOf(accId)) > 0) mutated = true
                         }
                     }
+                    "ASSET_UPSERT" -> {
+                        val accId = op.payload.stringField("accountId")
+                        if (!accId.isNullOrBlank()) {
+                            val ccy = op.payload.stringField("currency")?.trim()?.uppercase()
+                                ?.takeIf { it in GildstepConstants.SUPPORTED_CURRENCIES }
+                                ?: readAccountInTx(db, accId)?.defaultCurrency
+                                ?: "CNY"
+                            val acc = readAccountInTx(db, accId) ?: ensureSyncedPlaceholderAccountInTx(
+                                db = db,
+                                accountId = accId,
+                                nameHint = op.payload.stringField("accountName"),
+                                currency = ccy,
+                                now = now,
+                            )
+                            val resolved = resolveInstrumentFromRemotePayload(op.payload, ccy)
+                            if (resolved != null) {
+                                val displayName = op.payload.stringField("assetName")
+                                    ?: op.payload.stringField("name")
+                                    ?: resolved.displaySymbol
+                                val assetClass = op.payload.stringField("assetClass") ?: resolved.defaultAssetClass
+                                val includeInv = op.payload["includeInInvestment"]?.jsonPrimitive?.booleanOrNull
+                                    ?: (acc.includeInInvestment && assetClass !in setOf("real_estate", "liability"))
+                                val inst = accountRepo.upsertInstrumentInTx(db, resolved, displayName, assetClass, now)
+                                accountRepo.upsertAssetInTx(db, inst, acc, displayName, assetClass, includeInv, null, now)
+                                mutated = true
+                            }
+                        }
+                    }
                 }
             }
 
@@ -561,7 +884,9 @@ class LedgerRepository(
                 if (eventExistsForSourceOpInTx(db, op.operationId)) continue
 
                 if (opType == "REVERSAL") {
-                    val targetEventId = op.payload.stringField("reversesEventId") ?: op.entityId
+                    val targetEventId = op.payload.stringField("reversesEventId")
+                        ?: op.payload.stringField("reversesEntityId")
+                        ?: op.entityId
                     val revEventId = op.entityId.takeIf { it.isNotBlank() && !eventIdExistsInTx(db, it) }
                         ?: "evt-sync-rev-${op.operationId.take(12)}"
                     val targetExists = targetEventId.isNotBlank() && eventIdExistsInTx(db, targetEventId)
@@ -695,15 +1020,27 @@ class LedgerRepository(
                 }
                 db.insertOrThrow("ledger_events", null, evtCv)
 
-                val absGross = kotlin.math.abs(resolvedGross)
-                val baseAmount = MoneyMath.convertCurrencyMinor(absGross, currency, "CNY", txFxRateMicros) ?: absGross
+                val transferDir = (
+                    op.payload.stringField("transferDirection")
+                        ?: op.payload.stringField("direction")
+                        ?: op.payload.stringField("leg")
+                    )?.trim()?.lowercase()
+                val directedGross = if (opType == "TRANSFER_INTERNAL" && resolvedGross > 0L &&
+                    transferDir in setOf("out", "outgoing")
+                ) {
+                    -resolvedGross
+                } else {
+                    resolvedGross
+                }
+                val absGross = kotlin.math.abs(directedGross)
+                val baseAmount = absGross
 
                 if (instrumentAsset != null && opType in POSITION_OP_TYPES) {
                     val (inst, asset) = instrumentAsset
-                    val signedQty = if (opType in setOf("SELL", "REDEMPTION")) {
-                        -kotlin.math.abs(qtyScaled)
-                    } else {
-                        kotlin.math.abs(qtyScaled)
+                    val signedQty = when (opType) {
+                        "SELL", "REDEMPTION" -> -kotlin.math.abs(qtyScaled)
+                        "CALIBRATION", "CALIBRATE_SHARES" -> qtyScaled
+                        else -> kotlin.math.abs(qtyScaled)
                     }
                     val posCv = ContentValues().apply {
                         put("id", "pos-sync-${op.operationId.take(12)}")
@@ -750,10 +1087,10 @@ class LedgerRepository(
                     }
                 }
 
-                val cashDeltaAndRole = computeCashDeltaAndRole(opType, resolvedGross, feeMinor, taxMinor, settleCash)
+                val cashDeltaAndRole = computeCashDeltaAndRole(opType, directedGross, feeMinor, taxMinor, settleCash)
                 if (cashDeltaAndRole != null) {
                     val (cashDelta, entryRole) = cashDeltaAndRole
-                    val cashBase = MoneyMath.convertCurrencyMinor(cashDelta, currency, "CNY", txFxRateMicros) ?: cashDelta
+                    val cashBase = cashDelta
                     val cashCv = ContentValues().apply {
                         put("id", "cash-sync-${op.operationId.take(12)}")
                         put("event_id", eventId)
@@ -998,19 +1335,42 @@ class LedgerRepository(
             null
         }
 
+        // P0-10 Local Oversell Guard: reject selling more shares than currently held in (accountId, instrumentId)
+        if (instrumentAsset != null && opType in setOf("SELL", "REDEMPTION") && !input.allowShortOrOversell) {
+            val heldQty = queryActiveHeldQuantityInTx(db, account.id, instrumentAsset.first.id)
+            if (kotlin.math.abs(input.quantityScaled) > heldQty) {
+                throw IllegalArgumentException(
+                    "Sell quantity exceeds available holding in this account (${MoneyMath.formatCanonicalQty(heldQty)} available)",
+                )
+            }
+        }
+
+        val effectiveNote = listOfNotNull(
+            input.note?.trim()?.takeIf { it.isNotEmpty() },
+            input.cutoffWindow?.takeIf { it.isNotBlank() }?.let { cw ->
+                if (cw == "AFTER_1500") "[15:00后·次交易日确认]" else "[15:00前·当交易日确认]"
+            },
+        ).joinToString(" ").takeIf { it.isNotEmpty() }
+
         val payloadCanonical = buildCanonicalOpPayload(
             accountId = account.id,
+            accountName = account.name,
             opType = opType,
             businessDate = input.businessDate,
             currency = input.currency,
             instrumentKey = instrumentAsset?.first?.identityKey,
+            instrumentId = instrumentAsset?.first?.id,
+            symbol = instrumentAsset?.first?.standardSymbol,
+            market = instrumentAsset?.first?.market,
+            assetName = instrumentAsset?.second?.name,
             quantityScaled = input.quantityScaled,
             unitPriceScaled = input.unitPriceScaled,
             grossAmountMinor = resolvedGross,
             feeMinor = input.feeMinor,
             taxMinor = input.taxMinor,
             txFxRateMicros = input.txFxRateMicros,
-            note = input.note,
+            settleCashAutomatically = input.settleCashAutomatically,
+            note = effectiveNote,
         )
         val payloadObj = json.parseToJsonElement(payloadCanonical).jsonObject
 
@@ -1065,15 +1425,18 @@ class LedgerRepository(
             put("external_account_ref", input.externalAccountRef)
             put("broker_order_id", input.brokerOrderId)
             put("content_fingerprint", fingerprint)
-            put("note", input.note)
+            put("note", effectiveNote)
             put("materialized_status", "active")
         }
         db.insertOrThrow("ledger_events", null, evtCv)
 
         // 3. Materialize position_entries & holdings_snapshots when applicable
         val absGross = kotlin.math.abs(resolvedGross)
-        val baseAmount = MoneyMath.convertCurrencyMinor(absGross, input.currency, "CNY", input.txFxRateMicros)
-            ?: absGross
+        val baseAmount = if (input.txFxRateMicros > 0L && input.txFxRateMicros != MoneyMath.FX_SCALE) {
+            MoneyMath.mulDivHalfEven(absGross, input.txFxRateMicros, MoneyMath.FX_SCALE)
+        } else {
+            absGross
+        }
 
         if (instrumentAsset != null && opType in POSITION_OP_TYPES) {
             val (inst, asset) = instrumentAsset
@@ -1095,7 +1458,7 @@ class LedgerRepository(
                 put("tx_fx_rate_micros", input.txFxRateMicros)
                 put("base_amount_minor", baseAmount)
                 put("split_ratio_micros", input.splitRatioMicros)
-                put("pending_status", if (opType == "FUND_SUBSCRIBE_PENDING") "pending_confirm" else "settled")
+                put("pending_status", if (opType == "FUND_SUBSCRIBE_PENDING" || input.pendingConfirmation) "pending_confirm" else "settled")
             }
             db.insertOrThrow("position_entries", null, posCv)
 
@@ -1127,8 +1490,11 @@ class LedgerRepository(
         val cashDeltaAndRole = computeCashDeltaAndRole(opType, resolvedGross, input.feeMinor, input.taxMinor, input.settleCashAutomatically)
         if (cashDeltaAndRole != null) {
             val (cashDelta, entryRole) = cashDeltaAndRole
-            val cashBase = MoneyMath.convertCurrencyMinor(cashDelta, input.currency, "CNY", input.txFxRateMicros)
-                ?: cashDelta
+            val cashBase = if (input.txFxRateMicros > 0L && input.txFxRateMicros != MoneyMath.FX_SCALE) {
+                MoneyMath.mulDivHalfEven(cashDelta, input.txFxRateMicros, MoneyMath.FX_SCALE)
+            } else {
+                cashDelta
+            }
             val cashCv = ContentValues().apply {
                 put("id", "cash-${UUID.randomUUID().toString().take(12)}")
                 put("event_id", eventId)
@@ -2237,28 +2603,40 @@ class LedgerRepository(
 
     private fun buildCanonicalOpPayload(
         accountId: String,
+        accountName: String,
         opType: String,
         businessDate: String,
         currency: String,
         instrumentKey: String?,
+        instrumentId: String?,
+        symbol: String?,
+        market: String?,
+        assetName: String?,
         quantityScaled: Long,
         unitPriceScaled: Long,
         grossAmountMinor: Long,
         feeMinor: Long,
         taxMinor: Long,
         txFxRateMicros: Long,
+        settleCashAutomatically: Boolean,
         note: String?,
     ): String {
         val fields = linkedMapOf(
             "accountId" to escapeJson(accountId),
+            "accountName" to escapeJson(accountName),
+            "assetName" to if (assetName != null) escapeJson(assetName) else "null",
             "businessDate" to escapeJson(businessDate),
             "currency" to escapeJson(currency),
             "fee" to escapeJson(MoneyMath.formatCanonicalMinor(feeMinor, currency)),
             "grossAmount" to escapeJson(MoneyMath.formatCanonicalMinor(grossAmountMinor, currency)),
+            "instrumentId" to if (instrumentId != null) escapeJson(instrumentId) else "null",
             "instrumentIdentityKey" to if (instrumentKey != null) escapeJson(instrumentKey) else "null",
+            "market" to if (market != null) escapeJson(market) else "null",
             "note" to if (note != null) escapeJson(note) else "null",
             "opType" to escapeJson(opType),
             "quantity" to escapeJson(MoneyMath.formatCanonicalQty(quantityScaled)),
+            "settleCashAutomatically" to if (settleCashAutomatically) "true" else "false",
+            "symbol" to if (symbol != null) escapeJson(symbol) else "null",
             "tax" to escapeJson(MoneyMath.formatCanonicalMinor(taxMinor, currency)),
             "txFxRate" to escapeJson(MoneyMath.formatCanonicalFx(txFxRateMicros)),
             "unitPrice" to escapeJson(MoneyMath.formatCanonicalPrice(unitPriceScaled)),
@@ -2288,6 +2666,7 @@ class LedgerRepository(
             "BUY", "SELL", "DIVIDEND", "INTEREST", "DRIP", "SPLIT", "CORPORATE_ACTION",
             "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT", "LEGACY_MATCHED",
             "TRANSFER_EXTERNAL", "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REDEMPTION",
+            "CALIBRATION", "CALIBRATE_SHARES",
         )
 
         private val MATERIALIZABLE_ECONOMIC_OP_TYPES = setOf(
@@ -2295,7 +2674,7 @@ class LedgerRepository(
             "SPLIT", "CORPORATE_ACTION", "TRANSFER_INTERNAL", "TRANSFER_EXTERNAL",
             "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT", "LEGACY_MATCHED",
             "DEPOSIT", "WITHDRAW", "CONTRIBUTION", "REDEMPTION", "VALUATION",
-            "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REPAYMENT", "CALIBRATION",
+            "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REPAYMENT", "CALIBRATION", "CALIBRATE_SHARES",
             "ADJUSTMENT", "REVERSAL",
         )
 

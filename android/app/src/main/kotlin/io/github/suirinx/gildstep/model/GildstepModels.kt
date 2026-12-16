@@ -30,10 +30,11 @@ object GildstepConstants {
 
 @Serializable
 enum class AppThemePreset {
-    K2_CHAMPAGNE,
-    N2_SLATE,
-    K1_LAVENDER,
-    K2_STONE,
+    K2_CHAMPAGNE,   // 松烟香槟 (Pine Champagne - Default)
+    IVORY_DAYLIGHT, // 宣纸雅白 (Daylight Ivory)
+    N2_SLATE,       // 雾灰青岚 (Misty Slate)
+    K2_STONE,       // 茶墨温棕 (Warm Espresso)
+    K1_LAVENDER,    // 暮梅暗紫 (Berry Plum)
 }
 
 @Serializable
@@ -115,15 +116,34 @@ data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.DARK,
     val themePreset: AppThemePreset = AppThemePreset.K2_CHAMPAGNE,
     val valuationTimezone: String = "Asia/Shanghai",
-    val privacyDefaultMasked: Boolean = true,
+    val privacyDefaultMasked: Boolean = false,
+    val blockScreenshots: Boolean = false,
+    val blurRecentsPreview: Boolean = false,
     val biometricLockEnabled: Boolean = false,
     val pinLockEnabled: Boolean = false,
     val backgroundSyncEnabled: Boolean = false,
     val onboardingCompleted: Boolean = false,
+    val allowOnlineSymbolSearch: Boolean = true,
+    val qdiiEstimateEnabled: Boolean = true,
+    val quoteRefreshIntervalSec: Int = 30,
+    val widgetShowAmounts: Boolean = false,
+    val persistentTickerNotification: Boolean = false,
+    val overviewVisibleSections: List<String> = DEFAULT_OVERVIEW_SECTIONS,
     val lastBackupAt: String? = null,
     val lastBackupPath: String? = null,
     val recoveryPassphraseConfigured: Boolean = false,
-)
+) {
+    companion object {
+        val DEFAULT_OVERVIEW_SECTIONS: List<String> = listOf(
+            "hero_net_worth",
+            "qdii_reference",
+            "investable_cash",
+            "top_holdings",
+            "recent_activity",
+            "market_hub_entry",
+        )
+    }
+}
 
 @Serializable
 data class PortfolioGroupRecord(

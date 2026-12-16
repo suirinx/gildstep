@@ -12,11 +12,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -26,6 +28,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.model.PortfolioScope
+import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.ReturnAttributionWaterfallCard
 import io.github.suirinx.gildstep.ui.components.ReturnCalendarSection
@@ -35,6 +38,7 @@ import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedAttributionBucket
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
+import io.github.suirinx.gildstep.viewmodel.ReturnWindow
 import io.github.suirinx.gildstep.viewmodel.ReturnsViewModel
 
 @Composable
@@ -65,6 +69,48 @@ fun ReturnsScreen(
                     }
                 },
             )
+        }
+
+        // Window Selector (`1W/1M/3M/YTD/1Y/ALL`)
+        item {
+            SegmentedPillBar(
+                items = ReturnWindow.entries,
+                selectedItem = state.window,
+                onSelect = { viewModel.setWindow(it) },
+                labelProvider = { w -> if (isZh) w.labelZh else w.labelEn },
+            )
+        }
+
+        // C10: Linked Today / Monthly / Annual P&L KPI Strip
+        item {
+            SectionCard(title = if (isZh) "当日 / 本月 / 本年盈亏" else "Today / Month / Year P&L") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    PnlKpiBox(
+                        label = if (isZh) "今日盈亏" else "Today",
+                        amountMinor = state.todayPnlBaseMinor,
+                        currency = state.baseCurrency,
+                        privacyMasked = privacyMasked,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PnlKpiBox(
+                        label = if (isZh) "本月盈亏" else "This Month",
+                        amountMinor = state.monthPnlBaseMinor,
+                        currency = state.baseCurrency,
+                        privacyMasked = privacyMasked,
+                        modifier = Modifier.weight(1f),
+                    )
+                    PnlKpiBox(
+                        label = if (isZh) "今年盈亏" else "This Year",
+                        amountMinor = state.yearPnlBaseMinor,
+                        currency = state.baseCurrency,
+                        privacyMasked = privacyMasked,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
         }
 
         // TWR & Cash-Flow-Gated XIRR Card
@@ -176,6 +222,37 @@ fun ReturnsScreen(
             }
         }
 
+        // C10: Linked Annual Summaries
+        if (state.annualSummaries.isNotEmpty()) {
+            item {
+                SectionCard(title = if (isZh) "年度收益统计" else "Annual Return Summary") {
+                    state.annualSummaries.forEachIndexed { idx, yr ->
+                        if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column {
+                                Text(yr.year, style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
+                                Text(
+                                    text = if (isZh) "盈 ${yr.winDays} 天 · 亏 ${yr.lossDays} 天" else "${yr.winDays}W / ${yr.lossDays}L",
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                            PnlBadge(
+                                bps = yr.returnBps,
+                                amountMinor = yr.pnlBaseMinor,
+                                currency = state.baseCurrency,
+                                privacyMasked = privacyMasked,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Full-History Daily Return Calendar
         if (state.calendarMonths.isNotEmpty()) {
             item {
@@ -185,6 +262,37 @@ fun ReturnsScreen(
                     privacyMasked = privacyMasked,
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PnlKpiBox(
+    label: String,
+    amountMinor: Long?,
+    currency: String,
+    privacyMasked: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = GildstepThemeTokens.colors
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(12.dp),
+        color = colors.elevated,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(modifier = Modifier.padding(10.dp)) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.inkMuted, maxLines = 1)
+            Spacer(modifier = Modifier.height(4.dp))
+            MaskedAmountText(
+                amountMinor = amountMinor,
+                currency = currency,
+                privacyMasked = privacyMasked,
+                signed = true,
+                style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.pnlColor(amountMinor ?: 0L),
+                animated = false,
+            )
         }
     }
 }

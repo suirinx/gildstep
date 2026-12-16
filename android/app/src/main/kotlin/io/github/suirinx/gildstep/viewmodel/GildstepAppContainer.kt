@@ -16,8 +16,11 @@ import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
 import io.github.suirinx.gildstep.data.repositories.SyncStateRepository
 import io.github.suirinx.gildstep.domain.importer.OcrEngine
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
+import io.github.suirinx.gildstep.market.MarketQuoteCoordinator
 import io.github.suirinx.gildstep.market.MarketQuoteService
 import io.github.suirinx.gildstep.market.QuoteBatchRefreshReport
+import io.github.suirinx.gildstep.market.QdiiQuotaAndDisclosureFetcher
+import io.github.suirinx.gildstep.market.SymbolSearchService
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.VaultStateMode
 import io.github.suirinx.gildstep.security.DeviceLockManager
@@ -123,9 +126,14 @@ class GildstepAppContainer(
     }
 
     val accountRepo: AccountRepository by lazy {
-        AccountRepository(ledgerDbHelper, recoveryGuard) {
-            ledgerRepo.notifyChanged()
-        }
+        AccountRepository(
+            dbHelper = ledgerDbHelper,
+            recoveryGuard = recoveryGuard,
+            onMutated = { ledgerRepo.notifyChanged() },
+            onAccountSyncOp = { opType, account ->
+                runCatching { ledgerRepo.emitAccountOperationSync(opType, account) }
+            },
+        )
     }
 
     val ledgerRepo: LedgerRepository by lazy {
@@ -171,21 +179,84 @@ class GildstepAppContainer(
         )
     }
 
+    private val _marketRevision = MutableStateFlow(0L)
+    val marketRevision: StateFlow<Long> = _marketRevision.asStateFlow()
+
+    val ledgerRevision: StateFlow<Long>
+        get() = ledgerRepo.revisionFlow
+
+    val preferencesRevision: StateFlow<Long>
+        get() = preferencesRepo.preferencesRevision
+
+    fun notifyMarketUpdated() {
+        _marketRevision.value = _marketRevision.value + 1L
+    }
+
     val marketQuoteService: MarketQuoteService by lazy {
         MarketQuoteService(
             marketCacheDbHelper = marketCacheDbHelper,
-            onCacheUpdated = { ledgerRepo.notifyChanged() },
+            onCacheUpdated = { notifyMarketUpdated() },
+        )
+    }
+
+    val symbolSearchService: SymbolSearchService by lazy {
+        SymbolSearchService()
+    }
+
+    val qdiiFetcher: QdiiQuotaAndDisclosureFetcher by lazy {
+        QdiiQuotaAndDisclosureFetcher()
+    }
+
+    val marketQuoteCoordinator: MarketQuoteCoordinator by lazy {
+        MarketQuoteCoordinator(
+            scope = containerScope,
+            refreshAllQuotesFn = { refreshAllMarketQuotes() },
+            refreshSingleInstrumentFn = { identity, baseCurrency ->
+                refreshSingleInstrumentQuote(identity, baseCurrency)
+            },
+            getRefreshIntervalSec = { preferencesRepo.preferences.value.quoteRefreshIntervalSec },
+            isBlockedOrLocked = { recoveryGuard.isWriteBlocked || lockManager.isLocked },
+            getHeldMarkets = {
+                runCatching {
+                    accountRepo.listAssets()
+                        .filter { !it.archived && it.market !in setOf("CASH_FI", "NON_STANDARD") }
+                        .map { it.market }
+                        .toSet()
+                }.getOrDefault(emptySet())
+            },
         )
     }
 
     /** Lazy zero-GMS OCR engine (ML Kit model is NEVER loaded during app cold start). */
     val ocrEngine: OcrEngine by lazy { OcrEngine() }
 
-    private val _privacyMasked = MutableStateFlow(true)
+    // A01: Default SHOW ALL DATA (privacyDefaultMasked = false on fresh install!)
+    private val _privacyMasked = MutableStateFlow(false)
     val privacyMasked: StateFlow<Boolean> = _privacyMasked.asStateFlow()
+
+    // A02: Decoupled sensitive screen guard (forces FLAG_SECURE ONLY on PIN/passphrase/vault-key dialogs!)
+    private val _sensitiveScreenActive = MutableStateFlow(false)
+    val sensitiveScreenActive: StateFlow<Boolean> = _sensitiveScreenActive.asStateFlow()
+
+    private val _pendingDeepLinkPairingUri = MutableStateFlow<String?>(null)
+    val pendingDeepLinkPairingUri: StateFlow<String?> = _pendingDeepLinkPairingUri.asStateFlow()
 
     private val _bootReady = MutableStateFlow(false)
     val bootReady: StateFlow<Boolean> = _bootReady.asStateFlow()
+
+    fun setSensitiveScreenActive(active: Boolean) {
+        _sensitiveScreenActive.value = active
+    }
+
+    fun submitPendingDeepLinkPairingUri(uri: String) {
+        _pendingDeepLinkPairingUri.value = uri
+    }
+
+    fun consumePendingDeepLinkPairingUri(): String? {
+        val current = _pendingDeepLinkPairingUri.value
+        _pendingDeepLinkPairingUri.value = null
+        return current
+    }
 
     @Volatile
     private var cachedDeviceIdentity: DeviceIdentityKeys? = null
@@ -346,19 +417,22 @@ class GildstepAppContainer(
 
     /**
      * Refreshes real-time quotes & FX rates independently on Android for all held instruments
-     * and foreign currencies using [marketQuoteService].
+     * and foreign currencies using [marketQuoteService], deduplicating instruments by canonical
+     * `identityKey` across all accounts (P0-12).
      */
     suspend fun refreshAllMarketQuotes(): QuoteBatchRefreshReport {
         val prefs = preferencesRepo.preferences.value
-        val assets = accountRepo.listAssets()
+        val assets = accountRepo.listAssets().filter { !it.archived }
+        val instrumentById = accountRepo.listInstruments().associateBy { it.id }
         val instruments = assets
             .filter { it.market !in setOf("CASH_FI", "NON_STANDARD") && it.symbol.isNotBlank() }
             .map { asset ->
+                val inst = instrumentById[asset.instrumentId]
                 InstrumentIdentityResolver.resolve(
-                    symbol = asset.symbol,
-                    market = asset.market,
-                    assetType = if (asset.assetClass == "etf") "etf" else null,
-                    currencyOverride = asset.currency,
+                    symbol = inst?.standardSymbol ?: asset.symbol,
+                    market = inst?.market ?: asset.market,
+                    assetType = inst?.assetType ?: if (asset.assetClass == "etf") "etf" else null,
+                    currencyOverride = inst?.currency ?: asset.currency,
                 )
             }
             .distinctBy { it.identityKey }
@@ -373,10 +447,27 @@ class GildstepAppContainer(
     }
 
     /**
-     * Strict startup sequence (Spec §4.2):
+     * Targeted immediate quote + FX fetch right after adding a holding or committing a trade.
+     */
+    suspend fun refreshSingleInstrumentQuote(
+        identity: io.github.suirinx.gildstep.domain.money.InstrumentIdentity,
+        baseCurrency: String,
+    ) {
+        if (identity.market in setOf("CASH_FI", "NON_STANDARD")) return
+        val fxPairs = if (!identity.currency.equals(baseCurrency, ignoreCase = true)) {
+            listOf(identity.currency.uppercase() to baseCurrency.uppercase())
+        } else {
+            emptyList()
+        }
+        marketQuoteService.refreshBatch(instruments = listOf(identity), fxPairs = fxPairs)
+    }
+
+    /**
+     * Strict startup sequence (Spec §4.2 + Wave A A01/A15):
      * 1. Inspect disk traces via isolated copy BEFORE opening main DB.
-     * 2. If healthy existing -> load preferences & configure fail-closed lock.
-     * 3. Update zero-plaintext Glance widget status.
+     * 2. If healthy existing -> load preferences & configure fail-closed lock; respect `privacyDefaultMasked` (default false!).
+     * 3. Update Glance widget snapshot BEFORE returning bootReady.
+     * 4. Kick off non-blocking background quote refresh if vault is healthy & unlocked.
      */
     suspend fun boot(): VaultBootState {
         val bootState = recoveryGuard.inspectAtStartup()
@@ -392,7 +483,7 @@ class GildstepAppContainer(
             }
 
             is VaultBootState.CleanNeedsOnboarding -> {
-                _privacyMasked.value = true
+                _privacyMasked.value = false
                 lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
                 refreshSafeWidgetStatus(bootState)
             }
@@ -404,13 +495,23 @@ class GildstepAppContainer(
             }
         }
         _bootReady.value = true
+        if (bootState is VaultBootState.HealthyExisting && !lockManager.isLocked) {
+            marketQuoteCoordinator.onBootCompleted()
+        }
         return bootState
+    }
+
+    /**
+     * C06 Race Fix: Suspending snapshot writer strictly awaited BEFORE Glance `updateAll()`.
+     */
+    suspend fun refreshSafeWidgetStatusSuspending() {
+        val state = recoveryGuard.bootState.value ?: VaultBootState.CleanNeedsOnboarding
+        refreshSafeWidgetStatus(state)
     }
 
     fun refreshSafeWidgetStatusAsync() {
         containerScope.launch {
-            val state = recoveryGuard.bootState.value ?: VaultBootState.CleanNeedsOnboarding
-            refreshSafeWidgetStatus(state)
+            refreshSafeWidgetStatusSuspending()
         }
     }
 
@@ -435,6 +536,63 @@ class GildstepAppContainer(
             0
         }
         val prefs = preferencesRepo.preferences.value
+        val allowShowAmounts = prefs.widgetShowAmounts &&
+            !lockManager.isLocked &&
+            !_privacyMasked.value &&
+            bootState is VaultBootState.HealthyExisting
+
+        var holdingCount = 0
+        var accountCount = 0
+        var displayTotalText: String? = null
+        var displayTodayPnlText: String? = null
+        var displayReturnText: String? = null
+        var displayTodayDirection = 0
+
+        if (bootState is VaultBootState.HealthyExisting) {
+            runCatching {
+                val accounts = accountRepo.listAccounts(includeArchived = false)
+                val assets = accountRepo.listAssets()
+                accountCount = accounts.size
+                holdingCount = assets.count { !it.archived && it.assetClass != "cash" }
+                if (allowShowAmounts) {
+                    val instruments = accountRepo.listInstruments()
+                    val summary = io.github.suirinx.gildstep.domain.ledger.LedgerEngine.computePortfolioSummary(
+                        scope = io.github.suirinx.gildstep.model.PortfolioScope.INVESTMENT,
+                        asOfDate = java.time.LocalDate.now().toString(),
+                        baseCurrency = prefs.baseCurrency,
+                        accounts = accounts,
+                        assets = assets,
+                        events = ledgerRepo.listAllEvents(),
+                        positionEntries = ledgerRepo.listAllPositionEntries(),
+                        cashEntries = ledgerRepo.listAllCashEntries(),
+                        quoteSnapshots = ledgerRepo.listQuoteSnapshots(),
+                        fxSnapshots = ledgerRepo.listFxSnapshots(),
+                        instruments = instruments,
+                    )
+                    holdingCount = summary.holdings.size
+                    displayTotalText = io.github.suirinx.gildstep.domain.PrivacyFormatters.formatMinorCurrency(
+                        amountMinor = summary.netWorthBaseMinor,
+                        currency = prefs.baseCurrency,
+                        privacyMasked = false,
+                        signed = false,
+                    )
+                    val todayPnl = summary.dailyPnlBaseMinor
+                    if (todayPnl != null) {
+                        displayTodayPnlText = io.github.suirinx.gildstep.domain.PrivacyFormatters.formatMinorCurrency(
+                            amountMinor = todayPnl,
+                            currency = prefs.baseCurrency,
+                            privacyMasked = false,
+                            signed = true,
+                        )
+                        displayTodayDirection = todayPnl.compareTo(0L)
+                    }
+                    displayReturnText = summary.dailyReturnBps?.let {
+                        io.github.suirinx.gildstep.domain.PrivacyFormatters.formatReturnBps(it)
+                    }
+                }
+            }
+        }
+
         WidgetSnapshotStore.saveSafeStatus(
             appContext,
             WidgetSafeStatus(
@@ -444,6 +602,13 @@ class GildstepAppContainer(
                 colorConvention = prefs.colorConvention,
                 isDarkTheme = prefs.themeMode != io.github.suirinx.gildstep.model.ThemeMode.LIGHT,
                 updatedAt = Instant.now().toString(),
+                showAmounts = allowShowAmounts,
+                positionCount = holdingCount,
+                accountCount = accountCount,
+                displayTotalText = displayTotalText,
+                displayTodayPnlText = displayTodayPnlText,
+                displayReturnText = displayReturnText,
+                displayTodayDirection = displayTodayDirection,
             ),
         )
     }

@@ -26,6 +26,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -63,6 +64,8 @@ fun DataHealthScreen(
     onBack: () -> Unit,
     onOpenConflicts: () -> Unit,
     onOpenSync: () -> Unit,
+    onOpenHoldings: () -> Unit = {},
+    onOpenLedger: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -100,6 +103,15 @@ fun DataHealthScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (state.isRepairing) {
+                item {
+                    LinearProgressIndicator(
+                        modifier = Modifier.fillMaxWidth(),
+                        color = colors.accent,
+                        trackColor = colors.elevated,
+                    )
+                }
+            }
             if (report != null) {
                 item {
                     SectionCard(borderColor = colors.accentBorder) {
@@ -135,10 +147,17 @@ fun DataHealthScreen(
                         isZh = isZh,
                         onPrimaryAction = {
                             when (check.id) {
+                                HealthCheckId.MISSING_PRICE, HealthCheckId.STALE_FX -> viewModel.repairQuotesAndFxNow()
                                 HealthCheckId.SYNC_CONFLICTS -> onOpenConflicts()
                                 HealthCheckId.BACKUP_STALE_OR_MISSING -> viewModel.runManualLocalBackupNow()
                                 HealthCheckId.DATABASE_ANOMALY -> onOpenSync()
-                                else -> viewModel.refresh()
+                                HealthCheckId.MISSING_COST_BASIS -> onOpenHoldings()
+                                HealthCheckId.DUPLICATE_IMPORT,
+                                HealthCheckId.UNPAIRED_TRANSFER,
+                                HealthCheckId.PENDING_OTC_FUND_NAV,
+                                HealthCheckId.BALANCE_MISMATCH,
+                                HealthCheckId.UNCONFIRMED_CORPORATE_ACTION,
+                                -> onOpenLedger()
                             }
                         },
                         onDismiss = { viewModel.dismissHealthCheck(check.id) },

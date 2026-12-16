@@ -1,11 +1,13 @@
 package io.github.suirinx.gildstep.domain.ledger
 
+import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyMath.toLongExactCompat
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AssetRecord
 import io.github.suirinx.gildstep.model.CashEntryRecord
 import io.github.suirinx.gildstep.model.FxSnapshotRecord
+import io.github.suirinx.gildstep.model.InstrumentRecord
 import io.github.suirinx.gildstep.model.LedgerEventRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.model.PositionEntryRecord
@@ -117,11 +119,18 @@ data class PortfolioValuationSummary(
     val dailyPnlBaseMinor: Long?,
     val dailyReturnBps: Int?,
     val realizedPnlBaseMinor: Long,
+    val realizedPricePnlBaseMinor: Long = realizedPnlBaseMinor,
+    val realizedFxPnlBaseMinor: Long = 0L,
     val unrealizedPnlBaseMinor: Long,
     val dividendInterestBaseMinor: Long,
     val feesAndTaxBaseMinor: Long,
     val netCashInflowBaseMinor: Long,
     val trueInvestableCashBaseMinor: Long?,
+    val liquidAvailableCashBaseMinor: Long = 0L,
+    val reservedObligationsBaseMinor: Long = 0L,
+    val unpaidCreditCardBaseMinor: Long = 0L,
+    val valuedHoldingCount: Int = holdings.count { it.marketValueBaseMinor != null },
+    val totalHoldingCount: Int = holdings.size,
     val missingPriceSymbols: List<String>,
     val missingFxCurrencies: List<String>,
     val quarantinedBucketKeys: Set<String>,
@@ -373,9 +382,25 @@ object LedgerEngine {
         mandatory30dObligationsBaseMinor: Long = 0L,
         historicalQuotesByInstrument: Map<String, List<QuoteHistoryRecord>>? = null,
         asOfTimestampUtc: String? = null,
+        instruments: List<InstrumentRecord> = emptyList(),
     ): PortfolioValuationSummary {
         val accountMap = accounts.associateBy { it.id }
         val assetMap = assets.associateBy { it.id }
+        val instrumentMap = instruments.associateBy { it.id }
+
+        // P0-12: Unified multi-key quote lookup (`instrumentId` DB UUID <-> canonical `identityKey` <-> resolved key)
+        fun candidateQuoteKeys(asset: AssetRecord): List<String> = buildList {
+            add(asset.instrumentId)
+            instrumentMap[asset.instrumentId]?.identityKey?.let { add(it) }
+            runCatching {
+                InstrumentIdentityResolver.resolve(
+                    symbol = asset.symbol,
+                    market = asset.market,
+                    assetType = if (asset.assetClass == "etf") "etf" else null,
+                    currencyOverride = asset.currency,
+                ).identityKey
+            }.getOrNull()?.let { add(it) }
+        }.distinct()
 
         // Deduplicate reversed events (Gate #10 idempotent reversals)
         val activeEvents = events.filter {
@@ -424,6 +449,8 @@ object LedgerEngine {
 
         val computedHoldings = mutableListOf<ComputedHolding>()
         var totalRealizedBase = 0L
+        var totalRealizedPriceBase = 0L
+        var totalRealizedFxBase = 0L
         var totalDividendInterestBase = 0L
         var totalFeesTaxBase = 0L
         var totalUnrealizedBase = 0L
@@ -498,22 +525,28 @@ object LedgerEngine {
             val dividendGrossBase = if (allStepsHaveBaseFx) finalState.dividendGrossBaseMinor else 0L
             val uncapFeeBase = if (allStepsHaveBaseFx) finalState.uncapitalizedFeeBaseMinor else 0L
 
+            totalRealizedPriceBase += realizedPriceBase
+            totalRealizedFxBase += realizedFxBase
             totalRealizedBase += realizedPriceBase + realizedFxBase
             totalDividendInterestBase += dividendGrossBase
             totalFeesTaxBase += uncapFeeBase
 
             if (finalState.qtyScaled <= 0L) continue
 
-            // Resolve spot or point-in-time historical price (No Look-Ahead Bias!)
+            // Resolve spot or point-in-time historical price (No Look-Ahead Bias + P0-12 unified key resolution!)
+            val qKeys = candidateQuoteKeys(asset)
             val resolvedQuotePrice: Pair<Long?, Long?> = if (historicalQuotesByInstrument != null && asOfTimestampUtc != null) {
+                val obsList = qKeys.firstNotNullOfOrNull { k ->
+                    historicalQuotesByInstrument[k]?.takeIf { it.isNotEmpty() }
+                }.orEmpty()
                 val hist = selectHistoricalQuoteNoLookAhead(
-                    observations = historicalQuotesByInstrument[asset.instrumentId].orEmpty(),
+                    observations = obsList,
                     valuationDate = asOfDate,
                     asOfTimestampUtc = asOfTimestampUtc,
                 )
                 hist?.priceScaled to hist?.prevCloseScaled
             } else {
-                val snap = quoteSnapshots[asset.instrumentId]
+                val snap = qKeys.firstNotNullOfOrNull { k -> quoteSnapshots[k] }
                 snap?.priceScaled to snap?.prevCloseScaled
             }
 
@@ -562,10 +595,34 @@ object LedgerEngine {
                 null
             }
 
-            val dailyPnlBase = if (!missingPrice && prevCloseScaled != null && prevCloseScaled > 0L && !missingFx) {
-                val prevMvNative = MoneyMath.calcGrossMinor(finalState.qtyScaled, prevCloseScaled, asset.currency)
-                val diffNative = mvNative!! - prevMvNative
-                MoneyMath.convertCurrencyMinor(diffNative, asset.currency, baseCurrency, fxMicros)
+            // P0-15: Accurate same-day intraday PnL (uses execution price for shares bought on asOfDate,
+            // prevClose only for shares carried over from prior trading days!)
+            val dailyPnlBase = if (!missingPrice && !missingFx && mvNative != null) {
+                val sameDayEntries = orderedEntries.filter { pe -> effectiveEventMap[pe.eventId]?.businessDate == asOfDate }
+                val sameDayBuyQty = sameDayEntries
+                    .filter { pe -> effectiveEventMap[pe.eventId]?.eventType in setOf("BUY", "DRIP", "FUND_SUBSCRIBE_CONFIRM") }
+                    .sumOf { kotlin.math.abs(it.quantityDeltaScaled) }
+                val carriedQty = (finalState.qtyScaled - sameDayBuyQty).coerceAtLeast(0L)
+                val effectiveTodayBuyQty = (finalState.qtyScaled - carriedQty).coerceAtLeast(0L)
+
+                if (carriedQty > 0L && prevCloseScaled != null && prevCloseScaled > 0L) {
+                    val carriedPrevMv = MoneyMath.calcGrossMinor(carriedQty, prevCloseScaled, asset.currency)
+                    val todayBuyCost = if (effectiveTodayBuyQty > 0L) {
+                        val todayBuyGross = sameDayEntries
+                            .filter { pe -> effectiveEventMap[pe.eventId]?.eventType in setOf("BUY", "DRIP", "FUND_SUBSCRIBE_CONFIRM") }
+                            .sumOf { kotlin.math.abs(it.grossAmountMinor) }
+                        if (sameDayBuyQty > 0L) {
+                            MoneyMath.mulDivHalfEven(todayBuyGross, effectiveTodayBuyQty, sameDayBuyQty)
+                        } else 0L
+                    } else 0L
+                    val diffNative = mvNative - carriedPrevMv - todayBuyCost
+                    MoneyMath.convertCurrencyMinor(diffNative, asset.currency, baseCurrency, fxMicros)
+                } else if (carriedQty == 0L && effectiveTodayBuyQty > 0L) {
+                    val diffNative = mvNative - finalState.costBasisNativeMinor
+                    MoneyMath.convertCurrencyMinor(diffNative, asset.currency, baseCurrency, fxMicros)
+                } else {
+                    null
+                }
             } else {
                 null
             }
@@ -731,11 +788,18 @@ object LedgerEngine {
             dailyPnlBaseMinor = dailyPnl,
             dailyReturnBps = dailyReturnBps,
             realizedPnlBaseMinor = totalRealizedBase,
+            realizedPricePnlBaseMinor = totalRealizedPriceBase,
+            realizedFxPnlBaseMinor = totalRealizedFxBase,
             unrealizedPnlBaseMinor = totalUnrealizedBase,
             dividendInterestBaseMinor = totalDividendInterestBase,
             feesAndTaxBaseMinor = totalFeesTaxBase,
             netCashInflowBaseMinor = netExternalInflowBase,
             trueInvestableCashBaseMinor = trueInvestableCash,
+            liquidAvailableCashBaseMinor = liquidAvailableCashBase,
+            reservedObligationsBaseMinor = mandatory30dObligationsBaseMinor,
+            unpaidCreditCardBaseMinor = unpaidCreditCardBaseMinor,
+            valuedHoldingCount = computedHoldings.count { it.marketValueBaseMinor != null },
+            totalHoldingCount = computedHoldings.size,
             missingPriceSymbols = missingPriceSymbols.toList(),
             missingFxCurrencies = missingFxCurrencies.toList(),
             quarantinedBucketKeys = quarantinedBuckets.toSet(),

@@ -8,13 +8,32 @@ import {
   type ImmutableLedgerOperation
 } from '../../../shared/engine/ledger'
 import {
+  FX_SCALE,
+  QTY_SCALE,
+  calcGrossMinor,
+  convertMinorCurrency,
   mulDivHalfEven,
   parseDecimalToScaledBigIntStrict,
   parseStrictMinorUnits,
-  parseStrictScaledPrice
+  parseStrictScaledPrice,
+  toSafeNumber
 } from '../../../shared/engine/money'
+import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
+import { buildInstrumentCanonicalKey, normalizeInstrumentSymbol } from '../../../shared/engine/checkin'
 import { sortOperationsDeterministically } from '../../../shared/engine/ordering'
-import type { CurrencyCode } from '../../../shared/types/domain'
+import {
+  ACCOUNT_TYPES,
+  ASSET_CLASSES,
+  CURRENCIES,
+  MARKETS,
+  isNonInvestmentAssetClass,
+  type AccountType,
+  type AssetClass,
+  type CurrencyCode,
+  type Market,
+  type PriceUnit
+} from '../../../shared/types/domain'
+import { META_KEYS } from '../../db/schema'
 import type { DeviceRegistry } from './DeviceRegistry'
 import type { OperationStore } from './OperationStore'
 import { validateIncomingOperation } from './OperationValidator'
@@ -52,6 +71,7 @@ const ECONOMIC_OP_TYPES = new Set<string>([
   'FUND_SUBSCRIBE_CONFIRM',
   'REPAYMENT',
   'CALIBRATION',
+  'CALIBRATE_SHARES',
   'ADJUSTMENT'
 ])
 
@@ -194,6 +214,12 @@ function getPayloadAccountId(op: ImmutableLedgerOperation): string | null {
 }
 
 function getPayloadInstrumentId(op: ImmutableLedgerOperation): string | null {
+  if (
+    typeof op.payload.instrumentIdentityKey === 'string' &&
+    op.payload.instrumentIdentityKey.length > 0
+  ) {
+    return op.payload.instrumentIdentityKey
+  }
   if (typeof op.payload.instrumentId === 'string' && op.payload.instrumentId.length > 0) {
     return op.payload.instrumentId
   }
@@ -783,8 +809,15 @@ export function evaluateOperationLogState(
   for (const op of orderedOps) {
     if (supersededOpIds.has(op.operationId) || quarantinedOpIds.has(op.operationId)) continue
     if (ECONOMIC_OP_TYPES.has(op.opType)) {
-      if (!baseEconomicOpByEntity.has(op.entityId)) {
-        baseEconomicOpByEntity.set(op.entityId, op)
+      const entityKey =
+        op.opType === 'TRANSFER_INTERNAL' &&
+        op.batchId != null &&
+        op.batchIndex != null &&
+        baseEconomicOpByEntity.has(op.entityId)
+          ? `${op.entityId}#${op.batchIndex}`
+          : op.entityId
+      if (!baseEconomicOpByEntity.has(entityKey)) {
+        baseEconomicOpByEntity.set(entityKey, op)
       }
     } else if (op.opType === 'EDIT_ECONOMIC') {
       const targetId = String(op.payload.targetEntityId ?? op.entityId)
@@ -797,7 +830,12 @@ export function evaluateOperationLogState(
       list.push(op)
       nonEconomicEditsByEntity.set(targetId, list)
     } else if (op.opType === 'REVERSAL') {
-      const targetId = String(op.payload.reversesEntityId ?? op.payload.targetEntityId ?? op.entityId)
+      const targetId = String(
+        op.payload.reversesEventId ??
+          op.payload.reversesEntityId ??
+          op.payload.targetEntityId ??
+          op.entityId
+      )
       const list = reversalsByEntity.get(targetId) ?? []
       list.push(op)
       reversalsByEntity.set(targetId, list)
@@ -1316,32 +1354,44 @@ export function evaluateOperationLogState(
     const p = item.effectivePayload
     const currency = parseOptionalCurrency(p)
     const opType = item.baseOp.opType
-    const gross = parseMinor(p, 'grossAmount', currency)
+    const gross =
+      p.grossAmount !== undefined && p.grossAmount !== null
+        ? parseMinor(p, 'grossAmount', currency)
+        : parseMinor(p, 'amount', currency)
     const fee = parseMinor(p, 'fee', currency)
     const tax = parseMinor(p, 'tax', currency)
-    const linkCash = p.linkCashAccount !== false
+    const linkCash = p.linkCashAccount !== false && p.settleCashAutomatically !== false
 
     let delta = 0n
     if (opType === 'DEPOSIT' || opType === 'CONTRIBUTION') {
-      delta = gross
+      delta = gross < 0n ? -gross : gross
     } else if (opType === 'WITHDRAW' || opType === 'REDEMPTION' || opType === 'REPAYMENT') {
-      delta = -gross
+      delta = -(gross < 0n ? -gross : gross)
     } else if (opType === 'DIVIDEND' || opType === 'INTEREST') {
-      delta = gross - fee - tax
+      delta = (gross < 0n ? -gross : gross) - fee - tax
     } else if (opType === 'FEE') {
-      delta = -(fee + tax > 0n ? fee + tax : gross)
+      delta = -(fee + tax > 0n ? fee + tax : gross < 0n ? -gross : gross)
     } else if (opType === 'BUY' && linkCash) {
-      delta = -(gross + fee + tax)
+      delta = -((gross < 0n ? -gross : gross) + fee + tax)
     } else if (opType === 'SELL' && linkCash) {
-      delta = gross - fee - tax
+      delta = (gross < 0n ? -gross : gross) - fee - tax
     } else if (opType === 'TRANSFER_INTERNAL') {
-      const dir = String(p.direction ?? '')
-      if (dir === 'out') {
-        delta = -(gross + fee)
-      } else if (dir === 'in') {
-        delta = gross
+      const rawDir = String(
+        p.transferDirection ??
+          p.direction ??
+          (p.leg === 'outgoing' ? 'out' : p.leg === 'incoming' ? 'in' : '')
+      ).toLowerCase()
+      const absGross = gross < 0n ? -gross : gross
+      if (rawDir === 'out' || rawDir === 'outgoing') {
+        delta = -(absGross + fee)
+      } else if (rawDir === 'in' || rawDir === 'incoming') {
+        delta = absGross
       } else if (p.amountDelta !== undefined) {
         delta = parseMinor(p, 'amountDelta', currency)
+      } else if (gross < 0n) {
+        delta = gross - fee
+      } else if (gross > 0n) {
+        delta = gross
       }
     }
 
@@ -1398,6 +1448,7 @@ export class MergeEngine implements IMergeEngine {
   private readonly store: OperationStore
   private readonly deviceRegistry: DeviceRegistry
   private readonly nowProvider: () => Date
+  private readonly onStateMaterialized?: (state: EvaluatedLedgerState) => void
   private readonly pendingPool = new Map<string, PendingBatchOp>()
   private lastEvaluatedState: EvaluatedLedgerState | null = null
 
@@ -1405,12 +1456,16 @@ export class MergeEngine implements IMergeEngine {
     engine: SqliteEngine,
     store: OperationStore,
     deviceRegistry: DeviceRegistry,
-    options?: { nowProvider?: () => Date }
+    options?: {
+      nowProvider?: () => Date
+      onStateMaterialized?: (state: EvaluatedLedgerState) => void
+    }
   ) {
     this.engine = engine
     this.store = store
     this.deviceRegistry = deviceRegistry
     this.nowProvider = options?.nowProvider ?? (() => new Date())
+    this.onStateMaterialized = options?.onStateMaterialized
   }
 
   public getLastEvaluatedState(): EvaluatedLedgerState {
@@ -2117,10 +2172,970 @@ export class MergeEngine implements IMergeEngine {
           this.store.updateOperationApplyStatus(s.op.operationId, targetStatus, qConflict)
         }
       }
+
+      // A20 / P0-17: Idempotently materialize applied remote operations into Desktop's
+      // ordinary SQLite tables so synced Android/peer accounts, assets, trades, transfers,
+      // and reversals appear immediately in Overview, Holdings, Ledger, and survive restarts!
+      this.materializeEvaluatedOperationsIntoDesktopTables(
+        stored.map((s) => s.op),
+        evaluated
+      )
     })
 
     this.lastEvaluatedState = evaluated
+    this.onStateMaterialized?.(evaluated)
     return evaluated
+  }
+
+  private materializeEvaluatedOperationsIntoDesktopTables(
+    allOps: readonly ImmutableLedgerOperation[],
+    evaluated: EvaluatedLedgerState
+  ): void {
+    const hasLedgerEvents = this.engine.get<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name = 'ledger_events'`
+    )
+    if (!hasLedgerEvents || Number(hasLedgerEvents.cnt) === 0) return
+
+    const opById = new Map<string, ImmutableLedgerOperation>()
+    for (const op of allOps) opById.set(op.operationId, op)
+
+    const orderedEffective: ImmutableLedgerOperation[] = []
+    const seenIds = new Set<string>()
+    for (const opId of evaluated.orderedOpIds) {
+      if (!evaluated.effectiveOpIds.has(opId) || seenIds.has(opId)) continue
+      const op = opById.get(opId)
+      if (op) {
+        orderedEffective.push(op)
+        seenIds.add(opId)
+      }
+    }
+    for (const op of allOps) {
+      if (!evaluated.effectiveOpIds.has(op.operationId) || seenIds.has(op.operationId)) continue
+      orderedEffective.push(op)
+      seenIds.add(op.operationId)
+    }
+
+    if (orderedEffective.length === 0) return
+
+    const validCurrencySet = new Set<string>(CURRENCIES)
+    const validMarketSet = new Set<string>(MARKETS)
+    const validAssetClassSet = new Set<string>(ASSET_CLASSES)
+    const validAccountTypeSet = new Set<string>(ACCOUNT_TYPES)
+    const nowIso = this.nowProvider().toISOString()
+
+    // Resolve baseCurrency from app_meta (default CNY)
+    let baseCurrency: CurrencyCode = 'CNY'
+    const baseRow = this.engine.get<{ value_json: string }>(
+      'SELECT value_json FROM app_meta WHERE key = ?',
+      META_KEYS.BASE_CURRENCY
+    )
+    if (baseRow) {
+      try {
+        const parsed = JSON.parse(baseRow.value_json)
+        if (typeof parsed === 'string' && validCurrencySet.has(parsed)) {
+          baseCurrency = parsed as CurrencyCode
+        }
+      } catch {
+        // Keep CNY fallback
+      }
+    }
+
+    const resolveGroupId = (includeInInvestment: boolean): string => {
+      const targetScope = includeInInvestment ? 'investment' : 'net_worth_only'
+      const existing = this.engine.get<{ id: string }>(
+        'SELECT id FROM portfolio_groups WHERE scope = ? ORDER BY is_default DESC, sort_order ASC LIMIT 1',
+        targetScope
+      )
+      if (existing) return existing.id
+      const anyGroup = this.engine.get<{ id: string }>(
+        'SELECT id FROM portfolio_groups ORDER BY is_default DESC, sort_order ASC LIMIT 1'
+      )
+      if (anyGroup) return anyGroup.id
+      const fallbackId = includeInInvestment ? 'grp-investment' : 'grp-net-worth'
+      this.engine.run(
+        `INSERT OR IGNORE INTO portfolio_groups (id, name, scope, color, sort_order, is_default)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        fallbackId,
+        includeInInvestment ? '投资资产' : '生活与负债',
+        targetScope,
+        includeInInvestment ? '#D6B872' : '#75B89A',
+        includeInInvestment ? 0 : 1,
+        includeInInvestment ? 1 : 0
+      )
+      return fallbackId
+    }
+
+    const resolveCurrency = (raw: unknown, fallback: CurrencyCode = baseCurrency): CurrencyCode => {
+      if (typeof raw === 'string') {
+        const up = raw.trim().toUpperCase()
+        if (validCurrencySet.has(up)) return up as CurrencyCode
+      }
+      return fallback
+    }
+
+    const ensureAccount = (
+      accountId: string,
+      hints?: {
+        name?: string
+        institution?: string
+        accountType?: string
+        defaultCurrency?: CurrencyCode
+        defaultTrackingMode?: string
+        isLiquidCash?: boolean
+        includeInInvestment?: boolean
+        notes?: string | null
+        archived?: boolean
+      },
+      updateExisting = false
+    ): {
+      id: string
+      groupId: string
+      includeInInvestment: boolean
+      defaultCurrency: CurrencyCode
+    } => {
+      const existing = this.engine.get<{
+        id: string
+        name: string
+        institution: string
+        account_type: string
+        default_currency: CurrencyCode
+        default_tracking_mode: string
+        is_liquid_cash: number
+        include_in_investment: number
+        group_id: string
+        notes: string | null
+        archived: number
+      }>('SELECT * FROM accounts WHERE id = ?', accountId)
+
+      const accType: AccountType =
+        hints?.accountType && validAccountTypeSet.has(hints.accountType)
+          ? (hints.accountType as AccountType)
+          : ((existing?.account_type as AccountType | undefined) ?? 'broker')
+      const currency = hints?.defaultCurrency ?? existing?.default_currency ?? baseCurrency
+      const trackingMode =
+        hints?.defaultTrackingMode === 'balance_only' ||
+        hints?.defaultTrackingMode === 'holdings_snapshot' ||
+        hints?.defaultTrackingMode === 'transactions_full'
+          ? hints.defaultTrackingMode
+          : (existing?.default_tracking_mode ?? 'transactions_full')
+      const includeInInv =
+        hints?.includeInInvestment ??
+        (existing ? Number(existing.include_in_investment) === 1 : accType !== 'credit_card')
+      const isLiquid =
+        hints?.isLiquidCash ??
+        (existing
+          ? Number(existing.is_liquid_cash) === 1
+          : accType === 'bank' || accType === 'broker' || accType === 'cash_wallet')
+      const groupId = existing?.group_id ?? resolveGroupId(includeInInv)
+
+      if (!existing) {
+        this.engine.run(
+          `INSERT OR IGNORE INTO accounts (
+            id, name, institution, account_type, default_currency, default_tracking_mode,
+            is_liquid_cash, include_in_investment, group_id, notes, archived
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          accountId,
+          hints?.name?.trim() || accountId,
+          hints?.institution?.trim() || '',
+          accType,
+          currency,
+          trackingMode,
+          isLiquid ? 1 : 0,
+          includeInInv ? 1 : 0,
+          groupId,
+          hints?.notes ?? null,
+          hints?.archived ? 1 : 0
+        )
+        return { id: accountId, groupId, includeInInvestment: includeInInv, defaultCurrency: currency }
+      }
+
+      if (updateExisting) {
+        this.engine.run(
+          `UPDATE accounts
+           SET name = ?, institution = ?, account_type = ?, default_currency = ?,
+               default_tracking_mode = ?, is_liquid_cash = ?, include_in_investment = ?,
+               notes = ?, archived = ?
+           WHERE id = ?`,
+          hints?.name?.trim() || existing.name,
+          hints?.institution !== undefined ? hints.institution.trim() : existing.institution,
+          accType,
+          currency,
+          trackingMode,
+          isLiquid ? 1 : 0,
+          includeInInv ? 1 : 0,
+          hints?.notes !== undefined ? hints.notes : existing.notes,
+          hints?.archived !== undefined ? (hints.archived ? 1 : 0) : existing.archived,
+          accountId
+        )
+      }
+
+      return {
+        id: existing.id,
+        groupId: existing.group_id,
+        includeInInvestment: includeInInv,
+        defaultCurrency: currency
+      }
+    }
+
+    const resolveInstrumentAndAsset = (
+      account: { id: string; groupId: string; includeInInvestment: boolean },
+      payload: Record<string, unknown>,
+      currency: CurrencyCode
+    ): { assetId: string; instrumentId: string; groupId: string; includeInInvestment: boolean } | null => {
+      const explicitAssetId =
+        typeof payload.assetId === 'string' && payload.assetId.trim().length > 0
+          ? payload.assetId.trim()
+          : null
+      if (explicitAssetId) {
+        const existingAsset = this.engine.get<{
+          id: string
+          instrument_id: string | null
+          group_id: string | null
+          include_in_investment: number
+        }>('SELECT id, instrument_id, group_id, include_in_investment FROM assets WHERE id = ?', explicitAssetId)
+        if (existingAsset) {
+          return {
+            assetId: existingAsset.id,
+            instrumentId: existingAsset.instrument_id ?? '',
+            groupId: existingAsset.group_id ?? account.groupId,
+            includeInInvestment: Number(existingAsset.include_in_investment) === 1
+          }
+        }
+      }
+
+      const rawKey =
+        (typeof payload.instrumentIdentityKey === 'string' && payload.instrumentIdentityKey.trim()) ||
+        (typeof payload.instrumentId === 'string' && payload.instrumentId.trim()) ||
+        (typeof payload.symbol === 'string' && payload.symbol.trim()) ||
+        ''
+      if (!rawKey) return null
+
+      let parsedSymbol = rawKey
+      let parsedMarketHint: string | null =
+        typeof payload.market === 'string' && payload.market.trim().length > 0
+          ? payload.market.trim().toUpperCase()
+          : null
+      let parsedAssetTypeHint: string | null =
+        typeof payload.assetType === 'string' && payload.assetType.trim().length > 0
+          ? payload.assetType.trim().toLowerCase()
+          : null
+
+      const parts = rawKey.split(':')
+      if (parts.length >= 4) {
+        parsedMarketHint = parts[0].trim().toUpperCase() || parsedMarketHint
+        parsedAssetTypeHint = parts[2].trim().toLowerCase() || parsedAssetTypeHint
+        parsedSymbol = parts.slice(3).join(':').trim() || rawKey
+      }
+
+      const explicitSymbol =
+        typeof payload.symbol === 'string' && payload.symbol.trim().length > 0
+          ? payload.symbol.trim()
+          : parsedSymbol
+
+      const guessedMarket: Market =
+        parsedMarketHint && validMarketSet.has(parsedMarketHint)
+          ? (parsedMarketHint as Market)
+          : /^(?:SH|SZ|BJ)?[.:]?\d{6}(?:\.(?:SH|SZ|SS|BJ))?$/.test(explicitSymbol.toUpperCase())
+            ? /^(?:51|52|56|58|15|16)\d{4}$/.test(explicitSymbol.toUpperCase())
+              ? 'CN_ETF'
+              : 'CN_A'
+            : currency === 'HKD'
+              ? 'HK'
+              : currency === 'USD'
+                ? 'US'
+                : currency === 'JPY'
+                  ? 'JP'
+                  : currency === 'KRW'
+                    ? 'KR'
+                    : 'CN_A'
+
+      const mappedAssetType =
+        parsedAssetTypeHint === 'mutual_fund'
+          ? 'fund'
+          : parsedAssetTypeHint === 'commodity'
+            ? 'gold'
+            : parsedAssetTypeHint === 'stock' ||
+                parsedAssetTypeHint === 'etf' ||
+                parsedAssetTypeHint === 'fund' ||
+                parsedAssetTypeHint === 'bond' ||
+                parsedAssetTypeHint === 'index' ||
+                parsedAssetTypeHint === 'cash' ||
+                parsedAssetTypeHint === 'gold' ||
+                parsedAssetTypeHint === 'crypto' ||
+                parsedAssetTypeHint === 'other'
+              ? parsedAssetTypeHint
+              : undefined
+
+      const norm = normalizeInstrumentIdentity({
+        symbol: explicitSymbol,
+        market: guessedMarket,
+        assetType: mappedAssetType,
+        currency
+      })
+
+      const market: Market = validMarketSet.has(norm.market) ? (norm.market as Market) : 'NON_STANDARD'
+      let assetCurrency: CurrencyCode = currency
+      let priceUnit: PriceUnit = 'share'
+      if (market === 'GOLD_CN') {
+        assetCurrency = 'CNY'
+        priceUnit = 'gram'
+      } else if (market === 'GOLD_INTL') {
+        assetCurrency = 'USD'
+        priceUnit = 'oz'
+      } else if (market === 'CN_OTC_FUND' || norm.assetType === 'fund') {
+        priceUnit = 'unit_nav'
+      } else if (market === 'CRYPTO' || norm.assetType === 'crypto') {
+        priceUnit = 'coin'
+      } else if (market === 'CASH_FI') {
+        priceUnit = 'fiat'
+      }
+
+      const rawClass = typeof payload.assetClass === 'string' ? payload.assetClass.trim() : ''
+      const assetClass: AssetClass = validAssetClassSet.has(rawClass)
+        ? (rawClass as AssetClass)
+        : norm.assetType === 'etf'
+          ? 'etf'
+          : norm.assetType === 'fund'
+            ? 'mutual_fund'
+            : market === 'CN_A'
+              ? 'equity_cn'
+              : market === 'HK'
+                ? 'equity_hk'
+                : market === 'US'
+                  ? 'equity_us'
+                  : market === 'GOLD_CN' || market === 'GOLD_INTL'
+                    ? 'gold'
+                    : market === 'CRYPTO'
+                      ? 'crypto'
+                      : market === 'CASH_FI'
+                        ? 'fixed_income'
+                        : 'equity_global'
+
+      const displaySymbol = normalizeInstrumentSymbol(market, norm.standardSymbol) || norm.standardSymbol
+      const displayName =
+        (typeof payload.assetName === 'string' && payload.assetName.trim()) ||
+        (typeof payload.name === 'string' && payload.name.trim()) ||
+        displaySymbol
+
+      const canonicalKey = buildInstrumentCanonicalKey(market, displaySymbol, assetCurrency, priceUnit)
+      let instRow = this.engine.get<{ id: string }>(
+        'SELECT id FROM instruments WHERE canonical_key = ?',
+        canonicalKey
+      )
+      if (!instRow) {
+        const instId = `inst-sync-${crypto.createHash('sha256').update(canonicalKey).digest('hex').slice(0, 16)}`
+        this.engine.run(
+          `INSERT OR IGNORE INTO instruments (
+            id, canonical_key, market, symbol, name, currency, price_unit, asset_class, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          instId,
+          canonicalKey,
+          market,
+          displaySymbol,
+          displayName,
+          assetCurrency,
+          priceUnit,
+          assetClass,
+          nowIso,
+          nowIso
+        )
+        instRow = this.engine.get<{ id: string }>(
+          'SELECT id FROM instruments WHERE canonical_key = ?',
+          canonicalKey
+        ) ?? { id: instId }
+      }
+
+      // Look up existing account-scoped asset by (account_id, instrument_id) or (account_id, UPPER(symbol))
+      let assetRow = this.engine.get<{
+        id: string
+        group_id: string | null
+        include_in_investment: number
+      }>(
+        `SELECT id, group_id, include_in_investment
+         FROM assets
+         WHERE account_id = ? AND archived = 0
+           AND (instrument_id = ? OR UPPER(symbol) = UPPER(?))
+         LIMIT 1`,
+        account.id,
+        instRow.id,
+        displaySymbol
+      )
+
+      const includeInInv = isNonInvestmentAssetClass(assetClass)
+        ? false
+        : account.includeInInvestment
+
+      if (!assetRow) {
+        const newAssetId =
+          explicitAssetId ??
+          `ast-sync-${crypto.createHash('sha256').update(`${account.id}|${canonicalKey}`).digest('hex').slice(0, 16)}`
+        this.engine.run(
+          `INSERT OR IGNORE INTO assets (
+            id, symbol, market, asset_class, name, currency, price_unit, quote_mode,
+            tracking_mode, lot_size_scaled, allow_fractional, min_trade_minor,
+            default_fee_bps, include_in_investment, account_id, group_id, instrument_id, metadata_json, archived
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, 'auto', 'ledger', ?, 1, 0, 0, ?, ?, ?, ?, NULL, 0)`,
+          newAssetId,
+          displaySymbol,
+          market,
+          assetClass,
+          displayName,
+          assetCurrency,
+          priceUnit,
+          QTY_SCALE,
+          includeInInv ? 1 : 0,
+          account.id,
+          account.groupId,
+          instRow.id
+        )
+        assetRow = {
+          id: newAssetId,
+          group_id: account.groupId,
+          include_in_investment: includeInInv ? 1 : 0
+        }
+      }
+
+      return {
+        assetId: assetRow.id,
+        instrumentId: instRow.id,
+        groupId: assetRow.group_id ?? account.groupId,
+        includeInInvestment: Number(assetRow.include_in_investment) === 1
+      }
+    }
+
+    let materializedAny = false
+    let earliestMaterializedDate: string | null = null
+
+    // Pass 1: Accounts
+    for (const op of orderedEffective) {
+      if (op.opType === 'ACCOUNT_CREATE' || op.opType === 'ACCOUNT_UPDATE') {
+        const accId = getPayloadAccountId(op) ?? op.entityId
+        if (!accId) continue
+        ensureAccount(
+          accId,
+          {
+            name: typeof op.payload.name === 'string' ? op.payload.name : undefined,
+            institution:
+              typeof op.payload.institution === 'string' ? op.payload.institution : undefined,
+            accountType:
+              typeof op.payload.accountType === 'string' ? op.payload.accountType : undefined,
+            defaultCurrency:
+              typeof op.payload.defaultCurrency === 'string' || typeof op.payload.currency === 'string'
+                ? resolveCurrency(op.payload.defaultCurrency ?? op.payload.currency)
+                : undefined,
+            defaultTrackingMode:
+              typeof op.payload.defaultTrackingMode === 'string'
+                ? op.payload.defaultTrackingMode
+                : typeof op.payload.trackingMode === 'string'
+                  ? op.payload.trackingMode
+                  : undefined,
+            isLiquidCash:
+              typeof op.payload.isLiquidCash === 'boolean' ? op.payload.isLiquidCash : undefined,
+            includeInInvestment:
+              typeof op.payload.includeInInvestment === 'boolean'
+                ? op.payload.includeInInvestment
+                : undefined,
+            notes:
+              typeof op.payload.notes === 'string'
+                ? op.payload.notes
+                : typeof op.payload.note === 'string'
+                  ? op.payload.note
+                  : undefined,
+            archived: typeof op.payload.archived === 'boolean' ? op.payload.archived : undefined
+          },
+          true
+        )
+        materializedAny = true
+      } else if (op.opType === 'ACCOUNT_ARCHIVE') {
+        const accId = getPayloadAccountId(op) ?? op.entityId
+        if (!accId) continue
+        const res = this.engine.run('UPDATE accounts SET archived = 1 WHERE id = ?', accId)
+        if (Number(res.changes) > 0) materializedAny = true
+      }
+    }
+
+    // Pass 2: Assets / Instruments
+    for (const op of orderedEffective) {
+      if (op.opType === 'ASSET_UPSERT' || op.opType === 'INSTRUMENT_UPSERT') {
+        const accId = getPayloadAccountId(op)
+        if (!accId) continue
+        const currency = resolveCurrency(op.payload.currency)
+        const acc = ensureAccount(accId, { defaultCurrency: currency }, false)
+        const resolved = resolveInstrumentAndAsset(
+          acc,
+          { ...op.payload, assetId: op.opType === 'ASSET_UPSERT' ? op.entityId : op.payload.assetId },
+          currency
+        )
+        if (resolved) materializedAny = true
+      }
+    }
+
+    // Pass 3: Economic Events & Reversals (idempotently skip already materialized source_operation_id)
+    const MATERIALIZABLE_LEDGER_TYPES = new Set<string>([
+      'BUY',
+      'SELL',
+      'DIVIDEND',
+      'INTEREST',
+      'DIVIDEND_TAX_ADJUSTMENT',
+      'DRIP',
+      'FEE',
+      'SPLIT',
+      'TRANSFER_INTERNAL',
+      'TRANSFER_EXTERNAL',
+      'OPENING_POSITION',
+      'LEGACY_MATCHED',
+      'DEPOSIT',
+      'WITHDRAW',
+      'CONTRIBUTION',
+      'REDEMPTION',
+      'VALUATION',
+      'FUND_SUBSCRIBE_PENDING',
+      'FUND_SUBSCRIBE_CONFIRM',
+      'REPAYMENT',
+      'CALIBRATION',
+      'CALIBRATE_SHARES',
+      'REVERSAL'
+    ])
+    const POSITION_OPS = new Set<string>([
+      'BUY',
+      'SELL',
+      'OPENING_POSITION',
+      'LEGACY_MATCHED',
+      'TRANSFER_EXTERNAL',
+      'DIVIDEND',
+      'INTEREST',
+      'DRIP',
+      'SPLIT',
+      'FUND_SUBSCRIBE_PENDING',
+      'FUND_SUBSCRIBE_CONFIRM',
+      'CALIBRATION',
+      'CALIBRATE_SHARES'
+    ])
+
+    for (const op of orderedEffective) {
+      if (op.opType === 'EDIT_NON_ECONOMIC') {
+        const targetId = String(op.payload.targetEntityId ?? op.entityId)
+        const newNote =
+          typeof op.payload.note === 'string'
+            ? op.payload.note
+            : typeof op.payload.memo === 'string'
+              ? op.payload.memo
+              : null
+        if (newNote !== null) {
+          const res = this.engine.run('UPDATE ledger_events SET note = ? WHERE id = ?', newNote, targetId)
+          if (Number(res.changes) > 0) materializedAny = true
+        }
+        continue
+      }
+
+      if (!MATERIALIZABLE_LEDGER_TYPES.has(op.opType)) continue
+
+      // Idempotency guard 1: already materialized by source_operation_id
+      const existingBySource = this.engine.get<{ id: string }>(
+        'SELECT id FROM ledger_events WHERE source_operation_id = ? LIMIT 1',
+        op.operationId
+      )
+      if (existingBySource) continue
+
+      if (op.opType === 'REVERSAL') {
+        const targetEventId = String(
+          op.payload.reversesEventId ??
+            op.payload.reversesEntityId ??
+            op.payload.targetEntityId ??
+            op.entityId
+        )
+        const targetRow = this.engine.get<{ id: string; event_date: string }>(
+          'SELECT id, event_date FROM ledger_events WHERE id = ?',
+          targetEventId
+        )
+        if (!targetRow) continue
+        const alreadyRev = this.engine.get<{ id: string }>(
+          `SELECT id FROM ledger_events WHERE event_type = 'REVERSAL' AND reverses_event_id = ? LIMIT 1`,
+          targetRow.id
+        )
+        if (alreadyRev) continue
+
+        const revEventId = `evt-sync-rev-${op.operationId.slice(0, 16)}`
+        const note =
+          typeof op.payload.reason === 'string'
+            ? op.payload.reason
+            : typeof op.payload.note === 'string'
+              ? op.payload.note
+              : null
+        this.engine.run(
+          `INSERT OR IGNORE INTO ledger_events (
+            id, event_type, event_date, seq_in_day, reverses_event_id, transfer_pair_id,
+            batch_id, source_operation_id, operation_hash, op_priority_rank,
+            source, content_fingerprint, note, created_at
+          ) VALUES (?, 'REVERSAL', ?, 0, ?, NULL, ?, ?, ?, 20, 'system', ?, ?, ?)`,
+          revEventId,
+          targetRow.event_date,
+          targetRow.id,
+          op.batchId,
+          op.operationId,
+          op.operationHash,
+          op.operationHash.slice(0, 16),
+          note,
+          op.recordedAtUtc || nowIso
+        )
+
+        // Negate position & cash entries of target event so Desktop projection stays balanced
+        const origPos = this.engine.all<{
+          id: string
+          asset_id: string
+          account_id: string
+          group_id_snapshot: string
+          include_in_investment_snapshot: number
+          quantity_delta_scaled: number
+          unit_price_scaled: number
+          gross_amount_minor: number
+          fee_minor: number
+          tax_minor: number
+          currency: CurrencyCode
+          tx_fx_rate_micros: number
+          base_amount_minor: number
+          cost_basis_override_minor: number | null
+          pending_status: string
+        }>('SELECT * FROM position_entries WHERE event_id = ?', targetRow.id)
+        for (let i = 0; i < origPos.length; i += 1) {
+          const p = origPos[i]
+          this.engine.run(
+            `INSERT OR IGNORE INTO position_entries (
+              id, event_id, asset_id, account_id, group_id_snapshot,
+              include_in_investment_snapshot, quantity_delta_scaled, unit_price_scaled,
+              gross_amount_minor, fee_minor, tax_minor, currency, tx_fx_rate_micros,
+              base_amount_minor, cost_basis_override_minor, split_ratio_micros, pending_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
+            `pos-sync-rev-${op.operationId.slice(0, 12)}-${i}`,
+            revEventId,
+            p.asset_id,
+            p.account_id,
+            p.group_id_snapshot,
+            p.include_in_investment_snapshot,
+            -p.quantity_delta_scaled,
+            p.unit_price_scaled,
+            -p.gross_amount_minor,
+            -p.fee_minor,
+            -p.tax_minor,
+            p.currency,
+            p.tx_fx_rate_micros,
+            -p.base_amount_minor,
+            p.cost_basis_override_minor !== null ? -p.cost_basis_override_minor : null,
+            p.pending_status
+          )
+        }
+
+        const origCash = this.engine.all<{
+          id: string
+          account_id: string
+          group_id_snapshot: string
+          include_in_investment_snapshot: number
+          currency: CurrencyCode
+          amount_delta_minor: number
+          tx_fx_rate_micros: number
+          base_amount_minor: number
+          settlement_status: string
+        }>('SELECT * FROM cash_entries WHERE event_id = ?', targetRow.id)
+        for (let i = 0; i < origCash.length; i += 1) {
+          const c = origCash[i]
+          this.engine.run(
+            `INSERT OR IGNORE INTO cash_entries (
+              id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
+              currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
+              settlement_status, entry_role
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reversal')`,
+            `cash-sync-rev-${op.operationId.slice(0, 12)}-${i}`,
+            revEventId,
+            c.account_id,
+            c.group_id_snapshot,
+            c.include_in_investment_snapshot,
+            c.currency,
+            -c.amount_delta_minor,
+            c.tx_fx_rate_micros,
+            -c.base_amount_minor,
+            c.settlement_status
+          )
+        }
+
+        materializedAny = true
+        if (!earliestMaterializedDate || targetRow.event_date < earliestMaterializedDate) {
+          earliestMaterializedDate = targetRow.event_date
+        }
+        continue
+      }
+
+      // Skip local Desktop events whose entityId was already inserted by persistWritePlan
+      // (unless this is the 2nd leg of an atomic batchId TRANSFER_INTERNAL!)
+      const existingById = this.engine.get<{ id: string }>(
+        'SELECT id FROM ledger_events WHERE id = ? LIMIT 1',
+        op.entityId
+      )
+      if (existingById && !(op.opType === 'TRANSFER_INTERNAL' && op.batchId != null)) {
+        continue
+      }
+
+      const accId = getPayloadAccountId(op)
+      if (!accId) continue
+      const p = op.payload
+      const currency = resolveCurrency(p.currency)
+      const account = ensureAccount(
+        accId,
+        {
+          name: typeof p.accountName === 'string' ? p.accountName : undefined,
+          defaultCurrency: currency
+        },
+        false
+      )
+
+      const ledgerEventType = op.opType === 'CALIBRATE_SHARES' ? 'CALIBRATION' : op.opType
+      const eventId =
+        !existingById && op.entityId.trim().length > 0
+          ? op.entityId
+          : `evt-sync-${op.operationId.slice(0, 16)}`
+      const qtyBig = parseQtyScaled(p)
+      const absQtyScaled = toSafeNumber(qtyBig < 0n ? -qtyBig : qtyBig, 'sync.qty')
+      const unitPriceScaled = toSafeNumber(parseUnitPriceScaled(p), 'sync.unitPrice')
+      const rawGrossBig =
+        p.grossAmount !== undefined && p.grossAmount !== null
+          ? parseMinor(p, 'grossAmount', currency)
+          : parseMinor(p, 'amount', currency)
+      const computedGrossMinor =
+        rawGrossBig !== 0n
+          ? toSafeNumber(rawGrossBig < 0n ? -rawGrossBig : rawGrossBig, 'sync.gross')
+          : absQtyScaled > 0 && unitPriceScaled > 0
+            ? calcGrossMinor(absQtyScaled, unitPriceScaled, currency)
+            : 0
+      const feeMinor = toSafeNumber(
+        parseMinor(p, 'fee', currency) < 0n ? -parseMinor(p, 'fee', currency) : parseMinor(p, 'fee', currency),
+        'sync.fee'
+      )
+      const taxMinor = toSafeNumber(
+        parseMinor(p, 'tax', currency) < 0n ? -parseMinor(p, 'tax', currency) : parseMinor(p, 'tax', currency),
+        'sync.tax'
+      )
+
+      let txFxRateMicros = FX_SCALE
+      if (typeof p.txFxRate === 'string' && p.txFxRate.trim().length > 0) {
+        try {
+          const parsedFx = toSafeNumber(
+            parseDecimalToScaledBigIntStrict(p.txFxRate.trim(), 6, 'txFxRate'),
+            'sync.txFxRate'
+          )
+          if (parsedFx > 0) txFxRateMicros = parsedFx
+        } catch {
+          txFxRateMicros = FX_SCALE
+        }
+      } else if (typeof p.txFxRateMicros === 'number' && Number.isSafeInteger(p.txFxRateMicros) && p.txFxRateMicros > 0) {
+        txFxRateMicros = p.txFxRateMicros
+      }
+
+      const note =
+        typeof p.note === 'string' ? p.note : typeof p.memo === 'string' ? p.memo : null
+      const linkCash = p.linkCashAccount !== false && p.settleCashAutomatically !== false
+
+      const evInsertRes = this.engine.run(
+        `INSERT OR IGNORE INTO ledger_events (
+          id, event_type, event_date, seq_in_day, reverses_event_id, transfer_pair_id,
+          batch_id, source_operation_id, operation_hash, op_priority_rank,
+          source, institution_code, external_account_ref, external_tx_id,
+          content_fingerprint, note, created_at
+        ) VALUES (?, ?, ?, ?, NULL, ?, ?, ?, ?, 20, 'system', ?, ?, ?, ?, ?, ?)`,
+        eventId,
+        ledgerEventType,
+        op.businessDate,
+        op.intradaySequence ?? 0,
+        op.batchId,
+        op.batchId,
+        op.operationId,
+        op.operationHash,
+        typeof p.institutionCode === 'string' ? p.institutionCode : null,
+        typeof p.externalAccountRef === 'string' ? p.externalAccountRef : null,
+        typeof p.brokerOrderId === 'string'
+          ? p.brokerOrderId
+          : typeof p.externalTxId === 'string'
+            ? p.externalTxId
+            : null,
+        op.operationHash.slice(0, 16),
+        note,
+        op.recordedAtUtc || nowIso
+      )
+      if (Number(evInsertRes.changes) === 0) {
+        continue
+      }
+
+      // Position entry materialization
+      if (POSITION_OPS.has(op.opType)) {
+        const resolvedInst = resolveInstrumentAndAsset(account, p, currency)
+        if (resolvedInst) {
+          const signedQty =
+            op.opType === 'SELL'
+              ? -absQtyScaled
+              : op.opType === 'CALIBRATION' || op.opType === 'CALIBRATE_SHARES'
+                ? toSafeNumber(qtyBig, 'sync.calQty')
+                : absQtyScaled
+          const totalOutlayMinor =
+            op.opType === 'BUY' || op.opType === 'OPENING_POSITION' || op.opType === 'FUND_SUBSCRIBE_PENDING'
+              ? computedGrossMinor + feeMinor + taxMinor
+              : computedGrossMinor
+          const posBaseMinor =
+            currency === baseCurrency
+              ? totalOutlayMinor
+              : convertMinorCurrency(totalOutlayMinor, currency, baseCurrency, txFxRateMicros)
+          const pendingStatus =
+            op.opType === 'FUND_SUBSCRIBE_PENDING' ? 'pending_confirm' : 'settled'
+
+          let splitRatioMicros: number | null = null
+          if (op.opType === 'SPLIT') {
+            if (typeof p.splitRatioMicros === 'number' && Number.isSafeInteger(p.splitRatioMicros) && p.splitRatioMicros > 0) {
+              splitRatioMicros = p.splitRatioMicros
+            } else if (typeof p.splitRatio === 'string' && p.splitRatio.trim().length > 0) {
+              try {
+                const sr = toSafeNumber(
+                  parseDecimalToScaledBigIntStrict(p.splitRatio.trim(), 6, 'splitRatio'),
+                  'sync.splitRatio'
+                )
+                if (sr > 0) splitRatioMicros = sr
+              } catch {
+                splitRatioMicros = null
+              }
+            }
+          }
+
+          this.engine.run(
+            `INSERT OR IGNORE INTO position_entries (
+              id, event_id, asset_id, account_id, group_id_snapshot,
+              include_in_investment_snapshot, quantity_delta_scaled, unit_price_scaled,
+              gross_amount_minor, fee_minor, tax_minor, currency, tx_fx_rate_micros,
+              base_amount_minor, cost_basis_override_minor, split_ratio_micros, pending_status
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            `pos-sync-${op.operationId.slice(0, 16)}`,
+            eventId,
+            resolvedInst.assetId,
+            account.id,
+            resolvedInst.groupId,
+            resolvedInst.includeInInvestment ? 1 : 0,
+            signedQty,
+            unitPriceScaled,
+            computedGrossMinor,
+            feeMinor,
+            taxMinor,
+            currency,
+            txFxRateMicros,
+            posBaseMinor,
+            op.opType === 'OPENING_POSITION' || op.opType === 'LEGACY_MATCHED' || op.opType === 'TRANSFER_EXTERNAL'
+              ? totalOutlayMinor
+              : null,
+            splitRatioMicros,
+            pendingStatus
+          )
+        }
+      }
+
+      // Cash entry materialization (strictly zero cash entry for OPENING_POSITION / CALIBRATION!)
+      let cashDeltaMinor = 0
+      let entryRole:
+        | 'trade_settlement'
+        | 'dividend'
+        | 'fee_tax'
+        | 'deposit_withdraw'
+        | 'internal_transfer'
+        | null = null
+
+      if (op.opType === 'DEPOSIT') {
+        cashDeltaMinor = computedGrossMinor
+        entryRole = 'deposit_withdraw'
+      } else if (op.opType === 'WITHDRAW') {
+        cashDeltaMinor = -computedGrossMinor
+        entryRole = 'deposit_withdraw'
+      } else if (op.opType === 'DIVIDEND' || op.opType === 'INTEREST') {
+        if (linkCash) {
+          cashDeltaMinor = computedGrossMinor - feeMinor - taxMinor
+          entryRole = 'dividend'
+        }
+      } else if (op.opType === 'FEE') {
+        if (linkCash) {
+          cashDeltaMinor = -(feeMinor + taxMinor > 0 ? feeMinor + taxMinor : computedGrossMinor)
+          entryRole = 'fee_tax'
+        }
+      } else if ((op.opType === 'BUY' || op.opType === 'FUND_SUBSCRIBE_PENDING') && linkCash) {
+        cashDeltaMinor = -(computedGrossMinor + feeMinor + taxMinor)
+        entryRole = 'trade_settlement'
+      } else if (op.opType === 'SELL' && linkCash) {
+        cashDeltaMinor = computedGrossMinor - feeMinor - taxMinor
+        entryRole = 'trade_settlement'
+      } else if (op.opType === 'TRANSFER_INTERNAL') {
+        const rawDir = String(
+          p.transferDirection ??
+            p.direction ??
+            (p.leg === 'outgoing' ? 'out' : p.leg === 'incoming' ? 'in' : '')
+        ).toLowerCase()
+        if (rawDir === 'out' || rawDir === 'outgoing' || rawGrossBig < 0n) {
+          cashDeltaMinor = -(computedGrossMinor + feeMinor)
+        } else {
+          cashDeltaMinor = computedGrossMinor
+        }
+        entryRole = 'internal_transfer'
+      }
+
+      if (cashDeltaMinor !== 0 && entryRole) {
+        const cashBaseMinor =
+          currency === baseCurrency
+            ? cashDeltaMinor
+            : convertMinorCurrency(cashDeltaMinor, currency, baseCurrency, txFxRateMicros)
+        this.engine.run(
+          `INSERT OR IGNORE INTO cash_entries (
+            id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
+            currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
+            settlement_status, entry_role
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'settled', ?)`,
+          `cash-sync-${op.operationId.slice(0, 16)}`,
+          eventId,
+          account.id,
+          account.groupId,
+          account.includeInInvestment ? 1 : 0,
+          currency,
+          cashDeltaMinor,
+          txFxRateMicros,
+          cashBaseMinor,
+          entryRole
+        )
+      }
+
+      materializedAny = true
+      if (!earliestMaterializedDate || op.businessDate < earliestMaterializedDate) {
+        earliestMaterializedDate = op.businessDate
+      }
+    }
+
+    if (materializedAny) {
+      if (earliestMaterializedDate) {
+        this.engine.run(
+          'UPDATE portfolio_snapshots SET recalc_dirty = 1 WHERE snapshot_date >= ?',
+          earliestMaterializedDate
+        )
+      }
+      const genRow = this.engine.get<{ value_json: string }>(
+        'SELECT value_json FROM app_meta WHERE key = ?',
+        META_KEYS.LEDGER_GENERATION
+      )
+      let currentGen = 1
+      if (genRow) {
+        try {
+          const n = JSON.parse(genRow.value_json)
+          if (typeof n === 'number' && Number.isSafeInteger(n) && n >= 1) currentGen = n
+        } catch {
+          currentGen = 1
+        }
+      }
+      this.engine.run(
+        `INSERT INTO app_meta (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        META_KEYS.LEDGER_GENERATION,
+        JSON.stringify(currentGen + 1),
+        nowIso
+      )
+    }
   }
 
   private persistSecurityOrProtocolConflict(input: {

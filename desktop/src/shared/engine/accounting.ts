@@ -10,6 +10,7 @@ import type {
   DisplayCurrencyCode,
   ExternalCashflowItem,
   FxRateRecord,
+  InvestableCashBreakdown,
   LedgerEventRecord,
   PnlAttribution,
   PortfolioSnapshotRecord,
@@ -129,6 +130,7 @@ export interface ComputeAssetPositionsOptions {
   cashEntries?: readonly CashEntryRecord[]
   asOfDate?: string
   asOfCutoff?: ChronologicalCutoff
+  allowShortMargin?: boolean
 }
 
 interface InternalAssetState {
@@ -499,16 +501,83 @@ export function computeAssetPositions(
           break
         }
 
+        case 'CALIBRATION': {
+          const deltaQty = BigInt(entry.quantityDeltaScaled)
+          if (deltaQty === 0n) break
+          if (deltaQty > 0n) {
+            state.qtyScaled += deltaQty
+            if (entry.costBasisOverrideMinor !== null) {
+              const overrideNative = BigInt(entry.costBasisOverrideMinor)
+              const overrideBase = BigInt(
+                convertMinorCurrency(
+                  entry.costBasisOverrideMinor,
+                  entry.currency,
+                  baseCurrency,
+                  entry.txFxRateMicros
+                )
+              )
+              state.costBasisMinor = overrideNative
+              state.costBasisBaseMinor = overrideBase
+            } else if (entry.grossAmountMinor > 0) {
+              const addNative = BigInt(entry.grossAmountMinor)
+              const addBase =
+                entry.baseAmountMinor !== 0
+                  ? BigInt(Math.abs(entry.baseAmountMinor))
+                  : BigInt(
+                      convertMinorCurrency(
+                        entry.grossAmountMinor,
+                        entry.currency,
+                        baseCurrency,
+                        entry.txFxRateMicros
+                      )
+                    )
+              state.costBasisMinor += addNative
+              state.costBasisBaseMinor += addBase
+              state.totalAcquiredCostBaseMinor += addBase
+            }
+          } else {
+            const currentQtyNum = toSafeNumber(state.qtyScaled, 'calibrationCurrentQty')
+            const nextQtyNum = assertNonNegativeQty(currentQtyNum, entry.quantityDeltaScaled, asset.symbol)
+            const remainingQty = BigInt(nextQtyNum)
+            if (remainingQty === 0n) {
+              state.qtyScaled = 0n
+              state.costBasisMinor = 0n
+              state.costBasisBaseMinor = 0n
+            } else if (entry.costBasisOverrideMinor !== null) {
+              state.qtyScaled = remainingQty
+              state.costBasisMinor = BigInt(entry.costBasisOverrideMinor)
+              state.costBasisBaseMinor = BigInt(
+                convertMinorCurrency(
+                  entry.costBasisOverrideMinor,
+                  entry.currency,
+                  baseCurrency,
+                  entry.txFxRateMicros
+                )
+              )
+            } else {
+              const prevQty = state.qtyScaled
+              state.qtyScaled = remainingQty
+              if (prevQty > 0n) {
+                state.costBasisMinor = mulDivHalfEven(state.costBasisMinor, remainingQty, prevQty)
+                state.costBasisBaseMinor = mulDivHalfEven(state.costBasisBaseMinor, remainingQty, prevQty)
+              }
+            }
+          }
+          break
+        }
+
         case 'SELL': {
           const currentQtyNum = toSafeNumber(state.qtyScaled, 'currentQtyScaled')
-          const nextQtyNum = assertNonNegativeQty(currentQtyNum, entry.quantityDeltaScaled, asset.symbol)
+          const nextQtyNum = options?.allowShortMargin
+            ? currentQtyNum + entry.quantityDeltaScaled
+            : assertNonNegativeQty(currentQtyNum, entry.quantityDeltaScaled, asset.symbol)
           const sellQty = BigInt(-entry.quantityDeltaScaled)
           if (sellQty <= 0n) break
           const remainingQty = BigInt(nextQtyNum)
 
           let removedCostNative: bigint
           let removedCostBase: bigint
-          if (remainingQty === 0n) {
+          if (remainingQty <= 0n || state.qtyScaled <= 0n) {
             removedCostNative = state.costBasisMinor
             removedCostBase = state.costBasisBaseMinor
           } else {
@@ -1371,6 +1440,71 @@ export interface ComputePortfolioSummaryOptions {
   standaloneFeeBaseMinor?: number | bigint
   /** Additional missing FX currencies detected externally (e.g., foreign-currency credit card liabilities, Invariant:) */
   missingFxCurrencies?: readonly CurrencyCode[]
+  /** Unsettled mandatory obligations in baseCurrency minor units for itemized investable cash (A19) */
+  unsettledObligationsBaseMinor?: number
+  /** Explicitly reserved cash override (defaults to frozen cash when omitted) */
+  reservedCashBaseMinor?: number
+}
+
+/**
+ * Pure itemized Personal Investable Cash calculator (A19).
+ * Strictly enforces ZERO 1:1 FX fallback: if any non-zero foreign cash balance or obligation
+ * lacks an FX rate, `investableCashBase` is `null` and missing currencies are listed explicitly.
+ */
+export function computeInvestableCashBreakdown(input: {
+  cashBalances: readonly CashAccountBalance[]
+  scopeFilter?: ScopeFilter
+  fxMap: FxRateMapInput
+  baseCurrency: CurrencyCode
+  unsettledObligationsBaseMinor?: number
+  reservedCashBaseMinor?: number
+  externalMissingFxCurrencies?: readonly CurrencyCode[]
+}): InvestableCashBreakdown {
+  let totalCashBig = 0n
+  let frozenCashBig = 0n
+  const missingFx = new Set<CurrencyCode>(input.externalMissingFxCurrencies ?? [])
+  const effectiveScope: ScopeFilter = input.scopeFilter ?? {
+    scope: 'net_worth',
+    groupScopeKey: ALL_GROUP_SCOPE_KEY
+  }
+
+  for (const cash of input.cashBalances) {
+    if (!isInScope(cash.includeInInvestment, cash.groupId, effectiveScope)) continue
+    const fxMicros = resolveFxRateMicros(cash.currency, input.baseCurrency, input.fxMap)
+    if (cash.currency !== input.baseCurrency && fxMicros === null) {
+      if (cash.totalMinor !== 0 || cash.frozenMinor !== 0) {
+        missingFx.add(cash.currency)
+      }
+      continue
+    }
+    const rate = fxMicros ?? FX_SCALE
+    totalCashBig += BigInt(convertMinorCurrency(cash.totalMinor, cash.currency, input.baseCurrency, rate))
+    frozenCashBig += BigInt(convertMinorCurrency(cash.frozenMinor, cash.currency, input.baseCurrency, rate))
+  }
+
+  const totalCashBase = toSafeNumber(totalCashBig, 'investableCash.totalCashBase')
+  const reservedCashBase =
+    input.reservedCashBaseMinor !== undefined
+      ? input.reservedCashBaseMinor
+      : toSafeNumber(frozenCashBig, 'investableCash.reservedCashBase')
+  const unsettledObligationsBase = Math.max(0, input.unsettledObligationsBaseMinor ?? 0)
+  const missingFxCurrencies = Array.from(missingFx).sort()
+
+  const investableCashBase =
+    missingFxCurrencies.length > 0
+      ? null
+      : toSafeNumber(
+          BigInt(totalCashBase) - BigInt(reservedCashBase) - BigInt(unsettledObligationsBase),
+          'investableCash.investableCashBase'
+        )
+
+  return {
+    totalCashBase,
+    unsettledObligationsBase,
+    reservedCashBase,
+    investableCashBase,
+    missingFxCurrencies
+  }
 }
 
 export function computePortfolioSummary(
@@ -1396,9 +1530,16 @@ export function computePortfolioSummary(
   let interestBase = 0n
   let uncapitalizedFeeBase = 0n
   let anyMissingValuation = false
+  let totalHoldingCount = 0
+  let valuedHoldingCount = 0
+  let hasMissingPrices = false
+  let hasMissingFx = false
+  let unvaluedCostBasisBase = 0n
+  let totalCostBasisBase = 0n
   const missingFxCurrencySet = new Set<CurrencyCode>(options?.missingFxCurrencies ?? [])
   if (missingFxCurrencySet.size > 0) {
     anyMissingValuation = true
+    hasMissingFx = true
   }
 
   const classTotals = new Map<AssetClass, bigint>()
@@ -1420,11 +1561,27 @@ export function computePortfolioSummary(
       : pos.includeInInvestment
     if (!isInScope(posInclude, pos.effectiveGroupId, scopeFilter)) continue
 
+    const isActiveHolding =
+      pos.quantityScaled > 0 ||
+      pos.pendingBuyAmountMinor > 0 ||
+      pos.asset.trackingMode === 'calibration' && (pos.marketValueMinor ?? 0) !== 0
+    if (isActiveHolding) {
+      totalHoldingCount += 1
+      if (!pos.missingPrice && !pos.missingFx) {
+        valuedHoldingCount += 1
+      } else {
+        unvaluedCostBasisBase += BigInt(pos.costBasisBaseMinor)
+      }
+    }
+    totalCostBasisBase += BigInt(pos.costBasisBaseMinor)
+
     if (pos.missingPrice) {
       anyMissingValuation = true
+      hasMissingPrices = true
     }
     if (pos.missingFx) {
       anyMissingValuation = true
+      hasMissingFx = true
       missingFxCurrencySet.add(pos.asset.currency)
     }
 
@@ -1483,6 +1640,7 @@ export function computePortfolioSummary(
     if (cash.currency !== baseCurrency && fxMicros === null) {
       if (cash.totalMinor !== 0 || cash.frozenMinor !== 0) {
         anyMissingValuation = true
+        hasMissingFx = true
         missingFxCurrencySet.add(cash.currency)
       }
       continue
@@ -1569,7 +1727,7 @@ export function computePortfolioSummary(
   let dailyChangeIsStale = false
   let dailyChangeFromDate: string | null = null
   let dailyChangeToDate: string | null = null
-  if (options?.previousNetWorthBaseMinor != null) {
+  if (options?.previousNetWorthBaseMinor != null && !anyMissingValuation) {
     const cfToday = options.todayBodExternalCashflowBaseMinor ?? 0
     const denom = BigInt(options.previousNetWorthBaseMinor) + BigInt(cfToday)
     dailyChangeBaseMinor = toSafeNumber(BigInt(netWorthBaseMinor) - denom, 'dailyChangeBaseMinor')
@@ -1577,7 +1735,7 @@ export function computePortfolioSummary(
     dailyChangeFromDate = null
     dailyChangeToDate = asOfDateOnly
     dailyChangeIsStale = false
-  } else if (twr.points.length >= 2) {
+  } else if (twr.points.length >= 2 && !anyMissingValuation) {
     const last = twr.points[twr.points.length - 1]
     const prev = twr.points[twr.points.length - 2]
     if (last.dailyReturn !== null) {
@@ -1628,6 +1786,24 @@ export function computePortfolioSummary(
     }))
     .sort((a, b) => b.valueBaseMinor - a.valueBaseMinor)
 
+  const unvaluedCostBasisBaseMinor = toSafeNumber(unvaluedCostBasisBase, 'unvaluedCostBasisBaseMinor')
+  const endingMarketValueBase = anyMissingValuation ? null : netWorthBaseMinor
+  const totalReturnBase = anyMissingValuation ? null : attribution.totalNetPnlBaseMinor
+  const returnPct =
+    anyMissingValuation || totalCostBasisBase <= 0n
+      ? null
+      : attribution.totalNetPnlBaseMinor / Number(totalCostBasisBase)
+
+  const investableCashBreakdown = computeInvestableCashBreakdown({
+    cashBalances,
+    scopeFilter,
+    fxMap,
+    baseCurrency,
+    unsettledObligationsBaseMinor: options?.unsettledObligationsBaseMinor,
+    reservedCashBaseMinor: options?.reservedCashBaseMinor,
+    externalMissingFxCurrencies: options?.missingFxCurrencies
+  })
+
   return {
     scope,
     groupScopeKey,
@@ -1636,6 +1812,15 @@ export function computePortfolioSummary(
     displayFxRateMicros,
     displayFxMissing,
     missingFxCurrencies,
+    valuedHoldingCount,
+    totalHoldingCount,
+    hasMissingPrices,
+    hasMissingFx,
+    unvaluedCostBasisBaseMinor,
+    endingMarketValueBase,
+    totalReturnBase,
+    returnPct,
+    investableCashBreakdown,
     asOf,
     totalAssetsBaseMinor,
     totalLiabilitiesBaseMinor,

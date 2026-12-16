@@ -630,6 +630,7 @@ export interface ComputeFourBucketLiquidityInput {
   mandatoryObligationsBaseMinor: number
   /** False when any mandatory obligation currency lacks FX conversion; suppresses definitive reserve/investable cash */
   obligationFxComplete?: boolean
+  missingFxCurrencies?: CurrencyCode[]
   /** Credit card liabilities (not represented as holdings) */
   creditCardDebtBaseMinor?: number
   /** Other non-credit-card liabilities. Set `otherLiabilitiesIncludesLiabilityHoldings: true` if this already includes `assetClass === 'liability'` holdings so they are NOT double-counted. */
@@ -987,6 +988,24 @@ export function computeFourBucketLiquidity(
     realInvestableCashBaseMinor: obligationFxComplete
       ? toSafeNumber(netLiquidCashBig, 'fourBuckets.realInvestableCash')
       : null,
+    investableCashBreakdown: {
+      totalCashBase: toSafeNumber(
+        totalAvailableLiquidCashBig + frozenCashTotalBig,
+        'fourBuckets.investableBreakdown.totalCash'
+      ),
+      unsettledObligationsBase: toSafeNumber(
+        mandatoryObligationsBig,
+        'fourBuckets.investableBreakdown.unsettledObligations'
+      ),
+      reservedCashBase: toSafeNumber(
+        frozenCashTotalBig,
+        'fourBuckets.investableBreakdown.reservedCash'
+      ),
+      investableCashBase: obligationFxComplete
+        ? toSafeNumber(netLiquidCashBig, 'fourBuckets.investableBreakdown.investableCash')
+        : null,
+      missingFxCurrencies: obligationFxComplete ? [] : [...(input.missingFxCurrencies ?? [])]
+    },
     conservationExact:
       bucketsSumCheckBig + frozenCashTotalBig === totalPositiveAssetsBig &&
       totalPositiveAssetsBig - totalLiabilitiesBig === netWorthBig,

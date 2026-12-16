@@ -3,6 +3,8 @@
 
 import type {
   AccountRecord,
+  AccountType,
+  AssetClass,
   AssetRecord,
   CalibrationEntryRecord,
   CreateImportRuleInput,
@@ -11,11 +13,13 @@ import type {
   ImportFeeHandling,
   ImportRuleRecord,
   LedgerEventRecord,
+  Market,
   RepaymentPaymentRecord,
   UpdateImportRuleInput
 } from '../../../shared/types/domain'
 import type { CsvCommitImportInput, RecordTradeInput } from '../../../shared/types/ipc'
 import { FX_SCALE } from '../../../shared/engine/money'
+import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import {
   buildCalibrationEventPlan,
   buildTradeEventPlan,
@@ -59,6 +63,30 @@ export interface PortfolioImportDeps {
   syncSplitDeltasForAssets: (assetIds: Iterable<string>) => void
   markSnapshotsDirtyFrom: (fromDate: string) => void
   bumpDbLedgerGeneration: () => number
+  /** A12 / P0-07: Optional atomic entity creators invoked inside the SAME CSV import transaction. */
+  autoCreateAccountForImport?: (input: {
+    id: string
+    name: string
+    institution: string
+    accountType: AccountType
+    defaultCurrency: CurrencyCode
+  }) => AccountRecord
+  autoCreateAssetForImport?: (input: {
+    accountId: string
+    symbol: string
+    market: Market
+    assetClass: AssetClass
+    name: string
+    currency: CurrencyCode
+    trackingMode: 'ledger' | 'calibration'
+  }) => AssetRecord
+  /** A20 / P0-17: Optional atomic sync emission hook per imported plan inside the SAME SQLite tx. */
+  onImportedPlanCommitted?: (ctx: {
+    plan: LedgerWritePlan
+    sourceAccount: AccountRecord
+    asset: AssetRecord | null
+    linkCashAccount: boolean
+  }) => void
 }
 
 // ---------------------------------------------------------------------------
@@ -164,6 +192,8 @@ export function commitCsvImportHelper(
 ): {
   importedCount: number
   skippedCount: number
+  createdAccountIds?: string[]
+  createdAssetIds?: string[]
 } {
   try {
     return runAtomicWrite(deps.engine, deps.writeGate, () => {
@@ -205,7 +235,54 @@ export function commitCsvImportHelper(
 
       let importedCount = 0
       let skippedCount = 0
+      const createdAccountIds: string[] = []
+      const createdAssetIds: string[] = []
       let earliestDate: string | null = null
+      const autoCreate = input.autoCreateMissingEntities === true
+
+      const inferMarketAndClass = (
+        symbol: string,
+        currency: CurrencyCode,
+        hintMarket?: Market,
+        hintAssetClass?: AssetClass
+      ): { market: Market; assetClass: AssetClass } => {
+        const up = symbol.trim().toUpperCase()
+        const guessedMarket: Market =
+          hintMarket ??
+          (/^(?:SH|SZ|BJ)?[.:]?\d{6}(?:\.(?:SH|SZ|SS|BJ))?$/.test(up)
+            ? /^(?:51|52|56|58|15|16)\d{4}$/.test(up)
+              ? 'CN_ETF'
+              : 'CN_A'
+            : /^\d{4,5}(?:\.HK)?$/.test(up) && currency === 'HKD'
+              ? 'HK'
+              : currency === 'USD'
+                ? 'US'
+                : currency === 'JPY'
+                  ? 'JP'
+                  : currency === 'KRW'
+                    ? 'KR'
+                    : currency === 'HKD'
+                      ? 'HK'
+                      : 'CN_A')
+        const identity = normalizeInstrumentIdentity({
+          symbol,
+          market: guessedMarket,
+          currency
+        })
+        const resolvedMarket = (hintMarket ?? identity.market) as Market
+        let resolvedClass: AssetClass = hintAssetClass ?? 'equity_global'
+        if (!hintAssetClass) {
+          if (identity.assetType === 'etf') resolvedClass = 'etf'
+          else if (identity.assetType === 'fund') resolvedClass = 'mutual_fund'
+          else if (resolvedMarket === 'CN_A') resolvedClass = 'equity_cn'
+          else if (resolvedMarket === 'HK') resolvedClass = 'equity_hk'
+          else if (resolvedMarket === 'US') resolvedClass = 'equity_us'
+          else if (resolvedMarket === 'GOLD_CN' || resolvedMarket === 'GOLD_INTL') resolvedClass = 'gold'
+          else if (resolvedMarket === 'CRYPTO') resolvedClass = 'crypto'
+          else if (resolvedMarket === 'CASH_FI') resolvedClass = 'fixed_income'
+        }
+        return { market: resolvedMarket, assetClass: resolvedClass }
+      }
 
       // Optional row overrides (highest precedence)
       const overridesByRowIndex = new Map<number, CsvRowOverride>()
@@ -288,12 +365,25 @@ export function commitCsvImportHelper(
           continue
         }
 
-        const sourceAccount = accountsById.get(row.accountId)
+        let sourceAccount = accountsById.get(row.accountId)
         if (!sourceAccount) {
-          throw new DbEngineError(
-            'NOT_FOUND',
-            `CSV row ${row.rowIndex}: account not found (${row.accountId})`
-          )
+          if (autoCreate && deps.autoCreateAccountForImport) {
+            sourceAccount = deps.autoCreateAccountForImport({
+              id: row.accountId,
+              name: row.accountName?.trim() || row.accountId,
+              institution: row.institutionCode?.trim() || 'Imported',
+              accountType: row.accountType ?? 'broker',
+              defaultCurrency: row.currency
+            })
+            accountsById.set(sourceAccount.id, sourceAccount)
+            data.accounts.push(sourceAccount)
+            createdAccountIds.push(sourceAccount.id)
+          } else {
+            throw new DbEngineError(
+              'NOT_FOUND',
+              `CSV row ${row.rowIndex}: account not found (${row.accountId})`
+            )
+          }
         }
 
         const provenance = {
@@ -498,14 +588,42 @@ export function commitCsvImportHelper(
 
         let asset: AssetRecord | null = null
         if (!isPureCashEvent) {
-          const foundAsset = assetsByAccountAndSymbol.get(
+          let foundAsset = assetsByAccountAndSymbol.get(
             `${row.accountId}::${row.symbol.trim().toUpperCase()}`
           )
           if (!foundAsset) {
-            throw new DbEngineError(
-              'NOT_FOUND',
-              `CSV row ${row.rowIndex}: active asset symbol "${row.symbol}" not found in account "${row.accountId}"`
-            )
+            if (autoCreate && deps.autoCreateAssetForImport && row.symbol.trim().length > 0) {
+              const inferred = inferMarketAndClass(
+                row.symbol.trim(),
+                row.currency,
+                row.market,
+                row.assetClass
+              )
+              foundAsset = deps.autoCreateAssetForImport({
+                accountId: sourceAccount.id,
+                symbol: row.symbol.trim(),
+                market: inferred.market,
+                assetClass: inferred.assetClass,
+                name: row.assetName?.trim() || row.symbol.trim(),
+                currency: row.currency,
+                trackingMode: 'ledger'
+              })
+              assetsByAccountAndSymbol.set(
+                `${sourceAccount.id}::${foundAsset.symbol.trim().toUpperCase()}`,
+                foundAsset
+              )
+              assetsByAccountAndSymbol.set(
+                `${row.accountId}::${row.symbol.trim().toUpperCase()}`,
+                foundAsset
+              )
+              data.assets.push(foundAsset)
+              createdAssetIds.push(foundAsset.id)
+            } else {
+              throw new DbEngineError(
+                'NOT_FOUND',
+                `CSV row ${row.rowIndex}: active asset symbol "${row.symbol}" not found in account "${row.accountId}"`
+              )
+            }
           }
           if (foundAsset.trackingMode !== 'ledger') {
             throw new DbEngineError(
@@ -524,6 +642,7 @@ export function commitCsvImportHelper(
 
         if (
           asset &&
+          normalizedType !== 'CALIBRATE_SHARES' &&
           POSITION_PRICED_EVENT_TYPES.has(normalizedType) &&
           row.currency !== asset.currency
         ) {
@@ -619,6 +738,17 @@ export function commitCsvImportHelper(
         }
 
         deps.persistWritePlan(plan, provenance)
+        deps.onImportedPlanCommitted?.({
+          plan,
+          sourceAccount,
+          asset,
+          linkCashAccount:
+            normalizedType === 'OPENING_POSITION' ||
+            normalizedType === 'LEGACY_MATCHED' ||
+            normalizedType === 'TRANSFER_EXTERNAL'
+              ? false
+              : input.linkCashAccount
+        })
 
         // Keep in-memory ledger state up to date for subsequent rows & final batch verification
         allEvents.push(...plan.events)
@@ -666,6 +796,9 @@ export function commitCsvImportHelper(
         deps.bumpDbLedgerGeneration()
       }
 
+      if (autoCreate) {
+        return { importedCount, skippedCount, createdAccountIds, createdAssetIds }
+      }
       return { importedCount, skippedCount }
     })
   } catch (err) {

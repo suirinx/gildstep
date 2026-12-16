@@ -113,6 +113,7 @@ import type {
   CsvImportPreviewResult,
   CsvRowOverride,
   CurrencyCode,
+  CutoffWindow,
   CustomStrategyBacktestEquityPoint,
   CustomStrategyBacktestExecutionMode,
   CustomStrategyBacktestExitReason,
@@ -914,6 +915,14 @@ export interface UpdateSettingsInput {
   lockOnSystemSleep?: boolean
   obligationReserveWindowDays?: number
   minimizeToTray?: boolean
+  sidebarCollapsed?: boolean
+  densityMode?: AppSettings['densityMode']
+  themePalette?: AppSettings['themePalette']
+  qdiiEstimateEnabled?: boolean
+  allowOnlineSymbolSearch?: boolean
+  quoteRefreshIntervalSec?: AppSettings['quoteRefreshIntervalSec']
+  overviewModules?: string[]
+  valuationTimezone?: string
 }
 
 export interface UpsertGroupInput {
@@ -990,6 +999,7 @@ export interface RecordTradeInput {
     | 'DEPOSIT'
     | 'WITHDRAW'
     | 'FUND_SUBSCRIBE_PENDING'
+    | 'CALIBRATE_SHARES'
   eventDate: string // YYYY-MM-DD
   accountId: string
   assetId?: string | null
@@ -1010,6 +1020,14 @@ export interface RecordTradeInput {
   relatedEventId?: string | null
   isSpecialDistribution?: boolean
   taxUnknown?: boolean
+  /** A08: Route BUY order to pending OTC/QDII fund subscription (pending_confirm) without premature daily P&L. */
+  pendingConfirmation?: boolean
+  /** A08: Optional CN fund 15:00 cutoff indicator for pending orders. */
+  cutoffWindow?: CutoffWindow | null
+  /** A13 / P0-06: Atomically calibrate any overlapping opening snapshot/OPENING_POSITION inside ONE SQLite tx. */
+  calibrateOpeningSnapshot?: boolean
+  /** A08: Explicitly opt-in to short/margin selling (default false enforces strict non-negative oversell guard). */
+  allowShortMargin?: boolean
   note?: string | null
   journal?: {
     thesis: string
@@ -3098,7 +3116,16 @@ export interface FolioApi {
   pickAndPreviewCsv: (input?: PickAndPreviewCsvInput) => Promise<IpcResult<PickAndPreviewCsvResponse>>
   previewPasteCsv: (input: PreviewPasteCsvInput) => Promise<IpcResult<PreviewPasteCsvResponse>>
   revalidateCsvPreview: (input: RevalidateCsvPreviewInput) => Promise<IpcResult<RevalidateCsvPreviewResponse>>
-  commitCsvImport: (input: CsvCommitImportInput) => Promise<IpcResult<{ importedCount: number; skippedCount: number }>>
+  commitCsvImport: (
+    input: CsvCommitImportInput
+  ) => Promise<
+    IpcResult<{
+      importedCount: number
+      skippedCount: number
+      createdAccountIds?: string[]
+      createdAssetIds?: string[]
+    }>
+  >
   exportLedgerCsv: (filter?: ListEventsFilter) => Promise<IpcResult<{ filePath: string; rowCount: number }>>
   listImportRules: (input?: ListImportRulesInput) => Promise<IpcResult<ImportRuleRecord[]>>
   createImportRule: (input: CreateImportRuleInput) => Promise<IpcResult<ImportRuleRecord>>

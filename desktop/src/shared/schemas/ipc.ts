@@ -26,7 +26,9 @@ import {
   CSV_ROW_FX_STATUSES,
   CURRENCIES,
   CUSTOM_CLI_ARGS_PRESETS,
+  CUTOFF_WINDOWS,
   DECLARATIVE_STRATEGY_IDS,
+  DENSITY_MODES,
   DECISION_SIGNAL_ACTIONS,
   DECISION_SIGNAL_STATUSES,
   DISPLAY_CURRENCIES,
@@ -75,6 +77,7 @@ import {
   SYNC_MIRROR_MODES,
   TAXONOMY_KINDS,
   THEME_MODES,
+  THEME_PALETTES,
   TRACKING_MODES,
   UNLINKED_BACKFILL_EVENT_TYPES,
   US_SECTOR_PRESETS,
@@ -189,7 +192,15 @@ export const updateSettingsSchema = z.object({
   autoLockIdleMinutes: z.number().int().min(0).max(1440).optional(),
   lockOnSystemSleep: z.boolean().optional(),
   obligationReserveWindowDays: z.number().int().min(1).max(180).optional(),
-  minimizeToTray: z.boolean().optional()
+  minimizeToTray: z.boolean().optional(),
+  sidebarCollapsed: z.boolean().optional(),
+  densityMode: z.enum(DENSITY_MODES).optional(),
+  themePalette: z.enum(THEME_PALETTES).optional(),
+  qdiiEstimateEnabled: z.boolean().optional(),
+  allowOnlineSymbolSearch: z.boolean().optional(),
+  quoteRefreshIntervalSec: z.union([z.literal(15), z.literal(30), z.literal(60), z.literal(300)]).optional(),
+  overviewModules: z.array(z.string().min(1).max(64)).max(24).optional(),
+  valuationTimezone: z.string().min(1).max(64).optional()
 })
 
 export const localePreferenceSchema = z.enum(['system', 'en', 'zh-CN'])
@@ -372,7 +383,8 @@ export const recordTradeSchema = z
       'LEGACY_MATCHED',
       'DEPOSIT',
       'WITHDRAW',
-      'FUND_SUBSCRIBE_PENDING'
+      'FUND_SUBSCRIBE_PENDING',
+      'CALIBRATE_SHARES'
     ]),
     eventDate: isoDateSchema,
     accountId: idSchema,
@@ -394,6 +406,10 @@ export const recordTradeSchema = z
     relatedEventId: idSchema.nullable().optional(),
     isSpecialDistribution: z.boolean().optional(),
     taxUnknown: z.boolean().optional(),
+    pendingConfirmation: z.boolean().optional(),
+    cutoffWindow: z.enum(CUTOFF_WINDOWS).nullable().optional(),
+    calibrateOpeningSnapshot: z.boolean().optional(),
+    allowShortMargin: z.boolean().optional(),
     note: z.string().max(1000).nullable().optional(),
     journal: inlineJournalSchema.nullable().optional()
   })
@@ -406,7 +422,8 @@ export const recordTradeSchema = z
       'TRANSFER_EXTERNAL',
       'OPENING_POSITION',
       'LEGACY_MATCHED',
-      'FUND_SUBSCRIBE_PENDING'
+      'FUND_SUBSCRIBE_PENDING',
+      'CALIBRATE_SHARES'
     ])
     if (positionEvents.has(val.eventType) && !val.assetId) {
       ctx.addIssue({
@@ -416,8 +433,25 @@ export const recordTradeSchema = z
       })
     }
 
+    if (val.eventType === 'CALIBRATE_SHARES') {
+      if (val.linkCashAccount) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['linkCashAccount'],
+          message: 'CALIBRATE_SHARES cannot deduct from cash (set linkCashAccount = false)'
+        })
+      }
+      if (val.quantityScaled === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['quantityScaled'],
+          message: 'CALIBRATE_SHARES requires explicit target quantityScaled'
+        })
+      }
+    }
+
     // Spec §4.1: Unlinked position acquisition MUST explicitly classify semantics
-    if (val.eventType === 'BUY' && !val.linkCashAccount) {
+    if (val.eventType === 'BUY' && !val.pendingConfirmation && !val.linkCashAccount) {
       ctx.addIssue({
         code: 'custom',
         path: ['eventType'],
@@ -467,7 +501,9 @@ export const recordTradeSchema = z
     }
 
     if (
-      (val.eventType === 'BUY' || val.eventType === 'SELL' || val.eventType === 'DRIP') &&
+      ((val.eventType === 'BUY' && !val.pendingConfirmation) ||
+        val.eventType === 'SELL' ||
+        val.eventType === 'DRIP') &&
       (!val.quantityScaled || val.quantityScaled <= 0)
     ) {
       ctx.addIssue({
@@ -918,7 +954,12 @@ export const csvImportPreviewRowSchema = z.object({
   feeSourceMode: importFeeHandlingSchema.optional(),
   unsupportedReason: z.string().max(500).nullable().optional(),
   counterparty: z.string().max(200).nullable().optional(),
-  rawEventType: z.string().max(120).nullable().optional()
+  rawEventType: z.string().max(120).nullable().optional(),
+  market: marketSchema.optional(),
+  assetClass: assetClassSchema.optional(),
+  assetName: z.string().max(120).nullable().optional(),
+  accountName: z.string().max(80).nullable().optional(),
+  accountType: z.enum(ACCOUNT_TYPES).optional()
 })
 
 export const csvCommitImportSchema = z.object({
@@ -935,7 +976,8 @@ export const csvCommitImportSchema = z.object({
       })
     )
     .optional(),
-  rowOverrides: z.array(csvRowOverrideSchema).max(50_000).optional()
+  rowOverrides: z.array(csvRowOverrideSchema).max(50_000).optional(),
+  autoCreateMissingEntities: z.boolean().optional()
 })
 
 // ---------------------------------------------------------------------------

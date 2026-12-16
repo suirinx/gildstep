@@ -446,13 +446,13 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
   }
 
   // --- Spec §4.1 strict unlinked backfill classification enforcement ---
-  if (input.eventType === 'BUY' && !input.linkCashAccount) {
+  if (input.eventType === 'BUY' && !input.pendingConfirmation && !input.linkCashAccount) {
     throw new LedgerEngineError(
       'VALIDATION_ERROR',
       'Unlinked holding acquisition must use explicit OPENING_POSITION, LEGACY_MATCHED, or TRANSFER_EXTERNAL (BUY requires linkCashAccount = true)'
     )
   }
-  if (isUnlinkedBackfillType(input.eventType) && input.linkCashAccount) {
+  if (input.eventType !== 'CALIBRATE_SHARES' && isUnlinkedBackfillType(input.eventType) && input.linkCashAccount) {
     throw new LedgerEngineError(
       'VALIDATION_ERROR',
       `${input.eventType} cannot deduct from current cash (linkCashAccount must be false)`
@@ -749,6 +749,143 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
   const posGroupId = effectiveAssetGroupId(asset, sourceAccount)
   const posIncludeInInv = effectiveAssetIncludeInInvestment(asset)
 
+  // --- BUY with pendingConfirmation=true -> FUND_SUBSCRIBE_PENDING (A08) ---
+  if (input.eventType === 'BUY' && input.pendingConfirmation === true) {
+    if (input.grossAmountMinor <= 0) {
+      throw new LedgerEngineError(
+        'VALIDATION_ERROR',
+        'Pending fund BUY requires grossAmountMinor > 0'
+      )
+    }
+    const totalOutlayMinor = input.grossAmountMinor + feeMinor + taxMinor
+    const baseOutlayMinor = convertMinorCurrency(totalOutlayMinor, currency, baseCurrency, txFxRateMicros)
+    const cutoffTag = input.cutoffWindow ? `[cutoff:${input.cutoffWindow}]` : null
+    const mergedNote = cutoffTag
+      ? input.note && !input.note.includes(cutoffTag)
+        ? `${input.note} ${cutoffTag}`
+        : input.note ?? cutoffTag
+      : input.note ?? null
+
+    const event = makeEvent('FUND_SUBSCRIBE_PENDING', seqInDay, null, mergedNote, {
+      cutoffWindow: input.cutoffWindow ?? null
+    })
+    const positionEntry: PositionEntryRecord = {
+      id: idGenerator(),
+      eventId: event.id,
+      assetId: asset.id,
+      accountId: sourceAccount.id,
+      groupIdSnapshot: posGroupId,
+      includeInInvestmentSnapshot: posIncludeInInv,
+      quantityDeltaScaled: 0,
+      unitPriceScaled: 0,
+      grossAmountMinor: input.grossAmountMinor,
+      feeMinor,
+      taxMinor,
+      currency,
+      txFxRateMicros,
+      baseAmountMinor: baseOutlayMinor,
+      costBasisOverrideMinor: null,
+      pendingStatus: 'pending_confirm'
+    }
+    const cashEntries: CashEntryRecord[] = []
+    if (input.linkCashAccount) {
+      cashEntries.push({
+        id: idGenerator(),
+        eventId: event.id,
+        accountId: cashAccount.id,
+        groupIdSnapshot: cashAccount.groupId,
+        includeInInvestmentSnapshot: cashAccount.includeInInvestment,
+        currency,
+        amountDeltaMinor: -totalOutlayMinor,
+        txFxRateMicros,
+        baseAmountMinor: -baseOutlayMinor,
+        settlementStatus: 'settled',
+        entryRole: 'trade_settlement'
+      })
+    }
+    return {
+      events: [event],
+      positionEntries: [positionEntry],
+      cashEntries,
+      cashCheckpoints: [],
+      calibrationEntries: [],
+      journal: makeJournal(event.id)
+    }
+  }
+
+  // --- CALIBRATE_SHARES ("校准总份额", zero cash deduction, A08) ---
+  if (input.eventType === 'CALIBRATE_SHARES') {
+    if (input.linkCashAccount) {
+      throw new LedgerEngineError(
+        'VALIDATION_ERROR',
+        'CALIBRATE_SHARES cannot deduct from current cash (linkCashAccount must be false)'
+      )
+    }
+    const targetQty = input.quantityScaled
+    if (targetQty === undefined || !Number.isSafeInteger(targetQty) || targetQty < 0) {
+      throw new LedgerEngineError(
+        'VALIDATION_ERROR',
+        'CALIBRATE_SHARES requires a non-negative target quantityScaled'
+      )
+    }
+    const priorQty = currentPositionQtyScaled ?? 0
+    const deltaQty = targetQty - priorQty
+    if (deltaQty === 0) {
+      throw new LedgerEngineError(
+        'VALIDATION_ERROR',
+        'CALIBRATE_SHARES target quantity matches current holding quantity'
+      )
+    }
+    const absDeltaQty = Math.abs(deltaQty)
+    const computedGross =
+      input.grossAmountMinor > 0
+        ? input.grossAmountMinor
+        : input.unitPriceScaled && input.unitPriceScaled > 0
+          ? calcGrossMinor(absDeltaQty, input.unitPriceScaled, currency)
+          : 0
+    const unitPriceScaled =
+      input.unitPriceScaled && input.unitPriceScaled > 0
+        ? input.unitPriceScaled
+        : computedGross > 0
+          ? deriveUnitPriceScaled(computedGross, absDeltaQty, currency)
+          : 0
+    const baseAmt =
+      computedGross > 0
+        ? convertMinorCurrency(computedGross, currency, baseCurrency, txFxRateMicros)
+        : 0
+
+    const event = makeEvent('CALIBRATION', seqInDay, null, input.note ?? 'CALIBRATE_SHARES', {
+      calibrateSharesTargetQty: targetQty,
+      calibrateSharesPriorQty: priorQty
+    })
+    const positionEntry: PositionEntryRecord = {
+      id: idGenerator(),
+      eventId: event.id,
+      assetId: asset.id,
+      accountId: sourceAccount.id,
+      groupIdSnapshot: posGroupId,
+      includeInInvestmentSnapshot: posIncludeInInv,
+      quantityDeltaScaled: deltaQty,
+      unitPriceScaled,
+      grossAmountMinor: computedGross,
+      feeMinor: 0,
+      taxMinor: 0,
+      currency,
+      txFxRateMicros,
+      baseAmountMinor: deltaQty >= 0 ? baseAmt : -baseAmt,
+      costBasisOverrideMinor: input.costBasisOverrideMinor ?? null,
+      pendingStatus: 'settled'
+    }
+    return {
+      events: [event],
+      positionEntries: [positionEntry],
+      cashEntries: [],
+      cashCheckpoints: [],
+      calibrationEntries: [],
+      journal: makeJournal(event.id)
+    }
+  }
+
   // --- BUY ---
   if (input.eventType === 'BUY') {
     const qty = input.quantityScaled ?? 0
@@ -814,7 +951,7 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
     if (qty <= 0) {
       throw new LedgerEngineError('VALIDATION_ERROR', 'SELL requires positive quantityScaled')
     }
-    if (currentPositionQtyScaled !== undefined) {
+    if (!input.allowShortMargin && currentPositionQtyScaled !== undefined) {
       assertNonNegativeQty(currentPositionQtyScaled, -qty, asset.symbol)
     }
     const grossMinor =

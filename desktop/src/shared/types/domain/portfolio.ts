@@ -63,6 +63,10 @@ export const POSITION_PENDING_STATUSES = ['settled', 'pending_confirm', 'cancell
 
 export type PositionPendingStatus = (typeof POSITION_PENDING_STATUSES)[number]
 
+export const CUTOFF_WINDOWS = ['BEFORE_1500', 'AFTER_1500'] as const
+
+export type CutoffWindow = (typeof CUTOFF_WINDOWS)[number]
+
 export const CASH_SETTLEMENT_STATUSES = ['settled', 'unsettled', 'frozen'] as const
 
 export type CashSettlementStatus = (typeof CASH_SETTLEMENT_STATUSES)[number]
@@ -750,6 +754,14 @@ export interface TwrSeriesResult {
   hasBreaks: boolean
 }
 
+export interface InvestableCashBreakdown {
+  totalCashBase: number
+  unsettledObligationsBase: number
+  reservedCashBase: number
+  investableCashBase: number | null
+  missingFxCurrencies: CurrencyCode[]
+}
+
 export interface PortfolioSummary {
   scope: ViewScope
   groupScopeKey: string
@@ -772,6 +784,17 @@ export interface PortfolioSummary {
   dailyChangeIsStale?: boolean
   dailyChangeFromDate?: string | null
   dailyChangeToDate?: string | null
+  /** A17 / P0-14 valuation completeness counters (zero phantom loss on missing quotes/FX). */
+  valuedHoldingCount?: number
+  totalHoldingCount?: number
+  hasMissingPrices?: boolean
+  hasMissingFx?: boolean
+  unvaluedCostBasisBaseMinor?: number
+  endingMarketValueBase?: number | null
+  totalReturnBase?: number | null
+  returnPct?: number | null
+  /** A19 itemized personal investable cash breakdown (zero 1:1 FX fallback). */
+  investableCashBreakdown?: InvestableCashBreakdown
   attribution: PnlAttribution
   xirr: XirrResult
   twr: TwrSeriesResult
@@ -978,6 +1001,12 @@ export interface CsvImportPreviewRow {
   unsupportedReason?: string | null
   counterparty?: string | null
   rawEventType?: string | null
+  /** Optional A12 / P0-07 hints used when autoCreateMissingEntities = true */
+  market?: Market
+  assetClass?: AssetClass
+  assetName?: string | null
+  accountName?: string | null
+  accountType?: AccountType
 }
 
 export interface CsvInvalidRowItem {
@@ -1019,6 +1048,8 @@ export interface CsvCommitImportInput {
     { resolution: CsvRepaymentResolution; linkedPaymentId?: string | null }
   >
   rowOverrides?: CsvRowOverride[]
+  /** A12 / P0-07: Atomically auto-create missing accounts & account-scoped assets inside the same SQLite transaction. */
+  autoCreateMissingEntities?: boolean
 }
 
 export type CsvImportCommitInput = CsvCommitImportInput
@@ -2283,6 +2314,8 @@ export interface FourBucketLiquidityResult {
   /** Null when obligationFxComplete === false to avoid fabricating mixed-FX reserve/investable amounts */
   mandatoryReserveBaseMinor: number | null
   realInvestableCashBaseMinor: number | null
+  /** A19 itemized personal investable cash breakdown matching totalCashBase - unsettledObligationsBase - reservedCashBase. */
+  investableCashBreakdown?: InvestableCashBreakdown
   conservationExact: boolean
   buckets: FourBucketItem[]
 }

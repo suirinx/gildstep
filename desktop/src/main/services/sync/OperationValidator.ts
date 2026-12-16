@@ -40,6 +40,7 @@ export const KNOWN_V1_OP_TYPES = new Set<string>([
   'FUND_SUBSCRIBE_CONFIRM',
   'REPAYMENT',
   'CALIBRATION',
+  'CALIBRATE_SHARES',
   'ADJUSTMENT',
   'REVERSAL',
   'EDIT_ECONOMIC',
@@ -94,6 +95,14 @@ const ACCOUNT_REQUIRED_OP_TYPES = new Set([
   'OPENING_POSITION',
   'HOLDINGS_SNAPSHOT_SET',
   'CASH_CHECKPOINT_SET'
+])
+
+const SIGNED_AMOUNT_OP_TYPES = new Set([
+  'TRANSFER_INTERNAL',
+  'CALIBRATION',
+  'CALIBRATE_SHARES',
+  'ADJUSTMENT',
+  'DIVIDEND_TAX_ADJUSTMENT'
 ])
 
 const VALID_CURRENCIES = new Set<string>(CURRENCIES)
@@ -333,7 +342,14 @@ export function validateIncomingOperation(
         }
       }
       try {
-        parseStrictMinorUnits(rawVal, currency)
+        const trimmedVal = rawVal.trim()
+        const normalizedVal =
+          SIGNED_AMOUNT_OP_TYPES.has(op.opType) &&
+          (moneyField === 'grossAmount' || moneyField === 'amount') &&
+          trimmedVal.startsWith('-')
+            ? trimmedVal.slice(1)
+            : trimmedVal
+        parseStrictMinorUnits(normalizedVal, currency)
       } catch (err) {
         const code = err instanceof MoneyMathError ? err.code : 'INVALID_PAYLOAD'
         return { status: 'rejected', errorCode: code, detail: `Monetary field ${moneyField} failed strict precision check` }

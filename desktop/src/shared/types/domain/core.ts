@@ -114,6 +114,33 @@ export const THEME_MODES = ['system', 'light', 'dark'] as const
 
 export type ThemeMode = (typeof THEME_MODES)[number]
 
+export const DENSITY_MODES = ['comfortable', 'compact'] as const
+
+export type DensityMode = (typeof DENSITY_MODES)[number]
+
+export const THEME_PALETTES = [
+  'pine-champagne',
+  'ivory-daylight',
+  'mist-slate',
+  'warm-espresso',
+  'berry-plum'
+] as const
+
+export type ThemePalette = (typeof THEME_PALETTES)[number]
+
+export const QUOTE_REFRESH_INTERVAL_SECONDS = [15, 30, 60, 300] as const
+
+export type QuoteRefreshIntervalSec = (typeof QUOTE_REFRESH_INTERVAL_SECONDS)[number]
+
+export const DEFAULT_OVERVIEW_MODULES = [
+  'hero_summary',
+  'today_focus',
+  'holdings_pulse',
+  'allocation_buckets',
+  'calendar_upcoming',
+  'qdii_watch'
+] as const
+
 export const COLOR_CONVENTIONS = ['cn_red_up', 'intl_green_up', 'kr_red_blue'] as const
 
 export type ColorConvention = (typeof COLOR_CONVENTIONS)[number]
@@ -151,6 +178,22 @@ export interface AppSettings {
   activeProfile: ProfileId
   /** Hide window to Windows system tray on close instead of quitting (default false). */
   minimizeToTray?: boolean
+  /** Left navigation rail collapsed state (default false = expanded). */
+  sidebarCollapsed?: boolean
+  /** Visual density preference (default comfortable). */
+  densityMode?: DensityMode
+  /** Visual theme palette (default pine-champagne). */
+  themePalette?: ThemePalette
+  /** Enable QDII/OTC intraday reference estimates (default true; isolated from official NAV). */
+  qdiiEstimateEnabled?: boolean
+  /** Allow online symbol autocomplete under MarketQuotePolicy (default true). */
+  allowOnlineSymbolSearch?: boolean
+  /** Live quote refresh cadence in seconds (15 / 30 / 60 / 300; default 30). */
+  quoteRefreshIntervalSec?: QuoteRefreshIntervalSec
+  /** Ordered overview dashboard module ids for customizable home screen. */
+  overviewModules?: string[]
+  /** Valuation & market calendar timezone (default Asia/Shanghai). */
+  valuationTimezone?: string
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -172,7 +215,15 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   lockOnSystemSleep: true,
   obligationReserveWindowDays: 30,
   activeProfile: 'real',
-  minimizeToTray: false
+  minimizeToTray: false,
+  sidebarCollapsed: false,
+  densityMode: 'comfortable',
+  themePalette: 'pine-champagne',
+  qdiiEstimateEnabled: true,
+  allowOnlineSymbolSearch: true,
+  quoteRefreshIntervalSec: 30,
+  overviewModules: [...DEFAULT_OVERVIEW_MODULES],
+  valuationTimezone: 'Asia/Shanghai'
 }
 
 export const TRAY_ACTION_TYPES = [

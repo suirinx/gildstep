@@ -13,7 +13,7 @@ import {
   type LocalSecretProtector
 } from './DeviceRegistry'
 import type { EpochRotationBundle, KeyManager } from './KeyManager'
-import { MergeEngine } from './MergeEngine'
+import { MergeEngine, type EvaluatedLedgerState } from './MergeEngine'
 import { OperationStore } from './OperationStore'
 import { RecoveryService } from './RecoveryService'
 import type {
@@ -23,6 +23,8 @@ import type {
   SyncConflictRecord,
   SyncCursorRecord,
   SyncRunSummary,
+  SyncOutboxOperationInput,
+  SyncOutboxWriter,
   SyncTransport,
   SyncTransportId,
   TrustedDeviceRecord
@@ -501,6 +503,8 @@ export interface CreateGildstepSyncEngineOptions {
   isLocked?: () => boolean
   nowProvider?: () => Date
   initialMasterKey?: Uint8Array
+  /** Invoked whenever MergeEngine materializes remote operations into Desktop's SQLite ledger tables. */
+  onStateMaterialized?: (state: EvaluatedLedgerState) => void
 }
 
 export interface GildstepSyncEngineBundle {
@@ -513,6 +517,43 @@ export interface GildstepSyncEngineBundle {
   recoveryService: RecoveryService
   keyManager: KeyManager
   identity: LocalDeviceIdentityState
+  outboxWriter: SyncOutboxWriter
+}
+
+/**
+ * Creates the canonical `SyncOutboxWriter` bound to a sync engine bundle so `PortfolioRepository`
+ * can automatically emit Ed25519-signed `ledger_operations` + `GSOP1`-encrypted `sync_outbox`
+ * packets inside every normal Desktop UI write transaction (A20 / P0-17).
+ */
+export function createSyncOutboxWriter(
+  bundle: Pick<
+    GildstepSyncEngineBundle,
+    'operationStore' | 'deviceRegistry' | 'keyManager' | 'identity'
+  >
+): SyncOutboxWriter {
+  return {
+    emitOperation(input: SyncOutboxOperationInput): ImmutableLedgerOperation {
+      return bundle.operationStore.createSignedLocalOperation({
+        ledgerId: bundle.deviceRegistry.getLedgerId(),
+        actorId: bundle.identity.deviceId,
+        actorEpoch: bundle.identity.actorEpoch,
+        ed25519PrivateKeyRaw: bundle.identity.keys.ed25519PrivateKeyRaw,
+        keyManager: bundle.keyManager,
+        opType: input.opType,
+        entityType: input.entityType,
+        entityId: input.entityId,
+        businessDate: input.businessDate,
+        payload: input.payload,
+        batchId: input.batchId ?? null,
+        batchSize: input.batchSize ?? null,
+        batchIndex: input.batchIndex ?? null,
+        baseVersion: input.baseVersion ?? null,
+        intradaySequence: input.intradaySequence ?? null,
+        extraDependencies: input.dependencies,
+        enqueueOutbox: true
+      })
+    }
+  }
 }
 
 /**
@@ -535,7 +576,8 @@ export function createGildstepSyncEngine(
     nowProvider: options.nowProvider
   })
   const mergeEngine = new MergeEngine(options.engine, operationStore, deviceRegistry, {
-    nowProvider: options.nowProvider
+    nowProvider: options.nowProvider,
+    onStateMaterialized: options.onStateMaterialized
   })
   const conflictResolver = new ConflictResolver({
     engine: options.engine,
@@ -568,6 +610,12 @@ export function createGildstepSyncEngine(
     isLocked: options.isLocked,
     nowProvider: options.nowProvider
   })
+  const outboxWriter = createSyncOutboxWriter({
+    operationStore,
+    deviceRegistry,
+    keyManager,
+    identity
+  })
 
   return {
     coordinator,
@@ -578,6 +626,7 @@ export function createGildstepSyncEngine(
     checkpointService,
     recoveryService,
     keyManager,
-    identity
+    identity,
+    outboxWriter
   }
 }

@@ -201,6 +201,29 @@ export interface SyncRunSummary {
   completedAtUtc: string
 }
 
+export interface SyncOutboxOperationInput {
+  businessDate: string
+  opType: string
+  entityType: string
+  entityId: string
+  payload: Record<string, unknown>
+  batchId?: string | null
+  batchSize?: number | null
+  batchIndex?: number | null
+  baseVersion?: string | null
+  intradaySequence?: number | null
+  dependencies?: Record<string, number>
+}
+
+/**
+ * Atomic bridge wired by Desktop's sync runtime into `PortfolioRepository` so every normal
+ * UI mutation automatically appends a signed `ledger_operations` record and encrypted `GSOP1`
+ * `sync_outbox` packet inside the SAME SQLite transaction (A20 / P0-17).
+ */
+export interface SyncOutboxWriter {
+  emitOperation(input: SyncOutboxOperationInput): ImmutableLedgerOperation
+}
+
 export interface IOperationStore {
   appendLocalOperation(op: ImmutableLedgerOperation): void
   getOperationById(operationId: string): ImmutableLedgerOperation | null

@@ -44,9 +44,12 @@ import {
   type LedgerWritePlan
 } from '../../../shared/engine/ledger'
 import { computeAssetPositions, resolveFxRateMicros } from '../../../shared/engine/accounting'
+import { detectOpeningSnapshotOverlap } from '../../../shared/engine/ordering'
+import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import {
   FX_SCALE,
   FX_SCALE_BIGINT,
+  calcGrossMinor,
   mulDivHalfEven,
   toSafeNumber
 } from '../../../shared/engine/money'
@@ -109,6 +112,31 @@ export interface PortfolioTxLedgerDeps {
   syncSplitDeltasForAssets: (assetIds: Iterable<string>) => void
   markSnapshotsDirtyFrom: (fromDate: string) => void
   bumpDbLedgerGeneration: () => number
+  /** Optional A20 / P0-17 atomic sync outbox hooks executed inside the SAME SQLite transaction. */
+  onTradeCommitted?: (ctx: {
+    input: RecordTradeInput
+    plan: LedgerWritePlan
+    sourceAccount: AccountRecord
+    targetAccount: AccountRecord | null
+    asset: AssetRecord | null
+    targetAsset: AssetRecord | null
+  }) => void
+  onSplitApplied?: (ctx: {
+    input: ApplyStockSplitInput
+    result: ApplyStockSplitResponse
+    asset: AssetRecord
+  }) => void
+  onPendingFundConfirmed?: (ctx: {
+    input: ConfirmPendingFundInput
+    plan: LedgerWritePlan
+    pendingEvent: LedgerEventRecord
+    asset: AssetRecord | null
+  }) => void
+  onEventsReversed?: (ctx: {
+    reversedEvents: LedgerEventWithEntries[]
+    reversalPlans: LedgerWritePlan[]
+    note: string | null
+  }) => void
 }
 
 // ---------------------------------------------------------------------------
@@ -804,7 +832,11 @@ export function recordTradeHelper(
             `Asset "${asset.symbol}" uses calibration tracking mode and cannot accept Track A event "${input.eventType}"; use recordCalibration instead`
           )
         }
-        if (POSITION_PRICED_EVENT_TYPES.has(input.eventType) && input.currency !== asset.currency) {
+        if (
+          input.eventType !== 'CALIBRATE_SHARES' &&
+          POSITION_PRICED_EVENT_TYPES.has(input.eventType) &&
+          input.currency !== asset.currency
+        ) {
           throw new DbEngineError(
             'VALIDATION_ERROR',
             `Event currency "${input.currency}" does not match asset "${asset.symbol}" currency "${asset.currency}"`
@@ -963,7 +995,8 @@ export function recordTradeHelper(
         asset &&
         (input.eventType === 'SELL' ||
           input.eventType === 'SPLIT' ||
-          input.eventType === 'TRANSFER_INTERNAL')
+          input.eventType === 'TRANSFER_INTERNAL' ||
+          input.eventType === 'CALIBRATE_SHARES')
       ) {
         const posList = computeAssetPositions(
           [asset],
@@ -1011,6 +1044,214 @@ export function recordTradeHelper(
 
       deps.persistWritePlan(plan)
 
+      // P0-06 Atomic Overlap Calibration: when backfilling a historical trade on or before an opening
+      // snapshot / OPENING_POSITION, atomically reduce or eliminate the overlapping opening balance inside
+      // THIS SAME SQLite transaction so shares are NEVER double-counted (100 + 20 backfill => 100 total!).
+      if (
+        input.calibrateOpeningSnapshot === true &&
+        asset &&
+        (input.eventType === 'BUY' ||
+          input.eventType === 'SELL' ||
+          input.eventType === 'OPENING_POSITION' ||
+          input.eventType === 'LEGACY_MATCHED' ||
+          input.eventType === 'TRANSFER_EXTERNAL')
+      ) {
+        const tradeQty = input.quantityScaled ?? 0
+        const candidateOpType: 'BUY' | 'SELL' | 'OPENING_POSITION' | 'TRANSFER_EXTERNAL' =
+          input.eventType === 'SELL'
+            ? 'SELL'
+            : input.eventType === 'OPENING_POSITION'
+              ? 'OPENING_POSITION'
+              : input.eventType === 'TRANSFER_EXTERNAL'
+                ? 'TRANSFER_EXTERNAL'
+                : 'BUY'
+        const candidateGross =
+          input.grossAmountMinor > 0
+            ? input.grossAmountMinor
+            : input.unitPriceScaled && input.unitPriceScaled > 0 && tradeQty > 0
+              ? calcGrossMinor(tradeQty, input.unitPriceScaled, input.currency)
+              : 0
+        const instrumentKey = normalizeInstrumentIdentity({
+          symbol: asset.symbol,
+          market: asset.market
+        }).identityKey
+        const nowIsoCal = deps.nowProvider().toISOString()
+
+        // 1. Calibrate any overlapping holdings_snapshots row(s)
+        const snapRow = deps.engine.get<{
+          id: string
+          as_of_date: string
+          quantity_scaled: number
+          cost_basis_minor: number | null
+          currency: CurrencyCode
+        }>(
+          `SELECT id, as_of_date, quantity_scaled, cost_basis_minor, currency
+           FROM holdings_snapshots
+           WHERE account_id = ? AND asset_id = ? AND is_opening_snapshot = 1
+             AND as_of_date >= ? AND quantity_scaled > 0
+           ORDER BY as_of_date ASC
+           LIMIT 1`,
+          sourceAccount.id,
+          asset.id,
+          input.eventDate
+        )
+        if (snapRow) {
+          const preview = detectOpeningSnapshotOverlap(
+            {
+              accountId: sourceAccount.id,
+              instrumentKey,
+              asOfDate: snapRow.as_of_date,
+              quantityScaled: snapRow.quantity_scaled,
+              costBasisMinor: snapRow.cost_basis_minor ?? 0,
+              currency: snapRow.currency
+            },
+            {
+              opType: candidateOpType,
+              businessDate: input.eventDate,
+              quantityScaled: tradeQty,
+              grossAmountMinor: candidateGross,
+              feeMinor: input.feeMinor ?? 0,
+              taxMinor: input.taxMinor ?? 0,
+              currency: input.currency
+            }
+          )
+          if (
+            preview.overlapDetected &&
+            preview.calibratedResidualOpeningQtyScaled !== undefined &&
+            preview.calibratedResidualOpeningQtyScaled !== null
+          ) {
+            deps.engine.run(
+              `UPDATE holdings_snapshots
+               SET quantity_scaled = ?, cost_basis_minor = ?, overlap_calibrated = 1, updated_at = ?
+               WHERE id = ?`,
+              preview.calibratedResidualOpeningQtyScaled,
+              preview.calibratedResidualOpeningCostMinor ?? 0,
+              nowIsoCal,
+              snapRow.id
+            )
+          }
+        }
+
+        // 2. Calibrate any overlapping active OPENING_POSITION ledger event for this account+asset
+        const newEventId = plan.events[0]?.id ?? ''
+        const openingRow = deps.engine.get<LedgerEventRow>(
+          `SELECT le.*
+           FROM ledger_events le
+           JOIN position_entries pe ON pe.event_id = le.id
+           WHERE le.event_type = 'OPENING_POSITION'
+             AND le.id != ?
+             AND le.event_date >= ?
+             AND pe.account_id = ?
+             AND pe.asset_id = ?
+             AND pe.quantity_delta_scaled > 0
+             AND le.id NOT IN (
+               SELECT reverses_event_id FROM ledger_events
+               WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
+             )
+           ORDER BY le.event_date ASC, le.seq_in_day ASC, le.id ASC
+           LIMIT 1`,
+          newEventId,
+          input.eventDate,
+          sourceAccount.id,
+          asset.id
+        )
+        if (openingRow) {
+          const openingFull = getEventWithEntriesHelper(deps.engine, openingRow.id)
+          const openingPos = openingFull?.positionEntries[0]
+          if (openingFull && openingPos && openingPos.quantityDeltaScaled > 0) {
+            const origCost =
+              openingPos.costBasisOverrideMinor ??
+              openingPos.grossAmountMinor + openingPos.feeMinor + openingPos.taxMinor
+            const preview = detectOpeningSnapshotOverlap(
+              {
+                accountId: sourceAccount.id,
+                instrumentKey,
+                asOfDate: openingFull.event.eventDate,
+                quantityScaled: openingPos.quantityDeltaScaled,
+                costBasisMinor: origCost,
+                currency: openingPos.currency
+              },
+              {
+                opType: candidateOpType,
+                businessDate: input.eventDate,
+                quantityScaled: tradeQty,
+                grossAmountMinor: candidateGross,
+                feeMinor: input.feeMinor ?? 0,
+                taxMinor: input.taxMinor ?? 0,
+                currency: input.currency
+              }
+            )
+            if (
+              preview.overlapDetected &&
+              preview.calibratedResidualOpeningQtyScaled !== undefined &&
+              preview.calibratedResidualOpeningQtyScaled !== null
+            ) {
+              const revPlan = buildReversalPlan(
+                openingFull.event,
+                {
+                  positionEntries: openingFull.positionEntries,
+                  cashEntries: openingFull.cashEntries,
+                  cashCheckpoints: openingFull.cashCheckpoints,
+                  calibrationEntries: openingFull.calibrationEntries
+                },
+                {
+                  reversalDate: openingFull.event.eventDate,
+                  seqInDay: deps.nextSeqInDay(openingFull.event.eventDate),
+                  note: 'Overlap calibration reversal',
+                  idGenerator: deps.idGenerator,
+                  nowIso: nowIsoCal
+                }
+              )
+              deps.persistWritePlan(revPlan)
+              deps.onEventsReversed?.({
+                reversedEvents: [openingFull],
+                reversalPlans: [revPlan],
+                note: 'Overlap calibration reversal'
+              })
+
+              if (preview.calibratedResidualOpeningQtyScaled > 0) {
+                const residualCost = Math.max(0, preview.calibratedResidualOpeningCostMinor ?? 0)
+                const residualInput: RecordTradeInput = {
+                  eventType: 'OPENING_POSITION',
+                  eventDate: openingFull.event.eventDate,
+                  accountId: sourceAccount.id,
+                  assetId: asset.id,
+                  linkCashAccount: false,
+                  quantityScaled: preview.calibratedResidualOpeningQtyScaled,
+                  grossAmountMinor: residualCost,
+                  costBasisOverrideMinor: residualCost,
+                  currency: openingPos.currency,
+                  txFxRateMicros: openingPos.txFxRateMicros,
+                  note: openingFull.event.note ?? 'Overlap-calibrated opening position'
+                }
+                const residualPlan = buildTradeEventPlan({
+                  input: residualInput,
+                  sourceAccount,
+                  cashAccount: sourceAccount,
+                  targetAccount: null,
+                  asset,
+                  targetAsset: null,
+                  baseCurrency,
+                  seqInDay: deps.nextSeqInDay(openingFull.event.eventDate),
+                  source: 'system',
+                  idGenerator: deps.idGenerator,
+                  nowIso: nowIsoCal
+                })
+                deps.persistWritePlan(residualPlan)
+                deps.onTradeCommitted?.({
+                  input: residualInput,
+                  plan: residualPlan,
+                  sourceAccount,
+                  targetAccount: null,
+                  asset,
+                  targetAsset: null
+                })
+              }
+            }
+          }
+        }
+      }
+
       // Invariant:& R2 #11: Sync any split deltas & run full post-insert chronological replay
       // across ALL affected assets (no asOfDate cap) so backdated edits/splits never leave negative or phantom qty!
       if (plan.positionEntries.length > 0) {
@@ -1026,9 +1267,22 @@ export function recordTradeHelper(
           afterData.quotes,
           afterData.fxRateMap,
           baseCurrency,
-          { accounts: afterData.accounts, cashEntries: afterData.cashEntries }
+          {
+            accounts: afterData.accounts,
+            cashEntries: afterData.cashEntries,
+            allowShortMargin: Boolean(input.allowShortMargin)
+          }
         )
       }
+
+      deps.onTradeCommitted?.({
+        input: { ...input, txFxRateMicros },
+        plan,
+        sourceAccount,
+        targetAccount,
+        asset,
+        targetAsset
+      })
 
       deps.markSnapshotsDirtyFrom(input.eventDate)
       deps.bumpDbLedgerGeneration()
@@ -1195,7 +1449,7 @@ export function applyStockSplitHelper(
         journal: plan.journal
       }
 
-      return {
+      const response: ApplyStockSplitResponse = {
         eventId: eventRecord.id,
         assetId: asset.id,
         eventDate: input.eventDate,
@@ -1207,6 +1461,8 @@ export function applyStockSplitHelper(
         costBasisMinor,
         event: persistedEvent
       }
+      deps.onSplitApplied?.({ input, result: response, asset })
+      return response
     })
   } catch (err) {
     translateEngineError(err)
@@ -1227,6 +1483,8 @@ export function confirmPendingFundHelper(
     | 'loadAllLedgerData'
     | 'markSnapshotsDirtyFrom'
     | 'bumpDbLedgerGeneration'
+    | 'getAssetById'
+    | 'onPendingFundConfirmed'
   >,
   input: ConfirmPendingFundInput
 ): LedgerEventWithEntries {
@@ -1317,6 +1575,15 @@ export function confirmPendingFundHelper(
       }
       deps.markSnapshotsDirtyFrom(input.confirmDate)
       deps.bumpDbLedgerGeneration()
+
+      const pendingMapped = mapEventRow(pendingEvRow)
+      const confirmedAsset = deps.getAssetById(pendingPosRow.asset_id)
+      deps.onPendingFundConfirmed?.({
+        input,
+        plan,
+        pendingEvent: pendingMapped,
+        asset: confirmedAsset
+      })
 
       return {
         event: plan.events[0],
@@ -1508,6 +1775,7 @@ export function reverseEventHelper(
     | 'loadAllLedgerData'
     | 'markSnapshotsDirtyFrom'
     | 'bumpDbLedgerGeneration'
+    | 'onEventsReversed'
   >,
   eventId: string,
   note?: string | null
@@ -1557,9 +1825,11 @@ export function reverseEventHelper(
         }
       }
 
-      // If reversing one leg of an atomic DRIP pair (DIVIDEND + BUY sharing transferPairId),
-      // also reverse the paired leg atomically so cash & shares remain balanced.
+      // If reversing one leg of an atomic DRIP pair (DIVIDEND + BUY sharing transferPairId)
+      // OR either leg of a two-leg atomic TRANSFER_INTERNAL (sharing transfer_pair_id or batch_id),
+      // also reverse the paired leg(s) atomically inside THIS SAME SQLite transaction.
       const eventsToReverse: LedgerEventWithEntries[] = [original]
+      const seenReverseIds = new Set<string>([original.event.id])
       if (
         original.event.transferPairId &&
         (original.event.eventType === 'DIVIDEND' || original.event.eventType === 'BUY')
@@ -1571,6 +1841,7 @@ export function reverseEventHelper(
           original.event.id
         )
         for (const sibRow of siblingRows) {
+          if (seenReverseIds.has(sibRow.id)) continue
           const sibRev = deps.engine.get<{ id: string }>(
             `SELECT id FROM ledger_events
              WHERE event_type = 'REVERSAL' AND reverses_event_id = ?`,
@@ -1578,13 +1849,60 @@ export function reverseEventHelper(
           )
           if (!sibRev) {
             const sibFull = getEventWithEntriesHelper(deps.engine, sibRow.id)
-            if (sibFull) eventsToReverse.push(sibFull)
+            if (sibFull) {
+              eventsToReverse.push(sibFull)
+              seenReverseIds.add(sibRow.id)
+            }
+          }
+        }
+      } else if (original.event.eventType === 'TRANSFER_INTERNAL') {
+        const origBatchRow = deps.engine.get<{ batch_id: string | null }>(
+          'SELECT batch_id FROM ledger_events WHERE id = ?',
+          original.event.id
+        )
+        const pairKey = original.event.transferPairId
+        const batchKey = origBatchRow?.batch_id ?? null
+        const siblingRows: LedgerEventRow[] = []
+        if (pairKey) {
+          siblingRows.push(
+            ...deps.engine.all<LedgerEventRow>(
+              `SELECT * FROM ledger_events
+               WHERE transfer_pair_id = ? AND id != ? AND event_type = 'TRANSFER_INTERNAL'`,
+              pairKey,
+              original.event.id
+            )
+          )
+        }
+        if (batchKey) {
+          siblingRows.push(
+            ...deps.engine.all<LedgerEventRow>(
+              `SELECT * FROM ledger_events
+               WHERE batch_id = ? AND id != ? AND event_type = 'TRANSFER_INTERNAL'`,
+              batchKey,
+              original.event.id
+            )
+          )
+        }
+        for (const sibRow of siblingRows) {
+          if (seenReverseIds.has(sibRow.id)) continue
+          const sibRev = deps.engine.get<{ id: string }>(
+            `SELECT id FROM ledger_events
+             WHERE event_type = 'REVERSAL' AND reverses_event_id = ?`,
+            sibRow.id
+          )
+          if (!sibRev) {
+            const sibFull = getEventWithEntriesHelper(deps.engine, sibRow.id)
+            if (sibFull) {
+              eventsToReverse.push(sibFull)
+              seenReverseIds.add(sibRow.id)
+            }
           }
         }
       }
 
       const nowIso = deps.nowProvider().toISOString()
       const allAffectedAssetIds = new Set<string>()
+      const reversalPlans: LedgerWritePlan[] = []
       let primaryPlan: LedgerWritePlan | null = null
 
       for (const targetEv of eventsToReverse) {
@@ -1606,6 +1924,7 @@ export function reverseEventHelper(
           }
         )
         deps.persistWritePlan(plan)
+        reversalPlans.push(plan)
         if (!primaryPlan) primaryPlan = plan
         for (const p of targetEv.positionEntries) {
           allAffectedAssetIds.add(p.assetId)
@@ -1630,6 +1949,12 @@ export function reverseEventHelper(
         )
       }
 
+      deps.onEventsReversed?.({
+        reversedEvents: eventsToReverse,
+        reversalPlans,
+        note: note ?? null
+      })
+
       deps.markSnapshotsDirtyFrom(original.event.eventDate)
       deps.bumpDbLedgerGeneration()
 
@@ -1642,6 +1967,30 @@ export function reverseEventHelper(
         calibrationEntries: plan.calibrationEntries,
         journal: null
       }
+    })
+  } catch (err) {
+    translateEngineError(err)
+  }
+}
+
+/**
+ * Atomic transaction edit via Reverse + Replace inside ONE single SQLite transaction (A08 / P0-06).
+ * If the replacement fails validation or oversell guard, the reversal rolls back automatically.
+ */
+export function editTradeEventHelper(
+  deps: PortfolioTxLedgerDeps,
+  eventId: string,
+  replacementInput: RecordTradeInput,
+  note?: string | null
+): {
+  reversal: LedgerEventWithEntries
+  replacement: LedgerEventWithEntries
+} {
+  try {
+    return runAtomicWrite(deps.engine, deps.writeGate, () => {
+      const reversal = reverseEventHelper(deps, eventId, note ?? 'Edited transaction')
+      const replacement = recordTradeHelper(deps, replacementInput)
+      return { reversal, replacement }
     })
   } catch (err) {
     translateEngineError(err)

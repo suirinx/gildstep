@@ -340,6 +340,21 @@ export interface AnnualAttributionReport {
   missingFxCurrencies?: string[]
   /** Asset symbols or IDs missing valid historical/period prices */
   missingPriceSymbols?: string[]
+  /** Explicit valuation completeness metrics (A17 / P0-14: zero phantom loss on missing quotes/FX) */
+  valuedHoldingCount: number
+  totalHoldingCount: number
+  hasMissingPrices: boolean
+  hasMissingFx: boolean
+  /** Ending valued holdings + cash total in baseCurrency minor units (excludes unvalued holdings) */
+  valuedEndingMarketValueBaseMinor: number
+  /** Known acquisition cost basis of holdings awaiting quotes/FX in baseCurrency minor units */
+  unvaluedCostBasisBaseMinor: number
+  /** Deterministic ending market value in baseCurrency minor units, or null when valuation is incomplete */
+  endingMarketValueBase: number | null
+  /** Deterministic total return in baseCurrency minor units, or null when valuation is incomplete */
+  totalReturnBase: number | null
+  /** Deterministic period return ratio (e.g. 0.125 for +12.5%), or null when valuation is incomplete */
+  returnPct: number | null
   /** Informational US dividend withholding rate in bps used for untaxed US dividend estimation */
   usDividendWithholdingRateBps: number
   /** Informational estimated US withholding tax in baseCurrency minor units (positive magnitude, non-ledger) */
@@ -1569,15 +1584,28 @@ export function computeAnnualAttributionPure(
     return bucket
   }
 
+  const unvaluedHoldingKeys = new Set<string>()
   for (const h of resolvedStartHoldings) {
-    if (h.isCash || h.missingPrice || h.missingFx) continue
+    if (h.isCash) continue
+    if (h.missingPrice || h.missingFx) {
+      unvaluedHoldingKeys.add(h.key)
+      continue
+    }
     const b = ensurePriceBucket(h.key, h.currency)
     b.startLocalMinor += h.localMinor
     if (h.fxRate !== null) b.startFxRate = h.fxRate
   }
 
+  let totalHoldingCount = 0
+  let valuedHoldingCount = 0
   for (const h of resolvedEndHoldings) {
-    if (h.isCash || h.missingPrice || h.missingFx) continue
+    if (h.isCash) continue
+    totalHoldingCount += 1
+    if (h.missingPrice || h.missingFx) {
+      unvaluedHoldingKeys.add(h.key)
+      continue
+    }
+    valuedHoldingCount += 1
     const b = ensurePriceBucket(h.key, h.currency)
     b.endLocalMinor += h.localMinor
     if (h.fxRate !== null) b.endFxRate = h.fxRate
@@ -1592,6 +1620,7 @@ export function computeAnnualAttributionPure(
     ? periodTxs.filter((tx) => isDateInFlowWindow(tx.date))
     : periodTxs
 
+  let unvaluedCostBasisBaseMinor = 0
   for (const tx of attributionTxs) {
     if (
       tx.type !== 'BUY' &&
@@ -1603,8 +1632,21 @@ export function computeAnnualAttributionPure(
     }
     if (!tx.canonicalSymbol) continue
     const key = buildHoldingMatchKey(tx.marketGroup, tx.canonicalSymbol, tx.currency, false, tx.assetId)
-    const b = ensurePriceBucket(key, tx.currency)
     const absLocal = Math.abs(tx.grossLocalMinor)
+    // A17 / P0-14: NEVER deduct acquisition cost of an unvalued holding against a 0 ending MV
+    // (which would otherwise fabricate a -100% phantom loss equal to purchase cost!).
+    if (unvaluedHoldingKeys.has(key)) {
+      const fxForCost =
+        tx.currency === baseCurrency
+          ? 1
+          : (tx.fxRate && tx.fxRate > 0 ? tx.fxRate : midpointFx(tx.currency))
+      if (fxForCost !== null && fxForCost > 0) {
+        const costBase = convertLocalToBaseMinor(absLocal, tx.currency, baseCurrency, fxForCost)
+        unvaluedCostBasisBaseMinor += tx.type === 'SELL' ? -costBase : costBase
+      }
+      continue
+    }
+    const b = ensurePriceBucket(key, tx.currency)
     if (tx.type === 'SELL') {
       b.netLocalTradeCostMinor -= absLocal
     } else {
@@ -1871,16 +1913,26 @@ export function computeAnnualAttributionPure(
   }
 
   // -------------------------------------------------------------------------
-  // Honest Reconciliation Waterfall Identity
+  // Honest Reconciliation Waterfall Identity (A17 / P0-14 phantom-loss elimination)
   // -------------------------------------------------------------------------
-  const totalGainMinor = cleanZero(endNetWorthMinor - startNetWorthMinor - netExternalFlowMinor)
-  const reconciliationResidualMinor = cleanZero(
-    totalGainMinor -
-      (marketPriceContributionMinor +
-        fxCurrencyContributionMinor +
-        dividendInterestMinor +
-        feesAndWithholdingTaxMinor)
+  const hasMissingPrices = missingPriceSymbols.length > 0
+  const hasMissingFx = missingFxCurrencies.length > 0
+  const attributedSubtotalMinor = cleanZero(
+    marketPriceContributionMinor +
+      fxCurrencyContributionMinor +
+      dividendInterestMinor +
+      feesAndWithholdingTaxMinor
   )
+  // When unvalued holdings drop out of endNetWorthMinor while their purchase cost was spent,
+  // do NOT fabricate a phantom loss equal to `-purchaseCost` on totalGainMinor!
+  const totalGainMinor =
+    valuationIncomplete && unvaluedHoldingKeys.size > 0
+      ? attributedSubtotalMinor
+      : cleanZero(endNetWorthMinor - startNetWorthMinor - netExternalFlowMinor)
+  const reconciliationResidualMinor = cleanZero(totalGainMinor - attributedSubtotalMinor)
+  const endingMarketValueBase = valuationIncomplete ? null : endNetWorthMinor
+  const totalReturnBase = valuationIncomplete ? null : totalGainMinor
+  const returnPct = valuationIncomplete || twrBps === null ? null : twrBps / 10_000
   const arithmeticBalanced =
     marketPriceContributionMinor +
       fxCurrencyContributionMinor +
@@ -2183,6 +2235,15 @@ export function computeAnnualAttributionPure(
     reconcilesExactly,
     arithmeticBalanced,
     economicallyExplained,
+    valuedHoldingCount,
+    totalHoldingCount,
+    hasMissingPrices,
+    hasMissingFx,
+    valuedEndingMarketValueBaseMinor: endNetWorthMinor,
+    unvaluedCostBasisBaseMinor: cleanZero(Math.max(0, unvaluedCostBasisBaseMinor)),
+    endingMarketValueBase,
+    totalReturnBase,
+    returnPct,
     valuationIncomplete,
     incompleteReasons,
     missingFxCurrencies,

@@ -257,4 +257,85 @@ describe('Round 3 Main Services — Single Quote (+ Live FX) & Free Public K-Lin
     expect(requestedUrls.some((u) => u.includes('push2his.eastmoney.com'))).toBe(true)
     expect(requestedUrls.some((u) => u.includes('finance.yahoo.com'))).toBe(true)
   })
+
+  it('4. Yahoo parser ignores range-start chartPreviousClose (6mo/1y ago) and avoids mixing prior-day Open with today High/Low', () => {
+    // Case A: Same-day bar present — prevClose MUST be bars[last-1].close (1525.00), NOT range-start chartPreviousClose (1255.67)!
+    const sameDay = parseYahooPublicKlineResponse(
+      {
+        chart: {
+          result: [
+            {
+              meta: {
+                symbol: '600519.SS',
+                currency: 'CNY',
+                gmtoffset: 28800,
+                regularMarketPrice: 1514.02,
+                chartPreviousClose: 1255.67,
+                regularMarketDayHigh: 1528.85,
+                regularMarketDayLow: 1503.88,
+                regularMarketTime: 1797404400
+              },
+              timestamp: [1797318000, 1797404400],
+              indicators: {
+                quote: [
+                  {
+                    open: [1520.0, 1521.11],
+                    high: [1530.0, 1528.85],
+                    low: [1518.0, 1503.88],
+                    close: [1525.0, 1514.02],
+                    volume: [25000, 28200]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      '1d',
+      120
+    )
+    expect(sameDay.quoteSummary.prevCloseScaled).toBe(toScaledPrice('1525.00'))
+    expect(sameDay.quoteSummary.changePct).toBeCloseTo(-0.72, 1)
+    expect(sameDay.quoteSummary.openScaled).toBe(toScaledPrice('1521.11'))
+
+    // Case B: Live intraday quote on a newer trading day than last daily bar, with regularMarketOpen missing:
+    // prevClose MUST be bars[last].close (123.62), NOT 1y-ago chartPreviousClose (176.29), and Open MUST NOT exceed High!
+    const newerSession = parseYahooPublicKlineResponse(
+      {
+        chart: {
+          result: [
+            {
+              meta: {
+                symbol: 'NVDA',
+                currency: 'USD',
+                gmtoffset: -18000,
+                regularMarketPrice: 119.22,
+                chartPreviousClose: 176.29,
+                regularMarketDayHigh: 123.57,
+                regularMarketDayLow: 119.11,
+                regularMarketTime: 1797436800
+              },
+              timestamp: [1797177600, 1797264000],
+              indicators: {
+                quote: [
+                  {
+                    open: [128.0, 127.31],
+                    high: [130.0, 129.67],
+                    low: [125.0, 123.54],
+                    close: [126.5, 123.62],
+                    volume: [200_000_000, 213_260_000]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      },
+      '1d',
+      120
+    )
+    expect(newerSession.quoteSummary.prevCloseScaled).toBe(toScaledPrice('123.62'))
+    expect(newerSession.quoteSummary.changePct).toBeCloseTo(-3.56, 1)
+    expect(newerSession.quoteSummary.openScaled).toBeNull()
+  })
 })

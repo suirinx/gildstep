@@ -389,7 +389,10 @@ function buildQuoteSummaryFromBars(
 
   const lastPrice = overrides?.lastPrice ?? lastBar?.close ?? null
   const prevClose = overrides?.prevClose ?? prevBar?.close ?? lastBar?.open ?? null
-  const open = overrides?.open ?? lastBar?.open ?? null
+  const open =
+    overrides && Object.prototype.hasOwnProperty.call(overrides, 'open')
+      ? (overrides.open ?? null)
+      : (lastBar?.open ?? null)
   const high = overrides?.high ?? lastBar?.high ?? null
   const low = overrides?.low ?? lastBar?.low ?? null
   const volume = overrides?.volume ?? lastBar?.volume ?? null
@@ -624,16 +627,74 @@ export function parseYahooPublicKlineResponse(
     typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime) && meta.regularMarketTime > 0
       ? new Date(meta.regularMarketTime * 1000).toISOString()
       : null
+  const metaMarketDate =
+    typeof meta.regularMarketTime === 'number' && Number.isFinite(meta.regularMarketTime) && meta.regularMarketTime > 0
+      ? formatEpochToDateLabel(meta.regularMarketTime, gmtOffset, false).dateLabel
+      : null
+
+  const lastBar = trimmed.length > 0 ? trimmed[trimmed.length - 1] : null
+  const metaLastPrice = safePositiveNumber(meta.regularMarketPrice)
+  const metaDayHigh = safePositiveNumber(meta.regularMarketDayHigh)
+  const metaDayLow = safePositiveNumber(meta.regularMarketDayLow)
+  const metaDayOpen = safePositiveNumber(meta.regularMarketOpen)
+  const isMetaNewerSession = Boolean(
+    !isIntraday &&
+      metaMarketDate &&
+      lastBar &&
+      metaMarketDate > lastBar.dateLabel &&
+      metaLastPrice !== null &&
+      Math.abs(metaLastPrice - lastBar.close) > 1e-6
+  )
+
+  // Note: Yahoo `meta.chartPreviousClose` is the close BEFORE the first bar of the requested range
+  // (e.g., 6 months or 1 year ago for daily charts), NOT yesterday's close! Only use explicit
+  // `meta.previousClose` or derive the prior session's close from `trimmed` bars.
+  const explicitPrevClose = safePositiveNumber(meta.previousClose)
+  let derivedPrevClose: number | null = explicitPrevClose
+  if (derivedPrevClose === null) {
+    if (isIntraday && lastBar) {
+      const lastDayPrefix = lastBar.dateLabel.slice(0, 5)
+      for (let i = trimmed.length - 2; i >= 0; i -= 1) {
+        if (trimmed[i].dateLabel.slice(0, 5) !== lastDayPrefix) {
+          derivedPrevClose = trimmed[i].close
+          break
+        }
+      }
+      if (derivedPrevClose === null) {
+        derivedPrevClose = safePositiveNumber(meta.chartPreviousClose)
+      }
+    } else if (interval === '1d') {
+      if (isMetaNewerSession && lastBar) {
+        derivedPrevClose = lastBar.close
+      } else if (trimmed.length >= 2) {
+        derivedPrevClose = trimmed[trimmed.length - 2].close
+      } else {
+        derivedPrevClose = safePositiveNumber(meta.chartPreviousClose)
+      }
+    } else if (trimmed.length >= 2) {
+      derivedPrevClose = trimmed[trimmed.length - 2].close
+    } else {
+      derivedPrevClose = safePositiveNumber(meta.chartPreviousClose)
+    }
+  }
+
+  // Never mix yesterday's bar Open with today's live DayHigh/DayLow (prevents impossible Open > High)
+  let resolvedOpen: number | null = metaDayOpen
+  if (resolvedOpen === null && lastBar && !isMetaNewerSession) {
+    const withinMetaRange =
+      (metaDayHigh === null || lastBar.open <= metaDayHigh + 1e-6) &&
+      (metaDayLow === null || lastBar.open >= metaDayLow - 1e-6)
+    if (withinMetaRange) {
+      resolvedOpen = lastBar.open
+    }
+  }
 
   const quoteSummary = buildQuoteSummaryFromBars(trimmed, {
-    lastPrice: safePositiveNumber(meta.regularMarketPrice),
-    prevClose:
-      safePositiveNumber(meta.previousClose) ??
-      safePositiveNumber(meta.chartPreviousClose) ??
-      (trimmed.length > 1 ? trimmed[trimmed.length - 2].close : null),
-    open: safePositiveNumber(meta.regularMarketOpen),
-    high: safePositiveNumber(meta.regularMarketDayHigh),
-    low: safePositiveNumber(meta.regularMarketDayLow),
+    lastPrice: metaLastPrice,
+    prevClose: derivedPrevClose,
+    open: resolvedOpen,
+    high: metaDayHigh,
+    low: metaDayLow,
     volume: safeNonNegativeNumber(meta.regularMarketVolume),
     week52High: safePositiveNumber(meta.fiftyTwoWeekHigh),
     week52Low: safePositiveNumber(meta.fiftyTwoWeekLow),

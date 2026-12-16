@@ -475,6 +475,107 @@ class TradeAutoCalcAndPublicKlineTest {
         assertEquals(PublicChartInterval.W1, holdingsVm.uiState.value.selectedDetail!!.chartSnapshot!!.interval)
     }
 
+    @Test
+    fun yahooChartParserIgnoresRangeStartChartPreviousCloseAndStalePriorDayOpen() {
+        val svc = PublicMarketChartService(
+            eastMoneyHisBaseUrl = server.url("/").toString(),
+            eastMoneyFundApiBaseUrl = server.url("/").toString(),
+            yahooBaseUrl = server.url("/").toString(),
+            validationOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+        )
+        // Case A: 600519 daily chart where chartPreviousClose=1255.67 is 6 months ago, prior bar close=1525.00
+        val sameDayBody = """
+            {
+              "chart": {
+                "result": [
+                  {
+                    "meta": {
+                      "currency": "CNY",
+                      "symbol": "600519.SS",
+                      "exchangeTimezoneName": "Asia/Shanghai",
+                      "regularMarketPrice": 1514.02,
+                      "chartPreviousClose": 1255.67,
+                      "regularMarketDayHigh": 1528.85,
+                      "regularMarketDayLow": 1503.88,
+                      "regularMarketTime": 1797404400
+                    },
+                    "timestamp": [1797318000, 1797404400],
+                    "indicators": {
+                      "quote": [
+                        {
+                          "open": [1520.0, 1521.11],
+                          "high": [1530.0, 1528.85],
+                          "low": [1518.0, 1503.88],
+                          "close": [1525.0, 1514.02],
+                          "volume": [25000, 28200]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val sameDay = svc.parseYahooKlineJson(
+            body = sameDayBody,
+            symbol = "600519",
+            yahooSymbol = "600519.SS",
+            market = "CN_A",
+            fallbackCurrency = "CNY",
+            fallbackDisplayName = "贵州茅台",
+            interval = PublicChartInterval.D1,
+        )!!
+        assertEquals(1525_000_000L, sameDay.prevCloseScaled)
+        assertEquals(-72, sameDay.changeBps)
+        assertEquals(1521_110_000L, sameDay.openScaled)
+
+        // Case B: NVDA newer live session than last bar, chartPreviousClose=212.45 (6mo ago), regularMarketOpen missing
+        val newerSessionBody = """
+            {
+              "chart": {
+                "result": [
+                  {
+                    "meta": {
+                      "currency": "USD",
+                      "symbol": "NVDA",
+                      "exchangeTimezoneName": "America/New_York",
+                      "regularMarketPrice": 119.22,
+                      "chartPreviousClose": 212.45,
+                      "regularMarketDayHigh": 123.57,
+                      "regularMarketDayLow": 119.11,
+                      "regularMarketTime": 1797436800
+                    },
+                    "timestamp": [1797177600, 1797264000],
+                    "indicators": {
+                      "quote": [
+                        {
+                          "open": [128.0, 127.31],
+                          "high": [130.0, 129.67],
+                          "low": [125.0, 123.54],
+                          "close": [126.5, 123.62],
+                          "volume": [200000000, 213260000]
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+        val newer = svc.parseYahooKlineJson(
+            body = newerSessionBody,
+            symbol = "NVDA",
+            yahooSymbol = "NVDA",
+            market = "US",
+            fallbackCurrency = "USD",
+            fallbackDisplayName = "NVIDIA Corp.",
+            interval = PublicChartInterval.D1,
+        )!!
+        assertEquals(123_620_000L, newer.prevCloseScaled)
+        assertEquals(-356, newer.changeBps)
+        assertNull(newer.openScaled)
+    }
+
     companion object {
         private const val YAHOO_NVDA_JSON = """
             {

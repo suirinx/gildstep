@@ -338,14 +338,14 @@ class PublicMarketChartService(
         val url = "${eastMoneyHisBaseUrl.trimEnd('/')}/api/qt/stock/kline/get" +
             "?secid=${URLEncoder.encode(secid, "UTF-8")}" +
             "&klt=${interval.eastMoneyKlt}" +
-            "&fqt=1&lmt=120" +
+            "&fqt=1&beg=0&end=20500101&lmt=120" +
             "&fields1=f1,f2,f3,f4,f5,f6" +
             "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
         NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
 
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
             .header("Referer", "https://quote.eastmoney.com/")
             .get()
             .build()
@@ -570,17 +570,40 @@ class PublicMarketChartService(
         val metaLast = meta["regularMarketPrice"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-        val lastPriceScaled = metaLast ?: bars.lastOrNull()?.close ?: return null
+        val lastBar = bars.lastOrNull()
+        val lastPriceScaled = metaLast ?: lastBar?.close ?: return null
 
-        val metaPrev = (meta["previousClose"]?.jsonPrimitive?.doubleOrNull
-            ?: meta["chartPreviousClose"]?.jsonPrimitive?.doubleOrNull)
+        val metaMarketDate = meta["regularMarketTime"]?.jsonPrimitive?.longOrNull
+            ?.takeIf { it > 0L }
+            ?.let { Instant.ofEpochSecond(it).atZone(zone).format(DateTimeFormatter.ISO_LOCAL_DATE) }
+        val isMetaNewerSession = !interval.isIntraday &&
+            metaMarketDate != null &&
+            lastBar != null &&
+            metaMarketDate > lastBar.dateLabel &&
+            metaLast != null &&
+            metaLast != lastBar.close
+
+        // Yahoo `chartPreviousClose` is the close BEFORE the start of the requested range (6mo/1y/5y ago),
+        // NOT yesterday's close! Prefer explicit `previousClose` or derive prior session close from `bars`.
+        val explicitMetaPrev = meta["previousClose"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-        val prevCloseScaled = when {
-            interval == PublicChartInterval.D1 && bars.size >= 2 -> metaPrev ?: bars[bars.lastIndex - 1].close
-            metaPrev != null -> metaPrev
+        val rangeStartPrev = meta["chartPreviousClose"]?.jsonPrimitive?.doubleOrNull
+            ?.takeIf { it.isFinite() && it > 0.0 }
+            ?.let { doubleToPriceScaled(it) }
+        val prevCloseScaled = explicitMetaPrev ?: when {
+            interval.isIntraday && lastBar != null -> {
+                val lastDayPrefix = lastBar.dateLabel.take(5)
+                bars.dropLast(1).lastOrNull { it.dateLabel.take(5) != lastDayPrefix }?.close
+                    ?: rangeStartPrev
+            }
+            interval == PublicChartInterval.D1 -> when {
+                isMetaNewerSession -> lastBar!!.close
+                bars.size >= 2 -> bars[bars.lastIndex - 1].close
+                else -> rangeStartPrev
+            }
             bars.size >= 2 -> bars[bars.lastIndex - 1].close
-            else -> bars.lastOrNull()?.open
+            else -> rangeStartPrev ?: lastBar?.open
         }
         val changeBps = if (prevCloseScaled != null && prevCloseScaled > 0L) {
             MoneyMath.mulDivHalfEven(
@@ -592,20 +615,28 @@ class PublicMarketChartService(
             null
         }
 
-        val openScaled = meta["regularMarketOpen"]?.jsonPrimitive?.doubleOrNull
+        val metaOpen = meta["regularMarketOpen"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-            ?: bars.lastOrNull()?.open
-        val highScaled = meta["regularMarketDayHigh"]?.jsonPrimitive?.doubleOrNull
+        val metaHigh = meta["regularMarketDayHigh"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-            ?: bars.lastOrNull()?.high
-        val lowScaled = meta["regularMarketDayLow"]?.jsonPrimitive?.doubleOrNull
+        val metaLow = meta["regularMarketDayLow"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-            ?: bars.lastOrNull()?.low
+        // Never borrow yesterday's bar Open when displaying today's live DayHigh/DayLow
+        val openScaled = metaOpen ?: if (!isMetaNewerSession && lastBar != null &&
+            (metaHigh == null || lastBar.open <= metaHigh) &&
+            (metaLow == null || lastBar.open >= metaLow)
+        ) {
+            lastBar.open
+        } else {
+            null
+        }
+        val highScaled = metaHigh ?: lastBar?.high
+        val lowScaled = metaLow ?: lastBar?.low
         val volume = meta["regularMarketVolume"]?.jsonPrimitive?.longOrNull
-            ?: bars.lastOrNull()?.volume
+            ?: lastBar?.volume
         val week52High = meta["fiftyTwoWeekHigh"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }

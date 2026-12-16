@@ -260,6 +260,18 @@ private fun GildstepAdaptiveWidgetContent(
                 ),
                 maxLines = 1,
             )
+            val mktLine = status.marketSummaryText?.takeIf { it.isNotBlank() }
+            if (mktLine != null) {
+                Spacer(modifier = GlanceModifier.height(3.dp))
+                Text(
+                    text = mktLine,
+                    style = TextStyle(
+                        color = ColorProvider(inkMuted),
+                        fontSize = 11.sp,
+                    ),
+                    maxLines = 1,
+                )
+            }
         }
 
         if (isTall) {

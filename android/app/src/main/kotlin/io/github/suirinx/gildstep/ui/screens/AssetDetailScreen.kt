@@ -54,6 +54,7 @@ import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
+import io.github.suirinx.gildstep.market.FundMultiQuarterEvolution
 import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
 import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
@@ -95,6 +96,7 @@ fun AssetDetailScreen(
     persistedDeviations: List<PersistedValuationDeviation> = emptyList(),
     upcomingCalendarEvents: List<MatchedCalendarEvent> = emptyList(),
     fundSipPlan: DcaPlanRecord? = null,
+    fundEvolution: FundMultiQuarterEvolution? = null,
     onOpenOfficialReturns: () -> Unit = {},
     onOpenCompareFunds: (String) -> Unit = {},
     onToggleQuotaWatch: (String) -> Unit = {},
@@ -301,6 +303,7 @@ fun AssetDetailScreen(
                         persistedDeviations = persistedDeviations,
                         upcomingCalendarEvents = upcomingCalendarEvents,
                         fundSipPlan = fundSipPlan,
+                        fundEvolution = fundEvolution,
                         onOpenOfficialReturns = onOpenOfficialReturns,
                         onOpenCompareFunds = onOpenCompareFunds,
                         onToggleQuotaWatch = onToggleQuotaWatch,

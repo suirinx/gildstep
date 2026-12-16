@@ -56,6 +56,7 @@ import io.github.suirinx.gildstep.domain.analytics.MatchedCalendarEvent
 import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.market.FundMultiQuarterEvolution
 import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
@@ -82,6 +83,7 @@ fun FundDetailExtendedSections(
     persistedDeviations: List<PersistedValuationDeviation>,
     upcomingCalendarEvents: List<MatchedCalendarEvent>,
     fundSipPlan: DcaPlanRecord?,
+    fundEvolution: FundMultiQuarterEvolution? = null,
     onOpenOfficialReturns: () -> Unit,
     onOpenCompareFunds: (String) -> Unit,
     onToggleQuotaWatch: (String) -> Unit,
@@ -310,16 +312,37 @@ fun FundDetailExtendedSections(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
 
-                if (holdingsTab == "full" && disclosure.positions.size <= 10) {
-                    Text(
-                        text = if (isZh) {
-                            "当前仅获取到最近季报前 ${disclosure.positions.size} 大重仓披露；半年报/年报发布后可在此查看完整股票明细。"
-                        } else {
-                            "Showing latest quarterly top ${disclosure.positions.size} holdings; full stock schedules appear once semi-annual/annual filings are published."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkMuted,
-                    )
+                if (holdingsTab == "full") {
+                    val fullList = fundEvolution?.fullHoldingsPositions.orEmpty()
+                    if (fullList.isNotEmpty()) {
+                        Text(
+                            text = if (isZh) {
+                                "完整披露（${fundEvolution?.fullHoldingsPeriod.orEmpty()} · 共 ${fullList.size} 只成分股，展示前 20）"
+                            } else {
+                                "Full Filing (${fundEvolution?.fullHoldingsPeriod.orEmpty()} · ${fullList.size} holdings, top 20 shown)"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.sageAccent,
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        fullList.take(20).forEachIndexed { idx, p ->
+                            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 4.dp))
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("${p.name} (${p.symbol})", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                                Text("${"%.2f".format(p.weightBps / 100.0)}%", style = GildstepType.tabularLabel, color = colors.accent)
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = if (isZh) {
+                                "当前仅获取到最近季报前 ${disclosure.positions.size} 大重仓披露；半年报/年报发布后可在此查看完整股票明细。"
+                            } else {
+                                "Showing latest quarterly top ${disclosure.positions.size} holdings; full stock schedules appear once semi-annual/annual filings publish."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    }
                     Spacer(modifier = Modifier.height(6.dp))
                 }
 
@@ -465,7 +488,15 @@ fun FundDetailExtendedSections(
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
                         )
-                        if (priorDisclosure != null) {
+                        if (fundEvolution != null && fundEvolution.quarters.size > 1) {
+                            fundEvolution.quarters.forEach { q ->
+                                Text(
+                                    text = "${q.reportPeriod} · ${if (isZh) "前十合计" else "Top-10"} ${"%.1f".format(q.coverageBps / 100.0)}% (${q.positions.take(3).joinToString(" / ") { it.symbol }})",
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        } else if (priorDisclosure != null) {
                             Text(
                                 text = if (isZh) {
                                     "上期对比报告期：${priorDisclosure.reportPeriod}（前十大合计 ${"%.1f".format(priorDisclosure.coverageBps / 100.0)}%）"

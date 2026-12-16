@@ -36,6 +36,8 @@ data class WidgetSafeStatus(
     val displayReturnText: String? = null,
     val displayTodayDirection: Int = 0, // >0 up, <0 down, 0 flat
     val localeTag: String = "zh-CN",
+    // Public market index summary (non-personal, safe to display even when amounts are masked!)
+    val marketSummaryText: String? = null,
 )
 
 object WidgetSnapshotStore {

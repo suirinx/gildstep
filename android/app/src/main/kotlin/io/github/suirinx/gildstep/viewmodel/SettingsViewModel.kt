@@ -187,6 +187,7 @@ class SettingsViewModel(
     fun setPersistentTickerNotification(enabled: Boolean) {
         viewModelScope.launch {
             container.preferencesRepo.update { it.copy(persistentTickerNotification = enabled) }
+            container.refreshSafeWidgetStatusSuspending()
         }
     }
 

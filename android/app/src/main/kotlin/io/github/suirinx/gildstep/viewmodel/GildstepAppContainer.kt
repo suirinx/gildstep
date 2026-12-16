@@ -21,10 +21,12 @@ import io.github.suirinx.gildstep.domain.importer.OcrEngine
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
+import io.github.suirinx.gildstep.market.DisclosureDirectoryService
 import io.github.suirinx.gildstep.market.MarketNewsflashService
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinator
 import io.github.suirinx.gildstep.market.MarketQuoteService
 import io.github.suirinx.gildstep.market.MarketRadarService
+import io.github.suirinx.gildstep.market.PredictionMarketService
 import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.PublicKlineBar
 import io.github.suirinx.gildstep.market.PublicMarketChartService
@@ -32,10 +34,13 @@ import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.market.QuoteBatchRefreshReport
 import io.github.suirinx.gildstep.market.QdiiQuotaAndDisclosureFetcher
 import io.github.suirinx.gildstep.market.RealtimeTranslationService
+import io.github.suirinx.gildstep.market.Round5MarketFeedService
+import io.github.suirinx.gildstep.market.SocialSentimentService
 import io.github.suirinx.gildstep.market.SymbolSearchService
 import io.github.suirinx.gildstep.market.models.UnifiedQuote
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.VaultStateMode
+import io.github.suirinx.gildstep.notifications.LiveValuationNotificationManager
 import io.github.suirinx.gildstep.security.DeviceLockManager
 import io.github.suirinx.gildstep.security.KeystoreResult
 import io.github.suirinx.gildstep.security.KeystoreVaultKeyWrapper
@@ -214,6 +219,34 @@ class GildstepAppContainer(
 
     val marketNewsflashService: MarketNewsflashService by lazy {
         MarketNewsflashService()
+    }
+
+    val predictionMarketService: PredictionMarketService by lazy {
+        PredictionMarketService()
+    }
+
+    val socialSentimentService: SocialSentimentService by lazy {
+        SocialSentimentService(appContext = appContext, secretCipher = secretCipher)
+    }
+
+    val disclosureDirectoryService: DisclosureDirectoryService by lazy {
+        DisclosureDirectoryService()
+    }
+
+    val round5MarketFeedService: Round5MarketFeedService by lazy {
+        Round5MarketFeedService()
+    }
+
+    val liveValuationNotificationManager: LiveValuationNotificationManager by lazy {
+        LiveValuationNotificationManager(appContext)
+    }
+
+    @Volatile
+    var latestPublicMarketSummaryText: String? = null
+        private set
+
+    fun updatePublicMarketSummaryText(summary: String?) {
+        latestPublicMarketSummaryText = summary?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     val realtimeTranslationService: RealtimeTranslationService by lazy {
@@ -699,6 +732,10 @@ class GildstepAppContainer(
             !lockManager.isLocked &&
             !_privacyMasked.value &&
             bootState is VaultBootState.HealthyExisting
+        val allowNotificationAmounts = prefs.persistentTickerNotification &&
+            !lockManager.isLocked &&
+            !_privacyMasked.value &&
+            bootState is VaultBootState.HealthyExisting
 
         var holdingCount = 0
         var accountCount = 0
@@ -713,7 +750,7 @@ class GildstepAppContainer(
                 val assets = accountRepo.listAssets()
                 accountCount = accounts.size
                 holdingCount = assets.count { !it.archived && it.assetClass != "cash" }
-                if (allowShowAmounts) {
+                if (allowShowAmounts || allowNotificationAmounts) {
                     val instruments = accountRepo.listInstruments()
                     val summary = io.github.suirinx.gildstep.domain.ledger.LedgerEngine.computePortfolioSummary(
                         scope = io.github.suirinx.gildstep.model.PortfolioScope.INVESTMENT,
@@ -752,6 +789,9 @@ class GildstepAppContainer(
             }
         }
 
+        val isZh = prefs.locale == io.github.suirinx.gildstep.model.AppLocale.ZH_CN
+        val publicMarketLine = latestPublicMarketSummaryText
+
         WidgetSnapshotStore.saveSafeStatus(
             appContext,
             WidgetSafeStatus(
@@ -764,12 +804,25 @@ class GildstepAppContainer(
                 showAmounts = allowShowAmounts,
                 positionCount = holdingCount,
                 accountCount = accountCount,
-                displayTotalText = displayTotalText,
-                displayTodayPnlText = displayTodayPnlText,
-                displayReturnText = displayReturnText,
-                displayTodayDirection = displayTodayDirection,
+                displayTotalText = if (allowShowAmounts) displayTotalText else null,
+                displayTodayPnlText = if (allowShowAmounts) displayTodayPnlText else null,
+                displayReturnText = if (allowShowAmounts) displayReturnText else null,
+                displayTodayDirection = if (allowShowAmounts) displayTodayDirection else 0,
                 localeTag = prefs.locale.languageTag,
+                marketSummaryText = publicMarketLine,
             ),
+        )
+
+        // Pro P11: Synchronize Ongoing Live Valuation Notification (scrubs IMMEDIATELY on privacyMasked / lock!)
+        liveValuationNotificationManager.syncOngoingNotification(
+            enabled = prefs.persistentTickerNotification && bootState is VaultBootState.HealthyExisting,
+            isZh = isZh,
+            isLocked = lockManager.isLocked,
+            privacyMasked = _privacyMasked.value,
+            displayTotalText = if (allowNotificationAmounts) displayTotalText else null,
+            displayTodayPnlText = if (allowNotificationAmounts) displayTodayPnlText else null,
+            displayReturnText = if (allowNotificationAmounts) displayReturnText else null,
+            marketSummaryText = publicMarketLine,
         )
     }
 

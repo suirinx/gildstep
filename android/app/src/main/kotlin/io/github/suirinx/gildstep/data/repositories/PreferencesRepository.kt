@@ -3,6 +3,9 @@ package io.github.suirinx.gildstep.data.repositories
 import android.content.ContentValues
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
+import io.github.suirinx.gildstep.domain.analytics.ProAlertsAndBriefEngine
+import io.github.suirinx.gildstep.market.Flagship13FInstitution
+import io.github.suirinx.gildstep.market.PtrPoliticianTrade
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
@@ -18,6 +21,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 /**
@@ -142,6 +147,168 @@ class PreferencesRepository(
             updated
         }
 
+    // ---- Batch 4 & 5 Local Persistence Helpers (Prediction Bookmarks, Watchlist, Disclosures, Alerts, Briefs) ----
+
+    suspend fun listPredictionBookmarks(): Set<String> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptySet()
+        val raw = getKeyValue(KEY_PREDICTION_BOOKMARKS) ?: return@withContext emptySet()
+        runCatching { json.decodeFromString(ListSerializer(String.serializer()), raw).toSet() }.getOrDefault(emptySet())
+    }
+
+    suspend fun togglePredictionBookmark(eventId: String): Set<String> = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cur = listPredictionBookmarks()
+        val next = if (eventId in cur) cur - eventId else cur + eventId
+        setKeyValue(KEY_PREDICTION_BOOKMARKS, json.encodeToString(ListSerializer(String.serializer()), next.toList()))
+        next
+    }
+
+    suspend fun listCustomWatchlistCodes(): List<String> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext DEFAULT_WATCHLIST_CODES
+        val raw = getKeyValue(KEY_CUSTOM_WATCHLIST) ?: return@withContext DEFAULT_WATCHLIST_CODES
+        runCatching { json.decodeFromString(ListSerializer(String.serializer()), raw) }.getOrDefault(DEFAULT_WATCHLIST_CODES)
+    }
+
+    suspend fun saveCustomWatchlistCodes(codes: List<String>): List<String> = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val clean = codes.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
+        setKeyValue(KEY_CUSTOM_WATCHLIST, json.encodeToString(ListSerializer(String.serializer()), clean))
+        bumpRevision()
+        clean
+    }
+
+    suspend fun listDisclosureSubscriptions(): Set<String> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptySet()
+        val raw = getKeyValue(KEY_DISCLOSURE_SUBS) ?: return@withContext emptySet()
+        runCatching { json.decodeFromString(ListSerializer(String.serializer()), raw).toSet() }.getOrDefault(emptySet())
+    }
+
+    suspend fun toggleDisclosureSubscription(entityId: String): Set<String> = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cur = listDisclosureSubscriptions()
+        val next = if (entityId in cur) cur - entityId else cur + entityId
+        setKeyValue(KEY_DISCLOSURE_SUBS, json.encodeToString(ListSerializer(String.serializer()), next.toList()))
+        bumpRevision()
+        next
+    }
+
+    suspend fun listCustom13FInstitutions(): List<Flagship13FInstitution> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_CUSTOM_13F_INSTS) ?: return@withContext emptyList()
+        runCatching { json.decodeFromString(ListSerializer(Flagship13FInstitution.serializer()), raw) }.getOrDefault(emptyList())
+    }
+
+    suspend fun addCustom13FInstitution(inst: Flagship13FInstitution): List<Flagship13FInstitution> = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val existing = listCustom13FInstitutions().filterNot { it.cik == inst.cik }
+        val updated = existing + inst.copy(isCustom = true)
+        setKeyValue(KEY_CUSTOM_13F_INSTS, json.encodeToString(ListSerializer(Flagship13FInstitution.serializer()), updated))
+        bumpRevision()
+        updated
+    }
+
+    suspend fun listImportedPtrTrades(): List<PtrPoliticianTrade> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_IMPORTED_PTR_TRADES) ?: return@withContext emptyList()
+        runCatching { json.decodeFromString(ListSerializer(PtrPoliticianTrade.serializer()), raw) }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveImportedPtrTrades(trades: List<PtrPoliticianTrade>) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        setKeyValue(KEY_IMPORTED_PTR_TRADES, json.encodeToString(ListSerializer(PtrPoliticianTrade.serializer()), trades.take(300)))
+        bumpRevision()
+    }
+
+    suspend fun listDisclosureInbox(): List<ProAlertsAndBriefEngine.DisclosureInboxItem> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_DISCLOSURE_INBOX) ?: return@withContext emptyList()
+        runCatching {
+            json.decodeFromString(ListSerializer(ProAlertsAndBriefEngine.DisclosureInboxItem.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveDisclosureInbox(items: List<ProAlertsAndBriefEngine.DisclosureInboxItem>) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        setKeyValue(
+            KEY_DISCLOSURE_INBOX,
+            json.encodeToString(ListSerializer(ProAlertsAndBriefEngine.DisclosureInboxItem.serializer()), items.take(150)),
+        )
+        bumpRevision()
+    }
+
+    suspend fun listDrawdownAlertRules(): List<ProAlertsAndBriefEngine.DrawdownAlertRule> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext ProAlertsAndBriefEngine.defaultDrawdownRules()
+        val raw = getKeyValue(KEY_DRAWDOWN_RULES) ?: return@withContext ProAlertsAndBriefEngine.defaultDrawdownRules()
+        runCatching {
+            json.decodeFromString(ListSerializer(ProAlertsAndBriefEngine.DrawdownAlertRule.serializer()), raw)
+        }.getOrDefault(ProAlertsAndBriefEngine.defaultDrawdownRules())
+    }
+
+    suspend fun saveDrawdownAlertRules(rules: List<ProAlertsAndBriefEngine.DrawdownAlertRule>) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        setKeyValue(
+            KEY_DRAWDOWN_RULES,
+            json.encodeToString(ListSerializer(ProAlertsAndBriefEngine.DrawdownAlertRule.serializer()), rules),
+        )
+        bumpRevision()
+    }
+
+    suspend fun loadQuotaSnapshotMemory(): Map<String, ProAlertsAndBriefEngine.QuotaSnapshotMemory> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyMap()
+        val raw = getKeyValue(KEY_QUOTA_MEMORY) ?: return@withContext emptyMap()
+        runCatching {
+            json.decodeFromString(
+                MapSerializer(String.serializer(), ProAlertsAndBriefEngine.QuotaSnapshotMemory.serializer()),
+                raw,
+            )
+        }.getOrDefault(emptyMap())
+    }
+
+    suspend fun saveQuotaSnapshotMemory(memory: Map<String, ProAlertsAndBriefEngine.QuotaSnapshotMemory>) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        setKeyValue(
+            KEY_QUOTA_MEMORY,
+            json.encodeToString(
+                MapSerializer(String.serializer(), ProAlertsAndBriefEngine.QuotaSnapshotMemory.serializer()),
+                memory,
+            ),
+        )
+    }
+
+    suspend fun loadDailyBriefConfig(): ProAlertsAndBriefEngine.DailyBriefConfig = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext ProAlertsAndBriefEngine.DailyBriefConfig()
+        val raw = getKeyValue(KEY_DAILY_BRIEF_CONFIG) ?: return@withContext ProAlertsAndBriefEngine.DailyBriefConfig()
+        runCatching { json.decodeFromString(ProAlertsAndBriefEngine.DailyBriefConfig.serializer(), raw) }
+            .getOrDefault(ProAlertsAndBriefEngine.DailyBriefConfig())
+    }
+
+    suspend fun saveDailyBriefConfig(cfg: ProAlertsAndBriefEngine.DailyBriefConfig) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        setKeyValue(KEY_DAILY_BRIEF_CONFIG, json.encodeToString(ProAlertsAndBriefEngine.DailyBriefConfig.serializer(), cfg))
+        bumpRevision()
+    }
+
+    suspend fun listMorningDailyBriefs(): List<ProAlertsAndBriefEngine.MorningDailyBrief> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_MORNING_BRIEFS) ?: return@withContext emptyList()
+        runCatching {
+            json.decodeFromString(ListSerializer(ProAlertsAndBriefEngine.MorningDailyBrief.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveMorningDailyBrief(brief: ProAlertsAndBriefEngine.MorningDailyBrief): List<ProAlertsAndBriefEngine.MorningDailyBrief> =
+        withContext(Dispatchers.IO) {
+            recoveryGuard.ensureWritable()
+            val dedup = listMorningDailyBriefs().filterNot { it.dateIso == brief.dateIso }
+            val updated = (listOf(brief) + dedup).take(30)
+            setKeyValue(
+                KEY_MORNING_BRIEFS,
+                json.encodeToString(ListSerializer(ProAlertsAndBriefEngine.MorningDailyBrief.serializer()), updated),
+            )
+            bumpRevision()
+            updated
+        }
+
     private fun saveInternal(prefs: UserPreferences) {
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
@@ -197,5 +364,16 @@ class PreferencesRepository(
         const val KEY_DISMISSED_HEALTH_IDS = "dismissed_health_ids_v1"
         const val KEY_VALUATION_DEVIATIONS = "valuation_deviations_v1"
         const val KEY_DCA_PLAN_HISTORY = "dca_plan_history_v1"
+        const val KEY_PREDICTION_BOOKMARKS = "prediction_bookmarks_v1"
+        const val KEY_CUSTOM_WATCHLIST = "custom_watchlist_codes_v1"
+        const val KEY_DISCLOSURE_SUBS = "disclosure_subscriptions_v1"
+        const val KEY_CUSTOM_13F_INSTS = "custom_13f_institutions_v1"
+        const val KEY_IMPORTED_PTR_TRADES = "imported_ptr_trades_v1"
+        const val KEY_DISCLOSURE_INBOX = "disclosure_inbox_v1"
+        const val KEY_DRAWDOWN_RULES = "drawdown_alert_rules_v1"
+        const val KEY_QUOTA_MEMORY = "qdii_quota_memory_v1"
+        const val KEY_DAILY_BRIEF_CONFIG = "daily_brief_config_v1"
+        const val KEY_MORNING_BRIEFS = "morning_daily_briefs_v1"
+        val DEFAULT_WATCHLIST_CODES = listOf("016532", "513100", "050025", "513500", "017091")
     }
 }

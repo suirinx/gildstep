@@ -68,8 +68,10 @@ fun MoreScreen(
     privacyMasked: Boolean,
     openConflictCount: Int,
     watchedQuotaCount: Int,
+    unreadInboxCount: Int = 0,
     onTogglePrivacy: () -> Unit,
     onToggleHideTrendCharts: (Boolean) -> Unit,
+    onTogglePersistentNotification: (Boolean) -> Unit = {},
     onOpenSettings: () -> Unit,
     onOpenUiCustomization: () -> Unit,
     onOpenFindFund: () -> Unit,
@@ -78,9 +80,13 @@ fun MoreScreen(
     onOpenBrokerConnect: () -> Unit,
     onOpenPlanAutoSip: () -> Unit,
     onOpenPortfolioComposition: () -> Unit,
+    onOpenPortfolioRiskBacktest: () -> Unit = {},
     onOpenFundCompare: () -> Unit,
     onOpenFundQuota: () -> Unit,
     onOpenValuationCalibration: () -> Unit,
+    onOpenDrawdownAlerts: () -> Unit = {},
+    onOpenDisclosureInbox: () -> Unit = {},
+    onOpenDailyBrief: () -> Unit = {},
     onOpenDisclosures: () -> Unit,
     onOpenDataHealth: () -> Unit,
     onOpenSync: () -> Unit,
@@ -115,6 +121,15 @@ fun MoreScreen(
                     checked = preferences.hideTrendCharts,
                     onCheckedChange = onToggleHideTrendCharts,
                     testTag = "more_toggle_hide_charts",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreToggleRow(
+                    icon = Icons.Rounded.NotificationsActive,
+                    title = if (isZh) "通知栏常驻实时估值" else "Ongoing Live Valuation Ticker",
+                    subtitle = if (isZh) "锁屏与隐私脱敏时严格隐藏金额（对标灵动岛）" else "Persistent status bar ticker; lock-screen redacted",
+                    checked = preferences.persistentTickerNotification,
+                    onCheckedChange = onTogglePersistentNotification,
+                    testTag = "more_toggle_live_notification",
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
@@ -192,6 +207,14 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
+                    icon = Icons.Rounded.AutoGraph,
+                    title = if (isZh) "组合风险回测（CAGR / 夏普 / 回撤）" else "Portfolio Risk Backtest",
+                    subtitle = if (isZh) "严格区分真实历史组合 vs 当前权重模拟历史" else "Actual historical vs current-weights simulation",
+                    onClick = onOpenPortfolioRiskBacktest,
+                    testTag = "more_item_risk_backtest",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
                     icon = Icons.Rounded.CompareArrows,
                     title = if (isZh) "多基金重合度对比（最多10只）" else "Fund Overlap Compare (Up to 10)",
                     subtitle = if (isZh) "重合矩阵、共同重仓股与多季度持仓变化" else "Pairwise overlap matrix & shared top holdings",
@@ -225,9 +248,33 @@ fun MoreScreen(
                 )
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
+                    icon = Icons.Rounded.Analytics,
+                    title = if (isZh) "前高回撤提醒（滞回防抖）" else "52W Drawdown Alerts",
+                    subtitle = if (isZh) "纳指/标普/道指回撤触发与回升自动重置" else "NDX/SPX/DJI ARMED-TRIGGERED hysteresis rules",
+                    onClick = onOpenDrawdownAlerts,
+                    testTag = "more_item_drawdown_alerts",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
                     icon = Icons.Rounded.AccountBalanceWallet,
-                    title = if (isZh) "公开披露（13F / Form 4 / 议员披露）" else "Public Disclosures (13F / Form 4)",
-                    subtitle = if (isZh) "机构季度重仓变动与个人持仓相关性高亮" else "Institutional 13F & executive filings matched to portfolio",
+                    title = if (isZh) "公开披露收件箱${if (unreadInboxCount > 0) " ($unreadInboxCount 未读)" else ""}" else "Disclosure Inbox${if (unreadInboxCount > 0) " ($unreadInboxCount)" else ""}",
+                    subtitle = if (isZh) "订阅的 13F 机构与高管披露更新动态" else "Subscribed 13F & Form 4 filing updates",
+                    onClick = onOpenDisclosureInbox,
+                    testTag = "more_item_disclosure_inbox",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.EventRepeat,
+                    title = if (isZh) "每日持仓晨报（隐私保护）" else "Morning Daily Brief",
+                    subtitle = if (isZh) "每日收益归因、贡献/拖累基金与纳指波动提示" else "Daily contributors, detractors & benchmark digest",
+                    onClick = onOpenDailyBrief,
+                    testTag = "more_item_daily_brief",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.AccountBalance,
+                    title = if (isZh) "公开披露目录（22家13F / Form 4 / PTR）" else "Public Disclosures Directory",
+                    subtitle = if (isZh) "机构季度重仓对比、高管申报与 PTR 导入" else "22 13F filers, Form 4 executives & PTR import",
                     onClick = onOpenDisclosures,
                     testTag = "more_item_disclosures",
                 )

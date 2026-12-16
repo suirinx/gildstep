@@ -1,11 +1,14 @@
 package io.github.suirinx.gildstep
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.biometric.BiometricManager
@@ -38,6 +41,25 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var container: GildstepAppContainer
 
+    private val notificationPermissionLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted && ::container.isInitialized) {
+                container.refreshSafeWidgetStatusAsync()
+            }
+        }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
@@ -64,6 +86,14 @@ class MainActivity : AppCompatActivity() {
 
             LaunchedEffect(Unit) {
                 container.boot()
+                io.github.suirinx.gildstep.worker.AlertBriefWorker.schedule(applicationContext)
+            }
+
+            // Pro P11: Prompt Android 13+ POST_NOTIFICATIONS runtime permission when user enables Ongoing Live Valuation
+            LaunchedEffect(prefs.persistentTickerNotification) {
+                if (prefs.persistentTickerNotification) {
+                    requestNotificationPermissionIfNeeded()
+                }
             }
 
             LaunchedEffect(prefs.blockScreenshots, prefs.blurRecentsPreview, lockState.isLocked, sensitiveScreen) {
@@ -81,6 +111,7 @@ class MainActivity : AppCompatActivity() {
                 lockState.isLocked,
                 privacyMasked,
                 prefs.widgetShowAmounts,
+                prefs.persistentTickerNotification,
                 prefs.themeMode,
                 prefs.locale,
             ) {

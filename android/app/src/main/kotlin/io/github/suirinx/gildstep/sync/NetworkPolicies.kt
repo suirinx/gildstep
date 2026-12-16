@@ -93,6 +93,12 @@ object NetworkPolicies {
         "translate.googleapis.com",
         "api.stocktwits.com",
         "www.reddit.com",
+        "oauth.reddit.com",
+        "apewisdom.io",
+        "api.x.com",
+        "api.twitter.com",
+        "disclosures-clerk.house.gov",
+        "efdsearch.senate.gov",
     )
 
     fun assertOutboundUrl(

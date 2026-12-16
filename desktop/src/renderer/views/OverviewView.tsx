@@ -1060,6 +1060,85 @@ export function OverviewView({
     viewScope
   ])
 
+  const [valuationMarketFilter, setValuationMarketFilter] = useState<
+    'all' | 'qdii' | 'us_direct' | 'other'
+  >('all')
+  const [overnightQuotes, setOvernightQuotes] = useState<OvernightQuotesBundle | null>(null)
+
+  useEffect(() => {
+    if (isSecurityBlocked(security) || positions.length === 0) return
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!r5?.fetchOvernightQuotes) return
+    let cancelled = false
+    void r5
+      .fetchOvernightQuotes({ symbols: ['QQQ', 'SPY'] })
+      .then((res) => {
+        if (!cancelled && res && res.ok && res.data) {
+          setOvernightQuotes(res.data)
+        }
+      })
+      .catch(() => {
+        // Honest fallback: keep null
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [security, positions.length])
+
+  const valuationPreviewRows = useMemo(() => {
+    return positions
+      .filter((p) => p.quantityScaled > 0)
+      .map((p) => {
+        const market = p.asset.market
+        const isQdiiOrFund = market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
+        const isUsDirect = market === 'US'
+        const bucket: 'qdii' | 'us_direct' | 'other' = isQdiiOrFund
+          ? 'qdii'
+          : isUsDirect
+            ? 'us_direct'
+            : 'other'
+        return {
+          assetId: p.assetId,
+          symbol: p.asset.symbol,
+          name: p.asset.name,
+          market,
+          currency: p.asset.currency,
+          bucket,
+          marketValueBaseMinor: p.marketValueBaseMinor,
+          returnRatio: p.returnRatio,
+          hasPrice: p.marketPriceScaled !== null && p.marketPriceScaled > 0
+        }
+      })
+      .sort((a, b) => (b.marketValueBaseMinor ?? 0) - (a.marketValueBaseMinor ?? 0))
+  }, [positions])
+
+  const filteredValuationRows = useMemo(() => {
+    if (valuationMarketFilter === 'all') return valuationPreviewRows.slice(0, 6)
+    return valuationPreviewRows.filter((r) => r.bucket === valuationMarketFilter).slice(0, 6)
+  }, [valuationMarketFilter, valuationPreviewRows])
+
+  const valuationCoverage = useMemo(() => {
+    const total = valuationPreviewRows.length
+    const covered = valuationPreviewRows.filter((r) => r.hasPrice).length
+    return { covered, total }
+  }, [valuationPreviewRows])
+
+  const effectiveModuleOrder = useMemo(() => {
+    const hiddenSet = new Set(uiPreferences.hiddenOverviewModules ?? [])
+    const configured =
+      Array.isArray(uiPreferences.overviewModuleOrder) && uiPreferences.overviewModuleOrder.length > 0
+        ? uiPreferences.overviewModuleOrder
+        : [...DEFAULT_OVERVIEW_MODULE_ORDER]
+    const known = new Set<string>(DEFAULT_OVERVIEW_MODULE_ORDER)
+    const deduped: string[] = []
+    for (const id of configured) {
+      if (known.has(id) && !deduped.includes(id) && !hiddenSet.has(id)) {
+        deduped.push(id)
+      }
+    }
+    return deduped
+  }, [uiPreferences.hiddenOverviewModules, uiPreferences.overviewModuleOrder])
+
   const handleRecordTodaySnapshot = async () => {
     if (creatingSnapshot) return
     setCreatingSnapshot(true)
@@ -1481,84 +1560,6 @@ export function OverviewView({
   }
 
   const useSimplePctAxis = isSimpleMode && chartMode === 'nav'
-  const [valuationMarketFilter, setValuationMarketFilter] = useState<
-    'all' | 'qdii' | 'us_direct' | 'other'
-  >('all')
-  const [overnightQuotes, setOvernightQuotes] = useState<OvernightQuotesBundle | null>(null)
-
-  useEffect(() => {
-    if (isSecurityBlocked(security)) return
-    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
-    if (!r5?.fetchOvernightQuotes) return
-    let cancelled = false
-    void r5
-      .fetchOvernightQuotes({ symbols: ['QQQ', 'SPY'] })
-      .then((res) => {
-        if (!cancelled && res && res.ok && res.data) {
-          setOvernightQuotes(res.data)
-        }
-      })
-      .catch(() => {
-        // Honest fallback: keep null
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [security])
-
-  const valuationPreviewRows = useMemo(() => {
-    return positions
-      .filter((p) => p.quantityScaled > 0)
-      .map((p) => {
-        const market = p.asset.market
-        const isQdiiOrFund = market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
-        const isUsDirect = market === 'US'
-        const bucket: 'qdii' | 'us_direct' | 'other' = isQdiiOrFund
-          ? 'qdii'
-          : isUsDirect
-            ? 'us_direct'
-            : 'other'
-        return {
-          assetId: p.assetId,
-          symbol: p.asset.symbol,
-          name: p.asset.name,
-          market,
-          currency: p.asset.currency,
-          bucket,
-          marketValueBaseMinor: p.marketValueBaseMinor,
-          returnRatio: p.returnRatio,
-          hasPrice: p.marketPriceScaled !== null && p.marketPriceScaled > 0
-        }
-      })
-      .sort((a, b) => (b.marketValueBaseMinor ?? 0) - (a.marketValueBaseMinor ?? 0))
-  }, [positions])
-
-  const filteredValuationRows = useMemo(() => {
-    if (valuationMarketFilter === 'all') return valuationPreviewRows.slice(0, 6)
-    return valuationPreviewRows.filter((r) => r.bucket === valuationMarketFilter).slice(0, 6)
-  }, [valuationMarketFilter, valuationPreviewRows])
-
-  const valuationCoverage = useMemo(() => {
-    const total = valuationPreviewRows.length
-    const covered = valuationPreviewRows.filter((r) => r.hasPrice).length
-    return { covered, total }
-  }, [valuationPreviewRows])
-
-  const effectiveModuleOrder = useMemo(() => {
-    const hiddenSet = new Set(uiPreferences.hiddenOverviewModules ?? [])
-    const configured =
-      Array.isArray(uiPreferences.overviewModuleOrder) && uiPreferences.overviewModuleOrder.length > 0
-        ? uiPreferences.overviewModuleOrder
-        : [...DEFAULT_OVERVIEW_MODULE_ORDER]
-    const known = new Set<string>(DEFAULT_OVERVIEW_MODULE_ORDER)
-    const deduped: string[] = []
-    for (const id of configured) {
-      if (known.has(id) && !deduped.includes(id) && !hiddenSet.has(id)) {
-        deduped.push(id)
-      }
-    }
-    return deduped
-  }, [uiPreferences.hiddenOverviewModules, uiPreferences.overviewModuleOrder])
 
   const valuationHeroCard = (
     <section

@@ -568,13 +568,23 @@ async function main() {
       'Unexpected LockScreen on fresh cold boot'
     )
 
-    // Gildstep v1.0.0 Default 5-item primary nav + Settings (Pro Mode OFF by default)
+    // Gildstep Round 5 3-section everyday sidebar: 5 primary + 3 Market & Tools + Settings (Pro Mode OFF by default)
     const defaultNavIds = await win
       .locator('[data-nav-id]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-nav-id')))
     assertCondition(
       JSON.stringify(defaultNavIds) ===
-        JSON.stringify(['overview', 'holdings', 'journal', 'returns', 'plan', 'settings']),
+        JSON.stringify([
+          'overview',
+          'holdings',
+          'journal',
+          'returns',
+          'plan',
+          'market',
+          'quota',
+          'tools',
+          'settings'
+        ]),
       `Unexpected default sidebar nav IDs: ${JSON.stringify(defaultNavIds)}`
     )
 
@@ -770,8 +780,8 @@ async function main() {
       timeout: timeoutMs
     })
 
-    // Verify ZERO canary 8362517 or unmasked currency across ALL 5 everyday views while masked!
-    for (const navId of ['overview', 'holdings', 'journal', 'returns', 'plan']) {
+    // Verify ZERO canary 8362517 or unmasked currency across ALL everyday + Round 5 Market & Tools views while masked!
+    for (const navId of ['overview', 'holdings', 'journal', 'returns', 'plan', 'market', 'quota', 'tools']) {
       await waitForMainReady(win, navId, timeoutMs)
       const mainText = await win.locator('main').innerText()
       const digitsOnly = mainText.replace(/[,\.\s]/g, '')
@@ -836,12 +846,12 @@ async function main() {
       .locator('[data-nav-id]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-nav-id')))
     assertCondition(
-      proNavIds.length > 6 && proNavIds.includes('rebalance'),
+      proNavIds.length > 9 && proNavIds.includes('rebalance'),
       `Expected Pro Mode sidebar to expose rebalance & advanced items, got: ${JSON.stringify(proNavIds)}`
     )
     await captureVerificationScreenshot('05-pro-mode-enabled.png')
 
-    // Toggle Pro Mode back OFF -> returns to clean 6-item everyday sidebar
+    // Toggle Pro Mode back OFF -> returns to clean 9-item everyday + Market & Tools sidebar
     await proToggle.click()
     await win.locator('[data-testid="sidebar-pro-nav"]').waitFor({ state: 'hidden', timeout: timeoutMs })
     const restoredNavIds = await win
@@ -849,8 +859,18 @@ async function main() {
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-nav-id')))
     assertCondition(
       JSON.stringify(restoredNavIds) ===
-        JSON.stringify(['overview', 'holdings', 'journal', 'returns', 'plan', 'settings']),
-      `Expected default 6 sidebar nav IDs after toggling Pro Mode OFF, got: ${JSON.stringify(restoredNavIds)}`
+        JSON.stringify([
+          'overview',
+          'holdings',
+          'journal',
+          'returns',
+          'plan',
+          'market',
+          'quota',
+          'tools',
+          'settings'
+        ]),
+      `Expected default 9 sidebar nav IDs after toggling Pro Mode OFF, got: ${JSON.stringify(restoredNavIds)}`
     )
 
     assertZeroRuntimeErrors('Journey 2 (Privacy Canary 8362517 & Pro Mode Toggle)')

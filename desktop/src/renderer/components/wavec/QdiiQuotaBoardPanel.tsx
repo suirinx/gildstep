@@ -180,34 +180,6 @@ export function QdiiQuotaBoardPanel({
       data-testid="qdii-quota-board-panel"
       className="fv-panel flex flex-col gap-3.5 p-4"
     >
-      {recentAlertItems.length > 0 ? (
-        <div
-          data-testid="qdii-quota-alerts-banner"
-          className="flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-[11.5px]"
-          style={{
-            backgroundColor: 'var(--status-warn-soft)',
-            borderColor: 'var(--status-warn-border)',
-            color: 'var(--ink-secondary)'
-          }}
-        >
-          <span className="font-semibold" style={{ color: 'var(--status-warn)' }}>
-            {t('v1:qdiiR4.noticeBannerTitle', { count: String(recentAlertItems.length) })}
-          </span>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {recentAlertItems.slice(0, 6).map((alertItem) => {
-              const customNote = isEn ? alertItem.limitChangeNoticeEn : alertItem.limitChangeNoticeZh
-              const tag = customNote || noticeLabel(alertItem.limitChangedNoticeKey)
-              return (
-                <Badge key={`notice-${alertItem.fundCode}`} tone="neutral">
-                  <span className="font-mono-num">{alertItem.fundCode}</span>
-                  <span>{tag}</span>
-                </Badge>
-              )
-            })}
-          </div>
-        </div>
-      ) : null}
-
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldCheck size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />

@@ -884,6 +884,7 @@
     "disclosuresColTicker": "Ticker",
     "disclosuresColAction": "Action",
     "disclosuresShares": "{{count}} sh",
+    "disclosuresDisclaimer": "13F institutional holdings, US Congress PTR, and SEC Form 4 insider filings come from public statutory disclosures with mandatory filing lags (up to ~45 days). Reference only, not investment advice.",
     "monthlyCol": "M{{month}}"
   },
   "qdiiR4": {

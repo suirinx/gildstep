@@ -884,6 +884,7 @@
     "disclosuresColTicker": "标的",
     "disclosuresColAction": "变动",
     "disclosuresShares": "{{count}} 股",
+    "disclosuresDisclaimer": "以上 13F 机构持仓、美国国会议员与公司高管 Form 4 披露源自公开法定申报，存在法定披露滞后（最长约 45 天），仅供参考，不构成投资建议。",
     "monthlyCol": "{{month}}月"
   },
   "qdiiR4": {

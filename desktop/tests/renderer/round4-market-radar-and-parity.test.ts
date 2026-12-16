@@ -149,6 +149,9 @@ describe('Round 4 — MarketRadarPanel, G1–G9 Wave C Parity & Dual-Locale Hygi
       })
     )
     expect(zhDisclosures13f).toContain('data-testid="radar-13f-panel"')
+    expect(zhDisclosures13f).toContain('data-testid="radar-disclosures-disclaimer"')
+    expect(zhDisclosures13f).toContain('法定披露滞后')
+    expect(zhDisclosures13f).not.toContain('股指期货仅用于')
     expect(zhDisclosures13f).toContain('标的')
     expect(zhDisclosures13f).toContain('变动')
     expect(zhDisclosures13f).not.toContain('>Ticker<')
@@ -318,7 +321,7 @@ describe('Round 4 — MarketRadarPanel, G1–G9 Wave C Parity & Dual-Locale Hygi
     )
     expect(zhHtml).toContain('data-testid="qdii-quota-count-badge"')
     expect(zhHtml).toContain('52')
-    expect(zhHtml).toContain('data-testid="qdii-quota-alerts-banner"')
+    expect(zhHtml.match(/data-testid="qdii-quota-alerts-banner"/g)?.length).toBe(1)
 
     setRendererLocale('en')
     const enHtml = renderToStaticMarkup(
@@ -334,6 +337,7 @@ describe('Round 4 — MarketRadarPanel, G1–G9 Wave C Parity & Dual-Locale Hygi
     )
     expect(enHtml).toContain('data-testid="qdii-quota-count-badge"')
     expect(enHtml).toContain('52')
+    expect(enHtml.match(/data-testid="qdii-quota-alerts-banner"/g)?.length).toBe(1)
     expect(enHtml).not.toMatch(HAN_RE)
   })
 

@@ -1256,11 +1256,12 @@ export function MarketRadarPanel({
           ) : null}
 
           <div
+            data-testid="radar-disclosures-disclaimer"
             className="flex items-center gap-1.5 text-[11px]"
             style={{ color: 'var(--ink-muted)' }}
           >
             <ShieldAlert size={12.5} strokeWidth={1.85} />
-            <span>{t('marketRadar.futuresDisclaimer')}</span>
+            <span>{t('marketRadar.disclosuresDisclaimer')}</span>
           </div>
         </div>
       ) : null}

@@ -16,9 +16,16 @@ import type {
   BrokerLivePosition,
   BrokerLiveQuote,
   BrokerLiveWorkingOrder,
+  BrokerOptionChainContract,
+  BrokerOptionChainSnapshot,
   BrokerOrderIntentInput,
   BrokerOrderWhatIfPreview,
+  BrokerPriceHistoryBar,
+  BrokerPriceHistoryInterval,
+  BrokerPriceHistoryResponse,
   CurrencyCode,
+  GetBrokerOptionChainInput,
+  GetBrokerPriceHistoryInput,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   Market
@@ -986,7 +993,7 @@ export class IbkrClientPortalClient {
       method: 'GET',
       query: {
         conids: conids.join(','),
-        fields: '31,84,86,82,83,87,70,71,7295'
+        fields: '31,84,86,82,83,87,70,71,7295,7290,7291,7289,7293,7294,7633'
       }
     })
     if (!res.ok) {
@@ -994,6 +1001,25 @@ export class IbkrClientPortalClient {
         'BROKER_API_ERROR',
         `IBKR Client Portal marketdata snapshot failed with HTTP ${res.status}`
       )
+    }
+
+    const parseIbkrSuffixedNumber = (raw: unknown): number | null => {
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
+      if (typeof raw !== 'string') return null
+      const cleaned = raw.trim().replace(/^[A-Za-z]+/, '').replace(/,/g, '')
+      if (!cleaned) return null
+      const multMatch = /^(-?\d+(?:\.\d+)?)\s*([KMBT%])$/i.exec(cleaned)
+      if (multMatch) {
+        const base = Number(multMatch[1])
+        if (!Number.isFinite(base)) return null
+        const suffix = multMatch[2].toUpperCase()
+        if (suffix === '%') return base
+        if (suffix === 'K') return base * 1_000
+        if (suffix === 'M') return base * 1_000_000
+        if (suffix === 'B') return base * 1_000_000_000
+        if (suffix === 'T') return base * 1_000_000_000_000
+      }
+      return toFiniteNumber(cleaned)
     }
 
     const rows = Array.isArray(res.data) ? res.data : []
@@ -1009,25 +1035,372 @@ export class IbkrClientPortalClient {
       const delayed = typeof lastRaw === 'string' && lastRaw.startsWith('C')
       const cleanedLast =
         typeof lastRaw === 'string' ? lastRaw.replace(/^[A-Za-z]+/, '') : lastRaw
+      const closeVal = parseIbkrSuffixedNumber(rec['7295'])
+      const lastVal = toFiniteNumber(cleanedLast)
+      const preVal = parseIbkrSuffixedNumber(rec['preMarketPrice'])
+      const afterVal = parseIbkrSuffixedNumber(rec['afterHoursPrice'])
       quotes.push({
         provider: 'ibkr',
         symbol,
         conid: conid || null,
         currency: 'USD',
-        lastPrice: toFiniteNumber(cleanedLast),
-        bidPrice: toFiniteNumber(rec['84']),
-        askPrice: toFiniteNumber(rec['86']),
-        change: toFiniteNumber(rec['82']),
-        changePct: toFiniteNumber(rec['83']),
-        volume: toFiniteNumber(rec['87']),
-        high: toFiniteNumber(rec['70']),
-        low: toFiniteNumber(rec['71']),
-        close: toFiniteNumber(rec['7295']),
+        lastPrice: lastVal,
+        bidPrice: parseIbkrSuffixedNumber(rec['84']),
+        askPrice: parseIbkrSuffixedNumber(rec['86']),
+        change: parseIbkrSuffixedNumber(rec['82']),
+        changePct: parseIbkrSuffixedNumber(rec['83']),
+        volume: parseIbkrSuffixedNumber(rec['87']),
+        high: parseIbkrSuffixedNumber(rec['70']),
+        low: parseIbkrSuffixedNumber(rec['71']),
+        close: closeVal,
         quotedAt,
-        delayed
+        delayed,
+        preMarketPrice: preVal,
+        preMarketChangePct:
+          preVal !== null && closeVal !== null && closeVal > 0
+            ? Math.round(((preVal - closeVal) / closeVal) * 10_000) / 100
+            : null,
+        afterHoursPrice: afterVal,
+        afterHoursChangePct:
+          afterVal !== null && closeVal !== null && closeVal > 0
+            ? Math.round(((afterVal - closeVal) / closeVal) * 10_000) / 100
+            : null,
+        peRatio: parseIbkrSuffixedNumber(rec['7290']),
+        divYield: parseIbkrSuffixedNumber(rec['7291']),
+        marketCap: parseIbkrSuffixedNumber(rec['7289']),
+        week52High: parseIbkrSuffixedNumber(rec['7293']),
+        week52Low: parseIbkrSuffixedNumber(rec['7294']),
+        sessionLabel: delayed ? 'delayed' : 'regular'
       })
     }
     return quotes
+  }
+
+  public async getPriceHistory(
+    input: GetBrokerPriceHistoryInput
+  ): Promise<BrokerPriceHistoryResponse> {
+    const symbol = input.symbol.trim().toUpperCase()
+    if (!symbol) {
+      throw new IbkrClientPortalError('VALIDATION_ERROR', 'Price history symbol is required')
+    }
+    const conid = /^\d+$/.test(symbol) ? symbol : await this.resolveConid(symbol)
+    if (!conid) {
+      throw new IbkrClientPortalError(
+        'VALIDATION_ERROR',
+        `Unable to resolve IBKR contract ID (conid) for symbol "${symbol}"`
+      )
+    }
+
+    const specMap: Record<BrokerPriceHistoryInterval, { period: string; bar: string }> = {
+      '1m': { period: '1d', bar: '1min' },
+      '5m': { period: '5d', bar: '5min' },
+      '15m': { period: '10d', bar: '15min' },
+      '30m': { period: '1m', bar: '30min' },
+      '1d': { period: '1y', bar: '1d' },
+      '1w': { period: '3y', bar: '1w' },
+      '1mo': { period: '5y', bar: '1m' }
+    }
+    const spec = specMap[input.interval] ?? specMap['1d']
+    const res = await this.requestJson<Record<string, unknown>>(
+      '/v1/api/iserver/marketdata/history',
+      {
+        method: 'GET',
+        query: {
+          conid,
+          period: input.range?.trim() || spec.period,
+          bar: spec.bar,
+          outsideRth: input.includeExtendedHours === false ? 'false' : 'true'
+        }
+      }
+    )
+    if (!res.ok) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR Client Portal price history failed with HTTP ${res.status}`
+      )
+    }
+
+    const root = asRecord(res.data) ?? {}
+    const rows = Array.isArray(root.data) ? root.data : []
+    const bars: BrokerPriceHistoryBar[] = []
+    for (const raw of rows) {
+      const b = asRecord(raw)
+      if (!b) continue
+      const ts = toFiniteNumber(b.t)
+      const open = toFiniteNumber(b.o)
+      const high = toFiniteNumber(b.h)
+      const low = toFiniteNumber(b.l)
+      const close = toFiniteNumber(b.c)
+      if (ts === null || open === null || high === null || low === null || close === null) {
+        continue
+      }
+      const volume = Math.max(0, toFiniteNumber(b.v) ?? 0)
+      const iso = new Date(ts).toISOString()
+      bars.push({
+        timestampMs: Math.trunc(ts),
+        time:
+          input.interval === '1d' || input.interval === '1w' || input.interval === '1mo'
+            ? iso.slice(0, 10)
+            : iso,
+        open,
+        high,
+        low,
+        close,
+        volume
+      })
+    }
+    bars.sort((a, b) => a.timestampMs - b.timestampMs)
+
+    return {
+      provider: 'ibkr',
+      symbol,
+      interval: input.interval,
+      currency: 'USD',
+      bars,
+      fetchedAt: this.nowProvider().toISOString(),
+      mode: 'real',
+      sourceNote: 'IBKR Client Portal /iserver/marketdata/history'
+    }
+  }
+
+  public async getOptionChain(input: GetBrokerOptionChainInput): Promise<BrokerOptionChainSnapshot> {
+    const symbol = input.symbol.trim().toUpperCase()
+    if (!symbol) {
+      throw new IbkrClientPortalError('VALIDATION_ERROR', 'Option chain symbol is required')
+    }
+
+    // Step 1: /iserver/secdef/search -> resolve underlying conid & available OPT expiration months
+    const searchRes = await this.requestJson<unknown>('/v1/api/iserver/secdef/search', {
+      method: 'GET',
+      query: { symbol }
+    })
+    if (!searchRes.ok || !Array.isArray(searchRes.data) || searchRes.data.length === 0) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR option chain search failed for "${symbol}" (HTTP ${searchRes.status})`
+      )
+    }
+
+    let underlyingConid: string | null = null
+    let optMonths: string[] = []
+    for (const item of searchRes.data) {
+      const rec = asRecord(item)
+      if (!rec || rec.conid === undefined || rec.conid === null) continue
+      underlyingConid = String(rec.conid)
+      this.conidCache.set(symbol, underlyingConid)
+      const sections = Array.isArray(rec.sections) ? rec.sections : []
+      for (const secRaw of sections) {
+        const sec = asRecord(secRaw)
+        if (String(sec?.secType ?? '').toUpperCase() === 'OPT' && typeof sec?.months === 'string') {
+          optMonths = sec.months
+            .split(';')
+            .map((m) => m.trim().toUpperCase())
+            .filter(Boolean)
+          break
+        }
+      }
+      if (optMonths.length > 0) break
+    }
+    if (!underlyingConid) {
+      throw new IbkrClientPortalError(
+        'VALIDATION_ERROR',
+        `Unable to resolve IBKR underlying conid for "${symbol}"`
+      )
+    }
+
+    const now = this.nowProvider()
+    if (optMonths.length === 0) {
+      const monthNames = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+      const yr2 = String(now.getUTCFullYear()).slice(-2)
+      optMonths = [`${monthNames[now.getUTCMonth()]}${yr2}`]
+    }
+    const targetMonth = optMonths[0]
+
+    // Underlying snapshot for ATM strike centering
+    let underlyingPrice: number | null = null
+    try {
+      const uQuotes = await this.getLiveQuote([underlyingConid])
+      underlyingPrice = uQuotes[0]?.lastPrice ?? null
+    } catch {
+      underlyingPrice = null
+    }
+
+    // Step 2: /iserver/secdef/strikes -> fetch available call & put strikes
+    const strikesRes = await this.requestJson<Record<string, unknown>>(
+      '/v1/api/iserver/secdef/strikes',
+      {
+        method: 'GET',
+        query: {
+          conid: underlyingConid,
+          sectype: 'OPT',
+          month: targetMonth
+        }
+      }
+    )
+    if (!strikesRes.ok) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR option strikes lookup failed with HTTP ${strikesRes.status}`
+      )
+    }
+
+    const strikesRoot = asRecord(strikesRes.data) ?? {}
+    const strikeCount = Math.max(1, Math.min(16, input.strikeCount ?? 6))
+    const contractType = input.contractType ?? 'ALL'
+
+    const selectStrikes = (rawList: unknown): number[] => {
+      const nums = (Array.isArray(rawList) ? rawList : [])
+        .map((v) => toFiniteNumber(v))
+        .filter((v): v is number => v !== null && v > 0)
+        .sort((a, b) => a - b)
+      if (nums.length <= strikeCount) return nums
+      if (underlyingPrice !== null && underlyingPrice > 0) {
+        return [...nums]
+          .sort((a, b) => Math.abs(a - underlyingPrice!) - Math.abs(b - underlyingPrice!))
+          .slice(0, strikeCount)
+          .sort((a, b) => a - b)
+      }
+      const start = Math.max(0, Math.floor((nums.length - strikeCount) / 2))
+      return nums.slice(start, start + strikeCount)
+    }
+
+    const callStrikes = contractType === 'PUT' ? [] : selectStrikes(strikesRoot.call)
+    const putStrikes = contractType === 'CALL' ? [] : selectStrikes(strikesRoot.put)
+
+    interface ResolvedOptMeta {
+      conid: string
+      contractSymbol: string
+      putCall: 'CALL' | 'PUT'
+      expirationDate: string
+      strike: number
+    }
+
+    const resolvedContracts: ResolvedOptMeta[] = []
+    const expirationSet = new Set<string>()
+
+    // Step 3: /iserver/secdef/info -> resolve option contract conids
+    const infoJobs: Array<{ strike: number; right: 'C' | 'P'; putCall: 'CALL' | 'PUT' }> = [
+      ...callStrikes.map((strike) => ({ strike, right: 'C' as const, putCall: 'CALL' as const })),
+      ...putStrikes.map((strike) => ({ strike, right: 'P' as const, putCall: 'PUT' as const }))
+    ]
+
+    for (const job of infoJobs) {
+      const infoRes = await this.requestJson<unknown>('/v1/api/iserver/secdef/info', {
+        method: 'GET',
+        query: {
+          conid: underlyingConid,
+          sectype: 'OPT',
+          month: targetMonth,
+          strike: String(job.strike),
+          right: job.right
+        }
+      })
+      if (!infoRes.ok) continue
+      const rows = Array.isArray(infoRes.data) ? infoRes.data : [infoRes.data]
+      for (const rawRow of rows) {
+        const rec = asRecord(rawRow)
+        if (!rec || rec.conid === undefined || rec.conid === null) continue
+        const rawMat = String(rec.maturityDate ?? '').replace(/[^0-9-]/g, '')
+        const expDate =
+          rawMat.length === 8
+            ? `${rawMat.slice(0, 4)}-${rawMat.slice(4, 6)}-${rawMat.slice(6, 8)}`
+            : rawMat || now.toISOString().slice(0, 10)
+        expirationSet.add(expDate)
+        resolvedContracts.push({
+          conid: String(rec.conid),
+          contractSymbol: String(
+            rec.localSymbol ?? rec.desc2 ?? `${symbol}_${expDate}_${job.putCall}_${job.strike}`
+          ).trim(),
+          putCall: job.putCall,
+          expirationDate: expDate,
+          strike: toFiniteNumber(rec.strike) ?? job.strike
+        })
+        break
+      }
+    }
+
+    // Step 4: /iserver/marketdata/snapshot -> fetch Greeks, IV, Bid/Ask/Mark/Volume/OpenInterest
+    const snapshotByConid = new Map<string, Record<string, unknown>>()
+    if (resolvedContracts.length > 0) {
+      const snapRes = await this.requestJson<unknown>('/v1/api/iserver/marketdata/snapshot', {
+        method: 'GET',
+        query: {
+          conids: resolvedContracts.map((c) => c.conid).join(','),
+          fields: '31,84,86,87,7308,7309,7310,7311,7633,7638'
+        }
+      })
+      if (snapRes.ok && Array.isArray(snapRes.data)) {
+        for (const raw of snapRes.data) {
+          const rec = asRecord(raw)
+          if (rec && rec.conid !== undefined && rec.conid !== null) {
+            snapshotByConid.set(String(rec.conid), rec)
+          }
+        }
+      }
+    }
+
+    const parseOptNum = (raw: unknown): number | null => {
+      if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
+      if (typeof raw !== 'string') return null
+      const cleaned = raw.trim().replace(/^[A-Za-z]+/, '').replace(/%$/, '').replace(/,/g, '')
+      return toFiniteNumber(cleaned)
+    }
+
+    const calls: BrokerOptionChainContract[] = []
+    const puts: BrokerOptionChainContract[] = []
+
+    for (const meta of resolvedContracts) {
+      const snap = snapshotByConid.get(meta.conid) ?? {}
+      const bid = parseOptNum(snap['84'])
+      const ask = parseOptNum(snap['86'])
+      const last = parseOptNum(snap['31'])
+      const mark =
+        bid !== null && ask !== null ? Math.round(((bid + ask) / 2) * 10_000) / 10_000 : last
+      const rawIv = parseOptNum(snap['7633'])
+      const impliedVolatility = rawIv !== null ? (rawIv > 5 ? rawIv / 100 : rawIv) : null
+      const dteDays = Math.max(0, computeOptionDteDays(meta.expirationDate, now) ?? 0)
+      const inTheMoney =
+        underlyingPrice !== null
+          ? meta.putCall === 'CALL'
+            ? underlyingPrice > meta.strike
+            : underlyingPrice < meta.strike
+          : false
+
+      const contract: BrokerOptionChainContract = {
+        contractSymbol: meta.contractSymbol,
+        underlyingSymbol: symbol,
+        putCall: meta.putCall,
+        expirationDate: meta.expirationDate,
+        dteDays,
+        strike: meta.strike,
+        bid,
+        ask,
+        last,
+        mark,
+        volume: parseOptNum(snap['87']),
+        openInterest: parseOptNum(snap['7638']),
+        delta: parseOptNum(snap['7308']),
+        gamma: parseOptNum(snap['7309']),
+        theta: parseOptNum(snap['7310']),
+        vega: parseOptNum(snap['7311']),
+        impliedVolatility,
+        inTheMoney
+      }
+      if (meta.putCall === 'CALL') calls.push(contract)
+      else puts.push(contract)
+    }
+
+    return {
+      provider: 'ibkr',
+      underlyingSymbol: symbol,
+      underlyingPrice,
+      currency: 'USD',
+      fetchedAt: now.toISOString(),
+      expirations: Array.from(expirationSet).sort(),
+      calls,
+      puts,
+      mode: 'real'
+    }
   }
 
   public async previewOrder(

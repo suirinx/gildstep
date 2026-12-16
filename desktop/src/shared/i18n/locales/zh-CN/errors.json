@@ -1,5 +1,5 @@
 {
-  "loadTitle": "星阶 · Gildstep 界面加载中断",
+  "loadTitle": "星阶界面加载中断",
   "loadBody": "请完全退出后重新打开应用。如多次出现，可尝试使用以下参数启动",
   "code": "诊断代码",
   "languageSave": "未能保存语言偏好。",
@@ -23,8 +23,8 @@
     "CONFLICT": "本次操作与现有数据冲突，请核对最新记录。",
     "SYNC_SNAPSHOT_CHANGED": "同步快照已变化，请刷新同步状态并核对新版本。",
     "SYNC_IN_PROGRESS": "同步正在进行中，请等待本次同步完成。",
-    "INVALID_PIN": "PIN 码不正确，请重试。",
-    "PIN_RATE_LIMITED": "PIN 码错误次数过多，请稍后重试。",
+    "INVALID_PIN": "安全密码不正确，请重试。",
+    "PIN_RATE_LIMITED": "安全密码错误次数过多，请稍后重试。",
     "LOCK_CONFIG_CORRUPTED": "应用锁配置已损坏，请进入应用锁恢复流程。",
     "INVALID_PASSPHRASE": "加密口令不正确，请核对后重试。",
     "CORRUPTED_BACKUP": "备份未通过完整性检查，请选择其他已验证的备份。",

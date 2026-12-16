@@ -541,7 +541,7 @@ describe('v0.7 Renderer UI Components & Store Integration', () => {
         configLoadedOverride: true
       })
     )
-    expect(unmaskedHtml).toContain('零 API Key')
+    expect(unmaskedHtml).toContain('零 API 密钥')
     expect(unmaskedHtml).toContain('data-testid="manual-agent-drawer"')
     expect(unmaskedHtml).toContain('个人核心组合估值再平衡复盘-SECRET-TITLE-888')
     expect(unmaskedHtml).toContain('654321 CNY')

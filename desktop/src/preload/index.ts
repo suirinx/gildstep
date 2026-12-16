@@ -552,8 +552,12 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
     ipc.invoke(channel, payload) as Promise<IpcResult<T>>
 
   return {
-    searchSymbols: (input: { query: string; allowOnline?: boolean; limit?: number }) =>
-      invoke<unknown>('quotes:searchSymbols', input),
+    searchSymbols: (input: {
+      query: string
+      allowOnline?: boolean
+      limit?: number
+      locale?: 'zh-CN' | 'en'
+    }) => invoke<unknown>('quotes:searchSymbols', input),
     fetchQdiiQuotaBoard: () => invoke<unknown>('market:fetchQdiiQuotaBoard'),
     exportCalendarIcs: (input: { filename?: string; icsContent: string }) =>
       invoke<{ savedPath: string | null }>('market:exportCalendarIcs', input),
@@ -563,7 +567,20 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
       totalText: string
       todayPnlText: string
       privacyBlur: boolean
-    }) => invoke<{ updated: boolean }>('window:updateTraySummary', input)
+    }) => invoke<{ updated: boolean }>('window:updateTraySummary', input),
+    translateIntelItems: (input: {
+      targetLocale: 'zh-CN' | 'en'
+      items: Array<{ id: string; title: string; summary?: string }>
+    }) => invoke<unknown>('intel:translateItems', input),
+    setBrokerReadOnlyLock: (input: { readOnlyLock: boolean; confirmPhrase?: string | null }) =>
+      invoke<unknown>('brokerLive:setReadOnlyLock', input),
+    getBrokerPriceHistory: (input: {
+      provider: 'ibkr' | 'schwab'
+      symbol: string
+      interval: '1m' | '5m' | '15m' | '30m' | '1d' | '1w' | '1mo'
+      range?: string
+      includeExtendedHours?: boolean
+    }) => invoke<unknown>('brokerLive:getPriceHistory', input)
   }
 }
 

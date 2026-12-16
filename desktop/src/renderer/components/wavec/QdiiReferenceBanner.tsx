@@ -29,6 +29,8 @@ export type OfficialNavStatus = 'pending' | 'updated'
 export interface QdiiReferenceEstimate {
   fundCode: string
   fundName: string
+  fundNameZh?: string
+  fundNameEn?: string
   quoteKind: 'reference_estimate'
   isOfficialNav: false
   session: QdiiEstimateSession
@@ -129,7 +131,12 @@ export function QdiiReferenceBanner({
   currency,
   defaultDeviationOpen = false
 }: QdiiReferenceBannerProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isEn = i18n.language === 'en'
+  const resolveEstimateFundName = (est: QdiiReferenceEstimate): string =>
+    isEn
+      ? (est.fundNameEn ?? t(`v1:wavec.funds.${est.fundCode}`, { defaultValue: est.fundName }))
+      : (est.fundNameZh ?? t(`v1:wavec.funds.${est.fundCode}`, { defaultValue: est.fundName }))
   const [deviationOpen, setDeviationOpen] = useState(defaultDeviationOpen)
 
   const stats = useMemo(() => computeLocalDeviationStats(deviations), [deviations])
@@ -271,7 +278,7 @@ export function QdiiReferenceBanner({
                             className="truncate text-[12.5px] font-medium"
                             style={{ color: 'var(--ink-primary)' }}
                           >
-                            {est.fundName}
+                            {resolveEstimateFundName(est)}
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">

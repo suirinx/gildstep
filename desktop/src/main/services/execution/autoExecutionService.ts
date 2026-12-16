@@ -141,7 +141,7 @@ function getIsolationNotice(locale?: AppLocale, profile: ProfileId = 'real'): st
   if (profile === 'demo') {
     return `数据独立存放于 ${dbName}，绝不混入个人真实账本（data/gildstep.db）、demo.db 与 .gsbackup 备份。演示账本强制纯模拟盘模式，永久禁用实盘桥接。`
   }
-  return `数据独立存放于 ${dbName}，绝不混入个人真实账本（data/gildstep.db）与 .gsbackup 备份。默认仅开启模拟盘；v1.0.1 实盘券商派单已门控为 Scheme A 只读预览模式并受硬风控熔断保护。`
+  return `数据独立存放于 ${dbName}，绝不混入个人真实账本（data/gildstep.db）与 .gsbackup 备份。默认仅开启模拟盘；实盘券商派单默认锁定为方案一只读预览模式并受硬风控熔断保护。`
 }
 
 /**

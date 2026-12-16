@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import {
   Activity,
   AlertTriangle,
@@ -110,6 +110,63 @@ export function DossierFundamentalsCatalystsPanel({
 }: DossierFundamentalsCatalystsPanelProps) {
   const { t } = useTranslation('entryDialogs')
   const systemText = useSystemText()
+  const [expandedOriginalIds, setExpandedOriginalIds] = useState<Record<string, boolean>>({})
+  const [liveTranslations, setLiveTranslations] = useState<
+    Record<
+      string,
+      {
+        translatedTitle: string
+        translatedSummary: string | null
+        originalTitle: string
+        originalSummary: string | null
+      }
+    >
+  >({})
+
+  useEffect(() => {
+    setExpandedOriginalIds({})
+    const bridge = window.gildstepMarket
+    const items = catalysts?.items ?? []
+    if (!bridge || typeof bridge.translateIntelItems !== 'function' || items.length === 0) {
+      return
+    }
+    const needsRetranslate = items.some((it) => it.translationLocale !== locale)
+    if (!needsRetranslate) return
+    let cancelled = false
+    void bridge
+      .translateIntelItems({
+        targetLocale: locale,
+        items: items.slice(0, 40).map((it) => ({
+          id: it.id,
+          title: it.originalTitle ?? it.title,
+          summary: (it.originalSummary ?? it.summary) || undefined
+        }))
+      })
+      .then((res) => {
+        if (cancelled || !res || !res.ok) return
+        const next: Record<
+          string,
+          {
+            translatedTitle: string
+            translatedSummary: string | null
+            originalTitle: string
+            originalSummary: string | null
+          }
+        > = {}
+        for (const row of res.data) {
+          next[row.id] = {
+            translatedTitle: row.translatedTitle,
+            translatedSummary: row.translatedSummary,
+            originalTitle: row.originalTitle,
+            originalSummary: row.originalSummary
+          }
+        }
+        setLiveTranslations(next)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [catalysts?.items, locale])
 
   const valuationBandLabel = (band: FundamentalsValuationBand): string => {
     switch (band) {
@@ -790,7 +847,17 @@ export function DossierFundamentalsCatalystsPanel({
                 className="divide-y rounded-[6px] border"
                 style={{ borderColor: 'var(--border-hairline)' }}
               >
-                {catalysts.items.map((item) => (
+                {catalysts.items.map((item) => {
+                  const tr = liveTranslations[item.id]
+                  const displayTitle = tr?.translatedTitle ?? item.translatedTitle ?? item.title
+                  const displaySummary = tr?.translatedSummary ?? item.translatedSummary ?? item.summary
+                  const originalTitle = tr?.originalTitle ?? item.originalTitle ?? item.title
+                  const originalSummary = tr?.originalSummary ?? item.originalSummary ?? item.summary
+                  const hasOriginalDiff =
+                    originalTitle.trim() !== displayTitle.trim() ||
+                    Boolean(originalSummary && displaySummary && originalSummary.trim() !== displaySummary.trim())
+                  const showOriginal = Boolean(expandedOriginalIds[item.id])
+                  return (
                   <div
                     key={item.id}
                     data-catalyst-category={item.category}
@@ -809,6 +876,24 @@ export function DossierFundamentalsCatalystsPanel({
                         <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
                           {item.source}
                         </span>
+                        {hasOriginalDiff && !privacyBlur ? (
+                          <button
+                            type="button"
+                            data-testid={`catalyst-toggle-original-${item.id}`}
+                            onClick={() =>
+                              setExpandedOriginalIds((prev) => ({
+                                ...prev,
+                                [item.id]: !prev[item.id]
+                              }))
+                            }
+                            className="rounded px-1.5 py-0.5 text-[10.5px] font-medium underline-offset-2 hover:underline"
+                            style={{ color: 'var(--accent)' }}
+                          >
+                            {showOriginal
+                              ? t('v1:translation.hideOriginal', { defaultValue: 'Hide original' })
+                              : t('v1:translation.viewOriginal', { defaultValue: 'Original' })}
+                          </button>
+                        ) : null}
                       </div>
                       <span
                         className="font-mono tabular-nums"
@@ -821,18 +906,33 @@ export function DossierFundamentalsCatalystsPanel({
                       className="font-medium leading-snug"
                       style={{ color: 'var(--ink-primary)' }}
                     >
-                      {privacyBlur ? t('dossier.catalystsPrivacyHidden') : item.title}
+                      {privacyBlur ? t('dossier.catalystsPrivacyHidden') : displayTitle}
                     </div>
-                    {item.summary ? (
+                    {displaySummary ? (
                       <div
                         className="line-clamp-2 text-[11.5px] leading-relaxed"
                         style={{ color: 'var(--ink-secondary)' }}
                       >
-                        <MaskedValue forceMask={privacyBlur} value={item.summary} />
+                        <MaskedValue forceMask={privacyBlur} value={displaySummary} />
+                      </div>
+                    ) : null}
+                    {hasOriginalDiff && showOriginal && !privacyBlur ? (
+                      <div
+                        data-testid={`catalyst-original-box-${item.id}`}
+                        className="mt-1 rounded-[5px] border px-2 py-1.5 text-[11px] leading-snug"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--ink-muted)'
+                        }}
+                      >
+                        <div className="font-medium">{originalTitle}</div>
+                        {originalSummary ? <div className="mt-0.5">{originalSummary}</div> : null}
                       </div>
                     ) : null}
                   </div>
-                ))}
+                  )
+                })}
               </div>
             )}
 

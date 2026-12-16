@@ -33,6 +33,7 @@ import {
 import { parseNaturalLanguageActions } from '../../shared/engine/nlActionParser'
 import { toMinorUnits, toScaledPrice, toScaledQty } from '../../shared/engine/money'
 import { getTodayIsoInTimezone } from '../../shared/engine/obligations'
+import { getAppLocale } from '../../shared/i18n'
 import { createVerifiedBackup } from '../db/backup'
 import { getProfileAutoBackupDir, type FolioStoragePaths, type SqliteEngine } from '../db/engine'
 import type { DomainRepositories } from '../db/repositories'
@@ -213,7 +214,9 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
           if (draft.accountId && accountById.has(draft.accountId)) {
             return { account: accountById.get(draft.accountId)! }
           }
-          const desiredName = (draft.accountName ?? '').trim() || '默认综合账户'
+          const desiredName =
+            (draft.accountName ?? '').trim() ||
+            (getAppLocale() === 'en' ? 'Primary Account' : '默认综合账户')
           const cached = accountByLowerName.get(desiredName.toLowerCase())
           if (cached) {
             return { account: cached }

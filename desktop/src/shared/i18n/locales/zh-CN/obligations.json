@@ -61,9 +61,9 @@
     "rules": "周期规则模板 ({{total}})"
   },
   "bills": "信用卡与周期账单",
-  "income": "分红利息日历 & YoC",
+  "income": "分红利息日历与成本股息率",
   "tabs": "现金流与账单模块切换",
-  "incomeHint": "严格区分已到账实收、已公告派息与模型保守预估；支持按成本基准核算税前/税后 YoC 与事后股息补扣/退税调整。",
+  "incomeHint": "严格区分已到账实收、已公告派息与模型保守预估；支持按成本基准核算税前/税后成本股息率与事后股息补扣/退税调整。",
   "refreshHint": "刷新账单与现金缺口",
   "refresh": "刷新",
   "repay": "记录还款",
@@ -115,7 +115,7 @@
   "statement": {
     "add": "录入账单",
     "empty": "暂无信用卡账单实例",
-    "hint": "添加信用卡档案后录入当期账单，即可追踪每期新增消费、上期滚入结欠（不重复计债）与真实 FIFO 分摊还款核销。",
+    "hint": "添加信用卡档案后录入当期账单，即可追踪每期新增消费、上期滚入结欠（不重复计债）与真实先进先出分摊还款核销。",
     "create": "录入第一期账单",
     "cycle": "卡片 / 账期",
     "due": "到期日 & 扣款账户",
@@ -141,7 +141,7 @@
   },
   "rules": {
     "empty": "暂无周期账务规则",
-    "hint": "支持建立定投计划 (DCA)、定存/理财到期提醒与固定必付款三类规则。",
+    "hint": "支持建立定期定投计划、定存/理财到期提醒与固定必付款三类规则。",
     "add": "新建周期规则",
     "inactive": "已停用",
     "edit": "编辑周期规则",
@@ -153,7 +153,7 @@
   "billsHint": "三层信用卡账期（防上期结欠重复计债）、冻结月度周期实例与逐扣款账户累计资金缺口监控（当前展示币种：{{currency}}）。",
   "cycle": "账期 {{cycle}}",
   "goals": "财富目标、额度与定投",
-  "goalsHint": "规划财富与 FIRE 目标、追踪年度节税/供款额度，并一键执行定投计划入账。",
+  "goalsHint": "规划财富与提前退休目标、追踪年度节税/供款额度，并一键执行定期定投计划入账。",
   "contributionLimits": {
     "addBtn": "新增额度",
     "addTitle": "新增年度供款额度",
@@ -161,16 +161,16 @@
     "cat": {
       "cn_pension": "中国个人养老金",
       "custom": "自定义额度",
-      "hk_mpf": "香港强积金 MPF",
-      "us_401k": "美国 401(k)",
-      "us_ira": "美国 IRA"
+      "hk_mpf": "香港强积金",
+      "us_401k": "美国雇主养老金账户",
+      "us_ira": "美国个人退休账户"
     },
     "contributedLabel": "本年已缴存",
     "deleteAria": "删除供款额度",
     "dialogDesc": "追踪年度节税账户供款上限与剩余可用额度。",
     "editAria": "编辑供款额度",
     "editTitle": "编辑年度供款额度",
-    "emptyHint": "可添加中国个人养老金、美国 IRA/401(k) 或香港强积金等年度额度。",
+    "emptyHint": "可添加中国个人养老金、美国个人退休账户/雇主养老金或香港强积金等年度额度。",
     "emptyTitle": "暂未设置年度供款额度",
     "invalidAmount": "请输入有效的年度上限与已缴存金额。",
     "linkedAccountLabel": "关联账户（可选）",
@@ -179,13 +179,13 @@
     "noAccount": "不关联",
     "presetCnPension": "中国个人养老金",
     "presetHkMpf": "香港强积金可扣税自愿供款",
-    "presetUs401k": "美国 401(k)",
-    "presetUsIra": "美国 IRA",
+    "presetUs401k": "美国雇主养老金账户",
+    "presetUsIra": "美国个人退休账户",
     "remainingLabel": "本年剩余额度",
     "saveBtn": "保存额度",
     "savedToast": "年度供款额度已保存。",
     "saveFailed": "保存供款额度失败",
-    "subtitle": "监控个人养老金、US IRA/401(k)、HK MPF 等税优账户本年度剩余空间。",
+    "subtitle": "监控个人养老金、美国税优退休账户、香港强积金等税优账户本年度剩余空间。",
     "taxYearLabel": "纳税年度",
     "title": "年度税优与供款额度"
   },
@@ -233,7 +233,7 @@
     "statusActive": "运行中",
     "statusPaused": "已暂停",
     "subtitle": "管理每周/双周/月度定投计划，一键生成真实买入记录。",
-    "title": "定期定投 (SIP/DCA) 计划",
+    "title": "定期定投计划",
     "weekday": {
       "1": "周一",
       "2": "周二",
@@ -254,7 +254,7 @@
       "custom": "自定义目标",
       "education": "教育储备",
       "emergency": "应急备用金",
-      "fire": "FIRE / 提前退休",
+      "fire": "提前退休与财务自由",
       "home": "置业购房"
     },
     "categoryLabel": "目标类别",
@@ -267,7 +267,7 @@
     "dialogDesc": "设定目标金额、达成日期与月供计划，实时推演保守、基准与乐观三情景复利路径。",
     "editAria": "编辑目标",
     "editTitle": "编辑财富目标",
-    "emptyHint": "创建应急备用金、购房首付、子女教育或 FIRE 退休目标，自动对齐真实持仓进度。",
+    "emptyHint": "创建应急备用金、购房首付、子女教育或提前退休目标，自动对齐真实持仓进度。",
     "emptyTitle": "暂未设定财富目标",
     "expectedReturnLabel": "预期年化收益率 (%)",
     "fundingScopeLabel": "资金统计范围",
@@ -301,6 +301,6 @@
     "targetAmountLabel": "目标金额",
     "targetDate": "目标日 {{date}}",
     "targetDateLabel": "目标日期 *",
-    "title": "财富目标与 FIRE 规划"
+    "title": "财富目标与提前退休规划"
   }
 }

@@ -1191,6 +1191,23 @@ describe('v1.9.1 Agent Broker MCP Toolset (46 Tools), Plan A Hard Gate & Context
       )
       expect(whatIfRes.ok).toBe(true)
 
+      // Default Order Limit = 0 read-only lock hard-blocks MCP trade requests until explicitly unlocked
+      const lockedOrderRes = await mcp.handleToolCall(
+        'request_broker_live_order',
+        {
+          provider: 'ibkr',
+          accountId: firstOrder!.accountId,
+          action: 'BUY',
+          symbol: 'AAPL',
+          quantity: 5,
+          orderType: 'LMT',
+          limitPrice: 220
+        },
+        { callerAuthOk: true }
+      )
+      expect(lockedOrderRes.ok).toBe(false)
+      realHub.setReadOnlyLock({ readOnlyLock: false })
+
       // Plan A BUY via MCP -> creates pending approval in realHub, broadcasts modal event, NEVER leaks nonce to MCP!
       const reqOrderRes = await mcp.handleToolCall(
         'request_broker_live_order',

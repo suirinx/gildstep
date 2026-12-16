@@ -42,10 +42,30 @@ function indexLabels(locale: AppLocale, demo: boolean) {
 const seedLabels = { en: indexLabels('en', true), 'zh-CN': indexLabels('zh-CN', true) }
 const messages = { en: indexLabels('en', false), 'zh-CN': indexLabels('zh-CN', false) }
 
+const BUILTIN_GROUP_MAP = {
+  en: new Map<string, string>([
+    [(resources['zh-CN'].taxonomy as Record<string, string>).defaultGroup, 'Default Investment Portfolio'],
+    [(resources.en.taxonomy as Record<string, string>).defaultGroup, 'Default Investment Portfolio'],
+    [(resources['zh-CN'].taxonomy as Record<string, string>).otherAssets, 'Personal Non-Investment'],
+    [(resources.en.taxonomy as Record<string, string>).otherAssets, 'Personal Non-Investment']
+  ]),
+  'zh-CN': new Map<string, string>([
+    ['Default Investment Portfolio', (resources['zh-CN'].taxonomy as Record<string, string>).defaultGroup],
+    [(resources.en.taxonomy as Record<string, string>).defaultGroup, (resources['zh-CN'].taxonomy as Record<string, string>).defaultGroup],
+    ['Personal Non-Investment', (resources['zh-CN'].taxonomy as Record<string, string>).otherAssets],
+    [(resources.en.taxonomy as Record<string, string>).otherAssets, (resources['zh-CN'].taxonomy as Record<string, string>).otherAssets]
+  ])
+}
+
 export function ledgerTextFor(locale: AppLocale, demo: boolean): (text: string) => string {
-  if (!demo) return (text) => text
+  const builtinGroups = BUILTIN_GROUP_MAP[locale]
+  if (!demo) {
+    return (text) => builtinGroups.get(text) ?? text
+  }
   const labels = seedLabels[locale]
   return (text) => {
+    const builtIn = builtinGroups.get(text)
+    if (builtIn !== undefined) return builtIn
     const exact = labels.get(text)
     if (exact !== undefined) return exact
     const match = /^(.+?)\s*[（(]([A-Za-z0-9.-]+)[)）]$/.exec(text)
@@ -67,4 +87,38 @@ export function useSystemText(): (text: string) => string {
   const seedText = useLedgerText()
   const locale = i18n.language === 'en' ? 'en' : 'zh-CN'
   return useMemo(() => (text: string) => messages[locale].get(text) ?? seedText(text), [locale, seedText])
+}
+
+/**
+ * Localizes built-in default DB portfolio group names (`grp-default-invest`, `grp-default-noninvest`,
+ * `grp-family-assets`) dynamically for the active UI locale while preserving user-renamed custom groups.
+ */
+export function localizeDefaultGroupName(
+  group: { id: string; name: string },
+  locale: AppLocale = getAppLocale()
+): string {
+  const trimmed = group.name.trim()
+  const zhTax = resources['zh-CN'].taxonomy as Record<string, string>
+  const enTax = resources.en.taxonomy as Record<string, string>
+  if (group.id === 'grp-default-invest') {
+    const zhDefault = zhTax.defaultGroup
+    const enDefault = enTax.defaultGroup
+    if (!trimmed || trimmed === zhDefault || trimmed === enDefault) {
+      return locale === 'en' ? enDefault : zhDefault
+    }
+  }
+  if (group.id === 'grp-default-noninvest' || group.id === 'grp-family-assets') {
+    const zhDefault = zhTax.otherAssets
+    const enDefault = enTax.otherAssets
+    if (!trimmed || trimmed === zhDefault || trimmed === enDefault) {
+      return locale === 'en' ? 'Personal Non-Investment' : zhDefault
+    }
+  }
+  return group.name
+}
+
+export function useGroupDisplayName(): (group: { id: string; name: string }) => string {
+  const { i18n } = useTranslation()
+  const locale: AppLocale = i18n.language === 'en' ? 'en' : 'zh-CN'
+  return useMemo(() => (group: { id: string; name: string }) => localizeDefaultGroupName(group, locale), [locale])
 }

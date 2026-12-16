@@ -117,6 +117,7 @@ import {
   isExchangeCatalystMarket,
   type SymbolCatalystService
 } from '../services/intel/symbolCatalystService'
+import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 import type { CustomStrategyStore } from '../services/quant/customStrategyStore'
 import type { QuantService } from '../services/quant/quantService'
 import { canonicalizeSymbol } from '../services/quotes/adapters'
@@ -167,6 +168,8 @@ export interface RegisterResearchAndExecutionIpcDeps {
   fundamentalsMacroService: FundamentalsMacroService
   marketBreadthService: MarketBreadthService
   symbolCatalystService: SymbolCatalystService
+  realtimeTranslationService?: RealtimeTranslationService
+  isTranslationNetworkAllowed?: () => boolean
   customStrategyStore: CustomStrategyStore
   brokerSyncService: BrokerSyncService
   broadcaster?: Pick<
@@ -1586,21 +1589,91 @@ export function registerResearchAndExecutionIpcHandlers(
 
   register(IPC_CHANNELS.INTEL_GET_SYMBOL_CATALYSTS, {}, async (payload) => {
     const parsed = getSymbolCatalystsSchema.parse(payload)
+    let result: Awaited<ReturnType<SymbolCatalystService['getSymbolCatalysts']>>
     if (!isExchangeCatalystMarket(parsed.market) && parsed.includeMarketNewsflash !== true) {
-      return symbolCatalystService.getSymbolCatalysts(parsed)
-    }
-    if (parsed.forceRefresh !== true && parsed.includeMarketNewsflash !== true) {
+      result = await symbolCatalystService.getSymbolCatalysts(parsed)
+    } else if (parsed.forceRefresh !== true && parsed.includeMarketNewsflash !== true) {
       const cached = symbolCatalystService.getCachedCatalysts(parsed.symbol, parsed.market)
       if (cached && cached.status !== 'source_failed') {
         const limit = parsed.limit ?? 20
-        return {
+        result = {
           ...cached,
           items: cached.items.slice(0, limit)
         }
+      } else {
+        assertProxyHealthyForOutbound(dialogText('quotes'))
+        result = await symbolCatalystService.getSymbolCatalysts(parsed)
+      }
+    } else {
+      assertProxyHealthyForOutbound(dialogText('quotes'))
+      result = await symbolCatalystService.getSymbolCatalysts(parsed)
+    }
+
+    const translator = deps.realtimeTranslationService
+    if (!translator) return result
+    const targetLocale = locale()
+    const enabled = getRepositories()?.portfolio.getSettings().realtimeTranslationEnabled ?? true
+    const allowNetwork = deps.isTranslationNetworkAllowed ? deps.isTranslationNetworkAllowed() : true
+
+    if (result.items.length > 0) {
+      const translatedItems = await translator.translateItems(
+        result.items.map((item) => ({
+          id: item.id,
+          title: item.title,
+          summary: item.summary
+        })),
+        targetLocale,
+        { enabled, allowNetwork }
+      )
+      const byId = new Map(translatedItems.map((row) => [row.id, row]))
+      result = {
+        ...result,
+        items: result.items.map((item) => {
+          const tr = byId.get(item.id)
+          if (!tr) return item
+          return {
+            ...item,
+            originalTitle: tr.originalTitle,
+            originalSummary: tr.originalSummary,
+            translatedTitle: tr.translatedTitle,
+            translatedSummary: tr.translatedSummary,
+            translationLocale: tr.translationLocale,
+            translationStatus: tr.translationStatus
+          }
+        })
       }
     }
-    assertProxyHealthyForOutbound(dialogText('quotes'))
-    return symbolCatalystService.getSymbolCatalysts(parsed)
+
+    if (result.marketNewsflash && result.marketNewsflash.length > 0) {
+      const translatedNews = await translator.translateItems(
+        result.marketNewsflash.map((item) => ({
+          id: item.id,
+          title: item.title,
+          summary: item.summary
+        })),
+        targetLocale,
+        { enabled, allowNetwork }
+      )
+      const byId = new Map(translatedNews.map((row) => [row.id, row]))
+      result = {
+        ...result,
+        marketNewsflash: result.marketNewsflash.map((item) => {
+          const tr = byId.get(item.id)
+          if (!tr) return item
+          return {
+            ...item,
+            originalTitle: tr.originalTitle,
+            originalSummary: tr.originalSummary,
+            translatedTitle: tr.translatedTitle,
+            translatedSummary: tr.translatedSummary,
+            translationLocale: tr.translationLocale,
+            translationStatus: tr.translationStatus
+          }
+        })
+      }
+    }
+
+    return result
   })
 
   register(

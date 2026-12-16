@@ -1,14 +1,14 @@
 {
   "paste": {
-    "required": "请先在文本框中粘贴来自 Excel、券商导出或网页的 CSV / TSV 表格数据",
-    "hint": "直接粘贴 Excel / 券商流水 / 网页表格（自动识别 Tab 分隔 TSV 与逗号 CSV）",
+    "required": "请先在文本框中粘贴来自电子表格、券商导出或网页的表格数据（.csv / .tsv）",
+    "hint": "直接粘贴电子表格 / 券商流水 / 网页表格（自动识别制表符与逗号分隔）",
     "hide": "重新隐藏原文",
     "reveal": "临时显示原文",
     "waiting": "等待 Ctrl+V 粘贴（首行需包含表头）",
     "maskedLabel": "隐私模式已遮蔽的表格粘贴框",
     "maskedHint": "隐私脱敏模式已开启，按 Ctrl+V 粘贴表格后会自动遮蔽原始金额。",
     "masked": "•••••• 隐私脱敏模式已遮蔽粘贴的原始表格内容",
-    "supported": "所有解析均在本地离线执行，支持富途 / IBKR / 国内券商 / 支付宝基金 / OKX / Binance 及通用表头。",
+    "supported": "所有解析均在本地离线执行，支持富途 / 盈透证券 / 国内券商 / 支付宝基金 / 欧易 / 币安及通用表头。",
     "clear": "清空内容",
     "stats": "{{chars}} 字符 · 约 {{rows}} 行数据 · {{format}}",
     "maskedStats": "已暂存 {{chars}} 字符（约 {{rows}} 行 {{format}}），可直接点击「解析预览」、继续 Ctrl+V 覆盖，或点击右上角「临时显示原文」。",
@@ -17,37 +17,37 @@
     "preview": "解析预览"
   },
   "ocr": {
-    "consentRequired": "BYOK 多模态模式需先勾选单次隐私确认，明确同意将本次截图发送至目标推理端点",
+    "consentRequired": "自有密钥多模态模式需先勾选单次隐私确认，明确同意将本次截图发送至目标推理端点",
     "reviewFirst": "请核对识别结果后转入统一导入预览，确认历史汇率与规则后再入账",
     "noResults": "当前没有可转入预览的识别结果，请先选择截图识别",
     "heading": "持仓 / 成交截图识别",
     "change": "切换识别引擎",
     "path": "可预填本次确认的截图路径，留空则点击按钮时选取单张截图。",
-    "tesseract": "Tesseract OCR 在本机离线处理截图，不会发出外部网络请求。识别结果会先转入导入预览，经人工核对、规则匹配与历史汇率校验后才写入账本。",
+    "tesseract": "本机离线文字识别引擎在本地处理截图，不会发出外部网络请求。识别结果会先转入导入预览，经人工核对、规则匹配与历史汇率校验后才写入账本。",
     "transfer": "转入统一导入预览核对",
-    "local": "本机 Ollama 环回",
+    "local": "本机大模型环回服务",
     "offline": "100% 本地离线识别",
     "guess": "类型猜测",
     "confidence": "置信度",
     "high": "高",
     "medium": "中",
     "low": "低",
-    "raw": "查看 OCR 原始文本预览",
-    "masked": "••••••（隐私脱敏模式下已隐藏 OCR 原始文本）",
+    "raw": "查看截图识别原始文本预览",
+    "masked": "••••••（隐私脱敏模式下已隐藏截图识别原始文本）",
     "mode": {
-      "local_tesseract": "本机离线 Tesseract",
-      "ollama_local": "本机 Ollama",
-      "byok_multimodal": "BYOK 多模态"
+      "local_tesseract": "本机离线文字识别",
+      "ollama_local": "本机大模型服务",
+      "byok_multimodal": "自有密钥多模态"
     },
     "unconfigured": "未配置端点",
     "success": "截图识别完成（提取 {{total}} 条候选记录）",
     "current": "当前引擎 · {{mode}}",
-    "external": "已启用 BYOK 多模态外部模型。",
+    "external": "已启用自有密钥多模态外部模型。",
     "upload": "所选截图将通过 HTTPS 发送至 {{host}} 进行识别。建议先裁切或遮蔽账号与姓名信息。",
     "single": "本次选取的单张截图",
     "file": "「{{path}}」",
     "consent": "我确认仅将{{image}}发送至 {{host}}，仅限本次。更换图片或端点后须重新确认。",
-    "ollama": "本机 Ollama 环回模式 ({{endpoint}}) 仅向本机环回 Ollama 服务发起请求。若在 Ollama 中选用了云端或代理模型，实际数据流向取决于 Ollama 本地配置。",
+    "ollama": "本机大模型环回模式（{{endpoint}}）仅向本机环回模型服务发起请求。若在本地模型服务中选用了云端或代理模型，实际数据流向取决于您的本地配置。",
     "reading": "正在识别截图…",
     "choose": "选择持仓/成交截图并识别",
     "done": "识别完成",
@@ -103,19 +103,19 @@
     "action": "第 {{row}} 行还款处理方式",
     "link": "绑定既有还款 {{cycle}}（{{date}}）"
   },
-  "title": "CSV / 表格粘贴批量导入向导",
-  "description": "支持 7 套主流券商/基金/现货预设自动识别、Excel 粘贴导入、确定性导入规则与严格历史汇率校验，杜绝 1:1 假折算与重复入账。",
+  "title": "表格文件 / 粘贴批量导入向导",
+  "description": "支持 7 套主流券商/基金/现货预设自动识别、电子表格粘贴导入、确定性导入规则与严格历史汇率校验，杜绝 1:1 假折算与重复入账。",
   "close": "关闭",
   "source": {
     "label": "导入来源方式",
-    "file": "导入本地文件 (CSV/TXT)",
-    "paste": "粘贴表格 (Ctrl+V)",
-    "ocr": "截图 OCR 识别导入"
+    "file": "导入本地文件（.csv / .txt）",
+    "paste": "粘贴表格（Ctrl+V）",
+    "ocr": "截图识别导入"
   },
   "rules": {
     "settingsHint": "前往设置页管理确定性自动导入规则",
     "settings": "管理规则",
-    "badge": "规则 · {{name}} v{{version}}",
+    "badge": "规则 · {{name}} 第 {{version}} 版",
     "matched": "已命中自动规则 {{total}} 行",
     "apply": "启用自动导入规则 ({{total}})"
   },
@@ -129,13 +129,13 @@
     "blocked": "（已拦截 {{total}} 条不支持行）"
   },
   "file": {
-    "empty": "尚未选择本地 CSV / TXT 文件",
+    "empty": "尚未选择本地表格或文本文件（.csv / .txt）",
     "changed": "配置已修改 · 待刷新预览",
-    "hint": "通过系统原生文件框授权选取 UTF-8 或 GB18030 券商交割单",
+    "hint": "通过系统原生文件框授权选取常见中文编码券商交割单",
     "count": "共解析 {{total}} 行数据",
     "reading": "读取中…",
     "change": "更换文件",
-    "choose": "选择 CSV / TXT 文件"
+    "choose": "选择表格或文本文件（.csv / .txt）"
   },
   "field": {
     "symbol": "代码",
@@ -215,16 +215,16 @@
   },
   "savedMappings": {
     "deleteBtn": "删除",
-    "deletedToast": "已删除保存的 CSV 列映射模板",
+    "deletedToast": "已删除保存的表格列映射模板",
     "emptyOption": "暂无已保存模板",
     "label": "已保存列映射模板",
     "nameInputAria": "自定义映射模板名称",
-    "namePlaceholder": "例如：区域券商 CSV",
+    "namePlaceholder": "例如：区域券商表格模板",
     "nameRequired": "请先输入模板名称再保存列映射。",
     "placeholder": "选择已保存模板（{{count}}）…",
     "saveBtn": "保存映射",
-    "savedToast": "已保存自定义 CSV 映射「{{name}}」",
+    "savedToast": "已保存自定义表格映射「{{name}}」",
     "savingBtn": "保存中…",
-    "selectAria": "选择已保存的自定义 CSV 列映射模板"
+    "selectAria": "选择已保存的自定义表格列映射模板"
   }
 }

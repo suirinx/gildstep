@@ -20,6 +20,8 @@ export interface FundDisclosureHoldingItem {
 export interface FundWithDisclosures {
   fundCode: string
   fundName: string
+  fundNameZh?: string
+  fundNameEn?: string
   disclosureDate: string
   holdingValueMinor?: number
   currency?: CurrencyCode
@@ -379,7 +381,17 @@ export function FundOverlapAndDiscoveryPanel({
   onSelectFund,
   initialTab = 'disclosures'
 }: FundOverlapAndDiscoveryPanelProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isEn = i18n.language === 'en'
+  const resolveFundName = (f: {
+    fundCode: string
+    fundName: string
+    fundNameZh?: string
+    fundNameEn?: string
+  }): string =>
+    isEn
+      ? (f.fundNameEn ?? t(`v1:wavec.funds.${f.fundCode}`, { defaultValue: f.fundName }))
+      : (f.fundNameZh ?? t(`v1:wavec.funds.${f.fundCode}`, { defaultValue: f.fundName }))
   const [activeTab, setActiveTab] = useState<FundDiscoverySubTab>(initialTab)
   const [selectedFundCode, setSelectedFundCode] = useState<string>(
     funds[0]?.fundCode ?? ''
@@ -575,7 +587,7 @@ export function FundOverlapAndDiscoveryPanel({
                       }`}
                     >
                       <span className="font-mono-num">{f.fundCode}</span>
-                      <span>{f.fundName}</span>
+                      <span>{resolveFundName(f)}</span>
                     </button>
                   )
                 })}
@@ -595,7 +607,7 @@ export function FundOverlapAndDiscoveryPanel({
                         className="font-semibold"
                         style={{ color: 'var(--ink-primary)' }}
                       >
-                        {activeFund.fundName}
+                        {resolveFundName(activeFund)}
                       </span>
                       <Badge tone="neutral">
                         {t('v1:wavec.overlap.disclosureMeta', {
@@ -812,8 +824,10 @@ export function FundOverlapAndDiscoveryPanel({
                         className="text-[12.5px] font-medium"
                         style={{ color: 'var(--ink-primary)' }}
                       >
-                        <span className="font-mono-num">{pair.fundCodeA}</span> {pair.fundNameA}{' '}
-                        × <span className="font-mono-num">{pair.fundCodeB}</span> {pair.fundNameB}
+                        <span className="font-mono-num">{pair.fundCodeA}</span>{' '}
+                        {t(`v1:wavec.funds.${pair.fundCodeA}`, { defaultValue: pair.fundNameA })}{' '}
+                        × <span className="font-mono-num">{pair.fundCodeB}</span>{' '}
+                        {t(`v1:wavec.funds.${pair.fundCodeB}`, { defaultValue: pair.fundNameB })}
                       </div>
                       <Badge tone={pair.overlapBps >= 2500 ? 'warn' : 'accent'}>
                         {t('v1:wavec.overlap.pairOverlapBadge', {
@@ -934,7 +948,7 @@ export function FundOverlapAndDiscoveryPanel({
                         className="text-[12.5px] font-medium"
                         style={{ color: 'var(--ink-primary)' }}
                       >
-                        {fund.fundName}
+                        {resolveFundName(fund)}
                       </span>
                     </div>
                     <span

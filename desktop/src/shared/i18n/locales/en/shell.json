@@ -46,8 +46,8 @@
     "expand": "Expand sidebar",
     "collapse": "Collapse sidebar",
     "collapseShort": "Collapse",
-    "localeSwitchTitle": "Switch language (Chinese / English)",
-    "localeToggleLabel": "EN / ZH",
+    "localeSwitchTitle": "Switch language (English / Chinese)",
+    "localeToggleLabel": "Chinese",
     "localeToggleShort": "ZH"
   },
   "theme": {

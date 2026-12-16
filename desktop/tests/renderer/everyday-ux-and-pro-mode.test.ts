@@ -134,8 +134,10 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
     expect(simpleHtml).not.toContain('data-testid="nav-alerts"')
     expect(simpleHtml).not.toContain('data-testid="nav-short_term"')
 
-    // Clean Gildstep brand marks only
-    expect(simpleHtml).toContain('Gildstep')
+    // Clean Scheme A pure Chinese brand marks in zh-CN (zero stray English brand suffix)
+    expect(simpleHtml).toContain('星阶')
+    expect(simpleHtml).toContain('资产工作台')
+    expect(simpleHtml).not.toContain('Gildstep')
     expect(simpleHtml).not.toContain('HF')
 
     // Toggle Pro Mode ON -> all advanced nav items appear
@@ -242,7 +244,7 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
     expect(cardsHtml).toContain('data-testid="tracking-mode-card-balance_only"')
     expect(cardsHtml).toContain('data-testid="tracking-mode-card-holdings_snapshot"')
     expect(cardsHtml).toContain('data-testid="tracking-mode-card-transactions_full"')
-    expect(cardsHtml).toContain('XIRR')
+    expect(cardsHtml).toContain('年化内部收益率')
 
     const modalHtml = renderToStaticMarkup(
       React.createElement(AccountModal, { open: true, onClose: () => {} })

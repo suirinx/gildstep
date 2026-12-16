@@ -49,7 +49,7 @@
     "rateHint": "请输入真实汇率（如 7.200000）",
     "date": "观察日期",
     "note": "备注",
-    "noteHint": "如：核对银行 App 对账单余额",
+    "noteHint": "如：核对银行应用对账单余额",
     "maxDate": "观察日期不能晚于今日（{{date}}），请填写真实已发生日期。",
     "invalidField": "{{field}}格式无效，请检查输入。",
     "historical": "（留空按历史汇率）"
@@ -64,7 +64,7 @@
       "badge": "计入必付预留"
     },
     "dca": {
-      "label": "定投计划 (DCA)",
+      "label": "定期定投计划",
       "hint": "可随时跳过或调整的投资定投提醒，不挤占必付账单现金预留。",
       "badge": "不占必付预留"
     },
@@ -111,7 +111,7 @@
     "statementDay": "账单日 (1-31)",
     "dueRule": "还款日规则",
     "fixed": "固定还款日",
-    "relative": "账单日后 N 天",
+    "relative": "账单日后指定天数",
     "fixedDay": "固定日 (1-31)",
     "days": "间隔天数",
     "month": "归属月份",
@@ -127,7 +127,7 @@
     "enable": "启用该信用卡档案（自动扣款仅在到期日进入「待核实确认」，绝不静默扣账）",
     "creditCard": "所属信用卡",
     "chooseCard": "请选择信用卡",
-    "cycle": "账期标识 (YYYY-MM)",
+    "cycle": "账期标识（年-月）",
     "statementDate": "账单日",
     "dueDate": "到期还款日",
     "snapshotAccount": "本期扣款账户快照",

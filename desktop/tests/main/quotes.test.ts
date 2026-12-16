@@ -1487,7 +1487,7 @@ describe('QuoteService & Multi-Source Adapters (unit safety, official NAV, 429 b
       })
       expect(usEtfOut.status).toBe('unsupported_format')
       expect(usEtfOut.disclosure).toBeNull()
-      expect(usEtfOut.message).toContain('CSV')
+      expect(usEtfOut.message.toLowerCase()).toContain('.csv')
       expect(ALLOWED_QUOTE_HOSTS.has('fundf10.eastmoney.com')).toBe(false)
     } finally {
       globalFetchSpy.mockRestore()

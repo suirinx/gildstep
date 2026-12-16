@@ -20,6 +20,8 @@ export type OfficialNavStatus = 'pending' | 'updated'
 export interface QdiiReferenceEstimate {
   fundCode: string
   fundName: string
+  fundNameZh?: string
+  fundNameEn?: string
   quoteKind: 'reference_estimate'
   isOfficialNav: false
   session: QdiiEstimateSession
@@ -64,6 +66,8 @@ export interface QdiiConstituentMove {
 export interface BuildQdiiReferenceEstimateInput {
   fundCode: string
   fundName: string
+  fundNameZh?: string
+  fundNameEn?: string
   session: QdiiEstimateSession
   prevOfficialNavScaled: number
   constituents: readonly QdiiConstituentMove[]
@@ -75,11 +79,15 @@ export interface BuildQdiiReferenceEstimateInput {
   ytdReturnBps?: number
   disclosureDate: string
   asOfBeijingTime?: string
+  locale?: 'zh-CN' | 'en'
   officialNavStatus?: OfficialNavStatus
   currencyMinorFactor?: number
 }
 
-export function formatBeijingTimestamp(date: Date = new Date()): string {
+export function formatBeijingTimestamp(
+  date: Date = new Date(),
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): string {
   const bjtMs = date.getTime() + 8 * 60 * 60 * 1000
   const bjt = new Date(bjtMs)
   const y = bjt.getUTCFullYear()
@@ -87,7 +95,7 @@ export function formatBeijingTimestamp(date: Date = new Date()): string {
   const d = String(bjt.getUTCDate()).padStart(2, '0')
   const hh = String(bjt.getUTCHours()).padStart(2, '0')
   const mm = String(bjt.getUTCMinutes()).padStart(2, '0')
-  return `${y}-${m}-${d} ${hh}:${mm} BJT`
+  return locale === 'en' ? `${y}-${m}-${d} ${hh}:${mm} BJT` : `北京时间 ${hh}:${mm}`
 }
 
 export function buildQdiiReferenceEstimate(
@@ -142,6 +150,8 @@ export function buildQdiiReferenceEstimate(
   return {
     fundCode: input.fundCode.trim(),
     fundName: input.fundName.trim(),
+    fundNameZh: input.fundNameZh?.trim() || undefined,
+    fundNameEn: input.fundNameEn?.trim() || undefined,
     quoteKind: 'reference_estimate',
     isOfficialNav: false,
     session: input.session,
@@ -155,7 +165,7 @@ export function buildQdiiReferenceEstimate(
     disclosureDate: input.disclosureDate,
     fxPair: input.fxPair ?? 'USD/CNY',
     fxChangeBps,
-    asOfBeijingTime: input.asOfBeijingTime ?? formatBeijingTimestamp(),
+    asOfBeijingTime: input.asOfBeijingTime ?? formatBeijingTimestamp(new Date(), input.locale ?? 'zh-CN'),
     officialNavStatus: input.officialNavStatus ?? 'pending'
   }
 }
@@ -210,6 +220,8 @@ export type QdiiQuotaStatus = 'open' | 'limited' | 'suspended'
 export interface QdiiQuotaItem {
   fundCode: string
   fundName: string
+  fundNameZh: string
+  fundNameEn: string
   category: QdiiQuotaCategory
   status: QdiiQuotaStatus
   dailyLimitMinor: number | null
@@ -224,7 +236,9 @@ export interface QdiiQuotaItem {
 export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   {
     fundCode: '270042',
-    fundName: 'GF Nasdaq-100 ETF Feeder (QDII) A',
+    fundName: '广发纳斯达克100ETF联接(QDII)A',
+    fundNameZh: '广发纳斯达克100ETF联接(QDII)A',
+    fundNameEn: 'GF Nasdaq-100 ETF Feeder (QDII) A',
     category: 'nasdaq100',
     status: 'limited',
     dailyLimitMinor: 100_00,
@@ -237,7 +251,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '006479',
-    fundName: 'GF Nasdaq-100 ETF Feeder (QDII) C',
+    fundName: '广发纳斯达克100ETF联接(QDII)C',
+    fundNameZh: '广发纳斯达克100ETF联接(QDII)C',
+    fundNameEn: 'GF Nasdaq-100 ETF Feeder (QDII) C',
     category: 'nasdaq100',
     status: 'limited',
     dailyLimitMinor: 100_00,
@@ -250,7 +266,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '016532',
-    fundName: 'ChinaAMC Nasdaq-100 ETF Feeder (QDII) A',
+    fundName: '华夏纳斯达克100ETF联接(QDII)A',
+    fundNameZh: '华夏纳斯达克100ETF联接(QDII)A',
+    fundNameEn: 'ChinaAMC Nasdaq-100 ETF Feeder (QDII) A',
     category: 'nasdaq100',
     status: 'limited',
     dailyLimitMinor: 500_00,
@@ -263,7 +281,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '161130',
-    fundName: 'E Fund Nasdaq-100 Index (QDII-LOF) A',
+    fundName: '易方达纳斯达克100指数(QDII-LOF)A',
+    fundNameZh: '易方达纳斯达克100指数(QDII-LOF)A',
+    fundNameEn: 'E Fund Nasdaq-100 Index (QDII-LOF) A',
     category: 'nasdaq100',
     status: 'suspended',
     dailyLimitMinor: 0,
@@ -276,7 +296,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '050025',
-    fundName: 'Bosera S&P 500 ETF Feeder (QDII) A',
+    fundName: '博时标普500ETF联接(QDII)A',
+    fundNameZh: '博时标普500ETF联接(QDII)A',
+    fundNameEn: 'Bosera S&P 500 ETF Feeder (QDII) A',
     category: 'sp500',
     status: 'limited',
     dailyLimitMinor: 1_000_00,
@@ -289,7 +311,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '161125',
-    fundName: 'E Fund S&P 500 Index (QDII-LOF) A',
+    fundName: '易方达标普500指数(QDII-LOF)A',
+    fundNameZh: '易方达标普500指数(QDII-LOF)A',
+    fundNameEn: 'E Fund S&P 500 Index (QDII-LOF) A',
     category: 'sp500',
     status: 'limited',
     dailyLimitMinor: 100_00,
@@ -302,7 +326,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '019304',
-    fundName: 'Morgan S&P 500 Index (QDII) A',
+    fundName: '摩根标普500指数(QDII)A',
+    fundNameZh: '摩根标普500指数(QDII)A',
+    fundNameEn: 'Morgan S&P 500 Index (QDII) A',
     category: 'sp500',
     status: 'open',
     dailyLimitMinor: null,
@@ -315,7 +341,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '161128',
-    fundName: 'E Fund S&P Info Tech Index (QDII-LOF) A',
+    fundName: '易方达标普信息科技指数(QDII-LOF)A',
+    fundNameZh: '易方达标普信息科技指数(QDII-LOF)A',
+    fundNameEn: 'E Fund S&P Info Tech Index (QDII-LOF) A',
     category: 'tech',
     status: 'suspended',
     dailyLimitMinor: 0,
@@ -328,7 +356,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '016452',
-    fundName: 'Southern Global Tech Select (QDII) A',
+    fundName: '南方全球精选配置科技(QDII)A',
+    fundNameZh: '南方全球精选配置科技(QDII)A',
+    fundNameEn: 'Southern Global Tech Select (QDII) A',
     category: 'tech',
     status: 'limited',
     dailyLimitMinor: 2_000_00,
@@ -341,7 +371,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '006327',
-    fundName: 'E Fund China Internet 50 ETF Feeder (QDII) A',
+    fundName: '易方达中证海外中国互联网50ETF联接(QDII)A',
+    fundNameZh: '易方达中证海外中国互联网50ETF联接(QDII)A',
+    fundNameEn: 'E Fund China Internet 50 ETF Feeder (QDII) A',
     category: 'tech',
     status: 'open',
     dailyLimitMinor: null,
@@ -354,7 +386,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '008763',
-    fundName: 'Tianhong Vietnam Market Equity (QDII) A',
+    fundName: '天弘越南市场股票(QDII)A',
+    fundNameZh: '天弘越南市场股票(QDII)A',
+    fundNameEn: 'Tianhong Vietnam Market Equity (QDII) A',
     category: 'global',
     status: 'open',
     dailyLimitMinor: null,
@@ -367,7 +401,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '000614',
-    fundName: 'HuaAn DAX30 ETF Feeder (QDII) A',
+    fundName: '华安德国DAX30ETF联接(QDII)A',
+    fundNameZh: '华安德国DAX30ETF联接(QDII)A',
+    fundNameEn: 'HuaAn DAX30 ETF Feeder (QDII) A',
     category: 'global',
     status: 'limited',
     dailyLimitMinor: 5_000_00,
@@ -380,7 +416,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '019449',
-    fundName: 'Morgan Japan Nikkei 225 Select (QDII) A',
+    fundName: '摩根日本精选股票(QDII)A',
+    fundNameZh: '摩根日本精选股票(QDII)A',
+    fundNameEn: 'Morgan Japan Nikkei 225 Select (QDII) A',
     category: 'global',
     status: 'open',
     dailyLimitMinor: null,
@@ -393,7 +431,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '164701',
-    fundName: 'China Universal Gold & Precious Metals (QDII-LOF) A',
+    fundName: '汇添富黄金及贵金属(QDII-LOF)A',
+    fundNameZh: '汇添富黄金及贵金属(QDII-LOF)A',
+    fundNameEn: 'China Universal Gold & Precious Metals (QDII-LOF) A',
     category: 'gold',
     status: 'limited',
     dailyLimitMinor: 500_00,
@@ -406,7 +446,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
   },
   {
     fundCode: '000307',
-    fundName: 'E Fund Gold Theme (QDII-LOF) A',
+    fundName: '易方达黄金主题(QDII-LOF)A',
+    fundNameZh: '易方达黄金主题(QDII-LOF)A',
+    fundNameEn: 'E Fund Gold Theme (QDII-LOF) A',
     category: 'gold',
     status: 'open',
     dailyLimitMinor: null,
@@ -533,6 +575,8 @@ export interface FundHoldingDiffRow {
 export interface FundDisclosureProfile {
   fundCode: string
   fundName: string
+  fundNameZh?: string
+  fundNameEn?: string
   disclosureDate: string
   themes?: readonly string[]
   holdings: readonly FundHoldingDisclosureItem[]
@@ -719,7 +763,9 @@ export function computeFundOverlapMatrix(
 export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   {
     fundCode: '270042',
-    fundName: 'GF Nasdaq-100 ETF Feeder (QDII) A',
+    fundName: '广发纳斯达克100ETF联接(QDII)A',
+    fundNameZh: '广发纳斯达克100ETF联接(QDII)A',
+    fundNameEn: 'GF Nasdaq-100 ETF Feeder (QDII) A',
     category: 'nasdaq100',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',
@@ -740,7 +786,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '050025',
-    fundName: 'Bosera S&P 500 ETF Feeder (QDII) A',
+    fundName: '博时标普500ETF联接(QDII)A',
+    fundNameZh: '博时标普500ETF联接(QDII)A',
+    fundNameEn: 'Bosera S&P 500 ETF Feeder (QDII) A',
     category: 'sp500',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',
@@ -761,7 +809,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '161128',
-    fundName: 'E Fund S&P Info Tech Index (QDII-LOF) A',
+    fundName: '易方达标普信息科技指数(QDII-LOF)A',
+    fundNameZh: '易方达标普信息科技指数(QDII-LOF)A',
+    fundNameEn: 'E Fund S&P Info Tech Index (QDII-LOF) A',
     category: 'tech',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',
@@ -782,7 +832,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '016452',
-    fundName: 'Southern Global Tech Select (QDII) A',
+    fundName: '南方全球精选配置科技(QDII)A',
+    fundNameZh: '南方全球精选配置科技(QDII)A',
+    fundNameEn: 'Southern Global Tech Select (QDII) A',
     category: 'tech',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',
@@ -803,7 +855,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '006327',
-    fundName: 'E Fund China Internet 50 ETF Feeder (QDII) A',
+    fundName: '易方达中证海外中国互联网50ETF联接(QDII)A',
+    fundNameZh: '易方达中证海外中国互联网50ETF联接(QDII)A',
+    fundNameEn: 'E Fund China Internet 50 ETF Feeder (QDII) A',
     category: 'china_tech',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',
@@ -824,7 +878,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '513180',
-    fundName: 'ChinaAMC Hang Seng Tech ETF',
+    fundName: '华夏恒生科技指数ETF',
+    fundNameZh: '华夏恒生科技指数ETF',
+    fundNameEn: 'ChinaAMC Hang Seng Tech ETF',
     category: 'china_tech',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -845,7 +901,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '510300',
-    fundName: 'Huatai-PineBridge CSI 300 ETF',
+    fundName: '华泰柏瑞沪深300ETF',
+    fundNameZh: '华泰柏瑞沪深300ETF',
+    fundNameEn: 'Huatai-PineBridge CSI 300 ETF',
     category: 'cn_broad',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -866,7 +924,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '510880',
-    fundName: 'Huatai-PineBridge SSE Dividend ETF',
+    fundName: '华泰柏瑞上证红利ETF',
+    fundNameZh: '华泰柏瑞上证红利ETF',
+    fundNameEn: 'Huatai-PineBridge SSE Dividend ETF',
     category: 'dividend',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -887,7 +947,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '512480',
-    fundName: 'CPIC CSI Semiconductor ETF',
+    fundName: '国联安中证全指半导体ETF',
+    fundNameZh: '国联安中证全指半导体ETF',
+    fundNameEn: 'CPIC CSI Semiconductor ETF',
     category: 'semiconductor',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -908,7 +970,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '518880',
-    fundName: 'HuaAn Gold ETF',
+    fundName: '华安黄金易ETF',
+    fundNameZh: '华安黄金易ETF',
+    fundNameEn: 'HuaAn Gold ETF',
     category: 'gold',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -921,7 +985,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '164701',
-    fundName: 'China Universal Gold & Precious Metals (QDII-LOF) A',
+    fundName: '汇添富黄金及贵金属(QDII-LOF)A',
+    fundNameZh: '汇添富黄金及贵金属(QDII-LOF)A',
+    fundNameEn: 'China Universal Gold & Precious Metals (QDII-LOF) A',
     category: 'gold',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',
@@ -938,7 +1004,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '110011',
-    fundName: 'E Fund Blue Chip Consumer Select',
+    fundName: '易方达优质精选混合',
+    fundNameZh: '易方达优质精选混合',
+    fundNameEn: 'E Fund Blue Chip Consumer Select',
     category: 'consumer',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',
@@ -959,7 +1027,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '512010',
-    fundName: 'E Fund CSI 300 Healthcare ETF',
+    fundName: '易方达沪深300医药卫生ETF',
+    fundNameZh: '易方达沪深300医药卫生ETF',
+    fundNameEn: 'E Fund CSI 300 Healthcare ETF',
     category: 'healthcare',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -978,7 +1048,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: 'QQQ',
-    fundName: 'Invesco QQQ Trust Series 1',
+    fundName: 'Invesco QQQ Trust',
+    fundNameZh: 'Invesco QQQ Trust',
+    fundNameEn: 'Invesco QQQ Trust',
     category: 'nasdaq100',
     market: 'US',
     disclosureDate: '2026-09-30',
@@ -1000,6 +1072,8 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   {
     fundCode: 'VOO',
     fundName: 'Vanguard S&P 500 ETF',
+    fundNameZh: 'Vanguard S&P 500 ETF',
+    fundNameEn: 'Vanguard S&P 500 ETF',
     category: 'sp500',
     market: 'US',
     disclosureDate: '2026-09-30',
@@ -1021,6 +1095,8 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   {
     fundCode: 'SMH',
     fundName: 'VanEck Semiconductor ETF',
+    fundNameZh: 'VanEck Semiconductor ETF',
+    fundNameEn: 'VanEck Semiconductor ETF',
     category: 'semiconductor',
     market: 'US',
     disclosureDate: '2026-09-30',
@@ -1042,6 +1118,8 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   {
     fundCode: 'SCHD',
     fundName: 'Schwab US Dividend Equity ETF',
+    fundNameZh: 'Schwab US Dividend Equity ETF',
+    fundNameEn: 'Schwab US Dividend Equity ETF',
     category: 'dividend',
     market: 'US',
     disclosureDate: '2026-09-30',
@@ -1062,7 +1140,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '513050',
-    fundName: 'E Fund CSI Overseas China Internet 50 ETF',
+    fundName: '易方达中证海外中国互联网50ETF',
+    fundNameZh: '易方达中证海外中国互联网50ETF',
+    fundNameEn: 'E Fund CSI Overseas China Internet 50 ETF',
     category: 'china_tech',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -1080,7 +1160,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '513520',
-    fundName: 'ChinaAMC Nomura Nikkei 225 ETF (QDII)',
+    fundName: '华夏野村日经225ETF(QDII)',
+    fundNameZh: '华夏野村日经225ETF(QDII)',
+    fundNameEn: 'ChinaAMC Nomura Nikkei 225 ETF (QDII)',
     category: 'global',
     market: 'CN_ETF',
     disclosureDate: '2026-09-30',
@@ -1097,7 +1179,9 @@ export const CURATED_PUBLIC_FUND_CATALOG: readonly CuratedPublicFundEntry[] = [
   },
   {
     fundCode: '019304',
-    fundName: 'Morgan S&P 500 Index (QDII) A',
+    fundName: '摩根标普500指数(QDII)A',
+    fundNameZh: '摩根标普500指数(QDII)A',
+    fundNameEn: 'Morgan S&P 500 Index (QDII) A',
     category: 'sp500',
     market: 'CN_OTC_FUND',
     disclosureDate: '2026-09-30',

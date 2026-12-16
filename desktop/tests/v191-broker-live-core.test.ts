@@ -856,6 +856,28 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
     const broadcasted: BrokerPendingTradeApproval[] = []
     hub.onTradeApprovalRequested((a) => broadcasted.push(a))
 
+    // Default Order Limit = 0 read-only lock MUST hard-block order mutations before explicit unlock
+    expect(hub.getBrokerLiveConfig().readOnlyLock).toBe(true)
+    await expect(
+      hub.requestLiveTradeApproval(
+        {
+          provider: 'ibkr',
+          accountId: 'U1',
+          action: 'BUY',
+          symbol: 'AAPL',
+          quantity: 10,
+          orderType: 'LMT',
+          limitPrice: 220,
+          tif: 'DAY'
+        },
+        'mcp'
+      )
+    ).rejects.toThrow(/Order Limit = 0|ORDER_LIMIT_ZERO_LOCKED/i)
+
+    // Explicitly unlock Order Limit = 0 -> Plan A 90s 2-step confirmation remains strictly enforced
+    hub.setReadOnlyLock({ readOnlyLock: false })
+    expect(hub.getBrokerLiveConfig().readOnlyLock).toBe(false)
+
     // Step 1: Request approval (MUST NEVER execute order AND MUST NEVER expose nonce in return value)
     const reqRes = await hub.requestLiveTradeApproval(
       {
@@ -1043,6 +1065,8 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
     const broadcasted: BrokerPendingTradeApproval[] = []
     hub.onTradeApprovalRequested((a) => broadcasted.push(a))
 
+    hub.setReadOnlyLock({ readOnlyLock: false })
+
     const reqRes = await hub.requestLiveTradeApproval(
       {
         provider: 'schwab',
@@ -1174,6 +1198,23 @@ describe('v1.9.1 Modular Broker Live IPC Registrar & Preload Bridge Parity', () 
       baseUrl: 'https://evil.example:5000'
     })
     expect(ssrfRes.ok).toBe(false)
+
+    // Default read-only lock blocks trade approval via IPC until explicitly unlocked
+    const lockedRes = await api.requestLiveTradeApproval({
+      intent: {
+        provider: 'ibkr',
+        accountId: 'U1849201',
+        action: 'BUY',
+        symbol: 'AAPL',
+        quantity: 3,
+        orderType: 'LMT',
+        limitPrice: 225
+      },
+      source: 'ui'
+    })
+    expect(lockedRes.ok).toBe(false)
+
+    hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Request Plan A trade approval via preload bridge
     const reqRes = await api.requestLiveTradeApproval({

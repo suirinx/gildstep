@@ -81,7 +81,7 @@ import {
 import { shouldFireMarketCloseReminder } from './services/agent/localAgentService'
 import { PrivacyNotifier } from './services/notifier'
 import { LocaleService } from './services/localeService'
-import { setAppLocale } from '../shared/i18n/locale'
+import { getAppLocale, setAppLocale, tShared } from '../shared/i18n'
 import {
   BackgroundScheduler,
   isAnyTrackedMarketOpen,
@@ -945,7 +945,12 @@ if (isStep0Probe) {
 
       ipcRuntime = registerIpcHandlers({
         localeService,
-        onLocaleChanged: () => trayHandle?.refreshMenu(),
+        onLocaleChanged: () => {
+          trayHandle?.refreshMenu()
+          if (mainWin && !mainWin.isDestroyed()) {
+            mainWin.setTitle(tShared(getAppLocale(), 'common:appName'))
+          }
+        },
         onUpdateTraySummary: (summary) => trayHandle?.updateSummary(summary),
         ipcMain,
         appVersion: APP_VERSION,

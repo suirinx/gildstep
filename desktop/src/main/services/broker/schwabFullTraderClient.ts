@@ -19,8 +19,12 @@ import type {
   BrokerOptionChainSnapshot,
   BrokerOrderIntentInput,
   BrokerOrderWhatIfPreview,
+  BrokerPriceHistoryBar,
+  BrokerPriceHistoryInterval,
+  BrokerPriceHistoryResponse,
   CurrencyCode,
-  GetBrokerOptionChainInput
+  GetBrokerOptionChainInput,
+  GetBrokerPriceHistoryInput
 } from '../../../shared/types/domain'
 import {
   classifyOptionDteBucket,
@@ -755,7 +759,7 @@ export class SchwabFullTraderClient {
 
     const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}/marketdata/v1/quotes`)
     url.searchParams.set('symbols', cleaned.join(','))
-    url.searchParams.set('fields', 'quote,reference')
+    url.searchParams.set('fields', 'quote,reference,extended,fundamental')
 
     const res = await this.requestAuthedJson<Record<string, unknown>>(url.toString(), {
       method: 'GET'
@@ -775,11 +779,51 @@ export class SchwabFullTraderClient {
       const entry = asRecord(value)
       if (!entry) continue
       const q = asRecord(entry.quote) ?? entry
+      const ext = asRecord(entry.extended) ?? {}
+      const fund = asRecord(entry.fundamental) ?? {}
+      const ref = asRecord(entry.reference) ?? {}
+      const regular = asRecord(entry.regular) ?? {}
+
+      const lastPrice = toFiniteNumber(q.lastPrice) ?? toFiniteNumber(q.mark)
+      const closePrice =
+        toFiniteNumber(q.closePrice) ??
+        toFiniteNumber(regular.regularMarketLastPrice) ??
+        toFiniteNumber(q.regularMarketLastPrice)
+      const extLast =
+        toFiniteNumber(ext.lastPrice) ??
+        toFiniteNumber(ext.mark) ??
+        toFiniteNumber(ext.askPrice) ??
+        toFiniteNumber(ext.bidPrice)
+      const extChangePct =
+        toFiniteNumber(ext.markPercentChange) ??
+        toFiniteNumber(q.postMarketPercentChange) ??
+        (extLast !== null && closePrice !== null && closePrice > 0
+          ? Math.round(((extLast - closePrice) / closePrice) * 10_000) / 100
+          : null)
+      const sessionHint = String(
+        q.securityStatus ?? ref.exchangeName ?? entry.assetMainType ?? ''
+      ).trim()
+      const explicitPrePrice = toFiniteNumber(ext.preMarketPrice) ?? toFiniteNumber(q.preMarketPrice)
+      const explicitPrePct =
+        toFiniteNumber(ext.preMarketChangePct) ?? toFiniteNumber(q.preMarketPercentChange)
+      const explicitAfterPrice =
+        toFiniteNumber(ext.afterHoursPrice) ?? toFiniteNumber(q.postMarketPrice)
+      const explicitAfterPct =
+        toFiniteNumber(ext.afterHoursChangePct) ?? toFiniteNumber(q.postMarketPercentChange)
+
+      // Determine pre-market vs after-hours when Schwab returns generic `extended.lastPrice`
+      const utcHour = this.nowProvider().getUTCHours()
+      const isLikelyPreMarket = utcHour >= 8 && utcHour < 14
+      const preMarketPrice = explicitPrePrice ?? (isLikelyPreMarket ? extLast : null)
+      const preMarketChangePct = explicitPrePct ?? (isLikelyPreMarket ? extChangePct : null)
+      const afterHoursPrice = explicitAfterPrice ?? (!isLikelyPreMarket ? extLast : null)
+      const afterHoursChangePct = explicitAfterPct ?? (!isLikelyPreMarket ? extChangePct : null)
+
       quotes.push({
         provider: 'schwab',
         symbol: key.trim().toUpperCase(),
         currency: 'USD',
-        lastPrice: toFiniteNumber(q.lastPrice) ?? toFiniteNumber(q.mark),
+        lastPrice,
         bidPrice: toFiniteNumber(q.bidPrice),
         askPrice: toFiniteNumber(q.askPrice),
         change: toFiniteNumber(q.netChange),
@@ -787,13 +831,109 @@ export class SchwabFullTraderClient {
         volume: toFiniteNumber(q.totalVolume),
         high: toFiniteNumber(q.highPrice),
         low: toFiniteNumber(q.lowPrice),
-        close: toFiniteNumber(q.closePrice),
+        close: closePrice,
         quotedAt,
-        delayed: entry.realtime === false
+        delayed: entry.realtime === false,
+        preMarketPrice,
+        preMarketChangePct,
+        afterHoursPrice,
+        afterHoursChangePct,
+        peRatio: toFiniteNumber(fund.peRatio) ?? toFiniteNumber(q.peRatio),
+        divYield: toFiniteNumber(fund.divYield) ?? toFiniteNumber(q.divYield),
+        week52High: toFiniteNumber(fund.high52) ?? toFiniteNumber(q['52WeekHigh']),
+        week52Low: toFiniteNumber(fund.low52) ?? toFiniteNumber(q['52WeekLow']),
+        eps: toFiniteNumber(fund.eps),
+        marketCap: toFiniteNumber(fund.marketCap),
+        sessionLabel: sessionHint || (extLast !== null ? (isLikelyPreMarket ? 'pre_market' : 'after_hours') : 'regular')
       })
     }
 
     return quotes
+  }
+
+  public async getPriceHistory(
+    input: GetBrokerPriceHistoryInput
+  ): Promise<BrokerPriceHistoryResponse> {
+    const symbol = input.symbol.trim().toUpperCase()
+    if (!symbol) {
+      throw new SchwabFullTraderError('VALIDATION_ERROR', 'Price history symbol is required')
+    }
+
+    const specMap: Record<
+      BrokerPriceHistoryInterval,
+      { periodType: string; period: string; frequencyType: string; frequency: string }
+    > = {
+      '1m': { periodType: 'day', period: '1', frequencyType: 'minute', frequency: '1' },
+      '5m': { periodType: 'day', period: '5', frequencyType: 'minute', frequency: '5' },
+      '15m': { periodType: 'day', period: '10', frequencyType: 'minute', frequency: '15' },
+      '30m': { periodType: 'day', period: '10', frequencyType: 'minute', frequency: '30' },
+      '1d': { periodType: 'year', period: '1', frequencyType: 'daily', frequency: '1' },
+      '1w': { periodType: 'year', period: '3', frequencyType: 'weekly', frequency: '1' },
+      '1mo': { periodType: 'year', period: '5', frequencyType: 'monthly', frequency: '1' }
+    }
+    const spec = specMap[input.interval] ?? specMap['1d']
+    const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}/marketdata/v1/pricehistory`)
+    url.searchParams.set('symbol', symbol)
+    url.searchParams.set('periodType', spec.periodType)
+    url.searchParams.set('period', spec.period)
+    url.searchParams.set('frequencyType', spec.frequencyType)
+    url.searchParams.set('frequency', spec.frequency)
+    url.searchParams.set(
+      'needExtendedHoursData',
+      input.includeExtendedHours === false ? 'false' : 'true'
+    )
+
+    const res = await this.requestAuthedJson<Record<string, unknown>>(url.toString(), {
+      method: 'GET'
+    })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab price history fetch failed with HTTP ${res.status}`
+      )
+    }
+
+    const root = asRecord(res.data) ?? {}
+    const rawCandles = Array.isArray(root.candles) ? root.candles : []
+    const bars: BrokerPriceHistoryBar[] = []
+    for (const raw of rawCandles) {
+      const c = asRecord(raw)
+      if (!c) continue
+      const ts = toFiniteNumber(c.datetime)
+      const open = toFiniteNumber(c.open)
+      const high = toFiniteNumber(c.high)
+      const low = toFiniteNumber(c.low)
+      const close = toFiniteNumber(c.close)
+      if (ts === null || open === null || high === null || low === null || close === null) {
+        continue
+      }
+      const volume = Math.max(0, toFiniteNumber(c.volume) ?? 0)
+      const iso = new Date(ts).toISOString()
+      bars.push({
+        timestampMs: Math.trunc(ts),
+        time:
+          input.interval === '1d' || input.interval === '1w' || input.interval === '1mo'
+            ? iso.slice(0, 10)
+            : iso,
+        open,
+        high,
+        low,
+        close,
+        volume
+      })
+    }
+    bars.sort((a, b) => a.timestampMs - b.timestampMs)
+
+    return {
+      provider: 'schwab',
+      symbol,
+      interval: input.interval,
+      currency: 'USD',
+      bars,
+      fetchedAt: this.nowProvider().toISOString(),
+      mode: 'real',
+      sourceNote: 'Charles Schwab Market Data /pricehistory'
+    }
   }
 
   public async getOptionChain(input: GetBrokerOptionChainInput): Promise<BrokerOptionChainSnapshot> {

@@ -5,6 +5,7 @@ import {
   type AssetRecord,
   type BenchmarkDefinitionRecord,
   type BenchmarkPointRecord,
+  type BrokerLiveQuote,
   type CurrencyCode,
   type FundDisclosureHolding,
   type FxRateRecord,
@@ -15,10 +16,11 @@ import {
   type QuoteCacheRecord,
   type QuoteDataSourceInfo,
   type QuoteRefreshResult,
+  type UsMarketDataSource,
   type WatchlistItemRecord
 } from '../../../shared/types/domain'
 import type { BenchmarkRefreshResult } from '../../../shared/types/ipc'
-import { FX_SCALE } from '../../../shared/engine/money'
+import { FX_SCALE, PRICE_SCALE } from '../../../shared/engine/money'
 import { getTodayIsoInTimezone } from '../../../shared/engine/obligations'
 import {
   DEFAULT_FX_ADAPTERS,
@@ -185,6 +187,11 @@ export interface QuoteObservationPersistence {
   saveBenchmarkPointsBatch?(points: readonly BenchmarkPointRecord[]): unknown
 }
 
+export type UsBrokerQuoteFetcherFn = (
+  provider: 'schwab' | 'ibkr',
+  symbols: string[]
+) => Promise<BrokerLiveQuote[]>
+
 export interface QuoteServiceOptions {
   sessionClient: QuoteSessionClient
   adapters?: readonly QuoteAdapter[]
@@ -199,6 +206,10 @@ export interface QuoteServiceOptions {
   sleepFn?: (ms: number) => Promise<void>
   /** Optional repository hook for automatic forward price_observations & fx_history persistence. */
   repository?: QuoteObservationPersistence
+  /** Optional opt-in official broker US quote fetcher (only invoked when usMarketDataSource is 'schwab' or 'ibkr'). */
+  usBrokerQuoteFetcher?: UsBrokerQuoteFetcherFn | null
+  /** Optional resolver returning user's selected US market data source ('public' by default). */
+  getUsMarketDataSource?: () => UsMarketDataSource
 }
 
 export interface RefreshQuotesOptions {
@@ -214,6 +225,8 @@ export interface RefreshQuotesOptions {
   perRequestTimeoutMs?: number
   batchTimeoutMs?: number
   cnyFxPolicy?: CnyFxPolicy
+  /** Optional per-batch override for US market data source ('public' | 'schwab' | 'ibkr'). */
+  usMarketDataSource?: UsMarketDataSource
 }
 
 export interface RefreshQuotesOutput {
@@ -463,6 +476,8 @@ export class QuoteService {
   private readonly nowProvider: () => number
   private readonly sleepFn: (ms: number) => Promise<void>
   private readonly repository?: QuoteObservationPersistence
+  private usBrokerQuoteFetcher: UsBrokerQuoteFetcherFn | null
+  private getUsMarketDataSource: () => UsMarketDataSource
   private readonly telemetry = new Map<Market, MarketProviderTelemetry>()
   private readonly sourceGates = new Map<string, Promise<void>>()
 
@@ -485,6 +500,16 @@ export class QuoteService {
     this.sleepFn =
       options.sleepFn ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     this.repository = options.repository
+    this.usBrokerQuoteFetcher = options.usBrokerQuoteFetcher ?? null
+    this.getUsMarketDataSource = options.getUsMarketDataSource ?? (() => 'public')
+  }
+
+  public setUsBrokerQuoteIntegration(opts: {
+    fetcher?: UsBrokerQuoteFetcherFn | null
+    getSource?: () => UsMarketDataSource
+  }): void {
+    if (opts.fetcher !== undefined) this.usBrokerQuoteFetcher = opts.fetcher
+    if (opts.getSource !== undefined) this.getUsMarketDataSource = opts.getSource
   }
 
   public getCircuitBreaker(): SourceCircuitBreaker {
@@ -701,6 +726,39 @@ export class QuoteService {
           !NON_QUOTABLE_MARKETS.has(asset.market)
       )
 
+      // Opt-In Official Broker US Market Data Routing (default 'public' keeps ordinary holdings on public sources!)
+      const activeUsSource: UsMarketDataSource =
+        options?.usMarketDataSource ?? this.getUsMarketDataSource()
+      const brokerUsQuoteMap = new Map<string, BrokerLiveQuote>()
+      let brokerUsFallbackReason: string | null = null
+      if (
+        (activeUsSource === 'schwab' || activeUsSource === 'ibkr') &&
+        this.usBrokerQuoteFetcher &&
+        !isBatchCancelled()
+      ) {
+        const usSymbols = Array.from(
+          new Set(
+            quotableAssets
+              .filter((a) => a.market === 'US')
+              .map((a) => a.symbol.trim().toUpperCase())
+              .filter(Boolean)
+          )
+        )
+        if (usSymbols.length > 0) {
+          try {
+            const brokerQuotes = await this.usBrokerQuoteFetcher(activeUsSource, usSymbols)
+            for (const bq of brokerQuotes) {
+              if (bq && bq.symbol) {
+                brokerUsQuoteMap.set(bq.symbol.trim().toUpperCase(), bq)
+              }
+            }
+          } catch (err) {
+            brokerUsFallbackReason =
+              err instanceof Error ? err.message : `${activeUsSource}_quote_fallback`
+          }
+        }
+      }
+
       // 1. Refresh asset quotes with bounded concurrency across distinct markets/sources
       await runBoundedParallel(
         quotableAssets,
@@ -718,6 +776,73 @@ export class QuoteService {
               'PROXY_UNREACHABLE'
             )
             return
+          }
+
+          // Check Opt-In Official Broker US Quote first (gracefully falls back to public adapters if absent/disconnected)
+          if (
+            asset.market === 'US' &&
+            (activeUsSource === 'schwab' || activeUsSource === 'ibkr')
+          ) {
+            const bq = brokerUsQuoteMap.get(asset.symbol.trim().toUpperCase())
+            const livePrice =
+              bq?.lastPrice ?? bq?.afterHoursPrice ?? bq?.preMarketPrice ?? null
+            if (bq && livePrice !== null && Number.isFinite(livePrice) && livePrice > 0) {
+              const receivedAt = new Date(this.nowProvider()).toISOString()
+              const existing = options?.existingQuotes?.get(asset.id)
+              const officialPriceScaled = Math.round(livePrice * PRICE_SCALE)
+              const prevCloseScaled =
+                bq.close !== null && Number.isFinite(bq.close) && bq.close > 0
+                  ? Math.round(bq.close * PRICE_SCALE)
+                  : null
+              const changeBps =
+                bq.changePct !== null && Number.isFinite(bq.changePct)
+                  ? Math.round(bq.changePct * 100)
+                  : prevCloseScaled && prevCloseScaled > 0
+                    ? Math.round(((officialPriceScaled - prevCloseScaled) / prevCloseScaled) * 10_000)
+                    : null
+              const sourceTag = activeUsSource === 'schwab' ? 'schwab_official' : 'ibkr_official'
+              const observedAt = bq.quotedAt || receivedAt
+              const brokerQuoteRecord: QuoteCacheRecord = {
+                assetId: asset.id,
+                officialPriceScaled,
+                prevCloseScaled,
+                changeBps,
+                currency: asset.currency,
+                priceUnit: asset.priceUnit,
+                quoteAt: observedAt,
+                fetchedAt: receivedAt,
+                navDate: null,
+                source: sourceTag,
+                manualOverridePriceScaled: existing?.manualOverridePriceScaled ?? null,
+                manualOverrideAt: existing?.manualOverrideAt ?? null
+              }
+              const brokerUnified: UnifiedQuote = {
+                instrumentId: asset.instrumentId ?? `${asset.market}:${asset.symbol}`,
+                source: sourceTag,
+                originalSymbol: asset.symbol,
+                market: asset.market,
+                currency: asset.currency,
+                priceUnit: asset.priceUnit,
+                priceScaled: officialPriceScaled,
+                priceType: 'spot',
+                marketTradeDate: observedAt.slice(0, 10),
+                observedAt,
+                firstAvailableAt: receivedAt,
+                fetchedAt: receivedAt,
+                quality: bq.delayed ? 'delayed' : 'live'
+              }
+              this.recordMarketSuccess(asset.market, sourceTag, receivedAt, null)
+              quotes.push(brokerQuoteRecord)
+              unifiedQuotes.push(brokerUnified)
+              quotePriceTypes[asset.id] = 'spot'
+              resolvedQuoteMeta.push({
+                asset,
+                quote: brokerQuoteRecord,
+                unified: brokerUnified,
+                priceType: 'spot'
+              })
+              return
+            }
           }
 
           const matchingAdapters = this.adapters.filter((a) =>
@@ -744,7 +869,8 @@ export class QuoteService {
           let resolvedPriceType: PriceObservationType = 'spot'
           let lastErrorCode = 'QUOTE_UNAVAILABLE'
           let lastErrorReason = tShared(locale, 'market:unavailableQuotes')
-          let firstFallbackReason: string | null = null
+          let firstFallbackReason: string | null =
+            asset.market === 'US' ? brokerUsFallbackReason : null
 
           for (const adapter of matchingAdapters) {
             if (isBatchCancelled()) {

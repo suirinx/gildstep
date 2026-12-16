@@ -690,7 +690,7 @@ describe('v1.3.0 Wave 2 Track C — Market Breadth & Sector Exposure, 5-Tier Scr
     expect(funnelHtml).toContain('美股行业过滤')
     expect(funnelHtml).toContain('预留安全')
     expect(funnelHtml).toContain('加入观察池')
-    expect(backtestHtml).toContain('Walk-Forward 样本外稳健性校验')
+    expect(backtestHtml).toContain('前向滚动回测样本外稳健性校验')
     expect(backtestHtml).toContain('稳健')
   })
 })

@@ -7,8 +7,8 @@
     "invalidAmount": "请输入有效的资金金额或最小调仓门槛",
     "simulationError": "模拟测算失败",
     "checkInput": "测算参数或账本数据异常，请核对后重试",
-    "copiedMasked": "已复制脱敏版 Markdown 调仓清单（所有金额已掩码）",
-    "copied": "已复制 Markdown 调仓清单到剪贴板",
+    "copiedMasked": "已复制脱敏版纯文本调仓清单（所有金额已掩码）",
+    "copied": "已复制纯文本调仓清单到剪贴板",
     "clipboardError": "写入剪贴板失败，请检查系统剪贴板权限"
   },
   "empty": {
@@ -57,7 +57,7 @@
     "sum": "合计 {{total}}",
     "slider": "{{label}}目标权重滑块",
     "percent": "{{label}}目标权重百分比",
-    "lot": "一手 {{size}} · 费率 {{fee}} bps",
+    "lot": "一手 {{size}} · 费率 {{fee}} 基点",
     "minimum": "最小调仓金额 ({{currency}})"
   },
   "saving": "保存中…",
@@ -80,7 +80,7 @@
     "missing": "检测到范围内存在缺少最新行情或即期汇率的非零持仓{{symbols}}，为避免按零估值误导下单，已拦截可执行买入清单导出。请先补齐行情或汇率后重新测算。"
   },
   "export": {
-    "copy": "复制 Markdown 调仓清单",
+    "copy": "复制纯文本调仓清单",
     "valuationHint": "存在缺失行情或汇率的非零持仓，已禁止导出可执行买入清单",
     "reserveHint": "存在账单预留缺口或透支现金账户，请先补足必还账单资金后再导出执行清单",
     "valuation": "持仓估值缺失 · 禁止导出",
@@ -126,15 +126,15 @@
   "tabs": {
     "simulator": "再平衡测算",
     "attribution": "年度归因与税务摘要",
-    "xray": "组合 X-Ray 与相关性"
+    "xray": "组合深度透视与相关性"
   },
   "attribution": {
     "title": "年度收益归因与税务摘要",
-    "subtitle": "价格与汇率贡献拆解、分市场 FIFO 已实现盈亏、美股 30 天洗售提醒与再平衡执行进度。",
+    "subtitle": "价格与汇率贡献拆解、分市场先进先出已实现盈亏、美股 30 天洗售提醒与再平衡执行进度。",
     "loading": "正在测算年度收益归因报告…",
     "refresh": "刷新",
-    "exportCsv": "导出 CSV",
-    "copyMarkdown": "复制 Markdown",
+    "exportCsv": "导出表格文件（.csv）",
+    "copyMarkdown": "复制纯文本报告",
     "periodLabel": "统计周期",
     "period": {
       "currentYear": "{{year}} 年至今",
@@ -156,21 +156,21 @@
       "description": "录入持仓、每日净值快照或交易流水后，即可查看价格/汇率拆解、已实现盈亏与洗售提醒。"
     },
     "toast": {
-      "csvExported": "年度归因 CSV 报告已导出。",
-      "csvExportedMasked": "已导出脱敏版 CSV 报告（所有金额已掩码为 ***）。",
-      "mdCopied": "已复制年度归因 Markdown 报告到剪贴板。",
-      "mdCopiedMasked": "已复制脱敏版 Markdown 报告（所有金额已掩码为 ***）。",
+      "csvExported": "年度归因表格报告（.csv）已导出。",
+      "csvExportedMasked": "已导出脱敏版表格报告（所有金额已掩码为 ***）。",
+      "mdCopied": "已复制年度归因纯文本报告到剪贴板。",
+      "mdCopiedMasked": "已复制脱敏版纯文本报告（所有金额已掩码为 ***）。",
       "clipboardError": "写入剪贴板失败，请检查系统剪贴板权限。"
     },
     "kpi": {
       "totalGain": "总投资收益",
       "endNetWorth": "期末净资产",
       "netFlow": "净外部资金流",
-      "twr": "时间加权收益率 (TWR)",
+      "twr": "时间加权收益率",
       "twrHint": "剔除资金进出的纯策略表现",
-      "xirr": "资金加权年化 (XIRR)",
+      "xirr": "资金加权年化收益",
       "xirrHint": "投资人真实年化资金回报",
-      "timingGap": "择时与资金流差值 (XIRR - TWR)",
+      "timingGap": "择时与资金流差值",
       "timingPositive": "资金申赎时机带来正向增强",
       "timingNegative": "资金申赎时机落后于策略本身",
       "timingNeutral": "样本周期或净值快照尚不充分",
@@ -196,7 +196,7 @@
       "fxGain": "汇率收益贡献"
     },
     "realized": {
-      "title": "分市场已实现盈亏（FIFO）与股息税费",
+      "title": "分市场已实现盈亏（先进先出）与股息税费",
       "empty": "本统计周期内暂无已平仓批次、股息分红或市场税费流水。",
       "market": "市场",
       "lots": "平仓批次",
@@ -210,15 +210,15 @@
       "estUsWht": "美股未记录显式扣税股息的参考预扣税估算（税率 {{rate}}）：",
       "markets": {
         "CN_A": "A股及境内基金",
-        "HK": "港股 (HK)",
-        "US": "美股 (US)",
-        "JP": "日股 (JP)",
-        "KR": "韩股 (KR)",
+        "HK": "港股",
+        "US": "美股",
+        "JP": "日股",
+        "KR": "韩股",
         "OTHER": "其他市场"
       }
     },
     "washSale": {
-      "title": "美股 30 天洗售（Wash Sale）提醒",
+      "title": "美股 30 天洗售提醒",
       "countBadge": "检出 {{count}} 笔",
       "cleanBadge": "未触发",
       "empty": "本周期内已实现亏损的美股平仓批次未检测到 30 天洗售窗口。",
@@ -254,11 +254,11 @@
     }
   },
   "correlation": {
-    "avgBadge": "平均相关 r = {{value}}",
+    "avgBadge": "平均相关系数 = {{value}}",
     "cornerLabel": "核心持仓",
     "emptyHint": "请先同步至少两只流动持仓的历史行情（至少 10 个真实重叠交易日）以计算相关性矩阵。",
     "emptyTitle": "至少需要 2 只流动持仓",
-    "highPairsBadge": "{{count}} 组高相关持仓 (r >= 0.75)",
+    "highPairsBadge": "{{count}} 组高相关持仓（相关系数 ≥ 0.75）",
     "insufficientTooltip": "重叠样本不足（{{overlap}}/{{min}} 天）",
     "legendDecorrelated": "负相关 / 分散 (<= -0.15)",
     "legendHigh": "高度正相关 (>= 0.75)",
@@ -279,7 +279,7 @@
     "colTotal": "合计费税拖累",
     "dragPctLabel": "占毛收益拖累比例",
     "emptyBreakdown": "当前范围内暂无显性佣金或税费记录。",
-    "portfolioBpsHint": "占组合总市值 {{bps}} bps",
+    "portfolioBpsHint": "占组合总市值 {{bps}} 基点",
     "subtitle": "汇总所有有效账本记录中的显性券商佣金、印花税与预扣税。",
     "taxesWithheld": "印花税与预扣税",
     "title": "累计费税拖累",
@@ -323,7 +323,7 @@
       }
     },
     "emptyHint": "持仓与余额加载后点击刷新，即可体检集中度、汇率、行情新鲜度与费税拖累。",
-    "emptyTitle": "正在计算组合 X-Ray 体检…",
+    "emptyTitle": "正在计算组合深度透视体检…",
     "failCounter": "{{count}} 项需处理",
     "fixAction": "前往处理",
     "gradeAction": "建议尽快优化",
@@ -336,7 +336,7 @@
     "statusPass": "通过",
     "statusWarn": "关注",
     "subtitle": "8 项确定性组合健康体检，点击任意关注或异常项可直达对应页面修复。",
-    "title": "组合 X-Ray 健康体检",
+    "title": "组合深度透视健康体检",
     "viewAction": "查看",
     "warnCounter": "{{count}} 项关注"
   }

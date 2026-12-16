@@ -78,7 +78,9 @@ import { GuardIpcError, type SecurityGuard } from '../security/guard'
 import type { QuoteSessionClient } from '../services/quotes/sessionClient'
 import type { QuoteService } from '../services/quotes/quoteService'
 import type { IntelService } from '../services/intel/intelService'
+import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 import type { OcrService } from '../services/ocr/ocrService'
+import type { AppLocale } from '../../shared/i18n'
 import type { DesktopDialogsLike, IpcRegisterFn } from './registerIpc'
 
 export interface RegisterQuotesMarketIpcDeps {
@@ -98,6 +100,9 @@ export interface RegisterQuotesMarketIpcDeps {
   dialogText: (key: string) => string
   nowProvider: () => Date
   dialogs: DesktopDialogsLike
+  realtimeTranslationService?: RealtimeTranslationService
+  locale?: () => AppLocale
+  isTranslationNetworkAllowed?: () => boolean
 }
 
 /**
@@ -121,7 +126,10 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     invalidateExtraPreviews,
     dialogText,
     nowProvider,
-    dialogs
+    dialogs,
+    realtimeTranslationService,
+    locale,
+    isTranslationNetworkAllowed
   } = deps
 
   // -------------------------------------------------------------------------
@@ -755,9 +763,41 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     }
   )
 
-  register(IPC_CHANNELS.INTEL_LIST_ITEMS, {}, (payload) => {
+  register(IPC_CHANNELS.INTEL_LIST_ITEMS, {}, async (payload) => {
     const parsed = listIntelItemsSchema.parse(payload)
-    return requireRepos().portfolio.listIntelItems(parsed)
+    const repos = requireRepos()
+    const items = repos.portfolio.listIntelItems(parsed)
+    if (!realtimeTranslationService || items.length === 0) {
+      return items
+    }
+    const targetLocale = locale ? locale() : 'zh-CN'
+    const enabled = repos.portfolio.getSettings().realtimeTranslationEnabled ?? true
+    const translated = await realtimeTranslationService.translateItems(
+      items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        summary: item.summaryText
+      })),
+      targetLocale,
+      {
+        enabled,
+        allowNetwork: isTranslationNetworkAllowed ? isTranslationNetworkAllowed() : true
+      }
+    )
+    const byId = new Map(translated.map((row) => [row.id, row]))
+    return items.map((item) => {
+      const tr = byId.get(item.id)
+      if (!tr) return item
+      return {
+        ...item,
+        originalTitle: tr.originalTitle,
+        originalSummary: tr.originalSummary,
+        translatedTitle: tr.translatedTitle,
+        translatedSummary: tr.translatedSummary,
+        translationLocale: tr.translationLocale,
+        translationStatus: tr.translationStatus
+      }
+    })
   })
 
   register(IPC_CHANNELS.KOL_LIST_PORTFOLIOS, {}, () =>

@@ -85,7 +85,8 @@ export function SymbolSearchCombobox({
   onSelectCandidate,
   onClear
 }: SymbolSearchComboboxProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const activeLocale: 'zh-CN' | 'en' = i18n.language === 'en' ? 'en' : 'zh-CN'
   const ledgerText = useLedgerText()
   const storeAllowOnline = useAppStore((s) => s.uiPreferences.allowOnlineSymbolSearch)
   const allowOnline = allowOnlineProp ?? storeAllowOnline
@@ -169,12 +170,14 @@ export function SymbolSearchCombobox({
     const seq = ++requestSeqRef.current
 
     // Immediate local catalog fetch (<50ms, zero network)
-    void bridge.searchSymbols({ query: trimmed, allowOnline: false, limit: 16 }).then((res) => {
-      if (requestSeqRef.current !== seq) return
-      if (res && res.ok) {
-        setRemoteItems(res.data.merged)
-      }
-    })
+    void bridge
+      .searchSymbols({ query: trimmed, allowOnline: false, limit: 16, locale: activeLocale })
+      .then((res) => {
+        if (requestSeqRef.current !== seq) return
+        if (res && res.ok) {
+          setRemoteItems(res.data.merged)
+        }
+      })
 
     if (!allowOnline || trimmed.length === 0) {
       setSearchingOnline(false)
@@ -184,7 +187,7 @@ export function SymbolSearchCombobox({
     setSearchingOnline(true)
     const timer = window.setTimeout(() => {
       void bridge
-        .searchSymbols({ query: trimmed, allowOnline: true, limit: 16 })
+        .searchSymbols({ query: trimmed, allowOnline: true, limit: 16, locale: activeLocale })
         .then((res) => {
           if (requestSeqRef.current !== seq) return
           if (res && res.ok) {
@@ -201,7 +204,7 @@ export function SymbolSearchCombobox({
     return () => {
       window.clearTimeout(timer)
     }
-  }, [allowOnline, dropdownOpen, query])
+  }, [activeLocale, allowOnline, dropdownOpen, query])
 
   const mergedOptions = useMemo(() => {
     const seen = new Set<string>()

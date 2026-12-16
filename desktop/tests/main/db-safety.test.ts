@@ -186,7 +186,11 @@ describe('Task 6 — Schema DDL, Constraints & Single-Engine node:sqlite Persist
       )
       .map((r) => r.name)
 
-    const expectedAllTables = [...SCHEMA_V11_TABLES, ...SCHEMA_V1_GILDSTEP_EXTRA_TABLES]
+    const expectedAllTables = [
+      ...SCHEMA_V11_TABLES,
+      ...SCHEMA_V1_GILDSTEP_EXTRA_TABLES,
+      'realtime_translation_cache'
+    ]
     expect(tables).toHaveLength(expectedAllTables.length)
     for (const expectedTable of expectedAllTables) {
       expect(tables).toContain(expectedTable)

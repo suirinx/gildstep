@@ -951,7 +951,7 @@ async function main() {
         const card = document.querySelector('[data-testid="sqlite-maintenance-card"]')
         if (!card || !(card instanceof HTMLElement)) return false
         const text = card.innerText || ''
-        return /\bok\b/i.test(text) && text.includes('WAL')
+        return /\bok\b/i.test(text) && (text.includes('WAL') || text.includes('预写日志'))
       },
       undefined,
       { timeout: timeoutMs }

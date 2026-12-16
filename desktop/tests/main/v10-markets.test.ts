@@ -715,7 +715,7 @@ describe('v0.10.0 PortfolioRepository Benchmark Pulse & Hardened Watchlist Quote
 
     const pulseZh = repo.getBenchmarkPulse('zh-CN')
     expect(pulseZh.find((p) => p.id === 'bm-n225')?.name).toBe('日经 225')
-    expect(pulseZh.find((p) => p.id === 'bm-kospi')?.name).toBe('韩国综合指数 (KOSPI)')
+    expect(pulseZh.find((p) => p.id === 'bm-kospi')?.name).toBe('韩国综合指数')
   })
 
   it('persists latestQuoteSource and rejects stale/older incoming quotes in saveWatchlistQuotesBatch (P1-08)', () => {

@@ -13,6 +13,8 @@ export type QdiiQuotaStatusFilter = 'all' | QdiiQuotaStatus
 export interface QdiiQuotaItem {
   fundCode: string
   fundName: string
+  fundNameZh?: string
+  fundNameEn?: string
   category: QdiiQuotaCategory
   status: QdiiQuotaStatus
   dailyLimitMinor: number | null
@@ -76,7 +78,12 @@ export function QdiiQuotaBoardPanel({
   onRefresh,
   onToggleQuotaAlert
 }: QdiiQuotaBoardPanelProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isEn = i18n.language === 'en'
+  const resolveFundName = (item: QdiiQuotaItem): string =>
+    isEn
+      ? (item.fundNameEn ?? t(`v1:wavec.funds.${item.fundCode}`, { defaultValue: item.fundName }))
+      : (item.fundNameZh ?? t(`v1:wavec.funds.${item.fundCode}`, { defaultValue: item.fundName }))
   const [activeCategory, setActiveCategory] = useState<QdiiQuotaCategoryTab>('all')
   const [statusFilter, setStatusFilter] = useState<QdiiQuotaStatusFilter>('all')
 
@@ -318,7 +325,7 @@ export function QdiiQuotaBoardPanel({
                           className="font-medium"
                           style={{ color: 'var(--ink-primary)' }}
                         >
-                          {item.fundName}
+                          {resolveFundName(item)}
                         </span>
                         {isHeld ? (
                           <Badge tone="accent">

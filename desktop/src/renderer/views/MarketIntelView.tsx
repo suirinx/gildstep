@@ -150,6 +150,18 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
   const [regionFilter, setRegionFilter] = useState<RegionFilter>('all')
   const [matchedOnly, setMatchedOnly] = useState(false)
   const [searchQuery, setSearchQuery] = useState('')
+  const [expandedOriginalIds, setExpandedOriginalIds] = useState<Record<string, boolean>>({})
+  const [liveTranslations, setLiveTranslations] = useState<
+    Record<
+      string,
+      {
+        translatedTitle: string
+        translatedSummary: string | null
+        originalTitle: string
+        originalSummary: string | null
+      }
+    >
+  >({})
   const [rssDialogOpen, setRssDialogOpen] = useState(false)
   const [newFeedName, setNewFeedName] = useState('')
   const [newFeedUrl, setNewFeedUrl] = useState('')
@@ -182,7 +194,52 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
     setSimError(null)
     setRssError(null)
     setKolImportError(null)
+    setExpandedOriginalIds({})
   }, [locale])
+
+  // Instant re-translation when locale toggles on already-loaded intel news items
+  useEffect(() => {
+    const bridge = window.gildstepMarket
+    if (!bridge || typeof bridge.translateIntelItems !== 'function' || intelItems.length === 0) {
+      return
+    }
+    const needRetranslate = intelItems.some((item) => item.translationLocale !== locale)
+    if (!needRetranslate) return
+    let cancelled = false
+    void bridge
+      .translateIntelItems({
+        targetLocale: locale,
+        items: intelItems.slice(0, 60).map((item) => ({
+          id: item.id,
+          title: item.originalTitle ?? item.title,
+          summary: (item.originalSummary ?? item.summaryText) || undefined
+        }))
+      })
+      .then((res) => {
+        if (cancelled || !res || !res.ok) return
+        const next: Record<
+          string,
+          {
+            translatedTitle: string
+            translatedSummary: string | null
+            originalTitle: string
+            originalSummary: string | null
+          }
+        > = {}
+        for (const row of res.data) {
+          next[row.id] = {
+            translatedTitle: row.translatedTitle,
+            translatedSummary: row.translatedSummary,
+            originalTitle: row.originalTitle,
+            originalSummary: row.originalSummary
+          }
+        }
+        setLiveTranslations(next)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [intelItems, locale])
 
   // Lazy fetch: only pull RSS news/feeds or KOL/13F snapshots when the user visits those tabs.
   useEffect(() => {
@@ -778,7 +835,19 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
               </div>
             ) : (
               <div className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-                {filteredNews.map((item) => (
+                {filteredNews.map((item) => {
+                  const tr = liveTranslations[item.id]
+                  const displayTitle = tr?.translatedTitle ?? item.translatedTitle ?? item.title
+                  const displaySummary =
+                    tr?.translatedSummary ?? item.translatedSummary ?? item.summaryText
+                  const originalTitle = tr?.originalTitle ?? item.originalTitle ?? item.title
+                  const originalSummary =
+                    tr?.originalSummary ?? item.originalSummary ?? item.summaryText
+                  const hasOriginalDiff =
+                    originalTitle.trim() !== displayTitle.trim() ||
+                    Boolean(originalSummary && displaySummary && originalSummary.trim() !== displaySummary.trim())
+                  const showOriginal = Boolean(expandedOriginalIds[item.id])
+                  return (
                   <article
                     key={item.id}
                     className="flex flex-col gap-1.5 px-4 py-3 transition-colors hover:bg-[var(--bg-hover)]"
@@ -789,7 +858,7 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
                           className="m-0 text-[13.5px] font-semibold leading-[1.4]"
                           style={{ color: 'var(--ink-primary)' }}
                         >
-                          {ledgerText(item.title)}
+                          {ledgerText(displayTitle)}
                         </h2>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                           <Badge tone="neutral">{systemText(item.feedName)}</Badge>
@@ -804,6 +873,24 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
                               {t('related', { symbol: sym })}
                             </Badge>
                           ))}
+                          {hasOriginalDiff ? (
+                            <button
+                              type="button"
+                              data-testid={`intel-toggle-original-${item.id}`}
+                              onClick={() =>
+                                setExpandedOriginalIds((prev) => ({
+                                  ...prev,
+                                  [item.id]: !prev[item.id]
+                                }))
+                              }
+                              className="rounded px-1.5 py-0.5 text-[10.5px] font-medium underline-offset-2 hover:underline"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              {showOriginal
+                                ? t('v1:translation.hideOriginal', { defaultValue: 'Hide original' })
+                                : t('v1:translation.viewOriginal', { defaultValue: 'Original' })}
+                            </button>
+                          ) : null}
                         </div>
                       </div>
 
@@ -820,16 +907,32 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
                       ) : null}
                     </div>
 
-                    {item.summaryText ? (
+                    {displaySummary ? (
                       <p
                         className="m-0 text-[12.5px] leading-[1.5]"
                         style={{ color: 'var(--ink-secondary)' }}
                       >
-                        {ledgerText(item.summaryText)}
+                        {ledgerText(displaySummary)}
                       </p>
                     ) : null}
+
+                    {hasOriginalDiff && showOriginal ? (
+                      <div
+                        data-testid={`intel-original-box-${item.id}`}
+                        className="mt-1 rounded-[6px] border px-2.5 py-2 text-[11.5px] leading-[1.45]"
+                        style={{
+                          backgroundColor: 'var(--bg-subtle)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--ink-muted)'
+                        }}
+                      >
+                        <div className="font-medium">{originalTitle}</div>
+                        {originalSummary ? <div className="mt-0.5">{originalSummary}</div> : null}
+                      </div>
+                    ) : null}
                   </article>
-                ))}
+                  )
+                })}
               </div>
             )}
           </div>

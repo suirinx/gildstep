@@ -32,6 +32,7 @@ import {
   BROKER_LIVE_ORDER_SIDES,
   BROKER_LIVE_ORDER_TIFS,
   BROKER_LIVE_ORDER_TYPES,
+  BROKER_PRICE_HISTORY_INTERVALS,
   type BrokerBreakdownSlice,
   type BrokerLiveLedgerDiffStatus,
   type BrokerLiveOrderSide,
@@ -43,6 +44,8 @@ import {
   type BrokerLiveWorkingOrder,
   type BrokerOptionsDteBucketId,
   type BrokerOrderIntentInput,
+  type BrokerPriceHistoryInterval,
+  type BrokerPriceHistoryResponse,
   type CrossBrokerOverlapItem,
   type CurrencyCode,
   type IbkrGatewayAuthState
@@ -376,6 +379,10 @@ export function BrokerLiveHubPanel() {
 
   const brokerLiveConfig = useAppStore((s) => s.brokerLiveConfig)
   const brokerLiveSnapshot = useAppStore((s) => s.brokerLiveSnapshot)
+  const brokerLiveQuotes = useAppStore((s) => s.brokerLiveQuotes)
+  const brokerOptionChain = useAppStore((s) => s.brokerOptionChain)
+  const loadingBrokerLiveQuotes = useAppStore((s) => s.loadingBrokerLiveQuotes)
+  const loadingBrokerOptionChain = useAppStore((s) => s.loadingBrokerOptionChain)
   const brokerOrderWhatIfPreview = useAppStore((s) => s.brokerOrderWhatIfPreview)
   const loadingBrokerLiveSnapshot = useAppStore((s) => s.loadingBrokerLiveSnapshot)
   const previewingBrokerOrder = useAppStore((s) => s.previewingBrokerOrder)
@@ -384,6 +391,8 @@ export function BrokerLiveHubPanel() {
 
   const getBrokerLiveConfig = useAppStore((s) => s.getBrokerLiveConfig)
   const getBrokerLiveSnapshot = useAppStore((s) => s.getBrokerLiveSnapshot)
+  const getBrokerLiveQuotes = useAppStore((s) => s.getBrokerLiveQuotes)
+  const getBrokerOptionChain = useAppStore((s) => s.getBrokerOptionChain)
   const previewBrokerOrderWhatIf = useAppStore((s) => s.previewBrokerOrderWhatIf)
   const requestLiveTradeApproval = useAppStore((s) => s.requestLiveTradeApproval)
   const clearBrokerOrderWhatIfPreview = useAppStore((s) => s.clearBrokerOrderWhatIfPreview)
@@ -411,7 +420,77 @@ export function BrokerLiveHubPanel() {
   const [ticketLimitPriceStr, setTicketLimitPriceStr] = useState<string>('215.00')
   const [ticketStopPriceStr, setTicketStopPriceStr] = useState<string>('')
   const [ticketTif, setTicketTif] = useState<BrokerLiveOrderTif>('DAY')
+  const [togglingReadOnlyLock, setTogglingReadOnlyLock] = useState(false)
+  const [marketDataProvider, setMarketDataProvider] = useState<BrokerLiveProviderId>('schwab')
+  const [marketDataSymbol, setMarketDataSymbol] = useState<string>('NVDA')
+  const [klineInterval, setKlineInterval] = useState<BrokerPriceHistoryInterval>('1d')
+  const [priceHistory, setPriceHistory] = useState<BrokerPriceHistoryResponse | null>(null)
+  const [loadingPriceHistory, setLoadingPriceHistory] = useState(false)
   const orderTicketRef = useRef<HTMLFormElement | null>(null)
+
+  const isOrderReadOnlyLocked = brokerLiveConfig?.readOnlyLock !== false
+  const activeBrokerQuote =
+    brokerLiveQuotes[`${marketDataProvider}:${marketDataSymbol.trim().toUpperCase()}`] ?? null
+
+  const handleToggleReadOnlyLock = async (nextLocked: boolean) => {
+    const bridge = window.gildstepMarket
+    if (!bridge || typeof bridge.setBrokerReadOnlyLock !== 'function') return
+    setTogglingReadOnlyLock(true)
+    try {
+      const res = await bridge.setBrokerReadOnlyLock({ readOnlyLock: nextLocked })
+      if (res && res.ok) {
+        await getBrokerLiveConfig()
+        pushToast({
+          tone: nextLocked ? 'ok' : 'warn',
+          title: nextLocked
+            ? t('v1:brokerData.readOnlyLockedToast', {
+                defaultValue: 'Broker read-only lock enabled (Order Limit = 0)'
+              })
+            : t('v1:brokerData.readOnlyUnlockedToast', {
+                defaultValue: 'Broker order lock unlocked (2-step confirmation remains active)'
+              })
+        })
+      }
+    } finally {
+      setTogglingReadOnlyLock(false)
+    }
+  }
+
+  const handleLoadBrokerMarketData = async (nextInterval?: BrokerPriceHistoryInterval) => {
+    const cleanSym = marketDataSymbol.trim().toUpperCase()
+    if (!cleanSym) return
+    const targetInterval = nextInterval ?? klineInterval
+    if (nextInterval) setKlineInterval(nextInterval)
+    void getBrokerLiveQuotes({ provider: marketDataProvider, symbols: [cleanSym] })
+    const bridge = window.gildstepMarket
+    if (bridge && typeof bridge.getBrokerPriceHistory === 'function') {
+      setLoadingPriceHistory(true)
+      try {
+        const res = await bridge.getBrokerPriceHistory({
+          provider: marketDataProvider,
+          symbol: cleanSym,
+          interval: targetInterval,
+          includeExtendedHours: true
+        })
+        if (res && res.ok) {
+          setPriceHistory(res.data)
+        }
+      } finally {
+        setLoadingPriceHistory(false)
+      }
+    }
+  }
+
+  const handleLoadOptionChain = async () => {
+    const cleanSym = marketDataSymbol.trim().toUpperCase()
+    if (!cleanSym) return
+    await getBrokerOptionChain({
+      provider: marketDataProvider,
+      symbol: cleanSym,
+      contractType: 'ALL',
+      strikeCount: 6
+    })
+  }
 
   useEffect(() => {
     void getBrokerLiveConfig()
@@ -2551,6 +2630,7 @@ export function BrokerLiveHubPanel() {
                                     : `broker-order-cancel-btn-${order.orderId}`
                                 }
                                 disabled={
+                                  isOrderReadOnlyLocked ||
                                   cancellingOrderId === order.orderId ||
                                   submittingBrokerTradeApproval
                                 }
@@ -2855,6 +2935,43 @@ export function BrokerLiveHubPanel() {
                   </div>
                 ) : null}
 
+                {/* Default Order Limit = 0 Read-Only Safety Lock Banner */}
+                <div
+                  data-testid="broker-readonly-lock-banner"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-2 text-[11.5px]"
+                  style={{
+                    backgroundColor: isOrderReadOnlyLocked
+                      ? 'var(--status-ok-soft, var(--bg-surface))'
+                      : 'var(--status-warn-soft, var(--bg-surface))',
+                    borderColor: isOrderReadOnlyLocked
+                      ? 'var(--status-ok-border, var(--border-strong))'
+                      : 'var(--status-warn-border, var(--border-strong))'
+                  }}
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {isOrderReadOnlyLocked
+                        ? t('v1:brokerData.orderLimitLockedBadge', {
+                            defaultValue: 'Read-Only Safe Mode (Order Limit = 0)'
+                          })
+                        : t('v1:brokerData.orderLimitUnlockedBadge', {
+                            defaultValue: 'Order Submission Unlocked (2-Step Confirmation Active)'
+                          })}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="broker-toggle-readonly-lock-btn"
+                    disabled={togglingReadOnlyLock}
+                    onClick={() => void handleToggleReadOnlyLock(!isOrderReadOnlyLocked)}
+                    className="fv-btn !h-6 !px-2 !text-[11px]"
+                  >
+                    {isOrderReadOnlyLocked
+                      ? t('v1:brokerData.unlockOrdersBtn', { defaultValue: 'Unlock Ordering' })
+                      : t('v1:brokerData.relockOrdersBtn', { defaultValue: 'Lock Read-Only' })}
+                  </button>
+                </div>
+
                 {/* Order Ticket Actions */}
                 <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
                   <button
@@ -2875,7 +2992,7 @@ export function BrokerLiveHubPanel() {
                   <button
                     type="submit"
                     data-testid="broker-submit-approval-btn"
-                    disabled={submittingBrokerTradeApproval}
+                    disabled={isOrderReadOnlyLocked || submittingBrokerTradeApproval}
                     className="fv-btn fv-btn-primary"
                   >
                     <ShieldCheck size={13.5} strokeWidth={1.9} />
@@ -2889,6 +3006,272 @@ export function BrokerLiveHubPanel() {
                   </button>
                 </div>
               </form>
+            </div>
+          </section>
+
+          {/* 10. Official Broker Extended Quotes, K-Line Timeframes & Dual-Broker Option Chain */}
+          <section
+            data-testid="broker-live-market-workbench"
+            className="fv-panel overflow-hidden"
+          >
+            <div
+              className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5"
+              style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-chrome)' }}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Activity size={14} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+                <h3
+                  className="m-0 text-[13px] font-semibold"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  {t('v1:brokerData.workbenchTitle', {
+                    defaultValue: 'Official Broker Quotes, K-Lines & Option Chain'
+                  })}
+                </h3>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="fv-segmented" role="group">
+                  {(['schwab', 'ibkr'] as const).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      data-testid={`broker-md-provider-${p}`}
+                      data-active={marketDataProvider === p ? 'true' : undefined}
+                      onClick={() => setMarketDataProvider(p)}
+                      className="fv-segmented-btn !h-7 !text-[11.5px]"
+                    >
+                      {providerShortLabel(p)}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="text"
+                  data-testid="broker-md-symbol-input"
+                  value={marketDataSymbol}
+                  onChange={(e) => setMarketDataSymbol(e.target.value.toUpperCase())}
+                  placeholder="NVDA"
+                  className="fv-input !h-7 w-24 font-mono-num !text-[12px]"
+                />
+                <button
+                  type="button"
+                  data-testid="broker-md-fetch-btn"
+                  disabled={loadingBrokerLiveQuotes || loadingPriceHistory}
+                  onClick={() => void handleLoadBrokerMarketData()}
+                  className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  <RefreshCw
+                    size={12}
+                    strokeWidth={1.85}
+                    className={loadingBrokerLiveQuotes || loadingPriceHistory ? 'fv-spin' : ''}
+                  />
+                  <span>
+                    {t('v1:brokerData.fetchQuoteKlineBtn', { defaultValue: 'Quote & K-Line' })}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="broker-md-chain-btn"
+                  disabled={loadingBrokerOptionChain}
+                  onClick={() => void handleLoadOptionChain()}
+                  className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  <Layers size={12} strokeWidth={1.85} />
+                  <span>
+                    {t('v1:brokerData.fetchOptionChainBtn', { defaultValue: 'Option Chain' })}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-3 p-4">
+              {/* Bid/Ask/Extended/Fundamental Quote Strip */}
+              {activeBrokerQuote ? (
+                <div
+                  data-testid="broker-md-quote-strip"
+                  className="grid grid-cols-2 gap-2 rounded-[8px] border p-3 font-mono-num text-[11.5px] sm:grid-cols-4 lg:grid-cols-6"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-hairline)'
+                  }}
+                >
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:brokerData.lastPrice', { defaultValue: 'Last' })}
+                    </div>
+                    <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {activeBrokerQuote.lastPrice !== null ? activeBrokerQuote.lastPrice.toFixed(2) : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:brokerData.bidAsk', { defaultValue: 'Bid / Ask' })}
+                    </div>
+                    <div style={{ color: 'var(--ink-primary)' }}>
+                      {activeBrokerQuote.bidPrice !== null ? activeBrokerQuote.bidPrice.toFixed(2) : '--'} /{' '}
+                      {activeBrokerQuote.askPrice !== null ? activeBrokerQuote.askPrice.toFixed(2) : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:brokerData.extendedPrice', { defaultValue: 'Extended' })}
+                    </div>
+                    <div style={{ color: 'var(--ink-primary)' }}>
+                      {activeBrokerQuote.afterHoursPrice !== undefined && activeBrokerQuote.afterHoursPrice !== null
+                        ? activeBrokerQuote.afterHoursPrice.toFixed(2)
+                        : activeBrokerQuote.preMarketPrice !== undefined && activeBrokerQuote.preMarketPrice !== null
+                          ? activeBrokerQuote.preMarketPrice.toFixed(2)
+                          : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:brokerData.peRatio', { defaultValue: 'P/E' })}
+                    </div>
+                    <div style={{ color: 'var(--ink-primary)' }}>
+                      {activeBrokerQuote.peRatio !== undefined && activeBrokerQuote.peRatio !== null
+                        ? activeBrokerQuote.peRatio.toFixed(2)
+                        : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:brokerData.week52Range', { defaultValue: '52W L / H' })}
+                    </div>
+                    <div style={{ color: 'var(--ink-primary)' }}>
+                      {activeBrokerQuote.week52Low !== undefined && activeBrokerQuote.week52Low !== null
+                        ? activeBrokerQuote.week52Low.toFixed(2)
+                        : '--'}{' '}
+                      -{' '}
+                      {activeBrokerQuote.week52High !== undefined && activeBrokerQuote.week52High !== null
+                        ? activeBrokerQuote.week52High.toFixed(2)
+                        : '--'}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:brokerData.divYield', { defaultValue: 'Div Yield' })}
+                    </div>
+                    <div style={{ color: 'var(--ink-primary)' }}>
+                      {activeBrokerQuote.divYield !== undefined && activeBrokerQuote.divYield !== null
+                        ? `${activeBrokerQuote.divYield.toFixed(2)}%`
+                        : '--'}
+                    </div>
+                  </div>
+                </div>
+              ) : null}
+
+              {/* K-Line Timeframe Selector (1m / 5m / 15m / 30m / 1D / 1W / 1M) */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="fv-segmented flex-wrap" role="group">
+                  {BROKER_PRICE_HISTORY_INTERVALS.map((iv) => (
+                    <button
+                      key={iv}
+                      type="button"
+                      data-testid={`broker-kline-interval-${iv}`}
+                      data-active={klineInterval === iv ? 'true' : undefined}
+                      onClick={() => void handleLoadBrokerMarketData(iv)}
+                      className="fv-segmented-btn font-mono-num !h-6 !px-2 !text-[11px]"
+                    >
+                      {iv.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+                {priceHistory ? (
+                  <span className="font-mono-num text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    {priceHistory.symbol} · {priceHistory.interval.toUpperCase()} ·{' '}
+                    {t('v1:brokerData.barsCount', {
+                      count: priceHistory.bars.length,
+                      defaultValue: '{{count}} bars'
+                    })}
+                  </span>
+                ) : null}
+              </div>
+
+              {priceHistory && priceHistory.bars.length > 0 ? (
+                <div
+                  data-testid="broker-kline-summary"
+                  className="overflow-x-auto rounded-[6px] border"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  <table className="w-full border-collapse text-left font-mono-num text-[11.5px] tabular-nums">
+                    <thead>
+                      <tr className="border-b" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
+                        <th className="px-2.5 py-1.5 font-medium">{t('v1:brokerData.colTime', { defaultValue: 'Time' })}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colOpen', { defaultValue: 'Open' })}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colHigh', { defaultValue: 'High' })}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colLow', { defaultValue: 'Low' })}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colClose', { defaultValue: 'Close' })}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colVol', { defaultValue: 'Vol' })}</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {priceHistory.bars.slice(-6).reverse().map((bar) => (
+                        <tr key={bar.timestampMs} className="fv-table-row">
+                          <td className="px-2.5 py-1">{bar.time}</td>
+                          <td className="px-2.5 py-1 text-right">{bar.open.toFixed(2)}</td>
+                          <td className="px-2.5 py-1 text-right">{bar.high.toFixed(2)}</td>
+                          <td className="px-2.5 py-1 text-right">{bar.low.toFixed(2)}</td>
+                          <td className="px-2.5 py-1 text-right font-medium">{bar.close.toFixed(2)}</td>
+                          <td className="px-2.5 py-1 text-right">{Math.round(bar.volume).toLocaleString()}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : null}
+
+              {/* Live Option Chain Preview (Both Schwab & IBKR) */}
+              {brokerOptionChain ? (
+                <div
+                  data-testid="broker-option-chain-table"
+                  className="space-y-1.5 rounded-[6px] border p-3"
+                  style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+                    <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {brokerOptionChain.underlyingSymbol} ({providerShortLabel(brokerOptionChain.provider)})
+                    </span>
+                    <span className="font-mono-num" style={{ color: 'var(--ink-muted)' }}>
+                      {brokerOptionChain.expirations.slice(0, 3).join(' · ')}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left font-mono-num text-[11px] tabular-nums">
+                      <thead>
+                        <tr className="border-b" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
+                          <th className="px-2 py-1">{t('v1:brokerData.optColType', { defaultValue: 'Type' })}</th>
+                          <th className="px-2 py-1">{t('v1:brokerData.optColExp', { defaultValue: 'Expiry' })}</th>
+                          <th className="px-2 py-1 text-right">{t('v1:brokerData.optColStrike', { defaultValue: 'Strike' })}</th>
+                          <th className="px-2 py-1 text-right">{t('v1:brokerData.optColBidAsk', { defaultValue: 'Bid/Ask' })}</th>
+                          <th className="px-2 py-1 text-right">{t('v1:brokerData.optColIv', { defaultValue: 'IV' })}</th>
+                          <th className="px-2 py-1 text-right">Δ</th>
+                          <th className="px-2 py-1 text-right">Θ</th>
+                          <th className="px-2 py-1 text-right">{t('v1:brokerData.optColOi', { defaultValue: 'OI' })}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {[...brokerOptionChain.calls.slice(0, 4), ...brokerOptionChain.puts.slice(0, 4)].map((c) => (
+                          <tr key={c.contractSymbol} className="fv-table-row">
+                            <td className="px-2 py-1">{c.putCall}</td>
+                            <td className="px-2 py-1">{c.expirationDate}</td>
+                            <td className="px-2 py-1 text-right">{c.strike.toFixed(2)}</td>
+                            <td className="px-2 py-1 text-right">
+                              {c.bid !== null ? c.bid.toFixed(2) : '--'}/{c.ask !== null ? c.ask.toFixed(2) : '--'}
+                            </td>
+                            <td className="px-2 py-1 text-right">
+                              {c.impliedVolatility !== null ? `${(c.impliedVolatility * 100).toFixed(1)}%` : '--'}
+                            </td>
+                            <td className="px-2 py-1 text-right">{c.delta !== null ? c.delta.toFixed(3) : '--'}</td>
+                            <td className="px-2 py-1 text-right">{c.theta !== null ? c.theta.toFixed(3) : '--'}</td>
+                            <td className="px-2 py-1 text-right">{c.openInterest ?? '--'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ) : null}
             </div>
           </section>
         </>

@@ -33,10 +33,13 @@ import {
   type IpcClientContext
 } from '../../shared/types/ipc'
 import {
+  getBrokerPriceHistorySchema,
   ipcClientContextSchema,
   localePreferenceSchema,
   openPathInExplorerSchema,
   switchProfileSchema,
+  translateIntelItemsSchema,
+  updateBrokerReadOnlyLockSchema,
   updateSettingsSchema
 } from '../../shared/schemas/ipc'
 import { evaluateAlertRules } from '../../shared/engine/alerts'
@@ -154,13 +157,21 @@ import {
 } from '../window/desktopShell'
 import { searchSymbolsUnified } from '../services/quotes/symbolSearchService'
 import { fetchQdiiQuotaBoard } from '../services/quotes/wavecPublicMarketService'
+import {
+  createRealtimeTranslationService,
+  createSqliteTranslationCache,
+  type RealtimeTranslationService
+} from '../services/intel/realtimeTranslationService'
 
 export const GILDSTEP_MARKET_CHANNELS = {
   QUOTES_SEARCH_SYMBOLS: 'quotes:searchSymbols',
   QUOTES_SET_ADAPTIVE_POLL: 'quotes:setAdaptivePollIntervalSec',
   MARKET_FETCH_QDII_QUOTA_BOARD: 'market:fetchQdiiQuotaBoard',
   MARKET_EXPORT_CALENDAR_ICS: 'market:exportCalendarIcs',
-  WINDOW_UPDATE_TRAY_SUMMARY: 'window:updateTraySummary'
+  WINDOW_UPDATE_TRAY_SUMMARY: 'window:updateTraySummary',
+  INTEL_TRANSLATE_ITEMS: 'intel:translateItems',
+  BROKER_LIVE_SET_READ_ONLY_LOCK: 'brokerLive:setReadOnlyLock',
+  BROKER_LIVE_GET_PRICE_HISTORY: 'brokerLive:getPriceHistory'
 } as const
 
 export interface IpcRegisterFn {
@@ -281,6 +292,7 @@ export interface RegisterIpcDependencies {
   fundamentalsMacroService?: FundamentalsMacroService
   intelService?: IntelService
   symbolCatalystService?: SymbolCatalystService
+  realtimeTranslationService?: RealtimeTranslationService
   customStrategyStore?: CustomStrategyStore
   ocrService?: OcrService
   mcpService?: McpService
@@ -915,11 +927,18 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     nowProvider
   })
 
+  const realtimeTranslationService: RealtimeTranslationService =
+    deps.realtimeTranslationService ?? createRealtimeTranslationService()
+  const isRealtimeTranslationNetworkAllowed = (): boolean =>
+    !proxyOutageBlocked &&
+    (Boolean(deps.realtimeTranslationService) || process.env.VITEST !== 'true')
+
   const rebuildRepositories = (): DomainRepositories | null => {
     const engine = profileManager.getCurrentEngine()
     const health = profileManager.getCurrentHealth()
     if (!engine || !engine.isOpen() || !health || health.state !== 'healthy') {
       repositories = null
+      realtimeTranslationService.setCacheStore(null)
       return null
     }
     repositories = createRepositories(engine, {
@@ -928,6 +947,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       getLedgerGeneration: () => guard.getLedgerGeneration()
     })
     repositories.portfolio.agentResearch.setMarketCache(marketCacheDb)
+    realtimeTranslationService.setCacheStore(createSqliteTranslationCache(engine))
     // P0-17 / A20: Wire normal-UI PortfolioRepository writes directly into signed sync outbox,
     // and invalidate read cache + notify renderer immediately when remote peer operations materialize.
     try {
@@ -1860,6 +1880,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     if (parsed.quoteRefreshIntervalMinutes !== undefined) {
       scheduler?.updateQuoteInterval(updated.quoteRefreshIntervalMinutes)
     }
+    if (parsed.brokerReadOnlyLock !== undefined) {
+      brokerLiveHubService.setReadOnlyLock({ readOnlyLock: parsed.brokerReadOnlyLock })
+    }
     return updated
   })
 
@@ -2084,6 +2107,19 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     onSafeLog
   })
 
+  // Wire opt-in official broker US market data routing into QuoteService (defaults strictly to 'public')
+  quoteService.setUsBrokerQuoteIntegration?.({
+    getSource: () => {
+      try {
+        return repositories?.portfolio.getSettings().usMarketDataSource ?? 'public'
+      } catch {
+        return 'public'
+      }
+    },
+    fetcher: (provider, symbols) =>
+      brokerLiveHubService.getBrokerLiveQuotes({ provider, symbols })
+  })
+
   registerQuotesMarketIpcHandlers({
     register,
     guard,
@@ -2100,7 +2136,10 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     invalidateExtraPreviews,
     dialogText,
     nowProvider,
-    dialogs
+    dialogs,
+    realtimeTranslationService,
+    locale,
+    isTranslationNetworkAllowed: isRealtimeTranslationNetworkAllowed
   })
 
   // -------------------------------------------------------------------------
@@ -2170,6 +2209,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     fundamentalsMacroService,
     marketBreadthService,
     symbolCatalystService,
+    realtimeTranslationService,
+    isTranslationNetworkAllowed: isRealtimeTranslationNetworkAllowed,
     customStrategyStore,
     brokerSyncService,
     broadcaster,
@@ -2332,16 +2373,20 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       query?: unknown
       allowOnline?: unknown
       limit?: unknown
+      locale?: unknown
     }
     const query = typeof body.query === 'string' ? body.query.slice(0, 80) : ''
     const allowOnline = Boolean(body.allowOnline) && !proxyOutageBlocked
     const limit = typeof body.limit === 'number' && Number.isFinite(body.limit) ? body.limit : 16
+    const reqLocale: 'zh-CN' | 'en' =
+      body.locale === 'en' ? 'en' : body.locale === 'zh-CN' ? 'zh-CN' : locale()
     const localAssets = repositories ? repositories.portfolio.listAssets({ includeArchived: false }) : []
     return searchSymbolsUnified({
       query,
       localAssets,
       allowOnline,
-      limit
+      limit,
+      locale: reqLocale
     })
   })
 
@@ -2402,6 +2447,50 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     })
     return { updated: true }
   })
+
+  register(GILDSTEP_MARKET_CHANNELS.INTEL_TRANSLATE_ITEMS, { allowStaleContext: true }, async (payload) => {
+    const parsed = translateIntelItemsSchema.parse(payload)
+    const enabled = repositories?.portfolio.getSettings().realtimeTranslationEnabled ?? true
+    return realtimeTranslationService.translateItems(
+      parsed.items.map((item) => ({
+        id: item.id,
+        title: item.title,
+        summary: item.summary ?? null
+      })),
+      parsed.targetLocale,
+      {
+        enabled,
+        allowNetwork: isRealtimeTranslationNetworkAllowed()
+      }
+    )
+  })
+
+  register(
+    GILDSTEP_MARKET_CHANNELS.BROKER_LIVE_SET_READ_ONLY_LOCK,
+    { allowWhenDbUnhealthy: true },
+    (payload) => {
+      const parsed = updateBrokerReadOnlyLockSchema.parse(payload)
+      const updated = brokerLiveHubService.setReadOnlyLock(parsed)
+      if (repositories) {
+        try {
+          repositories.portfolio.updateSettings({ brokerReadOnlyLock: parsed.readOnlyLock })
+        } catch {
+          // Non-fatal if DB read-only
+        }
+      }
+      onSafeLog?.('broker_live_read_only_lock', parsed.readOnlyLock ? 'locked' : 'unlocked')
+      return updated
+    }
+  )
+
+  register(
+    GILDSTEP_MARKET_CHANNELS.BROKER_LIVE_GET_PRICE_HISTORY,
+    {},
+    async (payload) => {
+      const parsed = getBrokerPriceHistorySchema.parse(payload)
+      return brokerLiveHubService.getPriceHistory(parsed)
+    }
+  )
 
   return {
     channels: registeredChannels,

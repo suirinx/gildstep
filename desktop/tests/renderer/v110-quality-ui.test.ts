@@ -981,8 +981,8 @@ describe('v1.1.0 Wave 2 Track D — Quality Card, Capital Flow, JP Identity Pari
 
     expect(surfaces[0]).toContain('数据质量与信源可信度')
     expect(surfaces[0]).toContain('主力资金流向')
-    expect(surfaces[0]).toContain('滚动市盈率 PE(TTM)')
-    expect(surfaces[0]).toContain('动态市盈率 PE(动)')
+    expect(surfaces[0]).toContain('滚动市盈率')
+    expect(surfaces[0]).toContain('动态市盈率')
     expect(surfaces[1]).toContain('交易所真实换手率')
     expect(surfaces[1]).toContain('零成交/停牌交易日筹码已冻结（跳过 2 根 K 线）')
     expect(surfaces[2]).toContain('部分覆盖')

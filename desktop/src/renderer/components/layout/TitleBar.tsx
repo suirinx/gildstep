@@ -74,7 +74,6 @@ function BrandEmblem() {
  */
 export function TitleBar({ minimal = false }: TitleBarProps) {
   const { t } = useTranslation('shell')
-  const locale = useAppStore((s) => s.localeState.resolvedLocale)
   const security = useAppStore((s) => s.security)
   const togglePrivacyBlur = useAppStore((s) => s.togglePrivacyBlur)
   const lockApp = useAppStore((s) => s.lockApp)
@@ -103,7 +102,7 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
     }
   }, [quickMenuOpen])
 
-  const brandTitle = locale === 'zh-CN' ? `${t('brand')} · Gildstep` : t('brand')
+  const brandTitle = t('brand')
 
   const handleMinimize = () => {
     void window.folioApi?.minimizeWindow?.()

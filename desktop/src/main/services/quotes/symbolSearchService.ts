@@ -3,6 +3,7 @@ import type { AssetClass, AssetRecord, CurrencyCode, Market } from '../../../sha
 export interface SymbolSearchItem {
   symbol: string
   name: string
+  nameZh?: string
   nameEn?: string
   market: Market
   exchange: string
@@ -10,6 +11,7 @@ export interface SymbolSearchItem {
   currency: CurrencyCode
   pinyinFull: string
   pinyinInitials: string
+  searchAliases?: readonly string[]
   isLocalHolding: boolean
   localAssetId?: string
   isOnlineResult: boolean
@@ -21,6 +23,7 @@ export interface SymbolSearchRequest {
   query: string
   allowOnline?: boolean
   limit?: number
+  locale?: 'zh-CN' | 'en'
 }
 
 export interface SymbolSearchResponse {
@@ -43,6 +46,7 @@ interface CatalogSeedEntry {
   currency: CurrencyCode
   pinyinFull: string
   pinyinInitials: string
+  searchAliases?: readonly string[]
   categoryHint?: string
 }
 
@@ -97,20 +101,39 @@ export const LOCAL_SYMBOL_CATALOG: readonly CatalogSeedEntry[] = [
   { symbol: '01810', name: '小米集团-W', nameEn: 'Xiaomi Corp', market: 'HK', exchange: 'HKEX', assetClass: 'equity_hk', currency: 'HKD', pinyinFull: 'xiaomijituan', pinyinInitials: 'xmjt' },
   { symbol: '00941', name: '中国移动', nameEn: 'China Mobile', market: 'HK', exchange: 'HKEX', assetClass: 'equity_hk', currency: 'HKD', pinyinFull: 'zhongguoyidong', pinyinInitials: 'zgyd' },
   { symbol: '02800', name: '盈富基金', nameEn: 'Tracker Fund of HK', market: 'HK', exchange: 'HKEX', assetClass: 'etf', currency: 'HKD', pinyinFull: 'yingfujijin', pinyinInitials: 'yfjj' },
-  // US Equities & Global ETFs
-  { symbol: 'AAPL', name: '苹果', nameEn: 'Apple Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'pingguoapple', pinyinInitials: 'pg' },
-  { symbol: 'NVDA', name: '英伟达', nameEn: 'NVIDIA Corp.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'yingweidanvidia', pinyinInitials: 'ywd' },
-  { symbol: 'MSFT', name: '微软', nameEn: 'Microsoft Corp.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'weiruanmicrosoft', pinyinInitials: 'wr' },
-  { symbol: 'GOOGL', name: '谷歌 Alphabet', nameEn: 'Alphabet Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'gugealphabet', pinyinInitials: 'gg' },
-  { symbol: 'AMZN', name: '亚马逊', nameEn: 'Amazon.com Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'yamaxunamazon', pinyinInitials: 'ymx' },
-  { symbol: 'META', name: 'Meta Platforms', nameEn: 'Meta Platforms', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'metaplatforms', pinyinInitials: 'meta' },
-  { symbol: 'TSLA', name: '特斯拉', nameEn: 'Tesla Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'tesilatesla', pinyinInitials: 'tsl' },
-  { symbol: 'BRK.B', name: '伯克希尔-B', nameEn: 'Berkshire Hathaway B', market: 'US', exchange: 'NYSE', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'bokexierberkshire', pinyinInitials: 'bkxe' },
-  { symbol: 'QQQ', name: 'Invesco QQQ (纳指100 ETF)', nameEn: 'Invesco QQQ Trust', market: 'US', exchange: 'NASDAQ', assetClass: 'etf', currency: 'USD', pinyinFull: 'invescoqqqnazhi100', pinyinInitials: 'qqq' },
-  { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', nameEn: 'Vanguard S&P 500 ETF', market: 'US', exchange: 'NYSE', assetClass: 'etf', currency: 'USD', pinyinFull: 'vanguardvoosp500biaopu', pinyinInitials: 'voo' },
-  { symbol: 'SPY', name: 'SPDR S&P 500 ETF', nameEn: 'SPDR S&P 500 ETF', market: 'US', exchange: 'NYSE', assetClass: 'etf', currency: 'USD', pinyinFull: 'spdrspysp500', pinyinInitials: 'spy' },
-  { symbol: 'GLD', name: 'SPDR Gold Shares', nameEn: 'SPDR Gold Shares', market: 'US', exchange: 'NYSE', assetClass: 'gold', currency: 'USD', pinyinFull: 'spdrgoldhuangjin', pinyinInitials: 'gld' },
-  { symbol: 'TLT', name: 'iShares 20+ Year Treasury ETF', nameEn: 'iShares 20+ Year Treasury ETF', market: 'US', exchange: 'NASDAQ', assetClass: 'fixed_income', currency: 'USD', pinyinFull: 'isharestltmeizhai', pinyinInitials: 'tlt' },
+  // US Equities & Global ETFs (Rule #2: ALWAYS authentic official English names; Chinese/pinyin stay search-only aliases)
+  { symbol: 'AAPL', name: 'Apple Inc.', nameEn: 'Apple Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'pingguoapple', pinyinInitials: 'pg', searchAliases: ['苹果', '苹果公司'] },
+  { symbol: 'NVDA', name: 'NVIDIA Corp.', nameEn: 'NVIDIA Corp.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'yingweidanvidia', pinyinInitials: 'ywd', searchAliases: ['英伟达', '辉达'] },
+  { symbol: 'MSFT', name: 'Microsoft Corp.', nameEn: 'Microsoft Corp.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'weiruanmicrosoft', pinyinInitials: 'wr', searchAliases: ['微软'] },
+  { symbol: 'GOOGL', name: 'Alphabet Inc.', nameEn: 'Alphabet Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'gugealphabet', pinyinInitials: 'gg', searchAliases: ['谷歌', '字母表'] },
+  { symbol: 'GOOG', name: 'Alphabet Inc.', nameEn: 'Alphabet Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'gugealphabet', pinyinInitials: 'gg', searchAliases: ['谷歌'] },
+  { symbol: 'AMZN', name: 'Amazon.com Inc.', nameEn: 'Amazon.com Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'yamaxunamazon', pinyinInitials: 'ymx', searchAliases: ['亚马逊'] },
+  { symbol: 'META', name: 'Meta Platforms', nameEn: 'Meta Platforms', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'metaplatformslianshu', pinyinInitials: 'meta', searchAliases: ['脸书', '元宇宙'] },
+  { symbol: 'TSLA', name: 'Tesla Inc.', nameEn: 'Tesla Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'tesilatesla', pinyinInitials: 'tsl', searchAliases: ['特斯拉'] },
+  { symbol: 'AVGO', name: 'Broadcom Inc.', nameEn: 'Broadcom Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'botongbroadcom', pinyinInitials: 'bt', searchAliases: ['博通'] },
+  { symbol: 'AMD', name: 'Advanced Micro Devices', nameEn: 'Advanced Micro Devices', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'chaoweibandaotiamd', pinyinInitials: 'cw', searchAliases: ['超威半导体', '超微'] },
+  { symbol: 'INTC', name: 'Intel Corp.', nameEn: 'Intel Corp.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'yingteerintel', pinyinInitials: 'yte', searchAliases: ['英特尔'] },
+  { symbol: 'ORCL', name: 'Oracle Corp.', nameEn: 'Oracle Corp.', market: 'US', exchange: 'NYSE', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'jiaguwenoracle', pinyinInitials: 'jgw', searchAliases: ['甲骨文'] },
+  { symbol: 'NFLX', name: 'Netflix Inc.', nameEn: 'Netflix Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'naifeinetflix', pinyinInitials: 'nf', searchAliases: ['奈飞', '网飞'] },
+  { symbol: 'BRK.B', name: 'Berkshire Hathaway B', nameEn: 'Berkshire Hathaway B', market: 'US', exchange: 'NYSE', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'bokexierberkshire', pinyinInitials: 'bkxe', searchAliases: ['伯克希尔', '伯克希尔哈撒韦', '巴菲特'] },
+  { symbol: 'LLY', name: 'Eli Lilly', nameEn: 'Eli Lilly', market: 'US', exchange: 'NYSE', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'lilaiellililly', pinyinInitials: 'll', searchAliases: ['礼来'] },
+  { symbol: 'JPM', name: 'JPMorgan Chase', nameEn: 'JPMorgan Chase', market: 'US', exchange: 'NYSE', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'mogendatongjpmorgan', pinyinInitials: 'mgdt', searchAliases: ['摩根大通'] },
+  { symbol: 'COST', name: 'Costco Wholesale', nameEn: 'Costco Wholesale', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'kaishikecostco', pinyinInitials: 'ksk', searchAliases: ['开市客', '好市多'] },
+  { symbol: 'TSM', name: 'Taiwan Semiconductor (TSM)', nameEn: 'Taiwan Semiconductor (TSM)', market: 'US', exchange: 'NYSE', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'taijidiantsmc', pinyinInitials: 'tjd', searchAliases: ['台积电'] },
+  { symbol: 'PLTR', name: 'Palantir Technologies', nameEn: 'Palantir Technologies', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'palantir', pinyinInitials: 'pltr' },
+  { symbol: 'CRM', name: 'Salesforce Inc.', nameEn: 'Salesforce Inc.', market: 'US', exchange: 'NYSE', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'salesforce', pinyinInitials: 'crm', searchAliases: ['赛富时'] },
+  { symbol: 'ADBE', name: 'Adobe Inc.', nameEn: 'Adobe Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'adobe', pinyinInitials: 'adbe' },
+  { symbol: 'QCOM', name: 'Qualcomm Inc.', nameEn: 'Qualcomm Inc.', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'gaotongqualcomm', pinyinInitials: 'gt', searchAliases: ['高通'] },
+  { symbol: 'TXN', name: 'Texas Instruments', nameEn: 'Texas Instruments', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'dezhouyiqitexas', pinyinInitials: 'dzyq', searchAliases: ['德州仪器'] },
+  { symbol: 'MU', name: 'Micron Technology', nameEn: 'Micron Technology', market: 'US', exchange: 'NASDAQ', assetClass: 'equity_us', currency: 'USD', pinyinFull: 'meiguangmicron', pinyinInitials: 'mg', searchAliases: ['美光', '美光科技'] },
+  { symbol: 'QQQ', name: 'Invesco QQQ Trust', nameEn: 'Invesco QQQ Trust', market: 'US', exchange: 'NASDAQ', assetClass: 'etf', currency: 'USD', pinyinFull: 'invescoqqqnazhi100', pinyinInitials: 'qqq', searchAliases: ['纳指100', '纳斯达克100'] },
+  { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', nameEn: 'Vanguard S&P 500 ETF', market: 'US', exchange: 'NYSE', assetClass: 'etf', currency: 'USD', pinyinFull: 'vanguardvoosp500biaopu', pinyinInitials: 'voo', searchAliases: ['标普500', '先锋标普'] },
+  { symbol: 'SPY', name: 'SPDR S&P 500 ETF', nameEn: 'SPDR S&P 500 ETF', market: 'US', exchange: 'NYSE', assetClass: 'etf', currency: 'USD', pinyinFull: 'spdrspysp500', pinyinInitials: 'spy', searchAliases: ['标普500'] },
+  { symbol: 'IVV', name: 'iShares Core S&P 500 ETF', nameEn: 'iShares Core S&P 500 ETF', market: 'US', exchange: 'NYSE', assetClass: 'etf', currency: 'USD', pinyinFull: 'isharesivvsp500', pinyinInitials: 'ivv', searchAliases: ['标普500'] },
+  { symbol: 'SOXL', name: 'Direxion Daily Semiconductor Bull 3X', nameEn: 'Direxion Daily Semiconductor Bull 3X', market: 'US', exchange: 'NYSE', assetClass: 'etf', currency: 'USD', pinyinFull: 'soxlbandaotisanbei', pinyinInitials: 'soxl', searchAliases: ['三倍做多半导体'] },
+  { symbol: 'GLD', name: 'SPDR Gold Shares', nameEn: 'SPDR Gold Shares', market: 'US', exchange: 'NYSE', assetClass: 'gold', currency: 'USD', pinyinFull: 'spdrgoldhuangjin', pinyinInitials: 'gld', searchAliases: ['黄金ETF', '美股黄金'] },
+  { symbol: 'TLT', name: 'iShares 20+ Year Treasury ETF', nameEn: 'iShares 20+ Year Treasury ETF', market: 'US', exchange: 'NASDAQ', assetClass: 'fixed_income', currency: 'USD', pinyinFull: 'isharestltmeizhai', pinyinInitials: 'tlt', searchAliases: ['美债ETF', '长期美债'] },
+  { symbol: 'IBIT', name: 'iShares Bitcoin Trust ETF', nameEn: 'iShares Bitcoin Trust ETF', market: 'US', exchange: 'NASDAQ', assetClass: 'etf', currency: 'USD', pinyinFull: 'isharesibitbitebi', pinyinInitials: 'ibit', searchAliases: ['比特币ETF'] },
   // Global / Crypto
   { symbol: '7203', name: '丰田汽车', nameEn: 'Toyota Motor Corp', market: 'JP', exchange: 'TSE', assetClass: 'equity_global', currency: 'JPY', pinyinFull: 'fengtianqichetoyota', pinyinInitials: 'ftqc' },
   { symbol: '005930', name: '三星电子', nameEn: 'Samsung Electronics', market: 'KR', exchange: 'KRX', assetClass: 'equity_global', currency: 'KRW', pinyinFull: 'sanxingdianzisamsung', pinyinInitials: 'sxdz' },
@@ -155,24 +178,90 @@ export function inferExchangeForMarket(symbol: string, market: Market): string {
   }
 }
 
+const HAS_HAN_RE = /[\u4e00-\u9fff]/
+
+const CATALOG_BY_MARKET_SYMBOL = new Map<string, CatalogSeedEntry>(
+  LOCAL_SYMBOL_CATALOG.map((seed) => [`${seed.market}:${seed.symbol.toUpperCase()}`, seed])
+)
+
+/**
+ * Resolves the canonical display name for any search item:
+ * - Rule #2: `market === 'US'` ALWAYS uses authentic official English name (NEVER Chinese).
+ * - Non-US entries use `nameEn` when `locale === 'en'` and `nameZh`/`name` when `locale === 'zh-CN'`.
+ */
+export function resolveCanonicalSearchItemName(
+  item: Pick<SymbolSearchItem, 'symbol' | 'name' | 'nameZh' | 'nameEn' | 'market'>,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
+): { name: string; nameZh?: string; nameEn?: string } {
+  const seed = CATALOG_BY_MARKET_SYMBOL.get(`${item.market}:${item.symbol.toUpperCase()}`)
+  if (item.market === 'US') {
+    const candidateEn =
+      (item.nameEn && !HAS_HAN_RE.test(item.nameEn) ? item.nameEn.trim() : '') ||
+      seed?.nameEn ||
+      (!HAS_HAN_RE.test(item.name) && item.name.trim() ? item.name.trim() : '') ||
+      item.symbol.trim().toUpperCase()
+    return {
+      name: candidateEn,
+      nameEn: candidateEn
+    }
+  }
+  const nameZh = item.nameZh || (HAS_HAN_RE.test(item.name) ? item.name : seed?.name) || item.name
+  const nameEn =
+    (item.nameEn && !HAS_HAN_RE.test(item.nameEn) ? item.nameEn.trim() : '') ||
+    seed?.nameEn ||
+    (!HAS_HAN_RE.test(item.name) && item.name.trim() ? item.name.trim() : undefined)
+  if (locale === 'en') {
+    return {
+      name: nameEn || item.symbol.trim().toUpperCase(),
+      nameZh,
+      nameEn: nameEn || item.symbol.trim().toUpperCase()
+    }
+  }
+  return {
+    name: nameZh,
+    nameZh,
+    nameEn
+  }
+}
+
 function scoreMatch(queryLower: string, item: SymbolSearchItem): number {
   const symLower = item.symbol.toLowerCase()
   const nameLower = item.name.toLowerCase()
+  const zhLower = (item.nameZh ?? '').toLowerCase()
   const enLower = (item.nameEn ?? '').toLowerCase()
   const pyFull = item.pinyinFull.toLowerCase()
   const pyInit = item.pinyinInitials.toLowerCase()
+  const aliases = (item.searchAliases ?? []).map((a) => a.toLowerCase())
 
   let score = 0
   if (symLower === queryLower) score = 100
   else if (symLower.startsWith(queryLower)) score = 88
   else if (pyInit === queryLower) score = 85
-  else if (nameLower === queryLower || enLower === queryLower) score = 84
-  else if (pyInit.startsWith(queryLower)) score = 76
-  else if (nameLower.startsWith(queryLower) || enLower.startsWith(queryLower)) score = 74
-  else if (pyFull.startsWith(queryLower)) score = 70
+  else if (
+    nameLower === queryLower ||
+    zhLower === queryLower ||
+    enLower === queryLower ||
+    aliases.some((a) => a === queryLower)
+  ) {
+    score = 84
+  } else if (pyInit.startsWith(queryLower)) score = 76
+  else if (
+    nameLower.startsWith(queryLower) ||
+    zhLower.startsWith(queryLower) ||
+    enLower.startsWith(queryLower) ||
+    aliases.some((a) => a.startsWith(queryLower))
+  ) {
+    score = 74
+  } else if (pyFull.startsWith(queryLower)) score = 70
   else if (symLower.includes(queryLower)) score = 62
-  else if (nameLower.includes(queryLower) || enLower.includes(queryLower)) score = 58
-  else if (pyFull.includes(queryLower) || pyInit.includes(queryLower)) score = 52
+  else if (
+    nameLower.includes(queryLower) ||
+    zhLower.includes(queryLower) ||
+    enLower.includes(queryLower) ||
+    aliases.some((a) => a.includes(queryLower))
+  ) {
+    score = 58
+  } else if (pyFull.includes(queryLower) || pyInit.includes(queryLower)) score = 52
   else return 0
 
   if (item.isLocalHolding) score += 20
@@ -181,37 +270,69 @@ function scoreMatch(queryLower: string, item: SymbolSearchItem): number {
 
 /**
  * Pure <50ms in-memory search combining existing local holdings + curated catalog
- * with symbol, Chinese name, English name, full pinyin, and pinyin initials matching.
+ * with symbol, Chinese name, English name, search aliases, full pinyin, and pinyin initials matching.
  */
 export function searchLocalSymbolCatalog(
   rawQuery: string,
   localAssets: readonly AssetRecord[],
-  limit = 16
+  limit = 16,
+  locale: 'zh-CN' | 'en' = 'zh-CN'
 ): SymbolSearchItem[] {
   const q = rawQuery.trim()
   const qLower = q.toLowerCase()
 
-  const localItems: SymbolSearchItem[] = localAssets.map((a) => ({
-    symbol: a.symbol,
-    name: a.name,
-    market: a.market,
-    exchange: inferExchangeForMarket(a.symbol, a.market),
-    assetClass: a.assetClass,
-    currency: a.currency,
-    pinyinFull: a.name.toLowerCase(),
-    pinyinInitials: '',
-    isLocalHolding: true,
-    localAssetId: a.id,
-    isOnlineResult: false
-  }))
+  const localItems: SymbolSearchItem[] = localAssets.map((a) => {
+    const seed = CATALOG_BY_MARKET_SYMBOL.get(`${a.market}:${a.symbol.toUpperCase()}`)
+    const resolved = resolveCanonicalSearchItemName(
+      {
+        symbol: a.symbol,
+        name: a.name,
+        nameZh: HAS_HAN_RE.test(a.name) ? a.name : seed?.name,
+        nameEn: seed?.nameEn,
+        market: a.market
+      },
+      locale
+    )
+    const aliases = new Set<string>(seed?.searchAliases ?? [])
+    if (a.name.trim() && a.name.trim() !== resolved.name) aliases.add(a.name.trim())
+    return {
+      symbol: a.symbol,
+      name: resolved.name,
+      nameZh: resolved.nameZh,
+      nameEn: resolved.nameEn,
+      market: a.market,
+      exchange: inferExchangeForMarket(a.symbol, a.market),
+      assetClass: a.assetClass,
+      currency: a.currency,
+      pinyinFull: seed?.pinyinFull ?? a.name.toLowerCase(),
+      pinyinInitials: seed?.pinyinInitials ?? '',
+      searchAliases: aliases.size > 0 ? [...aliases] : undefined,
+      isLocalHolding: true,
+      localAssetId: a.id,
+      isOnlineResult: false
+    }
+  })
 
   const seenKeys = new Set(localItems.map((i) => `${i.market}:${i.symbol.toUpperCase()}`))
   const catalogItems: SymbolSearchItem[] = []
   for (const seed of LOCAL_SYMBOL_CATALOG) {
     const key = `${seed.market}:${seed.symbol.toUpperCase()}`
     if (seenKeys.has(key)) continue
+    const resolved = resolveCanonicalSearchItemName(
+      {
+        symbol: seed.symbol,
+        name: seed.name,
+        nameZh: seed.market === 'US' ? undefined : seed.name,
+        nameEn: seed.nameEn,
+        market: seed.market
+      },
+      locale
+    )
     catalogItems.push({
       ...seed,
+      name: resolved.name,
+      nameZh: resolved.nameZh,
+      nameEn: resolved.nameEn,
       isLocalHolding: false,
       isOnlineResult: false
     })
@@ -423,6 +544,7 @@ async function fetchYahooSuggest(
 /**
  * Unified local (<50ms) + optional online symbol/fund search.
  * Strictly query-only payload when `allowOnline === true`; ZERO outbound network calls when `allowOnline === false`.
+ * Rule #2: For `market === 'US'`, ALWAYS prefer Yahoo Search / canonical English official names over EastMoney Chinese translations.
  */
 export async function searchSymbolsUnified(options: {
   query: string
@@ -430,12 +552,14 @@ export async function searchSymbolsUnified(options: {
   allowOnline: boolean
   limit?: number
   timeoutMs?: number
+  locale?: 'zh-CN' | 'en'
   fetcher?: typeof fetch
 }): Promise<SymbolSearchResponse> {
   const startedAt = Date.now()
   const query = options.query.trim()
   const limit = Math.max(1, Math.min(30, options.limit ?? 16))
-  const localResults = searchLocalSymbolCatalog(query, options.localAssets, limit)
+  const locale = options.locale ?? 'zh-CN'
+  const localResults = searchLocalSymbolCatalog(query, options.localAssets, limit, locale)
 
   if (!query || !options.allowOnline) {
     return {
@@ -453,30 +577,85 @@ export async function searchSymbolsUnified(options: {
   const timeoutMs = options.timeoutMs ?? 2500
   const isLatinLikelyUs = /^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(query)
   const isSixDigitFundLike = /^\d{4,6}$/.test(query)
+  const hasHan = HAS_HAN_RE.test(query)
 
-  const tasks: Array<Promise<SymbolSearchItem[]>> = [
-    fetchEastmoneySuggest(query, fetcher, timeoutMs)
-  ]
-  if (isSixDigitFundLike || /[\u4e00-\u9fff]/.test(query) || /qdii|etf|fund/i.test(query)) {
-    tasks.push(fetchEastmoneyFundSuggest(query, fetcher, timeoutMs))
-  }
-  if (isLatinLikelyUs) {
-    tasks.push(fetchYahooSuggest(query, fetcher, timeoutMs))
-  }
+  const yahooPromise: Promise<SymbolSearchItem[]> | null = isLatinLikelyUs
+    ? fetchYahooSuggest(query, fetcher, timeoutMs)
+    : null
+  const eastmoneyPromise = fetchEastmoneySuggest(query, fetcher, timeoutMs)
+  const fundPromise: Promise<SymbolSearchItem[]> | null =
+    isSixDigitFundLike || hasHan || /qdii|etf|fund/i.test(query)
+      ? fetchEastmoneyFundSuggest(query, fetcher, timeoutMs)
+      : null
 
-  const settled = await Promise.allSettled(tasks)
-  const onlineResults: SymbolSearchItem[] = []
+  const settledEntries = await Promise.allSettled([
+    yahooPromise ?? Promise.resolve<SymbolSearchItem[]>([]),
+    eastmoneyPromise,
+    fundPromise ?? Promise.resolve<SymbolSearchItem[]>([])
+  ])
+
   let hadAnySuccess = false
   let firstErr: string | null = null
+  const yahooItems: SymbolSearchItem[] = []
+  const eastmoneyItems: SymbolSearchItem[] = []
+  const fundItems: SymbolSearchItem[] = []
 
-  for (const outcome of settled) {
-    if (outcome.status === 'fulfilled') {
+  const buckets = [
+    { active: Boolean(yahooPromise), target: yahooItems, outcome: settledEntries[0] },
+    { active: true, target: eastmoneyItems, outcome: settledEntries[1] },
+    { active: Boolean(fundPromise), target: fundItems, outcome: settledEntries[2] }
+  ]
+  for (const b of buckets) {
+    if (!b.active) continue
+    if (b.outcome.status === 'fulfilled') {
       hadAnySuccess = true
-      onlineResults.push(...outcome.value)
+      b.target.push(...b.outcome.value)
     } else if (!firstErr) {
-      firstErr = outcome.reason instanceof Error ? outcome.reason.message : 'ONLINE_SEARCH_FAILED'
+      firstErr = b.outcome.reason instanceof Error ? b.outcome.reason.message : 'ONLINE_SEARCH_FAILED'
     }
   }
+
+  // Index Yahoo official English names so US results from EastMoney NEVER override authentic English names
+  const yahooUsNameBySymbol = new Map<string, string>()
+  for (const y of yahooItems) {
+    if (y.market === 'US' && y.name && !HAS_HAN_RE.test(y.name)) {
+      yahooUsNameBySymbol.set(y.symbol.toUpperCase(), y.name)
+    }
+  }
+
+  // Normalize all online items with Rule #2 (US authentic English) & locale display
+  const normalizeOnline = (item: SymbolSearchItem): SymbolSearchItem => {
+    const symUpper = item.symbol.toUpperCase()
+    const yahooName = item.market === 'US' ? yahooUsNameBySymbol.get(symUpper) : undefined
+    const resolved = resolveCanonicalSearchItemName(
+      {
+        symbol: item.symbol,
+        name: yahooName ?? item.name,
+        nameZh: item.market === 'US' ? undefined : item.name,
+        nameEn: yahooName ?? item.nameEn,
+        market: item.market
+      },
+      locale
+    )
+    const aliases = new Set<string>(item.searchAliases ?? [])
+    if (item.market === 'US' && HAS_HAN_RE.test(item.name)) {
+      aliases.add(item.name.trim())
+    }
+    return {
+      ...item,
+      name: resolved.name,
+      nameZh: resolved.nameZh,
+      nameEn: resolved.nameEn,
+      searchAliases: aliases.size > 0 ? [...aliases] : undefined
+    }
+  }
+
+  // Priority: Yahoo (for US official English) -> EastMoney -> FundSuggest
+  const onlineResults: SymbolSearchItem[] = [
+    ...yahooItems.map(normalizeOnline),
+    ...eastmoneyItems.map(normalizeOnline),
+    ...fundItems.map(normalizeOnline)
+  ]
 
   const seen = new Set<string>()
   const merged: SymbolSearchItem[] = []

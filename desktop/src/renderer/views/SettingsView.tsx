@@ -1740,6 +1740,150 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                   className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
                 />
               </label>
+
+              {/* Real-Time Bidirectional News & Catalyst Auto-Translation Toggle */}
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-[8px] border px-3 py-2.5 transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  backgroundColor:
+                    (settings?.realtimeTranslationEnabled ?? true)
+                      ? 'var(--accent-soft)'
+                      : 'var(--bg-subtle)',
+                  borderColor:
+                    (settings?.realtimeTranslationEnabled ?? true)
+                      ? 'var(--accent-border)'
+                      : 'var(--border-hairline)'
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:translation.settingsToggleTitle', {
+                      defaultValue: 'Real-Time News Auto-Translation'
+                    })}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:translation.settingsToggleDesc', {
+                      defaultValue:
+                        'Auto-translate public news & SEC/exchange filings into your active language while preserving official US stock names.'
+                    })}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="toggle-realtime-translation"
+                  checked={settings?.realtimeTranslationEnabled ?? true}
+                  onChange={(e) =>
+                    void savePartialSettings(
+                      { realtimeTranslationEnabled: e.target.checked },
+                      t('v1:translation.settingsSaved', {
+                        defaultValue: 'Translation preference updated'
+                      })
+                    )
+                  }
+                  className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                />
+              </label>
+
+              {/* Broker Default Order Limit = 0 Read-Only Safety Lock */}
+              <label
+                className="flex cursor-pointer items-start justify-between gap-3 rounded-[8px] border px-3 py-2.5 transition-colors hover:bg-[var(--bg-hover)]"
+                style={{
+                  backgroundColor:
+                    (settings?.brokerReadOnlyLock ?? true)
+                      ? 'var(--status-ok-soft, var(--accent-soft))'
+                      : 'var(--status-warn-soft, var(--bg-subtle))',
+                  borderColor:
+                    (settings?.brokerReadOnlyLock ?? true)
+                      ? 'var(--status-ok-border, var(--accent-border))'
+                      : 'var(--status-warn-border, var(--border-hairline))'
+                }}
+              >
+                <div className="min-w-0">
+                  <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:brokerData.readOnlyLockTitle', {
+                      defaultValue: 'Broker Read-Only Lock (Order Limit = 0)'
+                    })}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:brokerData.readOnlyLockDesc', {
+                      defaultValue:
+                        'Hard-blocks all broker order submissions by default; disabling still enforces 2-step confirmation.'
+                    })}
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  data-testid="toggle-broker-readonly-lock"
+                  checked={settings?.brokerReadOnlyLock ?? true}
+                  onChange={(e) => {
+                    const nextLocked = e.target.checked
+                    void window.gildstepMarket?.setBrokerReadOnlyLock?.({
+                      readOnlyLock: nextLocked
+                    })
+                    void savePartialSettings(
+                      { brokerReadOnlyLock: nextLocked },
+                      nextLocked
+                        ? t('v1:brokerData.readOnlyLockedToast', {
+                            defaultValue: 'Broker read-only lock enabled (Order Limit = 0)'
+                          })
+                        : t('v1:brokerData.readOnlyUnlockedToast', {
+                            defaultValue: 'Broker order lock unlocked (2-step confirmation remains active)'
+                          })
+                    )
+                  }}
+                  className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
+                />
+              </label>
+            </div>
+
+            {/* Opt-In US Market Data Source Selector (Defaults to Public Free Sources) */}
+            <div
+              className="flex flex-wrap items-center justify-between gap-3 pt-1"
+              data-testid="settings-us-quote-source"
+            >
+              <div>
+                <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v1:brokerData.usSourceTitle', { defaultValue: 'US Market Data Source' })}
+                </div>
+                <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  {t('v1:brokerData.usSourceDesc', {
+                    defaultValue:
+                      'Ordinary holdings default to free public feeds; opt into connected Schwab or IBKR APIs for official quotes & extended hours.'
+                  })}
+                </div>
+              </div>
+              <div
+                className="fv-segmented flex-wrap"
+                role="group"
+                aria-label={t('v1:brokerData.usSourceTitle', { defaultValue: 'US Market Data Source' })}
+              >
+                {(['public', 'schwab', 'ibkr'] as const).map((src) => {
+                  const active = (settings?.usMarketDataSource ?? 'public') === src
+                  return (
+                    <button
+                      key={src}
+                      type="button"
+                      data-testid={`us-quote-source-${src}`}
+                      data-active={active ? 'true' : undefined}
+                      onClick={() =>
+                        void savePartialSettings(
+                          { usMarketDataSource: src },
+                          t('v1:brokerData.usSourceSaved', {
+                            defaultValue: 'US market data source updated'
+                          })
+                        )
+                      }
+                      className="fv-segmented-btn !h-7 !text-[11.5px]"
+                    >
+                      {src === 'public'
+                        ? t('v1:brokerData.sourcePublic', { defaultValue: 'Public Free (Default)' })
+                        : src === 'schwab'
+                          ? t('v1:brokerData.sourceSchwab', { defaultValue: 'Schwab Official API' })
+                          : t('v1:brokerData.sourceIbkr', { defaultValue: 'IBKR Local Gateway' })}
+                    </button>
+                  )
+                })}
+              </div>
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

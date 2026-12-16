@@ -205,10 +205,10 @@ export function Sidebar() {
                 {t('v1:nav.brandShort')}
               </span>
               <span
-                className="truncate font-mono text-[10px] tracking-[0.04em] uppercase"
+                className="truncate font-mono text-[10px] tracking-[0.04em]"
                 style={{ color: 'var(--ink-muted)' }}
               >
-                Gildstep
+                {t('v1:nav.brandSub', { defaultValue: 'Gildstep' })}
               </span>
             </span>
           ) : null}
@@ -318,7 +318,7 @@ export function Sidebar() {
                   defaultValue: locale === 'zh-CN' ? 'EN' : 'ZH'
                 })
               : t('nav.localeToggleLabel', {
-                  defaultValue: 'EN / ZH'
+                  defaultValue: locale === 'zh-CN' ? 'English' : 'ZH'
                 })}
           </button>
 

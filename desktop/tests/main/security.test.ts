@@ -683,7 +683,7 @@ describe('PrivacyNotifier (zero monetary amounts & demo profile suppression)', (
     expect(res.dispatched).toBe(true)
     expect(shown).toHaveLength(1)
     const combined = `${shown[0].title} ${shown[0].body}`
-    expect(combined).toContain('星阶 Gildstep')
+    expect(combined).toContain('星阶')
     expect(combined).not.toMatch(/[¥￥$€£]/)
     expect(combined).not.toContain('HK$')
     expect(combined).not.toContain('12,400')

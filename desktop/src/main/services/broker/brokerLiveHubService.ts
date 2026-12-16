@@ -33,6 +33,8 @@ import type {
   BrokerOrderIntentInput,
   BrokerOrderWhatIfPreview,
   BrokerPendingTradeApproval,
+  BrokerPriceHistoryBar,
+  BrokerPriceHistoryResponse,
   BrokerTradeAction,
   BrokerTradeApprovalDigestPayload,
   BrokerTradeSource,
@@ -40,6 +42,7 @@ import type {
   GetBrokerLiveQuotesInput,
   GetBrokerLiveSnapshotInput,
   GetBrokerOptionChainInput,
+  GetBrokerPriceHistoryInput,
   IbkrClientPortalConfig,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
@@ -47,6 +50,7 @@ import type {
   ProfileId,
   RequestLiveTradeApprovalResult,
   ResolveLiveTradeApprovalInput,
+  UpdateBrokerReadOnlyLockInput,
   UpdateIbkrGatewayConfigInput
 } from '../../../shared/types/domain'
 import {
@@ -135,6 +139,7 @@ export type BrokerOrderWhatIfPreviewWithCode = BrokerOrderWhatIfPreview & {
 }
 
 export type BrokerLiveErrorCode =
+  | 'ORDER_LIMIT_ZERO_LOCKED'
   | 'FORBIDDEN_OPERATION'
   | 'SSRF_BLOCKED'
   | 'VALIDATION_ERROR'
@@ -655,6 +660,7 @@ export interface BrokerLiveHubServiceOptions {
 interface PersistedBrokerLiveConfig {
   version: 1
   ibkrGateway: IbkrClientPortalConfig
+  readOnlyLock?: boolean
 }
 
 const DEFAULT_DEMO_FX_TO_USD: Record<string, number> = {
@@ -869,9 +875,80 @@ export class BrokerLiveHubService {
   private saveIbkrGatewayConfig(config: IbkrClientPortalConfig): void {
     const payload: PersistedBrokerLiveConfig = {
       version: 1,
-      ibkrGateway: config
+      ibkrGateway: config,
+      readOnlyLock: this.getReadOnlyLock()
     }
     atomicWriteJson(this.configPath, payload)
+  }
+
+  /**
+   * Default read-only safety lock (`Order Limit = 0`).
+   * Defaults to `true` (hard-blocking all order mutations until user explicitly unlocks).
+   */
+  public getReadOnlyLock(): boolean {
+    if (!fs.existsSync(this.configPath)) return true
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf-8')) as Partial<PersistedBrokerLiveConfig>
+      return raw?.readOnlyLock !== false
+    } catch {
+      return true
+    }
+  }
+
+  public setReadOnlyLock(input: UpdateBrokerReadOnlyLockInput): BrokerLiveConfigSnapshot {
+    const nextLocked = input.readOnlyLock !== false
+    const currentGateway = this.loadIbkrGatewayConfig()
+    const payload: PersistedBrokerLiveConfig = {
+      version: 1,
+      ibkrGateway: currentGateway,
+      readOnlyLock: nextLocked
+    }
+    atomicWriteJson(this.configPath, payload)
+    if (nextLocked) {
+      this.revokeAllPendingApprovals('read_only_lock_enabled')
+    }
+    this.appendAudit({
+      eventType: 'config_updated',
+      source: 'ui',
+      mode: this.getActiveMode(),
+      provider: 'dual',
+      accountId: null,
+      symbol: null,
+      action: null,
+      approvalId: null,
+      digest: null,
+      brokerOrderId: null,
+      outcome: 'ok',
+      summary: nextLocked
+        ? 'Enabled broker Order Limit = 0 read-only safety lock'
+        : 'Explicitly unlocked broker order submission (Plan A 90s 2-step confirmation remains mandatory)'
+    })
+    return this.getBrokerLiveConfig()
+  }
+
+  private assertOrderSubmissionUnlocked(
+    intent: BrokerOrderIntentInput | null,
+    source: BrokerTradeSource
+  ): void {
+    if (!this.getReadOnlyLock()) return
+    this.appendAudit({
+      eventType: 'policy_blocked',
+      source,
+      mode: this.getActiveMode(),
+      provider: intent?.provider ?? 'dual',
+      accountId: intent?.accountId ?? null,
+      symbol: intent?.symbol ?? null,
+      action: intent?.action ?? null,
+      approvalId: null,
+      digest: null,
+      brokerOrderId: intent?.orderId ?? null,
+      outcome: 'blocked',
+      summary: '[ORDER_LIMIT_ZERO_LOCKED] Broker read-only safety lock (Order Limit = 0) blocked order mutation'
+    })
+    throw new BrokerLiveError(
+      'ORDER_LIMIT_ZERO_LOCKED',
+      'Broker order submission is locked (Order Limit = 0). Unlock in Settings or Dual-Broker Hub before placing, replacing, or cancelling orders.'
+    )
   }
 
   /**
@@ -930,6 +1007,7 @@ export class BrokerLiveHubService {
       schwabTokenExpiresAt: schwabSync?.schwabTokenExpiresAt ?? null,
       schwabHasAccountHash: mode === 'demo' ? true : schwabHasAccountHash,
       planAEnforced: true,
+      readOnlyLock: this.getReadOnlyLock(),
       approvalTtlSeconds: BROKER_TRADE_APPROVAL_TTL_SECONDS,
       providers
     }
@@ -1890,10 +1968,95 @@ export class BrokerLiveHubService {
       }
     }
 
+    if (input.provider === 'ibkr') {
+      try {
+        return await this.ibkrClient.getOptionChain(input)
+      } catch (err) {
+        if (err instanceof IbkrClientPortalError) {
+          throw new BrokerLiveError(err.code, err.message, err)
+        }
+        throw err
+      }
+    }
+
     throw new BrokerLiveError(
       'VALIDATION_ERROR',
-      'Live option chain snapshots are served via Charles Schwab Market Data API (switch provider to "schwab")'
+      `Unsupported option chain provider: ${String(input.provider)}`
     )
+  }
+
+  public async getPriceHistory(
+    input: GetBrokerPriceHistoryInput
+  ): Promise<BrokerPriceHistoryResponse> {
+    const symbol = input.symbol.trim().toUpperCase()
+    if (!symbol) {
+      throw new BrokerLiveError('VALIDATION_ERROR', 'Price history symbol is required')
+    }
+    const mode = this.getActiveMode()
+    if (mode === 'demo') {
+      const nowMs = this.nowProvider().getTime()
+      const stepMsMap: Record<GetBrokerPriceHistoryInput['interval'], number> = {
+        '1m': 60_000,
+        '5m': 5 * 60_000,
+        '15m': 15 * 60_000,
+        '30m': 30 * 60_000,
+        '1d': 86_400_000,
+        '1w': 7 * 86_400_000,
+        '1mo': 30 * 86_400_000
+      }
+      const stepMs = stepMsMap[input.interval] ?? 86_400_000
+      const base = symbol === 'NVDA' ? 135 : symbol === 'AAPL' ? 228 : 100
+      const bars: BrokerPriceHistoryBar[] = Array.from({ length: 24 }, (_, idx) => {
+        const ts = nowMs - (23 - idx) * stepMs
+        const open = Math.round((base + Math.sin(idx / 3) * 2.5) * 100) / 100
+        const close = Math.round((open + Math.cos(idx / 2) * 1.4) * 100) / 100
+        const high = Math.round((Math.max(open, close) + 0.9) * 100) / 100
+        const low = Math.round((Math.min(open, close) - 0.8) * 100) / 100
+        const iso = new Date(ts).toISOString()
+        return {
+          timestampMs: ts,
+          time:
+            input.interval === '1d' || input.interval === '1w' || input.interval === '1mo'
+              ? iso.slice(0, 10)
+              : iso,
+          open,
+          high,
+          low,
+          close,
+          volume: 150_000 + idx * 8_500
+        }
+      })
+      return {
+        provider: input.provider,
+        symbol,
+        interval: input.interval,
+        currency: 'USD',
+        bars,
+        fetchedAt: this.nowProvider().toISOString(),
+        mode: 'demo',
+        sourceNote: 'Demo Local Simulated Bars'
+      }
+    }
+
+    if (input.provider === 'schwab') {
+      try {
+        return await this.schwabClient.getPriceHistory(input)
+      } catch (err) {
+        if (err instanceof SchwabFullTraderError) {
+          throw new BrokerLiveError(err.code, err.message, err)
+        }
+        throw err
+      }
+    }
+
+    try {
+      return await this.ibkrClient.getPriceHistory(input)
+    } catch (err) {
+      if (err instanceof IbkrClientPortalError) {
+        throw new BrokerLiveError(err.code, err.message, err)
+      }
+      throw err
+    }
   }
 
   // -------------------------------------------------------------------------
@@ -1979,7 +2142,7 @@ export class BrokerLiveHubService {
         weightDeltaPct: 0,
         warnings: [
           isZh
-            ? `撤单委托 ${intent.orderId} 须经过 Plan A 两步人工确认后方可执行`
+            ? `撤单委托 ${intent.orderId} 须经过方案一两步人工确认后方可执行`
             : `Plan A 2-step confirmation required to cancel working order ${intent.orderId}`
         ],
         warningCode: 'cancel_requires_confirmation',
@@ -2060,7 +2223,7 @@ export class BrokerLiveHubService {
         weightDeltaPct: 0,
         warnings: [
           isZh
-            ? '演示预览模式：当前 What-If 测算在本地模拟完成，未向券商发送任何真实网络请求。'
+            ? '演示预览模式：当前假设模拟测算在本地完成，未向券商发送任何真实网络请求。'
             : 'Demo Preview Mode: What-If calculation is simulated locally with zero broker API traffic.'
         ],
         warningCode: 'demo_simulated',
@@ -2151,6 +2314,7 @@ export class BrokerLiveHubService {
     source: BrokerTradeSource = 'ui'
   ): Promise<RequestLiveTradeApprovalResult> {
     const intent = validateTradeOrderIntentStrict(rawIntent)
+    this.assertOrderSubmissionUnlocked(intent, source)
     const preview = await this.previewBrokerOrderWhatIf(intent, source)
     const mode = this.getActiveMode()
 
@@ -2224,6 +2388,9 @@ export class BrokerLiveHubService {
   public async resolveLiveTradeApproval(
     input: ResolveLiveTradeApprovalInput
   ): Promise<BrokerLiveExecutionReceipt> {
+    if (input.decision === 'approve') {
+      this.assertOrderSubmissionUnlocked(null, 'ui')
+    }
     let consumed: { record: BrokerPendingTradeApproval; decision: 'approve' | 'reject' }
     try {
       consumed = this.approvalGate.verifyAndConsume(input)

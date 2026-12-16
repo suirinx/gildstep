@@ -1517,7 +1517,29 @@ export const SCHEMA_V1_GILDSTEP_DDL_STATEMENTS: readonly string[] = [
   `CREATE INDEX IF NOT EXISTS idx_sync_inbox_state ON sync_inbox(processing_state, updated_at);`,
   `CREATE INDEX IF NOT EXISTS idx_sync_inbox_batch ON sync_inbox(batch_id) WHERE batch_id IS NOT NULL;`,
   `CREATE INDEX IF NOT EXISTS idx_sync_conflicts_status_bucket ON sync_conflicts(status, bucket_type, bucket_key);`,
-  `CREATE INDEX IF NOT EXISTS idx_trusted_devices_status ON trusted_devices(status);`
+  `CREATE INDEX IF NOT EXISTS idx_trusted_devices_status ON trusted_devices(status);`,
+
+  `CREATE TABLE IF NOT EXISTS realtime_translation_cache (
+    cache_key TEXT PRIMARY KEY,
+    source_hash TEXT NOT NULL,
+    target_locale TEXT NOT NULL CHECK (target_locale IN ('zh-CN', 'en')),
+    translated_text TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_realtime_translation_cache_updated ON realtime_translation_cache(updated_at DESC);`
+]
+
+export const REALTIME_TRANSLATION_CACHE_DDL_STATEMENTS: readonly string[] = [
+  `CREATE TABLE IF NOT EXISTS realtime_translation_cache (
+    cache_key TEXT PRIMARY KEY,
+    source_hash TEXT NOT NULL,
+    target_locale TEXT NOT NULL CHECK (target_locale IN ('zh-CN', 'en')),
+    translated_text TEXT NOT NULL,
+    provider TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );`,
+  `CREATE INDEX IF NOT EXISTS idx_realtime_translation_cache_updated ON realtime_translation_cache(updated_at DESC);`
 ]
 
 export const SCHEMA_LATEST_DDL_STATEMENTS: readonly string[] = [

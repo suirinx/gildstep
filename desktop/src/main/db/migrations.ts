@@ -26,6 +26,7 @@ import {
   APP_ID,
   LEDGER_EVENTS_INDEX_DDL_STATEMENTS,
   META_KEYS,
+  REALTIME_TRANSLATION_CACHE_DDL_STATEMENTS,
   SCHEMA_LATEST_DDL_STATEMENTS,
   SCHEMA_V3_NEW_TABLE_DDL_STATEMENTS,
   SCHEMA_V4_NEW_TABLE_DDL_STATEMENTS,
@@ -920,6 +921,11 @@ export function runMigrationsIfNeededSync(
   }
 
   if (meta.schemaVersion === targetVersion) {
+    if (!engine.isFrozenReadOnly()) {
+      for (const stmt of REALTIME_TRANSLATION_CACHE_DDL_STATEMENTS) {
+        engine.exec(stmt)
+      }
+    }
     return {
       migrated: false,
       fromVersion: meta.schemaVersion,

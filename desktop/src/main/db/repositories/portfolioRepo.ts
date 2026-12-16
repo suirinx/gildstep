@@ -930,6 +930,9 @@ export class PortfolioRepository {
           input.quoteRefreshIntervalSec ?? current.quoteRefreshIntervalSec ?? 30,
         overviewModules: input.overviewModules ?? current.overviewModules,
         valuationTimezone: input.valuationTimezone ?? current.valuationTimezone ?? 'Asia/Shanghai',
+        realtimeTranslationEnabled: input.realtimeTranslationEnabled ?? current.realtimeTranslationEnabled ?? true,
+        usMarketDataSource: input.usMarketDataSource ?? current.usMarketDataSource ?? 'public',
+        brokerReadOnlyLock: input.brokerReadOnlyLock ?? current.brokerReadOnlyLock ?? true,
         obligationReserveWindowDays:
           input.obligationReserveWindowDays ?? current.obligationReserveWindowDays,
         baseCurrency: current.baseCurrency,

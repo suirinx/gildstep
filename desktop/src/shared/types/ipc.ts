@@ -71,9 +71,14 @@ import type {
   BrokerOrderIntentInput,
   BrokerOrderWhatIfPreview,
   BrokerPendingTradeApproval,
+  BrokerPriceHistoryBar,
+  BrokerPriceHistoryInterval,
+  BrokerPriceHistoryResponse,
   GetBrokerLiveQuotesInput,
   GetBrokerLiveSnapshotInput,
   GetBrokerOptionChainInput,
+  GetBrokerPriceHistoryInput,
+  UpdateBrokerReadOnlyLockInput,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   ListBrokerLiveAuditInput,
@@ -923,6 +928,9 @@ export interface UpdateSettingsInput {
   quoteRefreshIntervalSec?: AppSettings['quoteRefreshIntervalSec']
   overviewModules?: string[]
   valuationTimezone?: string
+  realtimeTranslationEnabled?: boolean
+  usMarketDataSource?: AppSettings['usMarketDataSource']
+  brokerReadOnlyLock?: boolean
 }
 
 export interface UpsertGroupInput {
@@ -1976,9 +1984,14 @@ export type {
   BrokerOrderIntentInput,
   BrokerOrderWhatIfPreview,
   BrokerPendingTradeApproval,
+  BrokerPriceHistoryBar,
+  BrokerPriceHistoryInterval,
+  BrokerPriceHistoryResponse,
   GetBrokerLiveQuotesInput,
   GetBrokerLiveSnapshotInput,
   GetBrokerOptionChainInput,
+  GetBrokerPriceHistoryInput,
+  UpdateBrokerReadOnlyLockInput,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   ListBrokerLiveAuditInput,

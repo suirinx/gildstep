@@ -132,6 +132,10 @@ export const QUOTE_REFRESH_INTERVAL_SECONDS = [15, 30, 60, 300] as const
 
 export type QuoteRefreshIntervalSec = (typeof QUOTE_REFRESH_INTERVAL_SECONDS)[number]
 
+export const US_MARKET_DATA_SOURCES = ['public', 'schwab', 'ibkr'] as const
+
+export type UsMarketDataSource = (typeof US_MARKET_DATA_SOURCES)[number]
+
 export const DEFAULT_OVERVIEW_MODULES = [
   'hero_summary',
   'today_focus',
@@ -194,6 +198,12 @@ export interface AppSettings {
   overviewModules?: string[]
   /** Valuation & market calendar timezone (default Asia/Shanghai). */
   valuationTimezone?: string
+  /** Auto-translate news/filings to match active UI language (default true; L1 offline only when false). */
+  realtimeTranslationEnabled?: boolean
+  /** Preferred US market quote & K-line source (default 'public' free Yahoo/EastMoney/Tencent; opt-in 'schwab' or 'ibkr'). */
+  usMarketDataSource?: UsMarketDataSource
+  /** Default Order Limit = 0 read-only lock blocking broker order submission/replace/cancel until explicitly unlocked (default true). */
+  brokerReadOnlyLock?: boolean
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -223,7 +233,10 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   allowOnlineSymbolSearch: true,
   quoteRefreshIntervalSec: 30,
   overviewModules: [...DEFAULT_OVERVIEW_MODULES],
-  valuationTimezone: 'Asia/Shanghai'
+  valuationTimezone: 'Asia/Shanghai',
+  realtimeTranslationEnabled: true,
+  usMarketDataSource: 'public',
+  brokerReadOnlyLock: true
 }
 
 export const TRAY_ACTION_TYPES = [

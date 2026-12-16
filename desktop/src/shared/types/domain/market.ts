@@ -163,6 +163,32 @@ export interface UpdateWatchlistItemInput {
 export const INTEL_DISCLAIMER_TEXT =
   '仅供参考，不构成任何投资建议或买卖依据；所有外部资讯、机构披露及大V模板均存在延迟与口径局限，请独立审慎决策。' as const
 
+export const INTEL_DISCLAIMER_TEXT_EN =
+  'For informational reference only; does not constitute investment advice. External news, institutional disclosures, and curated models may be delayed or incomplete.' as const
+
+export function getIntelDisclaimerText(locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  return locale === 'en' ? INTEL_DISCLAIMER_TEXT_EN : INTEL_DISCLAIMER_TEXT
+}
+
+export const TRANSLATION_STATUSES = [
+  'native',
+  'l1_template',
+  'cached',
+  'translated',
+  'untranslated'
+] as const
+
+export type TranslationStatus = (typeof TRANSLATION_STATUSES)[number]
+
+export interface TranslatedContentFields {
+  translatedTitle?: string | null
+  translatedSummary?: string | null
+  originalTitle?: string | null
+  originalSummary?: string | null
+  translationLocale?: 'zh-CN' | 'en' | null
+  translationStatus?: TranslationStatus
+}
+
 export const INTEL_SOURCE_KINDS = ['official_rss', 'finance_rss', 'custom_rss'] as const
 
 export type IntelSourceKind = (typeof INTEL_SOURCE_KINDS)[number]
@@ -188,7 +214,7 @@ export interface IntelFeedSourceRecord {
   createdAt: string
 }
 
-export interface IntelItemRecord {
+export interface IntelItemRecord extends TranslatedContentFields {
   id: string
   feedId: string
   feedName: string
@@ -892,7 +918,7 @@ export type MarketNewsflashScope = 'all' | 'cn' | 'global'
 
 export type MarketNewsflashSourceId = 'eastmoney_724' | 'yahoo_market_rss'
 
-export interface MarketNewsflashItem {
+export interface MarketNewsflashItem extends TranslatedContentFields {
   id: string
   title: string
   summary?: string
@@ -915,7 +941,7 @@ export interface MarketNewsflashResponse {
   fetchedAt: string
 }
 
-export interface SymbolCatalystItem {
+export interface SymbolCatalystItem extends TranslatedContentFields {
   id: string
   title: string
   publishedAt: string

@@ -17,6 +17,7 @@ import {
   BROKER_LIVE_ORDER_TIFS,
   BROKER_LIVE_ORDER_TYPES,
   BROKER_LIVE_PROVIDER_IDS,
+  BROKER_PRICE_HISTORY_INTERVALS,
   BROKER_SYNC_PROVIDER_IDS,
   BROKER_TRADE_SOURCES,
   CALIBRATION_ENTRY_KINDS,
@@ -80,6 +81,7 @@ import {
   THEME_PALETTES,
   TRACKING_MODES,
   UNLINKED_BACKFILL_EVENT_TYPES,
+  US_MARKET_DATA_SOURCES,
   US_SECTOR_PRESETS,
   VIEW_SCOPES,
   CONTRIBUTION_LIMIT_CATEGORIES,
@@ -200,7 +202,10 @@ export const updateSettingsSchema = z.object({
   allowOnlineSymbolSearch: z.boolean().optional(),
   quoteRefreshIntervalSec: z.union([z.literal(15), z.literal(30), z.literal(60), z.literal(300)]).optional(),
   overviewModules: z.array(z.string().min(1).max(64)).max(24).optional(),
-  valuationTimezone: z.string().min(1).max(64).optional()
+  valuationTimezone: z.string().min(1).max(64).optional(),
+  realtimeTranslationEnabled: z.boolean().optional(),
+  usMarketDataSource: z.enum(US_MARKET_DATA_SOURCES).optional(),
+  brokerReadOnlyLock: z.boolean().optional()
 })
 
 export const localePreferenceSchema = z.enum(['system', 'en', 'zh-CN'])
@@ -3160,6 +3165,42 @@ export const listBrokerLiveAuditSchema = z
   })
   .strict()
   .optional()
+
+export const brokerPriceHistoryIntervalSchema = z.enum(BROKER_PRICE_HISTORY_INTERVALS)
+
+export const getBrokerPriceHistorySchema = z
+  .object({
+    provider: brokerLiveProviderSchema,
+    symbol: z.string().trim().min(1).max(32),
+    interval: brokerPriceHistoryIntervalSchema,
+    range: z.string().trim().min(1).max(16).optional(),
+    includeExtendedHours: z.boolean().optional()
+  })
+  .strict()
+
+export const updateBrokerReadOnlyLockSchema = z
+  .object({
+    readOnlyLock: z.boolean(),
+    confirmPhrase: z.string().trim().max(64).nullable().optional()
+  })
+  .strict()
+
+export const translateIntelItemsSchema = z
+  .object({
+    targetLocale: z.enum(['zh-CN', 'en']),
+    items: z
+      .array(
+        z
+          .object({
+            id: z.string().trim().min(1).max(160),
+            title: z.string().max(1000),
+            summary: z.string().max(4000).optional()
+          })
+          .strict()
+      )
+      .max(200)
+  })
+  .strict()
 
 // v1.9.2 Mobile Companion Sync & SQLite Maintenance Schemas
 export const publishMobileProjectionSchema = z

@@ -86,6 +86,8 @@ export interface BrokerLiveConfigSnapshot {
   schwabTokenExpiresAt: string | null
   schwabHasAccountHash: boolean
   planAEnforced: true
+  /** Default Order Limit = 0 read-only lock; when true (default), all order mutations are hard-blocked. */
+  readOnlyLock?: boolean
   approvalTtlSeconds: number
   providers: BrokerLiveProviderChannelStatus[]
 }
@@ -230,6 +232,17 @@ export interface BrokerLiveQuote {
   close: number | null
   quotedAt: string
   delayed?: boolean
+  preMarketPrice?: number | null
+  preMarketChangePct?: number | null
+  afterHoursPrice?: number | null
+  afterHoursChangePct?: number | null
+  peRatio?: number | null
+  divYield?: number | null
+  week52High?: number | null
+  week52Low?: number | null
+  eps?: number | null
+  marketCap?: number | null
+  sessionLabel?: string | null
 }
 
 export interface BrokerOptionChainContract {
@@ -599,4 +612,53 @@ export interface RequestLiveTradeApprovalInput {
 export interface ListBrokerLiveAuditInput {
   limit?: number
   provider?: BrokerLiveProviderId
+}
+
+export const BROKER_PRICE_HISTORY_INTERVALS = [
+  '1m',
+  '5m',
+  '15m',
+  '30m',
+  '1d',
+  '1w',
+  '1mo'
+] as const
+
+export type BrokerPriceHistoryInterval = (typeof BROKER_PRICE_HISTORY_INTERVALS)[number]
+
+export interface BrokerPriceHistoryBar {
+  /** Unix epoch milliseconds for intraday or daily bar timestamp */
+  timestampMs: number
+  /** ISO date or ISO datetime label */
+  time: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number
+}
+
+export interface GetBrokerPriceHistoryInput {
+  provider: BrokerLiveProviderId
+  symbol: string
+  interval: BrokerPriceHistoryInterval
+  /** Optional lookback range hint (e.g. '1d', '5d', '1m', '3m', '1y', '5y') */
+  range?: string
+  includeExtendedHours?: boolean
+}
+
+export interface BrokerPriceHistoryResponse {
+  provider: BrokerLiveProviderId
+  symbol: string
+  interval: BrokerPriceHistoryInterval
+  currency: CurrencyCode
+  bars: BrokerPriceHistoryBar[]
+  fetchedAt: string
+  mode: 'demo' | 'real'
+  sourceNote?: string | null
+}
+
+export interface UpdateBrokerReadOnlyLockInput {
+  readOnlyLock: boolean
+  confirmPhrase?: string | null
 }

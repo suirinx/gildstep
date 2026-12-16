@@ -94,7 +94,7 @@
     "invalid": "Check the format of the amount, quantity and exchange rate.",
     "saveError": "Could not record the transaction. Check the form.",
     "title": "Record a Trade or Cash Movement",
-    "description": "Recording one transaction updates your holdings, cost basis and cash balance together.",
+    "description": "Record buys, sells, or existing holdings to update your holdings, cost basis, and cash balance.",
     "cancel": "Cancel",
     "watchlist": "Prefilled from your watchlist",
     "prefilledThesis": " · The journal includes your investment thesis",

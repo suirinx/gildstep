@@ -503,11 +503,14 @@ describe('v1.6.0 Modular Store Slices — Cross-Slice Actions & Stale-Request Gu
 })
 
 describe('v1.6.0 Renderer App.tsx Lazy-Loading & Synchronous First-Paint Gates', () => {
-  it('code-splits all 10 secondary views with React.lazy while keeping OverviewView eager for first paint', () => {
+  it('code-splits all 13 secondary views with React.lazy while keeping OverviewView eager for first paint', () => {
     const reactLazySymbol = Symbol.for('react.lazy')
     expect(typeof DEFAULT_VIEWS.overview).toBe('function')
 
-    expect(LAZY_SECONDARY_VIEW_IDS).toHaveLength(10)
+    expect(LAZY_SECONDARY_VIEW_IDS).toHaveLength(13)
+    expect(LAZY_SECONDARY_VIEW_IDS).toEqual(
+      expect.arrayContaining(['market', 'quota', 'tools'])
+    )
     for (const viewId of LAZY_SECONDARY_VIEW_IDS) {
       const comp = DEFAULT_VIEWS[viewId] as unknown as { $$typeof?: symbol }
       expect(comp.$$typeof, `${viewId} should be React.lazy`).toBe(reactLazySymbol)

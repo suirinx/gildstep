@@ -3302,3 +3302,36 @@ export const getHoldingsAsOfDateSchema = z
     groupScopeKey: z.string().trim().min(1).max(120).optional()
   })
   .strict()
+
+export const getMarketRadarSnapshotSchema = z
+  .object({
+    sessionMode: z.enum(['current', 'last_close']).optional(),
+    monthlyMatrixSymbol: z.enum(['^NDX', '^GSPC']).optional(),
+    forceRefresh: z.boolean().optional(),
+    locale: z.enum(['zh-CN', 'en']).optional()
+  })
+  .strict()
+  .optional()
+
+export const saveManualFundDisclosureSchema = z
+  .object({
+    fundCode: z.string().trim().min(1).max(32),
+    fundName: z.string().trim().min(1).max(160).optional(),
+    disclosureDate: isoDateSchema,
+    holdings: z
+      .array(
+        z
+          .object({
+            underlyingSymbol: z.string().trim().min(1).max(32),
+            underlyingName: z.string().trim().min(1).max(160),
+            weightBps: z.number().int().min(1).max(10_000),
+            market: marketSchema.nullable().optional(),
+            sector: z.string().trim().max(80).optional(),
+            region: z.string().trim().max(80).optional()
+          })
+          .strict()
+      )
+      .min(1)
+      .max(30)
+  })
+  .strict()

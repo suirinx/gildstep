@@ -2,7 +2,7 @@
 
 - **Product**: 星阶 · Gildstep (`io.github.suirinx.gildstep`)
 - **Version**: `1.0.0`
-- **Verified Source Commit SHA**: `0c79e7d` (incorporating Round 1 Wave A+B+C Optimization Sprint `5708fb8`..`15d61ad`, Round 2 Bilingual Purity / Authentic US Naming / 3-Layer Bidirectional Real-Time News Translation / Full IBKR & Schwab API Parity `08a99a4`..`2a05a6d`, and Round 3 Live Price Auto-Fill / Synchronous `Qty × Price = Total` Auto-Calc / Zero-Nag Default-`0` Trades / Free Public Multi-Timeframe K-Line Workbench `595c0d6`..`0c79e7d`)
+- **Verified Source Commit SHA**: `bd873ff` (incorporating Round 1 Wave A+B+C Optimization Sprint `5708fb8`..`15d61ad`, Round 2 Bilingual Purity / Authentic US Naming / 3-Layer Bidirectional Real-Time News Translation / Full IBKR & Schwab API Parity `08a99a4`..`2a05a6d`, and Round 3 Live Price Auto-Fill / Synchronous `Qty × Price = Total` Auto-Calc / Zero-Nag Default-`0` Trades / Free Public Multi-Timeframe K-Line Workbench + Yahoo `prevClose` & EastMoney `end=20500101` accuracy fix `595c0d6`..`bd873ff`)
 - **Verification Level**: **L3 Full Multi-Platform Release, T01–T25 Ordinary-User QA & Live Cross-Device Acceptance**
 - **Verification Date**: `2026-12-16`
 - **Verdict**: **PASS (27 / 27 Non-Bypassable L3 Gates + 7 / 7 Chaos Invariants + 25 / 25 Ordinary-User Scenarios T01–T25)**
@@ -15,9 +15,9 @@ All release artifacts were built cleanly on the verified commit tree and hashed 
 
 | Artifact | Platform | Size (Bytes) | SHA-256 |
 | :--- | :--- | ---: | :--- |
-| `desktop/release/Gildstep-Setup-1.0.0.exe` | Windows x64 Installer (NSIS) | `115,144,949` | `1dbe32285d6e5d5852199f2bd96a2af71a1d65c44a7f80cd1ed1cab61f8aae38` |
-| `desktop/release/Gildstep-1.0.0-portable.exe` | Windows x64 Portable | `104,347,444` | `0e888be6ed454bc68b64fa3002c71e56d42d1fd948131851d6e69286aa02965d` |
-| `android/app/build/outputs/apk/release/app-release.apk` | Android Universal Release APK (R8) | `49,238,454` | `7eb4a840832363838afe14e1d3a9c651ec71fe30233355b9bdba4aa34b6d34a2` |
+| `desktop/release/Gildstep-Setup-1.0.0.exe` | Windows x64 Installer (NSIS) | `115,145,055` | `40b0be9acc16e8a0932674381ad700ae1b815b6ca53a4ced4aa729fcf149ac5d` |
+| `desktop/release/Gildstep-1.0.0-portable.exe` | Windows x64 Portable | `104,345,184` | `ec17c4be7f66f659340817deb8882c84966e9b92979b2e2af56b2133b241679f` |
+| `android/app/build/outputs/apk/release/app-release.apk` | Android Universal Release APK (R8) | `49,238,454` | `76112a5044a7aea616d3eca0c754ccf2f6c2bfa9b980984ed74e7c3fc2f7f3a0` |
 
 ---
 
@@ -31,19 +31,19 @@ All release artifacts were built cleanly on the verified commit tree and hashed 
 
 ### 2.2 Desktop (Windows x64 — Electron `45.7.0`, Node `24.23.0`)
 - **TypeScript Strict Typecheck** (`npm --prefix desktop run typecheck`): **PASS** (`0` errors across `tsconfig.node.json` and `tsconfig.web.json`).
-- **Unit, Integration, Bilingual Purity, Translation, Broker, Round 3 & Chaos Suite** (`npm --prefix desktop test`): **PASS** (`149/149` test files, **`1,289/1,289`** tests passed, `0` skipped, `0` failed, `18.49 s`), including:
+- **Unit, Integration, Bilingual Purity, Translation, Broker, Round 3 & Chaos Suite** (`npm --prefix desktop test`): **PASS** (`149/149` test files, **`1,290/1,290`** tests passed, `0` skipped, `0` failed), including:
   - `desktop/tests/chaos/sync-chaos-10k.test.ts`: **10,000** randomized out-of-order multi-transport scenarios with **0** invariant violations.
   - `desktop/tests/sync/normal-ui-sync-roundtrip.test.ts`: **2/2** tests passed verifying automatic `SyncOutboxEmitter` capture on normal `PortfolioRepository` writes, remote merge materialization into ordinary SQLite tables, and cold DB reopen parity.
   - `desktop/tests/engine/language-purity.test.ts` & `desktop/tests/main/round2-bilingual-translation-broker.test.ts`: verified Scheme A `zh-CN` purity, 0-Han `en` engine/UI outputs, authentic official English US stock/ETF names across Chinese/pinyin search & Yahoo-over-EastMoney merges, 3-layer real-time translator US anchor lock + SQLite cache + kill-switch, default `Order Limit = 0` (`ORDER_LIMIT_ZERO_LOCKED`) hard block & Plan A unlock flow, Schwab `/quotes` (`extended,fundamental`) + `/pricehistory` (`1m/5m/15m/30m/1d/1w/1mo`), IBKR `/iserver/marketdata/history` + `/secdef/strikes` option chains, and opt-in `usMarketDataSource` routing (`'public'` default).
   - `desktop/tests/renderer/round3-trade-autocalc-and-public-kline.test.ts` & `desktop/tests/main/round3-public-kline-and-single-quote.test.ts`: verified live single-symbol quote prefill with manual-edit protection, synchronous `Quantity × Price = Total Amount` exact integer/BigInt calculation, zero-nag default-`0` submission when price/amount/fee/tax/date are omitted, and free public multi-timeframe K-line fetching (EastMoney + Yahoo + Tencent + OKX/Binance fallback) across `5m`/`15m`/`30m`/`1d`/`1w`/`1mo`.
-- **Agent Stream Evaluation Suite** (`npm --prefix desktop run test:eval`): **PASS** (`11/11` tests passed, `438 ms`).
-- **Packaged Fused Smoke Test** (`npm --prefix desktop run smoke:packaged`): **PASS** (`durationMs=4132`, `isPackaged=true`, `sqlite=true`, `wal=true`, `vacuumInto=true`, `schemaStartup=true`, `asarBytes=8348688`, `workerBytes=1082014`; Electron Fuses applied and 52 unused locale packs pruned saving `47.12 MiB`).
+- **Agent Stream Evaluation Suite** (`npm --prefix desktop run test:eval`): **PASS** (`11/11` tests passed, `373 ms`).
+- **Packaged Fused Smoke Test** (`npm --prefix desktop run smoke:packaged`): **PASS** (`durationMs=3978`, `isPackaged=true`, `sqlite=true`, `wal=true`, `vacuumInto=true`, `schemaStartup=true`, `asarBytes=8349292`, `workerBytes=1082014`; Electron Fuses applied and 52 unused locale packs pruned saving `47.12 MiB`).
 - **Dual-Locale Packaged Business E2E Suite** (`npm --prefix desktop run test:e2e:packaged`):
-  - **`zh-CN`**: **PASS** (`journeys=5/5`, `pageErrors=0`, `durationMs=6145`).
-  - **`en`**: **PASS** (`journeys=5/5`, `pageErrors=0`, `durationMs=5813`).
-- **Live Round 3 Desktop Walkthrough (`595c0d6` / `0c79e7d`)**:
+  - **`zh-CN`**: **PASS** (`journeys=5/5`, `pageErrors=0`, `durationMs=6385`).
+  - **`en`**: **PASS** (`journeys=5/5`, `pageErrors=0`, `durationMs=6284`).
+- **Live Round 3 Desktop Walkthrough (`bd873ff`)**:
   - **Live Price Auto-Fill + Synchronous `Qty × Price` Auto-Calc + Default-`0` Zero-Nag Submit**: Selecting `600519 · 贵州茅台` inside `TransactionModal` immediately fetched `实时价 CNY 1514.02 · 公网免费源 · 腾讯行情` and prefilled unit price; typing `数量 = 10` synchronously computed `成交总额 / 金额 = CNY 15140.20` with `已自动按 数量 × 单价 计算，留空默认 0`; both blank-fee/tax submission and blank-price/amount `OPENING_POSITION` submission committed cleanly with `0` mandatory nags, `0` page errors, and `0` console errors.
-  - **Free Public Quotes & Multi-Timeframe K-Line Workbench (Outside Broker Connect)**: In Everyday Mode with zero brokers connected, `Holdings -> 行情与 K 线` rendered `公网免费源 · 东方财富`, `贵州茅台 600519 · CN_A CNY 1,514.02`, Open/High/Low/Prev Close/Volume/52W KPIs, `5分/15分/30分/日K/周K/月K`, `K线/走势线`, MA5/MA20, and **240** live SVG candlestick + volume bars; switching live to `en` rendered `Public Free · Yahoo` for `NVIDIA Corp. NVDA · US` (`USD 119.22`) with live candlesticks and **`0` stray Han characters** (`enKlineHanCount=0`).
+  - **Free Public Quotes & Multi-Timeframe K-Line Workbench (Outside Broker Connect)**: In Everyday Mode with zero brokers connected, `Holdings -> 行情与 K 线` rendered `公网免费源 · 东方财富`, `贵州茅台 600519 · CN_A CNY 1,514.02 (-0.72%)`, Open/High/Low/Prev Close/Volume/52W KPIs, `5分/15分/30分/日K/周K/月K`, `K线/走势线`, MA5/MA20, and **240** live SVG candlestick + volume bars; switching live to `en` rendered `Public Free · Yahoo` for `NVIDIA Corp. NVDA · US` (`USD 119.22`, `-4.40 (-3.56%)`, `Prev Close 123.62`, consistent Open/High/Low) with live candlesticks and **`0` stray Han characters** (`enKlineHanCount=0`).
 - **Live Round 2 Desktop Walkthrough & DOM Purity Audit (`0981fc9`)**:
   - `zh-CN` Overview: pure `星阶` TitleBar (zero `Gildstep`), `资产工作台` Sidebar subtitle, `切换英文` switcher, default unmasked figures, authentic `NVIDIA Corp. NVDA` alongside Chinese fund `广发纳斯达克100ETF联接(QDII)A`.
   - US Stock Search: typing `'英伟达'` returned authentic `NVDA · NVIDIA Corp. (US · USD)` as primary match (zero forced Chinese display translation).
@@ -53,7 +53,7 @@ All release artifacts were built cleanly on the verified commit tree and hashed 
   - Performance Budgets (verified on packaged Electron bundle): cold start `996–1,228 ms` (`<= 2,000 ms`), route switching `32–48 ms` (`<= 100 ms`), local search `14–36 ms` (`<= 50 ms`), packaged private RAM `334–349 MB` (`< 450 MB`).
 
 ### 2.3 Android (Native Kotlin + Jetpack Compose + Material 3, API 26–35)
-- **JVM Unit Tests** (`gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon`): **PASS** (`14/14` suites, **`96/96`** tests passed, `0` failures, `0` errors), including `TradeAutoCalcAndPublicKlineTest` (`4/4`), `AndroidBrokerClientsTest` (`7/7`), `LanguageSyncAndUsNamingTest` (`4/4`), `WaveABCSprintRegressionTest` (`8/8`), `WaveCAnalyticsAndSearchTest` (`11/11`), `FinancialGoldenVectorTest` (`10/10`), and `SyncMergeAndCoordinatorTest` (`10/10`).
+- **JVM Unit Tests** (`gradlew :app:testDebugUnitTest --rerun-tasks --no-daemon`): **PASS** (`14/14` suites, **`97/97`** tests passed, `0` failures, `0` errors), including `TradeAutoCalcAndPublicKlineTest` (`5/5`), `AndroidBrokerClientsTest` (`7/7`), `LanguageSyncAndUsNamingTest` (`4/4`), `WaveABCSprintRegressionTest` (`8/8`), `WaveCAnalyticsAndSearchTest` (`11/11`), `FinancialGoldenVectorTest` (`10/10`), and `SyncMergeAndCoordinatorTest` (`10/10`).
 - **Android Lint** (`gradlew :app:lintDebug --no-daemon`): **PASS** (`0` errors).
 - **Instrumented Compose UI Tests on Pixel 6 API 35 AVD** (`gradlew :app:connectedDebugAndroidTest --no-daemon`): **PASS** (`3/3` tests passed on `studio_pixel6_api35(AVD) - 15`, covering zero-demo onboarding, 5 labeled bottom tabs, `8362517` privacy canary with merged `AnimatedContent` semantics at `fontScale=1.3`, and orphan-WAL read-only recovery).
 - **Live Round 3 R8 Release APK Verification on Pixel 6 API 35 AVD (`0c79e7d`)**:
@@ -123,7 +123,7 @@ Cross-referenced against [docs/user-qa-matrix.md](user-qa-matrix.md):
 | **T03** | Multi-Account Lifecycle & Real Tracking Modes | **PASS** | Desktop `portfolioRepo` & Android `AccountRepository` + `WaveABCSprintRegressionTest` verified `balance_only`, `holdings_snapshot`, `transactions_full` persistence & XIRR guards. |
 | **T04** | Live Symbol & Fund Auto-Match Search | **PASS** | Desktop (`14–36 ms`) & Android Quick Record verified local catalog + pinyin match, `920xxx -> BJ`, and `allowOnlineSymbolSearch=false` isolation. |
 | **T05** | First-Class Opening Position (`OPENING_POSITION`) | **PASS** | Verified live on Desktop & Android (`Opening Holding` + live reference price prefill + one-flow account creation) with `¥0.00` cash deduction. |
-| **T06** | Regular Buy / Sell, Live Auto-Calc, Default-`0` & Oversell Guard | **PASS** | Verified live reference-price auto-fill, instant synchronous `Qty × Price = Total` auto-calculation, zero-nag default-`0` optional inputs, mode isolation, submission mutex, exact `12.34` (`PRICE_SCALE=1e6`) & `JPY`/`KRW` precision, and per-account oversell protection (`1,289/1,289` Desktop, `96/96` Android). |
+| **T06** | Regular Buy / Sell, Live Auto-Calc, Default-`0` & Oversell Guard | **PASS** | Verified live reference-price auto-fill, instant synchronous `Qty × Price = Total` auto-calculation, zero-nag default-`0` optional inputs, mode isolation, submission mutex, exact `12.34` (`PRICE_SCALE=1e6`) & `JPY`/`KRW` precision, and per-account oversell protection (`1,290/1,290` Desktop, `97/97` Android). |
 | **T07** | Historical Backfill & Atomic `as_of_date` Overlap Calibration | **PASS** | Verified single-SQLite-transaction overlap calibration delta preview & exact final share reconciliation across Desktop & Android suites. |
 | **T08** | OTC / QDII Fund 15:00 Cutoff & Pending Confirmation | **PASS** | Verified `15:00前 / 15:00后` cutoff guidance, pending confirmation isolation, and official NAV confirmation flow. |
 | **T09** | Multi-Session QDII Reference Estimate & Deviation Review | **PASS** | Verified `盘中参考` / `收盘估算` / `夜盘参考` display, deviation tracking, and strict isolation from official SQLite balances, TWR, and XIRR. |

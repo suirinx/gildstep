@@ -53,6 +53,62 @@ export interface GildstepTranslatedItemOutput {
   translationStatus: 'native' | 'l1_template' | 'cached' | 'translated' | 'untranslated'
 }
 
+export type PublicKlineInterval = '5m' | '15m' | '30m' | '1d' | '1w' | '1mo'
+
+export interface GildstepSingleQuoteResult {
+  symbol: string
+  market: Market
+  currency: CurrencyCode
+  priceScaled: number | null
+  prevCloseScaled: number | null
+  changePct: number | null
+  openScaled: number | null
+  highScaled: number | null
+  lowScaled: number | null
+  volume: number | null
+  week52HighScaled: number | null
+  week52LowScaled: number | null
+  source: string
+  isOfficialBroker: boolean
+  observedAt: string | null
+  fxToBaseMicros: number | null
+}
+
+export interface GildstepPublicKlineBar {
+  timestamp: string
+  dateLabel: string
+  open: number
+  high: number
+  low: number
+  close: number
+  volume: number | null
+}
+
+export interface GildstepPublicKlineQuoteSummary {
+  lastPriceScaled: number | null
+  prevCloseScaled: number | null
+  changePct: number | null
+  openScaled: number | null
+  highScaled: number | null
+  lowScaled: number | null
+  volume: number | null
+  week52HighScaled: number | null
+  week52LowScaled: number | null
+  observedAt: string | null
+}
+
+export interface GildstepPublicKlineResponse {
+  symbol: string
+  market: Market
+  interval: PublicKlineInterval
+  currency: CurrencyCode
+  source: string
+  isOfficialBroker: boolean
+  quoteSummary: GildstepPublicKlineQuoteSummary
+  bars: GildstepPublicKlineBar[]
+  fetchedAt: string
+}
+
 export interface GildstepMarketBridge {
   searchSymbols: (input: {
     query: string
@@ -79,6 +135,18 @@ export interface GildstepMarketBridge {
     range?: string
     includeExtendedHours?: boolean
   }) => Promise<IpcResult<BrokerPriceHistoryResponse>>
+  fetchSingleQuote: (input: {
+    symbol: string
+    market: Market
+    currency?: CurrencyCode
+  }) => Promise<IpcResult<GildstepSingleQuoteResult>>
+  fetchPublicKline: (input: {
+    symbol: string
+    market: Market
+    interval: PublicKlineInterval
+    limit?: number
+    currency?: CurrencyCode
+  }) => Promise<IpcResult<GildstepPublicKlineResponse>>
 }
 
 declare global {

@@ -19,6 +19,7 @@ import {
   Rss,
   Search,
   Trash2,
+  TrendingUp,
   Upload
 } from 'lucide-react'
 import type {
@@ -37,9 +38,10 @@ import { MaskedValue } from '../components/common/MaskedValue'
 import { AgentDecisionWorkbench } from '../components/v7/AgentDecisionWorkbench'
 import { QuantLabPanel } from '../components/quant/QuantLabPanel'
 import { MarketBreadthPanel } from '../components/v13/MarketBreadthPanel'
+import { PublicQuoteAndKlineWorkbench } from '../components/wavec/PublicQuoteAndKlineWorkbench'
 import { useAppStore } from '../stores/useAppStore'
 
-export type IntelTab = 'decision' | 'breadth' | 'news' | 'quant' | 'kol'
+export type IntelTab = 'decision' | 'kline' | 'breadth' | 'news' | 'quant' | 'kol'
 type RegionFilter = 'all' | IntelRegion
 
 type AdvancedModulesLike = {
@@ -50,7 +52,14 @@ type AdvancedModulesLike = {
 }
 
 function resolveIntelTab(tab: string | null | undefined): IntelTab {
-  if (tab === 'decision' || tab === 'breadth' || tab === 'news' || tab === 'quant' || tab === 'kol') {
+  if (
+    tab === 'decision' ||
+    tab === 'kline' ||
+    tab === 'breadth' ||
+    tab === 'news' ||
+    tab === 'quant' ||
+    tab === 'kol'
+  ) {
     return tab
   }
   return 'decision'
@@ -604,6 +613,20 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'kline'}
+            data-active={activeTab === 'kline' ? 'true' : 'false'}
+            data-intel-tab="kline"
+            data-testid="intel-kline-tab"
+            onClick={() => setActiveTab('kline')}
+            className="fv-segmented-btn !h-7 !px-3 !text-[12.5px]"
+          >
+            <TrendingUp size={13.5} strokeWidth={1.8} />
+            <span>{t('v1:publicKline.tabLabel')}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'breadth'}
             data-active={activeTab === 'breadth' ? 'true' : 'false'}
             data-intel-tab="breadth"
@@ -671,6 +694,9 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
 
       {/* TAB 0: Local Agent Decision Workbench (Zero API Key) */}
       {activeTab === 'decision' ? <AgentDecisionWorkbench embeddedInTab /> : null}
+
+      {/* TAB 0b: Free Public Quotes & Multi-Timeframe K-Line Workbench */}
+      {activeTab === 'kline' ? <PublicQuoteAndKlineWorkbench /> : null}
 
       {/* TAB 1: Market Breadth & Sector Board Rankings */}
       {activeTab === 'breadth' ? <MarketBreadthPanel /> : null}

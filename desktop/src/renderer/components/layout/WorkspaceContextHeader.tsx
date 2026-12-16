@@ -116,7 +116,7 @@ export function WorkspaceContextHeader() {
   const benchmarkPulse = useAppStore((s) => s.benchmarkPulse)
   const loadingBenchmarkPulse = useAppStore((s) => s.loadingBenchmarkPulse)
   const loadBenchmarkPulse = useAppStore((s) => s.loadBenchmarkPulse)
-  const openMarketIntelTab = useAppStore((s) => s.openMarketIntelTab)
+  const navigateToViewTab = useAppStore((s) => s.navigateToViewTab)
   const setFocusGlobalIndexCode = useAppStore((s) => s.setFocusGlobalIndexCode)
   const aiDrawerOpen = useAppStore((s) => s.aiDrawerOpen)
   const toggleAiDrawer = useAppStore((s) => s.toggleAiDrawer)
@@ -283,7 +283,7 @@ export function WorkspaceContextHeader() {
                   data-testid={`titlebar-index-chip-${normalizedCode}`}
                   onClick={() => {
                     setFocusGlobalIndexCode?.(normalizedCode)
-                    openMarketIntelTab('breadth')
+                    navigateToViewTab('holdings', 'market_kline')
                   }}
                   className={`${responsiveChipVisibility} shrink-0 items-center gap-1.5 rounded-[6px] px-2 py-1 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)]`}
                   title={t('ticker.openTrend', {
@@ -310,7 +310,7 @@ export function WorkspaceContextHeader() {
               <button
                 type="button"
                 data-testid="titlebar-index-more-btn"
-                onClick={() => openMarketIntelTab('breadth')}
+                onClick={() => navigateToViewTab('holdings', 'market_kline')}
                 aria-label={t('ticker.moreIndices', {
                   count: benchmarkPulse.length,
                   defaultValue: 'View all {{count}} global index trends'

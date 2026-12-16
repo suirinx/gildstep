@@ -84,11 +84,16 @@ import {
   type BatchOcrCommitPayload,
   type OcrExtractedRow
 } from '../components/wavec/BatchOcrReconcileModal'
+import {
+  PublicQuoteAndKlineWorkbench,
+  type PublicKlineTarget
+} from '../components/wavec/PublicQuoteAndKlineWorkbench'
 import { useVirtualRows } from '../hooks/useVirtualRows'
 import { useAppStore } from '../stores/useAppStore'
 
 type HoldingsTab =
   | 'positions'
+  | 'market_kline'
   | 'broker_live'
   | 'activities'
   | 'insights'
@@ -202,6 +207,7 @@ export function HoldingsView({
       const target = pendingViewTab.tab
       if (
         target === 'positions' ||
+        target === 'market_kline' ||
         target === 'broker_live' ||
         target === 'activities' ||
         target === 'insights' ||
@@ -216,6 +222,7 @@ export function HoldingsView({
     }
     return initialTab
   })
+  const [klineTarget, setKlineTarget] = useState<PublicKlineTarget | null>(null)
   const [moreTabsOpen, setMoreTabsOpen] = useState(false)
   const moreTabsRef = useRef<HTMLDivElement | null>(null)
   const [openRowMenu, setOpenRowMenu] = useState<{
@@ -295,6 +302,7 @@ export function HoldingsView({
     const target = pendingViewTab.tab
     if (
       target === 'positions' ||
+      target === 'market_kline' ||
       target === 'broker_live' ||
       target === 'activities' ||
       target === 'insights' ||
@@ -1121,6 +1129,11 @@ export function HoldingsView({
       label: t('tabs.positions', { total: positions.length }),
       testId: 'holdings-positions-tab'
     },
+    {
+      id: 'market_kline' as const,
+      label: t('v1:publicKline.tabLabel'),
+      testId: 'holdings-market-kline-tab'
+    },
     ...(!isSimpleMode || activeTab === 'broker_live'
       ? [
           {
@@ -1563,6 +1576,27 @@ export function HoldingsView({
                 </span>
               </button>
             ) : null}
+
+            <button
+              type="button"
+              data-testid={`holding-row-kline-btn-${pos.asset.symbol}`}
+              aria-label={t('v1:publicKline.rowKlineAction')}
+              title={t('v1:publicKline.rowKlineAction')}
+              onClick={() => {
+                setOpenRowMenu(null)
+                setKlineTarget({
+                  symbol: pos.asset.symbol,
+                  name: ledgerText(pos.asset.name),
+                  market: pos.asset.market,
+                  currency: pos.asset.currency,
+                  assetId: pos.assetId
+                })
+                setActiveTab('market_kline')
+              }}
+              className="fv-icon-btn !h-7 !w-7"
+            >
+              <LineChart size={13.5} strokeWidth={1.85} />
+            </button>
 
             <button
               type="button"
@@ -2445,6 +2479,9 @@ export function HoldingsView({
 
           <WatchlistPanel />
         </div>
+      ) : null}
+      {activeTab === 'market_kline' ? (
+        <PublicQuoteAndKlineWorkbench initialTarget={klineTarget} />
       ) : null}
       {activeTab === 'broker_live' ? <BrokerLiveHubPanel /> : null}
       {activeTab === 'activities' ? <ActivitiesExplorerPanel /> : null}

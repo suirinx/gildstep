@@ -7,6 +7,7 @@ import {
   type AssetRecord,
   type CurrencyCode,
   type FxRateRecord,
+  type Market,
   type ParsedNlActionDraft,
   type UnlinkedBackfillEventType
 } from '@shared/types/domain'
@@ -15,15 +16,21 @@ import {
   FX_SCALE,
   FX_SCALE_BIGINT,
   MoneyMathError,
+  PRICE_SCALE,
+  PRICE_SCALE_BIGINT,
   QTY_SCALE,
+  QTY_SCALE_BIGINT,
   calcGrossMinor,
+  currencyMinorFactor,
   formatMoneyErrorLocalized,
   fromFxMicros,
   fromMinorUnits,
   fromScaledPrice,
+  fromScaledQty,
   mulDivHalfEven,
   toFxMicros,
   toMinorUnits,
+  toSafeNumber,
   toScaledPrice,
   toScaledQty
 } from '@shared/engine/money'
@@ -232,6 +239,164 @@ export function computeDividendThreeWay(input: {
   return input.anchor === 'net' ? computeFromNet() : computeFromGross()
 }
 
+export function formatLivePrefillPrice(priceScaled: number, market?: Market): string {
+  if (!Number.isSafeInteger(priceScaled) || priceScaled <= 0) return ''
+  const useFourDecimals = market === 'CN_OTC_FUND' || priceScaled < 10 * PRICE_SCALE
+  const raw = fromScaledPrice(priceScaled, useFourDecimals ? 4 : 2)
+  const [intPart, fracPart] = raw.split('.')
+  if (!fracPart) return intPart
+  if (useFourDecimals) {
+    const clipped = fracPart.slice(0, 4).padEnd(4, '0')
+    return `${intPart}.${clipped}`
+  }
+  const clipped = fracPart.length > 4 ? fracPart.slice(0, 4).replace(/0+$/, '') : fracPart
+  const finalFrac = clipped.length < 2 ? clipped.padEnd(2, '0') : clipped
+  return `${intPart}.${finalFrac}`
+}
+
+export function deriveQuantityScaledFromAmountAndPrice(
+  grossMinor: number,
+  priceScaled: number,
+  currency: CurrencyCode
+): number {
+  if (grossMinor <= 0 || priceScaled <= 0) return 0
+  const minorFactor = BigInt(currencyMinorFactor(currency))
+  const qtyBig = mulDivHalfEven(
+    BigInt(grossMinor) * PRICE_SCALE_BIGINT,
+    QTY_SCALE_BIGINT,
+    BigInt(priceScaled) * minorFactor
+  )
+  return toSafeNumber(qtyBig, 'derivedQuantityScaled')
+}
+
+export function computeTradeAutoCalcOnQuantityChange(input: {
+  quantityStr: string
+  unitPriceStr: string
+  currency: CurrencyCode
+}): {
+  quantityStr: string
+  grossAmountStr: string
+  isAutoCalculated: boolean
+} {
+  const { quantityStr, unitPriceStr, currency } = input
+  if (!quantityStr.trim()) {
+    return { quantityStr, grossAmountStr: '', isAutoCalculated: false }
+  }
+  try {
+    const qtyScaled = toScaledQty(quantityStr)
+    if (qtyScaled <= 0) {
+      return { quantityStr, grossAmountStr: '', isAutoCalculated: false }
+    }
+    if (unitPriceStr.trim()) {
+      const priceScaled = toScaledPrice(unitPriceStr)
+      if (priceScaled > 0) {
+        const grossMinor = calcGrossMinor(qtyScaled, priceScaled, currency)
+        return {
+          quantityStr,
+          grossAmountStr: fromMinorUnits(grossMinor, currency),
+          isAutoCalculated: true
+        }
+      }
+    }
+  } catch {
+    return { quantityStr, grossAmountStr: '', isAutoCalculated: false }
+  }
+  return { quantityStr, grossAmountStr: '', isAutoCalculated: false }
+}
+
+export function computeTradeAutoCalcOnPriceChange(input: {
+  quantityStr: string
+  unitPriceStr: string
+  currency: CurrencyCode
+  amountManuallyEdited: boolean
+}): {
+  unitPriceStr: string
+  grossAmountStr: string | null
+  isAutoCalculated: boolean
+} {
+  const { quantityStr, unitPriceStr, currency, amountManuallyEdited } = input
+  if (!unitPriceStr.trim()) {
+    return {
+      unitPriceStr,
+      grossAmountStr: amountManuallyEdited ? null : '',
+      isAutoCalculated: false
+    }
+  }
+  try {
+    const priceScaled = toScaledPrice(unitPriceStr)
+    if (priceScaled <= 0) {
+      return {
+        unitPriceStr,
+        grossAmountStr: amountManuallyEdited ? null : '',
+        isAutoCalculated: false
+      }
+    }
+    if (quantityStr.trim()) {
+      const qtyScaled = toScaledQty(quantityStr)
+      if (qtyScaled > 0) {
+        const grossMinor = calcGrossMinor(qtyScaled, priceScaled, currency)
+        return {
+          unitPriceStr,
+          grossAmountStr: fromMinorUnits(grossMinor, currency),
+          isAutoCalculated: true
+        }
+      }
+    }
+  } catch {
+    return {
+      unitPriceStr,
+      grossAmountStr: amountManuallyEdited ? null : '',
+      isAutoCalculated: false
+    }
+  }
+  return {
+    unitPriceStr,
+    grossAmountStr: amountManuallyEdited ? null : '',
+    isAutoCalculated: false
+  }
+}
+
+export function computeTradeAutoCalcOnGrossAmountChange(input: {
+  quantityStr: string
+  unitPriceStr: string
+  grossAmountStr: string
+  currency: CurrencyCode
+}): {
+  grossAmountStr: string
+  derivedQuantityStr: string | null
+} {
+  const { quantityStr, unitPriceStr, grossAmountStr, currency } = input
+  if (quantityStr.trim() || !grossAmountStr.trim() || !unitPriceStr.trim()) {
+    return { grossAmountStr, derivedQuantityStr: null }
+  }
+  try {
+    const grossMinor = toMinorUnits(grossAmountStr, currency)
+    const priceScaled = toScaledPrice(unitPriceStr)
+    if (grossMinor > 0 && priceScaled > 0) {
+      const qtyScaled = deriveQuantityScaledFromAmountAndPrice(grossMinor, priceScaled, currency)
+      if (qtyScaled > 0) {
+        const rounded4 = Math.round(qtyScaled / 10_000) * 10_000
+        return {
+          grossAmountStr,
+          derivedQuantityStr: fromScaledQty(rounded4 > 0 ? rounded4 : qtyScaled, true)
+        }
+      }
+    }
+  } catch {
+    // Wait for valid user decimal input
+  }
+  return { grossAmountStr, derivedQuantityStr: null }
+}
+
+interface LiveQuoteHintState {
+  symbol: string
+  priceScaled: number | null
+  currency: CurrencyCode
+  source: string
+  isOfficialBroker: boolean
+  loading: boolean
+}
+
 export interface TransactionModalProps {
   open?: boolean
   onClose?: () => void
@@ -257,6 +422,8 @@ export function TransactionModal({
   const accounts = useAppStore((s) => s.accounts)
   const groups = useAppStore((s) => s.groups)
   const assets = useAppStore((s) => s.assets)
+  const positions = useAppStore((s) => s.positions)
+  const quotes = useAppStore((s) => s.quotes)
   const fxRates = useAppStore((s) => s.fxRates)
   const settings = useAppStore((s) => s.settings)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
@@ -304,12 +471,21 @@ export function TransactionModal({
   const [quantityStr, setQuantityStr] = useState('')
   const [unitPriceStr, setUnitPriceStr] = useState('')
   const [grossAmountStr, setGrossAmountStr] = useState('')
+  const [isAutoCalculatedAmount, setIsAutoCalculatedAmount] = useState(false)
+  const [liveQuoteHint, setLiveQuoteHint] = useState<LiveQuoteHintState | null>(null)
   const [netReceivedStr, setNetReceivedStr] = useState('')
   const [dividendAnchor, setDividendAnchor] = useState<DividendThreeWayAnchor>('gross')
   const [feeStr, setFeeStr] = useState('0')
   const [taxStr, setTaxStr] = useState('0')
   const [txFxStr, setTxFxStr] = useState('1.000000')
   const [fxManuallyEdited, setFxManuallyEdited] = useState(false)
+  const priceManuallyEditedRef = useRef(false)
+  const amountManuallyEditedRef = useRef(false)
+  const fxManuallyEditedRef = useRef(false)
+  const quantityStrRef = useRef('')
+  const eventDateRef = useRef(todayIso())
+  const modeRef = useRef<UiTradeMode>(initialMode ?? 'BUY')
+  const liveQuoteSeqRef = useRef(0)
   const [costBasisOverrideStr, setCostBasisOverrideStr] = useState('')
   const [splitNumStr, setSplitNumStr] = useState('2')
   const [splitDenStr, setSplitDenStr] = useState('1')
@@ -334,6 +510,190 @@ export function TransactionModal({
   useEffect(() => setFormError(null), [locale])
 
   const liquidAccounts = useMemo(() => accounts.filter((a) => a.isLiquidCash), [accounts])
+
+  const lookupCachedPriceScaled = (params: {
+    assetId?: string
+    symbol: string
+    market: Market
+    candidateLastPriceScaled?: number | null
+  }): number | null => {
+    if (params.assetId) {
+      const pos = positions.find((p) => p.assetId === params.assetId)
+      if (pos?.marketPriceScaled && pos.marketPriceScaled > 0) return pos.marketPriceScaled
+      const q = quotes.find((item) => item.assetId === params.assetId)
+      const qPrice = q?.manualOverridePriceScaled ?? q?.officialPriceScaled ?? null
+      if (qPrice && qPrice > 0) return qPrice
+    }
+    const symUpper = params.symbol.trim().toUpperCase()
+    const bySymPos = positions.find(
+      (p) => p.asset.symbol.toUpperCase() === symUpper && p.asset.market === params.market
+    )
+    if (bySymPos?.marketPriceScaled && bySymPos.marketPriceScaled > 0) {
+      return bySymPos.marketPriceScaled
+    }
+    if (params.candidateLastPriceScaled && params.candidateLastPriceScaled > 0) {
+      return params.candidateLastPriceScaled
+    }
+    return null
+  }
+
+  const formatQuoteSourceLabel = (source: string, isOfficialBroker: boolean): string => {
+    if (source === 'schwab_official') return t('v1:tradeCalc.sourceSchwab')
+    if (source === 'ibkr_official') return t('v1:tradeCalc.sourceIbkr')
+    if (source === 'yahoo_v8' || source === 'yahoo_v8_query2') return t('v1:tradeCalc.sourcePublicYahoo')
+    if (source === 'eastmoney_push2') return t('v1:tradeCalc.sourcePublicEastmoney')
+    if (source === 'eastmoney_otc_nav') return t('v1:tradeCalc.sourcePublicNav')
+    if (source === 'tencent_qt') return t('v1:tradeCalc.sourcePublicTencent')
+    if (source === 'okx_v5' || source === 'binance_public' || source === 'coingecko') {
+      return t('v1:tradeCalc.sourcePublicCrypto')
+    }
+    return isOfficialBroker ? t('v1:tradeCalc.sourceSchwab') : t('v1:tradeCalc.sourcePublic')
+  }
+
+  const triggerLiveQuotePrefill = (params: {
+    symbol: string
+    market: Market
+    currency: CurrencyCode
+    assetId?: string
+    candidateLastPriceScaled?: number | null
+    explicitPriceScaled?: number | null
+  }) => {
+    const seq = ++liveQuoteSeqRef.current
+    priceManuallyEditedRef.current = false
+    amountManuallyEditedRef.current = false
+
+    const immediatePrice =
+      params.explicitPriceScaled && params.explicitPriceScaled > 0
+        ? params.explicitPriceScaled
+        : lookupCachedPriceScaled({
+            assetId: params.assetId,
+            symbol: params.symbol,
+            market: params.market,
+            candidateLastPriceScaled: params.candidateLastPriceScaled
+          })
+
+    const canCalcQtyPrice =
+      modeRef.current === 'OPENING_POSITION' ||
+      modeRef.current === 'BUY' ||
+      modeRef.current === 'SELL' ||
+      modeRef.current === 'DRIP' ||
+      modeRef.current === 'TRANSFER_EXTERNAL'
+
+    if (immediatePrice && immediatePrice > 0) {
+      const formatted = formatLivePrefillPrice(immediatePrice, params.market)
+      setUnitPriceStr(formatted)
+      if (canCalcQtyPrice && quantityStrRef.current.trim()) {
+        const calc = computeTradeAutoCalcOnPriceChange({
+          quantityStr: quantityStrRef.current,
+          unitPriceStr: formatted,
+          currency: params.currency,
+          amountManuallyEdited: false
+        })
+        if (calc.grossAmountStr !== null) {
+          setGrossAmountStr(calc.grossAmountStr)
+          setIsAutoCalculatedAmount(calc.isAutoCalculated)
+        }
+      }
+    } else {
+      setUnitPriceStr('')
+      if (canCalcQtyPrice) {
+        setGrossAmountStr('')
+        setIsAutoCalculatedAmount(false)
+      }
+    }
+
+    const fetchFn = window.gildstepMarket?.fetchSingleQuote
+    if (typeof fetchFn !== 'function') {
+      setLiveQuoteHint(
+        immediatePrice && immediatePrice > 0
+          ? {
+              symbol: params.symbol.toUpperCase(),
+              priceScaled: immediatePrice,
+              currency: params.currency,
+              source: 'public',
+              isOfficialBroker: false,
+              loading: false
+            }
+          : null
+      )
+      return
+    }
+
+    setLiveQuoteHint({
+      symbol: params.symbol.toUpperCase(),
+      priceScaled: immediatePrice,
+      currency: params.currency,
+      source: 'public',
+      isOfficialBroker: false,
+      loading: true
+    })
+
+    void fetchFn({
+      symbol: params.symbol,
+      market: params.market,
+      currency: params.currency
+    })
+      .then((res) => {
+        if (seq !== liveQuoteSeqRef.current) return
+        if (!res || !res.ok || !res.data) {
+          setLiveQuoteHint((prev) =>
+            prev?.priceScaled && prev.priceScaled > 0 ? { ...prev, loading: false } : null
+          )
+          return
+        }
+        const live = res.data
+        const livePrice = live.priceScaled
+        setLiveQuoteHint(
+          livePrice && livePrice > 0
+            ? {
+                symbol: live.symbol,
+                priceScaled: livePrice,
+                currency: live.currency,
+                source: live.source,
+                isOfficialBroker: live.isOfficialBroker,
+                loading: false
+              }
+            : null
+        )
+        if (livePrice && livePrice > 0 && !priceManuallyEditedRef.current) {
+          const formatted = formatLivePrefillPrice(livePrice, params.market)
+          setUnitPriceStr(formatted)
+          const activeMode = modeRef.current
+          const supportsAuto =
+            activeMode === 'OPENING_POSITION' ||
+            activeMode === 'BUY' ||
+            activeMode === 'SELL' ||
+            activeMode === 'DRIP' ||
+            activeMode === 'TRANSFER_EXTERNAL'
+          if (supportsAuto && quantityStrRef.current.trim() && !amountManuallyEditedRef.current) {
+            const calc = computeTradeAutoCalcOnPriceChange({
+              quantityStr: quantityStrRef.current,
+              unitPriceStr: formatted,
+              currency: params.currency,
+              amountManuallyEdited: false
+            })
+            if (calc.grossAmountStr !== null) {
+              setGrossAmountStr(calc.grossAmountStr)
+              setIsAutoCalculatedAmount(calc.isAutoCalculated)
+            }
+          }
+        }
+        if (
+          live.fxToBaseMicros &&
+          live.fxToBaseMicros > 0 &&
+          !fxManuallyEditedRef.current &&
+          !(eventDateRef.current && eventDateRef.current < todayIso())
+        ) {
+          setTxFxStr(fromFxMicros(live.fxToBaseMicros))
+        }
+      })
+      .catch(() => {
+        if (seq !== liveQuoteSeqRef.current) return
+        setLiveQuoteHint((prev) =>
+          prev?.priceScaled && prev.priceScaled > 0 ? { ...prev, loading: false } : null
+        )
+      })
+  }
 
   // Invariant: Initialize draft fields ONLY on closed -> open transition (never wipe on background quote refreshes!)
   useEffect(() => {
@@ -380,12 +740,47 @@ export function TransactionModal({
       (typeof modalPayload?.eventType === 'string' ? modalPayload.eventType : undefined)
     const validPreMode = TRADE_MODE_OPTIONS.find((option) => option === rawPreMode) ?? 'BUY'
 
+    const initialToday = todayIso()
     setConfirmDiscardOpen(false)
     submitLockRef.current = false
+    modeRef.current = validPreMode
+    eventDateRef.current = initialToday
+    quantityStrRef.current = ''
+    priceManuallyEditedRef.current = false
+    amountManuallyEditedRef.current = false
+    fxManuallyEditedRef.current = false
     setMode(validPreMode)
-    setEventDate(todayIso())
+    setEventDate(initialToday)
     setAssetId(resolvedAsset?.id ?? '')
-    setSelectedCandidate(null)
+    setSelectedCandidate(
+      !resolvedAsset && transactionPrefill?.symbol && transactionPrefill?.market
+        ? {
+            symbol: transactionPrefill.symbol.toUpperCase(),
+            name: transactionPrefill.name ?? transactionPrefill.symbol.toUpperCase(),
+            market: transactionPrefill.market,
+            exchange: transactionPrefill.market,
+            assetClass:
+              transactionPrefill.assetClass ??
+              (transactionPrefill.market === 'CN_OTC_FUND'
+                ? 'mutual_fund'
+                : transactionPrefill.market === 'CN_ETF'
+                  ? 'etf'
+                  : transactionPrefill.market === 'CN_A'
+                    ? 'equity_cn'
+                    : transactionPrefill.market === 'HK'
+                      ? 'equity_hk'
+                      : transactionPrefill.market === 'US'
+                        ? 'equity_us'
+                        : 'equity_global'),
+            currency: initialCurrency,
+            pinyinFull: '',
+            pinyinInitials: '',
+            isLocalHolding: false,
+            isOnlineResult: false,
+            lastPriceScaled: transactionPrefill.unitPriceScaled ?? null
+          }
+        : null
+    )
     setAccountId(resolvedAccount?.id ?? '')
     setCashAccountId(liquidAccounts[0]?.id ?? resolvedAccount?.id ?? '')
     setTargetAccountId(accounts.find((a) => a.id !== resolvedAccount?.id)?.id ?? '')
@@ -395,10 +790,15 @@ export function TransactionModal({
     setQuantityStr('')
     setUnitPriceStr(
       transactionPrefill?.unitPriceScaled && transactionPrefill.unitPriceScaled > 0
-        ? fromScaledPrice(transactionPrefill.unitPriceScaled, 2)
+        ? formatLivePrefillPrice(
+            transactionPrefill.unitPriceScaled,
+            transactionPrefill.market ?? resolvedAsset?.market
+          )
         : ''
     )
     setGrossAmountStr('')
+    setIsAutoCalculatedAmount(false)
+    setLiveQuoteHint(null)
     setNetReceivedStr('')
     setDividendAnchor('gross')
     setFeeStr('0')
@@ -418,6 +818,23 @@ export function TransactionModal({
     setEmotionTag('')
     setTargetPriceStr('')
     setStopLossPriceStr('')
+
+    if (resolvedAsset) {
+      triggerLiveQuotePrefill({
+        symbol: resolvedAsset.symbol,
+        market: resolvedAsset.market,
+        currency: resolvedAsset.currency,
+        assetId: resolvedAsset.id,
+        explicitPriceScaled: transactionPrefill?.unitPriceScaled ?? null
+      })
+    } else if (transactionPrefill?.symbol && transactionPrefill?.market) {
+      triggerLiveQuotePrefill({
+        symbol: transactionPrefill.symbol,
+        market: transactionPrefill.market,
+        currency: initialCurrency,
+        explicitPriceScaled: transactionPrefill.unitPriceScaled ?? null
+      })
+    }
   }, [
     accounts,
     assets,
@@ -432,12 +849,17 @@ export function TransactionModal({
 
   // A10: Clean mode switch clears hidden/unrelated fields so stale values never leak across modes
   const handleSwitchMode = (nextMode: UiTradeMode) => {
+    modeRef.current = nextMode
+    quantityStrRef.current = ''
+    priceManuallyEditedRef.current = false
+    amountManuallyEditedRef.current = false
     setMode(nextMode)
     setFormError(null)
     setConfirmDiscardOpen(false)
     setQuantityStr('')
     setUnitPriceStr('')
     setGrossAmountStr('')
+    setIsAutoCalculatedAmount(false)
     setNetReceivedStr('')
     setFeeStr('0')
     setTaxStr('0')
@@ -471,16 +893,23 @@ export function TransactionModal({
 
   const isHistoricalDate = Boolean(eventDate && eventDate < todayIso())
 
-  // Sync currency & real FX lookup when user explicitly switches selected asset or currency
+  // Sync currency, live quote prefill & real FX lookup when user explicitly switches selected asset or currency
   const handleSelectExistingAsset = (ast: AssetRecord) => {
     setAssetId(ast.id)
     setSelectedCandidate(null)
     setCurrency(ast.currency)
     setFxManuallyEdited(false)
+    fxManuallyEditedRef.current = false
     setTxFxStr(
       eventDate < todayIso() ? '' : lookupLiveFxText(ast.currency, baseCurrency, fxRates)
     )
     setAccountId(ast.accountId)
+    triggerLiveQuotePrefill({
+      symbol: ast.symbol,
+      market: ast.market,
+      currency: ast.currency,
+      assetId: ast.id
+    })
   }
 
   const handleSelectSearchCandidate = (candidate: GildstepSymbolSearchItem) => {
@@ -488,23 +917,38 @@ export function TransactionModal({
     setSelectedCandidate(candidate)
     setCurrency(candidate.currency)
     setFxManuallyEdited(false)
+    fxManuallyEditedRef.current = false
     setTxFxStr(
       eventDate < todayIso() ? '' : lookupLiveFxText(candidate.currency, baseCurrency, fxRates)
     )
-    if (candidate.lastPriceScaled && candidate.lastPriceScaled > 0 && !unitPriceStr.trim()) {
-      setUnitPriceStr(fromScaledPrice(candidate.lastPriceScaled, 2))
-    }
+    triggerLiveQuotePrefill({
+      symbol: candidate.symbol,
+      market: candidate.market,
+      currency: candidate.currency,
+      candidateLastPriceScaled: candidate.lastPriceScaled ?? null
+    })
   }
 
   const handleCurrencyChange = (nextCurrency: CurrencyCode) => {
     setCurrency(nextCurrency)
     setFxManuallyEdited(false)
+    fxManuallyEditedRef.current = false
     setTxFxStr(
       eventDate < todayIso() ? '' : lookupLiveFxText(nextCurrency, baseCurrency, fxRates)
     )
+    if (needsQtyPrice && quantityStr.trim() && unitPriceStr.trim() && !amountManuallyEditedRef.current) {
+      const calc = computeTradeAutoCalcOnQuantityChange({
+        quantityStr,
+        unitPriceStr,
+        currency: nextCurrency
+      })
+      setGrossAmountStr(calc.grossAmountStr)
+      setIsAutoCalculatedAmount(calc.isAutoCalculated)
+    }
   }
 
   const handleEventDateChange = (nextDate: string) => {
+    eventDateRef.current = nextDate
     setEventDate(nextDate)
     if (!fxManuallyEdited) {
       if (nextDate && nextDate < todayIso()) {
@@ -515,29 +959,74 @@ export function TransactionModal({
     }
   }
 
-  // Auto-calculate gross amount from quantity * unitPrice when both are valid
-  useEffect(() => {
+  const handleQuantityChange = (val: string) => {
+    quantityStrRef.current = val
+    amountManuallyEditedRef.current = false
+    setQuantityStr(val)
     if (
-      mode !== 'OPENING_POSITION' &&
-      mode !== 'BUY' &&
-      mode !== 'SELL' &&
-      mode !== 'DRIP' &&
-      mode !== 'TRANSFER_EXTERNAL'
+      mode === 'OPENING_POSITION' ||
+      mode === 'BUY' ||
+      mode === 'SELL' ||
+      mode === 'DRIP' ||
+      mode === 'TRANSFER_EXTERNAL'
     ) {
-      return
+      const calc = computeTradeAutoCalcOnQuantityChange({
+        quantityStr: val,
+        unitPriceStr,
+        currency
+      })
+      setGrossAmountStr(calc.grossAmountStr)
+      setIsAutoCalculatedAmount(calc.isAutoCalculated)
     }
-    if (!quantityStr.trim() || !unitPriceStr.trim()) return
-    try {
-      const qtyScaled = toScaledQty(quantityStr)
-      const priceScaled = toScaledPrice(unitPriceStr)
-      if (qtyScaled > 0 && priceScaled > 0) {
-        const grossMinor = calcGrossMinor(qtyScaled, priceScaled, currency)
-        setGrossAmountStr(fromMinorUnits(grossMinor, currency))
+  }
+
+  const handleUnitPriceChange = (val: string) => {
+    priceManuallyEditedRef.current = true
+    amountManuallyEditedRef.current = false
+    setUnitPriceStr(val)
+    if (
+      mode === 'OPENING_POSITION' ||
+      mode === 'BUY' ||
+      mode === 'SELL' ||
+      mode === 'DRIP' ||
+      mode === 'TRANSFER_EXTERNAL'
+    ) {
+      const calc = computeTradeAutoCalcOnPriceChange({
+        quantityStr,
+        unitPriceStr: val,
+        currency,
+        amountManuallyEdited: false
+      })
+      if (calc.grossAmountStr !== null) {
+        setGrossAmountStr(calc.grossAmountStr)
       }
-    } catch {
-      // Wait for user to complete input
+      setIsAutoCalculatedAmount(calc.isAutoCalculated)
     }
-  }, [currency, mode, quantityStr, unitPriceStr])
+  }
+
+  const handleGrossAmountChange = (val: string) => {
+    amountManuallyEditedRef.current = true
+    setIsAutoCalculatedAmount(false)
+    setGrossAmountStr(val)
+    if (
+      mode === 'OPENING_POSITION' ||
+      mode === 'BUY' ||
+      mode === 'SELL' ||
+      mode === 'DRIP' ||
+      mode === 'TRANSFER_EXTERNAL'
+    ) {
+      const calc = computeTradeAutoCalcOnGrossAmountChange({
+        quantityStr,
+        unitPriceStr,
+        grossAmountStr: val,
+        currency
+      })
+      if (calc.derivedQuantityStr !== null) {
+        quantityStrRef.current = calc.derivedQuantityStr
+        setQuantityStr(calc.derivedQuantityStr)
+      }
+    }
+  }
 
   const needsAsset =
     mode === 'OPENING_POSITION' ||
@@ -797,10 +1286,12 @@ export function TransactionModal({
       return
     }
     const maxAllowedDate = todayIso()
-    if (!eventDate || eventDate > maxAllowedDate) {
+    const effectiveEventDate = eventDate.trim() || maxAllowedDate
+    if (effectiveEventDate > maxAllowedDate) {
       setFormError(t('trade.futureDate', { today: formatDate(locale, maxAllowedDate) }))
       return
     }
+    const effectiveIsHistoricalDate = effectiveEventDate < maxAllowedDate
     if (needsAsset && !assetId && !selectedCandidate) {
       setFormError(t('trade.assetRequired'))
       return
@@ -861,36 +1352,52 @@ export function TransactionModal({
 
     let activeFieldLabel = t('trade.field.value')
     try {
+      if (unitPriceStr.trim()) {
+        activeFieldLabel = t('trade.field.price')
+        unitPriceScaled = toScaledPrice(unitPriceStr)
+      } else if (needsQtyPrice || mode === 'CALIBRATE_SHARES') {
+        unitPriceScaled = 0
+      }
+      if (grossAmountStr.trim()) {
+        activeFieldLabel = t('trade.field.amount')
+        grossAmountMinor = toMinorUnits(grossAmountStr, currency)
+      }
       if (
         needsQtyPrice ||
         mode === 'CALIBRATE_SHARES' ||
         (mode === 'TRANSFER_INTERNAL' && Boolean(effectiveAssetId))
       ) {
-        if (!quantityStr.trim()) {
-          setFormError(t('trade.quantityRequired'))
-          return
-        }
-        activeFieldLabel = t('trade.field.quantity')
-        quantityScaled = toScaledQty(quantityStr)
-        if (quantityScaled <= 0 && mode !== 'CALIBRATE_SHARES') {
-          setFormError(t('trade.positiveQuantity'))
-          return
+        if (quantityStr.trim()) {
+          activeFieldLabel = t('trade.field.quantity')
+          quantityScaled = toScaledQty(quantityStr)
+          if (quantityScaled < 0) {
+            setFormError(t('trade.positiveQuantity'))
+            return
+          }
+        } else if (grossAmountMinor > 0 && (unitPriceScaled ?? 0) > 0) {
+          quantityScaled = deriveQuantityScaledFromAmountAndPrice(
+            grossAmountMinor,
+            unitPriceScaled!,
+            currency
+          )
+        } else {
+          quantityScaled = 0
         }
       }
-      if (unitPriceStr.trim()) {
-        activeFieldLabel = t('trade.field.price')
-        unitPriceScaled = toScaledPrice(unitPriceStr)
-      }
-      if (grossAmountStr.trim()) {
-        activeFieldLabel = t('trade.field.amount')
-        grossAmountMinor = toMinorUnits(grossAmountStr, currency)
+      if (
+        !grossAmountStr.trim() &&
+        (quantityScaled ?? 0) > 0 &&
+        (unitPriceScaled ?? 0) > 0 &&
+        needsQtyPrice
+      ) {
+        grossAmountMinor = calcGrossMinor(quantityScaled!, unitPriceScaled!, currency)
       }
       activeFieldLabel = t('trade.field.fee')
       feeMinor = feeStr.trim() ? toMinorUnits(feeStr, currency) : 0
       activeFieldLabel = t('trade.field.tax')
       taxMinor = taxStr.trim() ? toMinorUnits(taxStr, currency) : 0
       if (currency !== baseCurrency) {
-        if (isHistoricalDate) {
+        if (effectiveIsHistoricalDate) {
           if (fxManuallyEdited && txFxStr.trim()) {
             activeFieldLabel = t('trade.field.rate')
             const parsedFx = toFxMicros(txFxStr)
@@ -902,11 +1409,7 @@ export function TransactionModal({
           } else {
             txFxRateMicros = undefined
           }
-        } else {
-          if (!txFxStr.trim()) {
-            setFormError(t('trade.missingRate', { currency, baseCurrency }))
-            return
-          }
+        } else if (txFxStr.trim()) {
           activeFieldLabel = t('trade.field.rate')
           const parsedFx = toFxMicros(txFxStr)
           if (parsedFx <= 0) {
@@ -914,6 +1417,8 @@ export function TransactionModal({
             return
           }
           txFxRateMicros = parsedFx
+        } else {
+          txFxRateMicros = undefined
         }
       }
       if (costBasisOverrideStr.trim()) {
@@ -936,7 +1441,7 @@ export function TransactionModal({
         (api) =>
           api.recordTrade({
             eventType: 'CALIBRATE_SHARES',
-            eventDate,
+            eventDate: effectiveEventDate,
             accountId: effectiveAccountId,
             assetId: effectiveAssetId,
             linkCashAccount: false,
@@ -984,17 +1489,15 @@ export function TransactionModal({
           ? true
           : linkCashAccount
 
-    if (
-      (resolvedEventType === 'OPENING_POSITION' ||
+    const effectiveCostBasisOverrideMinor =
+      costBasisOverrideMinor ??
+      ((resolvedEventType === 'OPENING_POSITION' ||
         resolvedEventType === 'LEGACY_MATCHED' ||
         resolvedEventType === 'TRANSFER_EXTERNAL') &&
-      costBasisOverrideMinor === null &&
-      grossAmountMinor <= 0 &&
-      (unitPriceScaled ?? 0) <= 0
-    ) {
-      setFormError(t('trade.costRequired'))
-      return
-    }
+      grossAmountMinor === 0 &&
+      (unitPriceScaled ?? 0) === 0
+        ? 0
+        : null)
 
     let journalPayload: RecordTradeInput['journal'] = null
     if (journalExpanded && thesis.trim().length > 0) {
@@ -1014,7 +1517,7 @@ export function TransactionModal({
 
     const payload: RecordTradeInput = {
       eventType: resolvedEventType,
-      eventDate,
+      eventDate: effectiveEventDate,
       accountId: effectiveAccountId,
       assetId: showAssetPicker ? effectiveAssetId || null : null,
       targetAccountId: mode === 'TRANSFER_INTERNAL' ? targetAccountId : null,
@@ -1032,7 +1535,7 @@ export function TransactionModal({
       taxMinor,
       currency,
       txFxRateMicros,
-      costBasisOverrideMinor,
+      costBasisOverrideMinor: effectiveCostBasisOverrideMinor,
       pendingConfirmation: mode === 'FUND_SUBSCRIBE_PENDING' ? true : undefined,
       cutoffWindow:
         isOtcFundTarget && (mode === 'BUY' || mode === 'FUND_SUBSCRIBE_PENDING')
@@ -1148,7 +1651,7 @@ export function TransactionModal({
           },
           backfillTrade: {
             eventType: resolvedEventType,
-            businessDate: eventDate,
+            businessDate: effectiveEventDate,
             quantityScaled,
             grossAmountMinor
           }
@@ -1458,7 +1961,7 @@ export function TransactionModal({
           />
         </div>
       ) : (
-      <form id="record-trade-form" onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+      <form id="record-trade-form" noValidate onSubmit={handleSubmit} className="flex flex-col gap-3.5">
         {/* B09: Dirty-form close confirmation banner */}
         {confirmDiscardOpen ? (
           <div
@@ -1664,7 +2167,6 @@ export function TransactionModal({
               max={todayIso()}
               onChange={(e) => handleEventDateChange(e.target.value)}
               className="fv-input tabular-nums"
-              required
             />
           </div>
         </div>
@@ -1680,7 +2182,6 @@ export function TransactionModal({
               value={accountId}
               onChange={(e) => setAccountId(e.target.value)}
               className="fv-select"
-              required
             >
               {accounts.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -1708,8 +2209,12 @@ export function TransactionModal({
                 onSelectExistingAsset={handleSelectExistingAsset}
                 onSelectCandidate={handleSelectSearchCandidate}
                 onClear={() => {
+                  liveQuoteSeqRef.current += 1
+                  priceManuallyEditedRef.current = false
+                  amountManuallyEditedRef.current = false
                   setAssetId('')
                   setSelectedCandidate(null)
+                  setLiveQuoteHint(null)
                 }}
               />
             </div>
@@ -1745,7 +2250,6 @@ export function TransactionModal({
               value={targetAccountId}
               onChange={(e) => setTargetAccountId(e.target.value)}
               className="fv-select"
-              required
             >
               {accounts
                 .filter((a) => a.id !== accountId)
@@ -1828,7 +2332,7 @@ export function TransactionModal({
                 value={grossAmountStr}
                 onChange={handleDividendGrossChange}
                 prefix={currency}
-                required
+                placeholder="0.00"
               />
               <MaskedNumberInput
                 id="tx-withholding-tax"
@@ -1840,6 +2344,7 @@ export function TransactionModal({
                 value={taxStr}
                 onChange={handleDividendTaxChange}
                 prefix={currency}
+                placeholder="0.00"
               />
               <MaskedNumberInput
                 id="tx-net-received"
@@ -1851,6 +2356,7 @@ export function TransactionModal({
                 value={netReceivedStr}
                 onChange={handleDividendNetChange}
                 prefix={currency}
+                placeholder="0.00"
               />
             </div>
           </div>
@@ -1891,38 +2397,89 @@ export function TransactionModal({
 
         {/* Quantity, Unit Price, Gross Amount */}
         {mode !== 'SPLIT' && !isDividendOrInterest ? (
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-            {needsQtyPrice ||
-            mode === 'CALIBRATE_SHARES' ||
-            (mode === 'TRANSFER_INTERNAL' && !isPureCashTransfer) ? (
-              <MaskedNumberInput
-                id="tx-qty"
-                label={t('trade.quantity')}
-                value={quantityStr}
-                onChange={setQuantityStr}
-                placeholder={t('trade.quantityHint')}
-                required
-              />
+          <div className="flex flex-col gap-2">
+            {liveQuoteHint ? (
+              <div
+                data-testid="tx-live-quote-pill"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--ink-secondary)'
+                }}
+              >
+                <span className="font-mono-num flex items-center gap-1.5">
+                  {liveQuoteHint.loading ? (
+                    <>
+                      <RefreshCw size={11.5} strokeWidth={2} className="fv-spin" />
+                      <span>{t('v1:tradeCalc.livePriceFetching')}</span>
+                    </>
+                  ) : liveQuoteHint.priceScaled && liveQuoteHint.priceScaled > 0 ? (
+                    <span>
+                      {t('v1:tradeCalc.livePriceBadge', {
+                        price: `${liveQuoteHint.currency} ${formatLivePrefillPrice(
+                          liveQuoteHint.priceScaled,
+                          selectedCandidate?.market ??
+                            assets.find((a) => a.id === assetId)?.market
+                        )}`,
+                        source: formatQuoteSourceLabel(
+                          liveQuoteHint.source,
+                          liveQuoteHint.isOfficialBroker
+                        )
+                      })}
+                    </span>
+                  ) : null}
+                </span>
+              </div>
             ) : null}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              {needsQtyPrice ||
+              mode === 'CALIBRATE_SHARES' ||
+              (mode === 'TRANSFER_INTERNAL' && !isPureCashTransfer) ? (
+                <MaskedNumberInput
+                  id="tx-qty"
+                  dataTestId="tx-qty-input"
+                  label={t('trade.quantity')}
+                  value={quantityStr}
+                  onChange={handleQuantityChange}
+                  placeholder="0"
+                />
+              ) : null}
 
-            {needsQtyPrice || mode === 'CALIBRATE_SHARES' ? (
-              <MaskedNumberInput
-                label={t('trade.unitPrice', { currency })}
-                value={unitPriceStr}
-                onChange={setUnitPriceStr}
-                prefix={currency}
-                placeholder="0.0000"
-              />
-            ) : null}
+              {needsQtyPrice || mode === 'CALIBRATE_SHARES' ? (
+                <MaskedNumberInput
+                  id="tx-unit-price"
+                  dataTestId="tx-unit-price-input"
+                  label={t('trade.unitPrice', { currency })}
+                  value={unitPriceStr}
+                  onChange={handleUnitPriceChange}
+                  prefix={currency}
+                  placeholder="0.00"
+                />
+              ) : null}
 
-            {mode !== 'CALIBRATE_SHARES' ? (
-              <MaskedNumberInput
-                label={t('trade.amount', { currency })}
-                value={grossAmountStr}
-                onChange={setGrossAmountStr}
-                prefix={currency}
-                required={mode !== 'TRANSFER_INTERNAL' || isPureCashTransfer}
-              />
+              {mode !== 'CALIBRATE_SHARES' ? (
+                <MaskedNumberInput
+                  id="tx-gross-amount"
+                  dataTestId="tx-gross-amount-input"
+                  label={t('trade.amount', { currency })}
+                  value={grossAmountStr}
+                  onChange={handleGrossAmountChange}
+                  prefix={currency}
+                  placeholder="0.00"
+                />
+              ) : null}
+            </div>
+            {needsQtyPrice ? (
+              <div
+                data-testid="tx-autocalc-helper"
+                className="text-[11px]"
+                style={{ color: isAutoCalculatedAmount ? 'var(--accent)' : 'var(--ink-muted)' }}
+              >
+                {isAutoCalculatedAmount
+                  ? t('v1:tradeCalc.autoCalculatedHint')
+                  : t('v1:tradeCalc.defaultZeroHint')}
+              </div>
             ) : null}
           </div>
         ) : null}
@@ -1935,6 +2492,7 @@ export function TransactionModal({
               value={feeStr}
               onChange={setFeeStr}
               prefix={currency}
+              placeholder="0.00"
             />
             {!isDividendOrInterest ? (
               <MaskedNumberInput
@@ -1942,6 +2500,7 @@ export function TransactionModal({
                 value={taxStr}
                 onChange={setTaxStr}
                 prefix={currency}
+                placeholder="0.00"
               />
             ) : null}
             {currency !== baseCurrency ? (
@@ -1959,7 +2518,9 @@ export function TransactionModal({
                   onChange={(e) => {
                     const cleaned = e.target.value.replace(/[^\d.]/g, '')
                     setTxFxStr(cleaned)
-                    setFxManuallyEdited(cleaned.trim().length > 0)
+                    const edited = cleaned.trim().length > 0
+                    setFxManuallyEdited(edited)
+                    fxManuallyEditedRef.current = edited
                   }}
                   placeholder={
                     isHistoricalDate
@@ -1967,7 +2528,6 @@ export function TransactionModal({
                       : t('trade.rateHint')
                   }
                   className="fv-input tabular-nums"
-                  required={!isHistoricalDate}
                 />
               </div>
             ) : null}
@@ -1991,7 +2551,6 @@ export function TransactionModal({
               value={cashAccountId || accountId}
               onChange={(e) => setCashAccountId(e.target.value)}
               className="fv-select !h-8 !text-[12.5px]"
-              required
             >
               {(liquidAccounts.length > 0 ? liquidAccounts : accounts).map((a) => (
                 <option key={a.id} value={a.id}>
@@ -2084,6 +2643,7 @@ export function TransactionModal({
                   value={costBasisOverrideStr}
                   onChange={setCostBasisOverrideStr}
                   prefix={currency}
+                  placeholder="0.00"
                 />
               </div>
             ) : null}
@@ -2096,6 +2656,7 @@ export function TransactionModal({
             value={costBasisOverrideStr}
             onChange={setCostBasisOverrideStr}
             prefix={currency}
+            placeholder="0.00"
           />
         ) : null}
 

@@ -461,8 +461,8 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
 
   // --- DEPOSIT / WITHDRAW ---
   if (input.eventType === 'DEPOSIT' || input.eventType === 'WITHDRAW') {
-    if (input.grossAmountMinor <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', `${input.eventType} requires grossAmountMinor > 0`)
+    if (input.grossAmountMinor < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', `${input.eventType} requires grossAmountMinor >= 0`)
     }
     const sign = input.eventType === 'DEPOSIT' ? 1 : -1
     const baseMinor = convertMinorCurrency(input.grossAmountMinor, currency, baseCurrency, txFxRateMicros)
@@ -493,8 +493,8 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
   // --- FEE (standalone account or asset fee) ---
   if (input.eventType === 'FEE') {
     const totalFeeMinor = feeMinor + taxMinor > 0 ? feeMinor + taxMinor : input.grossAmountMinor
-    if (totalFeeMinor <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', 'FEE event requires positive fee or gross amount')
+    if (totalFeeMinor < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', 'FEE event requires non-negative fee or gross amount')
     }
     const totalFeeBaseMinor = convertMinorCurrency(totalFeeMinor, currency, baseCurrency, txFxRateMicros)
     const event = makeEvent('FEE', seqInDay, null, input.note ?? null)
@@ -547,8 +547,8 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
 
   // --- INTEREST (supports asset-linked interest OR standalone cash-account interest) ---
   if (input.eventType === 'INTEREST') {
-    if (input.grossAmountMinor <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', 'INTEREST requires grossAmountMinor > 0')
+    if (input.grossAmountMinor < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', 'INTEREST requires grossAmountMinor >= 0')
     }
     const netIntMinor = input.grossAmountMinor - feeMinor - taxMinor
     if (netIntMinor < 0) {
@@ -889,8 +889,8 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
   // --- BUY ---
   if (input.eventType === 'BUY') {
     const qty = input.quantityScaled ?? 0
-    if (qty <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', 'BUY requires positive quantityScaled')
+    if (qty < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', 'BUY requires non-negative quantityScaled')
     }
     const grossMinor =
       input.grossAmountMinor > 0
@@ -948,8 +948,8 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
   // --- SELL ---
   if (input.eventType === 'SELL') {
     const qty = input.quantityScaled ?? 0
-    if (qty <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', 'SELL requires positive quantityScaled')
+    if (qty < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', 'SELL requires non-negative quantityScaled')
     }
     if (!input.allowShortMargin && currentPositionQtyScaled !== undefined) {
       assertNonNegativeQty(currentPositionQtyScaled, -qty, asset.symbol)
@@ -1014,8 +1014,8 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
   // --- OPENING_POSITION | LEGACY_MATCHED | TRANSFER_EXTERNAL ---
   if (isUnlinkedBackfillType(input.eventType)) {
     const qty = input.quantityScaled ?? 0
-    if (qty <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', `${input.eventType} requires positive quantityScaled`)
+    if (qty < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', `${input.eventType} requires non-negative quantityScaled`)
     }
     const computedGross =
       input.grossAmountMinor > 0
@@ -1074,8 +1074,8 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
 
   // --- DIVIDEND ---
   if (input.eventType === 'DIVIDEND') {
-    if (input.grossAmountMinor <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', 'DIVIDEND requires grossAmountMinor > 0')
+    if (input.grossAmountMinor < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', 'DIVIDEND requires grossAmountMinor >= 0')
     }
     const netDivMinor = input.grossAmountMinor - feeMinor - taxMinor
     const netDivBaseMinor = convertMinorCurrency(netDivMinor, currency, baseCurrency, txFxRateMicros)
@@ -1131,19 +1131,19 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
   // --- DRIP: Atomic 2-event split (DIVIDEND + same-amount BUY, linked by transferPairId) ---
   if (input.eventType === 'DRIP') {
     const qty = input.quantityScaled ?? 0
-    if (qty <= 0) {
-      throw new LedgerEngineError('VALIDATION_ERROR', 'DRIP requires positive quantityScaled')
+    if (qty < 0) {
+      throw new LedgerEngineError('VALIDATION_ERROR', 'DRIP requires non-negative quantityScaled')
     }
     const grossDivMinor =
       input.grossAmountMinor > 0
         ? input.grossAmountMinor
         : calcGrossMinor(qty, input.unitPriceScaled ?? 0, currency) + feeMinor + taxMinor
     const netDivMinor = grossDivMinor - taxMinor
-    if (netDivMinor <= 0) {
+    if (netDivMinor < 0 || (grossDivMinor > 0 && netDivMinor <= 0)) {
       throw new LedgerEngineError('VALIDATION_ERROR', 'DRIP net dividend amount must be positive')
     }
     const reinvestGrossMinor = netDivMinor - feeMinor
-    if (reinvestGrossMinor <= 0) {
+    if (reinvestGrossMinor < 0 || (grossDivMinor > 0 && reinvestGrossMinor <= 0)) {
       throw new LedgerEngineError(
         'VALIDATION_ERROR',
         'DRIP net amount after tax and fee must be strictly positive'

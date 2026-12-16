@@ -580,7 +580,19 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
       interval: '1m' | '5m' | '15m' | '30m' | '1d' | '1w' | '1mo'
       range?: string
       includeExtendedHours?: boolean
-    }) => invoke<unknown>('brokerLive:getPriceHistory', input)
+    }) => invoke<unknown>('brokerLive:getPriceHistory', input),
+    fetchSingleQuote: (input: {
+      symbol: string
+      market: string
+      currency?: string
+    }) => invoke<unknown>('gildstepMarket:fetchSingleQuote', input),
+    fetchPublicKline: (input: {
+      symbol: string
+      market: string
+      interval: '5m' | '15m' | '30m' | '1d' | '1w' | '1mo'
+      limit?: number
+      currency?: string
+    }) => invoke<unknown>('gildstepMarket:fetchPublicKline', input)
   }
 }
 

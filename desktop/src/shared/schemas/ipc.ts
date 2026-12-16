@@ -509,12 +509,12 @@ export const recordTradeSchema = z
       ((val.eventType === 'BUY' && !val.pendingConfirmation) ||
         val.eventType === 'SELL' ||
         val.eventType === 'DRIP') &&
-      (!val.quantityScaled || val.quantityScaled <= 0)
+      (val.quantityScaled === undefined || val.quantityScaled < 0)
     ) {
       ctx.addIssue({
         code: 'custom',
         path: ['quantityScaled'],
-        message: `${val.eventType} requires a positive quantityScaled`
+        message: `${val.eventType} requires a non-negative quantityScaled`
       })
     }
   })

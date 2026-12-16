@@ -79,17 +79,18 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
     e.preventDefault()
     if (savingAcc) return
     const targetGroup = accGroupId || groups[0]?.id || ''
-    if (!accName.trim() || !accInstitution.trim() || !targetGroup) {
+    if (!accName.trim() || !targetGroup) {
       pushToast({ tone: 'warn', title: t('account.required') })
       return
     }
+    const resolvedInstitution = accInstitution.trim() || accName.trim()
     setSavingAcc(true)
     const res = await runEpochGuarded(
       (api) =>
         api.upsertAccount({
           ...(editingAccount ? { id: editingAccount.id } : {}),
           name: accName.trim(),
-          institution: accInstitution.trim(),
+          institution: resolvedInstitution,
           accountType: accType,
           defaultCurrency: accCurrency,
           defaultTrackingMode,
@@ -190,6 +191,7 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
       <form
         id="create-account-form"
         data-testid="account-modal-form"
+        noValidate
         onSubmit={handleCreateAccount}
         className="flex flex-col gap-3.5"
       >
@@ -209,7 +211,6 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
               onChange={(e) => setAccName(e.target.value)}
               placeholder={privacyBlur ? '••••••' : t('account.nameExample')}
               className="fv-input"
-              required
             />
           </div>
           <div className="flex flex-col gap-1">
@@ -227,7 +228,6 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
               onChange={(e) => setAccInstitution(e.target.value)}
               placeholder={privacyBlur ? '••••••' : t('account.institutionExample')}
               className="fv-input"
-              required
             />
           </div>
         </div>

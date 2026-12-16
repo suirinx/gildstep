@@ -40,6 +40,13 @@ import {
   type QuoteFetchOptions,
   type QuoteSessionClient
 } from './sessionClient'
+import {
+  fetchPublicKline,
+  isKnownIndexSymbol,
+  lookupCachedFxToBaseMicros,
+  resolveDefaultMarketCurrency,
+  type PublicSingleQuoteResult
+} from './publicKlineService'
 
 export const DEFAULT_QUOTE_MAX_CONCURRENCY = 4
 export const DEFAULT_QUOTE_BATCH_TIMEOUT_MS = 25_000
@@ -2018,6 +2025,323 @@ export class QuoteService {
         offlineMode: false,
         message: unsupportedMsg
       }
+    }
+  }
+
+  /**
+   * Resolves a single live FX rate (`fromCurrency -> toCurrency`) via configured public FX adapters.
+   * NEVER fabricates 1:1 when unavailable; returns `null` cleanly when offline or unsupported.
+   */
+  public async fetchSingleFxRate(
+    fromCurrency: CurrencyCode,
+    toCurrency: CurrencyCode,
+    options?: {
+      existingFxRates?: readonly FxRateRecord[]
+      signal?: AbortSignal
+      cnyFxPolicy?: CnyFxPolicy
+    }
+  ): Promise<number | null> {
+    if (fromCurrency === toCurrency) return FX_SCALE
+    if (options?.existingFxRates && options.existingFxRates.length > 0) {
+      const cached = lookupCachedFxToBaseMicros(fromCurrency, toCurrency, options.existingFxRates)
+      if (cached !== null) return cached
+    }
+    const batchClient = this.createBatchScopedClient(options?.signal)
+    const cnyFxPolicy = options?.cnyFxPolicy ?? this.cnyFxPolicy
+    for (const adapter of this.fxAdapters) {
+      if (options?.signal?.aborted) return null
+      if (!this.circuitBreaker.canAttempt(`fx:${adapter.id}`)) continue
+      if (this.rateLimiter.isBackedOff(adapter.id)) continue
+      try {
+        const candidate = await adapter.fetchFxRate(
+          fromCurrency,
+          toCurrency,
+          batchClient,
+          this.nowProvider(),
+          { cnyFxPolicy }
+        )
+        if (candidate && Number.isSafeInteger(candidate.rateMicros) && candidate.rateMicros > 0) {
+          this.rateLimiter.recordSuccess(adapter.id)
+          this.circuitBreaker.recordSuccess(`fx:${adapter.id}`)
+          return candidate.rateMicros
+        }
+      } catch (err) {
+        if (err instanceof QuoteFetchError && err.code === 'PROXY_UNREACHABLE') {
+          return null
+        }
+      }
+    }
+    return null
+  }
+
+  /**
+   * Fetches a single live quote + live FX-to-base rate on demand (used by TransactionModal live
+   * price prefill and public quote lookups).
+   * - Defaults strictly to free public sources.
+   * - Uses Schwab/IBKR ONLY when `market === 'US'` AND `usMarketDataSource !== 'public'` (with
+   *   automatic graceful fallback to free public sources if disconnected/unavailable).
+   */
+  public async fetchSingleQuote(input: {
+    symbol: string
+    market: Market
+    currency?: CurrencyCode
+    baseCurrency?: CurrencyCode
+    existingFxRates?: readonly FxRateRecord[]
+    usMarketDataSource?: UsMarketDataSource
+    signal?: AbortSignal
+  }): Promise<PublicSingleQuoteResult> {
+    const market = input.market
+    const currency: CurrencyCode = input.currency ?? resolveDefaultMarketCurrency(market)
+    const baseCurrency: CurrencyCode = input.baseCurrency ?? 'CNY'
+    const symbolTrimmed = input.symbol.trim()
+    const activeUsSource: UsMarketDataSource =
+      input.usMarketDataSource ?? this.getUsMarketDataSource?.() ?? 'public'
+    const priceUnit: PriceUnit =
+      market === 'CN_OTC_FUND'
+        ? 'unit_nav'
+        : market === 'GOLD_CN'
+          ? 'gram'
+          : market === 'GOLD_INTL'
+            ? 'oz'
+            : 'share'
+
+    const fxPromise =
+      currency === baseCurrency
+        ? Promise.resolve<number | null>(FX_SCALE)
+        : this.fetchSingleFxRate(currency, baseCurrency, {
+            existingFxRates: input.existingFxRates,
+            signal: input.signal
+          })
+
+    const quotePromise = (async (): Promise<Omit<PublicSingleQuoteResult, 'fxToBaseMicros'>> => {
+      const empty: Omit<PublicSingleQuoteResult, 'fxToBaseMicros'> = {
+        symbol: symbolTrimmed.toUpperCase(),
+        market,
+        currency,
+        priceScaled: null,
+        prevCloseScaled: null,
+        changePct: null,
+        openScaled: null,
+        highScaled: null,
+        lowScaled: null,
+        volume: null,
+        week52HighScaled: null,
+        week52LowScaled: null,
+        source: 'offline_unavailable',
+        isOfficialBroker: false,
+        observedAt: null
+      }
+      if (!symbolTrimmed) return empty
+
+      // 1. Opt-in official broker quote for US equities/ETFs ONLY (graceful fallback to public)
+      if (
+        market === 'US' &&
+        !isKnownIndexSymbol(symbolTrimmed, market) &&
+        (activeUsSource === 'schwab' || activeUsSource === 'ibkr') &&
+        this.usBrokerQuoteFetcher
+      ) {
+        try {
+          const brokerQuotes = await this.usBrokerQuoteFetcher(activeUsSource, [
+            symbolTrimmed.toUpperCase()
+          ])
+          const bq = brokerQuotes.find(
+            (q) => q.symbol.trim().toUpperCase() === symbolTrimmed.toUpperCase()
+          ) ?? brokerQuotes[0]
+          const livePrice = bq?.lastPrice ?? bq?.afterHoursPrice ?? bq?.preMarketPrice ?? null
+          if (bq && livePrice !== null && Number.isFinite(livePrice) && livePrice > 0) {
+            const toScaled = (v: number | null | undefined): number | null =>
+              typeof v === 'number' && Number.isFinite(v) && v > 0
+                ? Math.round(v * PRICE_SCALE)
+                : null
+            const priceScaled = Math.round(livePrice * PRICE_SCALE)
+            const prevCloseScaled = toScaled(bq.close)
+            const changePct =
+              typeof bq.changePct === 'number' && Number.isFinite(bq.changePct)
+                ? Math.round(bq.changePct * 100) / 100
+                : prevCloseScaled && prevCloseScaled > 0
+                  ? Math.round(((priceScaled - prevCloseScaled) / prevCloseScaled) * 10_000) / 100
+                  : null
+            return {
+              symbol: symbolTrimmed.toUpperCase(),
+              market,
+              currency,
+              priceScaled,
+              prevCloseScaled,
+              changePct,
+              openScaled: null,
+              highScaled: toScaled(bq.high),
+              lowScaled: toScaled(bq.low),
+              volume: typeof bq.volume === 'number' && Number.isFinite(bq.volume) ? bq.volume : null,
+              week52HighScaled: toScaled(bq.week52High),
+              week52LowScaled: toScaled(bq.week52Low),
+              source: activeUsSource === 'schwab' ? 'schwab_official' : 'ibkr_official',
+              isOfficialBroker: true,
+              observedAt: bq.quotedAt ?? null
+            }
+          }
+        } catch {
+          // Graceful fallback to free public sources
+        }
+      }
+
+      // 2. Index symbols -> resolve directly via public chart/K-line metadata
+      if (isKnownIndexSymbol(symbolTrimmed, market)) {
+        const kline = await fetchPublicKline(
+          { symbol: symbolTrimmed, market, interval: '1d', limit: 30, currency },
+          {
+            sessionClient: this.sessionClient,
+            usMarketDataSource: 'public',
+            signal: input.signal
+          }
+        )
+        return {
+          symbol: kline.symbol,
+          market: kline.market,
+          currency: kline.currency,
+          priceScaled: kline.quoteSummary.lastPriceScaled,
+          prevCloseScaled: kline.quoteSummary.prevCloseScaled,
+          changePct: kline.quoteSummary.changePct,
+          openScaled: kline.quoteSummary.openScaled,
+          highScaled: kline.quoteSummary.highScaled,
+          lowScaled: kline.quoteSummary.lowScaled,
+          volume: kline.quoteSummary.volume,
+          week52HighScaled: kline.quoteSummary.week52HighScaled,
+          week52LowScaled: kline.quoteSummary.week52LowScaled,
+          source: kline.source,
+          isOfficialBroker: false,
+          observedAt: kline.quoteSummary.observedAt
+        }
+      }
+
+      // 3. Free public QuoteAdapters (fast live quote respecting all 8 financial redlines)
+      const syntheticAsset: AssetRecord = {
+        id: `single:${market}:${symbolTrimmed.toUpperCase()}`,
+        symbol: symbolTrimmed.toUpperCase(),
+        market,
+        assetClass:
+          market === 'CN_OTC_FUND'
+            ? 'mutual_fund'
+            : market === 'CN_ETF'
+              ? 'etf'
+              : market === 'GOLD_CN' || market === 'GOLD_INTL'
+                ? 'gold'
+                : market === 'CRYPTO'
+                  ? 'crypto'
+                  : market === 'CN_A'
+                    ? 'equity_cn'
+                    : market === 'HK'
+                      ? 'equity_hk'
+                      : market === 'US'
+                        ? 'equity_us'
+                        : 'equity_global',
+        name: symbolTrimmed.toUpperCase(),
+        currency,
+        priceUnit,
+        quoteMode: 'auto',
+        trackingMode: 'ledger',
+        lotSizeScaled: 100_000_000,
+        minTradeMinor: 0,
+        allowFractional: true,
+        defaultFeeBps: 0,
+        includeInInvestment: true,
+        accountId: 'single-quote',
+        groupId: null,
+        archived: false,
+        metadataJson: null
+      }
+
+      const batchClient = this.createBatchScopedClient(input.signal)
+      const matchingAdapters = this.adapters.filter((a) => a.supportedMarkets.includes(market))
+      for (const adapter of matchingAdapters) {
+        if (input.signal?.aborted) break
+        if (!this.circuitBreaker.canAttempt(adapter.id)) continue
+        if (this.rateLimiter.isBackedOff(adapter.id)) continue
+        try {
+          const candidate = await adapter.fetchAssetQuote(
+            syntheticAsset,
+            batchClient,
+            this.nowProvider()
+          )
+          if (!candidate) continue
+          const compat = validateQuoteCompatibility(syntheticAsset, candidate)
+          if (!compat.ok) continue
+          this.rateLimiter.recordSuccess(adapter.id)
+          this.circuitBreaker.recordSuccess(adapter.id)
+          const changePct =
+            candidate.changeBps !== null && Number.isFinite(candidate.changeBps)
+              ? Math.round(candidate.changeBps) / 100
+              : candidate.prevCloseScaled && candidate.prevCloseScaled > 0
+                ? Math.round(
+                    ((candidate.officialPriceScaled - candidate.prevCloseScaled) /
+                      candidate.prevCloseScaled) *
+                      10_000
+                  ) / 100
+                : null
+          const honestObservedAt =
+            candidate.observedAt !== undefined
+              ? candidate.observedAt
+              : candidate.quoteAt && candidate.quoteAt !== 'unknown'
+                ? candidate.quoteAt
+                : null
+          return {
+            symbol: candidate.canonicalSymbol || symbolTrimmed.toUpperCase(),
+            market,
+            currency: candidate.currency,
+            priceScaled: candidate.officialPriceScaled,
+            prevCloseScaled: candidate.prevCloseScaled,
+            changePct,
+            openScaled: null,
+            highScaled: null,
+            lowScaled: null,
+            volume: null,
+            week52HighScaled: null,
+            week52LowScaled: null,
+            source: candidate.source,
+            isOfficialBroker: false,
+            observedAt: honestObservedAt
+          }
+        } catch (err) {
+          if (err instanceof QuoteFetchError && err.code === 'PROXY_UNREACHABLE') {
+            break
+          }
+        }
+      }
+
+      // 4. Final fallback to public daily chart summary when adapters miss
+      const klineFallback = await fetchPublicKline(
+        { symbol: symbolTrimmed, market, interval: '1d', limit: 30, currency },
+        {
+          sessionClient: this.sessionClient,
+          usMarketDataSource: 'public',
+          signal: input.signal
+        }
+      )
+      if (klineFallback.quoteSummary.lastPriceScaled !== null) {
+        return {
+          symbol: klineFallback.symbol,
+          market: klineFallback.market,
+          currency: klineFallback.currency,
+          priceScaled: klineFallback.quoteSummary.lastPriceScaled,
+          prevCloseScaled: klineFallback.quoteSummary.prevCloseScaled,
+          changePct: klineFallback.quoteSummary.changePct,
+          openScaled: klineFallback.quoteSummary.openScaled,
+          highScaled: klineFallback.quoteSummary.highScaled,
+          lowScaled: klineFallback.quoteSummary.lowScaled,
+          volume: klineFallback.quoteSummary.volume,
+          week52HighScaled: klineFallback.quoteSummary.week52HighScaled,
+          week52LowScaled: klineFallback.quoteSummary.week52LowScaled,
+          source: klineFallback.source,
+          isOfficialBroker: false,
+          observedAt: klineFallback.quoteSummary.observedAt
+        }
+      }
+      return empty
+    })()
+
+    const [quote, fxToBaseMicros] = await Promise.all([quotePromise, fxPromise])
+    return {
+      ...quote,
+      fxToBaseMicros
     }
   }
 }

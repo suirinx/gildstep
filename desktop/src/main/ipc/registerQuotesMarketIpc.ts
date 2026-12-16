@@ -4,9 +4,14 @@ import os from 'node:os'
 import path from 'node:path'
 import {
   ALL_GROUP_SCOPE_KEY,
+  CURRENCIES,
+  MARKETS,
+  type BrokerPriceHistoryInterval,
+  type BrokerPriceHistoryResponse,
   type CurrencyCode,
   type FundDisclosureRecord,
   type KolPortfolioRecord,
+  type Market,
   type OcrParseResult,
   type OcrSettingsRecord,
   type QuoteRefreshResult,
@@ -77,11 +82,18 @@ import type { DomainRepositories } from '../db/repositories'
 import { GuardIpcError, type SecurityGuard } from '../security/guard'
 import type { QuoteSessionClient } from '../services/quotes/sessionClient'
 import type { QuoteService } from '../services/quotes/quoteService'
+import {
+  fetchPublicKline,
+  lookupCachedFxToBaseMicros,
+  PUBLIC_KLINE_INTERVALS,
+  resolveDefaultMarketCurrency,
+  type PublicKlineInterval
+} from '../services/quotes/publicKlineService'
 import type { IntelService } from '../services/intel/intelService'
 import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 import type { OcrService } from '../services/ocr/ocrService'
 import type { AppLocale } from '../../shared/i18n'
-import type { DesktopDialogsLike, IpcRegisterFn } from './registerIpc'
+import { GILDSTEP_MARKET_CHANNELS, type DesktopDialogsLike, type IpcRegisterFn } from './registerIpc'
 
 export interface RegisterQuotesMarketIpcDeps {
   register: IpcRegisterFn
@@ -103,6 +115,12 @@ export interface RegisterQuotesMarketIpcDeps {
   realtimeTranslationService?: RealtimeTranslationService
   locale?: () => AppLocale
   isTranslationNetworkAllowed?: () => boolean
+  isProxyOutageBlocked?: () => boolean
+  brokerPriceHistoryFetcher?: (input: {
+    provider: 'schwab' | 'ibkr'
+    symbol: string
+    interval: BrokerPriceHistoryInterval
+  }) => Promise<BrokerPriceHistoryResponse>
 }
 
 /**
@@ -129,7 +147,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     dialogs,
     realtimeTranslationService,
     locale,
-    isTranslationNetworkAllowed
+    isTranslationNetworkAllowed,
+    isProxyOutageBlocked,
+    brokerPriceHistoryFetcher
   } = deps
 
   // -------------------------------------------------------------------------
@@ -1181,5 +1201,160 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
   register(IPC_CHANNELS.ANALYTICS_GET_RISK_EXPOSURE, {}, (payload) => {
     const parsed = getRiskExposureSchema.parse(payload)
     return requireRepos().portfolio.getRiskExposure(parsed)
+  })
+
+  // -------------------------------------------------------------------------
+  // Round 3: Free Public-Source Single Live Quote (+ Live FX) & Multi-Timeframe K-Line
+  // -------------------------------------------------------------------------
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_SINGLE_QUOTE, { allowStaleContext: true }, async (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      symbol?: unknown
+      market?: unknown
+      currency?: unknown
+    }
+    const rawSymbol = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 48) : ''
+    const rawMarket = typeof body.market === 'string' ? body.market.trim() : ''
+    const market: Market = (MARKETS as readonly string[]).includes(rawMarket)
+      ? (rawMarket as Market)
+      : 'US'
+    const rawCurrency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : ''
+    const currency: CurrencyCode = (CURRENCIES as readonly string[]).includes(rawCurrency)
+      ? (rawCurrency as CurrencyCode)
+      : resolveDefaultMarketCurrency(market)
+    const repos = getRepositories()
+    const settings = repos ? repos.portfolio.getSettings() : null
+    const baseCurrency: CurrencyCode = settings?.baseCurrency ?? 'CNY'
+    const existingFxRates = repos ? repos.portfolio.getFxRates() : []
+
+    if (!rawSymbol) {
+      throw new GuardIpcError('VALIDATION_ERROR', 'Symbol is required for fetchSingleQuote')
+    }
+
+    if (isProxyOutageBlocked?.()) {
+      return {
+        symbol: rawSymbol.toUpperCase(),
+        market,
+        currency,
+        priceScaled: null,
+        prevCloseScaled: null,
+        changePct: null,
+        openScaled: null,
+        highScaled: null,
+        lowScaled: null,
+        volume: null,
+        week52HighScaled: null,
+        week52LowScaled: null,
+        source: 'offline_unavailable',
+        isOfficialBroker: false,
+        observedAt: null,
+        fxToBaseMicros: lookupCachedFxToBaseMicros(currency, baseCurrency, existingFxRates)
+      }
+    }
+
+    if (typeof quoteService.fetchSingleQuote === 'function') {
+      return quoteService.fetchSingleQuote({
+        symbol: rawSymbol,
+        market,
+        currency,
+        baseCurrency,
+        existingFxRates,
+        usMarketDataSource: settings?.usMarketDataSource ?? 'public'
+      })
+    }
+
+    return {
+      symbol: rawSymbol.toUpperCase(),
+      market,
+      currency,
+      priceScaled: null,
+      prevCloseScaled: null,
+      changePct: null,
+      openScaled: null,
+      highScaled: null,
+      lowScaled: null,
+      volume: null,
+      week52HighScaled: null,
+      week52LowScaled: null,
+      source: 'offline_unavailable',
+      isOfficialBroker: false,
+      observedAt: null,
+      fxToBaseMicros: lookupCachedFxToBaseMicros(currency, baseCurrency, existingFxRates)
+    }
+  })
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_PUBLIC_KLINE, { allowStaleContext: true }, async (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      symbol?: unknown
+      market?: unknown
+      interval?: unknown
+      limit?: unknown
+      currency?: unknown
+    }
+    const rawSymbol = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 48) : ''
+    const rawMarket = typeof body.market === 'string' ? body.market.trim() : ''
+    const market: Market = (MARKETS as readonly string[]).includes(rawMarket)
+      ? (rawMarket as Market)
+      : 'US'
+    const rawInterval = typeof body.interval === 'string' ? body.interval.trim() : '1d'
+    const interval: PublicKlineInterval = (PUBLIC_KLINE_INTERVALS as readonly string[]).includes(rawInterval)
+      ? (rawInterval as PublicKlineInterval)
+      : '1d'
+    const limit =
+      typeof body.limit === 'number' && Number.isFinite(body.limit)
+        ? Math.max(15, Math.min(240, Math.trunc(body.limit)))
+        : 120
+    const rawCurrency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : ''
+    const currency: CurrencyCode | undefined = (CURRENCIES as readonly string[]).includes(rawCurrency)
+      ? (rawCurrency as CurrencyCode)
+      : undefined
+
+    if (!rawSymbol) {
+      throw new GuardIpcError('VALIDATION_ERROR', 'Symbol is required for fetchPublicKline')
+    }
+
+    if (isProxyOutageBlocked?.()) {
+      return {
+        symbol: rawSymbol.toUpperCase(),
+        market,
+        interval,
+        currency: currency ?? resolveDefaultMarketCurrency(market),
+        source: 'offline_unavailable',
+        isOfficialBroker: false,
+        quoteSummary: {
+          lastPriceScaled: null,
+          prevCloseScaled: null,
+          changePct: null,
+          openScaled: null,
+          highScaled: null,
+          lowScaled: null,
+          volume: null,
+          week52HighScaled: null,
+          week52LowScaled: null,
+          observedAt: null
+        },
+        bars: [],
+        fetchedAt: nowProvider().toISOString()
+      }
+    }
+
+    const repos = getRepositories()
+    const usMarketDataSource = repos?.portfolio.getSettings().usMarketDataSource ?? 'public'
+
+    return fetchPublicKline(
+      {
+        symbol: rawSymbol,
+        market,
+        interval,
+        limit,
+        currency
+      },
+      {
+        sessionClient: quoteSessionClient,
+        usMarketDataSource,
+        brokerPriceHistoryFetcher,
+        nowProvider
+      }
+    )
   })
 }

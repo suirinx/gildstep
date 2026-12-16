@@ -126,6 +126,7 @@ import { registerAgentAndMcpIpcHandlers } from './registerAgentAndMcpIpc'
 import { registerBrokerLiveIpcHandlers } from './registerBrokerLiveIpc'
 import { registerMobileSyncIpcHandlers } from './registerMobileSyncIpc'
 import { registerDiagnosticsIpcHandlers } from './registerDiagnosticsIpc'
+import { registerRound5IpcHandlers } from './registerRound5Ipc'
 import {
   createRedactedWebhookService,
   type RedactedWebhookService
@@ -2467,11 +2468,15 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     const body = (payload && typeof payload === 'object' ? payload : {}) as {
       totalText?: unknown
       todayPnlText?: unknown
+      qdiiEstimateText?: unknown
+      qdiiSessionLabel?: unknown
       privacyBlur?: unknown
     }
     onUpdateTraySummary?.({
       totalText: typeof body.totalText === 'string' ? body.totalText : '',
       todayPnlText: typeof body.todayPnlText === 'string' ? body.todayPnlText : '',
+      qdiiEstimateText: typeof body.qdiiEstimateText === 'string' ? body.qdiiEstimateText : null,
+      qdiiSessionLabel: typeof body.qdiiSessionLabel === 'string' ? body.qdiiSessionLabel : null,
       privacyBlur: Boolean(body.privacyBlur) || guard.isPrivacyBlurred()
     })
     return { updated: true }
@@ -2520,6 +2525,16 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       return brokerLiveHubService.getPriceHistory(parsed)
     }
   )
+
+  registerRound5IpcHandlers({
+    register,
+    getEngine: () => profileManager.getCurrentEngine(),
+    getRepositories: () => repositories,
+    writeGateBridge,
+    guard,
+    safeStorage: deps.safeStorage,
+    nowProvider
+  })
 
   return {
     channels: registeredChannels,

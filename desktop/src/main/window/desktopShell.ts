@@ -297,7 +297,12 @@ export interface CreateAppTrayOptions extends TrayMenuDependencies {
 
 export interface TrayPortfolioSummary {
   totalText: string
+  /** Daily official/total change text; empty or unavailable renders honestly as "—" (never fake "0.00"). */
   todayPnlText: string
+  /** Round 5: Optional live QDII intraday/overnight estimate text (e.g. "+1.42%"). */
+  qdiiEstimateText?: string | null
+  /** Round 5: Optional QDII session tag (e.g. "盘中参考" / "Overnight"). */
+  qdiiSessionLabel?: string | null
   privacyBlur: boolean
 }
 
@@ -744,15 +749,27 @@ export function formatTraySummaryLine(
     return locale === 'en' ? 'Amounts Hidden' : '金额已隐藏'
   }
   const total = summary.totalText.trim()
-  const pnl = summary.todayPnlText.trim()
-  if (!total) return null
-  return pnl
-    ? locale === 'en'
-      ? `Total ${total} · Today ${pnl}`
-      : `总资产 ${total} · 今日 ${pnl}`
-    : locale === 'en'
-      ? `Total ${total}`
-      : `总资产 ${total}`
+  const rawPnl = summary.todayPnlText.trim()
+  const qdii = summary.qdiiEstimateText?.trim() ?? ''
+  const qdiiSession = summary.qdiiSessionLabel?.trim() ?? ''
+
+  if (!total && !qdii) return null
+
+  const parts: string[] = []
+  if (total) {
+    // Honest unavailable daily change renders as "—" instead of fake zero fallback
+    const pnlDisplay = rawPnl || '—'
+    parts.push(
+      locale === 'en'
+        ? `Total ${total} · Today ${pnlDisplay}`
+        : `总资产 ${total} · 今日 ${pnlDisplay}`
+    )
+  }
+  if (qdii) {
+    const qLabel = qdiiSession ? `${qdii} (${qdiiSession})` : qdii
+    parts.push(locale === 'en' ? `QDII Est ${qLabel}` : `QDII参考 ${qLabel}`)
+  }
+  return parts.join(' · ')
 }
 
 /**
@@ -893,13 +910,25 @@ export function createAppTray(options: CreateAppTrayOptions): AppTrayHandle {
     }
     refreshMenu()
   })
-  const unsubPrivacy = options.guard.onPrivacyBlurChanged(() => refreshMenu())
+  const unsubPrivacy = options.guard.onPrivacyBlurChanged(() => {
+    // Immediately scrub cached monetary/QDII figures when Privacy Mask activates!
+    if (options.guard.isPrivacyBlurred()) {
+      currentSummary = null
+    }
+    refreshMenu()
+  })
 
   return {
     tray,
     refreshMenu,
     updateSummary: (summary) => {
-      currentSummary = summary
+      if (!summary || options.guard.isLocked() || options.guard.isPrivacyBlurred() || summary.privacyBlur) {
+        currentSummary = summary
+          ? { totalText: '', todayPnlText: '', qdiiEstimateText: null, qdiiSessionLabel: null, privacyBlur: true }
+          : null
+      } else {
+        currentSummary = summary
+      }
       refreshMenu()
     },
     destroy: () => {

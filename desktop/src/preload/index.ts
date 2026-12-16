@@ -6,6 +6,10 @@ import {
   type IpcClientContext,
   type IpcResult
 } from '../shared/types/ipc'
+import {
+  ROUND5_IPC_CHANNELS,
+  type GildstepRound5Api
+} from '../shared/schemas/round5PreloadTypes'
 
 export const MIN_UI_ZOOM_FACTOR = 0.8
 export const MAX_UI_ZOOM_FACTOR = 1.4
@@ -566,6 +570,8 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
     updateTraySummary: (input: {
       totalText: string
       todayPnlText: string
+      qdiiEstimateText?: string | null
+      qdiiSessionLabel?: string | null
       privacyBlur: boolean
     }) => invoke<{ updated: boolean }>('window:updateTraySummary', input),
     translateIntelItems: (input: {
@@ -623,8 +629,100 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
   }
 }
 
+export function createGildstepRound5Api(ipc: IpcRendererLike): GildstepRound5Api {
+  const invoke = <T>(channel: string, payload?: unknown): Promise<IpcResult<T>> =>
+    payload === undefined
+      ? (ipc.invoke(channel) as Promise<IpcResult<T>>)
+      : (ipc.invoke(channel, payload) as Promise<IpcResult<T>>)
+
+  return {
+    // Prediction Markets
+    fetchPredictionList: (input) => invoke(ROUND5_IPC_CHANNELS.PREDICTION_FETCH_LIST, input),
+    fetchPredictionHistory: (input) => invoke(ROUND5_IPC_CHANNELS.PREDICTION_FETCH_HISTORY, input),
+    togglePredictionBookmark: (input) => invoke(ROUND5_IPC_CHANNELS.PREDICTION_TOGGLE_BOOKMARK, input),
+    listPredictionBookmarks: () => invoke(ROUND5_IPC_CHANNELS.PREDICTION_LIST_BOOKMARKS),
+
+    // Social Sentiment
+    fetchSocialSentimentSnapshot: () => invoke(ROUND5_IPC_CHANNELS.SOCIAL_FETCH_SNAPSHOT),
+    saveSocialProviderKeys: (input) => invoke(ROUND5_IPC_CHANNELS.SOCIAL_SAVE_PROVIDER_KEYS, input),
+    getSocialProviderKeyStatus: () => invoke(ROUND5_IPC_CHANNELS.SOCIAL_GET_KEY_STATUS),
+
+    // Disclosures
+    fetch13fDirectory: () => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_13F_DIRECTORY),
+    fetch13fDetail: (input) => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_13F_DETAIL, input),
+    addCustomCik: (input) => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_ADD_CUSTOM_CIK, input),
+    fetchForm4Directory: () => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_FORM4_DIRECTORY),
+    fetchForm4Activity: (input) => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_FORM4_ACTIVITY, input),
+    fetchPtrDirectory: () => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_PTR_DIRECTORY),
+    importPtrFile: (input) => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_IMPORT_PTR_FILE, input),
+    toggleDisclosureSubscription: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_TOGGLE_SUBSCRIPTION, input),
+    listDisclosureSubscriptions: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_LIST_SUBSCRIPTIONS, input),
+    listDisclosureInbox: (input) => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_LIST_INBOX, input),
+    markDisclosureInboxRead: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_MARK_INBOX_READ, input),
+    checkDisclosureUpdatesNow: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_CHECK_UPDATES_NOW, input),
+
+    // Real Calendar
+    fetchCalendarWithRelevance: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.CALENDAR_FETCH_WITH_RELEVANCE, input),
+
+    // Market Feeds
+    fetchCategorizedIndices: () => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_CATEGORIZED_INDICES),
+    fetchOvernightQuotes: (input) => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_OVERNIGHT_QUOTES, input),
+    fetchFearGreedTrend: (input) => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_FEAR_GREED_TREND, input),
+    fetchXndxMatrix: (input) => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_XNDX_MATRIX, input),
+    fetchHeatmapWithMarketCap: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_HEATMAP_WITH_MARKET_CAP, input),
+
+    // Fund Discovery & Details
+    fetchFundFullHoldings: (input) => invoke(ROUND5_IPC_CHANNELS.FUND_FETCH_FULL_HOLDINGS, input),
+    fetchFundQuarterlyHistory: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.FUND_FETCH_QUARTERLY_HISTORY, input),
+    findFundsByDirection: (input) => invoke(ROUND5_IPC_CHANNELS.FUND_FIND_BY_DIRECTION, input),
+    findFundsByCompanies: (input) => invoke(ROUND5_IPC_CHANNELS.FUND_FIND_BY_COMPANIES, input),
+    compareUpToTenFunds: (input) => invoke(ROUND5_IPC_CHANNELS.FUND_COMPARE_UP_TO_TEN, input),
+
+    // Calibration & Diagnostics
+    recordValuationSnapshot: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.CALIBRATION_RECORD_SNAPSHOT, input),
+    getDeviationReview: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.CALIBRATION_GET_DEVIATION_REVIEW, input),
+    toggleFundCalibration: (input) => invoke(ROUND5_IPC_CHANNELS.CALIBRATION_TOGGLE_FUND, input),
+    getCalibrationDiagnostics: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.CALIBRATION_GET_DIAGNOSTICS, input),
+
+    // Auto-SIP
+    listSipPlans: (input) => invoke(ROUND5_IPC_CHANNELS.SIP_LIST_PLANS, input),
+    upsertSipPlan: (input) => invoke(ROUND5_IPC_CHANNELS.SIP_UPSERT_PLAN, input),
+    deleteSipPlan: (input) => invoke(ROUND5_IPC_CHANNELS.SIP_DELETE_PLAN, input),
+    settleDueSipPlans: (input) => invoke(ROUND5_IPC_CHANNELS.SIP_SETTLE_DUE_PLANS, input),
+
+    // Portfolio Risk Backtest
+    runRiskBacktest: (input) => invoke(ROUND5_IPC_CHANNELS.RISK_RUN_BACKTEST, input),
+
+    // Pro Alerts, Daily Brief & Watchlist
+    listAlertRules: (input) => invoke(ROUND5_IPC_CHANNELS.ALERTS_LIST_RULES, input),
+    upsertAlertRule: (input) => invoke(ROUND5_IPC_CHANNELS.ALERTS_UPSERT_RULE, input),
+    deleteAlertRule: (input) => invoke(ROUND5_IPC_CHANNELS.ALERTS_DELETE_RULE, input),
+    evaluateDrawdownAlerts: (input) => invoke(ROUND5_IPC_CHANNELS.ALERTS_EVALUATE_DRAWDOWN, input),
+    evaluateQuotaAlerts: (input) => invoke(ROUND5_IPC_CHANNELS.ALERTS_EVALUATE_QUOTA, input),
+    generateDailyBrief: (input) => invoke(ROUND5_IPC_CHANNELS.BRIEF_GENERATE_DAILY, input),
+    listDailyBriefs: (input) => invoke(ROUND5_IPC_CHANNELS.BRIEF_LIST_DAILY, input),
+    listWatchlist: (input) => invoke(ROUND5_IPC_CHANNELS.WATCHLIST_LIST, input),
+    saveWatchlistOrder: (input) => invoke(ROUND5_IPC_CHANNELS.WATCHLIST_SAVE_ORDER, input),
+
+    // UI Customization
+    getUiCustomization: () => invoke(ROUND5_IPC_CHANNELS.UI_GET_CUSTOMIZATION),
+    saveUiCustomization: (input) => invoke(ROUND5_IPC_CHANNELS.UI_SAVE_CUSTOMIZATION, input)
+  }
+}
+
 if (typeof contextBridge?.exposeInMainWorld === 'function') {
   contextBridge.exposeInMainWorld('folioApi', createFolioApi(ipcRenderer))
   contextBridge.exposeInMainWorld('gildstepSync', createGildstepSyncApi(ipcRenderer))
   contextBridge.exposeInMainWorld('gildstepMarket', createGildstepMarketApi(ipcRenderer))
+  contextBridge.exposeInMainWorld('gildstepRound5', createGildstepRound5Api(ipcRenderer))
 }

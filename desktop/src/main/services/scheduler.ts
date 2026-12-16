@@ -274,6 +274,20 @@ export interface BackgroundSchedulerOptions {
   onCheckMarketCloseReminder?: (
     nowIso: string
   ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
+  /** Round 5: Optional network gate (returns false when offline / proxy outage / user disabled network). */
+  isNetworkAllowed?: () => boolean
+  /** Round 5: Optional quiet-hours provider suppressing non-urgent OS notifications during local quiet window. */
+  getQuietHours?: () => { startHhMm?: string | null; endHhMm?: string | null; timeZone?: string } | null
+  /** Round 5: Background QDII Quota change alert scan (strictly via MarketIntelPolicy). */
+  onEvaluateQdiiQuotaAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  /** Round 5: Background 52W / Peak Drawdown Hysteresis alert evaluation. */
+  onEvaluateDrawdownAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  /** Round 5: Background subscribed Disclosure updates -> disclosure_inbox_items check. */
+  onCheckDisclosureUpdates?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  /** Round 5: Background Morning Portfolio Daily Brief generator (privacy-safe OS notification). */
+  onGenerateMorningDailyBrief?: (
+    nowIso: string
+  ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
   quoteIntervalMinutes?: number
   /** A16: Optional sub-minute quote polling interval in seconds (15..3600) for adaptive market-hours polling */
   quoteIntervalSeconds?: number
@@ -316,6 +330,14 @@ export class BackgroundScheduler {
   private readonly onCheckMarketCloseReminder?: (
     nowIso: string
   ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
+  private readonly isNetworkAllowed?: () => boolean
+  private readonly getQuietHours?: () => { startHhMm?: string | null; endHhMm?: string | null; timeZone?: string } | null
+  private readonly onEvaluateQdiiQuotaAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  private readonly onEvaluateDrawdownAlerts?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  private readonly onCheckDisclosureUpdates?: (nowIso: string) => Promise<DueReminderCandidate[]>
+  private readonly onGenerateMorningDailyBrief?: (
+    nowIso: string
+  ) => Promise<DueReminderCandidate | null> | DueReminderCandidate | null
   private readonly nowProvider: () => number
   private readonly setIntervalFn: typeof setInterval
   private readonly clearIntervalFn: typeof clearInterval
@@ -341,6 +363,12 @@ export class BackgroundScheduler {
     this.onEvaluateAlerts = options.onEvaluateAlerts
     this.onEnsureDailySnapshot = options.onEnsureDailySnapshot
     this.onCheckMarketCloseReminder = options.onCheckMarketCloseReminder
+    this.isNetworkAllowed = options.isNetworkAllowed
+    this.getQuietHours = options.getQuietHours
+    this.onEvaluateQdiiQuotaAlerts = options.onEvaluateQdiiQuotaAlerts
+    this.onEvaluateDrawdownAlerts = options.onEvaluateDrawdownAlerts
+    this.onCheckDisclosureUpdates = options.onCheckDisclosureUpdates
+    this.onGenerateMorningDailyBrief = options.onGenerateMorningDailyBrief
     this.isWindowVisible = options.isWindowVisible
     this.isAnyMarketOpen = options.isAnyMarketOpen
     this.quoteIntervalMs =
@@ -489,6 +517,42 @@ export class BackgroundScheduler {
         const closeReminder = await this.onCheckMarketCloseReminder(nowIso)
         if (closeReminder) {
           candidates.push(closeReminder)
+        }
+      }
+
+      // Round 5 background tasks (respect network gate, lock state & quiet hours)
+      const networkAllowed = this.isNetworkAllowed ? this.isNetworkAllowed() : true
+      const isQuietNow = ((): boolean => {
+        const q = this.getQuietHours?.()
+        if (!q?.startHhMm || !q?.endHhMm) return false
+        const { hhmm } = getLocalDateAndHhmmInTimezone(
+          new Date(nowIso),
+          q.timeZone ?? 'Asia/Shanghai'
+        )
+        if (q.startHhMm === q.endHhMm) return false
+        return q.startHhMm < q.endHhMm
+          ? hhmm >= q.startHhMm && hhmm < q.endHhMm
+          : hhmm >= q.startHhMm || hhmm < q.endHhMm
+      })()
+
+      if (!this.guard.isLocked()) {
+        if (networkAllowed && this.onEvaluateQdiiQuotaAlerts) {
+          const quotaItems = await this.onEvaluateQdiiQuotaAlerts(nowIso)
+          if (!isQuietNow) candidates.push(...quotaItems)
+        }
+        if (this.onEvaluateDrawdownAlerts) {
+          const drawdownItems = await this.onEvaluateDrawdownAlerts(nowIso)
+          if (!isQuietNow) candidates.push(...drawdownItems)
+        }
+        if (networkAllowed && this.onCheckDisclosureUpdates) {
+          const discItems = await this.onCheckDisclosureUpdates(nowIso)
+          if (!isQuietNow) candidates.push(...discItems)
+        }
+        if (this.onGenerateMorningDailyBrief) {
+          const briefCandidate = await this.onGenerateMorningDailyBrief(nowIso)
+          if (briefCandidate && !isQuietNow) {
+            candidates.push(briefCandidate)
+          }
         }
       }
 

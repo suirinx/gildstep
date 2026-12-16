@@ -24,6 +24,7 @@ import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.market.MarketNewsflashService
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinator
 import io.github.suirinx.gildstep.market.MarketQuoteService
+import io.github.suirinx.gildstep.market.MarketRadarService
 import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.PublicKlineBar
 import io.github.suirinx.gildstep.market.PublicMarketChartService
@@ -102,6 +103,7 @@ class GildstepAppContainer(
     pinStorageOverride: PinEnvelopeStorage? = null,
     private val marketQuoteServiceOverride: MarketQuoteService? = null,
     private val publicMarketChartServiceOverride: PublicMarketChartService? = null,
+    private val marketRadarServiceOverride: MarketRadarService? = null,
 ) {
     private val containerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json { ignoreUnknownKeys = true }
@@ -340,6 +342,13 @@ class GildstepAppContainer(
 
     val qdiiFetcher: QdiiQuotaAndDisclosureFetcher by lazy {
         QdiiQuotaAndDisclosureFetcher()
+    }
+
+    val marketRadarService: MarketRadarService by lazy {
+        marketRadarServiceOverride ?: MarketRadarService(
+            context = appContext,
+            publicChartService = publicMarketChartService,
+        )
     }
 
     val marketQuoteCoordinator: MarketQuoteCoordinator by lazy {

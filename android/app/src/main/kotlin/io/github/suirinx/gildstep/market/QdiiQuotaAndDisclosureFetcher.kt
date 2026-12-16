@@ -15,7 +15,13 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.doubleOrNull
@@ -66,8 +72,12 @@ data class QdiiQuotaItem(
     val updatedDate: String,
     val isLive: Boolean = false,
     val fundNameEn: String = "",
+    val fundCompanyZh: String = "",
+    val fundCompanyEn: String = "",
+    val proxySymbol: String = "NDX",
 ) {
     fun displayName(isZh: Boolean): String = if (isZh) fundName else fundNameEn.ifBlank { "Fund $fundCode" }
+    fun displayCompany(isZh: Boolean): String = if (isZh) fundCompanyZh else fundCompanyEn
 }
 
 /**
@@ -84,6 +94,7 @@ data class FundTopHoldingsDisclosure(
     val previousPositions: List<DisclosedStockPosition> = emptyList(),
     val isLive: Boolean = false,
     val fundNameEn: String = "",
+    val isUserCalibrated: Boolean = false,
 ) {
     fun displayName(isZh: Boolean): String = if (isZh) fundName else fundNameEn.ifBlank { "Fund $fundCode" }
 }
@@ -109,17 +120,39 @@ class QdiiQuotaAndDisclosureFetcher(
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * Fetches QDII daily subscription quota statuses across curated QDII funds.
-     * Falls back per-item (or completely when `allowOnline = false`) to representative offline entries.
+     * Fetches QDII daily subscription quota statuses across all 52 curated QDII funds.
+     * Uses bounded concurrency (`Semaphore(4)`) over priority/held codes with a strict timeout so
+     * mobile UI never blocks on 52 sequential network calls, falling back cleanly per item.
      */
-    suspend fun fetchQdiiQuotaList(allowOnline: Boolean = true): List<QdiiQuotaItem> {
+    suspend fun fetchQdiiQuotaList(
+        allowOnline: Boolean = true,
+        priorityFundCodes: Set<String> = emptySet(),
+    ): List<QdiiQuotaItem> {
         val baseline = curatedQdiiQuotaItems()
         if (!allowOnline) return baseline
 
         return withContext(Dispatchers.IO) {
-            baseline.map { item ->
-                runCatching { fetchSingleQdiiQuotaLive(item) }.getOrNull() ?: item
+            val probeCodes = buildSet {
+                addAll(priorityFundCodes)
+                addAll(DEFAULT_LIVE_PROBE_CODES)
             }
+            val sem = Semaphore(4)
+            val liveMap = linkedMapOf<String, QdiiQuotaItem>()
+            withTimeoutOrNull(4_500L) {
+                coroutineScope {
+                    baseline.filter { it.fundCode in probeCodes }.map { item ->
+                        async {
+                            sem.withPermit {
+                                val updated = runCatching { fetchSingleQdiiQuotaLive(item) }.getOrNull()
+                                if (updated != null) {
+                                    synchronized(liveMap) { liveMap[item.fundCode] = updated }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+            }
+            baseline.map { item -> liveMap[item.fundCode] ?: item }
         }
     }
 
@@ -454,159 +487,120 @@ class QdiiQuotaAndDisclosureFetcher(
         )
 
         /**
-         * Curated representative QDII quota items across all 5 categories (`NASDAQ100`, `SP500`, `TECH`, `GLOBAL`, `GOLD`).
+         * Expanded 52 widely-held QDII fund quota catalog across all 5 categories
+         * (`NASDAQ100`: 20, `SP500`: 10, `TECH`: 12, `GLOBAL`: 8, `GOLD`: 2) covering A/C/E/F/I shares,
+         * fund companies, YTD & 1Y returns, and limit-change notices (G7).
          */
         fun curatedQdiiQuotaItems(): List<QdiiQuotaItem> = listOf(
-            QdiiQuotaItem(
-                fundCode = "016532",
-                fundName = "嘉实纳斯达克100ETF联接(QDII)A",
-                fundNameEn = "Harvest Nasdaq-100 ETF Feeder (QDII) A",
-                category = QdiiCategory.NASDAQ100,
-                status = QdiiQuotaStatus.LIMITED,
-                dailyLimitMinor = 500_00L,
-                currency = "CNY",
-                ytdReturnBps = 2240,
-                oneYearReturnBps = 2680,
-                limitChangedNoticeZh = "单日单账户限额 500 元（外汇额度动态调整）",
-                limitChangedNoticeEn = "Daily cap CNY 500 per account (subject to QDII quota)",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "270042",
-                fundName = "广发纳斯达克100ETF联接(QDII)A",
-                fundNameEn = "GF Nasdaq-100 ETF Feeder (QDII) A",
-                category = QdiiCategory.NASDAQ100,
-                status = QdiiQuotaStatus.LIMITED,
-                dailyLimitMinor = 100_00L,
-                currency = "CNY",
-                ytdReturnBps = 2210,
-                oneYearReturnBps = 2640,
-                limitChangedNoticeZh = "单日单账户限额 100 元，赎回正常",
-                limitChangedNoticeEn = "Daily cap CNY 100 per account; redemptions open",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "040046",
-                fundName = "华安纳斯达克100ETF联接(QDII)A",
-                fundNameEn = "HuaAn Nasdaq-100 ETF Feeder (QDII) A",
-                category = QdiiCategory.NASDAQ100,
-                status = QdiiQuotaStatus.LIMITED,
-                dailyLimitMinor = 1_000_00L,
-                currency = "CNY",
-                ytdReturnBps = 2195,
-                oneYearReturnBps = 2610,
-                limitChangedNoticeZh = "单日单账户限额 1,000 元",
-                limitChangedNoticeEn = "Daily cap CNY 1,000 per account",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "050025",
-                fundName = "博时标普500ETF联接(QDII)A",
-                fundNameEn = "Bosera S&P 500 ETF Feeder (QDII) A",
-                category = QdiiCategory.SP500,
-                status = QdiiQuotaStatus.LIMITED,
-                dailyLimitMinor = 1_000_00L,
-                currency = "CNY",
-                ytdReturnBps = 1860,
-                oneYearReturnBps = 2150,
-                limitChangedNoticeZh = "单日单账户限额 1,000 元",
-                limitChangedNoticeEn = "Daily cap CNY 1,000 per account",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "019304",
-                fundName = "摩根标普500指数(QDII)A",
-                fundNameEn = "JPMorgan S&P 500 Index (QDII) A",
-                category = QdiiCategory.SP500,
-                status = QdiiQuotaStatus.OPEN,
-                dailyLimitMinor = null,
-                currency = "CNY",
-                ytdReturnBps = 1830,
-                oneYearReturnBps = 2110,
-                limitChangedNoticeZh = "当前开放正常申购（无单日大额限制）",
-                limitChangedNoticeEn = "Open for normal subscription without daily cap",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "017091",
-                fundName = "景顺长城纳斯达克科技ETF联接(QDII)A",
-                fundNameEn = "Invesco Great Wall Nasdaq Tech Feeder (QDII) A",
-                category = QdiiCategory.TECH,
-                status = QdiiQuotaStatus.SUSPENDED,
-                dailyLimitMinor = 0L,
-                currency = "CNY",
-                ytdReturnBps = 3120,
-                oneYearReturnBps = 3650,
-                limitChangedNoticeZh = "因 QDII 额度紧张暂停申购，场内溢价需注意风险",
-                limitChangedNoticeEn = "Subscription suspended due to QDII quota; watch ETF premium risk",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "161128",
-                fundName = "易方达标普信息科技指数(QDII-LOF)A",
-                fundNameEn = "E Fund S&P Info Tech Index (QDII-LOF) A",
-                category = QdiiCategory.TECH,
-                status = QdiiQuotaStatus.LIMITED,
-                dailyLimitMinor = 200_00L,
-                currency = "CNY",
-                ytdReturnBps = 2640,
-                oneYearReturnBps = 3090,
-                limitChangedNoticeZh = "单日单账户限额 200 元",
-                limitChangedNoticeEn = "Daily cap CNY 200 per account",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "016452",
-                fundName = "南方全球精选配置股票(QDII)",
-                fundNameEn = "China Southern Global Select Equity (QDII)",
-                category = QdiiCategory.GLOBAL,
-                status = QdiiQuotaStatus.LIMITED,
-                dailyLimitMinor = 10_000_00L,
-                currency = "CNY",
-                ytdReturnBps = 1480,
-                oneYearReturnBps = 1720,
-                limitChangedNoticeZh = "单日单账户限额 10,000 元",
-                limitChangedNoticeEn = "Daily cap CNY 10,000 per account",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "012348",
-                fundName = "天弘恒生科技指数(QDII)A",
-                fundNameEn = "TianHong Hang Seng Tech Index (QDII) A",
-                category = QdiiCategory.TECH,
-                status = QdiiQuotaStatus.OPEN,
-                dailyLimitMinor = null,
-                currency = "CNY",
-                ytdReturnBps = 1620,
-                oneYearReturnBps = 1940,
-                limitChangedNoticeZh = "港股通 / QDII 双通道，当前开放申购",
-                limitChangedNoticeEn = "Open for subscription",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
-            QdiiQuotaItem(
-                fundCode = "161116",
-                fundName = "易方达黄金主题(QDII-LOF)A",
-                fundNameEn = "E Fund Gold Theme (QDII-LOF) A",
-                category = QdiiCategory.GOLD,
-                status = QdiiQuotaStatus.LIMITED,
-                dailyLimitMinor = 5_000_00L,
-                currency = "CNY",
-                ytdReturnBps = 2410,
-                oneYearReturnBps = 2780,
-                limitChangedNoticeZh = "单日单账户限额 5,000 元",
-                limitChangedNoticeEn = "Daily cap CNY 5,000 per account",
-                updatedDate = "2026-12-16",
-                isLive = false,
-            ),
+            // --- NASDAQ100 (20) ---
+            qdii("016532", "嘉实纳斯达克100ETF联接(QDII)A", "Harvest Nasdaq-100 ETF Feeder (QDII) A", "嘉实基金", "Harvest Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2240, 2680, "NDX", "单日单账户限额 500 元（外汇额度动态调整）", "Daily cap CNY 500 per account (QDII quota)"),
+            qdii("016533", "嘉实纳斯达克100ETF联接(QDII)C", "Harvest Nasdaq-100 ETF Feeder (QDII) C", "嘉实基金", "Harvest Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2215, 2650, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("270042", "广发纳斯达克100ETF联接(QDII)A", "GF Nasdaq-100 ETF Feeder (QDII) A", "广发基金", "GF Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 100_00L, 2210, 2640, "NDX", "单日单账户限额 100 元，赎回正常", "Daily cap CNY 100 per account; redemptions open"),
+            qdii("006479", "广发纳斯达克100ETF联接(QDII)C", "GF Nasdaq-100 ETF Feeder (QDII) C", "广发基金", "GF Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 100_00L, 2185, 2610, "NDX", "单日单账户限额 100 元", "Daily cap CNY 100 per account"),
+            qdii("040046", "华安纳斯达克100ETF联接(QDII)A", "HuaAn Nasdaq-100 ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2195, 2610, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("014978", "华安纳斯达克100ETF联接(QDII)C", "HuaAn Nasdaq-100 ETF Feeder (QDII) C", "华安基金", "HuaAn Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2170, 2585, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("160213", "国泰纳斯达克100指数(QDII)", "Guotai Nasdaq-100 Index (QDII)", "国泰基金", "Guotai Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 300_00L, 2230, 2665, "NDX", "单日单账户限额 300 元", "Daily cap CNY 300 per account"),
+            qdii("019547", "招商纳斯达克100ETF联接(QDII)A", "China Merchants Nasdaq-100 Feeder (QDII) A", "招商基金", "China Merchants Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2205, 2630, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("019548", "招商纳斯达克100ETF联接(QDII)C", "China Merchants Nasdaq-100 Feeder (QDII) C", "招商基金", "China Merchants Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2180, 2600, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("017436", "华宝纳斯达克精选股票(QDII)A", "Hwabao Nasdaq Select Equity (QDII) A", "华宝基金", "Hwabao WP Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 2_000_00L, 2680, 3190, "NDX", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
+            qdii("017437", "华宝纳斯达克精选股票(QDII)C", "Hwabao Nasdaq Select Equity (QDII) C", "华宝基金", "Hwabao WP Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 2_000_00L, 2645, 3150, "NDX", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
+            qdii("019172", "摩根纳斯达克100指数(QDII)A", "JPMorgan Nasdaq-100 Index (QDII) A", "摩根资产管理", "JPMorgan AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.OPEN, null, 2190, 2605, "NDX", "当前开放正常申购", "Open for normal subscription"),
+            qdii("019173", "摩根纳斯达克100指数(QDII)C", "JPMorgan Nasdaq-100 Index (QDII) C", "摩根资产管理", "JPMorgan AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.OPEN, null, 2165, 2575, "NDX", "当前开放正常申购", "Open for normal subscription"),
+            qdii("016055", "博时纳斯达克100ETF联接(QDII)A", "Bosera Nasdaq-100 ETF Feeder (QDII) A", "博时基金", "Bosera Funds", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2200, 2625, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("016056", "博时纳斯达克100ETF联接(QDII)C", "Bosera Nasdaq-100 ETF Feeder (QDII) C", "博时基金", "Bosera Funds", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2175, 2595, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("015299", "华夏纳斯达克100ETF联接(QDII)A", "ChinaAMC Nasdaq-100 ETF Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2225, 2655, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("015300", "华夏纳斯达克100ETF联接(QDII)C", "ChinaAMC Nasdaq-100 ETF Feeder (QDII) C", "华夏基金", "ChinaAMC", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2195, 2620, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("016453", "南方纳斯达克100指数(QDII)A", "China Southern Nasdaq-100 Index (QDII) A", "南方基金", "China Southern AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2188, 2608, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("018043", "天弘纳斯达克100指数(QDII)A", "TianHong Nasdaq-100 Index (QDII) A", "天弘基金", "TianHong AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2178, 2598, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("018044", "天弘纳斯达克100指数(QDII)C", "TianHong Nasdaq-100 Index (QDII) C", "天弘基金", "TianHong AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2152, 2568, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+
+            // --- SP500 (10) ---
+            qdii("050025", "博时标普500ETF联接(QDII)A", "Bosera S&P 500 ETF Feeder (QDII) A", "博时基金", "Bosera Funds", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1860, 2150, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("006075", "博时标普500ETF联接(QDII)C", "Bosera S&P 500 ETF Feeder (QDII) C", "博时基金", "Bosera Funds", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1835, 2120, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("019304", "摩根标普500指数(QDII)A", "JPMorgan S&P 500 Index (QDII) A", "摩根资产管理", "JPMorgan AM", QdiiCategory.SP500, QdiiQuotaStatus.OPEN, null, 1830, 2110, "SPX", "当前开放正常申购（无单日大额限制）", "Open for normal subscription without daily cap"),
+            qdii("019305", "摩根标普500指数(QDII)C", "JPMorgan S&P 500 Index (QDII) C", "摩根资产管理", "JPMorgan AM", QdiiCategory.SP500, QdiiQuotaStatus.OPEN, null, 1805, 2085, "SPX", "当前开放正常申购", "Open for normal subscription"),
+            qdii("017641", "摩根标普500指数(QDII)美元现汇", "JPMorgan S&P 500 Index (QDII) USD", "摩根资产管理", "JPMorgan AM", QdiiCategory.SP500, QdiiQuotaStatus.OPEN, null, 1790, 2060, "SPX", "美元份额开放申购", "USD share class open", currency = "USD"),
+            qdii("096001", "大成标普500等权重指数(QDII)A", "Dacheng S&P 500 Equal Weight (QDII) A", "大成基金", "Dacheng Fund", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 2_000_00L, 1420, 1680, "SPX", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
+            qdii("018064", "华夏标普500ETF联接(QDII)A", "ChinaAMC S&P 500 ETF Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1848, 2135, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("018065", "华夏标普500ETF联接(QDII)C", "ChinaAMC S&P 500 ETF Feeder (QDII) C", "华夏基金", "ChinaAMC", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1822, 2105, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("007721", "天弘标普500发起(QDII-FOF)A", "TianHong S&P 500 (QDII-FOF) A", "天弘基金", "TianHong AM", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 500_00L, 1815, 2095, "SPX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("017028", "南方标普500ETF联接(QDII)A", "China Southern S&P 500 Feeder (QDII) A", "南方基金", "China Southern AM", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1842, 2128, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+
+            // --- TECH (12) ---
+            qdii("017091", "景顺长城纳斯达克科技ETF联接(QDII)A", "Invesco Great Wall Nasdaq Tech Feeder (QDII) A", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, QdiiQuotaStatus.SUSPENDED, 0L, 3120, 3650, "NDX", "因 QDII 额度紧张暂停申购，场内溢价需注意风险", "Subscription suspended due to QDII quota; watch ETF premium risk"),
+            qdii("017093", "景顺长城纳斯达克科技ETF联接(QDII)C", "Invesco Great Wall Nasdaq Tech Feeder (QDII) C", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, QdiiQuotaStatus.SUSPENDED, 0L, 3085, 3610, "NDX", "暂停申购，赎回正常", "Subscriptions paused; redemptions open"),
+            qdii("019118", "景顺长城纳斯达克科技ETF联接(QDII)E", "Invesco Great Wall Nasdaq Tech Feeder (QDII) E", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, QdiiQuotaStatus.SUSPENDED, 0L, 3095, 3620, "NDX", "暂停申购，赎回正常", "Subscriptions paused; redemptions open"),
+            qdii("161128", "易方达标普信息科技指数(QDII-LOF)A", "E Fund S&P Info Tech Index (QDII-LOF) A", "易方达基金", "E Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 200_00L, 2640, 3090, "NDX", "单日单账户限额 200 元", "Daily cap CNY 200 per account"),
+            qdii("012868", "易方达标普信息科技指数(QDII-LOF)C", "E Fund S&P Info Tech Index (QDII-LOF) C", "易方达基金", "E Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 200_00L, 2610, 3055, "NDX", "单日单账户限额 200 元", "Daily cap CNY 200 per account"),
+            qdii("012348", "天弘恒生科技指数(QDII)A", "TianHong Hang Seng Tech Index (QDII) A", "天弘基金", "TianHong AM", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1620, 1940, "HSTECH", "港股通 / QDII 双通道，当前开放申购", "Open for subscription"),
+            qdii("012349", "天弘恒生科技指数(QDII)C", "TianHong Hang Seng Tech Index (QDII) C", "天弘基金", "TianHong AM", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1595, 1910, "HSTECH", "开放正常申购", "Open for subscription"),
+            qdii("013402", "华夏恒生科技ETF联接(QDII)A", "ChinaAMC Hang Seng Tech Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1635, 1960, "HSTECH", "开放正常申购", "Open for subscription"),
+            qdii("018463", "南方恒生科技ETF联接(QDII)A", "China Southern Hang Seng Tech Feeder A", "南方基金", "China Southern AM", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1610, 1930, "HSTECH", "开放正常申购", "Open for subscription"),
+            qdii("006327", "易方达中证海外互联ETF联接(QDII)A", "E Fund China Overseas Internet Feeder A", "易方达基金", "E Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 5_000_00L, 1490, 1780, "HSTECH", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
+            qdii("016495", "建信新兴市场优选混合(QDII)A", "CCB Principal Emerging Markets Select A", "建信基金", "CCB Principal", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 1_000_00L, 2140, 2490, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("017630", "广发全球精选股票(QDII)A", "GF Global Select Equity (QDII) A", "广发基金", "GF Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 1_000_00L, 2410, 2860, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+
+            // --- GLOBAL (8) ---
+            qdii("016452", "南方全球精选配置股票(QDII)", "China Southern Global Select Equity (QDII)", "南方基金", "China Southern AM", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 10_000_00L, 1480, 1720, "SPX", "单日单账户限额 10,000 元", "Daily cap CNY 10,000 per account"),
+            qdii("000043", "嘉实美国成长股票(QDII)", "Harvest US Growth Equity (QDII)", "嘉实基金", "Harvest Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 1_000_00L, 2080, 2440, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            qdii("000044", "嘉实美国成长股票(QDII)美元现汇", "Harvest US Growth Equity (QDII) USD", "嘉实基金", "Harvest Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 200_00L, 2040, 2390, "SPX", "美元份额单日限额 $200", "USD share daily cap $200", currency = "USD"),
+            qdii("019448", "摩根日本精选股票(QDII)A", "JPMorgan Japan Select Equity (QDII) A", "摩根资产管理", "JPMorgan AM", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 5_000_00L, 1380, 1650, "N225", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
+            qdii("007280", "华夏野村日经225ETF联接(QDII)A", "ChinaAMC Nomura Nikkei 225 Feeder A", "华夏基金", "ChinaAMC", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 2_000_00L, 1410, 1690, "N225", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
+            qdii("016667", "华安法国CAC40ETF联接(QDII)A", "HuaAn France CAC40 ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.OPEN, null, 820, 1050, "SPX", "当前开放正常申购", "Open for normal subscription"),
+            qdii("000614", "华安德国(DAX)ETF联接(QDII)A", "HuaAn Germany DAX ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 5_000_00L, 1290, 1540, "SPX", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
+            qdii("164824", "工银印度基金(QDII-LOF)A", "ICBC CS India Equity (QDII-LOF) A", "工银瑞信基金", "ICBC Credit Suisse", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 1_000_00L, 1180, 1460, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+
+            // --- GOLD (2) ---
+            qdii("161116", "易方达黄金主题(QDII-LOF)A", "E Fund Gold Theme (QDII-LOF) A", "易方达基金", "E Fund", QdiiCategory.GOLD, QdiiQuotaStatus.LIMITED, 5_000_00L, 2410, 2780, "GLD", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
+            qdii("160719", "嘉实黄金(QDII-FOF-LOF)", "Harvest Gold (QDII-FOF-LOF)", "嘉实基金", "Harvest Fund", QdiiCategory.GOLD, QdiiQuotaStatus.LIMITED, 3_000_00L, 2360, 2720, "GLD", "单日单账户限额 3,000 元", "Daily cap CNY 3,000 per account"),
+        )
+
+        private fun qdii(
+            code: String,
+            nameZh: String,
+            nameEn: String,
+            companyZh: String,
+            companyEn: String,
+            category: QdiiCategory,
+            status: QdiiQuotaStatus,
+            dailyLimitMinor: Long?,
+            ytdBps: Int,
+            oneYearBps: Int,
+            proxySymbol: String,
+            noticeZh: String,
+            noticeEn: String,
+            currency: String = "CNY",
+        ): QdiiQuotaItem = QdiiQuotaItem(
+            fundCode = code,
+            fundName = nameZh,
+            fundNameEn = nameEn,
+            fundCompanyZh = companyZh,
+            fundCompanyEn = companyEn,
+            category = category,
+            status = status,
+            dailyLimitMinor = dailyLimitMinor,
+            currency = currency,
+            ytdReturnBps = ytdBps,
+            oneYearReturnBps = oneYearBps,
+            limitChangedNoticeZh = noticeZh,
+            limitChangedNoticeEn = noticeEn,
+            updatedDate = "2026-12-16",
+            isLive = false,
+            proxySymbol = proxySymbol,
+        )
+
+        /** Representative flagship QDII codes across all 5 categories probed concurrently for live quota updates. */
+        val DEFAULT_LIVE_PROBE_CODES: Set<String> = setOf(
+            "016532", "270042", "040046", "050025", "019304",
+            "017091", "161128", "012348", "016452", "161116",
+            "019172", "017436",
+        )
+
+        /** 24 representative hot QDII funds for the expandable multi-session estimate leaderboard (G2). */
+        val HOT_QDII_ESTIMATE_CODES: List<String> = listOf(
+            "016532", "270042", "040046", "160213", "019547", "017436", "019172", "016055",
+            "015299", "018043", "050025", "019304", "018064", "007721", "017028", "017091",
+            "161128", "012348", "013402", "006327", "016452", "000043", "007280", "161116",
         )
 
         /**

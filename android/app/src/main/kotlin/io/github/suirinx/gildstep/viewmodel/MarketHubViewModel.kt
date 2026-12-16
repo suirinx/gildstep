@@ -2,38 +2,63 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.domain.analytics.CongressTradeDisclosure
+import io.github.suirinx.gildstep.domain.analytics.CustomMultiFundOverlapResult
+import io.github.suirinx.gildstep.domain.analytics.DcaBacktestEngine
+import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
+import io.github.suirinx.gildstep.domain.analytics.DcaBacktestInput
+import io.github.suirinx.gildstep.domain.analytics.DcaBacktestResult
 import io.github.suirinx.gildstep.domain.analytics.DirectHoldingInput
+import io.github.suirinx.gildstep.domain.analytics.DisclosedStockPosition
 import io.github.suirinx.gildstep.domain.analytics.EstimateDeviationRecord
 import io.github.suirinx.gildstep.domain.analytics.EstimateDeviationStats
 import io.github.suirinx.gildstep.domain.analytics.EstimateVsOfficialTracker
+import io.github.suirinx.gildstep.domain.analytics.FearGreedSnapshot
 import io.github.suirinx.gildstep.domain.analytics.FundDisclosureProfile
 import io.github.suirinx.gildstep.domain.analytics.FundHoldingSet
 import io.github.suirinx.gildstep.domain.analytics.FundLookthroughAndOverlapEngine
 import io.github.suirinx.gildstep.domain.analytics.HeatmapTile
+import io.github.suirinx.gildstep.domain.analytics.HotConceptThemePerformance
+import io.github.suirinx.gildstep.domain.analytics.InsiderForm4Disclosure
 import io.github.suirinx.gildstep.domain.analytics.Institutional13FEntry
+import io.github.suirinx.gildstep.domain.analytics.Institutional13FPosition
 import io.github.suirinx.gildstep.domain.analytics.MajorIndexSnapshot
+import io.github.suirinx.gildstep.domain.analytics.ManualFundDisclosureOverride
 import io.github.suirinx.gildstep.domain.analytics.MarketHubAnalytics
 import io.github.suirinx.gildstep.domain.analytics.MarketHolidayStatus
+import io.github.suirinx.gildstep.domain.analytics.MarketRadarAnalytics
 import io.github.suirinx.gildstep.domain.analytics.MatchedCalendarEvent
+import io.github.suirinx.gildstep.domain.analytics.MonthlyReturnsMatrix
+import io.github.suirinx.gildstep.domain.analytics.OfficialNavStatus
 import io.github.suirinx.gildstep.domain.analytics.OverlapMatrixResult
 import io.github.suirinx.gildstep.domain.analytics.PublicDisclosureEntry
 import io.github.suirinx.gildstep.domain.analytics.QdiiEstimateInput
+import io.github.suirinx.gildstep.domain.analytics.QdiiHoldingMeta
+import io.github.suirinx.gildstep.domain.analytics.QdiiPortfolioEstimateSummary
 import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
 import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimator
 import io.github.suirinx.gildstep.domain.analytics.RecursiveLookthroughResult
+import io.github.suirinx.gildstep.domain.analytics.UsHeatmapCategory
+import io.github.suirinx.gildstep.domain.analytics.UsHeatmapQuoteTile
+import io.github.suirinx.gildstep.domain.analytics.UsHeatmapSessionMode
+import io.github.suirinx.gildstep.domain.analytics.UsIndexFutureQuote
 import io.github.suirinx.gildstep.domain.analytics.WeightedHoldingQuoteInput
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
+import io.github.suirinx.gildstep.domain.money.MoneyMath
+import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
 import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.market.QdiiCategory
+import io.github.suirinx.gildstep.market.QdiiQuotaAndDisclosureFetcher
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
 import io.github.suirinx.gildstep.market.SymbolSearchResult
 import io.github.suirinx.gildstep.market.TranslatedNewsflashItem
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.PortfolioScope
+import io.github.suirinx.gildstep.ui.components.DcaPresetTarget
 import java.time.Instant
 import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
@@ -57,6 +82,19 @@ enum class MarketHubSection {
     FUND_OVERLAP_AND_DISCOVERY,
     DISCLOSURES_13F,
     CALENDAR,
+    DCA_BACKTEST,
+}
+
+enum class DisclosureSubTab {
+    INSTITUTIONAL_13F,
+    CONGRESS,
+    INSIDER_FORM4,
+}
+
+enum class CalendarCategoryFilter {
+    ALL,
+    MACRO_EVENTS,
+    EARNINGS,
 }
 
 data class MarketChartQuickTarget(
@@ -135,6 +173,44 @@ data class MarketHubUiState(
     val chartSearchResults: List<SymbolSearchResult> = emptyList(),
     val isSearchingChartSymbols: Boolean = false,
     val quickChartTargets: List<MarketChartQuickTarget> = DEFAULT_CHART_TARGETS,
+    // Round 4 G1/G3/G4/G5: US Futures Reference, Fear & Greed, 80+ US Heatmap, 10 Hot Concepts, Monthly Matrix
+    val usIndexFutures: List<UsIndexFutureQuote> = emptyList(),
+    val fearGreed: FearGreedSnapshot? = null,
+    val usHeatmapTiles: List<UsHeatmapQuoteTile> = emptyList(),
+    val selectedUsHeatmapCategory: UsHeatmapCategory? = null,
+    val usHeatmapSessionMode: UsHeatmapSessionMode = UsHeatmapSessionMode.CURRENT,
+    val hotConceptThemes: List<HotConceptThemePerformance> = emptyList(),
+    val selectedMonthlyMatrixSymbol: String = "NDX",
+    val monthlyReturnsMatrixBySymbol: Map<String, MonthlyReturnsMatrix> = emptyMap(),
+    // Round 4 G2: QDII 3-State Portfolio Summary + Bias Calibration + 24 Hot QDII Leaderboard
+    val qdiiPortfolioSummary: QdiiPortfolioEstimateSummary? = null,
+    val qdiiBiasCalibrationEnabled: Boolean = false,
+    val hotQdiiEstimates: List<QdiiReferenceEstimate> = emptyList(),
+    // Round 4 G8: Custom Multi-Fund Overlap Selector & Manual Disclosure Calibration
+    val selectedOverlapFundCodes: Set<String> = setOf("016532", "513100"),
+    val customOverlapResult: CustomMultiFundOverlapResult? = null,
+    val manualFundOverrides: Map<String, ManualFundDisclosureOverride> = emptyMap(),
+    // Round 4 G6: Unified 13F, Congress & Form 4 Disclosures + Relevance Filter
+    val activeDisclosureSubTab: DisclosureSubTab = DisclosureSubTab.INSTITUTIONAL_13F,
+    val onlyRelevantDisclosures: Boolean = false,
+    val institutional13FPositions: List<Institutional13FPosition> = emptyList(),
+    val congressTrades: List<CongressTradeDisclosure> = emptyList(),
+    val insiderForm4Disclosures: List<InsiderForm4Disclosure> = emptyList(),
+    val portfolioRelevantSymbols: Set<String> = emptySet(),
+    // Round 4 G9: Calendar Filters + Native DCA Backtest Workbench
+    val calendarCategoryFilter: CalendarCategoryFilter = CalendarCategoryFilter.ALL,
+    val calendarOnlyTodayOrUpcoming: Boolean = false,
+    val dcaSymbol: String = "QQQ",
+    val dcaMarket: String = "US",
+    val dcaCurrency: String = "USD",
+    val dcaInitialLumpSumText: String = "0",
+    val dcaPeriodicAmountText: String = "1000",
+    val dcaFrequency: DcaBacktestFrequency = DcaBacktestFrequency.MONTHLY,
+    val dcaWindowYears: Int = 3,
+    val dcaResult: DcaBacktestResult? = null,
+    val dcaSourceLabelZh: String = "",
+    val dcaSourceLabelEn: String = "",
+    val isRunningDcaBacktest: Boolean = false,
 ) {
     companion object {
         val DEFAULT_CHART_TARGETS: List<MarketChartQuickTarget> = listOf(
@@ -170,6 +246,8 @@ class MarketHubViewModel(
     private val trigger = MutableStateFlow(0L)
     private val chartSearchFlow = MutableStateFlow("")
     private val chartLoadSeq = AtomicLong(0L)
+    private val dcaRunSeq = AtomicLong(0L)
+    private var lastQdiiHoldingMeta: List<QdiiHoldingMeta> = emptyList()
 
     init {
         viewModelScope.launch {
@@ -200,6 +278,214 @@ class MarketHubViewModel(
             !_uiState.value.isLoadingChart
         ) {
             loadChart()
+        }
+        if (section == MarketHubSection.DCA_BACKTEST &&
+            _uiState.value.dcaResult == null &&
+            !_uiState.value.isRunningDcaBacktest
+        ) {
+            runDcaBacktest()
+        }
+    }
+
+    // Round 4 G3/G4: US Heatmap category/session & Monthly Returns Matrix symbol
+    fun setUsHeatmapCategory(category: UsHeatmapCategory?) {
+        _uiState.update { it.copy(selectedUsHeatmapCategory = category) }
+    }
+
+    fun setUsHeatmapSessionMode(mode: UsHeatmapSessionMode) {
+        if (_uiState.value.usHeatmapSessionMode == mode) return
+        _uiState.update { it.copy(usHeatmapSessionMode = mode) }
+        viewModelScope.launch {
+            val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
+            val tiles = runCatching {
+                container.marketRadarService.fetchUsHeatmapTiles(allowOnline = allowOnline, sessionMode = mode)
+            }.getOrDefault(MarketRadarAnalytics.buildUsHeatmapTiles(sessionMode = mode))
+            val concepts = MarketRadarAnalytics.computeConceptThemePerformance(heatmapTiles = tiles)
+            _uiState.update { it.copy(usHeatmapTiles = tiles, hotConceptThemes = concepts) }
+        }
+    }
+
+    fun selectMonthlyMatrixSymbol(symbol: String) {
+        val norm = symbol.trim().uppercase()
+        _uiState.update { it.copy(selectedMonthlyMatrixSymbol = norm) }
+    }
+
+    // Round 4 G2: Historical Bias Calibration toggle (strictly isolated reference estimate!)
+    fun toggleQdiiBiasCalibration() {
+        _uiState.update { cur ->
+            val nextEnabled = !cur.qdiiBiasCalibrationEnabled
+            val updatedSummary = MarketRadarAnalytics.computeQdiiPortfolioEstimateSummary(
+                estimates = cur.qdiiEstimates,
+                holdingsMeta = lastQdiiHoldingMeta,
+                baseCurrency = cur.baseCurrency,
+                deviationStats = cur.qdiiDeviationStats,
+                applyBiasCalibration = nextEnabled,
+            )
+            cur.copy(
+                qdiiBiasCalibrationEnabled = nextEnabled,
+                qdiiPortfolioSummary = updatedSummary,
+            )
+        }
+    }
+
+    // Round 4 G8: Custom Multi-Fund Overlap Selector & Manual Disclosure Calibration
+    fun toggleOverlapFundSelection(fundCode: String) {
+        val clean = FundLookthroughAndOverlapEngine.normalizeSymbolKey(fundCode, "CN_OTC_FUND")
+        val isZh = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN
+        _uiState.update { cur ->
+            val nextSet = if (clean in cur.selectedOverlapFundCodes) {
+                if (cur.selectedOverlapFundCodes.size <= 2) cur.selectedOverlapFundCodes else cur.selectedOverlapFundCodes - clean
+            } else {
+                (cur.selectedOverlapFundCodes + clean).take(5).toSet()
+            }
+            val customOverlap = MarketRadarAnalytics.computeCustomFundsOverlap(
+                selectedFundCodes = nextSet.toList(),
+                allDisclosures = cur.fundDisclosures,
+                isZh = isZh,
+            )
+            cur.copy(
+                selectedOverlapFundCodes = nextSet,
+                customOverlapResult = customOverlap,
+            )
+        }
+    }
+
+    fun saveManualFundDisclosure(
+        fundCode: String,
+        fundName: String,
+        reportPeriod: String,
+        positions: List<DisclosedStockPosition>,
+    ) {
+        if (positions.isEmpty()) return
+        val override = ManualFundDisclosureOverride(
+            fundCode = fundCode.trim().padStart(6, '0'),
+            fundName = fundName.trim().ifBlank { "Fund $fundCode" },
+            reportPeriod = reportPeriod.trim().ifBlank { "2026Q4" },
+            updatedAtIso = LocalDate.now().toString(),
+            positions = positions,
+            isUserCalibrated = true,
+        )
+        viewModelScope.launch {
+            val updatedOverrides = withContext(Dispatchers.IO) {
+                container.marketRadarService.saveManualFundDisclosure(override)
+            }
+            _uiState.update { it.copy(manualFundOverrides = updatedOverrides) }
+            trigger.value += 1L
+        }
+    }
+
+    // Round 4 G6: Unified 13F / Congress / Form 4 Disclosure tabs & Relevance toggle
+    fun selectDisclosureSubTab(tab: DisclosureSubTab) {
+        _uiState.update { it.copy(activeDisclosureSubTab = tab) }
+    }
+
+    fun toggleOnlyRelevantDisclosures() {
+        _uiState.update { it.copy(onlyRelevantDisclosures = !it.onlyRelevantDisclosures) }
+    }
+
+    // Round 4 G9: Calendar category & Today jump filter
+    fun setCalendarCategoryFilter(filter: CalendarCategoryFilter) {
+        _uiState.update { it.copy(calendarCategoryFilter = filter) }
+    }
+
+    fun toggleCalendarOnlyTodayOrUpcoming() {
+        _uiState.update { it.copy(calendarOnlyTodayOrUpcoming = !it.calendarOnlyTodayOrUpcoming) }
+    }
+
+    // Round 4 G9: Native DCA Backtest Workbench actions
+    fun selectDcaPreset(preset: DcaPresetTarget) {
+        _uiState.update {
+            it.copy(
+                dcaSymbol = preset.symbol,
+                dcaMarket = preset.market,
+                dcaCurrency = preset.currency,
+            )
+        }
+        runDcaBacktest()
+    }
+
+    fun updateDcaSymbol(symbol: String) {
+        val cleaned = symbol.trim().uppercase()
+        val inferredMarket = when {
+            cleaned.length == 6 && cleaned.all { it.isDigit() } && cleaned.startsWith("5") -> "CN_ETF"
+            cleaned.length == 6 && cleaned.all { it.isDigit() } -> "CN_A"
+            cleaned.length == 5 && cleaned.all { it.isDigit() } -> "HK"
+            else -> "US"
+        }
+        val inferredCurrency = when (inferredMarket) {
+            "CN_A", "CN_ETF" -> "CNY"
+            "HK" -> "HKD"
+            else -> "USD"
+        }
+        _uiState.update {
+            it.copy(
+                dcaSymbol = cleaned,
+                dcaMarket = inferredMarket,
+                dcaCurrency = inferredCurrency,
+            )
+        }
+    }
+
+    fun updateDcaInitialLumpSum(text: String) {
+        _uiState.update { it.copy(dcaInitialLumpSumText = text) }
+    }
+
+    fun updateDcaPeriodicAmount(text: String) {
+        _uiState.update { it.copy(dcaPeriodicAmountText = text) }
+    }
+
+    fun updateDcaFrequency(frequency: DcaBacktestFrequency) {
+        _uiState.update { it.copy(dcaFrequency = frequency) }
+        runDcaBacktest()
+    }
+
+    fun updateDcaWindowYears(years: Int) {
+        _uiState.update { it.copy(dcaWindowYears = years.coerceIn(1, 10)) }
+        runDcaBacktest()
+    }
+
+    fun runDcaBacktest() {
+        val state = _uiState.value
+        val reqSeq = dcaRunSeq.incrementAndGet()
+        val currency = state.dcaCurrency.ifBlank { "USD" }
+        val initialMinor = (MoneyMath.parseMinorUnits(state.dcaInitialLumpSumText.ifBlank { "0" }, currency) as? MoneyParseResult.Ok)?.value ?: 0L
+        val periodicMinor = (MoneyMath.parseMinorUnits(state.dcaPeriodicAmountText.ifBlank { "1000" }, currency) as? MoneyParseResult.Ok)?.value
+            ?.takeIf { it > 0L } ?: (1_000L * MoneyMath.currencyMinorFactor(currency))
+
+        _uiState.update { it.copy(isRunningDcaBacktest = true) }
+        viewModelScope.launch {
+            val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
+            val series = withContext(Dispatchers.IO) {
+                container.marketRadarService.fetchDcaHistoricalSeries(
+                    symbol = state.dcaSymbol.ifBlank { "QQQ" },
+                    market = state.dcaMarket,
+                    years = state.dcaWindowYears,
+                    allowOnline = allowOnline,
+                )
+            }
+            val result = withContext(Dispatchers.Default) {
+                DcaBacktestEngine.runBacktest(
+                    DcaBacktestInput(
+                        initialLumpSumMinor = initialMinor,
+                        periodicAmountMinor = periodicMinor,
+                        frequency = state.dcaFrequency,
+                        windowYears = state.dcaWindowYears,
+                        priceSeries = series.points,
+                        currency = currency,
+                        baseCurrency = currency,
+                        isHistoricalSample = !series.isLive,
+                    ),
+                )
+            }
+            if (dcaRunSeq.get() != reqSeq) return@launch
+            _uiState.update {
+                it.copy(
+                    isRunningDcaBacktest = false,
+                    dcaResult = result,
+                    dcaSourceLabelZh = series.sourceLabelZh,
+                    dcaSourceLabelEn = series.sourceLabelEn,
+                )
+            }
         }
     }
 
@@ -456,14 +742,11 @@ class MarketHubViewModel(
                 instruments = instruments,
             )
 
-            // Fetch Major Indices, QDII Quotas, and Fund Disclosures (offline fallback if allowOnline == false)
+            // Fetch Major Indices, QDII Quotas (all 52 funds), and Fund Disclosures
             val indices = runCatching {
                 container.qdiiFetcher.fetchMajorIndexSnapshots(allowOnline = allowOnline, nowUtc = nowUtc)
             }.getOrDefault(emptyList())
             val statuses = MarketHubAnalytics.evaluateAllMarketStatuses(nowUtc)
-            val quotas = runCatching {
-                container.qdiiFetcher.fetchQdiiQuotaList(allowOnline = allowOnline)
-            }.getOrDefault(emptyList())
 
             // Identify held fund codes + default flagship comparison funds so Overlap Matrix is always useful
             val heldFunds = summary.holdings.filter {
@@ -473,12 +756,44 @@ class MarketHubViewModel(
                 FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol, it.market)
             }.toSet()
 
-            val targetDisclosureCodes = (heldFundCodes + listOf("016532", "513100", "513500", "050025")).take(6)
-            val disclosures = targetDisclosureCodes.map { code ->
+            val quotas = runCatching {
+                container.qdiiFetcher.fetchQdiiQuotaList(allowOnline = allowOnline, priorityFundCodes = heldFundCodes)
+            }.getOrDefault(emptyList())
+
+            // Round 4 G1/G3/G4/G5/G6/G8: Live Public Market Radar data (graceful offline fallback)
+            val usFutures = runCatching {
+                container.marketRadarService.fetchUsIndexFuturesReference(allowOnline = allowOnline)
+            }.getOrDefault(emptyList())
+            val fearGreedSnap = runCatching {
+                container.marketRadarService.fetchFearGreedSnapshot(allowOnline = allowOnline)
+            }.getOrNull()
+            val usHeatmap = runCatching {
+                container.marketRadarService.fetchUsHeatmapTiles(
+                    allowOnline = allowOnline,
+                    sessionMode = cur.usHeatmapSessionMode,
+                )
+            }.getOrDefault(MarketRadarAnalytics.buildUsHeatmapTiles(sessionMode = cur.usHeatmapSessionMode))
+            val conceptThemes = MarketRadarAnalytics.computeConceptThemePerformance(heatmapTiles = usHeatmap)
+            val ndxMatrix = runCatching {
+                container.marketRadarService.fetchMonthlyReturnsMatrix("NDX", "纳斯达克100", "Nasdaq-100", allowOnline)
+            }.getOrNull()
+            val spxMatrix = runCatching {
+                container.marketRadarService.fetchMonthlyReturnsMatrix("SPX", "标普500", "S&P 500", allowOnline)
+            }.getOrNull()
+            val matrixMap = buildMap {
+                ndxMatrix?.let { put("NDX", it) }
+                spxMatrix?.let { put("SPX", it) }
+            }
+            val disclosureBundle = container.marketRadarService.loadDisclosureBundle()
+            val manualOverrides = container.marketRadarService.loadManualFundDisclosures()
+
+            val targetDisclosureCodes = (heldFundCodes + listOf("016532", "513100", "513500", "050025", "017091", "012348")).take(8)
+            val baseDisclosures = targetDisclosureCodes.map { code ->
                 runCatching {
                     container.qdiiFetcher.fetchTopHoldingsDisclosure(code, allowOnline = allowOnline)
                 }.getOrNull()
             }.filterNotNull()
+            val disclosures = MarketRadarAnalytics.mergeManualFundDisclosures(baseDisclosures, manualOverrides)
 
             val isZhPrefs = prefs.locale == AppLocale.ZH_CN
             val disclosureProfiles = disclosures.map { d ->
@@ -637,6 +952,99 @@ class MarketHubViewModel(
             )
             val devStats = EstimateVsOfficialTracker.computeStats(sampleDeviations)
 
+            // Round 4 G2: QDII Portfolio 3-State Summary + 24 Hot QDII Multi-Session Estimates
+            val nqFutureBps = usFutures.firstOrNull { it.symbol == "NQ=F" }?.changeBps
+            val esFutureBps = usFutures.firstOrNull { it.symbol == "ES=F" }?.changeBps
+            val holdingMetas = heldFunds.take(6).map { h ->
+                val normCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)
+                val fxMicros = if (h.currency.equals(prefs.baseCurrency, ignoreCase = true)) {
+                    MoneyMath.FX_SCALE
+                } else {
+                    fx["${h.currency.uppercase()}/${prefs.baseCurrency.uppercase()}"]?.rateMicros ?: 7_250_000L
+                }
+                val isSp500 = normCode in setOf("050025", "513500", "019304", "017641", "018064")
+                QdiiHoldingMeta(
+                    fundCode = normCode,
+                    fundName = h.name,
+                    holdingQuantityScaled = h.quantityScaled,
+                    prevOfficialNavScaled = (h.marketPriceScaled ?: 1_500_000L).coerceAtLeast(1L),
+                    currency = h.currency,
+                    fxToBaseMicros = fxMicros,
+                    extendedOvernightChangeBps = if (isSp500) esFutureBps else nqFutureBps,
+                    officialNavStatus = OfficialNavStatus.PENDING,
+                )
+            }
+            lastQdiiHoldingMeta = holdingMetas
+            val qdiiPortfolioSummary = if (prefs.qdiiEstimateEnabled) {
+                MarketRadarAnalytics.computeQdiiPortfolioEstimateSummary(
+                    estimates = estimates,
+                    holdingsMeta = holdingMetas,
+                    baseCurrency = prefs.baseCurrency,
+                    deviationStats = devStats,
+                    applyBiasCalibration = cur.qdiiBiasCalibrationEnabled,
+                )
+            } else {
+                null
+            }
+            val quotaByCode = quotas.associateBy { it.fundCode }
+            val hotQdiiEstimates = if (prefs.qdiiEstimateEnabled) {
+                QdiiQuotaAndDisclosureFetcher.HOT_QDII_ESTIMATE_CODES.mapNotNull { code ->
+                    val qItem = quotaByCode[code] ?: return@mapNotNull null
+                    val proxyBps = when (qItem.proxySymbol.uppercase()) {
+                        "SPX" -> spxProxyBps
+                        "HSTECH" -> hstechProxyBps
+                        "N225" -> indices.firstOrNull { it.code == "N225" }?.changeBps ?: 55
+                        "GLD" -> 38
+                        else -> ndxProxyBps
+                    }
+                    val disc = disclosures.firstOrNull { it.fundCode == code }
+                    QdiiReferenceEstimator.estimate(
+                        QdiiEstimateInput(
+                            fundCode = code,
+                            fundName = qItem.displayName(isZhPrefs),
+                            prevOfficialNavScaled = 1_500_000L,
+                            disclosedHoldings = disc?.positions?.map { p ->
+                                WeightedHoldingQuoteInput(
+                                    symbol = p.symbol,
+                                    name = p.displayName(isZhPrefs),
+                                    weightBps = p.weightBps,
+                                    intradayChangeBps = p.liveChangeBps ?: proxyBps,
+                                )
+                            }.orEmpty(),
+                            proxyChangeBps = proxyBps,
+                            disclosureDate = disc?.disclosureDate ?: today,
+                            underlyingMarket = if (qItem.proxySymbol == "HSTECH") "HK" else "US",
+                            fxPair = if (qItem.currency == "CNY") "USD/CNY" else null,
+                            fxChangeBps = if (qItem.currency == "CNY") 12 else null,
+                            currency = qItem.currency,
+                            ytdReturnBpsOverride = qItem.ytdReturnBps,
+                        ),
+                        nowUtc = nowUtc,
+                    )
+                }
+            } else {
+                emptyList()
+            }
+
+            // Round 4 G8: Custom Multi-Fund Overlap computation
+            val effectiveSelectedOverlap = cur.selectedOverlapFundCodes
+                .filter { code -> disclosures.any { it.fundCode == code } }
+                .ifEmpty { disclosures.take(2).map { it.fundCode } }
+                .toSet()
+            val customOverlap = MarketRadarAnalytics.computeCustomFundsOverlap(
+                selectedFundCodes = effectiveSelectedOverlap.toList(),
+                allDisclosures = disclosures,
+                isZh = isZhPrefs,
+            )
+
+            // Round 4 G6: Portfolio-relevant symbol set (direct holdings + look-through fund holdings)
+            val relevantSymbols = buildSet {
+                summary.holdings.forEach { add(FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol, it.market)) }
+                disclosureProfiles.forEach { d ->
+                    d.holdings.forEach { h -> add(FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)) }
+                }
+            }
+
             val discovered = if (cur.discoveryCompanyQuery.isNotBlank()) {
                 container.symbolSearchService.findFundsHoldingSymbol(cur.discoveryCompanyQuery, assets)
             } else {
@@ -709,6 +1117,20 @@ class MarketHubViewModel(
                 realtimeTranslationEnabled = prefs.realtimeTranslationEnabled,
                 newsflashes = translatedNews,
                 quickChartTargets = mergedQuickTargets,
+                usIndexFutures = usFutures,
+                fearGreed = fearGreedSnap,
+                usHeatmapTiles = usHeatmap,
+                hotConceptThemes = conceptThemes,
+                monthlyReturnsMatrixBySymbol = matrixMap,
+                qdiiPortfolioSummary = qdiiPortfolioSummary,
+                hotQdiiEstimates = hotQdiiEstimates,
+                selectedOverlapFundCodes = effectiveSelectedOverlap,
+                customOverlapResult = customOverlap,
+                manualFundOverrides = manualOverrides,
+                institutional13FPositions = disclosureBundle.institutional13F,
+                congressTrades = disclosureBundle.congressTrades,
+                insiderForm4Disclosures = disclosureBundle.insiderForm4,
+                portfolioRelevantSymbols = relevantSymbols,
             )
         }
         _uiState.update { current ->
@@ -733,6 +1155,20 @@ class MarketHubViewModel(
                 realtimeTranslationEnabled = computed.realtimeTranslationEnabled,
                 newsflashes = computed.newsflashes,
                 quickChartTargets = computed.quickChartTargets,
+                usIndexFutures = computed.usIndexFutures,
+                fearGreed = computed.fearGreed,
+                usHeatmapTiles = computed.usHeatmapTiles,
+                hotConceptThemes = computed.hotConceptThemes,
+                monthlyReturnsMatrixBySymbol = computed.monthlyReturnsMatrixBySymbol,
+                qdiiPortfolioSummary = computed.qdiiPortfolioSummary,
+                hotQdiiEstimates = computed.hotQdiiEstimates,
+                selectedOverlapFundCodes = computed.selectedOverlapFundCodes,
+                customOverlapResult = computed.customOverlapResult,
+                manualFundOverrides = computed.manualFundOverrides,
+                institutional13FPositions = computed.institutional13FPositions,
+                congressTrades = computed.congressTrades,
+                insiderForm4Disclosures = computed.insiderForm4Disclosures,
+                portfolioRelevantSymbols = computed.portfolioRelevantSymbols,
             )
         }
     }

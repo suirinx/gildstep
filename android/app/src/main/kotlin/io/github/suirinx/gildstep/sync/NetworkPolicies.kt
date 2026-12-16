@@ -74,6 +74,7 @@ object NetworkPolicies {
         "open.er-api.com",
         "api.mymemory.translated.net",
         "translate.googleapis.com",
+        "production.dataviz.cnn.io",
     )
 
     fun assertOutboundUrl(

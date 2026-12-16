@@ -178,7 +178,7 @@ describe('Round 2 Stream 1: Scheme A Bilingual Purity & Authentic US Stock Namin
   })
 
   it('provides localized zh-CN and en fund names across Wave C QDII & Public Fund catalogs plus Beijing timestamp', () => {
-    expect(CURATED_QDII_QUOTA_CATALOG).toHaveLength(15)
+    expect(CURATED_QDII_QUOTA_CATALOG).toHaveLength(52)
     for (const item of CURATED_QDII_QUOTA_CATALOG) {
       expect(HAN_RE.test(item.fundNameZh), `${item.fundCode} missing zh name`).toBe(true)
       expect(HAN_RE.test(item.fundNameEn), `${item.fundCode} has Han in en name`).toBe(false)

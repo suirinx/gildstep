@@ -30,6 +30,8 @@ export interface FundDisclosureLite {
   holdings: ReadonlyArray<{ symbol: string; name?: string; weightBps: number }>
 }
 
+export type CalendarCategoryFilter = 'all' | 'macro' | 'earnings'
+
 export interface MarketCalendarRelatedPanelProps {
   events: readonly MarketCalendarEventItem[]
   directSymbols: readonly string[]
@@ -39,6 +41,7 @@ export interface MarketCalendarRelatedPanelProps {
     exportedEvents: readonly MarketCalendarEventItem[]
   ) => void
   initialRelatedOnly?: boolean
+  initialCategory?: CalendarCategoryFilter
 }
 
 function normalizeSymbol(symbol: string): string {
@@ -140,10 +143,14 @@ export function MarketCalendarRelatedPanel({
   directSymbols,
   fundDisclosures,
   onExportIcs,
-  initialRelatedOnly = false
+  initialRelatedOnly = false,
+  initialCategory = 'all'
 }: MarketCalendarRelatedPanelProps) {
   const { t } = useTranslation('v1')
   const [relatedOnly, setRelatedOnly] = useState(initialRelatedOnly)
+  const [categoryFilter, setCategoryFilter] = useState<CalendarCategoryFilter>(initialCategory)
+  const [todayOnly, setTodayOnly] = useState(false)
+  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
 
   const matchedEvents = useMemo(() => {
     const directSet = new Set(directSymbols.map(normalizeSymbol))
@@ -194,10 +201,21 @@ export function MarketCalendarRelatedPanel({
     [matchedEvents]
   )
 
-  const visibleEntries = useMemo(
-    () => (relatedOnly ? matchedEvents.filter((m) => m.isRelated) : matchedEvents),
-    [matchedEvents, relatedOnly]
-  )
+  const visibleEntries = useMemo(() => {
+    return matchedEvents.filter((m) => {
+      if (relatedOnly && !m.isRelated) return false
+      if (categoryFilter === 'macro' && m.event.kind !== 'macro' && m.event.kind !== 'holiday') {
+        return false
+      }
+      if (categoryFilter === 'earnings' && m.event.kind !== 'earnings') {
+        return false
+      }
+      if (todayOnly && m.event.date !== todayIso) {
+        return false
+      }
+      return true
+    })
+  }, [categoryFilter, matchedEvents, relatedOnly, todayIso, todayOnly])
 
   const kindLabel = (kind: MarketCalendarEventKind): string => {
     switch (kind) {
@@ -261,6 +279,39 @@ export function MarketCalendarRelatedPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="fv-segmented" role="tablist">
+            {(
+              [
+                { id: 'all' as const, label: t('v1:calendarR4.tabAll') },
+                { id: 'macro' as const, label: t('v1:calendarR4.tabMacro') },
+                { id: 'earnings' as const, label: t('v1:calendarR4.tabEarnings') }
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                data-testid={`calendar-category-${tab.id}`}
+                aria-selected={categoryFilter === tab.id}
+                data-active={categoryFilter === tab.id}
+                onClick={() => setCategoryFilter(tab.id)}
+                className="fv-segmented-btn"
+              >
+                <span>{tab.label}</span>
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            data-testid="calendar-today-btn"
+            aria-pressed={todayOnly}
+            onClick={() => setTodayOnly((prev) => !prev)}
+            className={`fv-btn !h-7 px-2.5 text-[12px] ${todayOnly ? 'fv-btn-primary' : ''}`}
+          >
+            <span>{t('v1:calendarR4.todayBtn')}</span>
+          </button>
+
           <button
             type="button"
             data-testid="calendar-related-toggle"
@@ -376,6 +427,15 @@ export function MarketCalendarRelatedPanel({
                           <Sparkles size={10} strokeWidth={1.9} />
                           <span>
                             {t('v1:wavec.calendar.chipDirect', { defaultValue: 'Direct' })}
+                          </span>
+                        </Badge>
+                      ) : null}
+                      {viaFunds.length > 0 ? (
+                        <Badge tone="warn">
+                          <span data-testid={`calendar-held-funds-count-${event.id}`}>
+                            {t('v1:calendarR4.heldFundsDisclosureBadge', {
+                              count: String(viaFunds.length)
+                            })}
                           </span>
                         </Badge>
                       ) : null}

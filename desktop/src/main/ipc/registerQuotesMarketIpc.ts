@@ -41,6 +41,7 @@ import {
   getFourBucketsSchema,
   getHeatmapAndRiskSchema,
   getHoldingContributionsSchema,
+  getMarketRadarSnapshotSchema,
   getRiskExposureSchema,
   getSankeyAndXraySchema,
   getShareCardPayloadSchema,
@@ -60,6 +61,7 @@ import {
   refreshIntelFeedsSchema,
   refreshWatchlistQuotesSchema,
   removeWatchlistItemSchema,
+  saveManualFundDisclosureSchema,
   setManualFxOverrideSchema,
   setManualQuoteOverrideSchema,
   simulateKolSchema,
@@ -89,6 +91,10 @@ import {
   resolveDefaultMarketCurrency,
   type PublicKlineInterval
 } from '../services/quotes/publicKlineService'
+import {
+  MarketRadarPublicService,
+  saveManualFundDisclosureToCache
+} from '../services/quotes/marketRadarPublicService'
 import type { IntelService } from '../services/intel/intelService'
 import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 import type { OcrService } from '../services/ocr/ocrService'
@@ -121,6 +127,7 @@ export interface RegisterQuotesMarketIpcDeps {
     symbol: string
     interval: BrokerPriceHistoryInterval
   }) => Promise<BrokerPriceHistoryResponse>
+  cacheDir?: string
 }
 
 /**
@@ -149,8 +156,14 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     locale,
     isTranslationNetworkAllowed,
     isProxyOutageBlocked,
-    brokerPriceHistoryFetcher
+    brokerPriceHistoryFetcher,
+    cacheDir
   } = deps
+
+  const marketRadarService = new MarketRadarPublicService({
+    sessionClient: quoteSessionClient,
+    nowProvider
+  })
 
   // -------------------------------------------------------------------------
   // Quotes & FX
@@ -1356,5 +1369,42 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         nowProvider
       }
     )
+  })
+
+  // -------------------------------------------------------------------------
+  // Round 4: Public Market Radar Snapshot (G1–G7) & Manual Fund Disclosure Calibration (G8)
+  // -------------------------------------------------------------------------
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_GET_RADAR_SNAPSHOT, { allowStaleContext: true }, async (payload) => {
+    const parsed = getMarketRadarSnapshotSchema.parse(payload) ?? {}
+    const reqLocale = parsed.locale ?? locale?.() ?? 'zh-CN'
+    if (isProxyOutageBlocked?.()) {
+      const offlineService = new MarketRadarPublicService({
+        sessionClient: {
+          fetch: async () => {
+            throw new Error('OFFLINE_PROXY_BLOCKED')
+          }
+        } as unknown as QuoteSessionClient,
+        nowProvider
+      })
+      return offlineService.getSnapshot({
+        sessionMode: parsed.sessionMode,
+        monthlyMatrixSymbol: parsed.monthlyMatrixSymbol,
+        forceRefresh: true,
+        locale: reqLocale
+      })
+    }
+    return marketRadarService.getSnapshot({
+      sessionMode: parsed.sessionMode,
+      monthlyMatrixSymbol: parsed.monthlyMatrixSymbol,
+      forceRefresh: parsed.forceRefresh,
+      locale: reqLocale
+    })
+  })
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_SAVE_MANUAL_FUND_DISCLOSURE, {}, (payload) => {
+    const parsed = saveManualFundDisclosureSchema.parse(payload)
+    const targetCacheDir = cacheDir ?? path.join(os.tmpdir(), 'gildstep-cache')
+    return saveManualFundDisclosureToCache(targetCacheDir, parsed, nowProvider().toISOString())
   })
 }

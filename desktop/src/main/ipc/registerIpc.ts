@@ -173,7 +173,9 @@ export const GILDSTEP_MARKET_CHANNELS = {
   BROKER_LIVE_SET_READ_ONLY_LOCK: 'brokerLive:setReadOnlyLock',
   BROKER_LIVE_GET_PRICE_HISTORY: 'brokerLive:getPriceHistory',
   MARKET_FETCH_SINGLE_QUOTE: 'gildstepMarket:fetchSingleQuote',
-  MARKET_FETCH_PUBLIC_KLINE: 'gildstepMarket:fetchPublicKline'
+  MARKET_FETCH_PUBLIC_KLINE: 'gildstepMarket:fetchPublicKline',
+  MARKET_GET_RADAR_SNAPSHOT: 'gildstepMarket:getMarketRadarSnapshot',
+  MARKET_SAVE_MANUAL_FUND_DISCLOSURE: 'gildstepMarket:saveManualFundDisclosure'
 } as const
 
 export interface IpcRegisterFn {
@@ -2143,7 +2145,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     locale,
     isTranslationNetworkAllowed: isRealtimeTranslationNetworkAllowed,
     isProxyOutageBlocked: () => proxyOutageBlocked,
-    brokerPriceHistoryFetcher: (input) => brokerLiveHubService.getPriceHistory(input)
+    brokerPriceHistoryFetcher: (input) => brokerLiveHubService.getPriceHistory(input),
+    cacheDir: storagePaths.cacheDir
   })
 
   // -------------------------------------------------------------------------

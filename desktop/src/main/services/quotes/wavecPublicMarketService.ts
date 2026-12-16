@@ -2,6 +2,7 @@
 // Outbound network requests NEVER include user ledger, account, or holding data.
 // Reference valuations are strictly isolated from official NAV/ledger/TWR/XIRR.
 
+import { EXPANDED_QDII_FUND_CATALOG } from '../../../shared/engine/marketIntelligencePack'
 import { PRICE_SCALE, QTY_SCALE } from '../../../shared/engine/money'
 
 // ============================================================================
@@ -222,6 +223,8 @@ export interface QdiiQuotaItem {
   fundName: string
   fundNameZh: string
   fundNameEn: string
+  fundCompanyZh?: string
+  fundCompanyEn?: string
   category: QdiiQuotaCategory
   status: QdiiQuotaStatus
   dailyLimitMinor: number | null
@@ -229,237 +232,32 @@ export interface QdiiQuotaItem {
   ytdReturnBps: number
   oneYearReturnBps: number
   limitChangedNoticeKey: string | null
+  limitChangeNoticeZh?: string | null
+  limitChangeNoticeEn?: string | null
   updatedDate: string
   isLive: boolean
 }
 
-export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] = [
-  {
-    fundCode: '270042',
-    fundName: '广发纳斯达克100ETF联接(QDII)A',
-    fundNameZh: '广发纳斯达克100ETF联接(QDII)A',
-    fundNameEn: 'GF Nasdaq-100 ETF Feeder (QDII) A',
-    category: 'nasdaq100',
-    status: 'limited',
-    dailyLimitMinor: 100_00,
-    currency: 'CNY',
-    ytdReturnBps: 2480,
-    oneYearReturnBps: 2940,
-    limitChangedNoticeKey: 'quotaTightened',
+export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] =
+  EXPANDED_QDII_FUND_CATALOG.map((item) => ({
+    fundCode: item.fundCode,
+    fundName: item.fundNameZh,
+    fundNameZh: item.fundNameZh,
+    fundNameEn: item.fundNameEn,
+    fundCompanyZh: item.fundCompanyZh,
+    fundCompanyEn: item.fundCompanyEn,
+    category: item.category,
+    status: item.defaultStatus,
+    dailyLimitMinor: item.defaultDailyLimitMinor,
+    currency: item.currency,
+    ytdReturnBps: item.defaultYtdReturnBps,
+    oneYearReturnBps: item.defaultOneYearReturnBps,
+    limitChangedNoticeKey: item.limitChangedNoticeKey,
+    limitChangeNoticeZh: item.limitChangeNoticeZh,
+    limitChangeNoticeEn: item.limitChangeNoticeEn,
     updatedDate: '2026-12-16',
     isLive: false
-  },
-  {
-    fundCode: '006479',
-    fundName: '广发纳斯达克100ETF联接(QDII)C',
-    fundNameZh: '广发纳斯达克100ETF联接(QDII)C',
-    fundNameEn: 'GF Nasdaq-100 ETF Feeder (QDII) C',
-    category: 'nasdaq100',
-    status: 'limited',
-    dailyLimitMinor: 100_00,
-    currency: 'CNY',
-    ytdReturnBps: 2450,
-    oneYearReturnBps: 2905,
-    limitChangedNoticeKey: 'quotaTightened',
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '016532',
-    fundName: '华夏纳斯达克100ETF联接(QDII)A',
-    fundNameZh: '华夏纳斯达克100ETF联接(QDII)A',
-    fundNameEn: 'ChinaAMC Nasdaq-100 ETF Feeder (QDII) A',
-    category: 'nasdaq100',
-    status: 'limited',
-    dailyLimitMinor: 500_00,
-    currency: 'CNY',
-    ytdReturnBps: 2410,
-    oneYearReturnBps: 2860,
-    limitChangedNoticeKey: null,
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '161130',
-    fundName: '易方达纳斯达克100指数(QDII-LOF)A',
-    fundNameZh: '易方达纳斯达克100指数(QDII-LOF)A',
-    fundNameEn: 'E Fund Nasdaq-100 Index (QDII-LOF) A',
-    category: 'nasdaq100',
-    status: 'suspended',
-    dailyLimitMinor: 0,
-    currency: 'CNY',
-    ytdReturnBps: 2390,
-    oneYearReturnBps: 2820,
-    limitChangedNoticeKey: 'quotaSuspended',
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '050025',
-    fundName: '博时标普500ETF联接(QDII)A',
-    fundNameZh: '博时标普500ETF联接(QDII)A',
-    fundNameEn: 'Bosera S&P 500 ETF Feeder (QDII) A',
-    category: 'sp500',
-    status: 'limited',
-    dailyLimitMinor: 1_000_00,
-    currency: 'CNY',
-    ytdReturnBps: 2150,
-    oneYearReturnBps: 2510,
-    limitChangedNoticeKey: 'quotaRelaxed',
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '161125',
-    fundName: '易方达标普500指数(QDII-LOF)A',
-    fundNameZh: '易方达标普500指数(QDII-LOF)A',
-    fundNameEn: 'E Fund S&P 500 Index (QDII-LOF) A',
-    category: 'sp500',
-    status: 'limited',
-    dailyLimitMinor: 100_00,
-    currency: 'CNY',
-    ytdReturnBps: 2110,
-    oneYearReturnBps: 2475,
-    limitChangedNoticeKey: null,
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '019304',
-    fundName: '摩根标普500指数(QDII)A',
-    fundNameZh: '摩根标普500指数(QDII)A',
-    fundNameEn: 'Morgan S&P 500 Index (QDII) A',
-    category: 'sp500',
-    status: 'open',
-    dailyLimitMinor: null,
-    currency: 'CNY',
-    ytdReturnBps: 2090,
-    oneYearReturnBps: 2430,
-    limitChangedNoticeKey: 'quotaRestored',
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '161128',
-    fundName: '易方达标普信息科技指数(QDII-LOF)A',
-    fundNameZh: '易方达标普信息科技指数(QDII-LOF)A',
-    fundNameEn: 'E Fund S&P Info Tech Index (QDII-LOF) A',
-    category: 'tech',
-    status: 'suspended',
-    dailyLimitMinor: 0,
-    currency: 'CNY',
-    ytdReturnBps: 3120,
-    oneYearReturnBps: 3680,
-    limitChangedNoticeKey: 'quotaSuspended',
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '016452',
-    fundName: '南方全球精选配置科技(QDII)A',
-    fundNameZh: '南方全球精选配置科技(QDII)A',
-    fundNameEn: 'Southern Global Tech Select (QDII) A',
-    category: 'tech',
-    status: 'limited',
-    dailyLimitMinor: 2_000_00,
-    currency: 'CNY',
-    ytdReturnBps: 2640,
-    oneYearReturnBps: 3180,
-    limitChangedNoticeKey: null,
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '006327',
-    fundName: '易方达中证海外中国互联网50ETF联接(QDII)A',
-    fundNameZh: '易方达中证海外中国互联网50ETF联接(QDII)A',
-    fundNameEn: 'E Fund China Internet 50 ETF Feeder (QDII) A',
-    category: 'tech',
-    status: 'open',
-    dailyLimitMinor: null,
-    currency: 'CNY',
-    ytdReturnBps: 1580,
-    oneYearReturnBps: 1940,
-    limitChangedNoticeKey: null,
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '008763',
-    fundName: '天弘越南市场股票(QDII)A',
-    fundNameZh: '天弘越南市场股票(QDII)A',
-    fundNameEn: 'Tianhong Vietnam Market Equity (QDII) A',
-    category: 'global',
-    status: 'open',
-    dailyLimitMinor: null,
-    currency: 'CNY',
-    ytdReturnBps: 1240,
-    oneYearReturnBps: 1620,
-    limitChangedNoticeKey: null,
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '000614',
-    fundName: '华安德国DAX30ETF联接(QDII)A',
-    fundNameZh: '华安德国DAX30ETF联接(QDII)A',
-    fundNameEn: 'HuaAn DAX30 ETF Feeder (QDII) A',
-    category: 'global',
-    status: 'limited',
-    dailyLimitMinor: 5_000_00,
-    currency: 'CNY',
-    ytdReturnBps: 1490,
-    oneYearReturnBps: 1850,
-    limitChangedNoticeKey: null,
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '019449',
-    fundName: '摩根日本精选股票(QDII)A',
-    fundNameZh: '摩根日本精选股票(QDII)A',
-    fundNameEn: 'Morgan Japan Nikkei 225 Select (QDII) A',
-    category: 'global',
-    status: 'open',
-    dailyLimitMinor: null,
-    currency: 'CNY',
-    ytdReturnBps: 1730,
-    oneYearReturnBps: 2120,
-    limitChangedNoticeKey: 'quotaRestored',
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '164701',
-    fundName: '汇添富黄金及贵金属(QDII-LOF)A',
-    fundNameZh: '汇添富黄金及贵金属(QDII-LOF)A',
-    fundNameEn: 'China Universal Gold & Precious Metals (QDII-LOF) A',
-    category: 'gold',
-    status: 'limited',
-    dailyLimitMinor: 500_00,
-    currency: 'CNY',
-    ytdReturnBps: 2740,
-    oneYearReturnBps: 3190,
-    limitChangedNoticeKey: 'quotaTightened',
-    updatedDate: '2026-12-16',
-    isLive: false
-  },
-  {
-    fundCode: '000307',
-    fundName: '易方达黄金主题(QDII-LOF)A',
-    fundNameZh: '易方达黄金主题(QDII-LOF)A',
-    fundNameEn: 'E Fund Gold Theme (QDII-LOF) A',
-    category: 'gold',
-    status: 'open',
-    dailyLimitMinor: null,
-    currency: 'CNY',
-    ytdReturnBps: 2680,
-    oneYearReturnBps: 3070,
-    limitChangedNoticeKey: null,
-    updatedDate: '2026-12-16',
-    isLive: false
-  }
-]
+  }))
 
 function parseQuotaFromEastMoneyHtml(
   html: string,
@@ -519,8 +317,14 @@ export async function fetchQdiiQuotaBoard(options?: {
     return CURATED_QDII_QUOTA_CATALOG.map((item) => ({ ...item, isLive: false }))
   }
 
-  const results = await Promise.all(
-    CURATED_QDII_QUOTA_CATALOG.map(async (item): Promise<QdiiQuotaItem> => {
+  const results: QdiiQuotaItem[] = new Array(CURATED_QDII_QUOTA_CATALOG.length)
+  let nextIdx = 0
+  const concurrency = Math.min(6, CURATED_QDII_QUOTA_CATALOG.length)
+  const workers = Array.from({ length: concurrency }, async () => {
+    while (nextIdx < CURATED_QDII_QUOTA_CATALOG.length) {
+      const idx = nextIdx
+      nextIdx += 1
+      const item = CURATED_QDII_QUOTA_CATALOG[idx]
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), timeoutMs)
       try {
@@ -532,18 +336,20 @@ export async function fetchQdiiQuotaBoard(options?: {
           headers: { Accept: 'text/html,application/xhtml+xml' }
         })
         if (!resp.ok) {
-          return { ...item, isLive: false }
+          results[idx] = { ...item, isLive: false }
+          continue
         }
         const body = await resp.text()
         const parsed = parseQuotaFromEastMoneyHtml(body, item)
-        return parsed ?? { ...item, isLive: false }
+        results[idx] = parsed ?? { ...item, isLive: false }
       } catch {
-        return { ...item, isLive: false }
+        results[idx] = { ...item, isLive: false }
       } finally {
         clearTimeout(timer)
       }
-    })
-  )
+    }
+  })
+  await Promise.all(workers)
 
   return results
 }

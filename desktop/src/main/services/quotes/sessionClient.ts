@@ -32,7 +32,9 @@ export const ALLOWED_QUOTE_HOSTS: ReadonlySet<string> = new Set([
   'api.coingecko.com',
   // Multi-currency FX fallbacks
   'api.frankfurter.app',
-  'open.er-api.com'
+  'open.er-api.com',
+  // Public Market Sentiment (CNN Fear & Greed JSON — strictly read-only, zero user data)
+  'production.dataviz.cnn.io'
 ])
 
 export interface ElectronProxyConfig {

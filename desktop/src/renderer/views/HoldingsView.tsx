@@ -88,12 +88,14 @@ import {
   PublicQuoteAndKlineWorkbench,
   type PublicKlineTarget
 } from '../components/wavec/PublicQuoteAndKlineWorkbench'
+import { MarketRadarPanel } from '../components/wavec/MarketRadarPanel'
 import { useVirtualRows } from '../hooks/useVirtualRows'
 import { useAppStore } from '../stores/useAppStore'
 
 type HoldingsTab =
   | 'positions'
   | 'market_kline'
+  | 'market_radar'
   | 'broker_live'
   | 'activities'
   | 'insights'
@@ -208,6 +210,7 @@ export function HoldingsView({
       if (
         target === 'positions' ||
         target === 'market_kline' ||
+        target === 'market_radar' ||
         target === 'broker_live' ||
         target === 'activities' ||
         target === 'insights' ||
@@ -223,6 +226,7 @@ export function HoldingsView({
     return initialTab
   })
   const [klineTarget, setKlineTarget] = useState<PublicKlineTarget | null>(null)
+  const [hotQdiiEstimates, setHotQdiiEstimates] = useState<QdiiReferenceEstimate[]>([])
   const [moreTabsOpen, setMoreTabsOpen] = useState(false)
   const moreTabsRef = useRef<HTMLDivElement | null>(null)
   const [openRowMenu, setOpenRowMenu] = useState<{
@@ -303,6 +307,7 @@ export function HoldingsView({
     if (
       target === 'positions' ||
       target === 'market_kline' ||
+      target === 'market_radar' ||
       target === 'broker_live' ||
       target === 'activities' ||
       target === 'insights' ||
@@ -317,6 +322,36 @@ export function HoldingsView({
     }
     consumePendingViewTab()
   }, [consumePendingViewTab, pendingViewTab])
+
+  const hasFundHoldingForQdiiBanner = useMemo(
+    () =>
+      positions.some(
+        (p) => p.asset.market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
+      ),
+    [positions]
+  )
+
+  useEffect(() => {
+    if (activeTab !== 'positions' || !hasFundHoldingForQdiiBanner || hotQdiiEstimates.length > 0) {
+      return
+    }
+    const bridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
+    if (!bridge || typeof bridge.getMarketRadarSnapshot !== 'function') return
+    let cancelled = false
+    void bridge
+      .getMarketRadarSnapshot({ sessionMode: 'current' })
+      .then((res) => {
+        if (!cancelled && res && res.ok && Array.isArray(res.data.hotQdiiEstimates)) {
+          setHotQdiiEstimates(res.data.hotQdiiEstimates)
+        }
+      })
+      .catch(() => {
+        // Offline / best-effort: banner still renders local held fund reference cards.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeTab, hasFundHoldingForQdiiBanner, hotQdiiEstimates.length])
   const [showOcrPanel, setShowOcrPanel] = useState(initialOcrPanelOpen)
   const [ocrRawText, setOcrRawText] = useState(initialOcrRawText)
   const [ocrCandidates, setOcrCandidates] = useState<OcrWatchlistCandidate[]>(initialOcrCandidates)
@@ -1133,6 +1168,11 @@ export function HoldingsView({
       id: 'market_kline' as const,
       label: t('v1:publicKline.tabLabel'),
       testId: 'holdings-market-kline-tab'
+    },
+    {
+      id: 'market_radar' as const,
+      label: t('v1:marketRadar.tabLabel'),
+      testId: 'holdings-market-radar-tab'
     },
     ...(!isSimpleMode || activeTab === 'broker_live'
       ? [
@@ -2483,6 +2523,14 @@ export function HoldingsView({
       {activeTab === 'market_kline' ? (
         <PublicQuoteAndKlineWorkbench initialTarget={klineTarget} />
       ) : null}
+      {activeTab === 'market_radar' ? (
+        <MarketRadarPanel
+          onOpenSymbolKline={(target) => {
+            setKlineTarget(target)
+            setActiveTab('market_kline')
+          }}
+        />
+      ) : null}
       {activeTab === 'broker_live' ? <BrokerLiveHubPanel /> : null}
       {activeTab === 'activities' ? <ActivitiesExplorerPanel /> : null}
 
@@ -2661,7 +2709,8 @@ export function HoldingsView({
                       minute: '2-digit',
                       hour12: false
                     }),
-                    officialNavStatus: p.missingPrice ? 'pending' : 'updated'
+                    officialNavStatus: p.missingPrice ? 'pending' : 'updated',
+                    isUsdShare: p.asset.currency === 'USD'
                   })
                 )}
               deviations={[]}
@@ -2671,6 +2720,7 @@ export function HoldingsView({
                 updateUiPreferences({ qdiiEstimateEnabled: next })
               }
               currency={baseCurrency}
+              hotQdiiEstimates={hotQdiiEstimates}
             />
           ) : null}
 

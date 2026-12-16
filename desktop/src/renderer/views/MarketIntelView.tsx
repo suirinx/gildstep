@@ -7,6 +7,7 @@ import {
   BarChart3,
   Bot,
   Building2,
+  Compass,
   Cpu,
   ExternalLink,
   FlaskConical,
@@ -38,10 +39,14 @@ import { MaskedValue } from '../components/common/MaskedValue'
 import { AgentDecisionWorkbench } from '../components/v7/AgentDecisionWorkbench'
 import { QuantLabPanel } from '../components/quant/QuantLabPanel'
 import { MarketBreadthPanel } from '../components/v13/MarketBreadthPanel'
-import { PublicQuoteAndKlineWorkbench } from '../components/wavec/PublicQuoteAndKlineWorkbench'
+import {
+  PublicQuoteAndKlineWorkbench,
+  type PublicKlineTarget
+} from '../components/wavec/PublicQuoteAndKlineWorkbench'
+import { MarketRadarPanel } from '../components/wavec/MarketRadarPanel'
 import { useAppStore } from '../stores/useAppStore'
 
-export type IntelTab = 'decision' | 'kline' | 'breadth' | 'news' | 'quant' | 'kol'
+export type IntelTab = 'decision' | 'kline' | 'radar' | 'breadth' | 'news' | 'quant' | 'kol'
 type RegionFilter = 'all' | IntelRegion
 
 type AdvancedModulesLike = {
@@ -55,6 +60,7 @@ function resolveIntelTab(tab: string | null | undefined): IntelTab {
   if (
     tab === 'decision' ||
     tab === 'kline' ||
+    tab === 'radar' ||
     tab === 'breadth' ||
     tab === 'news' ||
     tab === 'quant' ||
@@ -141,6 +147,8 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
   const [activeTab, setActiveTab] = useState<IntelTab>(() =>
     resolveIntelTab(initialTab ?? marketIntelInitialTab)
   )
+  const [radarSelectedKlineTarget, setRadarSelectedKlineTarget] =
+    useState<PublicKlineTarget | null>(null)
 
   useEffect(() => {
     if (!marketIntelInitialTab) return
@@ -627,6 +635,20 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'radar'}
+            data-active={activeTab === 'radar' ? 'true' : 'false'}
+            data-intel-tab="radar"
+            data-testid="intel-radar-tab"
+            onClick={() => setActiveTab('radar')}
+            className="fv-segmented-btn !h-7 !px-3 !text-[12.5px]"
+          >
+            <Compass size={13.5} strokeWidth={1.8} />
+            <span>{t('v1:marketRadar.tabLabel')}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'breadth'}
             data-active={activeTab === 'breadth' ? 'true' : 'false'}
             data-intel-tab="breadth"
@@ -696,7 +718,19 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
       {activeTab === 'decision' ? <AgentDecisionWorkbench embeddedInTab /> : null}
 
       {/* TAB 0b: Free Public Quotes & Multi-Timeframe K-Line Workbench */}
-      {activeTab === 'kline' ? <PublicQuoteAndKlineWorkbench /> : null}
+      {activeTab === 'kline' ? (
+        <PublicQuoteAndKlineWorkbench initialTarget={radarSelectedKlineTarget} />
+      ) : null}
+
+      {/* TAB 0c: Market Radar (US Indices/Futures, Fear & Greed, 94-Stock Heatmap, 10 Concepts, Monthly Matrix, 13F/Congress/Insider) */}
+      {activeTab === 'radar' ? (
+        <MarketRadarPanel
+          onOpenSymbolKline={(target) => {
+            setRadarSelectedKlineTarget(target)
+            setActiveTab('kline')
+          }}
+        />
+      ) : null}
 
       {/* TAB 1: Market Breadth & Sector Board Rankings */}
       {activeTab === 'breadth' ? <MarketBreadthPanel /> : null}

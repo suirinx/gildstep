@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Compass, Grid2x2, Layers, Search } from 'lucide-react'
+import { ChevronDown, ChevronUp, Compass, Edit3, Grid2x2, Layers, Search } from 'lucide-react'
 import type { CurrencyCode } from '@shared/types/domain'
 import { formatMoney } from '../../i18n'
 import { Badge, type BadgeTone } from '../common/Badge'
@@ -30,11 +30,56 @@ export interface FundWithDisclosures {
   previousHoldings?: readonly FundDisclosureHoldingItem[]
 }
 
+export interface ManualFundDisclosureOverride {
+  fundCode: string
+  disclosureDate: string
+  holdings: FundDisclosureHoldingItem[]
+  source: 'user_calibrated'
+}
+
 export interface FundOverlapAndDiscoveryPanelProps {
   funds: readonly FundWithDisclosures[]
   privacyBlur: boolean
   onSelectFund?: (fundCode: string) => void
   initialTab?: FundDiscoverySubTab
+  onSaveManualDisclosure?: (override: ManualFundDisclosureOverride) => void
+}
+
+const MANUAL_DISCLOSURE_STORAGE_KEY = 'gildstep.manualFundDisclosures.v1'
+
+function loadLocalManualDisclosures(): Record<string, ManualFundDisclosureOverride> {
+  if (typeof window === 'undefined') return {}
+  try {
+    const raw = window.localStorage.getItem(MANUAL_DISCLOSURE_STORAGE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw) as unknown
+    return parsed && typeof parsed === 'object'
+      ? (parsed as Record<string, ManualFundDisclosureOverride>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+export function parseManualHoldingsText(raw: string): FundDisclosureHoldingItem[] {
+  const out: FundDisclosureHoldingItem[] = []
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed) continue
+    const parts = trimmed.split(/[,，\t]+/).map((p) => p.trim())
+    if (parts.length < 2) continue
+    const symbol = parts[0].toUpperCase()
+    const rawWeight = parts.length >= 3 ? parts[2] : parts[1]
+    const name = parts.length >= 3 ? parts[1] : symbol
+    const pct = Number.parseFloat(rawWeight.replace('%', ''))
+    if (!symbol || !Number.isFinite(pct) || pct <= 0 || pct > 100) continue
+    out.push({
+      symbol,
+      name: name || symbol,
+      weightBps: Math.round(pct * 100)
+    })
+  }
+  return out
 }
 
 interface DiffRow {
@@ -379,7 +424,8 @@ export function FundOverlapAndDiscoveryPanel({
   funds,
   privacyBlur,
   onSelectFund,
-  initialTab = 'disclosures'
+  initialTab = 'disclosures',
+  onSaveManualDisclosure
 }: FundOverlapAndDiscoveryPanelProps) {
   const { t, i18n } = useTranslation('v1')
   const isEn = i18n.language === 'en'
@@ -398,10 +444,49 @@ export function FundOverlapAndDiscoveryPanel({
   )
   const [selectedTheme, setSelectedTheme] = useState<string>('all')
   const [companyQuery, setCompanyQuery] = useState<string>('')
+  const [basketOpen, setBasketOpen] = useState(false)
+  const [manualOverrides, setManualOverrides] = useState<
+    Record<string, ManualFundDisclosureOverride>
+  >(() => loadLocalManualDisclosures())
+  const [calibModalOpen, setCalibModalOpen] = useState(false)
+  const [calibDate, setCalibDate] = useState(() => new Date().toISOString().slice(0, 10))
+  const [calibText, setCalibText] = useState('')
+  const [customCompareCodes, setCustomCompareCodes] = useState<string[]>(() =>
+    funds.slice(0, 3).map((f) => f.fundCode)
+  )
+
+  const mergedFunds = useMemo(() => {
+    return funds.map((f) => {
+      const ov = manualOverrides[f.fundCode]
+      if (!ov) return { ...f, isUserCalibrated: false }
+      return {
+        ...f,
+        disclosureDate: ov.disclosureDate,
+        holdings: ov.holdings,
+        isUserCalibrated: true
+      }
+    })
+  }, [funds, manualOverrides])
+
+  const allComparableFunds = useMemo<FundWithDisclosures[]>(() => {
+    const byCode = new Map<string, FundWithDisclosures>()
+    for (const f of mergedFunds) byCode.set(f.fundCode, f)
+    for (const cat of PUBLIC_DISCOVERY_CATALOG) {
+      if (!byCode.has(cat.fundCode)) {
+        byCode.set(cat.fundCode, {
+          fundCode: cat.fundCode,
+          fundName: cat.fundName,
+          disclosureDate: '2026-09-30',
+          holdings: cat.holdings
+        })
+      }
+    }
+    return Array.from(byCode.values())
+  }, [mergedFunds])
 
   const activeFund = useMemo(
-    () => funds.find((f) => f.fundCode === selectedFundCode) ?? funds[0] ?? null,
-    [funds, selectedFundCode]
+    () => mergedFunds.find((f) => f.fundCode === selectedFundCode) ?? mergedFunds[0] ?? null,
+    [mergedFunds, selectedFundCode]
   )
 
   const diffRows = useMemo(() => {
@@ -417,7 +502,105 @@ export function FundOverlapAndDiscoveryPanel({
     )
   }, [activeFund])
 
-  const overlapData = useMemo(() => computeLocalOverlap(funds), [funds])
+  const overlapFundsTarget = useMemo(() => {
+    const picked = allComparableFunds.filter((f) => customCompareCodes.includes(f.fundCode))
+    if (picked.length >= 2) return picked
+    return mergedFunds
+  }, [allComparableFunds, customCompareCodes, mergedFunds])
+
+  const overlapData = useMemo(() => computeLocalOverlap(overlapFundsTarget), [overlapFundsTarget])
+
+  const multiFundIntersection = useMemo(() => {
+    if (overlapFundsTarget.length < 2) return []
+    const maps = overlapFundsTarget.map((f) => {
+      const m = new Map<string, FundDisclosureHoldingItem>()
+      for (const h of f.holdings) m.set(normalizeKey(h.symbol), h)
+      return m
+    })
+    const first = maps[0]
+    const shared: Array<{ symbol: string; name: string; minWeightBps: number }> = []
+    for (const [k, item] of first.entries()) {
+      let minW = item.weightBps
+      let inAll = true
+      for (let i = 1; i < maps.length; i += 1) {
+        const other = maps[i].get(k)
+        if (!other) {
+          inAll = false
+          break
+        }
+        minW = Math.min(minW, other.weightBps)
+      }
+      if (inAll && minW > 0) {
+        shared.push({ symbol: item.symbol, name: item.name, minWeightBps: minW })
+      }
+    }
+    return shared.sort((a, b) => b.minWeightBps - a.minWeightBps)
+  }, [overlapFundsTarget])
+
+  const openCalibrationEditor = () => {
+    if (!activeFund) return
+    setCalibDate(activeFund.disclosureDate || new Date().toISOString().slice(0, 10))
+    setCalibText(
+      activeFund.holdings
+        .map((h) => `${h.symbol},${h.name},${(h.weightBps / 100).toFixed(2)}`)
+        .join('\n')
+    )
+    setCalibModalOpen(true)
+  }
+
+  const handleSaveCalibration = () => {
+    if (!activeFund) return
+    const parsed = parseManualHoldingsText(calibText)
+    if (parsed.length === 0) return
+    const nextOverride: ManualFundDisclosureOverride = {
+      fundCode: activeFund.fundCode,
+      disclosureDate: calibDate || new Date().toISOString().slice(0, 10),
+      holdings: parsed,
+      source: 'user_calibrated'
+    }
+    const nextMap = { ...manualOverrides, [activeFund.fundCode]: nextOverride }
+    setManualOverrides(nextMap)
+    try {
+      window.localStorage.setItem(MANUAL_DISCLOSURE_STORAGE_KEY, JSON.stringify(nextMap))
+    } catch {
+      // ignore storage errors
+    }
+    void window.gildstepMarket?.saveManualFundDisclosure?.({
+      fundCode: activeFund.fundCode,
+      fundName: activeFund.fundName,
+      disclosureDate: nextOverride.disclosureDate,
+      holdings: parsed.map((h) => ({
+        underlyingSymbol: h.symbol,
+        underlyingName: h.name,
+        weightBps: h.weightBps
+      }))
+    })
+    onSaveManualDisclosure?.(nextOverride)
+    setCalibModalOpen(false)
+  }
+
+  const handleResetCalibration = () => {
+    if (!activeFund) return
+    const nextMap = { ...manualOverrides }
+    delete nextMap[activeFund.fundCode]
+    setManualOverrides(nextMap)
+    try {
+      window.localStorage.setItem(MANUAL_DISCLOSURE_STORAGE_KEY, JSON.stringify(nextMap))
+    } catch {
+      // ignore storage errors
+    }
+    setCalibModalOpen(false)
+  }
+
+  const toggleCustomCompareFund = (fundCode: string) => {
+    setCustomCompareCodes((prev) => {
+      if (prev.includes(fundCode)) {
+        return prev.filter((c) => c !== fundCode)
+      }
+      if (prev.length >= 5) return prev
+      return [...prev, fundCode]
+    })
+  }
 
   const discoveryMatches = useMemo(() => {
     const query = companyQuery.trim().toLowerCase()
@@ -616,26 +799,145 @@ export function FundOverlapAndDiscoveryPanel({
                           pct: formatBps(activeCoverageBps)
                         })}
                       </Badge>
+                      {activeFund.isUserCalibrated ? (
+                        <Badge tone="accent">
+                          <span data-testid="fund-user-calibrated-badge">
+                            {t('v1:overlapR4.userCalibratedBadge')}
+                          </span>
+                        </Badge>
+                      ) : null}
                     </div>
-                    {typeof activeFund.holdingValueMinor === 'number' ? (
-                      <div
-                        className="font-mono-num tabular-nums text-[12px]"
-                        style={{ color: 'var(--ink-secondary)' }}
+                    <div className="flex flex-wrap items-center gap-2">
+                      {typeof activeFund.holdingValueMinor === 'number' ? (
+                        <div
+                          className="font-mono-num tabular-nums text-[12px]"
+                          style={{ color: 'var(--ink-secondary)' }}
+                        >
+                          <span>
+                            {t('v1:wavec.overlap.positionLabel', { defaultValue: 'Position: ' })}
+                          </span>
+                          <MaskedValue
+                            value={formatMoney(
+                              activeFund.holdingValueMinor,
+                              activeFund.currency ?? 'CNY'
+                            )}
+                            forceMask={privacyBlur}
+                            className="font-semibold"
+                          />
+                        </div>
+                      ) : null}
+                      <button
+                        type="button"
+                        data-testid="fund-estimate-basket-toggle"
+                        onClick={() => setBasketOpen((v) => !v)}
+                        className="fv-btn !h-6 !px-2 !text-[11px]"
                       >
+                        {basketOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
                         <span>
-                          {t('v1:wavec.overlap.positionLabel', { defaultValue: 'Position: ' })}
+                          {basketOpen
+                            ? t('v1:overlapR4.hideBasketBtn')
+                            : t('v1:overlapR4.viewBasketBtn')}
                         </span>
-                        <MaskedValue
-                          value={formatMoney(
-                            activeFund.holdingValueMinor,
-                            activeFund.currency ?? 'CNY'
-                          )}
-                          forceMask={privacyBlur}
-                          className="font-semibold"
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="fund-manual-calib-btn"
+                        onClick={openCalibrationEditor}
+                        className="fv-btn !h-6 !px-2 !text-[11px]"
+                      >
+                        <Edit3 size={11.5} strokeWidth={1.85} />
+                        <span>{t('v1:overlapR4.manualCalibBtn')}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {basketOpen ? (
+                    <div
+                      data-testid="fund-estimate-basket-panel"
+                      className="flex flex-col gap-2 rounded-[var(--radius-sm)] border px-3 py-2.5 text-[11.5px]"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-hairline)'
+                      }}
+                    >
+                      <div style={{ color: 'var(--ink-secondary)' }}>
+                        {t('v1:overlapR4.basketSummary', { pct: formatBps(activeCoverageBps) })}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeFund.holdings.slice(0, 10).map((h) => (
+                          <Badge key={`basket-${h.symbol}`} tone="neutral">
+                            <span className="font-mono-num font-semibold">{h.symbol}</span>
+                            <span>{formatBps(h.weightBps)}</span>
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {calibModalOpen ? (
+                    <div
+                      data-testid="fund-manual-calib-editor"
+                      className="flex flex-col gap-2.5 rounded-[var(--radius-sm)] border p-3 text-[12px]"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--accent-border)'
+                      }}
+                    >
+                      <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        {t('v1:overlapR4.manualCalibTitle')} — {activeFund.fundCode}
+                      </div>
+                      <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                        {t('v1:overlapR4.manualCalibHint')}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label htmlFor="calib-disclosure-date" className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                          {t('v1:overlapR4.manualCalibDate')}
+                        </label>
+                        <input
+                          id="calib-disclosure-date"
+                          type="date"
+                          value={calibDate}
+                          onChange={(e) => setCalibDate(e.target.value)}
+                          className="fv-input !h-7 !w-auto font-mono-num text-[12px]"
                         />
                       </div>
-                    ) : null}
-                  </div>
+                      <textarea
+                        data-testid="fund-manual-calib-textarea"
+                        aria-label={t('v1:overlapR4.manualCalibInput')}
+                        rows={5}
+                        value={calibText}
+                        onChange={(e) => setCalibText(e.target.value)}
+                        className="fv-input !h-auto w-full py-2 font-mono text-[11.5px]"
+                      />
+                      <div className="flex flex-wrap items-center justify-end gap-2">
+                        {activeFund.isUserCalibrated ? (
+                          <button
+                            type="button"
+                            data-testid="fund-manual-calib-reset-btn"
+                            onClick={handleResetCalibration}
+                            className="fv-btn !h-7 px-2.5 text-[11.5px]"
+                          >
+                            {t('v1:overlapR4.manualCalibReset')}
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          onClick={() => setCalibModalOpen(false)}
+                          className="fv-btn !h-7 px-2.5 text-[11.5px]"
+                        >
+                          {t('v1:overlapR4.manualCalibCancel')}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="fund-manual-calib-save-btn"
+                          onClick={handleSaveCalibration}
+                          className="fv-btn fv-btn-primary !h-7 px-3 text-[11.5px]"
+                        >
+                          {t('v1:overlapR4.manualCalibSave')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
 
                   <div className="overflow-x-auto">
                     <table className="w-full border-collapse text-[12.5px]">
@@ -689,7 +991,22 @@ export function FundOverlapAndDiscoveryPanel({
                               className="py-2 pr-3 text-right font-mono-num tabular-nums font-medium"
                               style={{ color: 'var(--ink-primary)' }}
                             >
-                              {formatBps(row.currentWeightBps)}
+                              <div className="inline-flex items-center justify-end gap-2">
+                                <div
+                                  className="hidden h-1.5 w-14 overflow-hidden rounded-full sm:block"
+                                  style={{ backgroundColor: 'var(--border-hairline)' }}
+                                >
+                                  <div
+                                    data-testid={`fund-weight-bar-${row.symbol}`}
+                                    className="h-full rounded-full"
+                                    style={{
+                                      width: `${Math.min(100, Math.max(4, Math.round((row.currentWeightBps / 2500) * 100)))}%`,
+                                      backgroundColor: 'var(--accent)'
+                                    }}
+                                  />
+                                </div>
+                                <span>{formatBps(row.currentWeightBps)}</span>
+                              </div>
                             </td>
                             <td
                               className="py-2 pr-3 text-right font-mono-num tabular-nums"
@@ -733,7 +1050,57 @@ export function FundOverlapAndDiscoveryPanel({
 
       {activeTab === 'overlap' ? (
         <div data-testid="fund-overlap-matrix-view" className="flex flex-col gap-3">
-          {funds.length < 2 ? (
+          {/* G8 Custom Multi-Fund Overlap Selector (2-5 funds) */}
+          <div
+            data-testid="fund-custom-overlap-selector"
+            className="flex flex-col gap-2 rounded-[var(--radius-sm)] border p-3"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)'
+            }}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:overlapR4.customCompareTitle')}
+              </span>
+              {overlapFundsTarget.length >= 2 ? (
+                <Badge tone="accent">
+                  {t('v1:overlapR4.customOverlapResult', {
+                    count: String(overlapFundsTarget.length),
+                    pct: formatBps(
+                      multiFundIntersection.reduce((sum, s) => sum + s.minWeightBps, 0)
+                    ),
+                    shared: String(multiFundIntersection.length)
+                  })}
+                </Badge>
+              ) : null}
+            </div>
+            <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+              {t('v1:overlapR4.customCompareHint')}
+            </p>
+            <div className="flex flex-wrap gap-1.5">
+              {allComparableFunds.slice(0, 12).map((f) => {
+                const checked = customCompareCodes.includes(f.fundCode)
+                return (
+                  <button
+                    key={`cmp-${f.fundCode}`}
+                    type="button"
+                    data-testid={`overlap-pick-${f.fundCode}`}
+                    aria-pressed={checked}
+                    onClick={() => toggleCustomCompareFund(f.fundCode)}
+                    className={`fv-btn !h-6 !rounded-full px-2.5 text-[11px] ${
+                      checked ? 'fv-btn-primary' : ''
+                    }`}
+                  >
+                    <span className="font-mono-num">{f.fundCode}</span>
+                    <span>{resolveFundName(f)}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+
+          {overlapFundsTarget.length < 2 ? (
             <p className="m-0 text-[12.5px]" style={{ color: 'var(--ink-muted)' }}>
               {t('v1:wavec.overlap.needTwoFunds', {
                 defaultValue:
@@ -755,7 +1122,7 @@ export function FundOverlapAndDiscoveryPanel({
                       <th className="py-1.5 pr-2 font-medium">
                         {t('v1:wavec.overlap.matrixCorner', { defaultValue: 'Fund \\ Fund' })}
                       </th>
-                      {funds.map((f) => (
+                      {overlapFundsTarget.map((f) => (
                         <th
                           key={f.fundCode}
                           className="py-1.5 px-2 text-right font-mono-num font-medium"
@@ -766,7 +1133,7 @@ export function FundOverlapAndDiscoveryPanel({
                     </tr>
                   </thead>
                   <tbody>
-                    {funds.map((rowFund) => (
+                    {overlapFundsTarget.map((rowFund) => (
                       <tr key={rowFund.fundCode} className="fv-table-row">
                         <td
                           className="py-2 pr-2 font-mono-num font-semibold"
@@ -774,7 +1141,7 @@ export function FundOverlapAndDiscoveryPanel({
                         >
                           {rowFund.fundCode}
                         </td>
-                        {funds.map((colFund) => {
+                        {overlapFundsTarget.map((colFund) => {
                           const val =
                             overlapData.matrix[rowFund.fundCode]?.[colFund.fundCode] ?? 0
                           const isDiag = rowFund.fundCode === colFund.fundCode
@@ -875,6 +1242,44 @@ export function FundOverlapAndDiscoveryPanel({
 
       {activeTab === 'discovery' ? (
         <div data-testid="fund-discovery-view" className="flex flex-col gap-3">
+          {/* G8 4-in-1 Fund Discovery & Position Entry Guide Card */}
+          <div
+            data-testid="fund-discovery-guide-card"
+            className="flex flex-col gap-2 rounded-[var(--radius-sm)] border p-3"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)'
+            }}
+          >
+            <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {t('v1:overlapR4.guideTitle')}
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                { title: t('v1:overlapR4.guideStep1Title'), desc: t('v1:overlapR4.guideStep1Desc') },
+                { title: t('v1:overlapR4.guideStep2Title'), desc: t('v1:overlapR4.guideStep2Desc') },
+                { title: t('v1:overlapR4.guideStep3Title'), desc: t('v1:overlapR4.guideStep3Desc') },
+                { title: t('v1:overlapR4.guideStep4Title'), desc: t('v1:overlapR4.guideStep4Desc') }
+              ].map((step) => (
+                <div
+                  key={step.title}
+                  className="rounded-[6px] border p-2.5"
+                  style={{
+                    backgroundColor: 'var(--bg-surface)',
+                    borderColor: 'var(--border-hairline)'
+                  }}
+                >
+                  <div className="text-[11.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+                    {step.title}
+                  </div>
+                  <div className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--ink-muted)' }}>
+                    {step.desc}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
           <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-1.5">
               {DISCOVERY_THEMES.map((theme) => {

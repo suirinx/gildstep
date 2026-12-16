@@ -46,6 +46,12 @@ export interface QdiiReferenceEstimate {
   fxChangeBps: number
   asOfBeijingTime: string
   officialNavStatus: OfficialNavStatus
+  /** Round 4 G2 optional 3-state & USD-share fields */
+  extendedOvernightChangeBps?: number | null
+  extendedOvernightPnlMinor?: number | null
+  officialChangeBps?: number | null
+  holdingValueMinor?: number | null
+  isUsdShare?: boolean
 }
 
 export interface EstimateDeviationRecord {
@@ -66,6 +72,10 @@ export interface QdiiReferenceBannerProps {
   onToggleEnabled: (next: boolean) => void
   currency: CurrencyCode
   defaultDeviationOpen?: boolean
+  /** Round 4 G2: Optional 22+ popular QDII multi-session estimates list */
+  hotQdiiEstimates?: readonly QdiiReferenceEstimate[]
+  defaultHotListOpen?: boolean
+  defaultBiasCalibration?: boolean
 }
 
 function formatBpsPct(bps: number, showSign = true): string {
@@ -129,7 +139,10 @@ export function QdiiReferenceBanner({
   privacyBlur,
   onToggleEnabled,
   currency,
-  defaultDeviationOpen = false
+  defaultDeviationOpen = false,
+  hotQdiiEstimates = [],
+  defaultHotListOpen = false,
+  defaultBiasCalibration = false
 }: QdiiReferenceBannerProps) {
   const { t, i18n } = useTranslation('v1')
   const isEn = i18n.language === 'en'
@@ -138,8 +151,81 @@ export function QdiiReferenceBanner({
       ? (est.fundNameEn ?? t(`v1:wavec.funds.${est.fundCode}`, { defaultValue: est.fundName }))
       : (est.fundNameZh ?? t(`v1:wavec.funds.${est.fundCode}`, { defaultValue: est.fundName }))
   const [deviationOpen, setDeviationOpen] = useState(defaultDeviationOpen)
+  const [hotListOpen, setHotListOpen] = useState(defaultHotListOpen)
+  const [applyBiasCalibration, setApplyBiasCalibration] = useState(defaultBiasCalibration)
 
   const stats = useMemo(() => computeLocalDeviationStats(deviations), [deviations])
+  const biasShiftBps = useMemo(() => {
+    if (!applyBiasCalibration || stats.sampleCount === 0) return 0
+    return Math.max(-150, Math.min(150, -stats.biasBps))
+  }, [applyBiasCalibration, stats.biasBps, stats.sampleCount])
+
+  const portfolioSummary = useMemo(() => {
+    let totalEstPnl = 0
+    let totalOvernightPnl = 0
+    let totalWeightBase = 0
+    let weightedChangeSum = 0
+    let weightedOvernightSum = 0
+    let usdShareCount = 0
+
+    for (const est of estimates) {
+      if (est.isUsdShare) usdShareCount += 1
+      const adjBps = est.estimatedChangeBps + biasShiftBps
+      const baseValue =
+        typeof est.holdingValueMinor === 'number' && est.holdingValueMinor > 0
+          ? est.holdingValueMinor
+          : est.estimatedChangeBps !== 0
+            ? Math.abs(Math.round((est.estimatedHoldingPnlMinor * 10_000) / est.estimatedChangeBps))
+            : 0
+      const adjPnl =
+        biasShiftBps === 0
+          ? est.estimatedHoldingPnlMinor
+          : baseValue > 0
+            ? Math.round((baseValue * adjBps) / 10_000)
+            : est.estimatedHoldingPnlMinor
+      totalEstPnl += adjPnl
+      const extBps =
+        est.extendedOvernightChangeBps !== undefined && est.extendedOvernightChangeBps !== null
+          ? est.extendedOvernightChangeBps
+          : est.session === 'overnight' || est.session === 'pre_market' || est.session === 'after_hours'
+            ? adjBps
+            : 0
+      const extPnl =
+        est.extendedOvernightPnlMinor !== undefined && est.extendedOvernightPnlMinor !== null
+          ? est.extendedOvernightPnlMinor
+          : baseValue > 0
+            ? Math.round((baseValue * extBps) / 10_000)
+            : 0
+      totalOvernightPnl += extPnl
+      if (baseValue > 0) {
+        totalWeightBase += baseValue
+        weightedChangeSum += baseValue * adjBps
+        weightedOvernightSum += baseValue * extBps
+      }
+    }
+
+    const avgChangeBps =
+      totalWeightBase > 0
+        ? Math.round(weightedChangeSum / totalWeightBase)
+        : estimates.length > 0
+          ? Math.round(
+              estimates.reduce((acc, e) => acc + e.estimatedChangeBps + biasShiftBps, 0) /
+                estimates.length
+            )
+          : 0
+    const avgOvernightBps =
+      totalWeightBase > 0
+        ? Math.round(weightedOvernightSum / totalWeightBase)
+        : 0
+
+    return {
+      totalEstPnl,
+      avgChangeBps,
+      totalOvernightPnl,
+      avgOvernightBps,
+      usdShareCount
+    }
+  }, [biasShiftBps, estimates])
 
   const sessionLabel = (session: QdiiEstimateSession): string => {
     switch (session) {
@@ -233,6 +319,102 @@ export function QdiiReferenceBanner({
             </span>
           </div>
 
+          {estimates.length > 0 ? (
+            <div
+              data-testid="qdii-portfolio-summary-card"
+              className="flex flex-col gap-2.5 rounded-[var(--radius-sm)] border p-3"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:qdiiR4.summaryTitle')}
+                  </span>
+                  {applyBiasCalibration && biasShiftBps !== 0 ? (
+                    <Badge tone="accent">
+                      <span data-testid="qdii-calibrated-badge">
+                        {t('v1:qdiiR4.calibratedTag')} ({biasShiftBps > 0 ? `+${biasShiftBps}` : biasShiftBps} bps)
+                      </span>
+                    </Badge>
+                  ) : null}
+                </div>
+                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                  <input
+                    type="checkbox"
+                    data-testid="qdii-bias-calibration-toggle"
+                    checked={applyBiasCalibration}
+                    onChange={(e) => setApplyBiasCalibration(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[var(--accent)]"
+                  />
+                  <span>{t('v1:qdiiR4.biasCalibToggle')}</span>
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div
+                  className="flex items-center justify-between rounded-[6px] border px-3 py-2"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                >
+                  <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:qdiiR4.todayEstPnl')}
+                  </span>
+                  <div className="flex items-baseline gap-2 font-mono-num tabular-nums">
+                    <span
+                      className="text-[14px] font-semibold"
+                      style={{ color: portfolioSummary.totalEstPnl >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)' }}
+                    >
+                      <MaskedValue
+                        value={formatMoney(portfolioSummary.totalEstPnl, currency, { showSign: true })}
+                        forceMask={privacyBlur}
+                      />
+                    </span>
+                    <span
+                      className="text-[12px] font-medium"
+                      style={{ color: portfolioSummary.avgChangeBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)' }}
+                    >
+                      {formatBpsPct(portfolioSummary.avgChangeBps)}
+                    </span>
+                  </div>
+                </div>
+
+                <div
+                  className="flex items-center justify-between rounded-[6px] border px-3 py-2"
+                  style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                >
+                  <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:qdiiR4.overnightRef')}
+                  </span>
+                  <div className="flex items-baseline gap-2 font-mono-num tabular-nums">
+                    <span
+                      className="text-[14px] font-semibold"
+                      style={{ color: portfolioSummary.totalOvernightPnl >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)' }}
+                    >
+                      <MaskedValue
+                        value={formatMoney(portfolioSummary.totalOvernightPnl, currency, { showSign: true })}
+                        forceMask={privacyBlur}
+                      />
+                    </span>
+                    <span
+                      className="text-[12px] font-medium"
+                      style={{ color: portfolioSummary.avgOvernightBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)' }}
+                    >
+                      {formatBpsPct(portfolioSummary.avgOvernightBps)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {portfolioSummary.usdShareCount > 0 ? (
+                <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  {t('v1:qdiiR4.usdShareNote', { count: String(portfolioSummary.usdShareCount) })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           {estimates.length === 0 ? (
             <div
               className="rounded-[var(--radius-sm)] border px-3 py-4 text-center text-[12px]"
@@ -249,11 +431,13 @@ export function QdiiReferenceBanner({
           ) : (
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {estimates.map((est) => {
-                const isUp = est.estimatedChangeBps >= 0
+                const effectiveChangeBps = est.estimatedChangeBps + biasShiftBps
+                const isUp = effectiveChangeBps >= 0
                 const pnlColor = isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'
                 const holdingPnlText = formatMoney(est.estimatedHoldingPnlMinor, currency, {
                   showSign: true
                 })
+                const extBps = est.extendedOvernightChangeBps ?? null
 
                 return (
                   <div
@@ -303,7 +487,7 @@ export function QdiiReferenceBanner({
                           className="font-mono-num tabular-nums text-[15px] font-semibold"
                           style={{ color: pnlColor }}
                         >
-                          {formatBpsPct(est.estimatedChangeBps)}
+                          {formatBpsPct(effectiveChangeBps)}
                         </div>
                         <div
                           className="font-mono-num tabular-nums text-[11px]"
@@ -313,6 +497,62 @@ export function QdiiReferenceBanner({
                             defaultValue: 'Est. NAV {{nav}}',
                             nav: formatNav(est.estimatedNavScaled)
                           })}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 3-State Pill Strip: Est Move | Extended/Overnight Ref | Official Move */}
+                    <div
+                      data-testid={`qdii-3state-${est.fundCode}`}
+                      className="grid grid-cols-3 gap-1.5 text-[11px]"
+                    >
+                      <div
+                        className="rounded-[5px] border px-2 py-1"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div style={{ color: 'var(--ink-muted)' }}>{t('v1:qdiiR4.stateEstimate')}</div>
+                        <div className="font-mono-num font-semibold" style={{ color: pnlColor }}>
+                          {formatBpsPct(effectiveChangeBps)}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-[5px] border px-2 py-1"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div style={{ color: 'var(--ink-muted)' }}>{t('v1:qdiiR4.stateExtended')}</div>
+                        <div
+                          className="font-mono-num font-semibold"
+                          style={{
+                            color:
+                              extBps === null
+                                ? 'var(--ink-muted)'
+                                : extBps >= 0
+                                  ? 'var(--pnl-up)'
+                                  : 'var(--pnl-down)'
+                          }}
+                        >
+                          {extBps === null ? '--' : formatBpsPct(extBps)}
+                        </div>
+                      </div>
+                      <div
+                        className="rounded-[5px] border px-2 py-1"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div style={{ color: 'var(--ink-muted)' }}>{t('v1:qdiiR4.stateOfficial')}</div>
+                        <div
+                          className="font-mono-num font-semibold"
+                          style={{
+                            color:
+                              est.officialNavStatus === 'updated' && est.officialChangeBps != null
+                                ? est.officialChangeBps >= 0
+                                  ? 'var(--pnl-up)'
+                                  : 'var(--pnl-down)'
+                                : 'var(--ink-muted)'
+                          }}
+                        >
+                          {est.officialNavStatus === 'updated' && est.officialChangeBps != null
+                            ? formatBpsPct(est.officialChangeBps)
+                            : '--'}
                         </div>
                       </div>
                     </div>
@@ -389,6 +629,65 @@ export function QdiiReferenceBanner({
               })}
             </div>
           )}
+
+          {hotQdiiEstimates.length > 0 ? (
+            <div
+              className="rounded-[var(--radius-sm)] border"
+              style={{ borderColor: 'var(--border-hairline)' }}
+            >
+              <button
+                type="button"
+                data-testid="qdii-hot-estimates-toggle"
+                onClick={() => setHotListOpen((prev) => !prev)}
+                aria-expanded={hotListOpen}
+                className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[12px] font-medium"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                <span>
+                  {hotListOpen
+                    ? t('v1:qdiiR4.hotListHide')
+                    : t('v1:qdiiR4.hotListToggle', { count: String(hotQdiiEstimates.length) })}
+                </span>
+                {hotListOpen ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
+              </button>
+              {hotListOpen ? (
+                <div
+                  data-testid="qdii-hot-estimates-list"
+                  className="grid grid-cols-1 gap-1.5 border-t p-3 sm:grid-cols-2 lg:grid-cols-3"
+                  style={{ borderColor: 'var(--border-hairline)' }}
+                >
+                  {hotQdiiEstimates.map((hot) => (
+                    <div
+                      key={`hot-${hot.fundCode}`}
+                      data-testid={`qdii-hot-row-${hot.fundCode}`}
+                      className="flex items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[11.5px]"
+                      style={{
+                        backgroundColor: 'var(--bg-subtle)',
+                        borderColor: 'var(--border-hairline)'
+                      }}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate font-medium" style={{ color: 'var(--ink-primary)' }}>
+                          {resolveEstimateFundName(hot)}
+                        </div>
+                        <div className="font-mono-num text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                          {hot.fundCode} · {sessionLabel(hot.session)}
+                        </div>
+                      </div>
+                      <span
+                        className="shrink-0 font-mono-num tabular-nums font-semibold"
+                        style={{
+                          color: hot.estimatedChangeBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                        }}
+                      >
+                        {formatBpsPct(hot.estimatedChangeBps)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
 
           <div
             className="rounded-[var(--radius-sm)] border"

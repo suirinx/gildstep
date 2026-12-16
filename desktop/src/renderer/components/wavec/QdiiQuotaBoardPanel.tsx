@@ -15,6 +15,8 @@ export interface QdiiQuotaItem {
   fundName: string
   fundNameZh?: string
   fundNameEn?: string
+  fundCompanyZh?: string
+  fundCompanyEn?: string
   category: QdiiQuotaCategory
   status: QdiiQuotaStatus
   dailyLimitMinor: number | null
@@ -22,6 +24,8 @@ export interface QdiiQuotaItem {
   ytdReturnBps: number
   oneYearReturnBps: number
   limitChangedNoticeKey: string | null
+  limitChangeNoticeZh?: string | null
+  limitChangeNoticeEn?: string | null
   updatedDate: string
   isLive: boolean
 }
@@ -84,6 +88,8 @@ export function QdiiQuotaBoardPanel({
     isEn
       ? (item.fundNameEn ?? t(`v1:wavec.funds.${item.fundCode}`, { defaultValue: item.fundName }))
       : (item.fundNameZh ?? t(`v1:wavec.funds.${item.fundCode}`, { defaultValue: item.fundName }))
+  const resolveCompanyName = (item: QdiiQuotaItem): string =>
+    isEn ? (item.fundCompanyEn ?? '') : (item.fundCompanyZh ?? '')
   const [activeCategory, setActiveCategory] = useState<QdiiQuotaCategoryTab>('all')
   const [statusFilter, setStatusFilter] = useState<QdiiQuotaStatusFilter>('all')
 
@@ -91,6 +97,16 @@ export function QdiiQuotaBoardPanel({
   const alertSet = useMemo(() => new Set(alertFundCodes), [alertFundCodes])
 
   const hasLiveFeed = useMemo(() => items.some((i) => i.isLive), [items])
+  const recentAlertItems = useMemo(
+    () =>
+      items.filter(
+        (i) =>
+          Boolean(i.limitChangedNoticeKey) ||
+          Boolean(i.limitChangeNoticeZh) ||
+          Boolean(i.limitChangeNoticeEn)
+      ),
+    [items]
+  )
 
   const filteredItems = useMemo(() => {
     return items.filter((item) => {
@@ -164,6 +180,34 @@ export function QdiiQuotaBoardPanel({
       data-testid="qdii-quota-board-panel"
       className="fv-panel flex flex-col gap-3.5 p-4"
     >
+      {recentAlertItems.length > 0 ? (
+        <div
+          data-testid="qdii-quota-alerts-banner"
+          className="flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-[11.5px]"
+          style={{
+            backgroundColor: 'var(--status-warn-soft)',
+            borderColor: 'var(--status-warn-border)',
+            color: 'var(--ink-secondary)'
+          }}
+        >
+          <span className="font-semibold" style={{ color: 'var(--status-warn)' }}>
+            {t('v1:qdiiR4.noticeBannerTitle', { count: String(recentAlertItems.length) })}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {recentAlertItems.slice(0, 6).map((alertItem) => {
+              const customNote = isEn ? alertItem.limitChangeNoticeEn : alertItem.limitChangeNoticeZh
+              const tag = customNote || noticeLabel(alertItem.limitChangedNoticeKey)
+              return (
+                <Badge key={`notice-${alertItem.fundCode}`} tone="neutral">
+                  <span className="font-mono-num">{alertItem.fundCode}</span>
+                  <span>{tag}</span>
+                </Badge>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
+
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <ShieldCheck size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
@@ -180,6 +224,13 @@ export function QdiiQuotaBoardPanel({
               ? t('v1:wavec.quota.feedLive', { defaultValue: 'Live Public Feed' })
               : t('v1:wavec.quota.feedOffline', { defaultValue: 'Offline Snapshot' })}
           </Badge>
+          {items.length > 0 ? (
+            <Badge tone="neutral">
+              <span data-testid="qdii-quota-count-badge">
+                {t('v1:qdiiR4.fundCountMeta', { count: String(items.length) })}
+              </span>
+            </Badge>
+          ) : null}
         </div>
 
         <button
@@ -201,6 +252,34 @@ export function QdiiQuotaBoardPanel({
           </span>
         </button>
       </div>
+
+      {recentAlertItems.length > 0 ? (
+        <div
+          data-testid="qdii-quota-alerts-banner"
+          className="flex flex-wrap items-center gap-2 rounded-[var(--radius-sm)] border px-3 py-2 text-[11.5px]"
+          style={{
+            backgroundColor: 'var(--status-warn-soft)',
+            borderColor: 'var(--status-warn-border)',
+            color: 'var(--ink-secondary)'
+          }}
+        >
+          <span className="font-semibold" style={{ color: 'var(--status-warn)' }}>
+            {t('v1:qdiiR4.noticeBannerTitle', { count: String(recentAlertItems.length) })}
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {recentAlertItems.slice(0, 6).map((alertItem) => {
+              const customNote = isEn ? alertItem.limitChangeNoticeEn : alertItem.limitChangeNoticeZh
+              const tag = customNote || noticeLabel(alertItem.limitChangedNoticeKey)
+              return (
+                <Badge key={`notice-${alertItem.fundCode}`} tone="neutral">
+                  <span className="font-mono-num">{alertItem.fundCode}</span>
+                  <span>{tag}</span>
+                </Badge>
+              )
+            })}
+          </div>
+        </div>
+      ) : null}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div
@@ -335,13 +414,16 @@ export function QdiiQuotaBoardPanel({
                         {notice ? <Badge tone="neutral">{notice}</Badge> : null}
                       </div>
                       <div
-                        className="mt-0.5 font-mono-num text-[10.5px]"
+                        className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono-num text-[10.5px]"
                         style={{ color: 'var(--ink-muted)' }}
                       >
-                        {t('v1:wavec.quota.updatedMeta', {
-                          defaultValue: 'Updated {{date}}',
-                          date: item.updatedDate
-                        })}
+                        {resolveCompanyName(item) ? <span>{resolveCompanyName(item)}</span> : null}
+                        <span>
+                          {t('v1:wavec.quota.updatedMeta', {
+                            defaultValue: 'Updated {{date}}',
+                            date: item.updatedDate
+                          })}
+                        </span>
                       </div>
                     </td>
                     <td className="py-2.5 pr-3">

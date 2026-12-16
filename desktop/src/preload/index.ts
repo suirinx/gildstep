@@ -592,7 +592,26 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
       interval: '5m' | '15m' | '30m' | '1d' | '1w' | '1mo'
       limit?: number
       currency?: string
-    }) => invoke<unknown>('gildstepMarket:fetchPublicKline', input)
+    }) => invoke<unknown>('gildstepMarket:fetchPublicKline', input),
+    getMarketRadarSnapshot: (input?: {
+      sessionMode?: 'current' | 'last_close'
+      monthlyMatrixSymbol?: '^NDX' | '^GSPC'
+      forceRefresh?: boolean
+      locale?: 'zh-CN' | 'en'
+    }) => invoke<unknown>('gildstepMarket:getMarketRadarSnapshot', input),
+    saveManualFundDisclosure: (input: {
+      fundCode: string
+      fundName?: string
+      disclosureDate: string
+      holdings: Array<{
+        underlyingSymbol: string
+        underlyingName: string
+        weightBps: number
+        market?: string | null
+        sector?: string
+        region?: string
+      }>
+    }) => invoke<unknown>('gildstepMarket:saveManualFundDisclosure', input)
   }
 }
 

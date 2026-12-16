@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Calendar, Download, Filter, Sparkles } from 'lucide-react'
+import { AlertTriangle, Calendar, Download, Filter, RefreshCw, Sparkles } from 'lucide-react'
 import { Badge, type BadgeTone } from '../common/Badge'
 
 export type MarketCalendarEventKind =
@@ -12,6 +12,14 @@ export type MarketCalendarEventKind =
   | 'ipo'
   | 'fund_report'
 
+export type CalendarDataQuality =
+  | 'CONFIRMED'
+  | 'REALTIME_ESTIMATE'
+  | 'DELAYED'
+  | 'CACHED'
+  | 'PARTIAL'
+  | 'UNAVAILABLE'
+
 export interface MarketCalendarEventItem {
   id: string
   title: string
@@ -22,6 +30,9 @@ export interface MarketCalendarEventItem {
   market?: string
   symbol?: string
   description?: string
+  source?: string
+  verified?: boolean
+  dataQuality?: CalendarDataQuality
 }
 
 export interface FundDisclosureLite {
@@ -42,6 +53,22 @@ export interface MarketCalendarRelatedPanelProps {
   ) => void
   initialRelatedOnly?: boolean
   initialCategory?: CalendarCategoryFilter
+  loading?: boolean
+  dataQuality?: CalendarDataQuality
+  unavailableReason?: string | null
+  onRetry?: () => void
+}
+
+/**
+ * Only explicitly verified / confirmed events are eligible for RFC 5545 .ics export.
+ * Unverified, estimated, or unavailable rows must never be pushed into the user's OS calendar.
+ */
+export function isCalendarEventVerifiedForExport(event: MarketCalendarEventItem): boolean {
+  if (event.verified === false) return false
+  if (event.dataQuality === 'UNAVAILABLE' || event.dataQuality === 'REALTIME_ESTIMATE' || event.dataQuality === 'PARTIAL') {
+    return false
+  }
+  return /^\d{4}-\d{2}-\d{2}$/.test(event.date)
 }
 
 function normalizeSymbol(symbol: string): string {
@@ -144,7 +171,11 @@ export function MarketCalendarRelatedPanel({
   fundDisclosures,
   onExportIcs,
   initialRelatedOnly = false,
-  initialCategory = 'all'
+  initialCategory = 'all',
+  loading = false,
+  dataQuality,
+  unavailableReason = null,
+  onRetry
 }: MarketCalendarRelatedPanelProps) {
   const { t } = useTranslation('v1')
   const [relatedOnly, setRelatedOnly] = useState(initialRelatedOnly)
@@ -236,11 +267,16 @@ export function MarketCalendarRelatedPanel({
     }
   }
 
+  const exportableVerifiedEvents = useMemo(
+    () => visibleEntries.map((item) => item.event).filter(isCalendarEventVerifiedForExport),
+    [visibleEntries]
+  )
+
   const handleExportIcs = () => {
-    const exportedEvents = visibleEntries.map((item) => item.event)
-    const icsText = buildIcsPayload(exportedEvents)
+    if (exportableVerifiedEvents.length === 0) return
+    const icsText = buildIcsPayload(exportableVerifiedEvents)
     if (onExportIcs) {
-      onExportIcs(icsText, exportedEvents)
+      onExportIcs(icsText, exportableVerifiedEvents)
       return
     }
     if (typeof document !== 'undefined' && typeof Blob !== 'undefined') {
@@ -333,7 +369,7 @@ export function MarketCalendarRelatedPanel({
           <button
             type="button"
             data-testid="calendar-export-ics-btn"
-            disabled={visibleEntries.length === 0}
+            disabled={exportableVerifiedEvents.length === 0}
             onClick={handleExportIcs}
             className="fv-btn !h-7 px-2.5 text-[12px]"
           >
@@ -345,7 +381,48 @@ export function MarketCalendarRelatedPanel({
         </div>
       </div>
 
-      {visibleEntries.length === 0 ? (
+      {loading ? (
+        <div
+          data-testid="calendar-loading-state"
+          className="rounded-[var(--radius-sm)] border px-4 py-6 text-center text-[12.5px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)',
+            color: 'var(--ink-muted)'
+          }}
+        >
+          {t('v1:truthP0.calendarLoading')}
+        </div>
+      ) : dataQuality === 'UNAVAILABLE' && visibleEntries.length === 0 ? (
+        <div
+          data-testid="calendar-unavailable-state"
+          className="flex flex-col items-center gap-2 rounded-[var(--radius-sm)] border px-4 py-6 text-center"
+          style={{
+            backgroundColor: 'var(--status-warn-soft)',
+            borderColor: 'var(--status-warn-border)'
+          }}
+        >
+          <AlertTriangle size={18} strokeWidth={1.85} style={{ color: 'var(--status-warn)' }} />
+          <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            {t('v1:truthP0.calendarUnavailableTitle')}
+          </div>
+          <p className="m-0 max-w-[520px] text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+            {t('v1:truthP0.calendarUnavailableHint')}
+            {unavailableReason ? ` (${unavailableReason})` : ''}
+          </p>
+          {onRetry ? (
+            <button
+              type="button"
+              data-testid="calendar-retry-btn"
+              onClick={onRetry}
+              className="fv-btn !h-7 px-3 text-[12px]"
+            >
+              <RefreshCw size={12.5} strokeWidth={1.85} />
+              <span>{t('v1:truthP0.calendarRetryBtn')}</span>
+            </button>
+          ) : null}
+        </div>
+      ) : visibleEntries.length === 0 ? (
         <div
           className="rounded-[var(--radius-sm)] border px-4 py-6 text-center text-[12.5px]"
           style={{
@@ -395,6 +472,13 @@ export function MarketCalendarRelatedPanel({
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <Badge tone={kindTone(event.kind)}>{kindLabel(event.kind)}</Badge>
+                    {!isCalendarEventVerifiedForExport(event) ? (
+                      <Badge tone="warn">
+                        <span data-testid={`calendar-unverified-badge-${event.id}`}>
+                          {t('v1:truthP0.calendarUnverifiedBadge')}
+                        </span>
+                      </Badge>
+                    ) : null}
                     {event.symbol ? (
                       <span
                         className="font-mono-num text-[12px] font-semibold"

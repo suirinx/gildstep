@@ -4,6 +4,7 @@
 
 import { EXPANDED_QDII_FUND_CATALOG } from '../../../shared/engine/marketIntelligencePack'
 import { PRICE_SCALE, QTY_SCALE } from '../../../shared/engine/money'
+import type { QuoteSessionClient } from './sessionClient'
 
 // ============================================================================
 // C01 + C07: QDII / OTC Multi-Session Reference Valuation & Deviation Stats
@@ -17,6 +18,13 @@ export type QdiiEstimateSession =
   | 'close_estimate'
 
 export type OfficialNavStatus = 'pending' | 'updated'
+export type QdiiEstimateDataQuality =
+  | 'CONFIRMED'
+  | 'REALTIME_ESTIMATE'
+  | 'DELAYED'
+  | 'CACHED'
+  | 'PARTIAL'
+  | 'UNAVAILABLE'
 
 export interface QdiiReferenceEstimate {
   fundCode: string
@@ -38,6 +46,11 @@ export interface QdiiReferenceEstimate {
   fxChangeBps: number
   asOfBeijingTime: string
   officialNavStatus: OfficialNavStatus
+  isUsdShare?: boolean
+  dataQuality?: QdiiEstimateDataQuality
+  unavailableReason?: string | null
+  aggregatedAccountCount?: number
+  holdingValueMinor?: number | null
 }
 
 export interface EstimateDeviationRecord {
@@ -83,6 +96,9 @@ export interface BuildQdiiReferenceEstimateInput {
   locale?: 'zh-CN' | 'en'
   officialNavStatus?: OfficialNavStatus
   currencyMinorFactor?: number
+  isUsdShare?: boolean
+  dataQuality?: QdiiEstimateDataQuality
+  unavailableReason?: string | null
 }
 
 export function formatBeijingTimestamp(
@@ -148,6 +164,14 @@ export function buildQdiiReferenceEstimate(
     estimatedHoldingPnlMinor = Math.round(shares * deltaNav * minorFactor)
   }
 
+  const derivedQuality: QdiiEstimateDataQuality =
+    input.dataQuality ??
+    (input.unavailableReason || coverageBps === 0
+      ? 'UNAVAILABLE'
+      : coverageBps < 3000
+        ? 'PARTIAL'
+        : 'REALTIME_ESTIMATE')
+
   return {
     fundCode: input.fundCode.trim(),
     fundName: input.fundName.trim(),
@@ -156,10 +180,10 @@ export function buildQdiiReferenceEstimate(
     quoteKind: 'reference_estimate',
     isOfficialNav: false,
     session: input.session,
-    estimatedNavScaled,
+    estimatedNavScaled: derivedQuality === 'UNAVAILABLE' ? safePrevNav : estimatedNavScaled,
     prevOfficialNavScaled: safePrevNav,
-    estimatedChangeBps,
-    estimatedHoldingPnlMinor,
+    estimatedChangeBps: derivedQuality === 'UNAVAILABLE' ? 0 : estimatedChangeBps,
+    estimatedHoldingPnlMinor: derivedQuality === 'UNAVAILABLE' ? 0 : estimatedHoldingPnlMinor,
     holdingReturnBps: Math.round(input.holdingReturnBps ?? 0),
     ytdReturnBps: Math.round(input.ytdReturnBps ?? 0),
     coverageBps,
@@ -167,7 +191,11 @@ export function buildQdiiReferenceEstimate(
     fxPair: input.fxPair ?? 'USD/CNY',
     fxChangeBps,
     asOfBeijingTime: input.asOfBeijingTime ?? formatBeijingTimestamp(new Date(), input.locale ?? 'zh-CN'),
-    officialNavStatus: input.officialNavStatus ?? 'pending'
+    officialNavStatus: input.officialNavStatus ?? 'pending',
+    isUsdShare: input.isUsdShare,
+    dataQuality: derivedQuality,
+    unavailableReason:
+      input.unavailableReason ?? (coverageBps === 0 ? 'MISSING_CONSTITUENT_QUOTES' : null)
   }
 }
 
@@ -216,7 +244,14 @@ export function computeEstimateDeviationStats(
 // ============================================================================
 
 export type QdiiQuotaCategory = 'nasdaq100' | 'sp500' | 'tech' | 'global' | 'gold'
-export type QdiiQuotaStatus = 'open' | 'limited' | 'suspended'
+export type QdiiQuotaStatus = 'open' | 'limited' | 'suspended' | 'unknown'
+export type QuotaDataQuality =
+  | 'CONFIRMED'
+  | 'REALTIME_ESTIMATE'
+  | 'DELAYED'
+  | 'CACHED'
+  | 'PARTIAL'
+  | 'UNAVAILABLE'
 
 export interface QdiiQuotaItem {
   fundCode: string
@@ -228,13 +263,18 @@ export interface QdiiQuotaItem {
   category: QdiiQuotaCategory
   status: QdiiQuotaStatus
   dailyLimitMinor: number | null
+  /** True ONLY when a live source explicitly confirmed a numeric limit, unlimited status, or suspension. */
+  limitVerified: boolean
   currency: 'CNY' | 'USD'
-  ytdReturnBps: number
-  oneYearReturnBps: number
+  ytdReturnBps: number | null
+  oneYearReturnBps: number | null
   limitChangedNoticeKey: string | null
   limitChangeNoticeZh?: string | null
   limitChangeNoticeEn?: string | null
   updatedDate: string
+  verifiedAt: string | null
+  sourceQuality: QuotaDataQuality
+  probeErrorReason?: string | null
   isLive: boolean
 }
 
@@ -249,6 +289,7 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] =
     category: item.category,
     status: item.defaultStatus,
     dailyLimitMinor: item.defaultDailyLimitMinor,
+    limitVerified: false,
     currency: item.currency,
     ytdReturnBps: item.defaultYtdReturnBps,
     oneYearReturnBps: item.defaultOneYearReturnBps,
@@ -256,15 +297,19 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] =
     limitChangeNoticeZh: item.limitChangeNoticeZh,
     limitChangeNoticeEn: item.limitChangeNoticeEn,
     updatedDate: '2026-12-16',
+    verifiedAt: null,
+    sourceQuality: 'CACHED',
+    probeErrorReason: null,
     isLive: false
   }))
 
-function parseQuotaFromEastMoneyHtml(
+export function parseQuotaFromEastMoneyHtml(
   html: string,
-  fallback: QdiiQuotaItem
+  fallback: QdiiQuotaItem,
+  nowIso: string = new Date().toISOString()
 ): QdiiQuotaItem | null {
   if (!html || html.length < 40) return null
-  const todayIso = new Date().toISOString().slice(0, 10)
+  const todayIso = nowIso.slice(0, 10)
 
   let status: QdiiQuotaStatus | null = null
   if (/暂停申购/.test(html)) {
@@ -277,6 +322,9 @@ function parseQuotaFromEastMoneyHtml(
   if (!status) return null
 
   let dailyLimitMinor: number | null = status === 'suspended' ? 0 : null
+  let limitVerified = status === 'suspended'
+
+  const explicitUnlimited = /不限额|不限制大额|无申购限额|单日累计申购上限[^\d\n]{0,8}无限/.test(html)
   const limitMatch = /单日累计申购上限[^\d]{0,16}([\d,.]+)\s*(万元|元|美元)?/.exec(html)
   if (limitMatch) {
     const rawNum = Number(limitMatch[1].replace(/,/g, ''))
@@ -284,9 +332,19 @@ function parseQuotaFromEastMoneyHtml(
       const unit = limitMatch[2] ?? '元'
       const multiplier = unit === '万元' ? 10_000 : 1
       dailyLimitMinor = Math.round(rawNum * multiplier * 100)
+      limitVerified = true
     }
+  } else if (status === 'open' && explicitUnlimited) {
+    dailyLimitMinor = null
+    limitVerified = true
   } else if (status === 'limited') {
-    dailyLimitMinor = fallback.dailyLimitMinor
+    // Limited status confirmed, but numeric daily limit could not be parsed from HTML -> never fabricate a number!
+    dailyLimitMinor = null
+    limitVerified = false
+  } else if (status === 'open') {
+    // Open status confirmed, but limit threshold not explicitly stated -> never fabricate "Unlimited"!
+    dailyLimitMinor = null
+    limitVerified = false
   }
 
   let limitChangedNoticeKey: string | null = fallback.limitChangedNoticeKey
@@ -300,52 +358,118 @@ function parseQuotaFromEastMoneyHtml(
     ...fallback,
     status,
     dailyLimitMinor,
+    limitVerified,
     limitChangedNoticeKey,
     updatedDate: todayIso,
+    verifiedAt: nowIso,
+    sourceQuality: limitVerified ? 'CONFIRMED' : 'PARTIAL',
+    probeErrorReason: limitVerified ? null : 'LIMIT_AMOUNT_UNSTATED',
     isLive: true
   }
 }
 
 export async function fetchQdiiQuotaBoard(options?: {
+  intelSessionClient?: QuoteSessionClient
   fetcher?: typeof fetch
   timeoutMs?: number
+  priorityFundCodes?: readonly string[]
+  nowProvider?: () => Date
+  signal?: AbortSignal
 }): Promise<QdiiQuotaItem[]> {
-  const fetcher = options?.fetcher ?? (typeof fetch === 'function' ? fetch : undefined)
+  const intelClient = options?.intelSessionClient
+  const fetcher = options?.fetcher
   const timeoutMs = options?.timeoutMs ?? 4_000
+  const nowProvider = options?.nowProvider ?? (() => new Date())
 
-  if (!fetcher) {
-    return CURATED_QDII_QUOTA_CATALOG.map((item) => ({ ...item, isLive: false }))
+  // Never fall back to naked global `fetch`: require policy-enforced MarketIntelPolicy client
+  // (or an explicitly injected test fetcher).
+  if (!intelClient && !fetcher) {
+    return CURATED_QDII_QUOTA_CATALOG.map((item) => ({
+      ...item,
+      limitVerified: false,
+      verifiedAt: null,
+      sourceQuality: 'CACHED',
+      probeErrorReason: 'OFFLINE_OR_NO_INTEL_POLICY_CLIENT',
+      isLive: false
+    }))
   }
 
+  const prioritySet = new Set(
+    (options?.priorityFundCodes ?? []).map((code) => code.trim().toUpperCase()).filter(Boolean)
+  )
+  const orderedIndices = CURATED_QDII_QUOTA_CATALOG.map((_, idx) => idx).sort((a, b) => {
+    const aPri = prioritySet.has(CURATED_QDII_QUOTA_CATALOG[a].fundCode) ? 0 : 1
+    const bPri = prioritySet.has(CURATED_QDII_QUOTA_CATALOG[b].fundCode) ? 0 : 1
+    return aPri - bPri || a - b
+  })
+
   const results: QdiiQuotaItem[] = new Array(CURATED_QDII_QUOTA_CATALOG.length)
-  let nextIdx = 0
-  const concurrency = Math.min(6, CURATED_QDII_QUOTA_CATALOG.length)
+  let cursor = 0
+  const concurrency = Math.min(6, orderedIndices.length)
   const workers = Array.from({ length: concurrency }, async () => {
-    while (nextIdx < CURATED_QDII_QUOTA_CATALOG.length) {
-      const idx = nextIdx
-      nextIdx += 1
+    while (cursor < orderedIndices.length) {
+      const idx = orderedIndices[cursor]
+      cursor += 1
       const item = CURATED_QDII_QUOTA_CATALOG[idx]
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), timeoutMs)
+      const url = `https://fundf10.eastmoney.com/jjfl_${encodeURIComponent(item.fundCode)}.html`
       try {
-        // Strictly public EastMoney F10 fee/subscription rules page (zero ledger info).
-        const url = `https://fundf10.eastmoney.com/jjfl_${encodeURIComponent(item.fundCode)}.html`
-        const resp = await fetcher(url, {
-          method: 'GET',
-          signal: controller.signal,
-          headers: { Accept: 'text/html,application/xhtml+xml' }
-        })
-        if (!resp.ok) {
-          results[idx] = { ...item, isLive: false }
+        let statusCode = 0
+        let body = ''
+        if (intelClient) {
+          const resp = await intelClient.fetch(url, {
+            timeoutMs,
+            signal: options?.signal,
+            headers: { Accept: 'text/html,application/xhtml+xml' }
+          })
+          statusCode = resp.status
+          body = resp.text()
+        } else if (fetcher) {
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), timeoutMs)
+          try {
+            const resp = await fetcher(url, {
+              method: 'GET',
+              signal: controller.signal,
+              headers: { Accept: 'text/html,application/xhtml+xml' }
+            })
+            statusCode = resp.status
+            if (resp.ok) {
+              body = await resp.text()
+            }
+          } finally {
+            clearTimeout(timer)
+          }
+        }
+
+        if (statusCode < 200 || statusCode >= 300) {
+          results[idx] = {
+            ...item,
+            limitVerified: false,
+            verifiedAt: null,
+            sourceQuality: 'CACHED',
+            probeErrorReason: `HTTP_${statusCode || 'ERR'}`,
+            isLive: false
+          }
           continue
         }
-        const body = await resp.text()
-        const parsed = parseQuotaFromEastMoneyHtml(body, item)
-        results[idx] = parsed ?? { ...item, isLive: false }
-      } catch {
-        results[idx] = { ...item, isLive: false }
-      } finally {
-        clearTimeout(timer)
+        const parsed = parseQuotaFromEastMoneyHtml(body, item, nowProvider().toISOString())
+        results[idx] = parsed ?? {
+          ...item,
+          limitVerified: false,
+          verifiedAt: null,
+          sourceQuality: 'CACHED',
+          probeErrorReason: 'HTML_PARSE_UNRECOGNIZED',
+          isLive: false
+        }
+      } catch (err) {
+        results[idx] = {
+          ...item,
+          limitVerified: false,
+          verifiedAt: null,
+          sourceQuality: 'CACHED',
+          probeErrorReason: err instanceof Error ? err.message : 'PROBE_FAILED',
+          isLive: false
+        }
       }
     }
   })

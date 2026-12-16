@@ -43,5 +43,7 @@
   "future": "{{fieldLabel}} ({{isoDate}}) cannot be later than today ({{todayIso}}). Enter the actual date.",
   "proxyBlocked": "Proxy settings were not applied to all sessions. Outbound requests for {{contextLabel}} are blocked. Save valid proxy settings and try again.",
   "proxyFailed": "Proxy configuration failed for {{sessions}}. Outbound requests are blocked until all sessions use the same settings.",
-  "rowDate": "Transaction date on CSV row {{row}}"
+  "rowDate": "Transaction date on CSV row {{row}}",
+  "saveCalendar": "Export Market Calendar (.ics)",
+  "calendarFile": "iCalendar"
 }

@@ -52,7 +52,19 @@ export interface QdiiReferenceEstimate {
   officialChangeBps?: number | null
   holdingValueMinor?: number | null
   isUsdShare?: boolean
+  /** Round 5 Batch 1 P0-01 honest credibility & multi-account aggregation metadata */
+  dataQuality?:
+    | 'CONFIRMED'
+    | 'REALTIME_ESTIMATE'
+    | 'DELAYED'
+    | 'CACHED'
+    | 'PARTIAL'
+    | 'UNAVAILABLE'
+  unavailableReason?: string | null
+  aggregatedAccountCount?: number
 }
+
+const MIN_SAMPLES_FOR_BIAS_CALIBRATION = 10
 
 export interface EstimateDeviationRecord {
   fundCode: string
@@ -155,10 +167,11 @@ export function QdiiReferenceBanner({
   const [applyBiasCalibration, setApplyBiasCalibration] = useState(defaultBiasCalibration)
 
   const stats = useMemo(() => computeLocalDeviationStats(deviations), [deviations])
+  const biasCalibrationEligible = stats.sampleCount >= MIN_SAMPLES_FOR_BIAS_CALIBRATION
   const biasShiftBps = useMemo(() => {
-    if (!applyBiasCalibration || stats.sampleCount === 0) return 0
+    if (!applyBiasCalibration || !biasCalibrationEligible) return 0
     return Math.max(-150, Math.min(150, -stats.biasBps))
-  }, [applyBiasCalibration, stats.biasBps, stats.sampleCount])
+  }, [applyBiasCalibration, biasCalibrationEligible, stats.biasBps])
 
   const portfolioSummary = useMemo(() => {
     let totalEstPnl = 0
@@ -167,9 +180,12 @@ export function QdiiReferenceBanner({
     let weightedChangeSum = 0
     let weightedOvernightSum = 0
     let usdShareCount = 0
+    let estimableCount = 0
 
     for (const est of estimates) {
       if (est.isUsdShare) usdShareCount += 1
+      if (est.dataQuality === 'UNAVAILABLE') continue
+      estimableCount += 1
       const adjBps = est.estimatedChangeBps + biasShiftBps
       const baseValue =
         typeof est.holdingValueMinor === 'number' && est.holdingValueMinor > 0
@@ -207,10 +223,11 @@ export function QdiiReferenceBanner({
     const avgChangeBps =
       totalWeightBase > 0
         ? Math.round(weightedChangeSum / totalWeightBase)
-        : estimates.length > 0
+        : estimableCount > 0
           ? Math.round(
-              estimates.reduce((acc, e) => acc + e.estimatedChangeBps + biasShiftBps, 0) /
-                estimates.length
+              estimates
+                .filter((e) => e.dataQuality !== 'UNAVAILABLE')
+                .reduce((acc, e) => acc + e.estimatedChangeBps + biasShiftBps, 0) / estimableCount
             )
           : 0
     const avgOvernightBps =
@@ -223,9 +240,22 @@ export function QdiiReferenceBanner({
       avgChangeBps,
       totalOvernightPnl,
       avgOvernightBps,
-      usdShareCount
+      usdShareCount,
+      estimableCount
     }
   }, [biasShiftBps, estimates])
+
+  const resolveUnavailableText = (reason: string | null | undefined): string => {
+    switch (reason) {
+      case 'MISSING_FX_RATE':
+        return t('v1:truthP0.qdiiMissingFx')
+      case 'MISSING_DISCLOSURE':
+        return t('v1:truthP0.qdiiMissingDisclosure')
+      case 'MISSING_CONSTITUENT_QUOTES':
+      default:
+        return t('v1:truthP0.qdiiMissingQuotes')
+    }
+  }
 
   const sessionLabel = (session: QdiiEstimateSession): string => {
     switch (session) {
@@ -341,15 +371,27 @@ export function QdiiReferenceBanner({
                     </Badge>
                   ) : null}
                 </div>
-                <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                <label
+                  className="inline-flex cursor-pointer items-center gap-1.5 text-[11.5px]"
+                  style={{ color: biasCalibrationEligible ? 'var(--ink-secondary)' : 'var(--ink-muted)' }}
+                >
                   <input
                     type="checkbox"
                     data-testid="qdii-bias-calibration-toggle"
-                    checked={applyBiasCalibration}
-                    onChange={(e) => setApplyBiasCalibration(e.target.checked)}
+                    disabled={!biasCalibrationEligible}
+                    checked={biasCalibrationEligible && applyBiasCalibration}
+                    onChange={(e) => {
+                      if (biasCalibrationEligible) setApplyBiasCalibration(e.target.checked)
+                    }}
                     className="h-3.5 w-3.5 accent-[var(--accent)]"
                   />
-                  <span>{t('v1:qdiiR4.biasCalibToggle')}</span>
+                  <span>
+                    {biasCalibrationEligible
+                      ? t('v1:qdiiR4.biasCalibToggle')
+                      : t('v1:truthP0.qdiiInsufficientSamples', {
+                          count: String(stats.sampleCount)
+                        })}
+                  </span>
                 </label>
               </div>
 
@@ -431,18 +473,26 @@ export function QdiiReferenceBanner({
           ) : (
             <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
               {estimates.map((est) => {
-                const effectiveChangeBps = est.estimatedChangeBps + biasShiftBps
+                const isUnavailable = est.dataQuality === 'UNAVAILABLE'
+                const effectiveChangeBps = isUnavailable ? 0 : est.estimatedChangeBps + biasShiftBps
                 const isUp = effectiveChangeBps >= 0
-                const pnlColor = isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'
-                const holdingPnlText = formatMoney(est.estimatedHoldingPnlMinor, currency, {
-                  showSign: true
-                })
-                const extBps = est.extendedOvernightChangeBps ?? null
+                const pnlColor = isUnavailable
+                  ? 'var(--ink-muted)'
+                  : isUp
+                    ? 'var(--pnl-up)'
+                    : 'var(--pnl-down)'
+                const holdingPnlText = isUnavailable
+                  ? '--'
+                  : formatMoney(est.estimatedHoldingPnlMinor, currency, {
+                      showSign: true
+                    })
+                const extBps = isUnavailable ? null : (est.extendedOvernightChangeBps ?? null)
 
                 return (
                   <div
                     key={`${est.fundCode}-${est.session}`}
                     data-testid={`qdii-estimate-card-${est.fundCode}`}
+                    data-quality={est.dataQuality ?? 'REALTIME_ESTIMATE'}
                     className="flex flex-col gap-2 rounded-[var(--radius-sm)] border p-3"
                     style={{
                       backgroundColor: 'var(--bg-subtle)',
@@ -466,9 +516,13 @@ export function QdiiReferenceBanner({
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5">
-                          <Badge tone={sessionBadgeTone(est.session)}>
+                          <Badge tone={isUnavailable ? 'neutral' : sessionBadgeTone(est.session)}>
                             <Activity size={11} strokeWidth={1.9} />
-                            <span>{sessionLabel(est.session)}</span>
+                            <span>
+                              {isUnavailable
+                                ? t('v1:truthP0.qdiiQualityUnavailable')
+                                : sessionLabel(est.session)}
+                            </span>
                           </Badge>
                           <Badge tone={est.officialNavStatus === 'updated' ? 'ok' : 'warn'}>
                             {est.officialNavStatus === 'updated'
@@ -479,6 +533,15 @@ export function QdiiReferenceBanner({
                                   defaultValue: 'Official NAV Pending'
                                 })}
                           </Badge>
+                          {est.aggregatedAccountCount && est.aggregatedAccountCount > 1 ? (
+                            <Badge tone="neutral">
+                              <span data-testid={`qdii-aggregated-${est.fundCode}`}>
+                                {t('v1:truthP0.qdiiAggregatedAccounts', {
+                                  count: String(est.aggregatedAccountCount)
+                                })}
+                              </span>
+                            </Badge>
+                          ) : null}
                         </div>
                       </div>
 
@@ -487,7 +550,7 @@ export function QdiiReferenceBanner({
                           className="font-mono-num tabular-nums text-[15px] font-semibold"
                           style={{ color: pnlColor }}
                         >
-                          {formatBpsPct(effectiveChangeBps)}
+                          {isUnavailable ? '--' : formatBpsPct(effectiveChangeBps)}
                         </div>
                         <div
                           className="font-mono-num tabular-nums text-[11px]"
@@ -495,11 +558,30 @@ export function QdiiReferenceBanner({
                         >
                           {t('v1:wavec.qdii.estNavLabel', {
                             defaultValue: 'Est. NAV {{nav}}',
-                            nav: formatNav(est.estimatedNavScaled)
+                            nav:
+                              isUnavailable || est.estimatedNavScaled <= 0
+                                ? '--'
+                                : formatNav(est.estimatedNavScaled)
                           })}
                         </div>
                       </div>
                     </div>
+
+                    {isUnavailable ? (
+                      <div
+                        data-testid={`qdii-unavailable-reason-${est.fundCode}`}
+                        className="rounded-[5px] border px-2.5 py-1.5 text-[11.5px]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--ink-secondary)'
+                        }}
+                      >
+                        {t('v1:truthP0.qdiiUnavailableReason', {
+                          reason: resolveUnavailableText(est.unavailableReason)
+                        })}
+                      </div>
+                    ) : null}
 
                     {/* 3-State Pill Strip: Est Move | Extended/Overnight Ref | Official Move */}
                     <div
@@ -512,7 +594,7 @@ export function QdiiReferenceBanner({
                       >
                         <div style={{ color: 'var(--ink-muted)' }}>{t('v1:qdiiR4.stateEstimate')}</div>
                         <div className="font-mono-num font-semibold" style={{ color: pnlColor }}>
-                          {formatBpsPct(effectiveChangeBps)}
+                          {isUnavailable ? '--' : formatBpsPct(effectiveChangeBps)}
                         </div>
                       </div>
                       <div

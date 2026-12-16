@@ -6,9 +6,16 @@ import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
 
 export type QdiiQuotaCategory = 'nasdaq100' | 'sp500' | 'tech' | 'global' | 'gold'
-export type QdiiQuotaStatus = 'open' | 'limited' | 'suspended'
+export type QdiiQuotaStatus = 'open' | 'limited' | 'suspended' | 'unknown'
 export type QdiiQuotaCategoryTab = 'all' | 'my_holdings' | QdiiQuotaCategory
-export type QdiiQuotaStatusFilter = 'all' | QdiiQuotaStatus
+export type QdiiQuotaStatusFilter = 'all' | 'open' | 'limited' | 'suspended'
+export type QdiiQuotaSourceQuality =
+  | 'CONFIRMED'
+  | 'REALTIME_ESTIMATE'
+  | 'DELAYED'
+  | 'CACHED'
+  | 'PARTIAL'
+  | 'UNAVAILABLE'
 
 export interface QdiiQuotaItem {
   fundCode: string
@@ -20,13 +27,17 @@ export interface QdiiQuotaItem {
   category: QdiiQuotaCategory
   status: QdiiQuotaStatus
   dailyLimitMinor: number | null
+  limitVerified?: boolean
   currency: 'CNY' | 'USD'
-  ytdReturnBps: number
-  oneYearReturnBps: number
+  ytdReturnBps: number | null
+  oneYearReturnBps: number | null
   limitChangedNoticeKey: string | null
   limitChangeNoticeZh?: string | null
   limitChangeNoticeEn?: string | null
   updatedDate: string
+  verifiedAt?: string | null
+  sourceQuality?: QdiiQuotaSourceQuality
+  probeErrorReason?: string | null
   isLive: boolean
 }
 
@@ -57,7 +68,8 @@ const STATUS_FILTERS: readonly QdiiQuotaStatusFilter[] = [
   'suspended'
 ]
 
-function formatReturnBps(bps: number): string {
+function formatReturnBps(bps: number | null): string {
+  if (bps === null || !Number.isFinite(bps)) return '--'
   const pct = bps / 100
   return `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
 }
@@ -70,6 +82,8 @@ function statusTone(status: QdiiQuotaStatus): BadgeTone {
       return 'warn'
     case 'suspended':
       return 'danger'
+    case 'unknown':
+      return 'neutral'
   }
 }
 
@@ -96,7 +110,16 @@ export function QdiiQuotaBoardPanel({
   const heldSet = useMemo(() => new Set(heldFundCodes), [heldFundCodes])
   const alertSet = useMemo(() => new Set(alertFundCodes), [alertFundCodes])
 
-  const hasLiveFeed = useMemo(() => items.some((i) => i.isLive), [items])
+  const liveVerifiedCount = useMemo(
+    () => items.filter((i) => i.isLive).length,
+    [items]
+  )
+  const boardFeedState =
+    items.length > 0 && liveVerifiedCount === items.length
+      ? 'all_live'
+      : liveVerifiedCount > 0
+        ? 'partial_live'
+        : 'cached_offline'
   const recentAlertItems = useMemo(
     () =>
       items.filter(
@@ -146,7 +169,7 @@ export function QdiiQuotaBoardPanel({
     }
   }
 
-  const statusLabel = (st: QdiiQuotaStatusFilter): string => {
+  const statusLabel = (st: QdiiQuotaStatusFilter | 'unknown'): string => {
     switch (st) {
       case 'all':
         return t('v1:wavec.quota.statusAll', { defaultValue: 'All Status' })
@@ -156,6 +179,8 @@ export function QdiiQuotaBoardPanel({
         return t('v1:wavec.quota.statusLimited', { defaultValue: 'Limited' })
       case 'suspended':
         return t('v1:wavec.quota.statusSuspended', { defaultValue: 'Suspended' })
+      case 'unknown':
+        return t('v1:truthP0.quotaStatusUnknown')
     }
   }
 
@@ -191,10 +216,30 @@ export function QdiiQuotaBoardPanel({
               defaultValue: 'QDII Subscription Quota & Purchase Limit Board'
             })}
           </h3>
-          <Badge tone={hasLiveFeed ? 'ok' : 'neutral'}>
-            {hasLiveFeed
-              ? t('v1:wavec.quota.feedLive', { defaultValue: 'Live Public Feed' })
-              : t('v1:wavec.quota.feedOffline', { defaultValue: 'Offline Snapshot' })}
+          <Badge
+            tone={
+              boardFeedState === 'all_live'
+                ? 'ok'
+                : boardFeedState === 'partial_live'
+                  ? 'warn'
+                  : 'neutral'
+            }
+          >
+            <span data-testid="qdii-quota-feed-state" data-state={boardFeedState}>
+              {boardFeedState === 'all_live'
+                ? t('v1:truthP0.quotaAllLive', {
+                    live: String(liveVerifiedCount),
+                    total: String(items.length)
+                  })
+                : boardFeedState === 'partial_live'
+                  ? t('v1:truthP0.quotaPartialLive', {
+                      live: String(liveVerifiedCount),
+                      total: String(items.length)
+                    })
+                  : t('v1:truthP0.quotaCachedOffline', {
+                      total: String(items.length)
+                    })}
+            </span>
           </Badge>
           {items.length > 0 ? (
             <Badge tone="neutral">
@@ -354,9 +399,15 @@ export function QdiiQuotaBoardPanel({
                 const limitDisplay =
                   item.status === 'suspended'
                     ? t('v1:wavec.quota.limitZero', { defaultValue: 'Suspended' })
-                    : item.dailyLimitMinor === null
-                      ? t('v1:wavec.quota.limitUnlimited', { defaultValue: 'Unlimited' })
-                      : formatMoney(item.dailyLimitMinor, item.currency)
+                    : item.status === 'unknown'
+                      ? t('v1:truthP0.quotaNoLatestData')
+                      : item.dailyLimitMinor !== null
+                        ? formatMoney(item.dailyLimitMinor, item.currency)
+                        : item.limitVerified
+                          ? t('v1:wavec.quota.limitUnlimited', { defaultValue: 'Unlimited' })
+                          : item.status === 'limited'
+                            ? t('v1:truthP0.quotaNoLatestData')
+                            : t('v1:truthP0.quotaLimitUnverified')
 
                 return (
                   <tr
@@ -391,10 +442,14 @@ export function QdiiQuotaBoardPanel({
                       >
                         {resolveCompanyName(item) ? <span>{resolveCompanyName(item)}</span> : null}
                         <span>
-                          {t('v1:wavec.quota.updatedMeta', {
-                            defaultValue: 'Updated {{date}}',
-                            date: item.updatedDate
-                          })}
+                          {item.verifiedAt
+                            ? t('v1:truthP0.quotaVerifiedAt', {
+                                time: item.verifiedAt.slice(0, 16).replace('T', ' ')
+                              })
+                            : t('v1:wavec.quota.updatedMeta', {
+                                defaultValue: 'Updated {{date}}',
+                                date: item.updatedDate
+                              })}
                         </span>
                       </div>
                     </td>
@@ -417,9 +472,11 @@ export function QdiiQuotaBoardPanel({
                       className="py-2.5 pr-3 text-right font-mono-num tabular-nums font-medium"
                       style={{
                         color:
-                          item.oneYearReturnBps >= 0
-                            ? 'var(--pnl-up)'
-                            : 'var(--pnl-down)'
+                          item.oneYearReturnBps === null
+                            ? 'var(--ink-muted)'
+                            : item.oneYearReturnBps >= 0
+                              ? 'var(--pnl-up)'
+                              : 'var(--pnl-down)'
                       }}
                     >
                       {formatReturnBps(item.oneYearReturnBps)}
@@ -428,7 +485,11 @@ export function QdiiQuotaBoardPanel({
                       className="py-2.5 pr-3 text-right font-mono-num tabular-nums"
                       style={{
                         color:
-                          item.ytdReturnBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                          item.ytdReturnBps === null
+                            ? 'var(--ink-muted)'
+                            : item.ytdReturnBps >= 0
+                              ? 'var(--pnl-up)'
+                              : 'var(--pnl-down)'
                       }}
                     >
                       {formatReturnBps(item.ytdReturnBps)}

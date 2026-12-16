@@ -53,6 +53,12 @@ import {
   toScaledPrice,
   toScaledQty
 } from '@shared/engine/money'
+import {
+  HOT_QDII_ESTIMATE_FUNDS
+} from '@shared/engine/marketIntelligencePack'
+import {
+  aggregateFundHoldingsAcrossAccounts
+} from '@shared/engine/valuationCalibrationEngine'
 import { getAssetClassLabels, getMarketLabels } from '@shared/engine/riskExposure'
 import { formatDate, formatPercent, formatPrice, resources, tShared } from '@shared/i18n'
 import type { ViewSlotProps } from '../App'
@@ -81,6 +87,7 @@ import {
 } from '../components/wavec/FundOverlapAndDiscoveryPanel'
 import {
   BatchOcrReconcileModal,
+  classifyOcrSymbolInstrument,
   type BatchOcrCommitPayload,
   type OcrExtractedRow
 } from '../components/wavec/BatchOcrReconcileModal'
@@ -134,6 +141,282 @@ function formatUnitPriceReadable(scaledPrice: number): string {
   const trimmedFrac = fracPart.length > 4 ? fracPart.slice(0, 4).replace(/0+$/, '') : fracPart
   const finalFrac = trimmedFrac.length < 2 ? trimmedFrac.padEnd(2, '0') : trimmedFrac
   return `${groupedInt}.${finalFrac}`
+}
+
+export interface PortfolioQdiiLiveContext {
+  liveUsQuotesBySymbol: Readonly<Record<string, { price: number; changeBps: number; changePct: number }>>
+  usdCnyChangeBps: number | null
+  asOfBeijingTime: string
+}
+
+/**
+ * Round 5 Batch 1 (P0-01): Builds honest portfolio QDII/OTC fund reference estimates by:
+ * 1. Aggregating cross-account shares for the same fund+currency (never duplicating or capping!).
+ * 2. Matching real Top-10 disclosures (user/DB disclosures first, then curated catalog) with live quotes.
+ * 3. Using real USD/CNY FX change (rejecting missing FX honestly — NEVER hardcoding 0 or 65% coverage!).
+ */
+export function buildPortfolioQdiiEstimates(params: {
+  positions: readonly ComputedPosition[]
+  fundDisclosures: ReadonlyArray<{
+    fundSymbol: string
+    fundName: string
+    disclosedAt: string
+    holdings: ReadonlyArray<{ underlyingSymbol: string; underlyingName: string; weightBps: number }>
+  }>
+  liveContext: PortfolioQdiiLiveContext | null
+  formatName: (raw: string) => string
+}): QdiiReferenceEstimate[] {
+  const fundPositions = params.positions.filter(
+    (p) =>
+      (p.asset.market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund') &&
+      p.quantityScaled > 0
+  )
+  if (fundPositions.length === 0) return []
+
+  // 1. Aggregate holdings across multiple accounts via canonical BigInt engine (zero caps)
+  const aggregatedFunds = aggregateFundHoldingsAcrossAccounts(
+    fundPositions.map((pos) => ({
+      accountId: pos.accountId,
+      assetId: pos.assetId,
+      fundCode: pos.asset.symbol,
+      fundName: params.formatName(pos.asset.name),
+      market: pos.asset.market,
+      currency: pos.asset.currency,
+      quantityScaled: pos.quantityScaled,
+      costBasisNativeMinor: pos.costBasisMinor,
+      officialNavScaled: pos.marketPriceScaled ?? pos.avgCostUnitPriceScaled,
+      officialNavDate: pos.navDate
+    }))
+  )
+
+  const valueMetaByKey = new Map<
+    string,
+    {
+      totalValueBaseMinor: number
+      totalCostBaseMinor: number
+      totalPnlBaseMinor: number
+      missingPrice: boolean
+      missingFx: boolean
+    }
+  >()
+  for (const pos of fundPositions) {
+    const key = `${pos.asset.symbol.trim().toUpperCase()}:DEFAULT:${pos.asset.currency}`
+    const prev = valueMetaByKey.get(key)
+    if (!prev) {
+      valueMetaByKey.set(key, {
+        totalValueBaseMinor: pos.marketValueBaseMinor ?? 0,
+        totalCostBaseMinor: pos.costBasisBaseMinor,
+        totalPnlBaseMinor: pos.totalNetPnlBaseMinor,
+        missingPrice: pos.missingPrice,
+        missingFx: pos.missingFx
+      })
+    } else {
+      prev.totalValueBaseMinor += pos.marketValueBaseMinor ?? 0
+      prev.totalCostBaseMinor += pos.costBasisBaseMinor
+      prev.totalPnlBaseMinor += pos.totalNetPnlBaseMinor
+      prev.missingPrice = prev.missingPrice || pos.missingPrice
+      prev.missingFx = prev.missingFx || pos.missingFx
+    }
+  }
+
+  const grouped = aggregatedFunds.map((agg) => {
+    const meta = valueMetaByKey.get(agg.aggregationKey) ?? {
+      totalValueBaseMinor: 0,
+      totalCostBaseMinor: 0,
+      totalPnlBaseMinor: 0,
+      missingPrice: true,
+      missingFx: false
+    }
+    return {
+      fundCode: agg.fundCode,
+      fundName: agg.fundName,
+      currency: agg.currency,
+      accountIds: new Set(agg.accountIds),
+      totalValueBaseMinor: meta.totalValueBaseMinor,
+      totalCostBaseMinor: meta.totalCostBaseMinor,
+      totalPnlBaseMinor: meta.totalPnlBaseMinor,
+      latestNavScaled: agg.officialNavScaled ?? 0,
+      missingPrice: meta.missingPrice,
+      missingFx: meta.missingFx
+    }
+  })
+
+  const disclosureByCode = new Map(
+    params.fundDisclosures.map((fd) => [fd.fundSymbol.trim().toUpperCase(), fd])
+  )
+  const catalogByCode = new Map(
+    HOT_QDII_ESTIMATE_FUNDS.map((f) => [f.fundCode.trim().toUpperCase(), f])
+  )
+  const liveQuotes = params.liveContext?.liveUsQuotesBySymbol ?? {}
+  const liveUsdCnyChangeBps = params.liveContext?.usdCnyChangeBps ?? null
+  const asOfBeijingTime =
+    params.liveContext?.asOfBeijingTime ??
+    new Date().toLocaleTimeString('en-GB', {
+      timeZone: 'Asia/Shanghai',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    })
+
+  const out: QdiiReferenceEstimate[] = []
+  for (const grp of grouped) {
+    const isUsdShare = grp.currency === 'USD'
+    const userDisc = disclosureByCode.get(grp.fundCode)
+    const catalogFund = catalogByCode.get(grp.fundCode)
+    const basket = userDisc
+      ? userDisc.holdings.map((h) => ({
+          symbol: h.underlyingSymbol.trim().toUpperCase(),
+          weightBps: h.weightBps
+        }))
+      : catalogFund
+        ? catalogFund.topHoldings.map((h) => ({
+            symbol: h.symbol.trim().toUpperCase(),
+            weightBps: h.weightBps
+          }))
+        : []
+    const disclosureDate = userDisc?.disclosedAt ?? (catalogFund ? '2026-09-30' : '')
+
+    const holdingReturnBps =
+      grp.totalCostBaseMinor > 0
+        ? Math.round((grp.totalPnlBaseMinor / grp.totalCostBaseMinor) * 10_000)
+        : 0
+
+    // Reject honestly when Top-10 disclosure is missing, FX is missing, or live quotes are absent
+    if (basket.length === 0) {
+      out.push({
+        fundCode: grp.fundCode,
+        fundName: grp.fundName,
+        quoteKind: 'reference_estimate',
+        isOfficialNav: false,
+        session: 'intraday',
+        estimatedNavScaled: grp.latestNavScaled,
+        prevOfficialNavScaled: grp.latestNavScaled,
+        estimatedChangeBps: 0,
+        estimatedHoldingPnlMinor: 0,
+        holdingReturnBps,
+        ytdReturnBps: catalogFund?.defaultYtdReturnBps ?? 0,
+        coverageBps: 0,
+        disclosureDate: disclosureDate || '--',
+        fxPair: isUsdShare ? 'USD/USD' : 'USD/CNY',
+        fxChangeBps: 0,
+        asOfBeijingTime,
+        officialNavStatus: grp.missingPrice ? 'pending' : 'updated',
+        holdingValueMinor: grp.totalValueBaseMinor,
+        isUsdShare,
+        aggregatedAccountCount: grp.accountIds.size,
+        dataQuality: 'UNAVAILABLE',
+        unavailableReason: 'MISSING_DISCLOSURE'
+      })
+      continue
+    }
+
+    if (grp.missingFx || (!isUsdShare && liveUsdCnyChangeBps === null)) {
+      out.push({
+        fundCode: grp.fundCode,
+        fundName: grp.fundName,
+        quoteKind: 'reference_estimate',
+        isOfficialNav: false,
+        session: 'intraday',
+        estimatedNavScaled: grp.latestNavScaled,
+        prevOfficialNavScaled: grp.latestNavScaled,
+        estimatedChangeBps: 0,
+        estimatedHoldingPnlMinor: 0,
+        holdingReturnBps,
+        ytdReturnBps: catalogFund?.defaultYtdReturnBps ?? 0,
+        coverageBps: 0,
+        disclosureDate,
+        fxPair: isUsdShare ? 'USD/USD' : 'USD/CNY',
+        fxChangeBps: 0,
+        asOfBeijingTime,
+        officialNavStatus: grp.missingPrice ? 'pending' : 'updated',
+        holdingValueMinor: grp.totalValueBaseMinor,
+        isUsdShare,
+        aggregatedAccountCount: grp.accountIds.size,
+        dataQuality: 'UNAVAILABLE',
+        unavailableReason: 'MISSING_FX_RATE'
+      })
+      continue
+    }
+
+    let quotedWeightBps = 0
+    let weightedMove = 0
+    for (const item of basket) {
+      const q = liveQuotes[item.symbol]
+      if (!q || !Number.isFinite(q.changeBps) || item.weightBps <= 0) continue
+      quotedWeightBps += item.weightBps
+      weightedMove += item.weightBps * q.changeBps
+    }
+
+    if (quotedWeightBps <= 0) {
+      out.push({
+        fundCode: grp.fundCode,
+        fundName: grp.fundName,
+        quoteKind: 'reference_estimate',
+        isOfficialNav: false,
+        session: 'intraday',
+        estimatedNavScaled: grp.latestNavScaled,
+        prevOfficialNavScaled: grp.latestNavScaled,
+        estimatedChangeBps: 0,
+        estimatedHoldingPnlMinor: 0,
+        holdingReturnBps,
+        ytdReturnBps: catalogFund?.defaultYtdReturnBps ?? 0,
+        coverageBps: 0,
+        disclosureDate,
+        fxPair: isUsdShare ? 'USD/USD' : 'USD/CNY',
+        fxChangeBps: isUsdShare ? 0 : (liveUsdCnyChangeBps ?? 0),
+        asOfBeijingTime,
+        officialNavStatus: grp.missingPrice ? 'pending' : 'updated',
+        holdingValueMinor: grp.totalValueBaseMinor,
+        isUsdShare,
+        aggregatedAccountCount: grp.accountIds.size,
+        dataQuality: 'UNAVAILABLE',
+        unavailableReason: 'MISSING_CONSTITUENT_QUOTES'
+      })
+      continue
+    }
+
+    const coverageBps = Math.min(10_000, Math.round(quotedWeightBps))
+    const equityChangeBps = weightedMove / quotedWeightBps
+    const fxChangeBps = isUsdShare ? 0 : (liveUsdCnyChangeBps ?? 0)
+    const combinedBps = Math.round(
+      ((1 + equityChangeBps / 10_000) * (1 + fxChangeBps / 10_000) - 1) * 10_000
+    )
+    const estimatedNavScaled =
+      grp.latestNavScaled > 0
+        ? Math.max(0, Math.round(grp.latestNavScaled * (1 + combinedBps / 10_000)))
+        : 0
+    const estimatedHoldingPnlMinor =
+      grp.totalValueBaseMinor > 0
+        ? Math.round((grp.totalValueBaseMinor * combinedBps) / 10_000)
+        : 0
+
+    out.push({
+      fundCode: grp.fundCode,
+      fundName: grp.fundName,
+      quoteKind: 'reference_estimate',
+      isOfficialNav: false,
+      session: 'intraday',
+      estimatedNavScaled,
+      prevOfficialNavScaled: grp.latestNavScaled,
+      estimatedChangeBps: combinedBps,
+      estimatedHoldingPnlMinor,
+      holdingReturnBps,
+      ytdReturnBps: catalogFund?.defaultYtdReturnBps ?? 0,
+      coverageBps,
+      disclosureDate,
+      fxPair: isUsdShare ? 'USD/USD' : 'USD/CNY',
+      fxChangeBps,
+      asOfBeijingTime,
+      officialNavStatus: grp.missingPrice ? 'pending' : 'updated',
+      holdingValueMinor: grp.totalValueBaseMinor,
+      isUsdShare,
+      aggregatedAccountCount: grp.accountIds.size,
+      dataQuality: coverageBps < 3000 ? 'PARTIAL' : 'REALTIME_ESTIMATE',
+      unavailableReason: null
+    })
+  }
+
+  return out
 }
 
 export interface HoldingsViewProps extends ViewSlotProps {
@@ -227,6 +510,7 @@ export function HoldingsView({
   })
   const [klineTarget, setKlineTarget] = useState<PublicKlineTarget | null>(null)
   const [hotQdiiEstimates, setHotQdiiEstimates] = useState<QdiiReferenceEstimate[]>([])
+  const [qdiiLiveContext, setQdiiLiveContext] = useState<PortfolioQdiiLiveContext | null>(null)
   const [moreTabsOpen, setMoreTabsOpen] = useState(false)
   const moreTabsRef = useRef<HTMLDivElement | null>(null)
   const [openRowMenu, setOpenRowMenu] = useState<{
@@ -332,7 +616,7 @@ export function HoldingsView({
   )
 
   useEffect(() => {
-    if (activeTab !== 'positions' || !hasFundHoldingForQdiiBanner || hotQdiiEstimates.length > 0) {
+    if (activeTab !== 'positions' || !hasFundHoldingForQdiiBanner || qdiiLiveContext !== null) {
       return
     }
     const bridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
@@ -341,17 +625,40 @@ export function HoldingsView({
     void bridge
       .getMarketRadarSnapshot({ sessionMode: 'current' })
       .then((res) => {
-        if (!cancelled && res && res.ok && Array.isArray(res.data.hotQdiiEstimates)) {
-          setHotQdiiEstimates(res.data.hotQdiiEstimates)
+        if (!cancelled && res && res.ok) {
+          if (Array.isArray(res.data.hotQdiiEstimates)) {
+            setHotQdiiEstimates(res.data.hotQdiiEstimates)
+          }
+          setQdiiLiveContext({
+            liveUsQuotesBySymbol: res.data.liveUsQuotesBySymbol ?? {},
+            usdCnyChangeBps: res.data.usdCnyFx?.changeBps ?? null,
+            asOfBeijingTime: new Date().toLocaleTimeString('en-GB', {
+              timeZone: 'Asia/Shanghai',
+              hour: '2-digit',
+              minute: '2-digit',
+              hour12: false
+            })
+          })
         }
       })
       .catch(() => {
-        // Offline / best-effort: banner still renders local held fund reference cards.
+        // Offline / best-effort: banner honestly reports missing live quotes without fabricating 0% moves.
       })
     return () => {
       cancelled = true
     }
-  }, [activeTab, hasFundHoldingForQdiiBanner, hotQdiiEstimates.length])
+  }, [activeTab, hasFundHoldingForQdiiBanner, qdiiLiveContext])
+
+  const portfolioQdiiEstimates = useMemo(
+    () =>
+      buildPortfolioQdiiEstimates({
+        positions,
+        fundDisclosures,
+        liveContext: qdiiLiveContext,
+        formatName: ledgerText
+      }),
+    [fundDisclosures, ledgerText, positions, qdiiLiveContext]
+  )
   const [showOcrPanel, setShowOcrPanel] = useState(initialOcrPanelOpen)
   const [ocrRawText, setOcrRawText] = useState(initialOcrRawText)
   const [ocrCandidates, setOcrCandidates] = useState<OcrWatchlistCandidate[]>(initialOcrCandidates)
@@ -433,6 +740,7 @@ export function HoldingsView({
   // Quick Create / Edit Account Dialog (extracted into AccountModal.tsx — A05 Multi-Account CRUD)
   const [showAccountDialog, setShowAccountDialog] = useState(false)
   const [showBatchOcrModal, setShowBatchOcrModal] = useState(false)
+  const committedOcrBatchKeysRef = useRef<Set<string>>(new Set())
   const [editingAccount, setEditingAccount] = useState<AccountRecord | null>(null)
   const [showArchivedAccounts, setShowArchivedAccounts] = useState(false)
   const [allAccountsIncludingArchived, setAllAccountsIncludingArchived] = useState<AccountRecord[]>([])
@@ -2674,45 +2982,10 @@ export function HoldingsView({
 
       {activeTab === 'positions' ? (
         <>
-          {/* C01+C07: Multi-session QDII / OTC Fund Reference Estimate Banner (isolated from official NAV/TWR/XIRR) */}
-          {positions.some(
-            (p) => p.asset.market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
-          ) ? (
+          {/* C01+C07 + Round 5 P0-01: Honest Multi-Account QDII / OTC Fund Reference Estimate Banner (isolated from official NAV/TWR/XIRR) */}
+          {portfolioQdiiEstimates.length > 0 ? (
             <QdiiReferenceBanner
-              estimates={positions
-                .filter(
-                  (p) => p.asset.market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
-                )
-                .map(
-                  (p): QdiiReferenceEstimate => ({
-                    fundCode: p.asset.symbol,
-                    fundName: ledgerText(p.asset.name),
-                    quoteKind: 'reference_estimate',
-                    isOfficialNav: false,
-                    session: 'intraday',
-                    estimatedNavScaled: p.marketPriceScaled ?? p.avgCostUnitPriceScaled,
-                    prevOfficialNavScaled: p.marketPriceScaled ?? p.avgCostUnitPriceScaled,
-                    estimatedChangeBps: 0,
-                    estimatedHoldingPnlMinor: 0,
-                    holdingReturnBps:
-                      typeof p.returnRatio === 'number' && Number.isFinite(p.returnRatio)
-                        ? Math.round(p.returnRatio * 10_000)
-                        : 0,
-                    ytdReturnBps: 0,
-                    coverageBps: 6500,
-                    disclosureDate: todayIso(),
-                    fxPair: 'USD/CNY',
-                    fxChangeBps: 0,
-                    asOfBeijingTime: new Date().toLocaleTimeString('en-GB', {
-                      timeZone: 'Asia/Shanghai',
-                      hour: '2-digit',
-                      minute: '2-digit',
-                      hour12: false
-                    }),
-                    officialNavStatus: p.missingPrice ? 'pending' : 'updated',
-                    isUsdShare: p.asset.currency === 'USD'
-                  })
-                )}
+              estimates={portfolioQdiiEstimates}
               deviations={[]}
               enabled={uiPreferences.qdiiEstimateEnabled}
               privacyBlur={privacyBlur}
@@ -3362,27 +3635,56 @@ export function HoldingsView({
             }))
         }}
         onCommitBatch={async (payload: BatchOcrCommitPayload) => {
+          const batchKey = payload.batchIdempotencyKey
+          const OCR_COMMITTED_STORAGE_KEY = 'gildstep.ocrCommittedBatchKeys.v1'
+          let storedKeys: string[] = []
+          try {
+            const raw = window.localStorage.getItem(OCR_COMMITTED_STORAGE_KEY)
+            if (raw) {
+              const parsed = JSON.parse(raw) as unknown
+              if (Array.isArray(parsed)) {
+                storedKeys = parsed.filter((item): item is string => typeof item === 'string')
+              }
+            }
+          } catch {
+            storedKeys = []
+          }
+          if (
+            batchKey &&
+            (committedOcrBatchKeysRef.current.has(batchKey) || storedKeys.includes(batchKey))
+          ) {
+            pushToast({ tone: 'warn', title: t('v1:truthP0.ocrDuplicateSkipped') })
+            return
+          }
+
           const targetAcc = accounts.find((a) => a.id === payload.accountId)
+          const ocrNote = t('v1:truthP0.ocrReconcileNote')
+          let appliedAny = false
           for (const row of payload.rows) {
+            if (row.action === 'unchanged') continue
             const symUpper = row.symbol.trim().toUpperCase()
             if (!symUpper || row.quantity <= 0) continue
             let targetAsset = assets.find(
               (a) => a.symbol.toUpperCase() === symUpper && a.accountId === payload.accountId
             )
             if (!targetAsset) {
+              const classified = classifyOcrSymbolInstrument(
+                symUpper,
+                targetAcc?.defaultCurrency ?? baseCurrency
+              )
               const createRes = await runEpochGuarded(
                 (api) =>
                   api.upsertAsset({
                     symbol: symUpper,
                     name: row.name || symUpper,
-                    market: /^\d{6}$/.test(symUpper) ? 'CN_A' : /^\d{5}$/.test(symUpper) ? 'HK' : 'US',
-                    assetClass: /^\d{6}$/.test(symUpper) ? 'equity_cn' : /^\d{5}$/.test(symUpper) ? 'equity_hk' : 'equity_us',
-                    currency: targetAcc?.defaultCurrency ?? baseCurrency,
+                    market: classified.market,
+                    assetClass: classified.assetClass,
+                    currency: classified.currency,
                     priceUnit: 'share',
                     quoteMode: 'auto',
                     trackingMode: 'ledger',
-                    lotSizeScaled: /^\d{6}$/.test(symUpper) ? 100 * QTY_SCALE : QTY_SCALE,
-                    allowFractional: !/^\d{6}$/.test(symUpper),
+                    lotSizeScaled: classified.lotSizeUnits * QTY_SCALE,
+                    allowFractional: classified.allowFractional,
                     defaultFeeBps: 3,
                     includeInInvestment: true,
                     accountId: payload.accountId
@@ -3396,7 +3698,13 @@ export function HoldingsView({
             if (!targetAsset) continue
             const qtyScaled = toScaledQty(String(row.quantity))
             const costScaled = row.avgCost > 0 ? toScaledPrice(String(row.avgCost)) : undefined
-            if (row.action === 'calibrate_shares') {
+            const existingPos = positions.find(
+              (p) => p.assetId === targetAsset!.id && p.accountId === payload.accountId
+            )
+            if (row.action === 'calibrate_shares' || (existingPos && existingPos.quantityScaled > 0)) {
+              if (existingPos && Math.abs(existingPos.quantityScaled - qtyScaled) < 1) {
+                continue
+              }
               await runEpochGuarded(
                 (api) =>
                   api.recordTrade({
@@ -3412,9 +3720,11 @@ export function HoldingsView({
                     feeMinor: 0,
                     taxMinor: 0,
                     currency: targetAsset!.currency,
-                    note: 'Batch OCR reconcile'
+                    note: ocrNote
                   }),
-                () => {}
+                () => {
+                  appliedAny = true
+                }
               )
             } else {
               await runEpochGuarded(
@@ -3433,10 +3743,21 @@ export function HoldingsView({
                     feeMinor: 0,
                     taxMinor: 0,
                     currency: targetAsset!.currency,
-                    note: 'Batch OCR reconcile'
+                    note: ocrNote
                   }),
-                () => {}
+                () => {
+                  appliedAny = true
+                }
               )
+            }
+          }
+          if (appliedAny && batchKey) {
+            committedOcrBatchKeysRef.current.add(batchKey)
+            try {
+              const nextStored = [...storedKeys.filter((k) => k !== batchKey), batchKey].slice(-64)
+              window.localStorage.setItem(OCR_COMMITTED_STORAGE_KEY, JSON.stringify(nextStored))
+            } catch {
+              // ignore storage failures
             }
           }
           await loadWorkbenchData()

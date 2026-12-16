@@ -218,7 +218,7 @@ export function MarketRadarPanel({
     initialSnapshot?.sessionMode ?? 'current'
   )
   const [sectorFilter, setSectorFilter] = useState<'all' | UsHeatmapCategory>('all')
-  const [matrixSymbol, setMatrixSymbol] = useState<'^NDX' | '^GSPC'>(
+  const [matrixSymbol, setMatrixSymbol] = useState<'^NDX' | '^XNDX' | '^GSPC'>(
     initialSnapshot?.monthlyMatrixSymbol ?? '^NDX'
   )
   const [selectedInstitutionId, setSelectedInstitutionId] = useState<string>(
@@ -408,10 +408,13 @@ export function MarketRadarPanel({
     return t('marketRadar.futDow')
   }
 
-  const activeMatrix = snapshot.monthlyMatrices[matrixSymbol]
+  const activeMatrix = snapshot.monthlyMatrices[matrixSymbol] ?? snapshot.monthlyMatrices['^NDX']
   const fg = snapshot.fearGreed
-  const needleAngleDeg = -90 + (Math.max(0, Math.min(100, fg.score)) / 100) * 180
-  const fgColor = fearGreedZoneColor(fg.zone)
+  const fgUnavailable =
+    fg.dataQuality === 'UNAVAILABLE' || fg.validScore === null || fg.score < 0
+  const fgDisplayScore = fgUnavailable ? null : Math.max(0, Math.min(100, fg.score))
+  const needleAngleDeg = -90 + ((fgDisplayScore ?? 50) / 100) * 180
+  const fgColor = fgUnavailable ? 'var(--ink-muted)' : fearGreedZoneColor(fg.zone)
 
   return (
     <section
@@ -589,8 +592,12 @@ export function MarketRadarPanel({
                   {t('marketRadar.fgTitle')}
                 </h3>
               </div>
-              <Badge tone={fg.isFallback ? 'neutral' : 'ok'}>
-                {fg.isFallback ? t('marketRadar.fgSourceFallback') : t('marketRadar.fgSourceLive')}
+              <Badge tone={fgUnavailable ? 'warn' : fg.isFallback ? 'neutral' : 'ok'}>
+                {fgUnavailable
+                  ? t('truthP0.qdiiQualityUnavailable')
+                  : fg.isFallback
+                    ? t('marketRadar.fgSourceFallback')
+                    : t('marketRadar.fgSourceLive')}
               </Badge>
             </div>
 
@@ -609,17 +616,19 @@ export function MarketRadarPanel({
                   <path d="M 126 23 A 90 90 0 0 1 168 44" fill="none" stroke="#16A34A" strokeWidth="14" />
                   <path d="M 172 47 A 90 90 0 0 1 200 112" fill="none" stroke="#059669" strokeWidth="14" strokeLinecap="round" />
 
-                  {/* Needle */}
-                  <g transform={`rotate(${needleAngleDeg} 110 112)`}>
-                    <line x1="110" y1="112" x2="110" y2="34" stroke="var(--ink-primary)" strokeWidth="2.5" strokeLinecap="round" />
-                    <circle cx="110" cy="112" r="5" fill={fgColor} />
-                  </g>
+                  {/* Needle (hidden when score unavailable — never fake 50!) */}
+                  {!fgUnavailable ? (
+                    <g transform={`rotate(${needleAngleDeg} 110 112)`}>
+                      <line x1="110" y1="112" x2="110" y2="34" stroke="var(--ink-primary)" strokeWidth="2.5" strokeLinecap="round" />
+                      <circle cx="110" cy="112" r="5" fill={fgColor} />
+                    </g>
+                  ) : null}
 
                   <text x="110" y="96" textAnchor="middle" fontSize="24" fontWeight="700" fill={fgColor} fontFamily="var(--font-mono)">
-                    {fg.score}
+                    {fgDisplayScore !== null ? fgDisplayScore : '--'}
                   </text>
                   <text x="110" y="126" textAnchor="middle" fontSize="11.5" fontWeight="600" fill="var(--ink-primary)">
-                    {fgZoneLabel(fg.zone)}
+                    {fgUnavailable ? t('truthP0.qdiiQualityUnavailable') : fgZoneLabel(fg.zone)}
                   </text>
                 </svg>
 

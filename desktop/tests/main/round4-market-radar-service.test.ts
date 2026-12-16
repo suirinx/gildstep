@@ -10,7 +10,11 @@ import {
   parseYahooMonthlyBars,
   saveManualFundDisclosureToCache
 } from '../../src/main/services/quotes/marketRadarPublicService'
-import { ALLOWED_QUOTE_HOSTS, QuoteSessionClient } from '../../src/main/services/quotes/sessionClient'
+import {
+  ALLOWED_INTEL_HOSTS,
+  ALLOWED_QUOTE_HOSTS,
+  QuoteSessionClient
+} from '../../src/main/services/quotes/sessionClient'
 import {
   CURATED_QDII_QUOTA_CATALOG,
   fetchQdiiQuotaBoard
@@ -57,10 +61,13 @@ afterEach(() => {
 })
 
 describe('Round 4 — MarketRadarPublicService, 52-Fund QDII Board & Manual Disclosure Cache', () => {
-  it('1. allowlists CNN Fear & Greed JSON host while strictly excluding legacy blocked fund hosts', () => {
-    expect(ALLOWED_QUOTE_HOSTS.has('production.dataviz.cnn.io')).toBe(true)
+  it('1. isolates CNN Fear & Greed JSON host strictly under MarketIntelPolicy while excluding legacy blocked fund hosts', () => {
+    expect(ALLOWED_QUOTE_HOSTS.has('production.dataviz.cnn.io')).toBe(false)
+    expect(ALLOWED_INTEL_HOSTS.has('production.dataviz.cnn.io')).toBe(true)
     expect(ALLOWED_QUOTE_HOSTS.has('fundgz.1234567.com.cn')).toBe(false)
+    expect(ALLOWED_INTEL_HOSTS.has('fundgz.1234567.com.cn')).toBe(false)
     expect(ALLOWED_QUOTE_HOSTS.has('fundf10.eastmoney.com')).toBe(false)
+    expect(ALLOWED_INTEL_HOSTS.has('fundf10.eastmoney.com')).toBe(true)
   })
 
   it('2. parses CNN Fear & Greed JSON payload into 7 factors + comparison anchors (isFallback: false)', () => {
@@ -210,6 +217,13 @@ describe('Round 4 — MarketRadarPublicService, 52-Fund QDII Board & Manual Disc
       if (url.includes('ES%3DF') || url.includes('NQ%3DF') || url.includes('YM%3DF')) {
         return new Response(
           JSON.stringify(buildMockYahooChart({ regularMarketPrice: 6120, previousClose: 6080 })),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      }
+
+      if (url.includes('CNY%3DX')) {
+        return new Response(
+          JSON.stringify(buildMockYahooChart({ regularMarketPrice: 7.265, previousClose: 7.25 })),
           { status: 200, headers: { 'content-type': 'application/json' } }
         )
       }

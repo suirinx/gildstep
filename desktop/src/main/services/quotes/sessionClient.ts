@@ -9,8 +9,8 @@ export const DEFAULT_RETRY_AFTER_MS = 30_000
 export const MAX_RETRY_AFTER_MS = 600_000 // 10 min
 
 /**
- * Strict HTTPS host allowlist for all market quote & FX fetches (Spec §5.1).
- * Intraday OTC fund estimation hosts are intentionally excluded.
+ * Strict HTTPS host allowlist for MarketQuotePolicy (spot quotes, K-line & FX fetches, Spec §5.1).
+ * Intraday OTC fund estimation hosts and market-intel hosts are strictly excluded.
  */
 export const ALLOWED_QUOTE_HOSTS: ReadonlySet<string> = new Set([
   // EastMoney (CN A / ETF / HK / US / SGE Gold / FX / Official OTC Fund NAV / Public Limit-Up & LHB Pools)
@@ -32,10 +32,41 @@ export const ALLOWED_QUOTE_HOSTS: ReadonlySet<string> = new Set([
   'api.coingecko.com',
   // Multi-currency FX fallbacks
   'api.frankfurter.app',
-  'open.er-api.com',
-  // Public Market Sentiment (CNN Fear & Greed JSON — strictly read-only, zero user data)
-  'production.dataviz.cnn.io'
+  'open.er-api.com'
 ])
+
+/**
+ * Strict HTTPS host allowlist for MarketIntelPolicy (public sentiment, macro calendars,
+ * statutory disclosures, fund quota rules, and public prediction markets).
+ * Zero sync/broker credentials and strictly excludes blocked intraday fund estimation hosts.
+ */
+export const ALLOWED_INTEL_HOSTS: ReadonlySet<string> = new Set([
+  // Public Market Sentiment (CNN Fear & Greed JSON)
+  'production.dataviz.cnn.io',
+  // Public Fund Subscription / Quota Rules (strictly NOT intraday fund estimation)
+  'fundf10.eastmoney.com',
+  // Official Macro & Earnings Calendars
+  'www.federalreserve.gov',
+  'www.bls.gov',
+  'www.stats.gov.cn',
+  'api.nasdaq.com',
+  // Statutory SEC EDGAR & Congress PTR Filings (13F / Form 4 / PTR)
+  'data.sec.gov',
+  'www.sec.gov',
+  'efts.sec.gov',
+  'house-stock-watcher-data.s3-us-west-2.amazonaws.com',
+  'senate-stock-watcher-data.s3-us-west-2.amazonaws.com',
+  // Public Prediction Markets & Public Social Sentiment (read-only)
+  'gamma-api.polymarket.com',
+  'clob.polymarket.com',
+  'api.stocktwits.com',
+  'www.reddit.com',
+  // Public Yahoo Finance Intel Fallback
+  'query1.finance.yahoo.com',
+  'query2.finance.yahoo.com'
+])
+
+export type MarketSessionPolicyId = 'MarketQuotePolicy' | 'MarketIntelPolicy'
 
 export interface ElectronProxyConfig {
   mode?: 'direct' | 'auto_detect' | 'pac_script' | 'fixed_servers' | 'system'
@@ -176,6 +207,8 @@ export interface QuoteFetchOptions {
 
 export interface QuoteSessionClientOptions {
   session: ElectronSessionLike
+  policyId?: MarketSessionPolicyId
+  allowedHosts?: ReadonlySet<string>
   initialProxyConfig?: ProxyConfig
   timeoutMs?: number
   maxResponseBytes?: number
@@ -222,34 +255,46 @@ export function toElectronProxyConfig(config: ProxyConfig): ElectronProxyConfig 
   }
 }
 
-export function validateAllowedQuoteUrl(rawUrl: string): URL {
+function validateAllowedUrlForPolicy(
+  rawUrl: string,
+  allowedHosts: ReadonlySet<string>,
+  policyLabel: string
+): URL {
   let parsed: URL
   try {
     parsed = new URL(rawUrl)
   } catch {
-    throw new QuoteFetchError('INVALID_URL', `Invalid quote URL: ${rawUrl}`)
+    throw new QuoteFetchError('INVALID_URL', `Invalid ${policyLabel} URL: ${rawUrl}`)
   }
 
   if (parsed.protocol !== 'https:') {
     throw new QuoteFetchError(
       'DISALLOWED_PROTOCOL',
-      `Only HTTPS URLs are permitted for quotes, got "${parsed.protocol}"`
+      `Only HTTPS URLs are permitted for ${policyLabel}, got "${parsed.protocol}"`
     )
   }
 
   if (parsed.username !== '' || parsed.password !== '') {
-    throw new QuoteFetchError('DISALLOWED_HOST', 'Credentials in quote URLs are forbidden')
+    throw new QuoteFetchError('DISALLOWED_HOST', `Credentials in ${policyLabel} URLs are forbidden`)
   }
 
   const hostname = parsed.hostname.toLowerCase()
-  if (!ALLOWED_QUOTE_HOSTS.has(hostname)) {
+  if (!allowedHosts.has(hostname)) {
     throw new QuoteFetchError(
       'DISALLOWED_HOST',
-      `Host "${hostname}" is not in the market-quote HTTPS allowlist`
+      `Host "${hostname}" is not in the ${policyLabel} HTTPS allowlist`
     )
   }
 
   return parsed
+}
+
+export function validateAllowedQuoteUrl(rawUrl: string): URL {
+  return validateAllowedUrlForPolicy(rawUrl, ALLOWED_QUOTE_HOSTS, 'market-quote')
+}
+
+export function validateAllowedIntelUrl(rawUrl: string): URL {
+  return validateAllowedUrlForPolicy(rawUrl, ALLOWED_INTEL_HOSTS, 'market-intel')
 }
 
 export function parseRetryAfterMs(headerValue: string | null, nowMs: number): number {
@@ -394,6 +439,8 @@ export class SourceRateLimiter {
  */
 export class QuoteSessionClient {
   private readonly session: ElectronSessionLike
+  private readonly policyId: MarketSessionPolicyId
+  private readonly allowedHosts: ReadonlySet<string>
   private readonly defaultTimeoutMs: number
   private readonly maxResponseBytes: number
   private readonly maxRedirects: number
@@ -410,6 +457,10 @@ export class QuoteSessionClient {
 
   constructor(options: QuoteSessionClientOptions) {
     this.session = options.session
+    this.policyId = options.policyId ?? 'MarketQuotePolicy'
+    this.allowedHosts =
+      options.allowedHosts ??
+      (this.policyId === 'MarketIntelPolicy' ? ALLOWED_INTEL_HOSTS : ALLOWED_QUOTE_HOSTS)
     this.desiredProxyConfig = options.initialProxyConfig
       ? { ...options.initialProxyConfig }
       : { ...DEFAULT_APP_SETTINGS.proxy }
@@ -418,10 +469,32 @@ export class QuoteSessionClient {
       this.desiredProxyConfig.mode === 'custom' ? null : { ...this.desiredProxyConfig }
     this.defaultTimeoutMs = options.timeoutMs ?? DEFAULT_QUOTE_TIMEOUT_MS
     this.maxResponseBytes = options.maxResponseBytes ?? MAX_QUOTE_RESPONSE_BYTES
-    this.maxRedirects = options.maxRedirects ?? MAX_QUOTE_REDIRECTS
+    this.maxRedirects =
+      options.maxRedirects ?? (this.policyId === 'MarketIntelPolicy' ? 0 : MAX_QUOTE_REDIRECTS)
     this.nowProvider = options.nowProvider ?? (() => Date.now())
     this.onPause = options.onPause
     this.onResume = options.onResume
+  }
+
+  public getPolicyId(): MarketSessionPolicyId {
+    return this.policyId
+  }
+
+  /**
+   * Derives a dedicated MarketIntelPolicy client sharing the same underlying session transport
+   * while enforcing ALLOWED_INTEL_HOSTS and zero redirects (strictly separated from MarketQuotePolicy).
+   */
+  public createIntelPolicyClient(intelSession?: ElectronSessionLike): QuoteSessionClient {
+    return new QuoteSessionClient({
+      session: intelSession ?? this.session,
+      policyId: 'MarketIntelPolicy',
+      allowedHosts: ALLOWED_INTEL_HOSTS,
+      initialProxyConfig: this.desiredProxyConfig,
+      timeoutMs: this.defaultTimeoutMs,
+      maxResponseBytes: this.maxResponseBytes,
+      maxRedirects: 0,
+      nowProvider: this.nowProvider
+    })
   }
 
   public getProxyConfig(): ProxyConfig {
@@ -554,7 +627,8 @@ export class QuoteSessionClient {
       )
     }
 
-    let currentUrl = validateAllowedQuoteUrl(url).toString()
+    const policyLabel = this.policyId === 'MarketIntelPolicy' ? 'market-intel' : 'market-quote'
+    let currentUrl = validateAllowedUrlForPolicy(url, this.allowedHosts, policyLabel).toString()
     const timeoutMs = options?.timeoutMs ?? this.defaultTimeoutMs
     const maxBytes = options?.maxBytes ?? this.maxResponseBytes
 
@@ -658,7 +732,7 @@ export class QuoteSessionClient {
             )
           }
           const resolvedNext = new URL(location, currentUrl).toString()
-          currentUrl = validateAllowedQuoteUrl(resolvedNext).toString()
+          currentUrl = validateAllowedUrlForPolicy(resolvedNext, this.allowedHosts, policyLabel).toString()
           continue
         }
 

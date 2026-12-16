@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
@@ -29,6 +29,7 @@ import {
 } from '../components/wavec/PortfolioHeatmapPanel'
 import {
   MarketCalendarRelatedPanel,
+  type CalendarDataQuality,
   type MarketCalendarEventItem
 } from '../components/wavec/MarketCalendarRelatedPanel'
 import { useInViewport } from '../hooks/useViewportAndVisibility'
@@ -58,6 +59,8 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
   const accounts = useAppStore((s) => s.accounts)
   const positions = useAppStore((s) => s.positions)
   const benchmarkPulse = useAppStore((s) => s.benchmarkPulse)
+  const globalMarketTrends = useAppStore((s) => s.globalMarketTrends)
+  const loadGlobalMarketTrends = useAppStore((s) => s.loadGlobalMarketTrends)
   const fundDisclosures = useAppStore((s) => s.fundDisclosures)
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
   const fxRates = useAppStore((s) => s.fxRates)
@@ -70,6 +73,11 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
     'waterfall' | 'calendar' | 'annual' | 'heatmap' | 'market_calendar'
   >('waterfall')
   const [refreshing, setRefreshing] = useState(false)
+  const [calendarEvents, setCalendarEvents] = useState<MarketCalendarEventItem[]>([])
+  const [calendarLoading, setCalendarLoading] = useState(false)
+  const [calendarQuality, setCalendarQuality] = useState<CalendarDataQuality | undefined>(undefined)
+  const [calendarReason, setCalendarReason] = useState<string | null>(null)
+  const [calendarLoadedOnce, setCalendarLoadedOnce] = useState(false)
   const { ref: chartContainerRef, inViewport: chartInViewport } = useInViewport<HTMLDivElement>()
 
   const baseCurrency = settings?.baseCurrency ?? 'CNY'
@@ -82,6 +90,49 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
       groupScopeKey
     })
   }, [currentYear, groupScopeKey, loadAnnualAttribution, viewScope])
+
+  useEffect(() => {
+    if (activeTab === 'heatmap' && !globalMarketTrends) {
+      void loadGlobalMarketTrends({ rangeDays: 365 })
+    }
+  }, [activeTab, globalMarketTrends, loadGlobalMarketTrends])
+
+  const loadPublicCalendar = useCallback(async () => {
+    const bridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
+    if (!bridge || typeof bridge.fetchPublicMarketCalendar !== 'function') {
+      setCalendarEvents([])
+      setCalendarQuality('UNAVAILABLE')
+      setCalendarReason('BRIDGE_UNAVAILABLE')
+      setCalendarLoadedOnce(true)
+      return
+    }
+    setCalendarLoading(true)
+    try {
+      const res = await bridge.fetchPublicMarketCalendar({ daysAhead: 14 })
+      if (res && res.ok) {
+        setCalendarEvents(res.data.events)
+        setCalendarQuality(res.data.dataQuality)
+        setCalendarReason(res.data.unavailableReason)
+      } else {
+        setCalendarEvents([])
+        setCalendarQuality('UNAVAILABLE')
+        setCalendarReason(res && !res.ok ? res.message : 'FETCH_FAILED')
+      }
+    } catch {
+      setCalendarEvents([])
+      setCalendarQuality('UNAVAILABLE')
+      setCalendarReason('FETCH_FAILED')
+    } finally {
+      setCalendarLoading(false)
+      setCalendarLoadedOnce(true)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (activeTab === 'market_calendar' && !calendarLoadedOnce && !calendarLoading) {
+      void loadPublicCalendar()
+    }
+  }, [activeTab, calendarLoadedOnce, calendarLoading, loadPublicCalendar])
 
   const displayFxInfo = useMemo(() => {
     if (displayCurrency === baseCurrency) {
@@ -199,20 +250,59 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
     })
   }, [baseCurrency, positions])
 
-  const indexDrawdowns = useMemo<IndexDrawdownItem[]>(
-    () =>
-      benchmarkPulse.slice(0, 6).map((b) => ({
-        symbol: b.code,
-        name: b.name,
-        priceLabel:
+  const indexDrawdowns = useMemo<IndexDrawdownItem[]>(() => {
+    // Compute true 52-week peak drawdown strictly from historical trend series (NEVER hardcode 0!).
+    const trendByCode = new Map(
+      (globalMarketTrends?.indices ?? []).map((item) => [item.code.toUpperCase(), item])
+    )
+    const fromTrends: IndexDrawdownItem[] = []
+    for (const trend of (globalMarketTrends?.indices ?? []).slice(0, 6)) {
+      const closes = trend.series
+        .map((pt) => pt.close)
+        .filter((c) => typeof c === 'number' && Number.isFinite(c) && c > 0)
+      if (trend.latestClose === null || trend.latestClose <= 0 || closes.length === 0) continue
+      const peak = Math.max(trend.latestClose, ...closes)
+      const ddBps =
+        peak > 0 && trend.latestClose < peak
+          ? Math.round(((trend.latestClose - peak) / peak) * 10_000)
+          : 0
+      fromTrends.push({
+        symbol: trend.code,
+        name: trend.name,
+        priceLabel: trend.latestClose.toLocaleString('en-US', {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        }),
+        dailyChangeBps:
+          typeof trend.dayChangePct === 'number' && Number.isFinite(trend.dayChangePct)
+            ? Math.round(trend.dayChangePct * 100)
+            : 0,
+        drawdownFromPeakBps: ddBps
+      })
+    }
+    if (fromTrends.length > 0) return fromTrends
+
+    // If full trend history has not loaded yet, only surface pulse items with matching series peak
+    return benchmarkPulse
+      .slice(0, 6)
+      .filter((b) => trendByCode.has(b.code.toUpperCase()))
+      .map((b) => {
+        const trend = trendByCode.get(b.code.toUpperCase())!
+        const latest =
           b.latestValueScaled !== null && b.latestValueScaled > 0
-            ? (b.latestValueScaled / 1_000_000).toFixed(2)
-            : '--',
-        dailyChangeBps: b.changeBps ?? 0,
-        drawdownFromPeakBps: 0
-      })),
-    [benchmarkPulse]
-  )
+            ? b.latestValueScaled / 1_000_000
+            : trend.latestClose ?? 0
+        const peak = Math.max(latest, ...trend.series.map((pt) => pt.close))
+        const ddBps = peak > 0 && latest > 0 && latest < peak ? Math.round(((latest - peak) / peak) * 10_000) : 0
+        return {
+          symbol: b.code,
+          name: b.name,
+          priceLabel: latest > 0 ? latest.toFixed(2) : '--',
+          dailyChangeBps: b.changeBps ?? 0,
+          drawdownFromPeakBps: ddBps
+        }
+      })
+  }, [benchmarkPulse, globalMarketTrends])
 
   const marketSessions = useMemo<MarketSessionStatusItem[]>(() => {
     const now = new Date()
@@ -241,19 +331,6 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
         holidayNoteKey: null
       }
     })
-  }, [])
-
-  const marketCalendarEvents = useMemo<MarketCalendarEventItem[]>(() => {
-    const today = new Date()
-    const addDays = (d: number) => new Date(today.getTime() + d * 86_400_000).toISOString().slice(0, 10)
-    return [
-      { id: 'cal-fomc', title: 'FOMC Rate Decision', date: addDays(5), kind: 'macro', market: 'US' },
-      { id: 'cal-nvda', title: 'NVDA Quarterly Earnings', date: addDays(9), kind: 'earnings', market: 'US', symbol: 'NVDA' },
-      { id: 'cal-aapl', title: 'AAPL Quarterly Earnings', date: addDays(12), kind: 'earnings', market: 'US', symbol: 'AAPL' },
-      { id: 'cal-00700', title: '00700 Interim Results', date: addDays(14), kind: 'earnings', market: 'HK', symbol: '00700' },
-      { id: 'cal-600519', title: '600519 Annual Dividend Ex-Date', date: addDays(18), kind: 'ex_dividend', market: 'CN_A', symbol: '600519' },
-      { id: 'cal-fund-q', title: 'CN / QDII Quarterly Fund Top-10 Disclosure Window', date: addDays(21), kind: 'fund_report', market: 'CN_OTC_FUND' }
-    ]
   }, [])
 
   const directHoldingSymbols = useMemo(
@@ -538,9 +615,13 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
         />
       ) : activeTab === 'market_calendar' ? (
         <MarketCalendarRelatedPanel
-          events={marketCalendarEvents}
+          events={calendarEvents}
           directSymbols={directHoldingSymbols}
           fundDisclosures={fundDisclosuresLite}
+          loading={calendarLoading}
+          dataQuality={calendarQuality}
+          unavailableReason={calendarReason}
+          onRetry={() => void loadPublicCalendar()}
           onExportIcs={(ics) => void handleExportIcs(ics)}
         />
       ) : (

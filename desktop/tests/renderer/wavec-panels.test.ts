@@ -713,13 +713,27 @@ describe('Wave C React Panels SSR & Privacy Canary 8362517 Zero-Leak Verificatio
     assertZeroCanaryLeak(masked, 'PortfolioHeatmapPanel')
   })
 
-  it('11. DcaBacktestPanel renders form, KPI strip, SVG curve, and masks canary 8362517 in KPIs, inputs & SVG', () => {
+  it('11. DcaBacktestPanel renders form, KPI strip, SVG curve on real bars, and masks canary 8362517 in KPIs, inputs & SVG', () => {
+    const sampleRealSeries = {
+      ok: true,
+      symbol: '000300.SS',
+      benchmarkCurrency: 'CNY' as const,
+      baseCurrency: 'CNY' as const,
+      source: 'yahoo_v8',
+      dataQuality: 'CONFIRMED' as const,
+      bars: [
+        { date: '2025-01-02', close: 3800 },
+        { date: '2025-06-02', close: 4020 },
+        { date: '2025-12-01', close: 4310 }
+      ]
+    }
     const unmasked = renderToStaticMarkup(
       React.createElement(DcaBacktestPanel, {
         privacyBlur: false,
         baseCurrency: 'CNY',
         initialLumpSumMinor: PRIVACY_CANARY_NUM,
-        initialPeriodicMinor: 0
+        initialPeriodicMinor: 0,
+        initialSeries: sampleRealSeries
       })
     )
     expect(unmasked).toContain('data-testid="dca-backtest-panel"')
@@ -733,7 +747,8 @@ describe('Wave C React Panels SSR & Privacy Canary 8362517 Zero-Leak Verificatio
         privacyBlur: true,
         baseCurrency: 'CNY',
         initialLumpSumMinor: PRIVACY_CANARY_NUM,
-        initialPeriodicMinor: 0
+        initialPeriodicMinor: 0,
+        initialSeries: sampleRealSeries
       })
     )
     assertZeroCanaryLeak(masked, 'DcaBacktestPanel')

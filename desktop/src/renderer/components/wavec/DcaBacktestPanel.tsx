@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Info, LineChart, TrendingUp } from 'lucide-react'
+import { AlertTriangle, Info, LineChart, RefreshCw, TrendingUp } from 'lucide-react'
 import { currencyMinorFactor } from '@shared/engine/money'
 import type { CurrencyCode } from '@shared/types/domain'
 import { formatMoney } from '../../i18n'
@@ -13,23 +13,38 @@ import {
 
 export type DcaPresetId = 'nasdaq100' | 'sp500' | 'csi300' | 'gold' | 'hstech'
 export type DcaWindowYears = 1 | 2 | 3 | 5 | 10
-export type DcaFrequency = 'weekly' | 'biweekly' | 'monthly'
+export type DcaFrequency = 'daily_trading_day' | 'weekly' | 'biweekly' | 'monthly'
+
+export interface RealDcaPriceBarInput {
+  date: string // YYYY-MM-DD
+  close: number
+}
+
+export interface RealDcaFxBarInput {
+  date: string // YYYY-MM-DD
+  rate: number // quote-currency -> baseCurrency multiplier
+}
+
+export interface RealDcaSeriesInput {
+  ok: boolean
+  symbol: string
+  benchmarkCurrency: CurrencyCode
+  baseCurrency: CurrencyCode
+  source: string
+  dataQuality: 'CONFIRMED' | 'DELAYED' | 'CACHED' | 'PARTIAL' | 'UNAVAILABLE'
+  bars: readonly RealDcaPriceBarInput[]
+  fxBars?: readonly RealDcaFxBarInput[]
+  fxPair?: string | null
+  unavailableReason?: string | null
+}
 
 export interface DcaBacktestPanelProps {
   privacyBlur: boolean
   baseCurrency: CurrencyCode
   initialLumpSumMinor?: number
   initialPeriodicMinor?: number
-}
-
-interface PresetCfg {
-  annualDrift: number
-  cycleAmp1: number
-  cyclePeriod1: number
-  cycleAmp2: number
-  cyclePeriod2: number
-  shockCenterPct: number
-  shockDepth: number
+  /** Optional real historical series injected for deterministic tests/SSR (NEVER synthetic). */
+  initialSeries?: RealDcaSeriesInput | null
 }
 
 const PRESET_IDS: readonly DcaPresetId[] = [
@@ -40,60 +55,31 @@ const PRESET_IDS: readonly DcaPresetId[] = [
   'hstech'
 ]
 const WINDOW_YEARS: readonly DcaWindowYears[] = [1, 2, 3, 5, 10]
-const FREQUENCIES: readonly DcaFrequency[] = ['weekly', 'biweekly', 'monthly']
-
-const PRESET_CONFIG: Record<DcaPresetId, PresetCfg> = {
-  nasdaq100: {
-    annualDrift: 0.165,
-    cycleAmp1: 0.14,
-    cyclePeriod1: 92,
-    cycleAmp2: 0.06,
-    cyclePeriod2: 29,
-    shockCenterPct: 0.62,
-    shockDepth: 0.24
-  },
-  sp500: {
-    annualDrift: 0.118,
-    cycleAmp1: 0.09,
-    cyclePeriod1: 104,
-    cycleAmp2: 0.04,
-    cyclePeriod2: 33,
-    shockCenterPct: 0.60,
-    shockDepth: 0.18
-  },
-  csi300: {
-    annualDrift: 0.048,
-    cycleAmp1: 0.18,
-    cyclePeriod1: 120,
-    cycleAmp2: 0.07,
-    cyclePeriod2: 37,
-    shockCenterPct: 0.55,
-    shockDepth: 0.22
-  },
-  gold: {
-    annualDrift: 0.098,
-    cycleAmp1: 0.07,
-    cyclePeriod1: 110,
-    cycleAmp2: 0.035,
-    cyclePeriod2: 41,
-    shockCenterPct: 0.45,
-    shockDepth: 0.09
-  },
-  hstech: {
-    annualDrift: 0.062,
-    cycleAmp1: 0.24,
-    cyclePeriod1: 88,
-    cycleAmp2: 0.09,
-    cyclePeriod2: 27,
-    shockCenterPct: 0.52,
-    shockDepth: 0.30
-  }
-}
+const FREQUENCIES: readonly DcaFrequency[] = [
+  'daily_trading_day',
+  'weekly',
+  'biweekly',
+  'monthly'
+]
 
 interface CurvePt {
   date: string
   investedMinor: number
   valueMinor: number
+}
+
+export interface RealDcaComputedResult {
+  ok: boolean
+  totalInvestedMinor: number
+  endingValueMinor: number
+  totalProfitMinor: number
+  simpleReturnBps: number
+  xirrAnnualizedBps: number
+  maxDrawdownBps: number
+  installmentCount: number
+  curve: CurvePt[]
+  errorReason: string | null
+  missingFxPair: string | null
 }
 
 function daysBetween(startIso: string, endIso: string): number {
@@ -136,35 +122,95 @@ function solveClientXirrBps(
 
   let lo = -0.95
   let hi = 5.0
-  let fLo = npv(lo)
+  const fLo = npv(lo)
   if (fLo * npv(hi) > 0) return 0
+  let curLo = fLo
   for (let i = 0; i < 50; i += 1) {
     const mid = (lo + hi) / 2
     const fMid = npv(mid)
     if (Math.abs(fMid) < 1e-5) {
       return Math.max(-9900, Math.min(100_000, Math.round(mid * 10_000)))
     }
-    if (fLo * fMid <= 0) hi = mid
+    if (curLo * fMid <= 0) hi = mid
     else {
       lo = mid
-      fLo = fMid
+      curLo = fMid
     }
   }
   return Math.max(-9900, Math.min(100_000, Math.round(((lo + hi) / 2) * 10_000)))
 }
 
-function runClientDcaSimulation(
-  presetId: DcaPresetId,
-  years: DcaWindowYears,
+function resolveHistoricalFxForDate(
+  dateIso: string,
+  sortedFx: ReadonlyArray<RealDcaFxBarInput>
+): number | null {
+  if (sortedFx.length === 0) return null
+  // Latest historical FX bar on or before dateIso (strict anti-lookahead; no future FX!)
+  let lo = 0
+  let hi = sortedFx.length - 1
+  let best = -1
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1
+    if (sortedFx[mid].date <= dateIso) {
+      best = mid
+      lo = mid + 1
+    } else {
+      hi = mid - 1
+    }
+  }
+  if (best < 0) return null
+  const rate = sortedFx[best].rate
+  return Number.isFinite(rate) && rate > 0 ? rate : null
+}
+
+/**
+ * Pure deterministic DCA backtest strictly over real historical price bars & historical FX bars.
+ * NEVER fabricates synthetic prices or 1:1 cross-currency FX rates!
+ */
+export function computeRealDcaFromSeries(
+  series: RealDcaSeriesInput | null | undefined,
   frequency: DcaFrequency,
   initialLumpSumMinor: number,
   periodicAmountMinor: number
-) {
-  const cfg = PRESET_CONFIG[presetId]
-  const totalWeeks = years * 52
-  const endMs = Date.parse('2026-12-16T00:00:00Z')
-  const weekMs = 7 * 24 * 60 * 60 * 1000
-  const startMs = endMs - totalWeeks * weekMs
+): RealDcaComputedResult {
+  const emptyFail = (errorReason: string, missingFxPair: string | null = null): RealDcaComputedResult => ({
+    ok: false,
+    totalInvestedMinor: 0,
+    endingValueMinor: 0,
+    totalProfitMinor: 0,
+    simpleReturnBps: 0,
+    xirrAnnualizedBps: 0,
+    maxDrawdownBps: 0,
+    installmentCount: 0,
+    curve: [],
+    errorReason,
+    missingFxPair
+  })
+
+  if (!series || !series.ok) {
+    const pair = series?.fxPair ?? null
+    return emptyFail(series?.unavailableReason ?? 'HISTORICAL_SERIES_UNAVAILABLE', pair)
+  }
+
+  const cleanBars = [...series.bars]
+    .filter((b) => /^\d{4}-\d{2}-\d{2}$/.test(b.date) && Number.isFinite(b.close) && b.close > 0)
+    .sort((a, b) => a.date.localeCompare(b.date))
+
+  if (cleanBars.length < 2) {
+    return emptyFail('INSUFFICIENT_HISTORICAL_BARS')
+  }
+
+  const needsFx = series.benchmarkCurrency !== series.baseCurrency
+  const fxPair = series.fxPair ?? (needsFx ? `${series.benchmarkCurrency}/${series.baseCurrency}` : null)
+  const sortedFx = needsFx
+    ? [...(series.fxBars ?? [])]
+        .filter((f) => /^\d{4}-\d{2}-\d{2}$/.test(f.date) && Number.isFinite(f.rate) && f.rate > 0)
+        .sort((a, b) => a.date.localeCompare(b.date))
+    : []
+
+  if (needsFx && sortedFx.length === 0) {
+    return emptyFail(`MISSING_HISTORICAL_FX:${fxPair ?? ''}`, fxPair)
+  }
 
   let shares = 0
   let invested = 0
@@ -175,44 +221,44 @@ function runClientDcaSimulation(
   const cashFlows: Array<{ date: string; amount: number }> = []
   const curve: CurvePt[] = []
 
-  for (let i = 0; i <= totalWeeks; i += 1) {
-    const progress = totalWeeks > 0 ? i / totalWeeks : 1
-    const elapsedYears = i / 52
-    const trend = Math.pow(1 + cfg.annualDrift, elapsedYears)
-    const wave =
-      1 +
-      cfg.cycleAmp1 * Math.sin((2 * Math.PI * i) / cfg.cyclePeriod1) +
-      cfg.cycleAmp2 * Math.cos((2 * Math.PI * i) / cfg.cyclePeriod2)
-    const shockDist = (progress - cfg.shockCenterPct) / 0.11
-    const shock = 1 - cfg.shockDepth * Math.exp(-0.5 * shockDist * shockDist)
-    const price = Math.max(5, Math.round(100 * trend * wave * shock * 100) / 100)
-    const date = new Date(startMs + i * weekMs).toISOString().slice(0, 10)
+  for (let i = 0; i < cleanBars.length; i += 1) {
+    const bar = cleanBars[i]
+    const fxRate = needsFx ? resolveHistoricalFxForDate(bar.date, sortedFx) : 1
+    if (fxRate === null) {
+      // Skip early bars prior to first available historical FX date rather than fabricating FX
+      continue
+    }
+    const priceInBase = bar.close * fxRate
 
     let contrib = 0
-    if (i === 0 && initialLumpSumMinor > 0) contrib += initialLumpSumMinor
+    if (curve.length === 0 && initialLumpSumMinor > 0) {
+      contrib += initialLumpSumMinor
+    }
+
     const shouldAddPeriodic =
       periodicAmountMinor > 0 &&
-      (i === 0 ||
+      (curve.length === 0 ||
         !lastContribDate ||
-        (frequency === 'weekly' && daysBetween(lastContribDate, date) >= 6) ||
-        (frequency === 'biweekly' && daysBetween(lastContribDate, date) >= 13) ||
+        frequency === 'daily_trading_day' ||
+        (frequency === 'weekly' && daysBetween(lastContribDate, bar.date) >= 6) ||
+        (frequency === 'biweekly' && daysBetween(lastContribDate, bar.date) >= 13) ||
         (frequency === 'monthly' &&
-          (date.slice(0, 7) !== lastContribDate.slice(0, 7) ||
-            daysBetween(lastContribDate, date) >= 28)))
+          (bar.date.slice(0, 7) !== lastContribDate.slice(0, 7) ||
+            daysBetween(lastContribDate, bar.date) >= 28)))
 
     if (shouldAddPeriodic) {
       contrib += periodicAmountMinor
       installments += 1
-      lastContribDate = date
+      lastContribDate = bar.date
     }
 
     if (contrib > 0) {
-      shares += contrib / price
+      shares += contrib / priceInBase
       invested += contrib
-      cashFlows.push({ date, amount: -contrib })
+      cashFlows.push({ date: bar.date, amount: -contrib })
     }
 
-    const valueMinor = Math.round(shares * price)
+    const valueMinor = Math.round(shares * priceInBase)
     const multiple = invested > 0 ? valueMinor / invested : 1
     if (multiple > peakMultiple) peakMultiple = multiple
     const dd =
@@ -221,14 +267,14 @@ function runClientDcaSimulation(
         : 0
     if (dd < maxDrawdownBps) maxDrawdownBps = dd
 
-    curve.push({ date, investedMinor: invested, valueMinor })
+    curve.push({ date: bar.date, investedMinor: invested, valueMinor })
   }
 
-  const last = curve[curve.length - 1] ?? {
-    date: '2026-12-16',
-    investedMinor: 0,
-    valueMinor: 0
+  if (curve.length < 2) {
+    return emptyFail(needsFx ? `MISSING_HISTORICAL_FX:${fxPair ?? ''}` : 'INSUFFICIENT_HISTORICAL_BARS', fxPair)
   }
+
+  const last = curve[curve.length - 1]
   const endingValueMinor = last.valueMinor
   const totalProfitMinor = endingValueMinor - invested
   const simpleReturnBps =
@@ -239,6 +285,7 @@ function runClientDcaSimulation(
   const xirrAnnualizedBps = solveClientXirrBps(cashFlows)
 
   return {
+    ok: true,
     totalInvestedMinor: invested,
     endingValueMinor,
     totalProfitMinor,
@@ -246,7 +293,9 @@ function runClientDcaSimulation(
     xirrAnnualizedBps,
     maxDrawdownBps,
     installmentCount: installments,
-    curve
+    curve,
+    errorReason: null,
+    missingFxPair: null
   }
 }
 
@@ -264,7 +313,8 @@ export function DcaBacktestPanel({
   privacyBlur,
   baseCurrency,
   initialLumpSumMinor = 1_000_000,
-  initialPeriodicMinor = 200_000
+  initialPeriodicMinor = 200_000,
+  initialSeries = null
 }: DcaBacktestPanelProps) {
   const { t } = useTranslation('v1')
   const minorFactor = currencyMinorFactor(baseCurrency)
@@ -278,6 +328,68 @@ export function DcaBacktestPanel({
   const [periodicInput, setPeriodicInput] = useState<string>(
     formatMinorForInput(initialPeriodicMinor, minorFactor)
   )
+  const [series, setSeries] = useState<RealDcaSeriesInput | null>(initialSeries)
+  const [loadingSeries, setLoadingSeries] = useState(false)
+
+  const loadRealSeries = useCallback(async () => {
+    const bridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
+    if (!bridge || typeof bridge.fetchRealDcaSeries !== 'function') {
+      if (!initialSeries) {
+        setSeries({
+          ok: false,
+          symbol: presetId,
+          benchmarkCurrency: baseCurrency,
+          baseCurrency,
+          source: 'offline',
+          dataQuality: 'UNAVAILABLE',
+          bars: [],
+          unavailableReason: 'BRIDGE_UNAVAILABLE'
+        })
+      }
+      return
+    }
+    setLoadingSeries(true)
+    try {
+      const res = await bridge.fetchRealDcaSeries({
+        presetId,
+        years,
+        frequency,
+        baseCurrency
+      })
+      if (res && res.ok) {
+        setSeries(res.data)
+      } else {
+        setSeries({
+          ok: false,
+          symbol: presetId,
+          benchmarkCurrency: baseCurrency,
+          baseCurrency,
+          source: 'yahoo_v8',
+          dataQuality: 'UNAVAILABLE',
+          bars: [],
+          unavailableReason: res && !res.ok ? res.message : 'HISTORICAL_SERIES_UNAVAILABLE'
+        })
+      }
+    } catch {
+      setSeries({
+        ok: false,
+        symbol: presetId,
+        benchmarkCurrency: baseCurrency,
+        baseCurrency,
+        source: 'yahoo_v8',
+        dataQuality: 'UNAVAILABLE',
+        bars: [],
+        unavailableReason: 'HISTORICAL_SERIES_UNAVAILABLE'
+      })
+    } finally {
+      setLoadingSeries(false)
+    }
+  }, [baseCurrency, frequency, initialSeries, presetId, years])
+
+  useEffect(() => {
+    if (initialSeries) return
+    void loadRealSeries()
+  }, [initialSeries, loadRealSeries])
 
   const lumpMinor = useMemo(() => {
     const parsed = Number(lumpSumInput)
@@ -294,8 +406,8 @@ export function DcaBacktestPanel({
   }, [periodicInput, minorFactor, initialPeriodicMinor])
 
   const result = useMemo(
-    () => runClientDcaSimulation(presetId, years, frequency, lumpMinor, periodicMinor),
-    [presetId, years, frequency, lumpMinor, periodicMinor]
+    () => computeRealDcaFromSeries(series, frequency, lumpMinor, periodicMinor),
+    [series, frequency, lumpMinor, periodicMinor]
   )
 
   const chartGeometry = useMemo(() => {
@@ -375,6 +487,8 @@ export function DcaBacktestPanel({
 
   const frequencyLabel = (f: DcaFrequency): string => {
     switch (f) {
+      case 'daily_trading_day':
+        return t('v1:truthP0.dcaFreqDaily')
       case 'weekly':
         return t('v1:wavec.dca.freqWeekly', { defaultValue: 'Weekly' })
       case 'biweekly':
@@ -409,12 +523,12 @@ export function DcaBacktestPanel({
             {t('v1:wavec.dca.title', { defaultValue: 'DCA Historical Backtest Simulator' })}
           </h3>
         </div>
-        <Badge tone="warn">
+        <Badge tone={result.ok ? 'ok' : 'warn'}>
           <Info size={11} strokeWidth={1.85} />
-          <span>
-            {t('v1:wavec.dca.sampleBadge', {
-              defaultValue: 'Representative Historical Sample'
-            })}
+          <span data-testid="dca-data-source-badge">
+            {result.ok
+              ? t('v1:truthP0.dcaLiveBadge', { source: series?.source ?? 'yahoo_v8' })
+              : t('v1:truthP0.qdiiQualityUnavailable')}
           </span>
         </Badge>
       </div>
@@ -466,7 +580,7 @@ export function DcaBacktestPanel({
           <label className="text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
             {t('v1:wavec.dca.frequencyLabel', { defaultValue: 'Frequency' })}
           </label>
-          <div className="fv-segmented">
+          <div className="fv-segmented flex-wrap">
             {FREQUENCIES.map((freq) => (
               <button
                 key={freq}
@@ -534,274 +648,318 @@ export function DcaBacktestPanel({
         </div>
       </div>
 
-      <div
-        data-testid="dca-kpi-strip"
-        className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
-      >
+      {loadingSeries ? (
         <div
-          className="rounded-[var(--radius-sm)] border px-3 py-2"
+          data-testid="dca-loading-state"
+          className="rounded-[var(--radius-sm)] border px-4 py-8 text-center text-[12.5px]"
           style={{
             backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)'
+            borderColor: 'var(--border-hairline)',
+            color: 'var(--ink-muted)'
           }}
         >
-          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('v1:wavec.dca.kpiInvested', { defaultValue: 'Total Invested' })}
-          </div>
-          <div
-            className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
-            style={{ color: 'var(--ink-primary)' }}
-          >
-            <MaskedValue
-              value={formatMoney(result.totalInvestedMinor, baseCurrency)}
-              forceMask={privacyBlur}
-            />
-          </div>
+          {t('v1:truthP0.dcaLoading')}
         </div>
-
+      ) : !result.ok ? (
         <div
-          className="rounded-[var(--radius-sm)] border px-3 py-2"
+          data-testid="dca-unavailable-state"
+          className="flex flex-col items-center gap-2 rounded-[var(--radius-sm)] border px-4 py-6 text-center"
           style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)'
+            backgroundColor: 'var(--status-warn-soft)',
+            borderColor: 'var(--status-warn-border)'
           }}
         >
-          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('v1:wavec.dca.kpiEndingValue', { defaultValue: 'Ending Value' })}
+          <AlertTriangle size={18} strokeWidth={1.85} style={{ color: 'var(--status-warn)' }} />
+          <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+            {t('v1:truthP0.dcaUnavailableTitle')}
           </div>
-          <div
-            className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
-            style={{ color: 'var(--ink-primary)' }}
+          <p className="m-0 max-w-[540px] text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+            {result.missingFxPair
+              ? t('v1:truthP0.dcaMissingFxHint', { pair: result.missingFxPair })
+              : t('v1:truthP0.dcaUnavailableHint')}
+          </p>
+          <button
+            type="button"
+            data-testid="dca-retry-btn"
+            onClick={() => void loadRealSeries()}
+            className="fv-btn !h-7 px-3 text-[12px]"
           >
-            <MaskedValue
-              value={formatMoney(result.endingValueMinor, baseCurrency)}
-              forceMask={privacyBlur}
-            />
-          </div>
+            <RefreshCw size={12.5} strokeWidth={1.85} />
+            <span>{t('v1:truthP0.dcaRetryBtn')}</span>
+          </button>
         </div>
-
-        <div
-          className="rounded-[var(--radius-sm)] border px-3 py-2"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)'
-          }}
-        >
-          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('v1:wavec.dca.kpiProfit', { defaultValue: 'Total Profit' })}
-          </div>
+      ) : (
+        <>
           <div
-            className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
+            data-testid="dca-kpi-strip"
+            className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6"
+          >
+            <div
+              className="rounded-[var(--radius-sm)] border px-3 py-2"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:wavec.dca.kpiInvested', { defaultValue: 'Total Invested' })}
+              </div>
+              <div
+                className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                <MaskedValue
+                  value={formatMoney(result.totalInvestedMinor, baseCurrency)}
+                  forceMask={privacyBlur}
+                />
+              </div>
+            </div>
+
+            <div
+              className="rounded-[var(--radius-sm)] border px-3 py-2"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:wavec.dca.kpiEndingValue', { defaultValue: 'Ending Value' })}
+              </div>
+              <div
+                className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                <MaskedValue
+                  value={formatMoney(result.endingValueMinor, baseCurrency)}
+                  forceMask={privacyBlur}
+                />
+              </div>
+            </div>
+
+            <div
+              className="rounded-[var(--radius-sm)] border px-3 py-2"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:wavec.dca.kpiProfit', { defaultValue: 'Total Profit' })}
+              </div>
+              <div
+                className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
+                style={{
+                  color: result.totalProfitMinor >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                }}
+              >
+                <MaskedValue
+                  value={formatMoney(result.totalProfitMinor, baseCurrency, { showSign: true })}
+                  forceMask={privacyBlur}
+                />
+              </div>
+            </div>
+
+            <div
+              className="rounded-[var(--radius-sm)] border px-3 py-2"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:wavec.dca.kpiSimpleReturn', { defaultValue: 'Simple Return' })}
+              </div>
+              <div
+                className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
+                style={{
+                  color: result.simpleReturnBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                }}
+              >
+                {formatBps(result.simpleReturnBps)}
+              </div>
+            </div>
+
+            <div
+              className="rounded-[var(--radius-sm)] border px-3 py-2"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:wavec.dca.kpiXirr', { defaultValue: 'XIRR (Annualized)' })}
+              </div>
+              <div
+                className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
+                style={{
+                  color: result.xirrAnnualizedBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                }}
+              >
+                {formatBps(result.xirrAnnualizedBps)}
+              </div>
+            </div>
+
+            <div
+              className="rounded-[var(--radius-sm)] border px-3 py-2"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:wavec.dca.kpiMaxDrawdown', { defaultValue: 'Max Drawdown' })}
+              </div>
+              <div
+                className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
+                style={{ color: 'var(--pnl-down)' }}
+              >
+                {formatBps(result.maxDrawdownBps, false)}
+              </div>
+            </div>
+          </div>
+
+          <div
+            className="rounded-[var(--radius-sm)] border p-3"
             style={{
-              color: result.totalProfitMinor >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)'
             }}
           >
-            <MaskedValue
-              value={formatMoney(result.totalProfitMinor, baseCurrency, { showSign: true })}
-              forceMask={privacyBlur}
-            />
-          </div>
-        </div>
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+              <span
+                className="inline-flex items-center gap-1.5 font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                <LineChart size={13} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+                <span>
+                  {t('v1:wavec.dca.chartTitle', {
+                    defaultValue: 'Invested Cost vs. Portfolio Value ({{count}} installments)',
+                    count: String(result.installmentCount)
+                  })}
+                </span>
+              </span>
+              <div className="flex items-center gap-3 text-[11px]">
+                <span className="inline-flex items-center gap-1" style={{ color: 'var(--ink-secondary)' }}>
+                  <span
+                    className="inline-block h-2 w-2 rounded-full"
+                    style={{ backgroundColor: 'var(--chart-primary)' }}
+                  />
+                  {t('v1:wavec.dca.legendValue', { defaultValue: 'Portfolio Value' })}
+                </span>
+                <span className="inline-flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
+                  <span
+                    className="inline-block h-2 w-2 rounded-full"
+                    style={{ backgroundColor: 'var(--chart-benchmark)' }}
+                  />
+                  {t('v1:wavec.dca.legendInvested', { defaultValue: 'Total Invested' })}
+                </span>
+              </div>
+            </div>
 
-        <div
-          className="rounded-[var(--radius-sm)] border px-3 py-2"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)'
-          }}
-        >
-          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('v1:wavec.dca.kpiSimpleReturn', { defaultValue: 'Simple Return' })}
-          </div>
-          <div
-            className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
-            style={{
-              color: result.simpleReturnBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
-            }}
-          >
-            {formatBps(result.simpleReturnBps)}
-          </div>
-        </div>
-
-        <div
-          className="rounded-[var(--radius-sm)] border px-3 py-2"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)'
-          }}
-        >
-          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('v1:wavec.dca.kpiXirr', { defaultValue: 'XIRR (Annualized)' })}
-          </div>
-          <div
-            className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
-            style={{
-              color: result.xirrAnnualizedBps >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'
-            }}
-          >
-            {formatBps(result.xirrAnnualizedBps)}
-          </div>
-        </div>
-
-        <div
-          className="rounded-[var(--radius-sm)] border px-3 py-2"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)'
-          }}
-        >
-          <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('v1:wavec.dca.kpiMaxDrawdown', { defaultValue: 'Max Drawdown' })}
-          </div>
-          <div
-            className="mt-0.5 font-mono-num tabular-nums text-[13.5px] font-semibold"
-            style={{ color: 'var(--pnl-down)' }}
-          >
-            {formatBps(result.maxDrawdownBps, false)}
-          </div>
-        </div>
-      </div>
-
-      <div
-        className="rounded-[var(--radius-sm)] border p-3"
-        style={{
-          backgroundColor: 'var(--bg-subtle)',
-          borderColor: 'var(--border-hairline)'
-        }}
-      >
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
-          <span
-            className="inline-flex items-center gap-1.5 font-medium"
-            style={{ color: 'var(--ink-secondary)' }}
-          >
-            <LineChart size={13} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
-            <span>
-              {t('v1:wavec.dca.chartTitle', {
-                defaultValue: 'Invested Cost vs. Portfolio Value ({{count}} installments)',
-                count: String(result.installmentCount)
+            <svg
+              data-testid="dca-curve-svg"
+              viewBox={`0 0 ${chartGeometry.width} ${chartGeometry.height}`}
+              className="h-[190px] w-full"
+              role="img"
+              aria-label={t('v1:wavec.dca.chartAria', {
+                defaultValue: 'DCA invested versus portfolio value curve'
               })}
-            </span>
-          </span>
-          <div className="flex items-center gap-3 text-[11px]">
-            <span className="inline-flex items-center gap-1" style={{ color: 'var(--ink-secondary)' }}>
-              <span
-                className="inline-block h-2 w-2 rounded-full"
-                style={{ backgroundColor: 'var(--chart-primary)' }}
+            >
+              <line
+                x1={chartGeometry.padL}
+                y1={chartGeometry.padT}
+                x2={chartGeometry.padL + chartGeometry.plotW}
+                y2={chartGeometry.padT}
+                stroke="var(--border-hairline)"
+                strokeDasharray="3 3"
               />
-              {t('v1:wavec.dca.legendValue', { defaultValue: 'Portfolio Value' })}
-            </span>
-            <span className="inline-flex items-center gap-1" style={{ color: 'var(--ink-muted)' }}>
-              <span
-                className="inline-block h-2 w-2 rounded-full"
-                style={{ backgroundColor: 'var(--chart-benchmark)' }}
+              <line
+                x1={chartGeometry.padL}
+                y1={chartGeometry.padT + chartGeometry.plotH / 2}
+                x2={chartGeometry.padL + chartGeometry.plotW}
+                y2={chartGeometry.padT + chartGeometry.plotH / 2}
+                stroke="var(--border-hairline)"
+                strokeDasharray="3 3"
               />
-              {t('v1:wavec.dca.legendInvested', { defaultValue: 'Total Invested' })}
-            </span>
+              <line
+                x1={chartGeometry.padL}
+                y1={chartGeometry.padT + chartGeometry.plotH}
+                x2={chartGeometry.padL + chartGeometry.plotW}
+                y2={chartGeometry.padT + chartGeometry.plotH}
+                stroke="var(--border-strong)"
+              />
+
+              <text
+                x={chartGeometry.padL - 6}
+                y={chartGeometry.padT + 4}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--ink-muted)"
+              >
+                {topTickLabel}
+              </text>
+              <text
+                x={chartGeometry.padL - 6}
+                y={chartGeometry.padT + chartGeometry.plotH / 2 + 4}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--ink-muted)"
+              >
+                {midTickLabel}
+              </text>
+              <text
+                x={chartGeometry.padL - 6}
+                y={chartGeometry.padT + chartGeometry.plotH + 4}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--ink-muted)"
+              >
+                {zeroTickLabel}
+              </text>
+
+              {chartGeometry.areaPath ? (
+                <path d={chartGeometry.areaPath} fill="var(--chart-fill-top)" />
+              ) : null}
+              {chartGeometry.investedPath ? (
+                <path
+                  d={chartGeometry.investedPath}
+                  fill="none"
+                  stroke="var(--chart-benchmark)"
+                  strokeWidth="1.75"
+                  strokeDasharray="4 3"
+                />
+              ) : null}
+              {chartGeometry.valuePath ? (
+                <path
+                  d={chartGeometry.valuePath}
+                  fill="none"
+                  stroke="var(--chart-primary)"
+                  strokeWidth="2.2"
+                />
+              ) : null}
+
+              <text
+                x={chartGeometry.padL}
+                y={chartGeometry.height - 6}
+                textAnchor="start"
+                fontSize="10"
+                fill="var(--ink-muted)"
+              >
+                {chartGeometry.startLabel}
+              </text>
+              <text
+                x={chartGeometry.padL + chartGeometry.plotW}
+                y={chartGeometry.height - 6}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--ink-muted)"
+              >
+                {chartGeometry.endLabel}
+              </text>
+            </svg>
           </div>
-        </div>
-
-        <svg
-          data-testid="dca-curve-svg"
-          viewBox={`0 0 ${chartGeometry.width} ${chartGeometry.height}`}
-          className="h-[190px] w-full"
-          role="img"
-          aria-label={t('v1:wavec.dca.chartAria', {
-            defaultValue: 'DCA invested versus portfolio value curve'
-          })}
-        >
-          <line
-            x1={chartGeometry.padL}
-            y1={chartGeometry.padT}
-            x2={chartGeometry.padL + chartGeometry.plotW}
-            y2={chartGeometry.padT}
-            stroke="var(--border-hairline)"
-            strokeDasharray="3 3"
-          />
-          <line
-            x1={chartGeometry.padL}
-            y1={chartGeometry.padT + chartGeometry.plotH / 2}
-            x2={chartGeometry.padL + chartGeometry.plotW}
-            y2={chartGeometry.padT + chartGeometry.plotH / 2}
-            stroke="var(--border-hairline)"
-            strokeDasharray="3 3"
-          />
-          <line
-            x1={chartGeometry.padL}
-            y1={chartGeometry.padT + chartGeometry.plotH}
-            x2={chartGeometry.padL + chartGeometry.plotW}
-            y2={chartGeometry.padT + chartGeometry.plotH}
-            stroke="var(--border-strong)"
-          />
-
-          <text
-            x={chartGeometry.padL - 6}
-            y={chartGeometry.padT + 4}
-            textAnchor="end"
-            fontSize="10"
-            fill="var(--ink-muted)"
-          >
-            {topTickLabel}
-          </text>
-          <text
-            x={chartGeometry.padL - 6}
-            y={chartGeometry.padT + chartGeometry.plotH / 2 + 4}
-            textAnchor="end"
-            fontSize="10"
-            fill="var(--ink-muted)"
-          >
-            {midTickLabel}
-          </text>
-          <text
-            x={chartGeometry.padL - 6}
-            y={chartGeometry.padT + chartGeometry.plotH + 4}
-            textAnchor="end"
-            fontSize="10"
-            fill="var(--ink-muted)"
-          >
-            {zeroTickLabel}
-          </text>
-
-          {chartGeometry.areaPath ? (
-            <path d={chartGeometry.areaPath} fill="var(--chart-fill-top)" />
-          ) : null}
-          {chartGeometry.investedPath ? (
-            <path
-              d={chartGeometry.investedPath}
-              fill="none"
-              stroke="var(--chart-benchmark)"
-              strokeWidth="1.75"
-              strokeDasharray="4 3"
-            />
-          ) : null}
-          {chartGeometry.valuePath ? (
-            <path
-              d={chartGeometry.valuePath}
-              fill="none"
-              stroke="var(--chart-primary)"
-              strokeWidth="2.2"
-            />
-          ) : null}
-
-          <text
-            x={chartGeometry.padL}
-            y={chartGeometry.height - 6}
-            textAnchor="start"
-            fontSize="10"
-            fill="var(--ink-muted)"
-          >
-            {chartGeometry.startLabel}
-          </text>
-          <text
-            x={chartGeometry.padL + chartGeometry.plotW}
-            y={chartGeometry.height - 6}
-            textAnchor="end"
-            fontSize="10"
-            fill="var(--ink-muted)"
-          >
-            {chartGeometry.endLabel}
-          </text>
-        </svg>
-      </div>
+        </>
+      )}
     </section>
   )
 }

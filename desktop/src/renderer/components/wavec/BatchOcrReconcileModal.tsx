@@ -1,7 +1,11 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { CheckCircle2, ImagePlus, ShieldAlert, Trash2 } from 'lucide-react'
-import type { CurrencyCode } from '@shared/types/domain'
+import {
+  EXPANDED_QDII_FUND_CATALOG,
+  HOT_QDII_ESTIMATE_FUNDS
+} from '@shared/engine/marketIntelligencePack'
+import type { AssetClass, CurrencyCode, Market } from '@shared/types/domain'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { Dialog } from '../common/Dialog'
 import { DEFAULT_MASKED_PLACEHOLDER, MaskedValue } from '../common/MaskedValue'
@@ -41,11 +45,179 @@ export interface BatchOcrCommitRow {
   avgCost: number
   action: OcrReconcileAction
   previousQuantity: number | null
+  idempotencyKey: string
 }
 
 export interface BatchOcrCommitPayload {
   accountId: string
+  batchIdempotencyKey: string
   rows: BatchOcrCommitRow[]
+}
+
+export interface OcrInstrumentClassification {
+  market: Market
+  assetClass: AssetClass
+  currency: CurrencyCode
+  lotSizeUnits: number
+  allowFractional: boolean
+}
+
+const KNOWN_OTC_FUND_CODES = new Set<string>([
+  ...EXPANDED_QDII_FUND_CATALOG.map((item) => item.fundCode.trim().toUpperCase()),
+  ...HOT_QDII_ESTIMATE_FUNDS.map((item) => item.fundCode.trim().toUpperCase())
+])
+
+const KNOWN_OTC_FUND_CURRENCY = new Map<string, CurrencyCode>([
+  ...EXPANDED_QDII_FUND_CATALOG.map((item): [string, CurrencyCode] => [
+    item.fundCode.trim().toUpperCase(),
+    item.currency
+  ]),
+  ...HOT_QDII_ESTIMATE_FUNDS.map((item): [string, CurrencyCode] => [
+    item.fundCode.trim().toUpperCase(),
+    item.currency
+  ])
+])
+
+/**
+ * Classifies an OCR-extracted ticker into exact Market / AssetClass / Currency / Lot rules
+ * without misclassifying 6-digit CN OTC funds or CN ETFs as CN_A equities.
+ */
+export function classifyOcrSymbolInstrument(
+  rawSymbol: string,
+  fallbackCurrency: CurrencyCode = 'CNY'
+): OcrInstrumentClassification {
+  const sym = rawSymbol.trim().toUpperCase()
+
+  if (/^\d{6}$/.test(sym)) {
+    // 1. Explicit QDII / OTC fund catalog match takes highest precedence (e.g. 000055, 006479, 161125, 270042)
+    if (KNOWN_OTC_FUND_CODES.has(sym)) {
+      return {
+        market: 'CN_OTC_FUND',
+        assetClass: 'mutual_fund',
+        currency: KNOWN_OTC_FUND_CURRENCY.get(sym) ?? 'CNY',
+        lotSizeUnits: 1,
+        allowFractional: true
+      }
+    }
+    // 2. Exchange-traded CN ETF prefixes (SH 51xxxx/56xxxx/58xxxx, SZ 159xxx)
+    if (/^(51|56|58)\d{4}$/.test(sym) || /^159\d{3}$/.test(sym)) {
+      return {
+        market: 'CN_ETF',
+        assetClass: 'etf',
+        currency: 'CNY',
+        lotSizeUnits: 100,
+        allowFractional: false
+      }
+    }
+    // 3. Mainland CN A-share stock prefixes (SH 600/601/603/605/688/689, SZ 000/001/002/003/300/301, BJ 920/83/87/43)
+    if (
+      /^(600|601|603|605|688|689|000|001|002|003|300|301|920)\d{3}$/.test(sym) ||
+      /^(43|83|87)\d{4}$/.test(sym)
+    ) {
+      return {
+        market: 'CN_A',
+        assetClass: 'equity_cn',
+        currency: 'CNY',
+        lotSizeUnits: 100,
+        allowFractional: false
+      }
+    }
+    // 4. All other 6-digit CN codes (e.g. 004xxx-099xxx, 11xxxx, 16xxxx, 27xxxx, 50xxxx) are CN OTC funds
+    return {
+      market: 'CN_OTC_FUND',
+      assetClass: 'mutual_fund',
+      currency: 'CNY',
+      lotSizeUnits: 1,
+      allowFractional: true
+    }
+  }
+
+  if (/^\d{5}$/.test(sym)) {
+    return {
+      market: 'HK',
+      assetClass: 'equity_hk',
+      currency: 'HKD',
+      lotSizeUnits: 100,
+      allowFractional: false
+    }
+  }
+
+  return {
+    market: 'US',
+    assetClass: 'equity_us',
+    currency: fallbackCurrency === 'CNY' ? 'USD' : fallbackCurrency,
+    lotSizeUnits: 1,
+    allowFractional: true
+  }
+}
+
+function stableHashHex(input: string): string {
+  let h1 = 0x811c9dc5
+  let h2 = 0x01000193
+  for (let i = 0; i < input.length; i += 1) {
+    const ch = input.charCodeAt(i)
+    h1 ^= ch
+    h1 = Math.imul(h1, 0x01000193) >>> 0
+    h2 ^= ch + i
+    h2 = Math.imul(h2, 0x85ebca6b) >>> 0
+  }
+  return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`
+}
+
+/**
+ * Builds the actionable commit payload strictly excluding `unchanged` rows and attaching
+ * deterministic idempotency keys so re-submitting the same screenshot never duplicates positions.
+ */
+export function buildBatchOcrCommitPayload(
+  accountId: string,
+  entries: ReadonlyArray<{
+    row: { id: string; symbol: string; name: string; selected: boolean }
+    safeQty: number
+    safeCost: number
+    existing: OcrExistingPosition | undefined
+    action: OcrReconcileAction
+  }>
+): BatchOcrCommitPayload | null {
+  const cleanAccount = accountId.trim()
+  if (!cleanAccount) return null
+
+  const actionable = entries.filter(
+    (item) =>
+      item.row.selected &&
+      item.action !== 'unchanged' &&
+      item.row.symbol.trim().length > 0 &&
+      item.safeQty > 0
+  )
+  if (actionable.length === 0) return null
+
+  const rows: BatchOcrCommitRow[] = actionable.map((item) => {
+    const sym = item.row.symbol.trim().toUpperCase()
+    const qtyNorm = Number(item.safeQty.toFixed(8))
+    const costNorm = Number(item.safeCost.toFixed(6))
+    const rowSig = `${cleanAccount}|${sym}|${item.action}|${qtyNorm}|${costNorm}`
+    return {
+      id: item.row.id,
+      symbol: sym,
+      name: item.row.name.trim() || undefined,
+      quantity: item.safeQty,
+      avgCost: item.safeCost,
+      action: item.action,
+      previousQuantity: item.existing ? item.existing.quantity : null,
+      idempotencyKey: `ocr-row-${stableHashHex(rowSig)}`
+    }
+  })
+
+  const batchSig = rows
+    .map((r) => `${r.symbol}:${r.action}:${r.quantity.toFixed(8)}:${r.avgCost.toFixed(6)}`)
+    .sort()
+    .join(';')
+  const batchIdempotencyKey = `ocr-batch-${stableHashHex(`${cleanAccount}|${batchSig}`)}`
+
+  return {
+    accountId: cleanAccount,
+    batchIdempotencyKey,
+    rows
+  }
 }
 
 export interface BatchOcrReconcileModalProps {
@@ -121,6 +293,7 @@ export function BatchOcrReconcileModal({
   )
   const [picking, setPicking] = useState(false)
   const [committing, setCommitting] = useState(false)
+  const submittedBatchKeysRef = useRef<Set<string>>(new Set())
 
   const existingMap = useMemo(() => {
     const map = new Map<string, OcrExistingPosition>()
@@ -198,23 +371,16 @@ export function BatchOcrReconcileModal({
 
   const handleCommit = async () => {
     const selectedAccount = targetAccountId || accounts[0]?.id || ''
-    if (!selectedAccount) return
-    const commitRows: BatchOcrCommitRow[] = reconciledRows
-      .filter((item) => item.row.selected && item.row.symbol.trim().length > 0)
-      .map((item) => ({
-        id: item.row.id,
-        symbol: item.row.symbol.trim().toUpperCase(),
-        name: item.row.name.trim() || undefined,
-        quantity: item.safeQty,
-        avgCost: item.safeCost,
-        action: item.action,
-        previousQuantity: item.existing ? item.existing.quantity : null
-      }))
-
-    if (commitRows.length === 0) return
+    const payload = buildBatchOcrCommitPayload(selectedAccount, reconciledRows)
+    if (!payload) return
+    if (submittedBatchKeysRef.current.has(payload.batchIdempotencyKey)) {
+      onClose()
+      return
+    }
     setCommitting(true)
     try {
-      await onCommitBatch({ accountId: selectedAccount, rows: commitRows })
+      await onCommitBatch(payload)
+      submittedBatchKeysRef.current.add(payload.batchIdempotencyKey)
       onClose()
     } finally {
       setCommitting(false)

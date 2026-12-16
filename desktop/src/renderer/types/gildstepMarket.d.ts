@@ -158,9 +158,10 @@ export interface GildstepMarketRadarSnapshot {
   fearGreed: FearGreedSnapshot
   heatmapTiles: GildstepRadarHeatmapTile[]
   conceptThemes: ConceptThemePerformanceItem[]
-  monthlyMatrixSymbol: '^NDX' | '^GSPC'
+  monthlyMatrixSymbol: '^NDX' | '^XNDX' | '^GSPC'
   monthlyMatrices: {
     '^NDX': MonthlyReturnsMatrixResult
+    '^XNDX'?: MonthlyReturnsMatrixResult
     '^GSPC': MonthlyReturnsMatrixResult
   }
   disclosures13f: readonly Institutional13FInstitution[]
@@ -186,7 +187,17 @@ export interface GildstepMarketRadarSnapshot {
     fxChangeBps: number
     asOfBeijingTime: string
     officialNavStatus: 'pending' | 'updated'
+    isUsdShare?: boolean
+    dataQuality?: 'CONFIRMED' | 'REALTIME_ESTIMATE' | 'DELAYED' | 'CACHED' | 'PARTIAL' | 'UNAVAILABLE'
+    unavailableReason?: string | null
   }>
+  liveUsQuotesBySymbol?: Record<string, { price: number; changeBps: number; changePct: number }>
+  usdCnyFx?: {
+    rate: number | null
+    changeBps: number | null
+    observedAt: string | null
+    source: string
+  }
   offlineFallback: boolean
 }
 
@@ -202,6 +213,44 @@ export interface GildstepSaveManualDisclosureInput {
     sector?: string
     region?: string
   }>
+}
+
+export interface GildstepPublicCalendarResponse {
+  events: Array<{
+    id: string
+    title: string
+    date: string
+    startTimeUtc?: string
+    endTimeUtc?: string
+    kind: 'earnings' | 'dividend' | 'ex_dividend' | 'macro' | 'holiday' | 'ipo' | 'fund_report'
+    market?: string
+    symbol?: string
+    description?: string
+    source: string
+    sourceUrl?: string
+    verified: boolean
+    dataQuality: 'CONFIRMED' | 'REALTIME_ESTIMATE' | 'DELAYED' | 'CACHED' | 'PARTIAL' | 'UNAVAILABLE'
+  }>
+  dataQuality: 'CONFIRMED' | 'REALTIME_ESTIMATE' | 'DELAYED' | 'CACHED' | 'PARTIAL' | 'UNAVAILABLE'
+  sourcesTried: string[]
+  unavailableReason: string | null
+  fetchedAt: string
+}
+
+export interface GildstepRealDcaSeriesResponse {
+  ok: boolean
+  presetId: 'nasdaq100' | 'sp500' | 'csi300' | 'gold' | 'hstech'
+  symbol: string
+  benchmarkCurrency: CurrencyCode
+  baseCurrency: CurrencyCode
+  interval: '1d' | '1wk'
+  source: string
+  dataQuality: 'CONFIRMED' | 'DELAYED' | 'CACHED' | 'PARTIAL' | 'UNAVAILABLE'
+  bars: Array<{ date: string; close: number }>
+  fxBars: Array<{ date: string; rate: number }>
+  fxPair: string | null
+  unavailableReason: string | null
+  fetchedAt: string
 }
 
 export interface GildstepMarketBridge {
@@ -244,13 +293,22 @@ export interface GildstepMarketBridge {
   }) => Promise<IpcResult<GildstepPublicKlineResponse>>
   getMarketRadarSnapshot: (input?: {
     sessionMode?: 'current' | 'last_close'
-    monthlyMatrixSymbol?: '^NDX' | '^GSPC'
+    monthlyMatrixSymbol?: '^NDX' | '^XNDX' | '^GSPC'
     forceRefresh?: boolean
     locale?: 'zh-CN' | 'en'
   }) => Promise<IpcResult<GildstepMarketRadarSnapshot>>
   saveManualFundDisclosure: (
     input: GildstepSaveManualDisclosureInput
   ) => Promise<IpcResult<GildstepSaveManualDisclosureInput & { source: 'user_calibrated'; updatedAt: string }>>
+  fetchPublicMarketCalendar: (input?: {
+    daysAhead?: number
+  }) => Promise<IpcResult<GildstepPublicCalendarResponse>>
+  fetchRealDcaSeries: (input: {
+    presetId: 'nasdaq100' | 'sp500' | 'csi300' | 'gold' | 'hstech'
+    years: 1 | 2 | 3 | 5 | 10
+    frequency: 'daily_trading_day' | 'weekly' | 'biweekly' | 'monthly'
+    baseCurrency: CurrencyCode
+  }) => Promise<IpcResult<GildstepRealDcaSeriesResponse>>
 }
 
 declare global {

@@ -95,6 +95,13 @@ import {
   MarketRadarPublicService,
   saveManualFundDisclosureToCache
 } from '../services/quotes/marketRadarPublicService'
+import { fetchPublicMarketCalendar } from '../services/quotes/marketCalendarPublicService'
+import {
+  fetchRealDcaHistoricalSeries,
+  type RealDcaFrequency,
+  type RealDcaPresetId,
+  type RealDcaWindowYears
+} from '../services/quotes/dcaHistoricalSeriesService'
 import type { IntelService } from '../services/intel/intelService'
 import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 import type { OcrService } from '../services/ocr/ocrService'
@@ -160,8 +167,14 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     cacheDir
   } = deps
 
+  const marketIntelClient =
+    typeof quoteSessionClient.createIntelPolicyClient === 'function'
+      ? quoteSessionClient.createIntelPolicyClient()
+      : quoteSessionClient
+
   const marketRadarService = new MarketRadarPublicService({
     sessionClient: quoteSessionClient,
+    intelSessionClient: marketIntelClient,
     nowProvider
   })
 
@@ -1406,5 +1419,94 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     const parsed = saveManualFundDisclosureSchema.parse(payload)
     const targetCacheDir = cacheDir ?? path.join(os.tmpdir(), 'gildstep-cache')
     return saveManualFundDisclosureToCache(targetCacheDir, parsed, nowProvider().toISOString())
+  })
+
+  // -------------------------------------------------------------------------
+  // Round 5 Batch 1 (P0-03 & P0-04): Honest Public Calendar & Real Historical DCA Series
+  // -------------------------------------------------------------------------
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_PUBLIC_CALENDAR, { allowStaleContext: true }, async (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      daysAhead?: unknown
+    }
+    const daysAhead =
+      typeof body.daysAhead === 'number' && Number.isFinite(body.daysAhead)
+        ? Math.max(1, Math.min(30, Math.floor(body.daysAhead)))
+        : 10
+    if (isProxyOutageBlocked?.()) {
+      return {
+        events: [],
+        dataQuality: 'UNAVAILABLE' as const,
+        sourcesTried: [],
+        unavailableReason: 'OFFLINE_PROXY_BLOCKED',
+        fetchedAt: nowProvider().toISOString()
+      }
+    }
+    return fetchPublicMarketCalendar({
+      intelSessionClient: marketIntelClient,
+      nowProvider,
+      daysAhead
+    })
+  })
+
+  register(GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_REAL_DCA_SERIES, { allowStaleContext: true }, async (payload) => {
+    const body = (payload && typeof payload === 'object' ? payload : {}) as {
+      presetId?: unknown
+      years?: unknown
+      frequency?: unknown
+      baseCurrency?: unknown
+    }
+    const validPresets = new Set<RealDcaPresetId>(['nasdaq100', 'sp500', 'csi300', 'gold', 'hstech'])
+    const validYears = new Set<RealDcaWindowYears>([1, 2, 3, 5, 10])
+    const validFreqs = new Set<RealDcaFrequency>([
+      'daily_trading_day',
+      'weekly',
+      'biweekly',
+      'monthly'
+    ])
+    const presetId: RealDcaPresetId =
+      typeof body.presetId === 'string' && validPresets.has(body.presetId as RealDcaPresetId)
+        ? (body.presetId as RealDcaPresetId)
+        : 'nasdaq100'
+    const years: RealDcaWindowYears =
+      typeof body.years === 'number' && validYears.has(body.years as RealDcaWindowYears)
+        ? (body.years as RealDcaWindowYears)
+        : 5
+    const frequency: RealDcaFrequency =
+      typeof body.frequency === 'string' && validFreqs.has(body.frequency as RealDcaFrequency)
+        ? (body.frequency as RealDcaFrequency)
+        : 'monthly'
+    const baseCurrency =
+      typeof body.baseCurrency === 'string' &&
+      (CURRENCIES as readonly string[]).includes(body.baseCurrency)
+        ? (body.baseCurrency as CurrencyCode)
+        : 'CNY'
+
+    if (isProxyOutageBlocked?.()) {
+      return {
+        ok: false,
+        presetId,
+        symbol: '',
+        benchmarkCurrency: baseCurrency,
+        baseCurrency,
+        interval: '1d' as const,
+        source: 'yahoo_v8',
+        dataQuality: 'UNAVAILABLE' as const,
+        bars: [],
+        fxBars: [],
+        fxPair: null,
+        unavailableReason: 'OFFLINE_PROXY_BLOCKED',
+        fetchedAt: nowProvider().toISOString()
+      }
+    }
+
+    return fetchRealDcaHistoricalSeries({
+      sessionClient: quoteSessionClient,
+      presetId,
+      years,
+      frequency,
+      baseCurrency,
+      nowProvider
+    })
   })
 }

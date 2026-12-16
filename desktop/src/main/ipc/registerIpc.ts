@@ -175,7 +175,9 @@ export const GILDSTEP_MARKET_CHANNELS = {
   MARKET_FETCH_SINGLE_QUOTE: 'gildstepMarket:fetchSingleQuote',
   MARKET_FETCH_PUBLIC_KLINE: 'gildstepMarket:fetchPublicKline',
   MARKET_GET_RADAR_SNAPSHOT: 'gildstepMarket:getMarketRadarSnapshot',
-  MARKET_SAVE_MANUAL_FUND_DISCLOSURE: 'gildstepMarket:saveManualFundDisclosure'
+  MARKET_SAVE_MANUAL_FUND_DISCLOSURE: 'gildstepMarket:saveManualFundDisclosure',
+  MARKET_FETCH_PUBLIC_CALENDAR: 'gildstepMarket:fetchPublicMarketCalendar',
+  MARKET_FETCH_REAL_DCA_SERIES: 'gildstepMarket:fetchRealDcaSeries'
 } as const
 
 export interface IpcRegisterFn {
@@ -2408,12 +2410,32 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   })
 
   register(GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_QDII_QUOTA_BOARD, { allowStaleContext: true }, async () => {
+    const heldCodes = (() => {
+      try {
+        return repositories
+          ? repositories.portfolio
+              .listAssets({ includeArchived: false })
+              .map((a) => a.symbol.trim().toUpperCase())
+          : []
+      } catch {
+        return []
+      }
+    })()
     if (proxyOutageBlocked) {
       return fetchQdiiQuotaBoard({
-        fetcher: () => Promise.reject(new Error('OFFLINE_PROXY_BLOCKED'))
+        priorityFundCodes: heldCodes,
+        nowProvider
       })
     }
-    return fetchQdiiQuotaBoard()
+    const intelClient =
+      typeof quoteSessionClient.createIntelPolicyClient === 'function'
+        ? quoteSessionClient.createIntelPolicyClient()
+        : quoteSessionClient
+    return fetchQdiiQuotaBoard({
+      intelSessionClient: intelClient,
+      priorityFundCodes: heldCodes,
+      nowProvider
+    })
   })
 
   register(GILDSTEP_MARKET_CHANNELS.MARKET_EXPORT_CALENDAR_ICS, {}, async (payload) => {
@@ -2430,9 +2452,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         ? body.filename
         : 'gildstep-market-calendar.ics'
     const saveRes = await dialogs.showSaveDialog({
-      title: 'Export Market Calendar (.ics)',
+      title: dialogText('saveCalendar'),
       defaultPath: defaultName,
-      filters: [{ name: 'iCalendar', extensions: ['ics'] }]
+      filters: [{ name: dialogText('calendarFile'), extensions: ['ics'] }]
     })
     if (saveRes.canceled || !saveRes.filePath) {
       return { savedPath: null }

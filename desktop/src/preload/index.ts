@@ -595,7 +595,7 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
     }) => invoke<unknown>('gildstepMarket:fetchPublicKline', input),
     getMarketRadarSnapshot: (input?: {
       sessionMode?: 'current' | 'last_close'
-      monthlyMatrixSymbol?: '^NDX' | '^GSPC'
+      monthlyMatrixSymbol?: '^NDX' | '^XNDX' | '^GSPC'
       forceRefresh?: boolean
       locale?: 'zh-CN' | 'en'
     }) => invoke<unknown>('gildstepMarket:getMarketRadarSnapshot', input),
@@ -611,7 +611,15 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
         sector?: string
         region?: string
       }>
-    }) => invoke<unknown>('gildstepMarket:saveManualFundDisclosure', input)
+    }) => invoke<unknown>('gildstepMarket:saveManualFundDisclosure', input),
+    fetchPublicMarketCalendar: (input?: { daysAhead?: number }) =>
+      invoke<unknown>('gildstepMarket:fetchPublicMarketCalendar', input),
+    fetchRealDcaSeries: (input: {
+      presetId: 'nasdaq100' | 'sp500' | 'csi300' | 'gold' | 'hstech'
+      years: 1 | 2 | 3 | 5 | 10
+      frequency: 'daily_trading_day' | 'weekly' | 'biweekly' | 'monthly'
+      baseCurrency: string
+    }) => invoke<unknown>('gildstepMarket:fetchRealDcaSeries', input)
   }
 }
 

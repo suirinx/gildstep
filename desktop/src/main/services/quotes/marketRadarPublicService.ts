@@ -32,7 +32,6 @@ import {
   type MonthlyReturnsMatrixResult,
   type UsHeatmapCategory
 } from '../../../shared/engine/marketIntelligencePack'
-import { PRICE_SCALE } from '../../../shared/engine/money'
 import type { Market } from '../../../shared/types/domain'
 import type { QuoteSessionClient } from './sessionClient'
 import {
@@ -75,6 +74,8 @@ export interface RadarHeatmapTile {
   source: string
 }
 
+export type MonthlyMatrixBenchmarkSymbol = '^NDX' | '^XNDX' | '^GSPC'
+
 export interface MarketRadarSnapshot {
   fetchedAt: string
   sessionMode: MarketRadarSessionMode
@@ -83,27 +84,37 @@ export interface MarketRadarSnapshot {
   fearGreed: FearGreedSnapshot
   heatmapTiles: RadarHeatmapTile[]
   conceptThemes: ConceptThemePerformanceItem[]
-  monthlyMatrixSymbol: '^NDX' | '^GSPC'
+  monthlyMatrixSymbol: MonthlyMatrixBenchmarkSymbol
   monthlyMatrices: {
     '^NDX': MonthlyReturnsMatrixResult
+    '^XNDX'?: MonthlyReturnsMatrixResult
     '^GSPC': MonthlyReturnsMatrixResult
   }
   disclosures13f: readonly Institutional13FInstitution[]
   congressDisclosures: readonly CongressTradeDisclosure[]
   insiderForm4Disclosures: readonly InsiderForm4Disclosure[]
   hotQdiiEstimates: QdiiReferenceEstimate[]
+  liveUsQuotesBySymbol: Record<string, { price: number; changeBps: number; changePct: number }>
+  usdCnyFx: {
+    rate: number | null
+    changeBps: number | null
+    observedAt: string | null
+    source: string
+  }
   offlineFallback: boolean
 }
 
 export interface MarketRadarFetchInput {
   sessionMode?: MarketRadarSessionMode
-  monthlyMatrixSymbol?: '^NDX' | '^GSPC'
+  monthlyMatrixSymbol?: MonthlyMatrixBenchmarkSymbol
   forceRefresh?: boolean
   locale?: 'zh-CN' | 'en'
 }
 
 export interface MarketRadarServiceDeps {
   sessionClient: QuoteSessionClient
+  /** Dedicated MarketIntelPolicy client for CNN Fear & Greed (never mixed into MarketQuotePolicy). */
+  intelSessionClient?: QuoteSessionClient
   nowProvider?: () => Date
   signal?: AbortSignal
   cacheTtlMs?: number
@@ -470,12 +481,18 @@ function computePriceVsMaPct(closes: readonly number[], period = 125): number | 
 
 export class MarketRadarPublicService {
   private readonly sessionClient: QuoteSessionClient
+  private readonly intelSessionClient: QuoteSessionClient
   private readonly nowProvider: () => Date
   private readonly cacheTtlMs: number
   private cachedSnapshot: { key: string; expiresAtMs: number; snapshot: MarketRadarSnapshot } | null = null
 
   constructor(deps: MarketRadarServiceDeps) {
     this.sessionClient = deps.sessionClient
+    this.intelSessionClient =
+      deps.intelSessionClient ??
+      (typeof deps.sessionClient.createIntelPolicyClient === 'function'
+        ? deps.sessionClient.createIntelPolicyClient()
+        : deps.sessionClient)
     this.nowProvider = deps.nowProvider ?? (() => new Date())
     this.cacheTtlMs = Math.max(5_000, deps.cacheTtlMs ?? 60_000)
   }
@@ -489,7 +506,12 @@ export class MarketRadarPublicService {
     signal?: AbortSignal
   ): Promise<MarketRadarSnapshot> {
     const sessionMode: MarketRadarSessionMode = input.sessionMode === 'last_close' ? 'last_close' : 'current'
-    const monthlyMatrixSymbol: '^NDX' | '^GSPC' = input.monthlyMatrixSymbol === '^GSPC' ? '^GSPC' : '^NDX'
+    const monthlyMatrixSymbol: MonthlyMatrixBenchmarkSymbol =
+      input.monthlyMatrixSymbol === '^GSPC'
+        ? '^GSPC'
+        : input.monthlyMatrixSymbol === '^XNDX'
+          ? '^XNDX'
+          : '^NDX'
     const locale: 'zh-CN' | 'en' = input.locale === 'en' ? 'en' : 'zh-CN'
     const now = this.nowProvider()
     const nowMs = now.getTime()
@@ -523,16 +545,19 @@ export class MarketRadarPublicService {
 
     // Parallel public fetches:
     // 1. US Spot Benchmarks (^NDX, ^GSPC, ^DJI) + US Index Futures (NQ=F, ES=F, YM=F)
-    // 2. CNN Fear & Greed JSON (with Yahoo ^VIX + SPY + QQQ fallback)
+    // 2. CNN Fear & Greed JSON (strictly via MarketIntelPolicy, with Yahoo ^VIX + SPY + QQQ fallback)
     // 3. Batch US Heatmap & Concept Quotes
     // 4. 10-year monthly bars for ^NDX & ^GSPC
+    // 5. Real USD/CNY FX quote (CNY=X) for honest QDII currency adjustment
     const [
       spotPayloads,
       futuresPayloads,
       cnnPayload,
       usQuoteMap,
       ndxMonthlyPayload,
-      spxMonthlyPayload
+      xndxMonthlyPayload,
+      spxMonthlyPayload,
+      usdCnyFxPayload
     ] = await Promise.all([
       Promise.all(
         US_SPOT_INDEX_SPECS.map((spec) =>
@@ -546,7 +571,7 @@ export class MarketRadarPublicService {
       ),
       (async () => {
         try {
-          const res = await this.sessionClient.fetch(CNN_FEAR_GREED_URL, {
+          const res = await this.intelSessionClient.fetch(CNN_FEAR_GREED_URL, {
             headers: {
               Accept: 'application/json',
               'User-Agent':
@@ -565,7 +590,9 @@ export class MarketRadarPublicService {
       })(),
       fetchUsQuotesBatch(Array.from(allUsSymbols), sessionMode, this.sessionClient, signal),
       fetchYahooChartRaw('^NDX', '1mo', '10y', this.sessionClient, signal),
-      fetchYahooChartRaw('^GSPC', '1mo', '10y', this.sessionClient, signal)
+      fetchYahooChartRaw('^XNDX', '1mo', '10y', this.sessionClient, signal),
+      fetchYahooChartRaw('^GSPC', '1mo', '10y', this.sessionClient, signal),
+      fetchYahooChartRaw('CNY=X', '1d', '5d', this.sessionClient, signal)
     ])
 
     const usBenchmarks: RadarIndexQuoteCard[] = US_SPOT_INDEX_SPECS.map((spec, idx) => {
@@ -660,33 +687,77 @@ export class MarketRadarPublicService {
     }
     const conceptThemes = computeConceptThemePerformance(US_HOT_CONCEPT_THEMES, conceptQuoteMap)
 
-    // Monthly Returns Matrices (^NDX & ^GSPC)
+    // Monthly Returns Matrices (^NDX, ^XNDX total-return & ^GSPC)
     const ndxMatrix = computeMonthlyReturnsMatrix(parseYahooMonthlyBars(ndxMonthlyPayload))
+    const xndxMatrix = computeMonthlyReturnsMatrix(parseYahooMonthlyBars(xndxMonthlyPayload))
     const spxMatrix = computeMonthlyReturnsMatrix(parseYahooMonthlyBars(spxMonthlyPayload))
 
-    // Hot 28 QDII Multi-Session Estimates (strictly reference-only!)
+    // Real USD/CNY FX quote (NEVER fabricate 0 bps or hardcoded 7.25 when unavailable!)
+    const parsedFx = parseYahooChartLatestQuote(usdCnyFxPayload, 'current')
+    const usdCnyFx = {
+      rate: parsedFx.price,
+      changeBps: parsedFx.changeBps,
+      observedAt: parsedFx.observedAt,
+      source: parsedFx.price !== null ? 'yahoo_v8' : 'offline_unavailable'
+    }
+
+    const liveUsQuotesBySymbol: Record<string, { price: number; changeBps: number; changePct: number }> = {}
+    for (const [sym, q] of usQuoteMap.entries()) {
+      liveUsQuotesBySymbol[sym] = {
+        price: q.price,
+        changeBps: q.changeBps,
+        changePct: q.changePct
+      }
+    }
+
+    // Hot 28 QDII Multi-Session Estimates (strictly reference-only, live-quoted constituents only!)
     const beijingTime = formatBeijingTimestamp(now, locale)
     const hotQdiiEstimates: QdiiReferenceEstimate[] = HOT_QDII_ESTIMATE_FUNDS.map((fund) => {
-      const constituents = fund.topHoldings.map((h) => ({
-        symbol: h.symbol,
-        weightBps: h.weightBps,
-        changeBps: usQuoteMap.get(h.symbol.toUpperCase())?.changeBps ?? 0
-      }))
+      const isUsdShare = fund.currency === 'USD'
+      // Only include constituents that actually have a live quote (never inject 0% for unquoted tickers!)
+      const liveConstituents = fund.topHoldings
+        .map((h) => {
+          const live = usQuoteMap.get(h.symbol.toUpperCase())
+          if (!live) return null
+          return {
+            symbol: h.symbol,
+            weightBps: h.weightBps,
+            changeBps: live.changeBps
+          }
+        })
+        .filter((x): x is { symbol: string; weightBps: number; changeBps: number } => x !== null)
+
+      const fxUnavailable = !isUsdShare && usdCnyFx.changeBps === null
+      const unavailableReason =
+        liveConstituents.length === 0
+          ? 'MISSING_CONSTITUENT_QUOTES'
+          : fxUnavailable
+            ? 'MISSING_FX_RATE'
+            : null
+
       return buildQdiiReferenceEstimate({
         fundCode: fund.fundCode,
         fundName: locale === 'en' ? fund.fundNameEn : fund.fundNameZh,
         fundNameZh: fund.fundNameZh,
         fundNameEn: fund.fundNameEn,
         session: sessionMode === 'current' ? 'intraday' : 'close_estimate',
-        prevOfficialNavScaled: Math.round(1.5 * PRICE_SCALE),
-        constituents,
-        fxPair: 'USD/CNY',
-        fxChangeBps: 0,
+        // Catalog hot-list items do not invent a fake official NAV (0 renders as '--')
+        prevOfficialNavScaled: 0,
+        constituents: liveConstituents,
+        fxPair: isUsdShare ? 'USD/USD' : 'USD/CNY',
+        fxChangeBps: isUsdShare ? 0 : (usdCnyFx.changeBps ?? 0),
         ytdReturnBps: fund.defaultYtdReturnBps,
-        disclosureDate: nowIso.slice(0, 10),
+        disclosureDate: '2026-09-30',
         asOfBeijingTime: beijingTime,
         locale,
-        officialNavStatus: 'pending'
+        officialNavStatus: 'pending',
+        isUsdShare,
+        dataQuality: unavailableReason
+          ? 'UNAVAILABLE'
+          : liveConstituents.length < fund.topHoldings.length
+            ? 'PARTIAL'
+            : 'REALTIME_ESTIMATE',
+        unavailableReason
       })
     })
 
@@ -707,12 +778,15 @@ export class MarketRadarPublicService {
       monthlyMatrixSymbol,
       monthlyMatrices: {
         '^NDX': ndxMatrix,
+        '^XNDX': xndxMatrix,
         '^GSPC': spxMatrix
       },
       disclosures13f: BASELINE_13F_INSTITUTIONS,
       congressDisclosures: BASELINE_CONGRESS_DISCLOSURES,
       insiderForm4Disclosures: BASELINE_INSIDER_FORM4_DISCLOSURES,
       hotQdiiEstimates,
+      liveUsQuotesBySymbol,
+      usdCnyFx,
       offlineFallback: !anyLive
     }
 

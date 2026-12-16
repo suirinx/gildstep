@@ -43,5 +43,7 @@
   "future": "{{fieldLabel}}（{{isoDate}}）不能晚于今日（{{todayIso}}），请填写真实已发生日期",
   "proxyBlocked": "代理配置未能在全部网络会话同步生效，已阻断 {{contextLabel}} 出网请求；请重新保存可用代理配置后再试",
   "proxyFailed": "代理配置同步失败（{{sessions}}），已阻断全部出网请求以避免混合代理状态，请检查代理配置后重试",
-  "rowDate": "表格文件第 {{row}} 行发生日期"
+  "rowDate": "表格文件第 {{row}} 行发生日期",
+  "saveCalendar": "导出市场与财报日历 (.ics)",
+  "calendarFile": "日历文件 (.ics)"
 }

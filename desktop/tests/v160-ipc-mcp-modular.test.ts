@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SYNC_V1_CHANNELS } from '../src/main/ipc/syncRuntimeBridge'
+import { ROUND5_IPC_CHANNELS } from '../src/shared/schemas/round5PreloadTypes'
 import { IPC_CHANNELS, type IpcResult, type PreviewPasteCsvResponse } from '../src/shared/types/ipc'
 import type { BehaviorTagMatrixCell, McpPendingApprovalRecord } from '../src/shared/types/domain'
 import { ensureStorageDirectories, ProfileManager, resolveStoragePaths } from '../src/main/db/profiles'
@@ -574,7 +575,8 @@ describe('Gildstep v1.6.0 Modularization: MCP ApprovalManager, Privacy Helpers, 
     const expectedChannels = [
       ...Object.values(IPC_CHANNELS),
       ...Object.values(SYNC_V1_CHANNELS),
-      ...Object.values(GILDSTEP_MARKET_CHANNELS)
+      ...Object.values(GILDSTEP_MARKET_CHANNELS),
+      ...Object.values(ROUND5_IPC_CHANNELS)
     ]
     expect(h.duplicateChannels).toEqual([])
     expect(new Set(h.runtime.channels).size).toBe(expectedChannels.length)

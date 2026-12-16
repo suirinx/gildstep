@@ -18,6 +18,7 @@ import {
   type VerifyEmergencyKitResult,
   type WatchlistRefreshResult
 } from '../../src/shared/types/ipc'
+import { ROUND5_IPC_CHANNELS } from '../../src/shared/schemas/round5PreloadTypes'
 import type {
   AlertEventRecord,
   AssetReviewDrawerData,
@@ -403,7 +404,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     const expectedChannels = [
       ...Object.values(IPC_CHANNELS),
       ...Object.values(SYNC_V1_CHANNELS),
-      ...Object.values(GILDSTEP_MARKET_CHANNELS)
+      ...Object.values(GILDSTEP_MARKET_CHANNELS),
+      ...Object.values(ROUND5_IPC_CHANNELS)
     ]
     for (const ch of expectedChannels) {
       expect(h.handlers.has(ch)).toBe(true)

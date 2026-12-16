@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SYNC_V1_CHANNELS } from '../src/main/ipc/syncRuntimeBridge'
+import { ROUND5_IPC_CHANNELS } from '../src/shared/schemas/round5PreloadTypes'
 import {
   IPC_CHANNELS,
   IPC_EVENTS,
@@ -408,10 +409,14 @@ describe('Gildstep v1.5.0 Backend Integration', () => {
     for (const ch of Object.values(GILDSTEP_MARKET_CHANNELS)) {
       expect(h.handlers.has(ch), `Missing market handler for ${ch}`).toBe(true)
     }
+    for (const ch of Object.values(ROUND5_IPC_CHANNELS)) {
+      expect(h.handlers.has(ch), `Missing round5 handler for ${ch}`).toBe(true)
+    }
     expect(h.handlers.size).toBe(
       Object.keys(IPC_CHANNELS).length +
         Object.keys(SYNC_V1_CHANNELS).length +
-        Object.keys(GILDSTEP_MARKET_CHANNELS).length
+        Object.keys(GILDSTEP_MARKET_CHANNELS).length +
+        Object.keys(ROUND5_IPC_CHANNELS).length
     )
 
     // Wire preload createFolioApi over a mock ipcRenderer and verify v1.5.0 push events + invokes

@@ -89,7 +89,13 @@ class GildstepComposeUiTest {
                         grossAmountMinor = 836_251_700L, // ¥8,362,517.00 canary
                     ),
                 )
-                container.preferencesRepo.update { it.copy(onboardingCompleted = true, privacyDefaultMasked = true) }
+                container.preferencesRepo.update {
+                    it.copy(
+                        onboardingCompleted = true,
+                        baseCurrency = "CNY",
+                        privacyDefaultMasked = true,
+                    )
+                }
             }
             container.boot()
         }

@@ -96,11 +96,13 @@ import {
   type PublicKlineTarget
 } from '../components/wavec/PublicQuoteAndKlineWorkbench'
 import { MarketRadarPanel } from '../components/wavec/MarketRadarPanel'
+import { PortfolioCompositionPanel } from '../components/holdings/PortfolioCompositionPanel'
 import { useVirtualRows } from '../hooks/useVirtualRows'
 import { useAppStore } from '../stores/useAppStore'
 
 type HoldingsTab =
   | 'positions'
+  | 'composition'
   | 'market_kline'
   | 'market_radar'
   | 'broker_live'
@@ -492,6 +494,7 @@ export function HoldingsView({
       const target = pendingViewTab.tab
       if (
         target === 'positions' ||
+        target === 'composition' ||
         target === 'market_kline' ||
         target === 'market_radar' ||
         target === 'broker_live' ||
@@ -590,6 +593,7 @@ export function HoldingsView({
     const target = pendingViewTab.tab
     if (
       target === 'positions' ||
+      target === 'composition' ||
       target === 'market_kline' ||
       target === 'market_radar' ||
       target === 'broker_live' ||
@@ -1471,6 +1475,11 @@ export function HoldingsView({
       id: 'positions' as const,
       label: t('tabs.positions', { total: positions.length }),
       testId: 'holdings-positions-tab'
+    },
+    {
+      id: 'composition' as const,
+      label: t('v1:r5b23.composition.title'),
+      testId: 'holdings-composition-tab'
     },
     {
       id: 'market_kline' as const,
@@ -2505,6 +2514,15 @@ export function HoldingsView({
             ) : null}
             <button
               type="button"
+              data-testid="holdings-find-fund-btn"
+              onClick={() => openModal('find_fund', { initialTab: 'direction' })}
+              className="fv-btn fv-btn-primary"
+            >
+              <Plus size={13.5} strokeWidth={2} />
+              <span>{t('v1:r5b23.overviewR5.quickFindFund')}</span>
+            </button>
+            <button
+              type="button"
               data-testid="holdings-batch-ocr-btn"
               onClick={() => setShowBatchOcrModal(true)}
               className="fv-btn"
@@ -2958,22 +2976,42 @@ export function HoldingsView({
         </div>
       ) : null}
 
+      {activeTab === 'composition' ? <PortfolioCompositionPanel /> : null}
       {activeTab === 'taxonomy' ? <TaxonomyManagerPanel /> : null}
       {activeTab === 'lookthrough' ? (
         <div className="flex flex-col gap-4">
           <FundOverlapAndDiscoveryPanel
-            funds={fundDisclosures.map(
-              (fd): FundWithDisclosures => ({
-                fundCode: fd.fundSymbol,
-                fundName: fd.fundName,
-                disclosureDate: fd.disclosedAt,
-                holdings: fd.holdings.map((h) => ({
-                  symbol: h.underlyingSymbol,
-                  name: h.underlyingName,
-                  weightBps: h.weightBps
-                }))
+            funds={(() => {
+              const grouped = new Map<string, typeof fundDisclosures>()
+              for (const fd of fundDisclosures) {
+                const key = fd.fundSymbol.trim().toUpperCase()
+                const list = grouped.get(key) ?? []
+                list.push(fd)
+                grouped.set(key, list)
+              }
+              return Array.from(grouped.values()).map((records): FundWithDisclosures => {
+                const sorted = [...records].sort((a, b) => b.disclosedAt.localeCompare(a.disclosedAt))
+                const latest = sorted[0]
+                const prior = sorted[1] ?? null
+                return {
+                  fundCode: latest.fundSymbol,
+                  fundName: latest.fundName,
+                  disclosureDate: latest.disclosedAt,
+                  holdings: latest.holdings.map((h) => ({
+                    symbol: h.underlyingSymbol,
+                    name: h.underlyingName,
+                    weightBps: h.weightBps
+                  })),
+                  previousHoldings: prior
+                    ? prior.holdings.map((h) => ({
+                        symbol: h.underlyingSymbol,
+                        name: h.underlyingName,
+                        weightBps: h.weightBps
+                      }))
+                    : undefined
+                }
               })
-            )}
+            })()}
             privacyBlur={privacyBlur}
           />
           <LookthroughPanel />

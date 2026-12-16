@@ -37,10 +37,25 @@ export function PlanView({
 }: ViewSlotProps & { initialTab?: PlanSubTabId }) {
   const { t } = useTranslation('v1')
   const setActiveView = useAppStore((s) => s.setActiveView)
+  const pendingViewTab = useAppStore((s) => s.pendingViewTab)
+  const consumePendingViewTab = useAppStore((s) => s.consumePendingViewTab)
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
   const settings = useAppStore((s) => s.settings)
   const positions = useAppStore((s) => s.positions)
-  const [activeTab, setActiveTab] = useState<PlanSubTabId>(initialTab)
+  const [activeTab, setActiveTab] = useState<PlanSubTabId>(() => {
+    if (pendingViewTab?.view === 'plan') {
+      const target = pendingViewTab.tab as PlanSubTabId
+      if (
+        target === 'goals' ||
+        target === 'obligations' ||
+        target === 'dca_backtest' ||
+        target === 'qdii_quota'
+      ) {
+        return target
+      }
+    }
+    return initialTab
+  })
   const [quotaItems, setQuotaItems] = useState<QdiiQuotaItem[]>([])
   const [loadingQuotas, setLoadingQuotas] = useState(false)
   const [alertFundCodes, setAlertFundCodes] = useState<string[]>(() => loadAlertFundCodes())
@@ -64,6 +79,20 @@ export function PlanView({
       setLoadingQuotas(false)
     }
   }, [])
+
+  useEffect(() => {
+    if (pendingViewTab?.view !== 'plan') return
+    const target = pendingViewTab.tab as PlanSubTabId
+    if (
+      target === 'goals' ||
+      target === 'obligations' ||
+      target === 'dca_backtest' ||
+      target === 'qdii_quota'
+    ) {
+      setActiveTab(target)
+    }
+    consumePendingViewTab()
+  }, [consumePendingViewTab, pendingViewTab])
 
   useEffect(() => {
     if (activeTab === 'qdii_quota' && quotaItems.length === 0 && !loadingQuotas) {

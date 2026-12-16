@@ -49,6 +49,7 @@ export interface QdiiQuotaBoardPanelProps {
   privacyBlur: boolean
   onRefresh: () => void
   onToggleQuotaAlert: (fundCode: string) => void
+  onSelectFund?: (item: QdiiQuotaItem) => void
 }
 
 const CATEGORY_TABS: readonly QdiiQuotaCategoryTab[] = [
@@ -94,7 +95,8 @@ export function QdiiQuotaBoardPanel({
   loading,
   privacyBlur,
   onRefresh,
-  onToggleQuotaAlert
+  onToggleQuotaAlert,
+  onSelectFund
 }: QdiiQuotaBoardPanelProps) {
   const { t, i18n } = useTranslation('v1')
   const isEn = i18n.language === 'en'
@@ -413,7 +415,8 @@ export function QdiiQuotaBoardPanel({
                   <tr
                     key={item.fundCode}
                     data-testid={`qdii-quota-row-${item.fundCode}`}
-                    className="fv-table-row"
+                    className={`fv-table-row ${onSelectFund ? 'cursor-pointer' : ''}`}
+                    onClick={() => onSelectFund?.(item)}
                   >
                     <td className="py-2.5 pr-3">
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -498,7 +501,10 @@ export function QdiiQuotaBoardPanel({
                       <button
                         type="button"
                         data-testid={`qdii-quota-alert-btn-${item.fundCode}`}
-                        onClick={() => onToggleQuotaAlert(item.fundCode)}
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          onToggleQuotaAlert(item.fundCode)
+                        }}
                         aria-pressed={alertActive}
                         aria-label={t('v1:wavec.quota.toggleAlertAria', {
                           defaultValue: 'Toggle quota change alert for {{code}}',

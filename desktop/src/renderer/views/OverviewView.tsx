@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { formatMoney, useLedgerText, useSystemText } from '@renderer/i18n'
 import { formatDate, formatNumber, formatPercent, normalizeLocale } from '@shared/i18n'
@@ -16,11 +16,17 @@ import {
   ChevronUp,
   ClipboardCheck,
   CreditCard,
+  Eye,
+  EyeOff,
   ImageDown,
+  Landmark,
   Layers,
+  PieChart,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
+  SlidersHorizontal,
   Stethoscope,
   TrendingDown,
   TrendingUp,
@@ -59,6 +65,7 @@ import { MaskedValue, maskAmountText } from '../components/common/MaskedValue'
 import { TodayFocusPanel } from '../components/overview/TodayFocusPanel'
 import { ReturnCalendarPanel } from '../components/v194/ReturnCalendarPanel'
 import { RiskExposureBar } from '../components/v7/RiskExposureBar'
+import { DEFAULT_OVERVIEW_MODULE_ORDER } from '../stores/slices/sharedTypes'
 import { isSecurityBlocked, useAppStore } from '../stores/useAppStore'
 
 const AttributionAndBucketsSection = lazy(() =>
@@ -449,6 +456,11 @@ export function OverviewView({
   const portfolioXray = useAppStore((s) => s.portfolioXray)
   const loadPortfolioXray = useAppStore((s) => s.loadPortfolioXray)
   const navigateToViewTab = useAppStore((s) => s.navigateToViewTab)
+  const uiPreferences = useAppStore((s) => s.uiPreferences)
+  const updateUiPreferences = useAppStore((s) => s.updateUiPreferences)
+  const togglePrivacyBlur = useAppStore((s) => s.togglePrivacyBlur)
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection)
+  const openInstrumentDossier = useAppStore((s) => s.openInstrumentDossier)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const loadOverview = useAppStore((s) => s.loadOverview)
   const loadBenchmarks = useAppStore((s) => s.loadBenchmarks)
@@ -1468,88 +1480,298 @@ export function OverviewView({
   }
 
   const useSimplePctAxis = isSimpleMode && chartMode === 'nav'
+  const [valuationMarketFilter, setValuationMarketFilter] = useState<
+    'all' | 'qdii' | 'us_direct' | 'other'
+  >('all')
 
-  return (
-    <div className="fv-page-container flex flex-col gap-2.5 px-4 py-2.5 lg:px-6 2xl:px-8">
-      {/* Critical Cash Shortfall Banner (only when genuinely short) */}
-      {activeShortfalls.length > 0 ? (
-        <section
-          role="alert"
-          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-2.5"
+  const valuationPreviewRows = useMemo(() => {
+    return positions
+      .filter((p) => p.quantityScaled > 0)
+      .map((p) => {
+        const market = p.asset.market
+        const isQdiiOrFund = market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund'
+        const isUsDirect = market === 'US'
+        const bucket: 'qdii' | 'us_direct' | 'other' = isQdiiOrFund
+          ? 'qdii'
+          : isUsDirect
+            ? 'us_direct'
+            : 'other'
+        return {
+          assetId: p.assetId,
+          symbol: p.asset.symbol,
+          name: p.asset.name,
+          market,
+          currency: p.asset.currency,
+          bucket,
+          marketValueBaseMinor: p.marketValueBaseMinor,
+          returnRatio: p.returnRatio,
+          hasPrice: p.marketPriceScaled !== null && p.marketPriceScaled > 0
+        }
+      })
+      .sort((a, b) => (b.marketValueBaseMinor ?? 0) - (a.marketValueBaseMinor ?? 0))
+  }, [positions])
+
+  const filteredValuationRows = useMemo(() => {
+    if (valuationMarketFilter === 'all') return valuationPreviewRows.slice(0, 6)
+    return valuationPreviewRows.filter((r) => r.bucket === valuationMarketFilter).slice(0, 6)
+  }, [valuationMarketFilter, valuationPreviewRows])
+
+  const valuationCoverage = useMemo(() => {
+    const total = valuationPreviewRows.length
+    const covered = valuationPreviewRows.filter((r) => r.hasPrice).length
+    return { covered, total }
+  }, [valuationPreviewRows])
+
+  const effectiveModuleOrder = useMemo(() => {
+    const hiddenSet = new Set(uiPreferences.hiddenOverviewModules ?? [])
+    const configured =
+      Array.isArray(uiPreferences.overviewModuleOrder) && uiPreferences.overviewModuleOrder.length > 0
+        ? uiPreferences.overviewModuleOrder
+        : [...DEFAULT_OVERVIEW_MODULE_ORDER]
+    const known = new Set<string>(DEFAULT_OVERVIEW_MODULE_ORDER)
+    const deduped: string[] = []
+    for (const id of configured) {
+      if (known.has(id) && !deduped.includes(id) && !hiddenSet.has(id)) {
+        deduped.push(id)
+      }
+    }
+    return deduped
+  }, [uiPreferences.hiddenOverviewModules, uiPreferences.overviewModuleOrder])
+
+  const valuationHeroCard = (
+    <section
+      data-testid="overview-valuation-hero-card"
+      className="fv-panel flex flex-col gap-3 px-4 py-3.5"
+    >
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {t('v1:r5b23.overviewR5.valuationHeroTitle')}
+            </span>
+            <Badge tone={valuationCoverage.covered > 0 ? 'accent' : 'neutral'}>
+              {valuationCoverage.covered > 0
+                ? t('v1:r5b23.overviewR5.sessionLive')
+                : t('v1:r5b23.overviewR5.sessionPending')}
+            </Badge>
+            <span className="text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+              {t('v1:r5b23.overviewR5.coverageLabel', {
+                covered: valuationCoverage.covered,
+                total: valuationCoverage.total
+              })}
+            </span>
+            <button
+              type="button"
+              data-testid="overview-valuation-privacy-toggle"
+              onClick={() => void togglePrivacyBlur()}
+              aria-label={privacyBlur ? t('shell:privacy.disable') : t('shell:privacy.enable')}
+              className="fv-icon-btn !h-6 !w-6"
+            >
+              {privacyBlur ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+          </div>
+          <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            {t('v1:r5b23.overviewR5.valuationHeroSubtitle')}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          data-testid="overview-official-returns-card"
+          onClick={() => navigateToViewTab('returns', 'calendar')}
+          className="flex items-center gap-2 rounded-[8px] border px-3 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
           style={{
-            backgroundColor: 'var(--status-danger-soft)',
-            borderColor: 'var(--status-danger-border)'
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)'
           }}
         >
-          <div className="flex min-w-0 items-start gap-2.5">
-            <AlertTriangle
-              size={15}
-              strokeWidth={1.85}
-              className="mt-0.5 shrink-0"
-              style={{ color: 'var(--status-danger)' }}
-            />
-            <div className="min-w-0">
-              <div className="text-[12.5px] font-semibold" style={{ color: 'var(--status-danger)' }}>
-                {t('ov.shortfalls', { total: activeShortfalls.length })}
-              </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11.5px]">
-                {activeShortfalls.map((sf) => (
-                  <span
-                    key={`${sf.accountId}:${sf.currency}`}
-                    style={{ color: 'var(--ink-primary)' }}
-                  >
-                    <strong>{accountNameById.get(sf.accountId) ?? sf.accountId}</strong> ({sf.currency}) ·{' '}
-                    {t('ov.available')}{' '}
-                    <MaskedValue value={formatMoney(sf.availableCashMinor, sf.currency)} />,{' '}
-                    {t('ov.due')}{' '}
-                    <MaskedValue value={formatMoney(sf.totalDueMinor, sf.currency)} />,{' '}
-                    {t('ov.shortfall')}{' '}
-                    <MaskedValue
-                      value={formatMoney(sf.shortfallMinor, sf.currency)}
-                      className="font-semibold"
-                    />
-                  </span>
-                ))}
-              </div>
+          <div>
+            <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {t('v1:r5b23.overviewR5.officialReturnsCta')}
+            </div>
+            <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+              {t('v1:r5b23.overviewR5.officialReturnsHint')}
             </div>
           </div>
+          <ArrowRight size={14} style={{ color: 'var(--accent)' }} />
+        </button>
+      </div>
+
+      {/* Quick-Jump Pills */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={() => setActiveView('obligations')}
-            className="fv-btn fv-btn-danger shrink-0 !h-7 !text-[11.5px]"
+            data-testid="overview-quick-composition"
+            onClick={() => navigateToViewTab('holdings', 'composition')}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
           >
-            <span>{t('ov.reviewShortfalls')}</span>
-            <ArrowRight size={12.5} strokeWidth={1.85} />
+            <PieChart size={12.5} style={{ color: 'var(--accent)' }} />
+            <span>{t('v1:r5b23.overviewR5.quickComposition')}</span>
           </button>
-        </section>
-      ) : null}
+          <button
+            type="button"
+            data-testid="overview-quick-quota"
+            onClick={() => setActiveView('quota')}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <Landmark size={12.5} style={{ color: 'var(--accent)' }} />
+            <span>{t('v1:r5b23.overviewR5.quickQuota')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="overview-quick-returns"
+            onClick={() => navigateToViewTab('returns', 'calendar')}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <TrendingUp size={12.5} style={{ color: 'var(--accent)' }} />
+            <span>{t('v1:r5b23.overviewR5.quickOfficialReturns')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="overview-quick-find-fund"
+            onClick={() => openModal('find_fund', { initialTab: 'direction' })}
+            className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <Search size={12.5} />
+            <span>{t('v1:r5b23.overviewR5.quickFindFund')}</span>
+          </button>
+        </div>
 
-      {/* Missing FX Honesty Strip (never fabricate 1:1 parity) */}
-      {displayFxMissing || missingFxCurrencies.length > 0 ? (
-        <section
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-4 py-2 text-[12px]"
-          style={{
-            backgroundColor: 'var(--status-warn-soft)',
-            borderColor: 'var(--status-warn-border)',
-            color: 'var(--ink-primary)'
-          }}
+        <button
+          type="button"
+          data-testid="overview-customize-layout-btn"
+          onClick={() => openSettingsSection('appearance')}
+          className="fv-btn fv-btn-ghost !h-7 !px-2 !text-[11px]"
+          style={{ color: 'var(--ink-muted)' }}
         >
-          <div className="flex items-center gap-2">
-            <AlertTriangle size={14} strokeWidth={1.85} style={{ color: 'var(--status-warn)' }} />
-            <span>
-              {displayFxMissing
-                ? t('ov.displayFxMissing', {
-                    base: baseCurrency,
-                    requested: requestedDisplayCurrency
-                  })
-                : t('ov.fxMissingCurrencies', { currencies: missingFxCurrencies.join(', ') })}
-            </span>
-          </div>
-          <Badge tone="warn">{t('ov.fxMissing')}</Badge>
-        </section>
-      ) : null}
+          <SlidersHorizontal size={12} />
+          <span>{t('v1:r5b23.overviewR5.customizeLayoutBtn')}</span>
+        </button>
+      </div>
+    </section>
+  )
 
+  const qdiiEstimatesModule = (
+    <section
+      data-testid="overview-qdii-estimates-module"
+      className="fv-panel flex flex-col gap-2.5 px-4 py-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {(
+            [
+              { id: 'all', key: 'v1:r5b23.overviewR5.filterAll' },
+              { id: 'qdii', key: 'v1:r5b23.overviewR5.filterQdii' },
+              { id: 'us_direct', key: 'v1:r5b23.overviewR5.filterUsDirect' },
+              { id: 'other', key: 'v1:r5b23.overviewR5.filterOther' }
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              data-testid={`overview-val-filter-${tab.id}`}
+              aria-pressed={valuationMarketFilter === tab.id}
+              onClick={() => setValuationMarketFilter(tab.id)}
+              className="rounded-full px-2.5 py-0.5 text-[11.5px] font-medium transition-colors"
+              style={{
+                backgroundColor:
+                  valuationMarketFilter === tab.id ? 'var(--accent-soft)' : 'transparent',
+                color:
+                  valuationMarketFilter === tab.id ? 'var(--accent)' : 'var(--ink-muted)'
+              }}
+            >
+              {t(tab.key)}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          data-testid="overview-quick-add-fund-btn"
+          onClick={() => openModal('find_fund', { initialTab: 'direction' })}
+          className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+        >
+          <Plus size={12.5} strokeWidth={2} />
+          <span>{t('v1:r5b23.overviewR5.addFundQuickBtn')}</span>
+        </button>
+      </div>
+
+      {filteredValuationRows.length > 0 ? (
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {filteredValuationRows.map((row) => (
+            <button
+              key={row.assetId}
+              type="button"
+              data-testid={`overview-val-row-${row.symbol}`}
+              onClick={() =>
+                openInstrumentDossier({
+                  assetId: row.assetId,
+                  symbol: row.symbol,
+                  market: row.market,
+                  currency: row.currency
+                })
+              }
+              className="flex items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div className="min-w-0">
+                <div className="truncate text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {ledgerText(row.name)}
+                </div>
+                <div className="font-mono text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                  {row.symbol}
+                </div>
+              </div>
+              <div className="shrink-0 text-right font-mono tabular-nums">
+                <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {row.marketValueBaseMinor !== null ? (
+                    <MaskedValue
+                      value={formatConvertedMoney(
+                        row.marketValueBaseMinor,
+                        baseCurrency,
+                        requestedDisplayCurrency,
+                        displayFxMicros,
+                        { displayFxMissing }
+                      )}
+                    />
+                  ) : (
+                    '--'
+                  )}
+                </div>
+                <div
+                  className="text-[10.5px]"
+                  style={{
+                    color:
+                      row.returnRatio === null
+                        ? 'var(--ink-muted)'
+                        : row.returnRatio > 0
+                          ? 'var(--pnl-up)'
+                          : row.returnRatio < 0
+                            ? 'var(--pnl-down)'
+                            : 'var(--ink-secondary)'
+                  }}
+                >
+                  {formatPct(row.returnRatio, true)}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <div className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+          {t('ov.coreHoldingsEmpty', { defaultValue: 'No holdings match this filter.' })}
+        </div>
+      )}
+    </section>
+  )
+
+  const heroModule = (
+    <div className="flex flex-col gap-2.5">
+      {valuationHeroCard}
       {/* ROW 1 — Architectural Borderless Hero Strip (Clean 2-Part Header) */}
       <header
         data-testid="overview-hero-strip"
@@ -2219,15 +2441,15 @@ export function OverviewView({
           ) : null}
         </div>
       </header>
+    </div>
+  )
 
-      {/* ROW 2 — 68% / 32% Above-The-Fold Analytics Stage */}
-      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-12">
-        {/* Left 68% (8 cols): Asset Return Curve & Return Calendar Stage — Directly Visible Above the Fold */}
+  const navChartModule = (
         <section
           data-testid="overview-nav-chart-panel"
           data-stage-tab={stageTab}
           data-y-axis-mode={useSimplePctAxis ? 'pct' : chartMode}
-          className="fv-panel flex flex-col justify-between px-5 py-2.5 lg:col-span-8"
+          className="fv-panel flex flex-col justify-between px-5 py-2.5"
         >
           {/* Row 1: Stage switcher (Return Trend | Return Calendar) + NAV/Scale segmented pill on left, compact benchmark + action icons on right */}
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2511,8 +2733,29 @@ export function OverviewView({
                 ) : null}
               </div>
 
-              <div className="mt-2 h-[196px] w-full xl:h-[208px] 2xl:h-[268px]">
-                {chartData.length > 0 ? (
+              {uiPreferences.hideTrendCharts ? (
+                <div
+                  data-testid="overview-charts-hidden-notice"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-dashed px-4 py-4 text-[12px]"
+                  style={{
+                    backgroundColor: 'var(--bg-subtle)',
+                    borderColor: 'var(--border-hairline)',
+                    color: 'var(--ink-secondary)'
+                  }}
+                >
+                  <span>{t('v1:r5b23.overviewR5.chartsHiddenNotice')}</span>
+                  <button
+                    type="button"
+                    data-testid="overview-restore-charts-btn"
+                    onClick={() => updateUiPreferences({ hideTrendCharts: false })}
+                    className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                  >
+                    {t('v1:r5b23.overviewR5.chartsRestoreBtn')}
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-2 h-[196px] w-full xl:h-[208px] 2xl:h-[268px]">
+                  {chartData.length > 0 ? (
                   <ResponsiveContainer width="100%" height="100%">
                     <ComposedChart data={chartData} margin={{ top: 8, right: 8, left: 2, bottom: 2 }}>
                       <defs>
@@ -2717,6 +2960,7 @@ export function OverviewView({
                   </div>
                 )}
               </div>
+              )}
 
               {effectiveTwr?.hasBreaks ? (
                 <div
@@ -2730,11 +2974,12 @@ export function OverviewView({
             </>
           )}
         </section>
+  )
 
-        {/* Right 32% (4 cols): Annual Attribution Mini Bars */}
+  const annualAttributionMiniCard = (
         <section
           data-testid="overview-annual-attribution-card"
-          className="fv-panel flex flex-col justify-between gap-2.5 px-5 py-2.5 lg:col-span-4"
+          className="fv-panel flex flex-col justify-between gap-2.5 px-5 py-2.5"
         >
           <div className="flex flex-col gap-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -2878,8 +3123,10 @@ export function OverviewView({
             </button>
           </div>
         </section>
-      </div>
+  )
 
+  const holdingsModule = (
+    <div className="flex flex-col gap-3.5">
       {/* ROW 3 — Full-Width Precision Core Holdings Table */}
       <section
         data-testid="overview-core-holdings-panel"
@@ -3194,8 +3441,10 @@ export function OverviewView({
           </div>
         )}
       </section>
+    </div>
+  )
 
-      {/* Calm Below-the-Fold Portfolio Risk & Collapsible Today Focus */}
+  const riskFocusBlock = (
       <section data-testid="overview-risk-focus-section" className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2
@@ -3234,11 +3483,10 @@ export function OverviewView({
 
         {riskFocusOpen ? <TodayFocusPanel /> : null}
       </section>
+  )
 
-      {/* Bottom 2-Column Ledger Identity & Upcoming Bills / Alerts */}
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Left: Ledger Return Attribution Identity (includes Interest row) + Currency Exposure */}
-        <section className="fv-panel flex flex-col justify-between gap-4 px-5 py-4 lg:col-span-7">
+  const ledgerAttributionIdentityCard = (
+        <section className="fv-panel flex flex-col justify-between gap-4 px-5 py-4">
           <div>
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h2 className="m-0 text-[13.5px] font-semibold">{t('ov.pnl')}</h2>
@@ -3372,9 +3620,10 @@ export function OverviewView({
             </div>
           </div>
         </section>
+  )
 
-        {/* Right: Upcoming Bills & Active Alerts */}
-        <div className="flex flex-col gap-4 lg:col-span-5">
+  const billsAndAlertsCards = (
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           <section className="fv-panel px-5 py-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
@@ -3498,8 +3747,12 @@ export function OverviewView({
             )}
           </section>
         </div>
-      </div>
+  )
 
+  const attributionModule = (
+    <div className="flex flex-col gap-3.5">
+      {annualAttributionMiniCard}
+      {ledgerAttributionIdentityCard}
       {/* Return Attribution Waterfall, Data Health & Four-Bucket Liquidity */}
       <Suspense
         fallback={<OverviewSectionSkeleton title={t('attr.waterfall')} heightClass="h-44" />}
@@ -3510,7 +3763,13 @@ export function OverviewView({
           displayFxMissing={displayFxMissing}
         />
       </Suspense>
+    </div>
+  )
 
+  const recentActivityModule = (
+    <div className="flex flex-col gap-3.5">
+      {riskFocusBlock}
+      {billsAndAlertsCards}
       {/* Segmented Deep Analytics Workbench */}
       <Suspense fallback={<OverviewSectionSkeleton heightClass="h-56" />}>
         <AnalyticsPanelsSection
@@ -3521,6 +3780,110 @@ export function OverviewView({
           shownCurrency={shownCurrency}
         />
       </Suspense>
+    </div>
+  )
+
+  const moduleRenderers: Record<string, ReactNode> = {
+    hero: heroModule,
+    qdii_estimates: qdiiEstimatesModule,
+    nav_chart: navChartModule,
+    attribution: attributionModule,
+    holdings: holdingsModule,
+    recent_activity: recentActivityModule
+  }
+
+  return (
+    <div className="fv-page-container flex flex-col gap-2.5 px-4 py-2.5 lg:px-6 2xl:px-8">
+      {/* Critical Cash Shortfall Banner (only when genuinely short) */}
+      {activeShortfalls.length > 0 ? (
+        <section
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-2.5"
+          style={{
+            backgroundColor: 'var(--status-danger-soft)',
+            borderColor: 'var(--status-danger-border)'
+          }}
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <AlertTriangle
+              size={15}
+              strokeWidth={1.85}
+              className="mt-0.5 shrink-0"
+              style={{ color: 'var(--status-danger)' }}
+            />
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-semibold" style={{ color: 'var(--status-danger)' }}>
+                {t('ov.shortfalls', { total: activeShortfalls.length })}
+              </div>
+              <div className="mt-0.5 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11.5px]">
+                {activeShortfalls.map((sf) => (
+                  <span
+                    key={`${sf.accountId}:${sf.currency}`}
+                    style={{ color: 'var(--ink-primary)' }}
+                  >
+                    <strong>{accountNameById.get(sf.accountId) ?? sf.accountId}</strong> ({sf.currency}) ·{' '}
+                    {t('ov.available')}{' '}
+                    <MaskedValue value={formatMoney(sf.availableCashMinor, sf.currency)} />,{' '}
+                    {t('ov.due')}{' '}
+                    <MaskedValue value={formatMoney(sf.totalDueMinor, sf.currency)} />,{' '}
+                    {t('ov.shortfall')}{' '}
+                    <MaskedValue
+                      value={formatMoney(sf.shortfallMinor, sf.currency)}
+                      className="font-semibold"
+                    />
+                  </span>
+                ))}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setActiveView('obligations')}
+            className="fv-btn fv-btn-danger shrink-0 !h-7 !text-[11.5px]"
+          >
+            <span>{t('ov.reviewShortfalls')}</span>
+            <ArrowRight size={12.5} strokeWidth={1.85} />
+          </button>
+        </section>
+      ) : null}
+
+      {/* Missing FX Honesty Strip (never fabricate 1:1 parity) */}
+      {displayFxMissing || missingFxCurrencies.length > 0 ? (
+        <section
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[10px] border px-4 py-2 text-[12px]"
+          style={{
+            backgroundColor: 'var(--status-warn-soft)',
+            borderColor: 'var(--status-warn-border)',
+            color: 'var(--ink-primary)'
+          }}
+        >
+          <div className="flex items-center gap-2">
+            <AlertTriangle size={14} strokeWidth={1.85} style={{ color: 'var(--status-warn)' }} />
+            <span>
+              {displayFxMissing
+                ? t('ov.displayFxMissing', {
+                    base: baseCurrency,
+                    requested: requestedDisplayCurrency
+                  })
+                : t('ov.fxMissingCurrencies', { currencies: missingFxCurrencies.join(', ') })}
+            </span>
+          </div>
+          <Badge tone="warn">{t('ov.fxMissing')}</Badge>
+        </section>
+      ) : null}
+
+      {/* Customizable Overview Modules rendered strictly in uiPreferences.overviewModuleOrder */}
+      {effectiveModuleOrder.map((modId, idx) => (
+        <div
+          key={modId}
+          data-testid={`overview-module-${modId}`}
+          data-module-order={idx}
+          className="flex flex-col"
+        >
+          {moduleRenderers[modId]}
+        </div>
+      ))}
 
       {/* Custom Blend & Manual Benchmark Points Modal */}
       {showBlendModal ? (

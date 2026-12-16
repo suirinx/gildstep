@@ -50,10 +50,19 @@ export interface PlainAttributionWaterfall {
   hasMissingPrices: boolean
 }
 
-export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewSlotProps) {
+export type ReturnsSubTabId = 'waterfall' | 'calendar' | 'annual' | 'heatmap' | 'market_calendar'
+
+export function ReturnsView({
+  viewScope,
+  groupScopeKey,
+  displayCurrency,
+  initialTab = 'waterfall'
+}: ViewSlotProps & { initialTab?: ReturnsSubTabId }) {
   const { t } = useTranslation('v1')
   const setViewScope = useAppStore((s) => s.setViewScope)
   const setActiveView = useAppStore((s) => s.setActiveView)
+  const pendingViewTab = useAppStore((s) => s.pendingViewTab)
+  const consumePendingViewTab = useAppStore((s) => s.consumePendingViewTab)
   const openModal = useAppStore((s) => s.openModal)
   const settings = useAppStore((s) => s.settings)
   const accounts = useAppStore((s) => s.accounts)
@@ -69,9 +78,21 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
   const loadOverview = useAppStore((s) => s.loadOverview)
   const pushToast = useAppStore((s) => s.pushToast)
 
-  const [activeTab, setActiveTab] = useState<
-    'waterfall' | 'calendar' | 'annual' | 'heatmap' | 'market_calendar'
-  >('waterfall')
+  const [activeTab, setActiveTab] = useState<ReturnsSubTabId>(() => {
+    if (pendingViewTab?.view === 'returns') {
+      const target = pendingViewTab.tab as ReturnsSubTabId
+      if (
+        target === 'waterfall' ||
+        target === 'calendar' ||
+        target === 'annual' ||
+        target === 'heatmap' ||
+        target === 'market_calendar'
+      ) {
+        return target
+      }
+    }
+    return initialTab
+  })
   const [refreshing, setRefreshing] = useState(false)
   const [calendarEvents, setCalendarEvents] = useState<MarketCalendarEventItem[]>([])
   const [calendarLoading, setCalendarLoading] = useState(false)
@@ -82,6 +103,21 @@ export function ReturnsView({ viewScope, groupScopeKey, displayCurrency }: ViewS
 
   const baseCurrency = settings?.baseCurrency ?? 'CNY'
   const currentYear = new Date().getFullYear()
+
+  useEffect(() => {
+    if (pendingViewTab?.view !== 'returns') return
+    const target = pendingViewTab.tab as ReturnsSubTabId
+    if (
+      target === 'waterfall' ||
+      target === 'calendar' ||
+      target === 'annual' ||
+      target === 'heatmap' ||
+      target === 'market_calendar'
+    ) {
+      setActiveTab(target)
+    }
+    consumePendingViewTab()
+  }, [consumePendingViewTab, pendingViewTab])
 
   useEffect(() => {
     void loadAnnualAttribution({

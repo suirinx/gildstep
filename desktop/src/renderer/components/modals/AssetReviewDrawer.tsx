@@ -20,6 +20,7 @@ import type {
   MultiLensConsensusState
 } from '@shared/types/domain'
 import { useTranslation } from 'react-i18next'
+import { EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
 import { PRICE_SCALE, toScaledPrice } from '@shared/engine/money'
 import { getMarketLabels } from '@shared/engine/riskExposure'
 import {
@@ -44,6 +45,7 @@ import { DossierResearchChatPanel } from '../dossier/DossierResearchChatPanel'
 import { DossierTechnicalPanel } from '../dossier/DossierTechnicalPanel'
 import { DossierTransactionsPanel } from '../dossier/DossierTransactionsPanel'
 import { PreTradeSimulatorPanel } from '../dossier/PreTradeSimulatorPanel'
+import { FundDetailPanel } from './FundDetailPanel'
 import {
   buildRedactedReportCardSvg,
   copyFollowUpPromptToClipboard,
@@ -754,6 +756,15 @@ export function AssetReviewDrawer({ initialTab }: AssetReviewDrawerProps) {
     ohlcv: matchedOhlcv
   })
 
+  const isFundDossierTarget = Boolean(
+    resolvedSymbol &&
+      (resolvedMarket === 'CN_OTC_FUND' ||
+        matchedStorePosition?.asset.assetClass === 'mutual_fund' ||
+        EXPANDED_QDII_FUND_CATALOG.some(
+          (c) => c.fundCode.toUpperCase() === resolvedSymbol.trim().toUpperCase()
+        ))
+  )
+
   return (
     <div
       className="fixed inset-0 z-50 flex justify-end"
@@ -938,6 +949,25 @@ export function AssetReviewDrawer({ initialTab }: AssetReviewDrawerProps) {
                     <span>{t('dossier.exportReportCardPng')}</span>
                   </button>
                 </div>
+              ) : null}
+
+              {/* Round 5 Batch 3: 12-Section Fund-Specific Detail Panel for Mutual / QDII Funds */}
+              {isFundDossierTarget && resolvedSymbol ? (
+                <FundDetailPanel
+                  fundCode={resolvedSymbol}
+                  fundName={resolvedName || undefined}
+                  currency={resolvedCurrency ?? undefined}
+                  position={matchedStorePosition}
+                  privacyBlur={privacyBlur}
+                  onCloseDrawer={handleCloseDossier}
+                  onSelectPeerFund={(peer) =>
+                    openDossier({
+                      symbol: peer.symbol,
+                      market: peer.market,
+                      currency: peer.currency
+                    })
+                  }
+                />
               ) : null}
 
               {/* Position Snapshot */}

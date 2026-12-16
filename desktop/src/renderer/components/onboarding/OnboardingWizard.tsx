@@ -24,6 +24,10 @@ import {
   type CurrencyCode,
   type ThemeMode
 } from '@shared/types/domain'
+import {
+  THEME_PALETTE_DEFINITIONS,
+  type ThemePaletteId
+} from '../../stores/slices/sharedTypes'
 import { useAppStore } from '../../stores/useAppStore'
 import { Dialog } from '../common/Dialog'
 import {
@@ -135,8 +139,10 @@ export function OnboardingWizard({
   const assets = useAppStore((s) => s.assets)
   const groups = useAppStore((s) => s.groups)
   const themeMode = useAppStore((s) => s.themeMode)
+  const themePalette = useAppStore((s) => s.themePalette)
   const colorConvention = useAppStore((s) => s.colorConvention)
   const setThemeMode = useAppStore((s) => s.setThemeMode)
+  const setThemePalette = useAppStore((s) => s.setThemePalette)
   const setColorConvention = useAppStore((s) => s.setColorConvention)
   const openModal = useAppStore((s) => s.openModal)
   const openSettingsSection = useAppStore((s) => s.openSettingsSection)
@@ -554,6 +560,88 @@ export function OnboardingWizard({
                     </option>
                   ))}
                 </select>
+              </div>
+            </div>
+
+            {/* Live Visual Theme & Gain/Loss Preview Cards (strictly zero-demo, pure UI preview) */}
+            <div
+              data-testid="onboarding-live-theme-preview"
+              data-color-convention={selectedColor}
+              className="flex flex-col gap-2 rounded-[var(--radius-md)] border p-3"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <div>
+                <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {t('r5b23.onboardingR5.livePreviewHeading')}
+                </div>
+                <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  {t('r5b23.onboardingR5.livePreviewHint')}
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                {THEME_PALETTE_DEFINITIONS.map((pal) => {
+                  const active = themePalette === pal.id
+                  const gainHex =
+                    selectedColor === 'intl_green_up' ? '#259D6E' : '#D94B4B'
+                  const lossHex =
+                    selectedColor === 'intl_green_up'
+                      ? '#D94B4B'
+                      : selectedColor === 'kr_red_blue'
+                        ? '#2D73D2'
+                        : '#259D6E'
+                  const cardInk = pal.baseTheme === 'light' ? '#1E2427' : '#F2EFE8'
+                  return (
+                    <button
+                      key={pal.id}
+                      type="button"
+                      data-testid={`onboarding-theme-preview-card-${pal.id}`}
+                      data-active={active ? 'true' : 'false'}
+                      data-gain-color={gainHex}
+                      data-loss-color={lossHex}
+                      onClick={() => {
+                        setSelectedTheme(pal.baseTheme)
+                        void setThemePalette(pal.id as ThemePaletteId)
+                      }}
+                      className="flex flex-col gap-1.5 rounded-[8px] border p-2 text-left transition-all"
+                      style={{
+                        backgroundColor: pal.swatches[0],
+                        borderColor: active ? pal.swatches[1] : 'var(--border-hairline)',
+                        boxShadow: active ? `0 0 0 1px ${pal.swatches[1]}` : undefined,
+                        color: cardInk
+                      }}
+                    >
+                      <div className="flex items-center gap-1">
+                        {pal.swatches.map((hex, i) => (
+                          <span
+                            key={i}
+                            className="h-2.5 w-2.5 rounded-full border"
+                            style={{
+                              backgroundColor: hex,
+                              borderColor: 'rgba(128,128,128,0.35)'
+                            }}
+                          />
+                        ))}
+                      </div>
+                      <div className="truncate text-[11px] font-semibold">
+                        {t(`appearance.palettes.${pal.id}.name`)}
+                      </div>
+                      <div className="flex items-center justify-between gap-1 font-mono text-[10px] font-semibold tabular-nums">
+                        <span style={{ color: gainHex }} title={t('r5b23.onboardingR5.sampleGainLabel')}>
+                          +1.84%
+                        </span>
+                        <span style={{ color: lossHex }} title={t('r5b23.onboardingR5.sampleLossLabel')}>
+                          -0.62%
+                        </span>
+                      </div>
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('r5b23.onboardingR5.zeroDemoNote')}
               </div>
             </div>
 

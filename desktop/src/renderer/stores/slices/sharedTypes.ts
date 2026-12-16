@@ -385,6 +385,9 @@ export type NavViewId =
   | 'journal'
   | 'returns'
   | 'plan'
+  | 'market'
+  | 'quota'
+  | 'tools'
   | 'rebalance'
   | 'obligations'
   | 'alerts'
@@ -440,7 +443,7 @@ export type SettingsInitialSectionId =
   | 'developer'
   | 'data'
 
-export type MarketIntelTabId = 'decision' | 'quant' | 'breadth' | 'news' | 'kol' | 'share'
+export type MarketIntelTabId = 'decision' | 'quant' | 'breadth' | 'news' | 'kol' | 'share' | 'radar' | 'kline'
 
 export type UiDensityMode = 'comfortable' | 'compact'
 
@@ -505,12 +508,34 @@ export const DEFAULT_OVERVIEW_MODULE_ORDER: readonly string[] = [
 export type QuoteRefreshIntervalSec = 15 | 30 | 60 | 300
 export const QUOTE_REFRESH_INTERVAL_OPTIONS: readonly QuoteRefreshIntervalSec[] = [15, 30, 60, 300] as const
 
+export const DEFAULT_LANDING_ROUTE_OPTIONS: readonly NavViewId[] = [
+  'overview',
+  'holdings',
+  'market',
+  'quota',
+  'returns',
+  'plan',
+  'tools'
+] as const
+
+export const DEFAULT_PINNED_MARKET_TOOLS: readonly string[] = [
+  'monthly',
+  'heatmap',
+  'concepts',
+  'calendar',
+  'disclosures',
+  'prediction'
+] as const
+
 export interface LocalUiPreferences {
   allowOnlineSymbolSearch: boolean
   qdiiEstimateEnabled: boolean
   quoteRefreshIntervalSec: QuoteRefreshIntervalSec
   overviewModuleOrder: string[]
   hiddenOverviewModules: string[]
+  defaultLandingRoute: NavViewId
+  hideTrendCharts: boolean
+  pinnedMarketTools: string[]
 }
 
 export const DEFAULT_LOCAL_UI_PREFERENCES: LocalUiPreferences = {
@@ -518,7 +543,10 @@ export const DEFAULT_LOCAL_UI_PREFERENCES: LocalUiPreferences = {
   qdiiEstimateEnabled: true,
   quoteRefreshIntervalSec: 30,
   overviewModuleOrder: [...DEFAULT_OVERVIEW_MODULE_ORDER],
-  hiddenOverviewModules: []
+  hiddenOverviewModules: [],
+  defaultLandingRoute: 'overview',
+  hideTrendCharts: false,
+  pinnedMarketTools: [...DEFAULT_PINNED_MARKET_TOOLS]
 }
 
 const STORAGE_KEY_ACCENT_PRESET = 'gildstep.ui.accentPreset'
@@ -722,6 +750,11 @@ export function loadStoredLocalUiPreferences(): LocalUiPreferences {
     )
       ? (parsed.quoteRefreshIntervalSec as QuoteRefreshIntervalSec)
       : 30
+    const defaultLandingRoute: NavViewId =
+      typeof parsed.defaultLandingRoute === 'string' &&
+      (DEFAULT_LANDING_ROUTE_OPTIONS as readonly string[]).includes(parsed.defaultLandingRoute)
+        ? (parsed.defaultLandingRoute as NavViewId)
+        : 'overview'
     return {
       allowOnlineSymbolSearch: parsed.allowOnlineSymbolSearch !== false,
       qdiiEstimateEnabled: parsed.qdiiEstimateEnabled !== false,
@@ -732,7 +765,13 @@ export function loadStoredLocalUiPreferences(): LocalUiPreferences {
           : [...DEFAULT_OVERVIEW_MODULE_ORDER],
       hiddenOverviewModules: Array.isArray(parsed.hiddenOverviewModules)
         ? parsed.hiddenOverviewModules.filter((id): id is string => typeof id === 'string')
-        : []
+        : [],
+      defaultLandingRoute,
+      hideTrendCharts: parsed.hideTrendCharts === true,
+      pinnedMarketTools:
+        Array.isArray(parsed.pinnedMarketTools) && parsed.pinnedMarketTools.length > 0
+          ? parsed.pinnedMarketTools.filter((id): id is string => typeof id === 'string')
+          : [...DEFAULT_PINNED_MARKET_TOOLS]
     }
   } catch {
     return { ...DEFAULT_LOCAL_UI_PREFERENCES }
@@ -846,6 +885,7 @@ export type ActiveModalType =
   | 'conflict_center'
   | 'tailscale_pairing'
   | 'gdrive_byo'
+  | 'find_fund'
   | null
 
 export type ToastTone = 'ok' | 'info' | 'warn' | 'danger'
@@ -2150,6 +2190,7 @@ export interface AppStoreActions {
   setThemePalette: (palette: ThemePaletteId) => Promise<void>
   setDensityMode: (mode: UiDensityMode) => void
   updateUiPreferences: (patch: Partial<LocalUiPreferences>) => void
+  resetUiPreferences: () => void
   setUiExperienceMode: (mode: UiExperienceMode) => void
   setUiZoomPct: (pct: UiZoomPct) => void
   openSettingsSection: (section: SettingsInitialSectionId) => void
@@ -2199,9 +2240,10 @@ export type AppState = AppStore
 
 export function createInitialAppState(): AppStoreState {
   const storedThemeMode = loadStoredExplicitThemeMode()
+  const storedUiPrefs = loadStoredLocalUiPreferences()
   return {
     ...EMPTY_SENSITIVE_SLICE,
-    activeView: 'overview',
+    activeView: storedUiPrefs.defaultLandingRoute,
     viewScope: 'net_worth',
     groupScopeKey: ALL_GROUP_SCOPE_KEY,
     displayCurrency: DEFAULT_APP_SETTINGS.displayCurrency,

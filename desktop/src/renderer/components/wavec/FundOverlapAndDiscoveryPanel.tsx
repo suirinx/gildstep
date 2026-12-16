@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronUp, Compass, Edit3, Grid2x2, Layers, Search } from 'lucide-react'
+import { MAX_OVERLAP_COMPARE_FUNDS } from '@shared/engine/fundDiscoveryEngine'
 import type { CurrencyCode } from '@shared/types/domain'
 import { formatMoney } from '../../i18n'
+import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
 
@@ -428,6 +430,7 @@ export function FundOverlapAndDiscoveryPanel({
   onSaveManualDisclosure
 }: FundOverlapAndDiscoveryPanelProps) {
   const { t, i18n } = useTranslation('v1')
+  const openModal = useAppStore((s) => s.openModal)
   const isEn = i18n.language === 'en'
   const resolveFundName = (f: {
     fundCode: string
@@ -597,7 +600,7 @@ export function FundOverlapAndDiscoveryPanel({
       if (prev.includes(fundCode)) {
         return prev.filter((c) => c !== fundCode)
       }
-      if (prev.length >= 5) return prev
+      if (prev.length >= MAX_OVERLAP_COMPARE_FUNDS) return prev
       return [...prev, fundCode]
     })
   }
@@ -1078,8 +1081,8 @@ export function FundOverlapAndDiscoveryPanel({
             <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
               {t('v1:overlapR4.customCompareHint')}
             </p>
-            <div className="flex flex-wrap gap-1.5">
-              {allComparableFunds.slice(0, 12).map((f) => {
+            <div className="flex flex-wrap gap-1.5" data-max-compare-funds={MAX_OVERLAP_COMPARE_FUNDS}>
+              {allComparableFunds.slice(0, 16).map((f) => {
                 const checked = customCompareCodes.includes(f.fundCode)
                 return (
                   <button
@@ -1255,15 +1258,36 @@ export function FundOverlapAndDiscoveryPanel({
               {t('v1:overlapR4.guideTitle')}
             </div>
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                { title: t('v1:overlapR4.guideStep1Title'), desc: t('v1:overlapR4.guideStep1Desc') },
-                { title: t('v1:overlapR4.guideStep2Title'), desc: t('v1:overlapR4.guideStep2Desc') },
-                { title: t('v1:overlapR4.guideStep3Title'), desc: t('v1:overlapR4.guideStep3Desc') },
-                { title: t('v1:overlapR4.guideStep4Title'), desc: t('v1:overlapR4.guideStep4Desc') }
-              ].map((step) => (
-                <div
-                  key={step.title}
-                  className="rounded-[6px] border p-2.5"
+              {(
+                [
+                  {
+                    id: 'direction',
+                    title: t('v1:overlapR4.guideStep1Title'),
+                    desc: t('v1:overlapR4.guideStep1Desc')
+                  },
+                  {
+                    id: 'company',
+                    title: t('v1:overlapR4.guideStep2Title'),
+                    desc: t('v1:overlapR4.guideStep2Desc')
+                  },
+                  {
+                    id: 'search',
+                    title: t('v1:overlapR4.guideStep3Title'),
+                    desc: t('v1:overlapR4.guideStep3Desc')
+                  },
+                  {
+                    id: 'ocr',
+                    title: t('v1:overlapR4.guideStep4Title'),
+                    desc: t('v1:overlapR4.guideStep4Desc')
+                  }
+                ] as const
+              ).map((step) => (
+                <button
+                  key={step.id}
+                  type="button"
+                  data-testid={`fund-discovery-guide-btn-${step.id}`}
+                  onClick={() => openModal('find_fund', { initialTab: step.id })}
+                  className="rounded-[6px] border p-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                   style={{
                     backgroundColor: 'var(--bg-surface)',
                     borderColor: 'var(--border-hairline)'
@@ -1275,7 +1299,7 @@ export function FundOverlapAndDiscoveryPanel({
                   <div className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--ink-muted)' }}>
                     {step.desc}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           </div>

@@ -5,6 +5,9 @@ import {
   Briefcase,
   Compass,
   Flame,
+  Globe,
+  Grid2x2,
+  Landmark,
   LayoutDashboard,
   ListOrdered,
   Monitor,
@@ -37,6 +40,16 @@ export const EVERYDAY_PRIMARY_NAV_ITEMS: readonly NavItemDef[] = [
   { id: 'journal', icon: ListOrdered, labelKey: 'v1:nav.journal' },
   { id: 'returns', icon: TrendingUp, labelKey: 'v1:nav.returns' },
   { id: 'plan', icon: Compass, labelKey: 'v1:nav.plan' }
+] as const
+
+/**
+ * Always-visible Market & Tools section (Round 5 Batch 2):
+ * market (Global Market Home), quota (QDII Fund Quotas), tools (More Tools Hub).
+ */
+export const MARKET_TOOLS_NAV_ITEMS: readonly NavItemDef[] = [
+  { id: 'market', icon: Globe, labelKey: 'v1:nav.market' },
+  { id: 'quota', icon: Landmark, labelKey: 'v1:nav.quota' },
+  { id: 'tools', icon: Grid2x2, labelKey: 'v1:nav.tools' }
 ] as const
 
 /**
@@ -217,6 +230,22 @@ export function Sidebar() {
         <nav data-testid="sidebar-primary-nav" className="flex flex-col gap-1 pt-1">
           {EVERYDAY_PRIMARY_NAV_ITEMS.map(renderNavButton)}
         </nav>
+
+        <div
+          data-testid="sidebar-market-tools-nav"
+          className="mt-1 flex flex-col gap-1 border-t pt-2.5"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          {!sidebarCollapsed ? (
+            <div
+              className="px-2.5 pb-0.5 text-[10.5px] font-medium"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              {t('v1:nav.marketTools')}
+            </div>
+          ) : null}
+          {MARKET_TOOLS_NAV_ITEMS.map(renderNavButton)}
+        </div>
 
         {visibleProItems.length > 0 ? (
           <div

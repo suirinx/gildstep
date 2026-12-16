@@ -10,6 +10,9 @@ import {
   applyThemePaletteToDocument,
   applyUiZoomPct,
   createToastId,
+  DEFAULT_LOCAL_UI_PREFERENCES,
+  DEFAULT_OVERVIEW_MODULE_ORDER,
+  DEFAULT_PINNED_MARKET_TOOLS,
   EMPTY_AGENT_STREAM_STATE,
   EMPTY_SENSITIVE_SLICE,
   isDbHealthChangedEnvelope,
@@ -77,6 +80,7 @@ export const SECURITY_SLICE_ACTION_KEYS = [
   'setThemePalette',
   'setDensityMode',
   'updateUiPreferences',
+  'resetUiPreferences',
   'setUiExperienceMode',
   'setUiZoomPct',
   'openSettingsSection',
@@ -727,6 +731,33 @@ export function createSecuritySlice(ctx: StoreSliceContext): SecuritySliceAction
               overviewModules: nextPrefs.overviewModuleOrder.filter(
                 (id) => !nextPrefs.hiddenOverviewModules.includes(id)
               )
+            }),
+          (settings) => set({ settings })
+        )
+      }
+    },
+
+    resetUiPreferences: () => {
+      const defaults = {
+        ...DEFAULT_LOCAL_UI_PREFERENCES,
+        overviewModuleOrder: [...DEFAULT_OVERVIEW_MODULE_ORDER],
+        hiddenOverviewModules: [],
+        pinnedMarketTools: [...DEFAULT_PINNED_MARKET_TOOLS]
+      }
+      persistLocalUiPreferences(defaults)
+      set((s) => ({
+        uiPreferences: defaults,
+        preferencesRevision: s.preferencesRevision + 1
+      }))
+      const api = apiProvider()
+      if (api && typeof api.updateSettings === 'function' && !isSecurityBlocked(get().security)) {
+        void runEpochGuarded(
+          (a) =>
+            a.updateSettings({
+              allowOnlineSymbolSearch: defaults.allowOnlineSymbolSearch,
+              qdiiEstimateEnabled: defaults.qdiiEstimateEnabled,
+              quoteRefreshIntervalSec: defaults.quoteRefreshIntervalSec,
+              overviewModules: [...DEFAULT_OVERVIEW_MODULE_ORDER]
             }),
           (settings) => set({ settings })
         )

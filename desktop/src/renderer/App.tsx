@@ -55,6 +55,9 @@ function lazyNamed<TModule extends Record<string, unknown>, TKey extends keyof T
 const HoldingsView = lazyNamed(() => import('./views/HoldingsView'), 'HoldingsView')
 const ReturnsView = lazyNamed(() => import('./views/ReturnsView'), 'ReturnsView')
 const PlanView = lazyNamed(() => import('./views/PlanView'), 'PlanView')
+const MarketHomeView = lazyNamed(() => import('./views/MarketHomeView'), 'MarketHomeView')
+const FundQuotaView = lazyNamed(() => import('./views/FundQuotaView'), 'FundQuotaView')
+const MoreToolsHubView = lazyNamed(() => import('./views/MoreToolsHubView'), 'MoreToolsHubView')
 const RebalanceView = lazyNamed(() => import('./views/RebalanceView'), 'RebalanceView')
 const ObligationsView = lazyNamed(() => import('./views/ObligationsView'), 'ObligationsView')
 const JournalView = lazyNamed(() => import('./views/JournalView'), 'JournalView')
@@ -127,11 +130,18 @@ const GoogleDriveByoModal = lazyNamed(
   () => import('./components/settings/GoogleDriveByoModal'),
   'GoogleDriveByoModal'
 )
+const FindFundWizardModal = lazyNamed(
+  () => import('./components/modals/FindFundWizardModal'),
+  'FindFundWizardModal'
+)
 
 export const LAZY_SECONDARY_VIEW_IDS: readonly NavViewId[] = [
   'holdings',
   'returns',
   'plan',
+  'market',
+  'quota',
+  'tools',
   'rebalance',
   'obligations',
   'journal',
@@ -233,6 +243,9 @@ export const DEFAULT_VIEWS: Record<NavViewId, ComponentType<ViewSlotProps>> = {
   holdings: HoldingsView,
   returns: ReturnsView,
   plan: PlanView,
+  market: MarketHomeView,
+  quota: FundQuotaView,
+  tools: MoreToolsHubView,
   rebalance: RebalanceView,
   obligations: ObligationsView,
   journal: JournalView,
@@ -1504,6 +1517,7 @@ export default function App({ views, renderModals }: AppProps) {
         {activeModal === 'conflict_center' ? <ConflictCenterModal /> : null}
         {activeModal === 'tailscale_pairing' ? <TailscalePairingModal /> : null}
         {activeModal === 'gdrive_byo' ? <GoogleDriveByoModal /> : null}
+        {activeModal === 'find_fund' ? <FindFundWizardModal /> : null}
       </Suspense>
       {/* Keep AssetReviewDrawer in its own Suspense boundary so opening a lazy modal never suspends an open drawer */}
       <Suspense fallback={<DrawerLoadingSkeleton />}>

@@ -72,9 +72,12 @@ import { SyncCenterSection } from '../components/settings/SyncCenterSection'
 import { V5SettingsSections } from '../components/settings/V5SettingsSections'
 import { V7SettingsSections } from '../components/v7/V7SettingsSections'
 import {
+  DEFAULT_LANDING_ROUTE_OPTIONS,
+  DEFAULT_PINNED_MARKET_TOOLS,
   THEME_PALETTE_DEFINITIONS,
   type AccentPresetId,
   type AdvancedModuleKey,
+  type NavViewId,
   type QuoteRefreshIntervalSec,
   type ThemePaletteId,
   type UiDensityMode
@@ -233,6 +236,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   const setThemePalette = useAppStore((s) => s.setThemePalette)
   const setDensityMode = useAppStore((s) => s.setDensityMode)
   const updateUiPreferences = useAppStore((s) => s.updateUiPreferences)
+  const resetUiPreferences = useAppStore((s) => s.resetUiPreferences)
   const setAccentPreset = useAppStore((s) => s.setAccentPreset)
   const setUiExperienceMode = useAppStore((s) => s.setUiExperienceMode)
   const setUiZoomPct = useAppStore((s) => s.setUiZoomPct)
@@ -1981,6 +1985,122 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                     </div>
                   )
                 })}
+              </div>
+
+              {/* Round 5 Batch 2: Default Landing Route, Hide Trend Charts, Pinned Market Tools & Reset Layout */}
+              <div
+                data-testid="settings-r5-layout-controls"
+                className="mt-3 space-y-3 border-t pt-3"
+                style={{ borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                      {t('v1:r5b23.settingsR5.defaultLandingLabel')}
+                    </div>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:r5b23.settingsR5.defaultLandingDesc')}
+                    </div>
+                  </div>
+                  <select
+                    data-testid="settings-default-landing-select"
+                    value={uiPreferences.defaultLandingRoute}
+                    onChange={(e) =>
+                      updateUiPreferences({
+                        defaultLandingRoute: e.target.value as NavViewId
+                      })
+                    }
+                    className="fv-select !h-8 !w-auto min-w-[140px] !text-[12px]"
+                  >
+                    {DEFAULT_LANDING_ROUTE_OPTIONS.map((routeId) => (
+                      <option key={routeId} value={routeId}>
+                        {t(`v1:nav.${routeId}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <label className="flex cursor-pointer items-start justify-between gap-3">
+                  <div>
+                    <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                      {t('v1:r5b23.settingsR5.hideTrendChartsLabel')}
+                    </div>
+                    <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:r5b23.settingsR5.hideTrendChartsDesc')}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    data-testid="settings-hide-trend-charts-toggle"
+                    checked={uiPreferences.hideTrendCharts}
+                    onChange={(e) => updateUiPreferences({ hideTrendCharts: e.target.checked })}
+                    className="mt-1 h-4 w-4 accent-[var(--accent)]"
+                  />
+                </label>
+
+                <div className="space-y-1.5">
+                  <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:r5b23.settingsR5.pinnedToolsLabel')}
+                  </div>
+                  <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    {t('v1:r5b23.settingsR5.pinnedToolsDesc')}
+                  </div>
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {DEFAULT_PINNED_MARKET_TOOLS.map((toolId) => {
+                      const pinned = uiPreferences.pinnedMarketTools.includes(toolId)
+                      const labelKeyMap: Record<string, string> = {
+                        monthly: 'v1:r5b23.marketHome.featMonthly',
+                        heatmap: 'v1:r5b23.marketHome.featHeatmap',
+                        concepts: 'v1:r5b23.marketHome.featConcepts',
+                        calendar: 'v1:r5b23.marketHome.featCalendar',
+                        disclosures: 'v1:r5b23.marketHome.featDisclosures',
+                        prediction: 'v1:r5b23.marketHome.featPrediction'
+                      }
+                      return (
+                        <button
+                          key={toolId}
+                          type="button"
+                          data-testid={`settings-pinned-tool-${toolId}`}
+                          aria-pressed={pinned}
+                          onClick={() => {
+                            const next = pinned
+                              ? uiPreferences.pinnedMarketTools.filter((id) => id !== toolId)
+                              : [...uiPreferences.pinnedMarketTools, toolId]
+                            updateUiPreferences({
+                              pinnedMarketTools:
+                                next.length > 0 ? next : [...DEFAULT_PINNED_MARKET_TOOLS]
+                            })
+                          }}
+                          className="rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition-colors"
+                          style={{
+                            backgroundColor: pinned ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                            borderColor: pinned ? 'var(--accent-border)' : 'var(--border-hairline)',
+                            color: pinned ? 'var(--accent)' : 'var(--ink-secondary)'
+                          }}
+                        >
+                          {t(labelKeyMap[toolId] ?? 'v1:r5b23.marketHome.featMonthly')}
+                        </button>
+                      )
+                    })}
+                  </div>
+                </div>
+
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    data-testid="settings-reset-layout-btn"
+                    onClick={() => {
+                      resetUiPreferences()
+                      pushToast({
+                        tone: 'ok',
+                        title: t('v1:r5b23.settingsR5.resetLayoutDone')
+                      })
+                    }}
+                    className="fv-btn !h-7 !px-3 !text-[11.5px]"
+                  >
+                    {t('v1:r5b23.settingsR5.resetLayoutBtn')}
+                  </button>
+                </div>
               </div>
             </div>
           </div>

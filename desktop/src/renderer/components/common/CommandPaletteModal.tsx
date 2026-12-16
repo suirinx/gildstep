@@ -15,11 +15,14 @@ import {
   FileSearch,
   Flame,
   Globe,
+  Grid2x2,
   ImageDown,
+  Landmark,
   LayoutDashboard,
   Lock,
   Moon,
   Newspaper,
+  PieChart,
   Plus,
   RefreshCw,
   Scale,
@@ -93,6 +96,7 @@ export function CommandPaletteModal() {
   const openInstrumentDossier = useAppStore((s) => s.openInstrumentDossier)
   const openDataDoctor = useAppStore((s) => s.openDataDoctor)
   const openMarketIntelTab = useAppStore((s) => s.openMarketIntelTab)
+  const navigateToViewTab = useAppStore((s) => s.navigateToViewTab)
   const aiDrawerOpen = useAppStore((s) => s.aiDrawerOpen)
   const toggleAiDrawer = useAppStore((s) => s.toggleAiDrawer)
   const loadBenchmarkPulse = useAppStore((s) => s.loadBenchmarkPulse)
@@ -142,6 +146,51 @@ export function CommandPaletteModal() {
         keywords: t('commands.holdingsKeywords'),
         icon: Briefcase,
         run: () => setActiveView('holdings')
+      },
+      {
+        id: 'nav-market',
+        kind: 'command',
+        group: t('commands.navigation'),
+        label: t('v1:nav.market'),
+        keywords: 'market hangqing index nasdaq heatmap fear greed watchlist',
+        icon: Globe,
+        run: () => setActiveView('market')
+      },
+      {
+        id: 'nav-quota',
+        kind: 'command',
+        group: t('commands.navigation'),
+        label: t('v1:nav.quota'),
+        keywords: 'quota qdii edu jijin limit subscription',
+        icon: Landmark,
+        run: () => setActiveView('quota')
+      },
+      {
+        id: 'nav-tools',
+        kind: 'command',
+        group: t('commands.navigation'),
+        label: t('v1:nav.tools'),
+        keywords: 'tools gengduo gongju hub settings sync backup',
+        icon: Grid2x2,
+        run: () => setActiveView('tools')
+      },
+      {
+        id: 'act-find-fund',
+        kind: 'command',
+        group: t('commands.navigation'),
+        label: t('v1:r5b23.moreTools.itemFindFund'),
+        keywords: 'find fund zhao jijin direction company search ocr',
+        icon: Search,
+        run: () => openModal('find_fund', { initialTab: 'direction' })
+      },
+      {
+        id: 'nav-composition',
+        kind: 'command',
+        group: t('commands.navigation'),
+        label: t('v1:r5b23.composition.title'),
+        keywords: 'composition chicang goucheng donut concentration allocation',
+        icon: PieChart,
+        run: () => navigateToViewTab('holdings', 'composition')
       },
       {
         id: 'nav-rebalance',

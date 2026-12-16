@@ -30,6 +30,7 @@ import {
   type LedgerWritePlan
 } from '../../../shared/engine/ledger'
 import { computeStatementDates, parseIsoDate } from '../../../shared/engine/obligations'
+import { getAppLocale } from '../../../shared/i18n/locale'
 import { computeQuickCheckinPreview } from '../../../shared/engine/checkin'
 import { DbEngineError, type SqliteEngine } from '../engine'
 import { runAtomicWrite, type RepositoryWriteGate } from './settingsAlertsRepo'
@@ -393,7 +394,10 @@ export function commitQuickCheckinBatchHelper(
         const maturedInterest = update.maturedInterestMinor ?? 0
         const nextPrincipal = calPrev.nextPrincipalCostMinor
         const finalObserved = update.observedBalanceMinor
-        const itemNote = update.note ?? input.note ?? '月底快速盘点校准'
+        const itemNote =
+          update.note ??
+          input.note ??
+          (getAppLocale() === 'en' ? 'Month-end quick check-in calibration' : '月底快速盘点校准')
 
         const findPrevCalibration = (seq: number): CalibrationEntryRecord | null => {
           const row = deps.engine.get<CalibrationEntryRow>(
@@ -487,7 +491,12 @@ export function commitQuickCheckinBatchHelper(
                   maturedInterestMinor: maturedInterest,
                   idempotencyKey: trimmedKey
                 }),
-                note: update.note ?? input.note ?? '月底快速盘点：到期利息入账',
+                note:
+                  update.note ??
+                  input.note ??
+                  (getAppLocale() === 'en'
+                    ? 'Month-end quick check-in: matured interest credited'
+                    : '月底快速盘点：到期利息入账'),
                 createdAt: nowIso
               }
             ],
@@ -581,7 +590,10 @@ export function commitQuickCheckinBatchHelper(
             observedDate: input.asOfDate,
             observedTotalBalanceMinor: update.observedTotalMinor,
             frozenBalanceMinor: update.frozenBalanceMinor,
-            note: update.note ?? input.note ?? '月底快速盘点'
+            note:
+              update.note ??
+              input.note ??
+              (getAppLocale() === 'en' ? 'Month-end quick check-in' : '月底快速盘点')
           },
           account,
           seqInDay: deps.nextSeqInDay(input.asOfDate),

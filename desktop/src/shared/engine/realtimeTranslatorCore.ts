@@ -124,7 +124,14 @@ export function translateEastmoneyQuotaStatus(
   const lower = raw.toLowerCase()
   if (!raw) return locale === 'zh-CN' ? '状态未知' : 'Status Unknown'
 
-  if (raw.includes('限制大额') || lower === 'limited' || lower.includes('limit')) {
+  if (
+    raw.includes('限制大额') ||
+    raw.includes('暂停大额') ||
+    raw.includes('限大额') ||
+    raw.includes('限额') ||
+    lower === 'limited' ||
+    lower.includes('limit')
+  ) {
     return locale === 'zh-CN' ? '限额申购' : 'Limited Subscription'
   }
   if (raw.includes('暂停申购') || raw.includes('暂停交易') || lower === 'suspended' || lower.includes('suspend')) {
@@ -173,8 +180,8 @@ export function translateStructuredCatalystTitle(
 
   const { protectedText, tokens } = protectUsStockNamesForTranslation(trimmed)
 
-  // Pattern 1: SEC Form 8-K with optional Item X.XX (e.g. "NVIDIA Corp. Form 8-K - Item 2.02" or "SEC 8-K: Item 5.02")
-  const sec8kMatch = /^(.*?)\b(?:SEC\s+)?(?:Form\s+)?(8-K)(?:\s*[-:|—]\s*(?:Item\s*)?(\d\.\d{2})(?:,\s*(?:Item\s*)?(\d\.\d{2}))?)?$/i.exec(
+  // Pattern 1: SEC Form 8-K with optional Item X.XX (e.g. "NVIDIA Corp. Form 8-K - Item 2.02" or "NVDA Form 8-K (Item 2.02, 7.01)")
+  const sec8kMatch = /^(.*?)\b(?:SEC\s+)?(?:Form\s+)?(8-K)(?:\s*(?:[-:|—]\s*|\(\s*)(?:Items?\s*)?(\d\.\d{2})(?:,\s*(?:Items?\s*)?(\d\.\d{2}))?\s*\)?)?$/i.exec(
     protectedText
   )
   if (sec8kMatch) {
@@ -250,9 +257,13 @@ export function translateStructuredCatalystTitle(
       const yr = zhQuarter[2] ? `${zhQuarter[2]} ` : ''
       return restoreProtectedUsStockNames(`${zhQuarter[1].trim()} ${yr}Q${qNum} Quarterly Report`, tokens)
     }
-    const zhDiv = /^(.*?)(?:现金分红|分红派息|利润分配)(?:实施)?公告$/.exec(protectedText)
+    const zhDiv = /^(.*?)(?:季度)?(?:现金分红|分红派息|利润分配)(?:实施)?(?:公告)?$/.exec(protectedText)
     if (zhDiv && zhDiv[1].trim().length > 0 && !/[\u3400-\u9fff]/.test(zhDiv[1])) {
       return restoreProtectedUsStockNames(`${zhDiv[1].trim()} Cash Dividend Announcement`, tokens)
+    }
+    const zhQuarterlyEarnings = /^(.*?)(?:季度财报|季度业绩(?:快报|预告|公告)?)$/.exec(protectedText)
+    if (zhQuarterlyEarnings && zhQuarterlyEarnings[1].trim().length > 0 && !/[\u3400-\u9fff]/.test(zhQuarterlyEarnings[1])) {
+      return restoreProtectedUsStockNames(`${zhQuarterlyEarnings[1].trim()} Quarterly Earnings Report`, tokens)
     }
     const zhSec8k = /^(.*?)SEC\s*8-K\s*重大事项公告(?:[：:]\s*(.*))?$/.exec(protectedText)
     if (zhSec8k && !/[\u3400-\u9fff]/.test(zhSec8k[1])) {

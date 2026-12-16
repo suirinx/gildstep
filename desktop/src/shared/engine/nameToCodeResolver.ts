@@ -11,7 +11,9 @@ import type {
   PriceUnit,
   ResolvedInstrumentMatch
 } from '../types/domain'
+import { getAppLocale, type AppLocale } from '../i18n'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
+import { resolveCanonicalDisplayName } from './usStockNamePolicy'
 
 export type { ResolvedInstrumentMatch }
 
@@ -31,6 +33,7 @@ export interface ResolveInstrumentQueryInput {
   query: string
   market?: Market
   limit?: number
+  locale?: AppLocale
   localAssets?: readonly LocalInstrumentResolverItem[]
   localWatchlist?: readonly LocalInstrumentResolverItem[]
 }
@@ -206,43 +209,44 @@ export const BUILTIN_INSTRUMENT_CATALOG: readonly BuiltinCatalogInstrument[] = [
   { symbol: '03033', market: 'HK', instrumentType: 'etf', name: '南方恒生科技', nameEn: 'CSOP Hang Seng Tech Index ETF', aliases: ['南方恒科'], currency: 'HKD', priceUnit: 'share', assetClass: 'etf' },
 
   // -------------------------------------------------------------------------
-  // US Stocks & ETFs (35)
+  // US Stocks & ETFs (35) — Rule #2: authentic official English display names;
+  // Chinese names retained strictly inside aliases for bilingual search matching.
   // -------------------------------------------------------------------------
-  { symbol: 'NVDA', market: 'US', name: '英伟达', nameEn: 'NVIDIA', aliases: ['Nvidia', '英伟达公司'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'AAPL', market: 'US', name: '苹果', nameEn: 'Apple', aliases: ['Apple Inc', '苹果公司'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'MSFT', market: 'US', name: '微软', nameEn: 'Microsoft', aliases: ['Microsoft Corp'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'GOOGL', market: 'US', name: '谷歌', nameEn: 'Alphabet (Google)', aliases: ['Google', 'Alphabet'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'AMZN', market: 'US', name: '亚马逊', nameEn: 'Amazon', aliases: ['Amazon.com'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'META', market: 'US', name: 'Meta', nameEn: 'Meta Platforms', aliases: ['Facebook', '脸书'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'TSLA', market: 'US', name: '特斯拉', nameEn: 'Tesla', aliases: ['Tesla Inc'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'BRK.B', market: 'US', name: '伯克希尔哈撒韦B', nameEn: 'Berkshire Hathaway Class B', aliases: ['伯克希尔', 'Berkshire', 'BRK-B'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'TSM', market: 'US', name: '台积电', nameEn: 'TSMC', aliases: ['Taiwan Semiconductor'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'AVGO', market: 'US', name: '博通', nameEn: 'Broadcom', aliases: ['Broadcom Inc'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'AMD', market: 'US', name: '超威半导体', nameEn: 'AMD', aliases: ['Advanced Micro Devices'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'INTC', market: 'US', name: '英特尔', nameEn: 'Intel', aliases: ['Intel Corp'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'NFLX', market: 'US', name: '奈飞', nameEn: 'Netflix', aliases: ['网飞'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'ORCL', market: 'US', name: '甲骨文', nameEn: 'Oracle', aliases: ['Oracle Corp'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'CRM', market: 'US', name: '赛富时', nameEn: 'Salesforce', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'PLTR', market: 'US', name: 'Palantir', nameEn: 'Palantir Technologies', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'ASML', market: 'US', name: '阿斯麦', nameEn: 'ASML Holding', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'JPM', market: 'US', name: '摩根大通', nameEn: 'JPMorgan Chase', aliases: ['小摩', 'JP Morgan'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'V', market: 'US', name: '维萨', nameEn: 'Visa', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'MA', market: 'US', name: '万事达', nameEn: 'Mastercard', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'UNH', market: 'US', name: '联合健康', nameEn: 'UnitedHealth Group', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'LLY', market: 'US', name: '礼来', nameEn: 'Eli Lilly', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'JNJ', market: 'US', name: '强生', nameEn: 'Johnson & Johnson', currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'KO', market: 'US', name: '可口可乐', nameEn: 'Coca-Cola', aliases: ['Coca Cola'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'COST', market: 'US', name: '开市客', nameEn: 'Costco', aliases: ['好市多'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'BABA', market: 'US', name: '阿里巴巴(美股)', nameEn: 'Alibaba US ADR', aliases: ['Alibaba ADR', '阿里美股'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'PDD', market: 'US', name: '拼多多', nameEn: 'PDD Holdings', aliases: ['Pinduoduo', 'Temu'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
-  { symbol: 'SPY', market: 'US', instrumentType: 'etf', name: '标普500ETF', nameEn: 'SPDR S&P 500 ETF', aliases: ['标普500', 'S&P 500', 'SP500'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
-  { symbol: 'QQQ', market: 'US', instrumentType: 'etf', name: '纳指100ETF', nameEn: 'Invesco QQQ Trust', aliases: ['纳指100', '纳斯达克100', 'Nasdaq 100'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
-  { symbol: 'VOO', market: 'US', instrumentType: 'etf', name: '先锋标普500ETF', nameEn: 'Vanguard S&P 500 ETF', aliases: ['Vanguard SP500'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
-  { symbol: 'VTI', market: 'US', instrumentType: 'etf', name: '先锋全美股市ETF', nameEn: 'Vanguard Total Stock Market ETF', currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
-  { symbol: 'SCHD', market: 'US', instrumentType: 'etf', name: '嘉信红利ETF', nameEn: 'Schwab US Dividend Equity ETF', currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
-  { symbol: 'TLT', market: 'US', instrumentType: 'etf', name: '20年美债ETF', nameEn: 'iShares 20+ Year Treasury Bond ETF', aliases: ['长债ETF'], currency: 'USD', priceUnit: 'share', assetClass: 'fixed_income' },
-  { symbol: 'GLD', market: 'US', instrumentType: 'etf', name: '黄金ETF(美股)', nameEn: 'SPDR Gold Shares', aliases: ['SPDR Gold'], currency: 'USD', priceUnit: 'share', assetClass: 'gold' },
-  { symbol: 'SGOV', market: 'US', instrumentType: 'etf', name: '超短美债ETF', nameEn: 'iShares 0-3 Month Treasury Bond ETF', currency: 'USD', priceUnit: 'share', assetClass: 'fixed_income' },
+  { symbol: 'NVDA', market: 'US', name: 'NVIDIA Corp.', nameEn: 'NVIDIA Corp.', aliases: ['英伟达', '英伟达公司', 'NVIDIA', 'Nvidia'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'AAPL', market: 'US', name: 'Apple Inc.', nameEn: 'Apple Inc.', aliases: ['苹果', '苹果公司', 'Apple', 'Apple Inc'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'MSFT', market: 'US', name: 'Microsoft Corp.', nameEn: 'Microsoft Corp.', aliases: ['微软', 'Microsoft', 'Microsoft Corp'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'GOOGL', market: 'US', name: 'Alphabet Inc.', nameEn: 'Alphabet Inc.', aliases: ['谷歌', 'Google', 'Alphabet', 'Alphabet (Google)'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'AMZN', market: 'US', name: 'Amazon.com Inc.', nameEn: 'Amazon.com Inc.', aliases: ['亚马逊', 'Amazon', 'Amazon.com'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'META', market: 'US', name: 'Meta Platforms', nameEn: 'Meta Platforms', aliases: ['Meta', 'Facebook', '脸书', 'Meta平台'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'TSLA', market: 'US', name: 'Tesla Inc.', nameEn: 'Tesla Inc.', aliases: ['特斯拉', 'Tesla', 'Tesla Inc'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'BRK.B', market: 'US', name: 'Berkshire Hathaway B', nameEn: 'Berkshire Hathaway B', aliases: ['伯克希尔哈撒韦B', '伯克希尔', 'Berkshire', 'Berkshire Hathaway Class B', 'BRK-B'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'TSM', market: 'US', name: 'Taiwan Semiconductor (TSM)', nameEn: 'Taiwan Semiconductor (TSM)', aliases: ['台积电', 'TSMC', 'Taiwan Semiconductor'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'AVGO', market: 'US', name: 'Broadcom Inc.', nameEn: 'Broadcom Inc.', aliases: ['博通', 'Broadcom', 'Broadcom Inc'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'AMD', market: 'US', name: 'Advanced Micro Devices', nameEn: 'Advanced Micro Devices', aliases: ['超威半导体', 'AMD'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'INTC', market: 'US', name: 'Intel Corp.', nameEn: 'Intel Corp.', aliases: ['英特尔', 'Intel', 'Intel Corp'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'NFLX', market: 'US', name: 'Netflix Inc.', nameEn: 'Netflix Inc.', aliases: ['奈飞', '网飞', 'Netflix'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'ORCL', market: 'US', name: 'Oracle Corp.', nameEn: 'Oracle Corp.', aliases: ['甲骨文', 'Oracle', 'Oracle Corp'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'CRM', market: 'US', name: 'Salesforce Inc.', nameEn: 'Salesforce Inc.', aliases: ['赛富时', 'Salesforce'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'PLTR', market: 'US', name: 'Palantir Technologies', nameEn: 'Palantir Technologies', aliases: ['Palantir'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'ASML', market: 'US', name: 'ASML Holding', nameEn: 'ASML Holding', aliases: ['阿斯麦', 'ASML'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'JPM', market: 'US', name: 'JPMorgan Chase', nameEn: 'JPMorgan Chase', aliases: ['摩根大通', '小摩', 'JP Morgan'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'V', market: 'US', name: 'Visa Inc.', nameEn: 'Visa Inc.', aliases: ['维萨', 'Visa'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'MA', market: 'US', name: 'Mastercard Inc.', nameEn: 'Mastercard Inc.', aliases: ['万事达', 'Mastercard'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'UNH', market: 'US', name: 'UnitedHealth Group', nameEn: 'UnitedHealth Group', aliases: ['联合健康'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'LLY', market: 'US', name: 'Eli Lilly', nameEn: 'Eli Lilly', aliases: ['礼来'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'JNJ', market: 'US', name: 'Johnson & Johnson', nameEn: 'Johnson & Johnson', aliases: ['强生'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'KO', market: 'US', name: 'Coca-Cola Co.', nameEn: 'Coca-Cola Co.', aliases: ['可口可乐', 'Coca-Cola', 'Coca Cola'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'COST', market: 'US', name: 'Costco Wholesale', nameEn: 'Costco Wholesale', aliases: ['开市客', '好市多', 'Costco'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'BABA', market: 'US', name: 'Alibaba Group ADR', nameEn: 'Alibaba Group ADR', aliases: ['阿里巴巴(美股)', 'Alibaba US ADR', 'Alibaba ADR', '阿里美股'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'PDD', market: 'US', name: 'PDD Holdings', nameEn: 'PDD Holdings', aliases: ['拼多多', 'Pinduoduo', 'Temu'], currency: 'USD', priceUnit: 'share', assetClass: 'equity_us' },
+  { symbol: 'SPY', market: 'US', instrumentType: 'etf', name: 'SPDR S&P 500 ETF', nameEn: 'SPDR S&P 500 ETF', aliases: ['标普500ETF', '标普500', 'S&P 500', 'SP500'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
+  { symbol: 'QQQ', market: 'US', instrumentType: 'etf', name: 'Invesco QQQ Trust', nameEn: 'Invesco QQQ Trust', aliases: ['纳指100ETF', '纳指100', '纳斯达克100', 'Nasdaq 100'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
+  { symbol: 'VOO', market: 'US', instrumentType: 'etf', name: 'Vanguard S&P 500 ETF', nameEn: 'Vanguard S&P 500 ETF', aliases: ['先锋标普500ETF', 'Vanguard SP500'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
+  { symbol: 'VTI', market: 'US', instrumentType: 'etf', name: 'Vanguard Total Stock Market ETF', nameEn: 'Vanguard Total Stock Market ETF', aliases: ['先锋全美股市ETF'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
+  { symbol: 'SCHD', market: 'US', instrumentType: 'etf', name: 'Schwab US Dividend Equity ETF', nameEn: 'Schwab US Dividend Equity ETF', aliases: ['嘉信红利ETF', '美股红利'], currency: 'USD', priceUnit: 'share', assetClass: 'etf' },
+  { symbol: 'TLT', market: 'US', instrumentType: 'etf', name: 'iShares 20+ Year Treasury ETF', nameEn: 'iShares 20+ Year Treasury ETF', aliases: ['20年美债ETF', '长债ETF', 'iShares 20+ Year Treasury Bond ETF'], currency: 'USD', priceUnit: 'share', assetClass: 'fixed_income' },
+  { symbol: 'GLD', market: 'US', instrumentType: 'etf', name: 'SPDR Gold Shares', nameEn: 'SPDR Gold Shares', aliases: ['黄金ETF(美股)', 'SPDR Gold'], currency: 'USD', priceUnit: 'share', assetClass: 'gold' },
+  { symbol: 'SGOV', market: 'US', instrumentType: 'etf', name: 'iShares 0-3 Month Treasury Bond ETF', nameEn: 'iShares 0-3 Month Treasury Bond ETF', aliases: ['超短美债ETF'], currency: 'USD', priceUnit: 'share', assetClass: 'fixed_income' },
 
   // -------------------------------------------------------------------------
   // JP Stocks (10)
@@ -383,6 +387,7 @@ export function resolveInstrumentQueryPure(
   if (query.length === 0) return []
 
   const marketFilter = input.market
+  const effectiveLocale: AppLocale = input.locale ?? getAppLocale()
   const limit = Math.max(1, Math.min(50, Math.trunc(input.limit ?? 10)))
   const queryLower = query.toLowerCase()
   const queryCompact = compactNormalize(query)
@@ -427,13 +432,23 @@ export function resolveInstrumentQueryPure(
       if (id.canonicalSymbol.length === 0) continue
 
       const defaults = inferDefaultsForMarket(item.market, id.instrumentType)
+      const displayLocalName =
+        item.market === 'US'
+          ? resolveCanonicalDisplayName({
+              symbol: id.displaySymbol,
+              market: 'US',
+              nameEn: item.nameEn,
+              rawName: item.name.trim(),
+              locale: effectiveLocale
+            })
+          : item.name.trim() || id.displaySymbol
       const baseMatch = {
         symbol: id.displaySymbol,
         canonicalSymbol: id.canonicalSymbol,
         market: item.market,
         exchange: id.exchange,
         instrumentType: id.instrumentType,
-        name: item.name.trim() || id.displaySymbol,
+        name: displayLocalName,
         ...(item.nameEn ? { nameEn: item.nameEn } : {}),
         currency: item.currency ?? defaults.currency,
         priceUnit: item.priceUnit ?? defaults.priceUnit,
@@ -499,13 +514,20 @@ export function resolveInstrumentQueryPure(
     })
     if (id.canonicalSymbol.length === 0) continue
 
+    const displayBuiltinName = resolveCanonicalDisplayName({
+      symbol: id.displaySymbol,
+      market: item.market,
+      nameZh: item.name,
+      nameEn: item.nameEn,
+      locale: effectiveLocale
+    })
     const baseMatch = {
       symbol: id.displaySymbol,
       canonicalSymbol: id.canonicalSymbol,
       market: item.market,
       exchange: id.exchange,
       instrumentType: id.instrumentType,
-      name: item.name,
+      name: displayBuiltinName,
       nameEn: item.nameEn,
       currency: item.currency,
       priceUnit: item.priceUnit,

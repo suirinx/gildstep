@@ -532,7 +532,10 @@ export function importCustomKolPortfolioHelper(
     const nowIso = deps.nowProvider().toISOString()
     const disclosedAt = input.disclosedAt?.trim() || nowIso.slice(0, 10)
     const weightScopeNote =
-      input.weightScopeNote?.trim() || '自定义大V/策略模板（按本地导入日基准模拟）'
+      input.weightScopeNote?.trim() ||
+      (getAppLocale() === 'en'
+        ? 'Custom model portfolio template (simulated from local import date).'
+        : '自定义大V/策略模板（按本地导入日基准模拟）')
     const id = deps.idGenerator()
 
     deps.engine.run(

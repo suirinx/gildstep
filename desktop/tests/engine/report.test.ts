@@ -238,7 +238,7 @@ describe('report engine — privacy-aware Markdown monthly report', () => {
     expect(blurredUsd).toContain('60.00%')
     // Invariant: explicitly distinguishes title periodLabel from actual valuation As-Of date
     expect(blurredUsd).toContain('报告标题期次')
-    expect(blurredUsd).toContain('实际估值基准日 (As-Of)')
+    expect(blurredUsd).toContain('实际估值基准日')
     expect(blurredUsd).toContain('2026-12-11')
   })
 

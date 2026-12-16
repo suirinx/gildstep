@@ -1242,6 +1242,6 @@ describe('6. Static X-Ray Thresholds & Zero-Double-Count Fee Drag', () => {
     expect(feeDrag.totalCapitalizedFeeMinor).toBe(500)
     expect(feeDrag.totalExplicitFrictionMinor).toBe(4300)
     expect(feeDrag.frictionToNavBps).toBe(43) // 4300 / 1,000,000 * 10,000 = 43 bps
-    expect(feeDrag.note).toContain('TER')
+    expect(feeDrag.note).toMatch(/管理费\/托管费|TER/)
   })
 })

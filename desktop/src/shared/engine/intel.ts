@@ -40,27 +40,36 @@ export function getBuiltinIntelFeeds(locale: AppLocale = getAppLocale()): readon
     },
     {
       id: 'feed-bls-cpi',
-      name: 'U.S. BLS · CPI News Releases',
+      name: locale === 'zh-CN' ? '美国劳工统计局 · CPI 宏观发布' : 'U.S. BLS · CPI News Releases',
       url: 'https://www.bls.gov/feed/cpi.rss',
       kind: 'official_rss',
       region: 'global',
-      licenseNote: 'U.S. Bureau of Labor Statistics public domain official macro RSS feed.'
+      licenseNote:
+        locale === 'zh-CN'
+          ? '美国劳工统计局公有领域官方宏观信息源。'
+          : 'U.S. Bureau of Labor Statistics public domain official macro RSS feed.'
     },
     {
       id: 'feed-yahoo-finance',
-      name: 'Yahoo Finance · Top News',
+      name: locale === 'zh-CN' ? '雅虎财经 · 焦点资讯' : 'Yahoo Finance · Top News',
       url: 'https://finance.yahoo.com/news/rssindex',
       kind: 'finance_rss',
       region: 'global',
-      licenseNote: 'Yahoo Finance public RSS headlines; plain-text title & summary only, link opens original source.'
+      licenseNote:
+        locale === 'zh-CN'
+          ? '雅虎财经公开资讯摘要；仅展示纯文本标题与摘要，点击跳转原文。'
+          : 'Yahoo Finance public RSS headlines; plain-text title & summary only, link opens original source.'
     },
     {
       id: 'feed-coindesk',
-      name: 'CoinDesk · Markets RSS',
+      name: locale === 'zh-CN' ? 'CoinDesk · 加密市场资讯' : 'CoinDesk · Markets RSS',
       url: 'https://www.coindesk.com/arc/outboundfeeds/rss/',
       kind: 'finance_rss',
       region: 'global',
-      licenseNote: 'CoinDesk public RSS headlines; plain-text title & summary only, link opens original source.'
+      licenseNote:
+        locale === 'zh-CN'
+          ? 'CoinDesk 公开资讯摘要；仅展示纯文本标题与摘要，点击跳转原文。'
+          : 'CoinDesk public RSS headlines; plain-text title & summary only, link opens original source.'
     }
   ]
 }
@@ -79,7 +88,10 @@ export function getBuiltin13fFilers(locale: AppLocale = getAppLocale()): readonl
   return [
     {
       id: 'kol-13f-berkshire',
-      name: 'Berkshire Hathaway (Warren Buffett)',
+      name:
+        locale === 'zh-CN'
+          ? '伯克希尔·哈撒韦（沃伦·巴菲特）'
+          : 'Berkshire Hathaway (Warren Buffett)',
       cik: '0001067983',
       description: tShared(locale, 'market:berkshire13f')
     },

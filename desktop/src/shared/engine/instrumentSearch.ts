@@ -2,9 +2,11 @@
 // and curated multi-market ticker/alias ranking engine (v0.10.0).
 // Zero Electron, DOM, SQLite, or external npm dependencies.
 
+import { getAppLocale, type AppLocale } from '../i18n'
 import type { AssetClass, CurrencyCode, Market } from '../types/domain'
 import { normalizeInstrumentIdentity } from './instrumentIdentity'
 import { toPinyinFull, toPinyinInitials } from './pinyinSearch'
+import { containsHanCharacters, resolveCanonicalDisplayName } from './usStockNamePolicy'
 
 // Canonical ICU zh-Hans-CN Pinyin initial anchor characters for letters A..Z (excluding I, U, V).
 const PINYIN_ANCHORS = '阿八嚓哒妸发旮哈讥咔垃妈拿噢妑七呥撒它哇夕丫匝'
@@ -463,25 +465,25 @@ const RAW_MULTI_MARKET_SEEDS: readonly RawSeedEntry[] = [
   { symbol: '02800', name: '盈富基金', englishName: 'Tracker Fund of Hong Kong', market: 'HK', assetClass: 'etf', currency: 'HKD', themes: ['hk_core'], topHoldings: ['00700', '09988', '00005', '01299', '03690'], aliases: ['恒生etf', 'yfj'] },
   { symbol: '03033', name: '南方恒生科技', englishName: 'CSOP Hang Seng Tech ETF', market: 'HK', assetClass: 'etf', currency: 'HKD', themes: ['china_tech', 'tech'], topHoldings: ['00700', '09988', '03690', '01810', '09618'], aliases: ['恒生科技etf', 'hstech'] },
 
-  // US Megacaps & Core ETFs
-  { symbol: 'NVDA', name: '英伟达', englishName: 'NVIDIA Corp', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'semiconductor', 'nasdaq100', 'sp500'], aliases: ['nvidia', 'ywd'] },
-  { symbol: 'AAPL', name: '苹果', englishName: 'Apple Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'nasdaq100', 'sp500'], aliases: ['apple', 'pg'] },
-  { symbol: 'MSFT', name: '微软', englishName: 'Microsoft Corp', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['microsoft', 'wr'] },
-  { symbol: 'AMZN', name: '亚马逊', englishName: 'Amazon.com Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'nasdaq100', 'sp500'], aliases: ['amazon', 'ymx'] },
-  { symbol: 'GOOGL', name: '谷歌', englishName: 'Alphabet Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['google', 'alphabet', 'gg'] },
-  { symbol: 'META', name: 'Meta平台', englishName: 'Meta Platforms', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['meta', 'facebook'] },
-  { symbol: 'TSLA', name: '特斯拉', englishName: 'Tesla Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ev_battery', 'nasdaq100', 'sp500'], aliases: ['tesla', 'tsl'] },
-  { symbol: 'AVGO', name: '博通', englishName: 'Broadcom Inc', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'semiconductor', 'ai', 'nasdaq100', 'sp500'], aliases: ['broadcom', 'bt'] },
-  { symbol: 'TSM', name: '台积电', englishName: 'TSMC', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['semiconductor', 'ai', 'global'], aliases: ['tsmc', 'tjd'] },
-  { symbol: 'BRK.B', name: '伯克希尔-B', englishName: 'Berkshire Hathaway B', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['sp500', 'global'], aliases: ['berkshire', 'bkxe'] },
-  { symbol: 'QQQ', name: '纳斯达克100 ETF', englishName: 'Invesco QQQ Trust', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['nasdaq100', 'tech', 'ai'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'AVGO', 'META', 'GOOGL', 'TSLA'], aliases: ['纳指etf', 'nasdaq100'] },
-  { symbol: 'VOO', name: '标普500 ETF (Vanguard)', englishName: 'Vanguard S&P 500 ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B', 'AVGO'], aliases: ['标普500', 'sp500'] },
-  { symbol: 'SPY', name: '标普500 ETF (SPDR)', englishName: 'SPDR S&P 500 ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B', 'AVGO'], aliases: ['标普etf', 'sp500'] },
-  { symbol: 'VT', name: '全球股市 ETF', englishName: 'Vanguard Total World Stock ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'TSM', '00700'], aliases: ['全球etf', 'world'] },
-  { symbol: 'SCHD', name: '美国高股息 ETF', englishName: 'Schwab US Dividend Equity ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['dividend', 'global'], topHoldings: ['AVGO', 'ABBV', 'HD', 'KO', 'PEP'], aliases: ['美股红利'] },
-  { symbol: 'SMH', name: '半导体 ETF', englishName: 'VanEck Semiconductor ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['semiconductor', 'tech', 'ai'], topHoldings: ['NVDA', 'TSM', 'AVGO', 'AMD', 'ASML'], aliases: ['芯片etf', 'semiconductor'] },
-  { symbol: 'GLD', name: 'SPDR 黄金 ETF', englishName: 'SPDR Gold Shares', market: 'US', assetClass: 'gold', currency: 'USD', themes: ['gold'], aliases: ['黄金etf', 'gold'] },
-  { symbol: 'TLT', name: '美国20年期国债 ETF', englishName: 'iShares 20+ Year Treasury Bond ETF', market: 'US', assetClass: 'fixed_income', currency: 'USD', themes: ['bonds'], aliases: ['美债etf'] },
+  // US Megacaps & Core ETFs (Rule #2: authentic official English display names; Chinese/pinyin in search-only aliases)
+  { symbol: 'NVDA', name: 'NVIDIA Corp.', englishName: 'NVIDIA Corp.', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'semiconductor', 'nasdaq100', 'sp500'], aliases: ['英伟达', 'nvidia', 'ywd'] },
+  { symbol: 'AAPL', name: 'Apple Inc.', englishName: 'Apple Inc.', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'nasdaq100', 'sp500'], aliases: ['苹果', 'apple', 'pg'] },
+  { symbol: 'MSFT', name: 'Microsoft Corp.', englishName: 'Microsoft Corp.', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['微软', 'microsoft', 'wr'] },
+  { symbol: 'AMZN', name: 'Amazon.com Inc.', englishName: 'Amazon.com Inc.', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'nasdaq100', 'sp500'], aliases: ['亚马逊', 'amazon', 'ymx'] },
+  { symbol: 'GOOGL', name: 'Alphabet Inc.', englishName: 'Alphabet Inc.', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['谷歌', 'google', 'alphabet', 'gg'] },
+  { symbol: 'META', name: 'Meta Platforms', englishName: 'Meta Platforms', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ai', 'nasdaq100', 'sp500'], aliases: ['Meta平台', '脸书', 'meta', 'facebook'] },
+  { symbol: 'TSLA', name: 'Tesla Inc.', englishName: 'Tesla Inc.', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'ev_battery', 'nasdaq100', 'sp500'], aliases: ['特斯拉', 'tesla', 'tsl'] },
+  { symbol: 'AVGO', name: 'Broadcom Inc.', englishName: 'Broadcom Inc.', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['tech', 'semiconductor', 'ai', 'nasdaq100', 'sp500'], aliases: ['博通', 'broadcom', 'bt'] },
+  { symbol: 'TSM', name: 'Taiwan Semiconductor (TSM)', englishName: 'Taiwan Semiconductor (TSM)', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['semiconductor', 'ai', 'global'], aliases: ['台积电', 'tsmc', 'tjd'] },
+  { symbol: 'BRK.B', name: 'Berkshire Hathaway B', englishName: 'Berkshire Hathaway B', market: 'US', assetClass: 'equity_us', currency: 'USD', themes: ['sp500', 'global'], aliases: ['伯克希尔-B', '伯克希尔', 'berkshire', 'bkxe'] },
+  { symbol: 'QQQ', name: 'Invesco QQQ Trust', englishName: 'Invesco QQQ Trust', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['nasdaq100', 'tech', 'ai'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'AVGO', 'META', 'GOOGL', 'TSLA'], aliases: ['纳斯达克100 ETF', '纳指100ETF', '纳指etf', 'nasdaq100'] },
+  { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', englishName: 'Vanguard S&P 500 ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B', 'AVGO'], aliases: ['标普500 ETF', '标普500', 'sp500'] },
+  { symbol: 'SPY', name: 'SPDR S&P 500 ETF', englishName: 'SPDR S&P 500 ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['sp500', 'global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'GOOGL', 'BRK.B', 'AVGO'], aliases: ['标普500 ETF', '标普etf', 'sp500'] },
+  { symbol: 'VT', name: 'Vanguard Total World Stock ETF', englishName: 'Vanguard Total World Stock ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['global'], topHoldings: ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'TSM', '00700'], aliases: ['全球股市 ETF', '全球etf', 'world'] },
+  { symbol: 'SCHD', name: 'Schwab US Dividend Equity ETF', englishName: 'Schwab US Dividend Equity ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['dividend', 'global'], topHoldings: ['AVGO', 'ABBV', 'HD', 'KO', 'PEP'], aliases: ['美国高股息 ETF', '美股红利'] },
+  { symbol: 'SMH', name: 'VanEck Semiconductor ETF', englishName: 'VanEck Semiconductor ETF', market: 'US', assetClass: 'etf', currency: 'USD', themes: ['semiconductor', 'tech', 'ai'], topHoldings: ['NVDA', 'TSM', 'AVGO', 'AMD', 'ASML'], aliases: ['半导体 ETF', '芯片etf', 'semiconductor'] },
+  { symbol: 'GLD', name: 'SPDR Gold Shares', englishName: 'SPDR Gold Shares', market: 'US', assetClass: 'gold', currency: 'USD', themes: ['gold'], aliases: ['SPDR 黄金 ETF', '黄金etf', 'gold'] },
+  { symbol: 'TLT', name: 'iShares 20+ Year Treasury ETF', englishName: 'iShares 20+ Year Treasury ETF', market: 'US', assetClass: 'fixed_income', currency: 'USD', themes: ['bonds'], aliases: ['美国20年期国债 ETF', '美债etf'] },
 
   // JP & KR Benchmarks / Megacaps
   { symbol: '1321', name: '日经225 ETF', englishName: 'NEXT FUNDS Nikkei 225 ETF', market: 'JP', assetClass: 'etf', currency: 'JPY', themes: ['global', 'japan'], topHoldings: ['9983', '8035', '9984', '6857'], aliases: ['日经225', 'nikkei', 'rj225'] },
@@ -522,11 +524,19 @@ export const CURATED_MULTI_MARKET_SEED_CATALOG: readonly CuratedInstrumentSeed[]
       market: entry.market,
       currency: entry.currency
     })
-    const initialsCombined = new Set<string>([
-      toPinyinInitials(entry.name),
-      getChinesePinyinInitials(entry.name)
-    ])
+    const pinyinSources = [entry.name, ...(entry.aliases ?? []).filter((a) => containsHanCharacters(a))]
+    const initialsCombined = new Set<string>()
+    const fullPinyinCombined = new Set<string>()
+    for (const src of pinyinSources) {
+      const i1 = toPinyinInitials(src)
+      const i2 = getChinesePinyinInitials(src)
+      const f1 = toPinyinFull(src)
+      if (i1) initialsCombined.add(i1)
+      if (i2) initialsCombined.add(i2)
+      if (f1) fullPinyinCombined.add(f1)
+    }
     const primaryInitials = Array.from(initialsCombined).filter(Boolean).join(' ')
+    const primaryFull = Array.from(fullPinyinCombined).filter(Boolean).join(' ')
     return {
       symbol: entry.symbol,
       name: entry.name,
@@ -536,7 +546,7 @@ export const CURATED_MULTI_MARKET_SEED_CATALOG: readonly CuratedInstrumentSeed[]
       assetClass: entry.assetClass,
       currency: entry.currency,
       identityKey: identity.identityKey,
-      pinyinFull: toPinyinFull(entry.name),
+      pinyinFull: primaryFull,
       pinyinInitials: primaryInitials,
       themes: entry.themes ?? [],
       topHoldings: entry.topHoldings ?? [],
@@ -584,10 +594,12 @@ export function searchMultiMarketCatalog(
     localHoldings?: readonly LocalHoldingSearchInput[]
     markets?: readonly Market[]
     limit?: number
+    locale?: AppLocale
   }
 ): MultiMarketSearchResult[] {
   const trimmed = query.trim()
   const limit = Math.max(1, Math.min(100, options?.limit ?? 20))
+  const effectiveLocale: AppLocale = options?.locale ?? getAppLocale()
   const marketFilter = options?.markets && options.markets.length > 0 ? new Set(options.markets) : null
   const results = new Map<string, MultiMarketSearchResult>()
 
@@ -617,9 +629,18 @@ export function searchMultiMarketCatalog(
       }
       const score = trimmed ? scoreCatalogItem(trimmed, seed) : 500
       if (score <= 0) continue
+      const displayLocalName =
+        h.market === 'US'
+          ? resolveCanonicalDisplayName({
+              symbol: h.symbol,
+              market: h.market,
+              rawName: h.name,
+              locale: effectiveLocale
+            })
+          : h.name
       results.set(idKey, {
         symbol: h.symbol,
-        name: h.name,
+        name: displayLocalName,
         market: h.market,
         exchange: identity.exchange,
         assetClass: h.assetClass,
@@ -644,9 +665,16 @@ export function searchMultiMarketCatalog(
       existing.englishName = seed.englishName
       existing.score = Math.max(existing.score, score + 200)
     } else {
+      const displaySeedName = resolveCanonicalDisplayName({
+        symbol: seed.symbol,
+        market: seed.market,
+        nameZh: seed.name,
+        nameEn: seed.englishName,
+        locale: effectiveLocale
+      })
       results.set(seed.identityKey, {
         symbol: seed.symbol,
-        name: seed.name,
+        name: displaySeedName,
         englishName: seed.englishName,
         market: seed.market,
         exchange: seed.exchange,
@@ -757,7 +785,8 @@ export function findFundsByHolding(
 export function mergeLocalAndRemoteSearchResults(
   localResults: readonly MultiMarketSearchResult[],
   remoteResults: readonly MultiMarketSearchResult[],
-  limit = 25
+  limit = 25,
+  locale: AppLocale = getAppLocale()
 ): MultiMarketSearchResult[] {
   const byKey = new Map<string, MultiMarketSearchResult>()
   const keyFor = (item: MultiMarketSearchResult): string =>
@@ -777,7 +806,22 @@ export function mergeLocalAndRemoteSearchResults(
         existing.topHoldings = [...rem.topHoldings]
       }
     } else {
-      byKey.set(key, { ...rem, source: 'remote_online' })
+      const normalizedName =
+        rem.market === 'US'
+          ? resolveCanonicalDisplayName({
+              symbol: rem.symbol,
+              market: 'US',
+              nameEn: rem.englishName,
+              rawName: rem.name,
+              locale
+            })
+          : rem.name
+      byKey.set(key, {
+        ...rem,
+        name: normalizedName,
+        ...(rem.market === 'US' ? { englishName: rem.englishName || normalizedName } : {}),
+        source: 'remote_online'
+      })
     }
   }
 

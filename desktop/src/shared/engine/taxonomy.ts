@@ -1,4 +1,4 @@
-import { getAppLocale, tShared } from '../i18n'
+import { getAppLocale, tShared, type AppLocale } from '../i18n'
 // Pure Multi-Dimensional Taxonomy, Free Tags & Single-Dimension Rebalance Engine (Gildstep v0.4, Schema v5).
 // Guarantees exact BigInt largest-remainder conservation (conservationDeltaMinor === 0) and strict parent rollups.
 // Zero Electron / DOM / Node-FS dependencies.
@@ -295,6 +295,90 @@ export const BUILTIN_TAXONOMY_NODES: readonly TaxonomyNodeRecord[] = [
   }
 ] as const
 
+const BUILTIN_TAXONOMY_DIMENSION_EN: Readonly<Record<string, { name: string; description: string }>> = {
+  'dim-four-buckets': {
+    name: 'Four Buckets',
+    description: 'Four-quadrant allocation across liquid cash, steady income, long-term growth, and protection/hedge'
+  },
+  'dim-region': {
+    name: 'Geographic Region',
+    description: 'Allocation by underlying economy and capital market (with regional rollups)'
+  },
+  'dim-sector': {
+    name: 'Sector & Theme',
+    description: 'Exposure breakdown across technology, financials, consumer, healthcare, industrials, and broad index'
+  },
+  'dim-strategy': {
+    name: 'Strategy Tags',
+    description: 'Overlapping strategy tags (core holding, dividend income, satellite growth, recurring plan, etc.)'
+  }
+}
+
+const BUILTIN_TAXONOMY_NODE_EN: Readonly<Record<string, string>> = {
+  'node-fb-living': 'Liquid Cash',
+  'node-fb-steady': 'Steady Income',
+  'node-fb-growth': 'Long-Term Growth',
+  'node-fb-hedge': 'Protection & Hedge',
+  'node-reg-cn-group': 'Greater China',
+  'node-reg-cn': 'Mainland China',
+  'node-reg-hk': 'Hong Kong',
+  'node-reg-developed': 'Developed Markets',
+  'node-reg-us': 'United States',
+  'node-reg-other-dev': 'Europe, Japan & Other Developed',
+  'node-reg-global': 'Global / Cross-Market',
+  'node-sec-tech': 'Technology & IT',
+  'node-sec-finance': 'Financials & Real Estate',
+  'node-sec-consumer': 'Consumer Staples & Discretionary',
+  'node-sec-healthcare': 'Healthcare',
+  'node-sec-industrial': 'Industrials & Cyclicals',
+  'node-sec-broad': 'Broad Index & Multi-Asset',
+  'node-str-core': 'Core Holding',
+  'node-str-dividend': 'Dividend Cashflow',
+  'node-str-satellite': 'Satellite Growth',
+  'node-str-dca': 'Recurring Plan',
+  'node-str-observe': 'Watch Position'
+}
+
+const BUILTIN_DIM_BY_ID = new Map(BUILTIN_TAXONOMY_DIMENSIONS.map((d) => [d.id, d]))
+const BUILTIN_NODE_BY_ID = new Map(BUILTIN_TAXONOMY_NODES.map((n) => [n.id, n]))
+
+export function localizeBuiltinTaxonomyDimension(
+  dimension: TaxonomyDimensionRecord,
+  locale: AppLocale = getAppLocale()
+): TaxonomyDimensionRecord {
+  if (locale !== 'en') return dimension
+  const orig = BUILTIN_DIM_BY_ID.get(dimension.id)
+  const enMeta = BUILTIN_TAXONOMY_DIMENSION_EN[dimension.id]
+  if (!orig || !enMeta) return dimension
+  const nextName = dimension.name === orig.name ? enMeta.name : dimension.name
+  const nextDesc = dimension.description === orig.description ? enMeta.description : dimension.description
+  if (nextName === dimension.name && nextDesc === dimension.description) return dimension
+  return { ...dimension, name: nextName, description: nextDesc }
+}
+
+export function localizeBuiltinTaxonomyNode(
+  node: TaxonomyNodeRecord,
+  locale: AppLocale = getAppLocale()
+): TaxonomyNodeRecord {
+  if (locale !== 'en') return node
+  const orig = BUILTIN_NODE_BY_ID.get(node.id)
+  const enName = BUILTIN_TAXONOMY_NODE_EN[node.id]
+  if (!orig || !enName) return node
+  return node.name === orig.name ? { ...node, name: enName } : node
+}
+
+export function getBuiltinTaxonomyDimensions(
+  locale: AppLocale = getAppLocale()
+): TaxonomyDimensionRecord[] {
+  return BUILTIN_TAXONOMY_DIMENSIONS.map((d) => localizeBuiltinTaxonomyDimension(d, locale))
+}
+
+export function getBuiltinTaxonomyNodes(
+  locale: AppLocale = getAppLocale()
+): TaxonomyNodeRecord[] {
+  return BUILTIN_TAXONOMY_NODES.map((n) => localizeBuiltinTaxonomyNode(n, locale))
+}
+
 // ---------------------------------------------------------------------------
 // 1. Validation
 // ---------------------------------------------------------------------------
@@ -423,6 +507,7 @@ export interface ComputeTaxonomyBreakdownInput {
   asOfDate: string
   /** Optional unallocated liquid cash (base minor) included as unclassified if > 0 */
   unassignedCashBaseMinor?: number
+  locale?: AppLocale
 }
 
 /**
@@ -435,7 +520,17 @@ export interface ComputeTaxonomyBreakdownInput {
 export function computeTaxonomyBreakdown(
   input: ComputeTaxonomyBreakdownInput
 ): TaxonomyBreakdownResult {
-  const { dimension, nodes, assignments, positions, asOfDate, unassignedCashBaseMinor = 0 } = input
+  const {
+    dimension: rawDimension,
+    nodes: rawNodes,
+    assignments,
+    positions,
+    asOfDate,
+    unassignedCashBaseMinor = 0
+  } = input
+  const locale: AppLocale = input.locale ?? getAppLocale()
+  const dimension = localizeBuiltinTaxonomyDimension(rawDimension, locale)
+  const nodes = rawNodes.map((n) => localizeBuiltinTaxonomyNode(n, locale))
   const dimNodes = nodes
     .filter((n) => n.dimensionId === dimension.id)
     .sort((a, b) => a.sortOrder - b.sortOrder || a.id.localeCompare(b.id))
@@ -602,7 +697,7 @@ export function computeTaxonomyBreakdown(
     breakdownNodes.push({
       nodeId: UNCLASSIFIED_NODE_ID,
       parentId: null,
-      name: tShared(getAppLocale(), 'taxonomy:unclassified'),
+      name: tShared(locale, 'taxonomy:unclassified'),
       color: UNCLASSIFIED_COLOR,
       valueBaseMinor: toSafeNumber(unclassifiedVal, 'unclassifiedValue'),
       weightBps:
@@ -657,6 +752,7 @@ export interface ComputeSingleDimensionRebalanceParams {
   allowSell?: boolean
   minTradeBaseMinor?: number
   asOfDate?: string
+  locale?: AppLocale
 }
 
 function calcTradeBase(
@@ -818,6 +914,7 @@ export function computeSingleDimensionRebalance(
     minTradeBaseMinor = 0,
     asOfDate = new Date().toISOString().slice(0, 10)
   } = params
+  const locale: AppLocale = params.locale ?? getAppLocale()
 
   if (dimension.kind !== 'allocation') {
     throw new Error(
@@ -825,7 +922,10 @@ export function computeSingleDimensionRebalance(
     )
   }
 
-  const dimNodes = nodes.filter((n) => n.dimensionId === dimension.id)
+  const localizedDimension = localizeBuiltinTaxonomyDimension(dimension, locale)
+  const dimNodes = nodes
+    .filter((n) => n.dimensionId === dimension.id)
+    .map((n) => localizeBuiltinTaxonomyNode(n, locale))
   const nodeById = new Map<string, TaxonomyNodeRecord>()
   for (const n of dimNodes) nodeById.set(n.id, n)
   const parentIds = findParentNodeIds(dimNodes)
@@ -855,11 +955,12 @@ export function computeSingleDimensionRebalance(
   )
 
   const breakdown = computeTaxonomyBreakdown({
-    dimension,
+    dimension: localizedDimension,
     nodes: dimNodes,
     assignments,
     positions: eligiblePositions,
-    asOfDate
+    asOfDate,
+    locale
   })
 
   const effectiveDeployableCash =
@@ -893,7 +994,7 @@ export function computeSingleDimensionRebalance(
     const targetVal = mulDivHalfEven(postTotalBig, BigInt(targetBps), BPS_SCALE_BIGINT)
     const gapBaseMinor = toSafeNumber(targetVal - currentVal, 'diagGap')
     const nodeName =
-      nodeId === UNCLASSIFIED_NODE_ID ? tShared(getAppLocale(), 'taxonomy:unclassified') : (nodeById.get(nodeId)?.name ?? nodeId)
+      nodeId === UNCLASSIFIED_NODE_ID ? tShared(locale, 'taxonomy:unclassified') : (nodeById.get(nodeId)?.name ?? nodeId)
 
     diagnostics.push({
       nodeId,
@@ -1026,7 +1127,7 @@ export function computeSingleDimensionRebalance(
           amountBaseMinor: sized.grossBaseMinor,
           estFeeBaseMinor: sized.feeBaseMinor,
           targetNodeName: diag.nodeName,
-          reason: tShared(getAppLocale(), 'taxonomy:overweight', { name: diag.nodeName, current: (diag.currentBps / 100).toFixed(2), target: (diag.targetBps / 100).toFixed(2) })
+          reason: tShared(locale, 'taxonomy:overweight', { name: diag.nodeName, current: (diag.currentBps / 100).toFixed(2), target: (diag.targetBps / 100).toFixed(2) })
         })
       }
     }
@@ -1041,7 +1142,7 @@ export function computeSingleDimensionRebalance(
 
   if (underweightNodes.length > 0 && totalDeficitBig > 0n) {
     if (availableCash <= 0) {
-      unreachableReasons.add(tShared(getAppLocale(), 'taxonomy:shortfall'))
+      unreachableReasons.add(tShared(locale, 'taxonomy:shortfall'))
     } else {
       const budgetPool =
         BigInt(availableCash) < totalDeficitBig
@@ -1084,7 +1185,7 @@ export function computeSingleDimensionRebalance(
         )
 
         if (!tradable) {
-          unreachableReasons.add(tShared(getAppLocale(), 'taxonomy:noAsset', { name: diag.nodeName }))
+          unreachableReasons.add(tShared(locale, 'taxonomy:noAsset', { name: diag.nodeName }))
           continue
         }
 
@@ -1099,7 +1200,7 @@ export function computeSingleDimensionRebalance(
 
         if (sized.qtyScaled <= 0 || sized.grossBaseMinor < minTradeBaseMinor) {
           unreachableReasons.add(
-            tShared(getAppLocale(), 'taxonomy:lotSize', { name: diag.nodeName })
+            tShared(locale, 'taxonomy:lotSize', { name: diag.nodeName })
           )
           continue
         }
@@ -1116,7 +1217,7 @@ export function computeSingleDimensionRebalance(
           amountBaseMinor: sized.grossBaseMinor,
           estFeeBaseMinor: sized.feeBaseMinor,
           targetNodeName: diag.nodeName,
-          reason: tShared(getAppLocale(), 'taxonomy:underweight', { name: diag.nodeName, current: (diag.currentBps / 100).toFixed(2), target: (diag.targetBps / 100).toFixed(2) })
+          reason: tShared(locale, 'taxonomy:underweight', { name: diag.nodeName, current: (diag.currentBps / 100).toFixed(2), target: (diag.targetBps / 100).toFixed(2) })
         })
       }
       availableCash = remainingCash
@@ -1147,17 +1248,17 @@ export function computeSingleDimensionRebalance(
 
   if (maxAbsResidualDrift > 50 && unreachableReasons.size === 0) {
     unreachableReasons.add(
-      tShared(getAppLocale(), 'taxonomy:drift', { percent: (maxAbsResidualDrift / 100).toFixed(2) })
+      tShared(locale, 'taxonomy:drift', { percent: (maxAbsResidualDrift / 100).toFixed(2) })
     )
   }
 
   return {
-    dimensionId: dimension.id,
-    dimensionName: dimension.name,
+    dimensionId: localizedDimension.id,
+    dimensionName: localizedDimension.name,
     deployableCashBaseMinor: effectiveDeployableCash,
     diagnostics,
     suggestedTrades,
     residualDriftBps,
-    unreachableReason: unreachableReasons.size > 0 ? Array.from(unreachableReasons).join(getAppLocale() === 'en' ? ' ' : '；') : null
+    unreachableReason: unreachableReasons.size > 0 ? Array.from(unreachableReasons).join(locale === 'en' ? ' ' : '；') : null
   }
 }

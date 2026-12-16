@@ -272,8 +272,8 @@ export function restoreProtectedUsStockNames(
   tokens: ProtectedTokenMap
 ): string {
   if (!translated || Object.keys(tokens).length === 0) return translated
-  // Normalize any spaced/lowercased token variant like "__ gsus0 __" or "__gsus0__"
-  return translated.replace(/__\s*GSUS(\d+)\s*__/gi, (fullMatch, numStr: string) => {
+  // Normalize any spaced/lowercased token variant like "__ gsus 0 __", "__ gsus0 __", or "__gsus0__"
+  return translated.replace(/__\s*GSUS\s*(\d+)\s*__/gi, (fullMatch, numStr: string) => {
     const key = `__GSUS${numStr}__`
     return tokens[key] ?? fullMatch
   })

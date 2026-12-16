@@ -274,7 +274,9 @@ export function createBlendBenchmarkHelper(
       code,
       trimmedName,
       input.currency,
-      '用户自定义加权复合基准（按设定频率再平衡，仅供个人复盘对照）。',
+      getAppLocale() === 'en'
+        ? 'Custom weighted composite benchmark (rebalanced on the selected cadence, for personal review only).'
+        : '用户自定义加权复合基准（按设定频率再平衡，仅供个人复盘对照）。',
       JSON.stringify(normalizedComponents),
       input.rebalanceFreq,
       nowIso,

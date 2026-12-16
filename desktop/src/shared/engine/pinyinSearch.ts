@@ -3,6 +3,7 @@
 // with financial polyphone phrase overrides and hybrid initial/full-pinyin matching.
 // Zero Electron, DOM, SQLite, or external npm dependencies.
 
+import { getAppLocale, type AppLocale } from '../i18n'
 import type { AssetClass, CurrencyCode, Market, PriceUnit } from '../types/domain'
 
 // Financial multi-character polyphone compounds resolved prior to single-character lookup.
@@ -790,56 +791,60 @@ export const COMMON_QUICK_ADD_INSTRUMENTS: readonly OfflineQuickAddInstrument[] 
   },
   {
     symbol: 'AAPL',
-    name: '苹果',
+    name: 'Apple Inc.',
     nameEn: 'Apple Inc.',
     market: 'US',
     currency: 'USD',
     assetClass: 'equity_us',
-    priceUnit: 'share'
+    priceUnit: 'share',
+    aliases: ['苹果', '苹果公司', 'apple', 'pg']
   },
   {
     symbol: 'MSFT',
-    name: '微软',
+    name: 'Microsoft Corp.',
     nameEn: 'Microsoft Corp.',
     market: 'US',
     currency: 'USD',
     assetClass: 'equity_us',
-    priceUnit: 'share'
+    priceUnit: 'share',
+    aliases: ['微软', 'microsoft', 'wr']
   },
   {
     symbol: 'NVDA',
-    name: '英伟达',
+    name: 'NVIDIA Corp.',
     nameEn: 'NVIDIA Corp.',
     market: 'US',
     currency: 'USD',
     assetClass: 'equity_us',
-    priceUnit: 'share'
+    priceUnit: 'share',
+    aliases: ['英伟达', 'nvidia', 'ywd']
   },
   {
     symbol: 'VOO',
-    name: '标普500ETF',
+    name: 'Vanguard S&P 500 ETF',
     nameEn: 'Vanguard S&P 500 ETF',
     market: 'US',
     currency: 'USD',
     assetClass: 'etf',
     priceUnit: 'share',
-    aliases: ['sp500']
+    aliases: ['标普500ETF', '标普500', 'sp500']
   },
   {
     symbol: 'QQQ',
-    name: '纳指100ETF',
+    name: 'Invesco QQQ Trust',
     nameEn: 'Invesco QQQ Trust',
     market: 'US',
     currency: 'USD',
     assetClass: 'etf',
     priceUnit: 'share',
-    aliases: ['nasdaq']
+    aliases: ['纳指100ETF', '纳指100', '纳斯达克100', 'nasdaq']
   }
 ]
 
 export function searchQuickAddInstruments(
   query: string,
-  limit = 6
+  limit = 6,
+  locale: AppLocale = getAppLocale()
 ): OfflineQuickAddInstrument[] {
   const q = query.trim()
   if (!q) return []
@@ -847,7 +852,9 @@ export function searchQuickAddInstruments(
   for (const item of COMMON_QUICK_ADD_INSTRUMENTS) {
     const haystack = [item.symbol, item.name, item.nameEn, ...(item.aliases ?? [])]
     if (haystack.some((field) => matchesPinyinQuery(field, q))) {
-      out.push(item)
+      const displayName =
+        item.market === 'US' || locale === 'en' ? item.nameEn || item.name : item.name
+      out.push(displayName === item.name ? item : { ...item, name: displayName })
       if (out.length >= limit) break
     }
   }

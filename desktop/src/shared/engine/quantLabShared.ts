@@ -100,7 +100,7 @@ export const BUILTIN_QUANT_ETF_UNIVERSE: readonly BuiltinQuantEtfDefinition[] = 
     symbol: 'SPY',
     market: 'US',
     currency: 'USD',
-    nameZh: '标普500 ETF (SPY)',
+    nameZh: 'SPDR S&P 500 ETF (SPY)',
     nameEn: 'SPDR S&P 500 ETF (SPY)',
     category: 'broad_equity',
     isDefensive: false,
@@ -110,7 +110,7 @@ export const BUILTIN_QUANT_ETF_UNIVERSE: readonly BuiltinQuantEtfDefinition[] = 
     symbol: 'QQQ',
     market: 'US',
     currency: 'USD',
-    nameZh: '纳指100 ETF (QQQ)',
+    nameZh: 'Invesco QQQ Trust (QQQ)',
     nameEn: 'Invesco QQQ Trust (QQQ)',
     category: 'global_equity',
     isDefensive: false,
@@ -120,7 +120,7 @@ export const BUILTIN_QUANT_ETF_UNIVERSE: readonly BuiltinQuantEtfDefinition[] = 
     symbol: 'TLT',
     market: 'US',
     currency: 'USD',
-    nameZh: '20年+美债 ETF (TLT)',
+    nameZh: 'iShares 20+ Year Treasury Bond ETF (TLT)',
     nameEn: 'iShares 20+ Year Treasury Bond ETF (TLT)',
     category: 'bond',
     isDefensive: true,
@@ -130,7 +130,7 @@ export const BUILTIN_QUANT_ETF_UNIVERSE: readonly BuiltinQuantEtfDefinition[] = 
     symbol: 'GLD',
     market: 'US',
     currency: 'USD',
-    nameZh: 'SPDR 黄金 ETF (GLD)',
+    nameZh: 'SPDR Gold Shares (GLD)',
     nameEn: 'SPDR Gold Shares (GLD)',
     category: 'gold',
     isDefensive: true,
@@ -140,7 +140,7 @@ export const BUILTIN_QUANT_ETF_UNIVERSE: readonly BuiltinQuantEtfDefinition[] = 
     symbol: 'SCHD',
     market: 'US',
     currency: 'USD',
-    nameZh: '美股红利 ETF (SCHD)',
+    nameZh: 'Schwab U.S. Dividend Equity ETF (SCHD)',
     nameEn: 'Schwab U.S. Dividend Equity ETF (SCHD)',
     category: 'dividend',
     isDefensive: true,
@@ -152,7 +152,8 @@ export function getLocalizedBuiltinQuantEtfName(
   def: BuiltinQuantEtfDefinition,
   locale: AppLocale = getAppLocale()
 ): string {
-  return locale === 'en' ? def.nameEn : def.nameZh
+  if (def.market === 'US' || locale === 'en') return def.nameEn
+  return def.nameZh
 }
 
 export const BUILTIN_ETF_BY_SYMBOL = new Map<string, BuiltinQuantEtfDefinition>(

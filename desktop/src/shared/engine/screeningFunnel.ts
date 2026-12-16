@@ -56,9 +56,11 @@ function defineL4Sector(raw: {
   sectorTag: string
   usSector: L4ConcreteUsSector
 }): BuiltinL4SectorDefinition {
+  const canonicalNameZh = raw.market === 'US' ? raw.nameEn : raw.nameZh
   return {
     ...raw,
-    name: raw.nameZh,
+    nameZh: canonicalNameZh,
+    name: canonicalNameZh,
     sector: raw.sectorTag
   }
 }
@@ -74,7 +76,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'NVDA',
     market: 'US',
     currency: 'USD',
-    nameZh: '英伟达 (NVDA)',
+    nameZh: 'NVIDIA (NVDA)',
     nameEn: 'NVIDIA (NVDA)',
     sectorTag: 'Semiconductors',
     usSector: 'tech_semi'
@@ -83,7 +85,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'AAPL',
     market: 'US',
     currency: 'USD',
-    nameZh: '苹果 (AAPL)',
+    nameZh: 'Apple (AAPL)',
     nameEn: 'Apple (AAPL)',
     sectorTag: 'Consumer Tech',
     usSector: 'tech_semi'
@@ -92,7 +94,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'MSFT',
     market: 'US',
     currency: 'USD',
-    nameZh: '微软 (MSFT)',
+    nameZh: 'Microsoft (MSFT)',
     nameEn: 'Microsoft (MSFT)',
     sectorTag: 'Cloud & Software',
     usSector: 'tech_semi'
@@ -101,7 +103,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'AVGO',
     market: 'US',
     currency: 'USD',
-    nameZh: '博通 (AVGO)',
+    nameZh: 'Broadcom (AVGO)',
     nameEn: 'Broadcom (AVGO)',
     sectorTag: 'Semiconductors',
     usSector: 'tech_semi'
@@ -110,7 +112,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'TSM',
     market: 'US',
     currency: 'USD',
-    nameZh: '台积电 ADR (TSM)',
+    nameZh: 'TSMC ADR (TSM)',
     nameEn: 'TSMC ADR (TSM)',
     sectorTag: 'Semiconductors',
     usSector: 'tech_semi'
@@ -119,7 +121,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLK',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国科技板块 ETF (XLK)',
+    nameZh: 'Technology Select Sector SPDR (XLK)',
     nameEn: 'Technology Select Sector SPDR (XLK)',
     sectorTag: 'Tech Sector ETF',
     usSector: 'tech_semi'
@@ -128,7 +130,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'SMH',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国半导体 ETF (SMH)',
+    nameZh: 'VanEck Semiconductor ETF (SMH)',
     nameEn: 'VanEck Semiconductor ETF (SMH)',
     sectorTag: 'Semiconductor ETF',
     usSector: 'tech_semi'
@@ -146,7 +148,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'GOOGL',
     market: 'US',
     currency: 'USD',
-    nameZh: '谷歌 Alphabet (GOOGL)',
+    nameZh: 'Alphabet (GOOGL)',
     nameEn: 'Alphabet (GOOGL)',
     sectorTag: 'Internet & AI',
     usSector: 'tech_semi'
@@ -155,7 +157,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'AMD',
     market: 'US',
     currency: 'USD',
-    nameZh: '超威半导体 (AMD)',
+    nameZh: 'Advanced Micro Devices (AMD)',
     nameEn: 'Advanced Micro Devices (AMD)',
     sectorTag: 'Semiconductors',
     usSector: 'tech_semi'
@@ -164,7 +166,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'ORCL',
     market: 'US',
     currency: 'USD',
-    nameZh: '甲骨文 (ORCL)',
+    nameZh: 'Oracle (ORCL)',
     nameEn: 'Oracle (ORCL)',
     sectorTag: 'Enterprise Cloud & AI',
     usSector: 'tech_semi'
@@ -173,7 +175,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'ASML',
     market: 'US',
     currency: 'USD',
-    nameZh: '阿斯麦 (ASML)',
+    nameZh: 'ASML Holding (ASML)',
     nameEn: 'ASML Holding (ASML)',
     sectorTag: 'Semiconductor Lithography',
     usSector: 'tech_semi'
@@ -283,7 +285,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'LLY',
     market: 'US',
     currency: 'USD',
-    nameZh: '礼来 (LLY)',
+    nameZh: 'Eli Lilly (LLY)',
     nameEn: 'Eli Lilly (LLY)',
     sectorTag: 'Pharma & Biotech',
     usSector: 'healthcare'
@@ -292,7 +294,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'UNH',
     market: 'US',
     currency: 'USD',
-    nameZh: '联合健康 (UNH)',
+    nameZh: 'UnitedHealth Group (UNH)',
     nameEn: 'UnitedHealth Group (UNH)',
     sectorTag: 'Managed Healthcare',
     usSector: 'healthcare'
@@ -301,7 +303,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'JNJ',
     market: 'US',
     currency: 'USD',
-    nameZh: '强生 (JNJ)',
+    nameZh: 'Johnson & Johnson (JNJ)',
     nameEn: 'Johnson & Johnson (JNJ)',
     sectorTag: 'Diversified Healthcare',
     usSector: 'healthcare'
@@ -310,7 +312,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLV',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国医疗保健 ETF (XLV)',
+    nameZh: 'Health Care Select Sector SPDR (XLV)',
     nameEn: 'Health Care Select Sector SPDR (XLV)',
     sectorTag: 'Healthcare Sector ETF',
     usSector: 'healthcare'
@@ -319,7 +321,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'ABBV',
     market: 'US',
     currency: 'USD',
-    nameZh: '艾伯维 (ABBV)',
+    nameZh: 'AbbVie (ABBV)',
     nameEn: 'AbbVie (ABBV)',
     sectorTag: 'Biopharma',
     usSector: 'healthcare'
@@ -328,7 +330,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'TMO',
     market: 'US',
     currency: 'USD',
-    nameZh: '赛默飞世尔 (TMO)',
+    nameZh: 'Thermo Fisher Scientific (TMO)',
     nameEn: 'Thermo Fisher Scientific (TMO)',
     sectorTag: 'Life Sciences & Diagnostics',
     usSector: 'healthcare'
@@ -375,7 +377,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'JPM',
     market: 'US',
     currency: 'USD',
-    nameZh: '摩根大通 (JPM)',
+    nameZh: 'JPMorgan Chase (JPM)',
     nameEn: 'JPMorgan Chase (JPM)',
     sectorTag: 'Money Center Banking',
     usSector: 'financials'
@@ -384,7 +386,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'BRK.B',
     market: 'US',
     currency: 'USD',
-    nameZh: '伯克希尔哈撒韦 B (BRK.B)',
+    nameZh: 'Berkshire Hathaway B (BRK.B)',
     nameEn: 'Berkshire Hathaway B (BRK.B)',
     sectorTag: 'Diversified Financials',
     usSector: 'financials'
@@ -402,7 +404,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLF',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国金融板块 ETF (XLF)',
+    nameZh: 'Financial Select Sector SPDR (XLF)',
     nameEn: 'Financial Select Sector SPDR (XLF)',
     sectorTag: 'Financials Sector ETF',
     usSector: 'financials'
@@ -411,7 +413,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'MA',
     market: 'US',
     currency: 'USD',
-    nameZh: '万事达 (MA)',
+    nameZh: 'Mastercard (MA)',
     nameEn: 'Mastercard (MA)',
     sectorTag: 'Payments Network',
     usSector: 'financials'
@@ -420,7 +422,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'GS',
     market: 'US',
     currency: 'USD',
-    nameZh: '高盛集团 (GS)',
+    nameZh: 'Goldman Sachs (GS)',
     nameEn: 'Goldman Sachs (GS)',
     sectorTag: 'Investment Banking',
     usSector: 'financials'
@@ -512,7 +514,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'AMZN',
     market: 'US',
     currency: 'USD',
-    nameZh: '亚马逊 (AMZN)',
+    nameZh: 'Amazon (AMZN)',
     nameEn: 'Amazon (AMZN)',
     sectorTag: 'E-Commerce & Cloud',
     usSector: 'consumer'
@@ -521,7 +523,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'COST',
     market: 'US',
     currency: 'USD',
-    nameZh: '好市多 (COST)',
+    nameZh: 'Costco Wholesale (COST)',
     nameEn: 'Costco Wholesale (COST)',
     sectorTag: 'Warehouse Retail',
     usSector: 'consumer'
@@ -530,7 +532,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'WMT',
     market: 'US',
     currency: 'USD',
-    nameZh: '沃尔玛 (WMT)',
+    nameZh: 'Walmart (WMT)',
     nameEn: 'Walmart (WMT)',
     sectorTag: 'Broadline Retail',
     usSector: 'consumer'
@@ -539,7 +541,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLY',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国可选消费 ETF (XLY)',
+    nameZh: 'Consumer Discretionary SPDR (XLY)',
     nameEn: 'Consumer Discretionary SPDR (XLY)',
     sectorTag: 'Consumer Sector ETF',
     usSector: 'consumer'
@@ -548,7 +550,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'KO',
     market: 'US',
     currency: 'USD',
-    nameZh: '可口可乐 (KO)',
+    nameZh: 'Coca-Cola (KO)',
     nameEn: 'Coca-Cola (KO)',
     sectorTag: 'Beverages',
     usSector: 'consumer'
@@ -640,7 +642,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XOM',
     market: 'US',
     currency: 'USD',
-    nameZh: '埃克森美孚 (XOM)',
+    nameZh: 'Exxon Mobil (XOM)',
     nameEn: 'Exxon Mobil (XOM)',
     sectorTag: 'Integrated Energy',
     usSector: 'energy_industrial'
@@ -649,7 +651,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'CAT',
     market: 'US',
     currency: 'USD',
-    nameZh: '卡特彼勒 (CAT)',
+    nameZh: 'Caterpillar (CAT)',
     nameEn: 'Caterpillar (CAT)',
     sectorTag: 'Heavy Machinery',
     usSector: 'energy_industrial'
@@ -658,7 +660,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLE',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国能源板块 ETF (XLE)',
+    nameZh: 'Energy Select Sector SPDR (XLE)',
     nameEn: 'Energy Select Sector SPDR (XLE)',
     sectorTag: 'Energy Sector ETF',
     usSector: 'energy_industrial'
@@ -667,7 +669,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLI',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国工业板块 ETF (XLI)',
+    nameZh: 'Industrial Select Sector SPDR (XLI)',
     nameEn: 'Industrial Select Sector SPDR (XLI)',
     sectorTag: 'Industrial Sector ETF',
     usSector: 'energy_industrial'
@@ -676,7 +678,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'CVX',
     market: 'US',
     currency: 'USD',
-    nameZh: '雪佛龙 (CVX)',
+    nameZh: 'Chevron (CVX)',
     nameEn: 'Chevron (CVX)',
     sectorTag: 'Integrated Energy',
     usSector: 'energy_industrial'
@@ -685,7 +687,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'GE',
     market: 'US',
     currency: 'USD',
-    nameZh: 'GE 航空航天 (GE)',
+    nameZh: 'GE Aerospace (GE)',
     nameEn: 'GE Aerospace (GE)',
     sectorTag: 'Aerospace & Industrial',
     usSector: 'energy_industrial'
@@ -741,7 +743,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'SCHD',
     market: 'US',
     currency: 'USD',
-    nameZh: '美股红利 ETF (SCHD)',
+    nameZh: 'Schwab U.S. Dividend Equity ETF (SCHD)',
     nameEn: 'Schwab U.S. Dividend Equity ETF (SCHD)',
     sectorTag: 'US Dividend ETF',
     usSector: 'dividend_defensive'
@@ -750,7 +752,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLP',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国必选消费 ETF (XLP)',
+    nameZh: 'Consumer Staples SPDR (XLP)',
     nameEn: 'Consumer Staples SPDR (XLP)',
     sectorTag: 'Consumer Staples ETF',
     usSector: 'dividend_defensive'
@@ -759,7 +761,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'XLU',
     market: 'US',
     currency: 'USD',
-    nameZh: '美国公用事业 ETF (XLU)',
+    nameZh: 'Utilities Select Sector SPDR (XLU)',
     nameEn: 'Utilities Select Sector SPDR (XLU)',
     sectorTag: 'Utilities ETF',
     usSector: 'dividend_defensive'
@@ -768,7 +770,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'VYM',
     market: 'US',
     currency: 'USD',
-    nameZh: '先锋高股息 ETF (VYM)',
+    nameZh: 'Vanguard High Dividend Yield ETF (VYM)',
     nameEn: 'Vanguard High Dividend Yield ETF (VYM)',
     sectorTag: 'US High Yield ETF',
     usSector: 'dividend_defensive'
@@ -777,7 +779,7 @@ export const BUILTIN_L4_SECTOR_UNIVERSE: readonly BuiltinL4SectorDefinition[] = 
     symbol: 'PG',
     market: 'US',
     currency: 'USD',
-    nameZh: '宝洁公司 (PG)',
+    nameZh: 'Procter & Gamble (PG)',
     nameEn: 'Procter & Gamble (PG)',
     sectorTag: 'US Consumer Staples Leader',
     usSector: 'dividend_defensive'
@@ -862,7 +864,8 @@ export function getLocalizedL4SectorName(
   def: BuiltinL4SectorDefinition,
   locale: AppLocale = getAppLocale()
 ): string {
-  return locale === 'en' ? def.nameEn : def.nameZh
+  if (def.market === 'US' || locale === 'en') return def.nameEn
+  return def.nameZh
 }
 
 export function findBuiltinL4SectorDefinition(

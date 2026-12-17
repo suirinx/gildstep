@@ -125,6 +125,8 @@ data class RecursiveLookthroughResult(
     val exposures: List<LookthroughExposureItem>,
     val sectorBreakdown: List<BreakdownSlice>,
     val regionBreakdown: List<BreakdownSlice>,
+    /** Round 6 Addendum #2: Unified passive index exposure groups (e.g. 513100 + QQQ + 270042 -> NASDAQ_100). */
+    val unifiedIndexExposures: List<UnifiedIndexExposureItem> = emptyList(),
 )
 
 /**
@@ -162,13 +164,18 @@ data class FundPairOverlap(
     val fundNameA: String,
     val fundCodeB: String,
     val fundNameB: String,
-    /** Exact pairwise overlap `sum(min(wA_bps, wB_bps))`. */
+    /** Exact pairwise overlap `sum(min(wA_bps, wB_bps))` or full passive index tracking overlap when same canonical index. */
     val overlapBps: Int,
     val sharedStocks: List<SharedOverlapStock>,
-    /** Minimum disclosed coverage across the two funds (`min(coverageA, coverageB)`). */
+    /** Minimum disclosed coverage across the two funds (`min(coverageA, coverageB)`), or full index tracking ratio when matched. */
     val minDisclosedCoverageBps: Int,
     val coverageNoticeZh: String,
     val coverageNoticeEn: String,
+    /** Round 6 Addendum #2: Canonical passive index key when both funds track the exact same passive index. */
+    val matchedIndexKey: String? = null,
+    val matchedIndexLabelZh: String? = null,
+    val matchedIndexLabelEn: String? = null,
+    val isFullIndexEquivalence: Boolean = false,
 )
 
 /**
@@ -358,6 +365,7 @@ object FundLookthroughAndOverlapEngine {
         directHoldings: List<DirectHoldingInput>,
         fundDisclosuresBySymbol: Map<String, FundDisclosureProfile>,
         maxDepth: Int = 3,
+        expandFullPassiveIndexTail: Boolean = false,
     ): RecursiveLookthroughResult {
         val positiveHoldings = directHoldings.filter { it.marketValueBaseMinor > 0L }
         val totalPortfolioValue = positiveHoldings.sumOf { it.marketValueBaseMinor }
@@ -370,6 +378,7 @@ object FundLookthroughAndOverlapEngine {
                 exposures = emptyList(),
                 sectorBreakdown = emptyList(),
                 regionBreakdown = emptyList(),
+                unifiedIndexExposures = emptyList(),
             )
         }
 
@@ -381,6 +390,30 @@ object FundLookthroughAndOverlapEngine {
             if (symKey.isNotEmpty()) {
                 normalizedDisclosures.putIfAbsent(symKey, profile)
             }
+        }
+
+        // Round 6 Addendum #2: Build unified passive index exposure groups across all direct holdings
+        data class IndexAcc(
+            val spec: PassiveIndexSpec,
+            var totalMinor: Long = 0L,
+            var effectiveMinor: Long = 0L,
+            val symbols: LinkedHashSet<String> = linkedSetOf(),
+            val names: LinkedHashSet<String> = linkedSetOf(),
+        )
+        val indexGroups = linkedMapOf<String, IndexAcc>()
+        for (h in positiveHoldings) {
+            val disc = normalizedDisclosures[normalizeSymbolKey(h.symbol, h.market)]
+            val preSpec = IndexEquivalenceResolver.resolve(h.symbol, h.name)
+            val targetRatio = if (preSpec != null && disc != null) {
+                IndexEquivalenceResolver.extractDisclosedTargetEtfRatioBps(preSpec.indexKey, disc.holdings)
+            } else null
+            val spec = IndexEquivalenceResolver.resolve(h.symbol, h.name, targetRatio) ?: continue
+            val effMinor = MoneyMath.mulDivHalfEven(h.marketValueBaseMinor, spec.trackingRatioBps.toLong(), MoneyMath.BPS_SCALE)
+            val acc = indexGroups.getOrPut(spec.indexKey) { IndexAcc(spec) }
+            acc.totalMinor += h.marketValueBaseMinor
+            acc.effectiveMinor += effMinor
+            acc.symbols.add(normalizeSymbolKey(h.symbol, h.market).ifEmpty { h.symbol })
+            acc.names.add(h.name.ifBlank { h.symbol })
         }
 
         data class Accumulator(
@@ -480,7 +513,32 @@ object FundLookthroughAndOverlapEngine {
                     )
                 }
                 val residual = (valueMinor - allocated).coerceAtLeast(0L)
-                undisclosedResidual += residual
+                if (expandFullPassiveIndexTail && residual > 0L) {
+                    val passiveSpec = IndexEquivalenceResolver.resolve(symbol, name.ifBlank { disclosure.fundName })
+                    if (passiveSpec != null) {
+                        val targetIndexVal = MoneyMath.mulDivHalfEven(valueMinor, passiveSpec.trackingRatioBps.toLong(), MoneyMath.BPS_SCALE)
+                            .coerceIn(0L, valueMinor)
+                        val indexTailVal = (targetIndexVal - allocated).coerceAtLeast(0L).coerceAtMost(residual)
+                        if (indexTailVal > 0L) {
+                            addLeaf(
+                                symbol = "INDEX_TAIL_${passiveSpec.indexKey}",
+                                name = "${passiveSpec.labelZh}其余成分股（完整指数穿透 · 非仅 Top 10）",
+                                market = passiveSpec.region,
+                                valueMinor = indexTailVal,
+                                isDirect = false,
+                                sourceFundName = attributionFundName,
+                                sector = passiveSpec.sector,
+                                region = passiveSpec.region,
+                                liveChangeBps = null,
+                            )
+                        }
+                        undisclosedResidual += (residual - indexTailVal).coerceAtLeast(0L)
+                    } else {
+                        undisclosedResidual += residual
+                    }
+                } else {
+                    undisclosedResidual += residual
+                }
             } else {
                 addLeaf(
                     symbol = symbol,
@@ -544,6 +602,24 @@ object FundLookthroughAndOverlapEngine {
         ).toInt().coerceIn(0, MoneyMath.BPS_SCALE.toInt())
 
         val breakdown = aggregateLookthroughBySectorAndRegion(exposures, totalPortfolioValue)
+        val unifiedIndices = indexGroups.values
+            .map { acc ->
+                UnifiedIndexExposureItem(
+                    indexKey = acc.spec.indexKey,
+                    benchmarkSymbol = acc.spec.benchmarkSymbol,
+                    labelZh = acc.spec.labelZh,
+                    labelEn = acc.spec.labelEn,
+                    totalMarketValueBaseMinor = acc.totalMinor,
+                    effectiveIndexValueBaseMinor = acc.effectiveMinor,
+                    portfolioWeightBps = MoneyMath.mulDivHalfEven(acc.totalMinor, MoneyMath.BPS_SCALE, totalPortfolioValue)
+                        .toInt().coerceIn(0, MoneyMath.BPS_SCALE.toInt()),
+                    effectiveIndexExposureBps = MoneyMath.mulDivHalfEven(acc.effectiveMinor, MoneyMath.BPS_SCALE, totalPortfolioValue)
+                        .toInt().coerceIn(0, MoneyMath.BPS_SCALE.toInt()),
+                    holdingSymbols = acc.symbols.toList(),
+                    holdingNames = acc.names.toList(),
+                )
+            }
+            .sortedByDescending { it.totalMarketValueBaseMinor }
 
         return RecursiveLookthroughResult(
             totalPortfolioValueBaseMinor = totalPortfolioValue,
@@ -553,6 +629,7 @@ object FundLookthroughAndOverlapEngine {
             exposures = exposures,
             sectorBreakdown = breakdown.sectors,
             regionBreakdown = breakdown.regions,
+            unifiedIndexExposures = unifiedIndices,
         )
     }
 
@@ -610,10 +687,31 @@ object FundLookthroughAndOverlapEngine {
                     }
                 }
                 val sortedShared = shared.sortedByDescending { it.overlapContributionBps }
-                val overlapBps = sortedShared.sumOf { it.overlapContributionBps }
+                val disclosedOverlapBps = sortedShared.sumOf { it.overlapContributionBps }
                     .coerceIn(0, MoneyMath.BPS_SCALE.toInt())
-                val minCoverage = minOf(fundA.coverageBps, fundB.coverageBps)
-                    .coerceIn(0, MoneyMath.BPS_SCALE.toInt())
+
+                // Round 6 Addendum #2: Full passive index-equivalence check (`513100 <-> QQQ == 100%`, `513100 <-> 016532 == 95%`)
+                val preSpecA = IndexEquivalenceResolver.resolve(fundA.fundCode, fundA.fundName)
+                val targetRatioA = preSpecA?.let { IndexEquivalenceResolver.extractDisclosedTargetEtfRatioBps(it.indexKey, fundA.holdings) }
+                val specA = IndexEquivalenceResolver.resolve(fundA.fundCode, fundA.fundName, targetRatioA)
+
+                val preSpecB = IndexEquivalenceResolver.resolve(fundB.fundCode, fundB.fundName)
+                val targetRatioB = preSpecB?.let { IndexEquivalenceResolver.extractDisclosedTargetEtfRatioBps(it.indexKey, fundB.holdings) }
+                val specB = IndexEquivalenceResolver.resolve(fundB.fundCode, fundB.fundName, targetRatioB)
+
+                val fullIndexOverlap = IndexEquivalenceResolver.computeFullIndexPairOverlapBps(specA, specB)
+                val matchedSpec = if (fullIndexOverlap != null) specA else null
+
+                val overlapBps = if (fullIndexOverlap != null) {
+                    maxOf(disclosedOverlapBps, fullIndexOverlap).coerceIn(0, MoneyMath.BPS_SCALE.toInt())
+                } else {
+                    disclosedOverlapBps
+                }
+                val minCoverage = if (fullIndexOverlap != null) {
+                    fullIndexOverlap.coerceIn(0, MoneyMath.BPS_SCALE.toInt())
+                } else {
+                    minOf(fundA.coverageBps, fundB.coverageBps).coerceIn(0, MoneyMath.BPS_SCALE.toInt())
+                }
                 val covPctText = formatBpsPercent(minCoverage)
 
                 val pair = FundPairOverlap(
@@ -624,8 +722,20 @@ object FundLookthroughAndOverlapEngine {
                     overlapBps = overlapBps,
                     sharedStocks = sortedShared,
                     minDisclosedCoverageBps = minCoverage,
-                    coverageNoticeZh = "按公开披露重仓口径计算（覆盖度取较小值 $covPctText），未披露仓位不计入重合估算。",
-                    coverageNoticeEn = "Based on publicly disclosed top holdings (min disclosed coverage $covPctText); undisclosed tail holdings are excluded.",
+                    coverageNoticeZh = if (matchedSpec != null) {
+                        "同跟踪指数完全匹配（${matchedSpec.labelZh}）：按完整指数跟踪比例（$covPctText）计算重合度，不局限于前十披露重仓。"
+                    } else {
+                        "按公开披露重仓口径计算（覆盖度取较小值 $covPctText），未披露仓位不计入重合估算。"
+                    },
+                    coverageNoticeEn = if (matchedSpec != null) {
+                        "Full passive index match (${matchedSpec.labelEn}): overlap computed via full index tracking ratio ($covPctText), not limited to Top-10 disclosures."
+                    } else {
+                        "Based on publicly disclosed top holdings (min disclosed coverage $covPctText); undisclosed tail holdings are excluded."
+                    },
+                    matchedIndexKey = matchedSpec?.indexKey,
+                    matchedIndexLabelZh = matchedSpec?.labelZh,
+                    matchedIndexLabelEn = matchedSpec?.labelEn,
+                    isFullIndexEquivalence = matchedSpec != null,
                 )
                 pairs += pair
                 matrix.getOrPut(fundA.fundCode) { linkedMapOf() }[fundB.fundCode] = overlapBps

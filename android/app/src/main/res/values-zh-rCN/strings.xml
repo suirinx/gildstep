@@ -103,7 +103,7 @@
     <string name="chart_empty">记录多日交易后将自动绘制资产走势曲线。</string>
 
     <!-- 白话同步状态徽章（零工程术语） -->
-    <string name="sync_badge_offline">本机离线</string>
+    <string name="sync_badge_offline">仅本机账本</string>
     <string name="sync_badge_syncing">同步中</string>
     <string name="sync_badge_synced">已同步</string>
     <string name="sync_badge_pending">待同步 %1$d 项</string>

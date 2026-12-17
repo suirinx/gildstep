@@ -28,6 +28,7 @@ object PortfolioCompositionEngine {
         val totalValuedBaseMinor: Long,
         val productCount: Int,
         val unvaluedHoldingCount: Int,
+        /** Value-weighted valuation coverage bps (falls back to count ratio only if unvalued holdings have zero cost basis). */
         val valuationCoverageBps: Int,
         val largestSingleName: String?,
         val largestSingleWeightBps: Int,
@@ -39,6 +40,10 @@ object PortfolioCompositionEngine {
         val byRegion: List<CompositionSlice>,
         val byCurrency: List<CompositionSlice>,
         val byLookthrough: List<CompositionSlice>,
+        /** Round 6 Addendum #2: Unified passive index exposure groups (e.g. 513100 + QQQ + 270042 -> NASDAQ_100). */
+        val unifiedIndexExposures: List<UnifiedIndexExposureItem> = emptyList(),
+        /** Round 6 Batch 6: Value-weighted disclosure coverage across all holdings (passive full-index counts at tracking ratio). */
+        val disclosureCoverageBps: Int = 10_000,
     )
 
     fun compute(
@@ -48,12 +53,15 @@ object PortfolioCompositionEngine {
     ): PortfolioCompositionSnapshot {
         val activeHoldings = summary.holdings.filter { it.quantityScaled > 0L }
         val valuedHoldings = activeHoldings.filter { (it.marketValueBaseMinor ?: 0L) > 0L }
-        val unvaluedCount = activeHoldings.size - valuedHoldings.size
+        val unvaluedHoldings = activeHoldings.filter { (it.marketValueBaseMinor ?: 0L) <= 0L }
+        val unvaluedCount = unvaluedHoldings.size
         val totalValued = valuedHoldings.sumOf { it.marketValueBaseMinor ?: 0L }
-        val coverageBps = if (activeHoldings.isEmpty()) {
-            0
-        } else {
-            ((valuedHoldings.size.toDouble() / activeHoldings.size.toDouble()) * 10_000.0).roundToInt()
+        val unvaluedCostFallback = unvaluedHoldings.sumOf { (it.costBasisBaseMinor ?: 0L).coerceAtLeast(0L) }
+        val coverageBps = when {
+            activeHoldings.isEmpty() -> 0
+            unvaluedCount == 0 -> 10_000
+            totalValued + unvaluedCostFallback > 0L -> weightBps(totalValued, totalValued + unvaluedCostFallback)
+            else -> ((valuedHoldings.size.toDouble() / activeHoldings.size.toDouble()) * 10_000.0).roundToInt()
         }
 
         val sortedByValue = valuedHoldings.sortedByDescending { it.marketValueBaseMinor ?: 0L }
@@ -101,7 +109,7 @@ object PortfolioCompositionEngine {
             },
         )
 
-        val byLookthrough = buildLookthroughSlices(
+        val lookthroughResult = buildLookthroughAndIndexExposures(
             valuedHoldings = valuedHoldings,
             disclosures = disclosures,
             totalValued = totalValued,
@@ -123,7 +131,9 @@ object PortfolioCompositionEngine {
             byHolding = byHolding,
             byRegion = byRegion,
             byCurrency = byCurrency,
-            byLookthrough = byLookthrough,
+            byLookthrough = lookthroughResult.slices,
+            unifiedIndexExposures = lookthroughResult.unifiedIndices,
+            disclosureCoverageBps = lookthroughResult.disclosureCoverageBps,
         )
     }
 
@@ -264,72 +274,169 @@ object PortfolioCompositionEngine {
         )
     }
 
-    private fun buildLookthroughSlices(
+    private data class LookthroughBuildResult(
+        val slices: List<CompositionSlice>,
+        val unifiedIndices: List<UnifiedIndexExposureItem>,
+        val disclosureCoverageBps: Int,
+    )
+
+    private fun buildLookthroughAndIndexExposures(
         valuedHoldings: List<ComputedHolding>,
         disclosures: List<FundTopHoldingsDisclosure>,
         totalValued: Long,
         isZh: Boolean,
-    ): List<CompositionSlice> {
-        if (valuedHoldings.isEmpty() || totalValued <= 0L) return emptyList()
+    ): LookthroughBuildResult {
+        if (valuedHoldings.isEmpty() || totalValued <= 0L) {
+            return LookthroughBuildResult(emptyList(), emptyList(), 0)
+        }
         val discByCode = disclosures.associateBy {
             FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.fundCode, "CN_OTC_FUND")
         }
         data class Acc(var value: Long, var count: Int, val labelZh: String, val labelEn: String)
+        data class IndexGroupAcc(
+            val spec: PassiveIndexSpec,
+            var totalMinor: Long = 0L,
+            var effectiveMinor: Long = 0L,
+            val symbols: LinkedHashSet<String> = linkedSetOf(),
+            val names: LinkedHashSet<String> = linkedSetOf(),
+        )
+
         val exposed = linkedMapOf<String, Acc>()
+        val indexGroups = linkedMapOf<String, IndexGroupAcc>()
+        var coveredValueMinor = 0L
+
+        fun addBucket(key: String, value: Long, labelZh: String, labelEn: String) {
+            if (value <= 0L) return
+            val prev = exposed[key]
+            if (prev == null) {
+                exposed[key] = Acc(value, 1, labelZh, labelEn)
+            } else {
+                prev.value += value
+                prev.count += 1
+            }
+        }
 
         for (h in valuedHoldings) {
             val mv = h.marketValueBaseMinor ?: 0L
             if (mv <= 0L) continue
-            val normCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, "CN_OTC_FUND")
-            val disc = discByCode[normCode]
+            val normCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)
+            val normFundCode = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, "CN_OTC_FUND")
+            val disc = discByCode[normFundCode] ?: discByCode[normCode]
+
+            // Round 6 Addendum #2: Check canonical passive index equivalence first!
+            val preSpec = IndexEquivalenceResolver.resolve(h.symbol, h.name)
+            val targetEtfRatio = if (preSpec != null && disc != null) {
+                IndexEquivalenceResolver.extractDisclosedTargetEtfRatioBps(preSpec.indexKey, disc.holdingsOrPositions())
+            } else null
+            val passiveSpec = IndexEquivalenceResolver.resolve(h.symbol, h.name, targetEtfRatio)
+
+            if (passiveSpec != null) {
+                val effVal = (mv.toDouble() * passiveSpec.trackingRatioBps.toDouble() / 10_000.0).toLong().coerceIn(0L, mv)
+                val grp = indexGroups.getOrPut(passiveSpec.indexKey) { IndexGroupAcc(passiveSpec) }
+                grp.totalMinor += mv
+                grp.effectiveMinor += effVal
+                grp.symbols.add(normCode.ifEmpty { h.symbol })
+                grp.names.add(displayHoldingName(h))
+            }
+
+            val isFundLike = h.market == "CN_OTC_FUND" || h.market == "CN_ETF" ||
+                h.assetClass.lowercase() in setOf("fund", "mutual_fund", "etf")
+
             if (disc != null && disc.positions.isNotEmpty()) {
                 var allocated = 0L
+                val totalDiscBps = disc.positions.filter { it.weightBps > 0 && it.changeTag != HoldingChangeTag.EXITED }
+                    .sumOf { it.weightBps.toLong() }
+                val denom = maxOf(10_000L, totalDiscBps)
                 for (pos in disc.positions) {
+                    if (pos.weightBps <= 0 || pos.changeTag == HoldingChangeTag.EXITED) continue
                     val key = FundLookthroughAndOverlapEngine.normalizeSymbolKey(pos.symbol, pos.market)
-                    val part = (mv.toDouble() * pos.weightBps.toDouble() / 10_000.0).toLong().coerceAtLeast(0L)
+                    val part = (mv.toDouble() * pos.weightBps.toDouble() / denom.toDouble()).toLong().coerceAtLeast(0L)
+                        .coerceAtMost((mv - allocated).coerceAtLeast(0L))
                     if (part <= 0L) continue
                     allocated += part
                     val nameEn = if (UsStockNamePolicy.isUsMarket(pos.market)) {
                         UsStockNamePolicy.resolveCanonicalUsName(pos.symbol, rawName = pos.nameEn)
                     } else {
-                        pos.nameEn
+                        pos.nameEn.ifBlank { pos.name }
                     }
                     val nameZh = pos.displayName(isZh = true)
-                    val prev = exposed[key]
-                    if (prev == null) {
-                        exposed[key] = Acc(part, 1, "$nameZh (${pos.symbol})", "$nameEn (${pos.symbol})")
-                    } else {
-                        prev.value += part
-                        prev.count += 1
-                    }
+                    addBucket(key, part, "$nameZh (${pos.symbol})", "$nameEn (${pos.symbol})")
                 }
-                val undis = (mv - allocated).coerceAtLeast(0L)
-                if (undis > 0L) {
-                    val prev = exposed["__undisclosed__"]
-                    if (prev == null) {
-                        exposed["__undisclosed__"] = Acc(undis, 1, "基金其余未披露成分", "Undisclosed Fund Remainder")
-                    } else {
-                        prev.value += undis
-                        prev.count += 1
+                val rem = (mv - allocated).coerceAtLeast(0L)
+                if (passiveSpec != null) {
+                    // Full passive index penetration: remaining tracked index weight is known passive index tail, NOT opaque "未披露"!
+                    val targetIndexVal = (mv.toDouble() * passiveSpec.trackingRatioBps.toDouble() / 10_000.0).toLong().coerceIn(0L, mv)
+                    val indexTail = (targetIndexVal - allocated).coerceAtLeast(0L).coerceAtMost(rem)
+                    if (indexTail > 0L) {
+                        addBucket(
+                            key = "__index_tail_${passiveSpec.indexKey}__",
+                            value = indexTail,
+                            labelZh = "${passiveSpec.labelZh}其余成分股（完整指数穿透 · 非仅 Top 10）",
+                            labelEn = "${passiveSpec.labelEn} Remaining Constituents (Full Index)",
+                        )
                     }
-                }
-            } else {
-                val key = FundLookthroughAndOverlapEngine.normalizeSymbolKey(h.symbol, h.market)
-                val label = displayHoldingName(h)
-                val prev = exposed[key]
-                if (prev == null) {
-                    exposed[key] = Acc(mv, 1, "$label (${h.symbol})", "$label (${h.symbol})")
+                    val cashBuffer = (rem - indexTail).coerceAtLeast(0L)
+                    if (cashBuffer > 0L) {
+                        addBucket(
+                            key = "__cash_buffer__",
+                            value = cashBuffer,
+                            labelZh = "联接基金现金及流动性缓冲",
+                            labelEn = "Feeder Cash & Liquidity Buffer",
+                        )
+                    }
+                    coveredValueMinor += allocated + indexTail + cashBuffer
                 } else {
-                    prev.value += mv
-                    prev.count += 1
+                    // Active fund / non-index fund: strictly separate disclosed holdings vs explicit "未披露部分"!
+                    coveredValueMinor += allocated
+                    if (rem > 0L) {
+                        addBucket(
+                            key = "__undisclosed__",
+                            value = rem,
+                            labelZh = "未披露部分",
+                            labelEn = "Undisclosed Holdings",
+                        )
+                    }
                 }
+            } else if (passiveSpec != null) {
+                // Passive index ETF/feeder with no local Top-10 table yet -> still recognized as full passive index exposure!
+                val targetIndexVal = (mv.toDouble() * passiveSpec.trackingRatioBps.toDouble() / 10_000.0).toLong().coerceIn(0L, mv)
+                addBucket(
+                    key = "__index_tail_${passiveSpec.indexKey}__",
+                    value = targetIndexVal,
+                    labelZh = "${passiveSpec.labelZh}其余成分股（完整指数穿透 · 非仅 Top 10）",
+                    labelEn = "${passiveSpec.labelEn} Remaining Constituents (Full Index)",
+                )
+                val cashBuffer = (mv - targetIndexVal).coerceAtLeast(0L)
+                if (cashBuffer > 0L) {
+                    addBucket(
+                        key = "__cash_buffer__",
+                        value = cashBuffer,
+                        labelZh = "联接基金现金及流动性缓冲",
+                        labelEn = "Feeder Cash & Liquidity Buffer",
+                    )
+                }
+                coveredValueMinor += mv
+            } else if (isFundLike) {
+                // Active fund without disclosure -> explicitly mark as undisclosed rather than faking 100% transparency!
+                addBucket(
+                    key = "__undisclosed__",
+                    value = mv,
+                    labelZh = "未披露部分",
+                    labelEn = "Undisclosed Holdings",
+                )
+            } else {
+                val key = normCode.ifEmpty { h.symbol }
+                val label = displayHoldingName(h)
+                addBucket(key, mv, "$label (${h.symbol})", "$label (${h.symbol})")
+                coveredValueMinor += mv
             }
         }
 
-        val sorted = exposed.entries
-            .filter { it.key != "__undisclosed__" }
+        val specialKeys = setOf("__undisclosed__", "__cash_buffer__")
+        val regularEntries = exposed.entries
+            .filter { it.key !in specialKeys }
             .sortedByDescending { it.value.value }
-        val top = sorted.take(8).map { (k, acc) ->
+        val topRegular = regularEntries.take(8).map { (k, acc) ->
             CompositionSlice(
                 key = k,
                 labelZh = acc.labelZh,
@@ -339,20 +446,67 @@ object PortfolioCompositionEngine {
                 itemCount = acc.count,
             )
         }
-        val otherVal = sorted.drop(8).sumOf { it.value.value } + (exposed["__undisclosed__"]?.value ?: 0L)
-        return if (otherVal > 0L) {
-            top + CompositionSlice(
-                key = "__other_exposure__",
-                labelZh = "其余穿透与未披露",
-                labelEn = "Other & Undisclosed",
-                valueBaseMinor = otherVal,
-                weightBps = weightBps(otherVal, totalValued),
-                itemCount = (sorted.size - 8).coerceAtLeast(0) + (exposed["__undisclosed__"]?.count ?: 0),
+        val extraRegular = regularEntries.drop(8)
+        val resultSlices = mutableListOf<CompositionSlice>()
+        resultSlices.addAll(topRegular)
+        if (extraRegular.isNotEmpty()) {
+            val extraVal = extraRegular.sumOf { it.value.value }
+            resultSlices += CompositionSlice(
+                key = "__other_disclosed__",
+                labelZh = "其余 ${extraRegular.size} 项已穿透标的",
+                labelEn = "${extraRegular.size} Other Penetrated Holdings",
+                valueBaseMinor = extraVal,
+                weightBps = weightBps(extraVal, totalValued),
+                itemCount = extraRegular.size,
             )
-        } else {
-            top
         }
+        exposed["__cash_buffer__"]?.let { cashAcc ->
+            resultSlices += CompositionSlice(
+                key = "__cash_buffer__",
+                labelZh = cashAcc.labelZh,
+                labelEn = cashAcc.labelEn,
+                valueBaseMinor = cashAcc.value,
+                weightBps = weightBps(cashAcc.value, totalValued),
+                itemCount = cashAcc.count,
+            )
+        }
+        exposed["__undisclosed__"]?.let { undisAcc ->
+            val pctStr = "%.1f%%".format(weightBps(undisAcc.value, totalValued) / 100.0)
+            resultSlices += CompositionSlice(
+                key = "__undisclosed__",
+                labelZh = "未披露部分 $pctStr",
+                labelEn = "Undisclosed $pctStr",
+                valueBaseMinor = undisAcc.value,
+                weightBps = weightBps(undisAcc.value, totalValued),
+                itemCount = undisAcc.count,
+            )
+        }
+
+        val unifiedIndices = indexGroups.values
+            .map { grp ->
+                UnifiedIndexExposureItem(
+                    indexKey = grp.spec.indexKey,
+                    benchmarkSymbol = grp.spec.benchmarkSymbol,
+                    labelZh = grp.spec.labelZh,
+                    labelEn = grp.spec.labelEn,
+                    totalMarketValueBaseMinor = grp.totalMinor,
+                    effectiveIndexValueBaseMinor = grp.effectiveMinor,
+                    portfolioWeightBps = weightBps(grp.totalMinor, totalValued),
+                    effectiveIndexExposureBps = weightBps(grp.effectiveMinor, totalValued),
+                    holdingSymbols = grp.symbols.toList(),
+                    holdingNames = grp.names.toList(),
+                )
+            }
+            .sortedByDescending { it.totalMarketValueBaseMinor }
+
+        return LookthroughBuildResult(
+            slices = resultSlices,
+            unifiedIndices = unifiedIndices,
+            disclosureCoverageBps = weightBps(coveredValueMinor.coerceAtMost(totalValued), totalValued),
+        )
     }
+
+    private fun FundTopHoldingsDisclosure.holdingsOrPositions(): List<DisclosedStockPosition> = positions
 
     private fun weightBps(part: Long, total: Long): Int {
         if (total <= 0L || part <= 0L) return 0

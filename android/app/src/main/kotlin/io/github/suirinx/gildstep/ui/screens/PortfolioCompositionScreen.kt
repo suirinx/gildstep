@@ -245,6 +245,58 @@ fun PortfolioCompositionScreen(
                     CompositionDimension.LOOKTHROUGH -> snapshot.byLookthrough
                 }
 
+                // Round 6 Addendum #2: Unified Passive Index Exposure Summary when viewing Look-Through
+                if (activeDimension == CompositionDimension.LOOKTHROUGH && snapshot.unifiedIndexExposures.isNotEmpty()) {
+                    item {
+                        SectionCard(
+                            title = if (isZh) "同跟踪指数等价合并（完整指数穿透）" else "Unified Passive Index Exposures (Full Look-Through)",
+                            subtitle = if (isZh) {
+                                "相同被动跟踪指数的场内 ETF 与场外联接自动合并为完整指数敞口，不局限于季报前十重仓。"
+                            } else {
+                                "Passive ETFs and feeders tracking the same index are unified into full index exposure beyond Top-10 filings."
+                            },
+                            borderColor = colors.accentBorder,
+                        ) {
+                            snapshot.unifiedIndexExposures.forEachIndexed { idx, grp ->
+                                if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isZh) "${grp.labelZh}（完整指数等价）" else "${grp.labelEn} (Full Match)",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.inkPrimary,
+                                        )
+                                        Text(
+                                            text = grp.holdingSymbols.joinToString(" + "),
+                                            style = GildstepType.tabularLabel,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = "${"%.1f".format(grp.effectiveIndexExposureBps / 100.0)}%",
+                                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
+                                            color = colors.accent,
+                                        )
+                                        MaskedAmountText(
+                                            amountMinor = grp.effectiveIndexValueBaseMinor,
+                                            currency = snapshot.baseCurrency,
+                                            privacyMasked = privacyMasked,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                            animated = false,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Pure Compose Canvas Donut Chart + Weighted Breakdown Table
                 item {
                     SectionCard(

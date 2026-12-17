@@ -381,7 +381,7 @@ class Round5Batch1TruthfulnessTest {
                     synchronized(probedCodes) { probedCodes += code }
                     requestCounter.incrementAndGet()
                     return when (code) {
-                        "019304" -> MockResponse().setBody("""{"Data":{"LSJZList":[{"FSRQ":"2026-12-16","DWJZ":"1.3100","SGZT":"开放申购"}]}}""")
+                        "017641" -> MockResponse().setBody("""{"Data":{"LSJZList":[{"FSRQ":"2026-12-16","DWJZ":"1.3100","SGZT":"开放申购"}]}}""")
                         "016532" -> MockResponse().setBody("""{"Data":{"LSJZList":[{"FSRQ":"2026-12-16","DWJZ":"1.8520","SGZT":"限制大额申购"}]}}""")
                         "160719" -> MockResponse().setBody("""{"Data":{"LSJZList":[{"FSRQ":"2026-12-16","DWJZ":"1.1200","SGZT":"限大额（单日限额3000元）"}]}}""")
                         else -> MockResponse().setResponseCode(503)
@@ -405,7 +405,7 @@ class Round5Batch1TruthfulnessTest {
         assertTrue("Full 52-fund catalog must be probed (not capped at 12!)", probedCodes.size == 52)
 
         // OPEN without explicit limit MUST NEVER claim "不限购" / "Unlimited"
-        val openFund = items.first { it.fundCode == "019304" }
+        val openFund = items.first { it.fundCode == "017641" }
         assertTrue(openFund.isLive)
         assertEquals(QdiiQuotaStatus.OPEN, openFund.status)
         assertFalse(openFund.limitVerified)

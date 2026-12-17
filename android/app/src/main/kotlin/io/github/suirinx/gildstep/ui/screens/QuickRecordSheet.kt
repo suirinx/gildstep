@@ -102,7 +102,6 @@ fun QuickRecordSheet(
     val isCalibrateMode = state.eventType == "CALIBRATE_SHARES"
     val isOpeningMode = state.eventType == "OPENING_POSITION"
     val isOtcFundTrade = state.market.equals("CN_OTC_FUND", ignoreCase = true) && state.eventType in setOf("BUY", "SELL")
-    var showFundDiscovery by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -375,37 +374,82 @@ fun QuickRecordSheet(
                     )
 
                     if (state.assetName.isNotBlank() || state.referencePriceHint != null || state.isFetchingReferencePrice) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        Spacer(modifier = Modifier.height(6.dp))
+                        // Round 6 Batch 3: Clean 3-row vertical stack — ZERO 1-char vertical squeeze, ZERO raw enum leak!
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
-                            if (state.assetName.isNotBlank()) {
-                                StatusPill(
-                                    text = "${state.assetName} · ${state.market} · ${state.currency}",
-                                    color = colors.accent,
-                                    backgroundColor = colors.accentSoft,
-                                )
-                            }
-                            if (state.isFetchingReferencePrice && state.referencePriceHint == null) {
-                                Text(
-                                    text = if (isZh) "正在获取实时参考价..." else "Fetching live price...",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.inkMuted,
-                                )
-                            } else {
-                                state.referencePriceHint?.let { ref ->
-                                    val srcLabel = formatQuoteSourceLabel(state.referencePriceSourceTag, isZh)
-                                    val refText = if (srcLabel != null) {
-                                        if (isZh) "参考价 $ref · $srcLabel" else "Ref $ref · $srcLabel"
-                                    } else {
-                                        if (isZh) "参考价 $ref" else "Ref $ref"
-                                    }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                // Row 1: Full instrument name (natural wrap up to 2 lines)
+                                if (state.assetName.isNotBlank()) {
                                     Text(
-                                        text = refText,
-                                        style = GildstepType.tabularLabel,
+                                        text = state.assetName,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                // Row 2: Code · Localized Market · Currency
+                                val mktLabel = io.github.suirinx.gildstep.ui.localizedMarketLabel(state.market, isZh)
+                                val curLabel = when {
+                                    isZh && state.currency == "CNY" -> "人民币"
+                                    isZh && state.currency == "USD" -> "美元"
+                                    isZh && state.currency == "HKD" -> "港币"
+                                    else -> state.currency
+                                }
+                                Text(
+                                    text = listOfNotNull(
+                                        state.symbol.trim().takeIf { it.isNotEmpty() },
+                                        mktLabel,
+                                        curLabel,
+                                    ).joinToString(" · "),
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkSecondary,
+                                )
+                                // Row 3: Reference NAV / Price + Source & Date (strictly distinct from execution price)
+                                if (state.isFetchingReferencePrice && state.referencePriceHint == null) {
+                                    Text(
+                                        text = if (isZh) "正在获取参考净值/参考价..." else "Fetching reference price...",
+                                        style = MaterialTheme.typography.labelSmall,
                                         color = colors.inkMuted,
                                     )
+                                } else {
+                                    state.referencePriceHint?.let { ref ->
+                                        val isFund = state.market.equals("CN_OTC_FUND", ignoreCase = true)
+                                        val priceLabel = if (isFund) {
+                                            if (isZh) "参考净值" else "Ref NAV"
+                                        } else {
+                                            if (isZh) "参考价" else "Ref Price"
+                                        }
+                                        val srcLabel = formatQuoteSourceLabel(state.referencePriceSourceTag, isZh)
+                                        val datePart = state.referencePriceDate?.takeIf { it.isNotBlank() }
+                                            ?: if (isZh) "日期待确认" else "Date pending"
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "$priceLabel $ref",
+                                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.accent,
+                                            )
+                                            Text(
+                                                text = listOfNotNull(datePart, srcLabel).joinToString(" · "),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -440,7 +484,7 @@ fun QuickRecordSheet(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = "${res.market} · ${res.currency}" + if (res.isLocalHolding) {
+                                                text = "${io.github.suirinx.gildstep.ui.localizedMarketLabel(res.market, isZh)} · ${res.currency}" + if (res.isLocalHolding) {
                                                     if (isZh) " · 已持有" else " · Held"
                                                 } else "",
                                                 style = GildstepType.tabularLabel,
@@ -456,81 +500,6 @@ fun QuickRecordSheet(
                                             color = colors.accent,
                                             backgroundColor = colors.accentSoft,
                                         )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // C09: "按方向/按公司找基金" quick collapsible helper
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showFundDiscovery = !showFundDiscovery }
-                            .padding(top = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = if (isZh) "按方向或按持仓公司找基金" else "Discover Funds by Theme or Company",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = colors.accent,
-                        )
-                        Icon(
-                            imageVector = if (showFundDiscovery) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                            contentDescription = null,
-                            tint = colors.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                    AnimatedVisibility(visible = showFundDiscovery) {
-                        Column(
-                            modifier = Modifier.padding(top = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            SegmentedPillBar(
-                                items = SymbolSearchService.SUPPORTED_FUND_THEMES,
-                                selectedItem = state.activeFundDiscoveryTheme ?: "",
-                                onSelect = { viewModel.discoverFundsByTheme(it) },
-                                labelProvider = { themeLabel(it, isZh) },
-                            )
-                            OutlinedTextField(
-                                value = state.fundCompanyQuery,
-                                onValueChange = { viewModel.discoverFundsByCompany(it) },
-                                label = { Text(if (isZh) "输入公司名/代码找含该股的基金（如 NVIDIA / NVDA / 茅台）" else "Find funds holding a company (e.g. NVDA, AAPL)") },
-                                singleLine = true,
-                                colors = gildstepFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            if (state.fundDiscoveryResults.isNotEmpty()) {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = colors.elevated,
-                                    border = BorderStroke(1.dp, colors.border),
-                                ) {
-                                    Column {
-                                        state.fundDiscoveryResults.take(5).forEachIndexed { i, fund ->
-                                            if (i > 0) HorizontalDivider(color = colors.border)
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clickable {
-                                                        viewModel.selectSearchResult(fund)
-                                                        showFundDiscovery = false
-                                                    }
-                                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically,
-                                            ) {
-                                                Text(
-                                                    text = "${fund.displayName(isZh)} (${fund.symbol})",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = colors.inkPrimary,
-                                                    modifier = Modifier.weight(1f),
-                                                )
-                                                Text(fund.currency, style = GildstepType.tabularLabel, color = colors.accent)
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -657,7 +626,7 @@ fun QuickRecordSheet(
                 Spacer(modifier = Modifier.height(8.dp))
                 OutlinedTextField(
                     value = state.businessDate,
-                    onValueChange = { d -> viewModel.updateField { it.copy(businessDate = d) } },
+                    onValueChange = { d -> viewModel.onBusinessDateChanged(d) },
                     label = { Text(stringResource(R.string.field_date)) },
                     singleLine = true,
                     colors = gildstepFieldColors(),

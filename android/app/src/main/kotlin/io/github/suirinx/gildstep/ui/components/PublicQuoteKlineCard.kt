@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -95,22 +96,27 @@ fun PublicQuoteKlineCard(
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
-    val effectiveMarket = snapshot?.market ?: market
-    val effectiveCurrency = snapshot?.currency ?: currency
+    // Round 6 H-03 (R6-19): Strictly match snapshot to active symbol so stale prices never carry over!
+    val matchedSnapshot = snapshot?.takeIf { it.symbol.equals(symbol, ignoreCase = true) }
+    val effectiveMarket = matchedSnapshot?.market ?: market
+    val effectiveCurrency = matchedSnapshot?.currency ?: currency
     val isOtcFund = effectiveMarket.equals("CN_OTC_FUND", ignoreCase = true)
 
     var chartStyle by rememberSaveable(symbol, isOtcFund) {
         mutableStateOf(if (isOtcFund) PublicChartStyle.LINE else PublicChartStyle.CANDLES)
     }
-    var selectedBarIndex by remember(snapshot?.symbol, snapshot?.interval, snapshot?.bars?.size) {
+    // Round 6 Batch 3: Independent clickable MA5 & MA20 toggles (both can be OFF, persisted across config changes!)
+    var showMa5 by rememberSaveable { mutableStateOf(true) }
+    var showMa20 by rememberSaveable { mutableStateOf(true) }
+    var selectedBarIndex by remember(matchedSnapshot?.symbol, matchedSnapshot?.interval, matchedSnapshot?.bars?.size) {
         mutableStateOf<Int?>(null)
     }
 
-    LaunchedEffect(snapshot?.symbol, snapshot?.interval) {
+    LaunchedEffect(matchedSnapshot?.symbol, matchedSnapshot?.interval) {
         selectedBarIndex = null
     }
 
-    val effectiveName = (snapshot?.displayName?.takeIf { it.isNotBlank() }
+    val effectiveName = (matchedSnapshot?.displayName?.takeIf { it.isNotBlank() }
         ?: displayName.takeIf { it.isNotBlank() }
         ?: symbol)
 
@@ -137,15 +143,15 @@ fun PublicQuoteKlineCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
-                        text = "$symbol · $effectiveMarket · $effectiveCurrency",
+                        text = "$symbol · ${io.github.suirinx.gildstep.ui.localizedMarketLabel(effectiveMarket, isZh)} · $effectiveCurrency",
                         style = GildstepType.tabularLabel,
                         color = colors.inkMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                val badgeText = snapshot?.sourceBadge(isZh) ?: if (isZh) "公网免费源" else "Public Feed"
-                val isOfficial = snapshot?.isOfficialBroker == true
+                val badgeText = matchedSnapshot?.sourceBadge(isZh) ?: if (isZh) "公网免费源" else "Public Feed"
+                val isOfficial = matchedSnapshot?.isOfficialBroker == true
                 StatusPill(
                     text = badgeText,
                     color = if (isOfficial) colors.sageAccent else colors.accent,
@@ -159,7 +165,7 @@ fun PublicQuoteKlineCard(
                 if (onQuickRecord != null) {
                     OutlinedButton(
                         onClick = {
-                            val livePriceText = snapshot?.lastPriceScaled
+                            val livePriceText = matchedSnapshot?.lastPriceScaled
                                 ?.takeIf { it > 0L }
                                 ?.let { MoneyMath.formatDisplayPrice(it) }
                             onQuickRecord(symbol, effectiveName, effectiveMarket, effectiveCurrency, livePriceText)
@@ -208,22 +214,22 @@ fun PublicQuoteKlineCard(
 
         // Hero Price + Daily Change Badge
         Spacer(modifier = Modifier.height(10.dp))
-        if (snapshot != null && snapshot.lastPriceScaled > 0L) {
+        if (matchedSnapshot != null && matchedSnapshot.lastPriceScaled > 0L) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom,
             ) {
                 Text(
-                    text = formatPublicChartHeroPrice(snapshot.lastPriceScaled, effectiveCurrency, effectiveMarket),
+                    text = formatPublicChartHeroPrice(matchedSnapshot.lastPriceScaled, effectiveCurrency, effectiveMarket),
                     style = GildstepType.heroAmount.copy(fontWeight = FontWeight.Bold),
                     color = colors.inkPrimary,
                     maxLines = 1,
                 )
-                PnlBadge(bps = snapshot.changeBps)
+                PnlBadge(bps = matchedSnapshot.changeBps)
             }
 
-            // 2×3 Compact Key Metrics Grid
+            // Round 6 Batch 3: Clean 2-row 4-cell OHLC grid + dedicated full-width Range & Volume row (ZERO truncation!)
             Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -231,17 +237,12 @@ fun PublicQuoteKlineCard(
             ) {
                 CompactMetricCell(
                     label = if (isZh) "今开" else "Open",
-                    value = formatOptionalPrice(snapshot.openScaled, effectiveMarket),
+                    value = formatOptionalPrice(matchedSnapshot.openScaled, effectiveMarket),
                     modifier = Modifier.weight(1f),
                 )
                 CompactMetricCell(
                     label = if (isZh) "最高" else "High",
-                    value = formatOptionalPrice(snapshot.highScaled, effectiveMarket),
-                    modifier = Modifier.weight(1f),
-                )
-                CompactMetricCell(
-                    label = if (isZh) "最低" else "Low",
-                    value = formatOptionalPrice(snapshot.lowScaled, effectiveMarket),
+                    value = formatOptionalPrice(matchedSnapshot.highScaled, effectiveMarket),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -252,29 +253,40 @@ fun PublicQuoteKlineCard(
             ) {
                 CompactMetricCell(
                     label = if (isZh) "昨收" else "Prev Close",
-                    value = formatOptionalPrice(snapshot.prevCloseScaled, effectiveMarket),
+                    value = formatOptionalPrice(matchedSnapshot.prevCloseScaled, effectiveMarket),
                     modifier = Modifier.weight(1f),
+                )
+                CompactMetricCell(
+                    label = if (isZh) "最低" else "Low",
+                    value = formatOptionalPrice(matchedSnapshot.lowScaled, effectiveMarket),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                val range52 = if (matchedSnapshot.week52LowScaled != null && matchedSnapshot.week52HighScaled != null) {
+                    "${formatChartAxisPrice(matchedSnapshot.week52LowScaled, effectiveMarket)} ~ ${formatChartAxisPrice(matchedSnapshot.week52HighScaled, effectiveMarket)}"
+                } else {
+                    "—"
+                }
+                CompactMetricCell(
+                    label = if (isZh) "区间高低" else "Period Range",
+                    value = range52,
+                    modifier = Modifier.weight(1.4f),
                 )
                 CompactMetricCell(
                     label = if (isZh) "成交量" else "Volume",
-                    value = formatCompactVolume(snapshot.volume, isZh),
-                    modifier = Modifier.weight(1f),
-                )
-                val range52 = if (snapshot.week52LowScaled != null && snapshot.week52HighScaled != null) {
-                    "${formatChartAxisPrice(snapshot.week52LowScaled, effectiveMarket)}–${formatChartAxisPrice(snapshot.week52HighScaled, effectiveMarket)}"
-                } else {
-                    "--"
-                }
-                CompactMetricCell(
-                    label = if (isZh) "区间高低" else "Range",
-                    value = range52,
+                    value = formatCompactVolume(matchedSnapshot.volume, isZh),
                     modifier = Modifier.weight(1f),
                 )
             }
         } else if (!isLoading) {
             Text(
                 text = errorMessage ?: if (isZh) {
-                    "暂无实时行情或 K 线数据，请检查网络后点击右上角刷新重试。"
+                    "暂未获取实时行情或 K 线数据，请检查网络后点击刷新重试。"
                 } else {
                     "No live quote or K-line data available yet. Check network and tap refresh."
                 },
@@ -283,7 +295,7 @@ fun PublicQuoteKlineCard(
             )
         }
 
-        // Timeframe Selector + Chart Style Toggle
+        // Timeframe Selector + Chart Style Toggle + Independent Clickable MA5 / MA20 Pills
         Spacer(modifier = Modifier.height(12.dp))
         val availableIntervals = if (isOtcFund) {
             listOf(PublicChartInterval.D1, PublicChartInterval.W1, PublicChartInterval.MO1)
@@ -301,7 +313,7 @@ fun PublicQuoteKlineCard(
             Spacer(modifier = Modifier.height(8.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SegmentedPillBar(
@@ -314,20 +326,60 @@ fun PublicQuoteKlineCard(
                             PublicChartStyle.LINE -> if (isZh) "走势" else "Line"
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    fillMaxWidth = false,
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("MA5", style = GildstepType.tabularLabel, color = colors.accent)
-                    Text("MA20", style = GildstepType.tabularLabel, color = colors.sageAccent)
+                Spacer(modifier = Modifier.weight(1f))
+                // Independent clickable MA5 / MA20 toggle pills!
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showMa5) colors.accentSoft else colors.elevated,
+                    border = BorderStroke(1.dp, if (showMa5) colors.accentBorder else colors.border),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .testTag("toggle_kline_ma5")
+                        .clickable { showMa5 = !showMa5 },
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(
+                            text = if (showMa5) "✓ MA5" else "MA5",
+                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (showMa5) colors.accent else colors.inkMuted,
+                        )
+                    }
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (showMa20) colors.statusOkSoft else colors.elevated,
+                    border = BorderStroke(1.dp, if (showMa20) colors.sageAccent.copy(alpha = 0.55f) else colors.border),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .testTag("toggle_kline_ma20")
+                        .clickable { showMa20 = !showMa20 },
+                ) {
+                    Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                        Text(
+                            text = if (showMa20) "✓ MA20" else "MA20",
+                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (showMa20) colors.sageAccent else colors.inkMuted,
+                        )
+                    }
                 }
             }
         }
 
-        // Interactive K-Line / Line Chart Canvas + Crosshair Readout
-        val bars = snapshot?.bars.orEmpty()
+        // Interactive K-Line / Line Chart Canvas + Clean 2-Row OHLC + MA5/MA20 Crosshair Readout
+        val bars = matchedSnapshot?.bars.orEmpty()
         if (bars.size >= 2) {
-            val activeBar = selectedBarIndex?.let { bars.getOrNull(it) } ?: bars.last()
+            val displayBars = remember(bars) { if (bars.size > 90) bars.takeLast(90) else bars }
+            val offsetInOriginal = bars.size - displayBars.size
+            // Compute MA5 & MA20 on FULL history BEFORE slicing visible window!
+            val fullMa5 = remember(bars) { computeMovingAverage(bars, 5) }
+            val fullMa20 = remember(bars) { computeMovingAverage(bars, 20) }
+            val activeOrigIdx = (selectedBarIndex ?: bars.lastIndex).coerceIn(0, bars.lastIndex)
+            val activeBar = bars[activeOrigIdx]
+            val activeMa5 = fullMa5.getOrNull(activeOrigIdx)
+            val activeMa20 = fullMa20.getOrNull(activeOrigIdx)
+
             Spacer(modifier = Modifier.height(8.dp))
             Surface(
                 shape = RoundedCornerShape(10.dp),
@@ -335,35 +387,89 @@ fun PublicQuoteKlineCard(
                 border = BorderStroke(1.dp, colors.border),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                val readout = if (isOtcFund) {
-                    if (isZh) {
-                        "${activeBar.dateLabel} · 单位净值 ${formatChartAxisPrice(activeBar.close, effectiveMarket)}"
-                    } else {
-                        "${activeBar.dateLabel} · NAV ${formatChartAxisPrice(activeBar.close, effectiveMarket)}"
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = activeBar.dateLabel,
+                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.inkPrimary,
+                        )
+                        if (!isOtcFund && (showMa5 || showMa20)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (showMa5 && activeMa5 != null) {
+                                    Text(
+                                        text = "MA5 ${formatChartAxisPrice(activeMa5, effectiveMarket)}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.accent,
+                                    )
+                                }
+                                if (showMa20 && activeMa20 != null) {
+                                    Text(
+                                        text = "MA20 ${formatChartAxisPrice(activeMa20, effectiveMarket)}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.sageAccent,
+                                    )
+                                }
+                            }
+                        }
                     }
-                } else if (isZh) {
-                    "${activeBar.dateLabel}  开 ${formatChartAxisPrice(activeBar.open, effectiveMarket)}  高 ${formatChartAxisPrice(activeBar.high, effectiveMarket)}  低 ${formatChartAxisPrice(activeBar.low, effectiveMarket)}  收 ${formatChartAxisPrice(activeBar.close, effectiveMarket)}"
-                } else {
-                    "${activeBar.dateLabel}  O ${formatChartAxisPrice(activeBar.open, effectiveMarket)}  H ${formatChartAxisPrice(activeBar.high, effectiveMarket)}  L ${formatChartAxisPrice(activeBar.low, effectiveMarket)}  C ${formatChartAxisPrice(activeBar.close, effectiveMarket)}"
+                    if (isOtcFund) {
+                        Text(
+                            text = if (isZh) {
+                                "单位净值 ${formatChartAxisPrice(activeBar.close, effectiveMarket)}"
+                            } else {
+                                "NAV ${formatChartAxisPrice(activeBar.close, effectiveMarket)}"
+                            },
+                            style = GildstepType.tabularLabel,
+                            color = colors.inkSecondary,
+                        )
+                    } else {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "${if (isZh) "开盘" else "O"} ${formatChartAxisPrice(activeBar.open, effectiveMarket)}",
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkSecondary,
+                            )
+                            Text(
+                                text = "${if (isZh) "最高" else "H"} ${formatChartAxisPrice(activeBar.high, effectiveMarket)}",
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text(
+                                text = "${if (isZh) "收盘" else "C"} ${formatChartAxisPrice(activeBar.close, effectiveMarket)}",
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkPrimary,
+                            )
+                            Text(
+                                text = "${if (isZh) "最低" else "L"} ${formatChartAxisPrice(activeBar.low, effectiveMarket)}",
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkSecondary,
+                            )
+                        }
+                    }
                 }
-                Text(
-                    text = readout,
-                    style = GildstepType.tabularLabel,
-                    color = colors.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-            val minPrice = bars.minOf { it.low }
-            val maxPrice = bars.maxOf { it.high }
+            val minPrice = displayBars.minOf { it.low }
+            val maxPrice = displayBars.maxOf { it.high }
 
             Box(modifier = Modifier.fillMaxWidth()) {
                 InteractivePublicKlineCanvas(
                     bars = bars,
                     style = if (isOtcFund) PublicChartStyle.LINE else chartStyle,
+                    showMa5 = !isOtcFund && showMa5,
+                    showMa20 = !isOtcFund && showMa20,
                     selectedIndex = selectedBarIndex,
                     onSelectIndex = { selectedBarIndex = it },
                     modifier = Modifier
@@ -396,7 +502,7 @@ fun PublicQuoteKlineCard(
                 }
             }
 
-            // Date range footer
+            // Date range footer aligned strictly with visible `displayBars`!
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -404,7 +510,7 @@ fun PublicQuoteKlineCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = bars.first().dateLabel,
+                    text = displayBars.first().dateLabel,
                     style = GildstepType.tabularLabel,
                     color = colors.inkMuted,
                 )
@@ -414,7 +520,7 @@ fun PublicQuoteKlineCard(
                     color = colors.inkMuted,
                 )
                 Text(
-                    text = bars.last().dateLabel,
+                    text = displayBars.last().dateLabel,
                     style = GildstepType.tabularLabel,
                     color = colors.inkMuted,
                 )
@@ -427,6 +533,8 @@ fun PublicQuoteKlineCard(
 private fun InteractivePublicKlineCanvas(
     bars: List<PublicKlineBar>,
     style: PublicChartStyle,
+    showMa5: Boolean,
+    showMa20: Boolean,
     selectedIndex: Int?,
     onSelectIndex: (Int?) -> Unit,
     modifier: Modifier = Modifier,
@@ -436,8 +544,9 @@ private fun InteractivePublicKlineCanvas(
         if (bars.size > 90) bars.takeLast(90) else bars
     }
     val offsetInOriginal = bars.size - displayBars.size
-    val ma5 = remember(displayBars) { computeMovingAverage(displayBars, 5) }
-    val ma20 = remember(displayBars) { computeMovingAverage(displayBars, 20) }
+    // Round 6 Batch 3: Compute MA5 & MA20 over FULL history before slicing visible 90-bar window!
+    val ma5 = remember(bars) { computeMovingAverage(bars, 5).drop(offsetInOriginal) }
+    val ma20 = remember(bars) { computeMovingAverage(bars, 20).drop(offsetInOriginal) }
 
     Canvas(
         modifier = modifier
@@ -584,9 +693,13 @@ private fun InteractivePublicKlineCanvas(
             }
         }
 
-        // Moving average overlays (MA5 champagne, MA20 sage)
-        drawMovingAverageLine(ma5, colors.accent, ::xFor, ::yForPrice)
-        drawMovingAverageLine(ma20, colors.sageAccent, ::xFor, ::yForPrice)
+        // Moving average overlays (respect independent toggles — both can be OFF!)
+        if (showMa5) {
+            drawMovingAverageLine(ma5, colors.accent, ::xFor, ::yForPrice)
+        }
+        if (showMa20) {
+            drawMovingAverageLine(ma20, colors.sageAccent, ::xFor, ::yForPrice)
+        }
 
         // Interactive crosshair vertical indicator
         val localSelected = selectedIndex?.let { it - offsetInOriginal }

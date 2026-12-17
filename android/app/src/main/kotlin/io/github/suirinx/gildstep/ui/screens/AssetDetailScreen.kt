@@ -100,6 +100,7 @@ fun AssetDetailScreen(
     onOpenOfficialReturns: () -> Unit = {},
     onOpenCompareFunds: (String) -> Unit = {},
     onToggleQuotaWatch: (String) -> Unit = {},
+    onRefreshQuota: (String) -> Unit = {},
     onOpenSipManager: () -> Unit = {},
     onOpenCalibration: () -> Unit = {},
 ) {
@@ -176,9 +177,33 @@ fun AssetDetailScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // Core Position Summary
+            // Core Position Summary (Round 6 Batch 6: honestly label cost basis vs live market value!)
             item {
+                val hasMarketVal = holding.marketValueBaseMinor != null
                 SectionCard(borderColor = colors.accentBorder) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (hasMarketVal) {
+                                if (isZh) "当前持仓市值" else "Market Value"
+                            } else {
+                                if (isZh) "持仓成本基准（待获取市价）" else "Cost Basis (Market Price Pending)"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (hasMarketVal) colors.inkSecondary else colors.statusWarn,
+                        )
+                        if (!hasMarketVal) {
+                            StatusPill(
+                                text = if (isZh) "待更新行情" else "Price Pending",
+                                color = colors.statusWarn,
+                                backgroundColor = colors.statusWarnSoft,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
                     MaskedAmountText(
                         amountMinor = holding.marketValueBaseMinor ?: if (holding.missingFx) null else holding.costBasisBaseMinor,
                         currency = baseCurrency,
@@ -291,12 +316,14 @@ fun AssetDetailScreen(
                 quotaItem != null
             if (isFundAsset) {
                 item {
+                    val effectiveDisclosure = fundEvolution?.quarters?.firstOrNull() ?: fundDisclosure
+                    val effectivePriorDisclosure = fundEvolution?.quarters?.getOrNull(1)
                     FundDetailExtendedSections(
                         holding = holding,
                         privacyMasked = privacyMasked,
                         estimate = fundEstimate,
-                        disclosure = fundDisclosure,
-                        priorDisclosure = null,
+                        disclosure = effectiveDisclosure,
+                        priorDisclosure = effectivePriorDisclosure,
                         allDisclosures = allFundDisclosures,
                         quotaItem = quotaItem,
                         isQuotaWatched = isQuotaWatched,
@@ -307,6 +334,7 @@ fun AssetDetailScreen(
                         onOpenOfficialReturns = onOpenOfficialReturns,
                         onOpenCompareFunds = onOpenCompareFunds,
                         onToggleQuotaWatch = onToggleQuotaWatch,
+                        onRefreshQuota = onRefreshQuota,
                         onOpenSipManager = onOpenSipManager,
                         onOpenCalibration = onOpenCalibration,
                     )

@@ -64,6 +64,74 @@ object PortfolioRiskBacktestEngine {
     const val SIMULATION_DISCLAIMER_ZH = "注意：此为“按当前持仓权重回溯历史行情”的模拟结果，存在前视偏差与幸存者偏差，不代表历史真实收益。"
     const val SIMULATION_DISCLAIMER_EN = "Warning: Current-weights simulation back-projects today's allocation onto past prices (subject to lookahead & survivorship bias)."
 
+    data class DatedPortfolioValue(
+        val dateIso: String,
+        val totalValueBase: Double,
+        /** Net external cash added (+) or withdrawn (-) on this date in base currency units. */
+        val netExternalCashFlowBase: Double = 0.0,
+    )
+
+    /**
+     * Round 6 H-07 (R6-23, R6-24):
+     * Cashflow-adjusted Time-Weighted Return (TWR) risk & backtest evaluator.
+     * - Pure external deposits (`V_t == V_{t-1} + CF_t`) yield `r_t = 0.0` (0.00% fake investment gain!).
+     * - Historical dates are evaluated strictly from point-in-time historical snapshots passed in by caller.
+     */
+    fun evaluateWithCashFlows(
+        methodology: BacktestMethodology,
+        snapshots: List<DatedPortfolioValue>,
+        benchmarkSeries: List<Pair<String, Double>> = emptyList(),
+        benchmarkCode: String = "NDX",
+        benchmarkLabelZh: String = "纳斯达克 100",
+        benchmarkLabelEn: String = "Nasdaq-100",
+        riskFreeRateAnnual: Double = 0.02,
+    ): PortfolioRiskResult {
+        val sorted = snapshots
+            .filter { it.totalValueBase > 0.0 && it.dateIso.length >= 10 }
+            .sortedBy { it.dateIso }
+            .distinctBy { it.dateIso }
+
+        if (sorted.size < 2) {
+            return evaluate(
+                methodology = methodology,
+                portfolioNavSeries = sorted.map { it.dateIso to it.totalValueBase },
+                benchmarkSeries = benchmarkSeries,
+                benchmarkCode = benchmarkCode,
+                benchmarkLabelZh = benchmarkLabelZh,
+                benchmarkLabelEn = benchmarkLabelEn,
+                riskFreeRateAnnual = riskFreeRateAnnual,
+            )
+        }
+
+        // Chain daily cashflow-adjusted TWR unit NAV starting at 100.0
+        val twrSeries = mutableListOf<Pair<String, Double>>()
+        var navUnit = 100.0
+        twrSeries += sorted.first().dateIso to navUnit
+        for (i in 1 until sorted.size) {
+            val prev = sorted[i - 1]
+            val cur = sorted[i]
+            val denom = prev.totalValueBase + cur.netExternalCashFlowBase.coerceAtLeast(0.0)
+            val subReturn = if (denom > 1e-6) {
+                (cur.totalValueBase - prev.totalValueBase - cur.netExternalCashFlowBase) / denom
+            } else {
+                0.0
+            }
+            val safeReturn = subReturn.coerceIn(-0.99, 10.0)
+            navUnit *= (1.0 + safeReturn)
+            twrSeries += cur.dateIso to navUnit.coerceAtLeast(0.01)
+        }
+
+        return evaluate(
+            methodology = methodology,
+            portfolioNavSeries = twrSeries,
+            benchmarkSeries = benchmarkSeries,
+            benchmarkCode = benchmarkCode,
+            benchmarkLabelZh = benchmarkLabelZh,
+            benchmarkLabelEn = benchmarkLabelEn,
+            riskFreeRateAnnual = riskFreeRateAnnual,
+        )
+    }
+
     fun evaluate(
         methodology: BacktestMethodology,
         portfolioNavSeries: List<Pair<String, Double>>, // sorted (dateIso, positive nav/value)

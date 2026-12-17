@@ -35,7 +35,6 @@ import io.github.suirinx.gildstep.market.QuoteBatchRefreshReport
 import io.github.suirinx.gildstep.market.QdiiQuotaAndDisclosureFetcher
 import io.github.suirinx.gildstep.market.RealtimeTranslationService
 import io.github.suirinx.gildstep.market.Round5MarketFeedService
-import io.github.suirinx.gildstep.market.SocialSentimentService
 import io.github.suirinx.gildstep.market.SymbolSearchService
 import io.github.suirinx.gildstep.market.models.UnifiedQuote
 import io.github.suirinx.gildstep.model.GildstepConstants
@@ -223,10 +222,6 @@ class GildstepAppContainer(
 
     val predictionMarketService: PredictionMarketService by lazy {
         PredictionMarketService()
-    }
-
-    val socialSentimentService: SocialSentimentService by lazy {
-        SocialSentimentService(appContext = appContext, secretCipher = secretCipher)
     }
 
     val disclosureDirectoryService: DisclosureDirectoryService by lazy {
@@ -662,6 +657,15 @@ class GildstepAppContainer(
      * 4. Kick off non-blocking background quote refresh if vault is healthy & unlocked.
      */
     suspend fun boot(): VaultBootState {
+        // Round 6 §16.3: One-time targeted cleanup removing ONLY deprecated social token SharedPreferences
+        // (strictly NEVER touches any other settings, sync keys, or broker credentials!).
+        runCatching {
+            val legacySocialPrefs = appContext.getSharedPreferences("gildstep_social_tokens_enc_v1", Context.MODE_PRIVATE)
+            if (legacySocialPrefs.all.isNotEmpty()) {
+                legacySocialPrefs.edit().clear().apply()
+            }
+            appContext.deleteSharedPreferences("gildstep_social_tokens_enc_v1")
+        }
         val bootState = recoveryGuard.inspectAtStartup()
         when (bootState) {
             is VaultBootState.HealthyExisting -> {

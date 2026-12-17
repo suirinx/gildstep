@@ -43,6 +43,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -129,15 +130,16 @@ fun LedgerScreen(
 
         state.statusBanner?.let { banner ->
             item {
+                val isErrorBanner = banner.startsWith("ERROR:") || banner.contains("失败") || banner.contains("failed", ignoreCase = true)
                 val msg = when (banner) {
                     "REVERSED" -> if (isZh) "已原子冲销记录，账本与持仓已重新计算。" else "Entry reversed atomically and ledger recalculated."
                     "EDITED" -> if (isZh) "已原子更新记录并保留完整审计轨迹。" else "Entry updated atomically with full audit trail."
-                    else -> banner
+                    else -> banner.removePrefix("ERROR:")
                 }
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = colors.statusOkSoft,
-                    border = BorderStroke(1.dp, colors.statusOk.copy(alpha = 0.45f)),
+                    color = if (isErrorBanner) colors.statusDangerSoft else colors.statusOkSoft,
+                    border = BorderStroke(1.dp, (if (isErrorBanner) colors.statusDanger else colors.statusOk).copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -156,11 +158,19 @@ fun LedgerScreen(
             }
         }
 
+        // Round 6 Batch 3: Fold reversed entries by default behind an expandable toggle!
+        val activeItems = state.items.filterNot { it.isReversed || it.event.eventType == "REVERSAL" }
+        val reversedItems = state.items.filter { it.isReversed || it.event.eventType == "REVERSAL" }
+
         if (!state.isLoading && state.items.isEmpty()) {
             item {
                 SectionCard {
                     Text(
-                        text = stringResource(R.string.ledger_empty),
+                        text = if (state.eventTypeFilter != null || state.searchQuery.isNotBlank()) {
+                            if (isZh) "当前筛选条件下没有匹配的流水记录。" else "No entries match the current filter."
+                        } else {
+                            stringResource(R.string.ledger_empty)
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkSecondary,
                     )
@@ -168,13 +178,49 @@ fun LedgerScreen(
             }
         }
 
-        items(state.items, key = { it.event.id }) { item ->
+        items(activeItems, key = { it.event.id }) { item ->
             LedgerCompactCard(
                 item = item,
                 privacyMasked = privacyMasked,
                 isZh = isZh,
                 onClick = { viewModel.selectItem(item) },
             )
+        }
+
+        if (reversedItems.isNotEmpty()) {
+            item(key = "toggle_reversed_entries") {
+                var expanded by rememberSaveable { mutableStateOf(false) }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { expanded = !expanded },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.border),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkSecondary),
+                    ) {
+                        Text(
+                            text = if (expanded) {
+                                if (isZh) "收起已冲销/审计记录 (${reversedItems.size})" else "Hide Reversed Entries (${reversedItems.size})"
+                            } else {
+                                if (isZh) "查看已冲销/审计记录 (${reversedItems.size})" else "Show Reversed Entries (${reversedItems.size})"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                        )
+                    }
+                    if (expanded) {
+                        reversedItems.forEach { revItem ->
+                            LedgerCompactCard(
+                                item = revItem,
+                                privacyMasked = privacyMasked,
+                                isZh = isZh,
+                                onClick = { viewModel.selectItem(revItem) },
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (state.hasMore) {
@@ -194,10 +240,73 @@ fun LedgerScreen(
         }
     }
 
-    // Detail + Atomic Edit / Atomic Reversal Dialog
+    // Detail + Atomic Edit / Atomic Reversal (with Impact Preview!) Dialog
     state.selectedItem?.let { detail ->
         var overflowOpen by remember(detail.event.id) { mutableStateOf(false) }
+        var showReversalConfirm by remember(detail.event.id) { mutableStateOf(false) }
         val isTransfer = detail.event.eventType.equals("TRANSFER_INTERNAL", ignoreCase = true)
+        if (showReversalConfirm) {
+            AlertDialog(
+                onDismissRequest = { showReversalConfirm = false },
+                containerColor = colors.card,
+                title = {
+                    Text(
+                        text = if (isZh) "确认冲销该笔记录？" else "Confirm Reversal?",
+                        color = colors.statusDanger,
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = if (isZh) {
+                                "冲销将保留原审计轨迹并原子回滚以下账本影响："
+                            } else {
+                                "Reversal preserves the audit trail and atomically reverts:"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                        DetailLine(
+                            label = if (isZh) "标的 / 类型" else "Target / Type",
+                            value = "${detail.assetName ?: detail.symbol ?: localizedEventType(detail.event.eventType, isZh)} · ${localizedEventType(detail.event.eventType, isZh)}",
+                        )
+                        DetailLine(
+                            label = if (isZh) "账户与日期" else "Account & Date",
+                            value = "${detail.accountName} · ${detail.event.businessDate}",
+                        )
+                        val revQty = detail.quantityScaled
+                        if (revQty != null && revQty != 0L) {
+                            DetailLine(
+                                label = if (isZh) "份额回滚" else "Share Impact",
+                                value = if (privacyMasked) "••••" else PrivacyFormatters.formatQuantityScaled(-revQty, false),
+                            )
+                        }
+                        val cashImpact = if (detail.cashDeltaMinor != 0L) -detail.cashDeltaMinor else -detail.grossAmountMinor
+                        if (cashImpact != 0L) {
+                            DetailLine(
+                                label = if (isZh) "金额回滚" else "Cash Impact",
+                                value = PrivacyFormatters.formatMinorCurrency(cashImpact, detail.currency, privacyMasked, signed = true),
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            showReversalConfirm = false
+                            viewModel.reverseEvent(detail.event.id, "User reversal from detail menu")
+                        },
+                    ) {
+                        Text(if (isZh) "确认冲销" else "Reverse", color = colors.statusDanger)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { showReversalConfirm = false }) {
+                        Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                    }
+                },
+            )
+        }
         AlertDialog(
             onDismissRequest = { viewModel.selectItem(null) },
             containerColor = colors.card,
@@ -261,7 +370,7 @@ fun LedgerScreen(
                                     leadingIcon = { Icon(Icons.Rounded.Undo, null, tint = colors.statusDanger) },
                                     onClick = {
                                         overflowOpen = false
-                                        viewModel.reverseEvent(detail.event.id, "User reversal from detail menu")
+                                        showReversalConfirm = true
                                     },
                                 )
                             }
@@ -446,6 +555,7 @@ private fun LedgerCompactCard(
                         color = if (item.isReversed) colors.inkMuted else colors.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
                     if (item.isReversed) {
                         StatusPill(

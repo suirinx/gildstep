@@ -153,7 +153,7 @@ class MarketRadarService(
         spec: io.github.suirinx.gildstep.domain.analytics.UsIndexFutureSpec,
         fetchedAtUtc: String,
     ): UsIndexFutureQuote? {
-        val encoded = URLEncoder.encode(spec.symbol, "UTF-8")
+        val encoded = YahooQuoteNormalizer.encodeYahooPathSymbol(spec.symbol)
         val url = "${yahooBaseUrl.trimEnd('/')}/v8/finance/chart/$encoded?interval=1d&range=5d"
         NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
         val req = Request.Builder()
@@ -180,21 +180,17 @@ class MarketRadarService(
             ?.takeIf { it.isFinite() && it > 0.0 } ?: return null
         val lastScaled = doubleToPriceScaled(lastVal) ?: return null
 
-        val closes = result0["indicators"]?.jsonObject
-            ?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
-            ?.get("close")?.jsonArray
-            ?.mapNotNull { it.jsonPrimitive.doubleOrNull?.takeIf { v -> v.isFinite() && v > 0.0 } }
-            .orEmpty()
-
-        val prevDouble = meta["previousClose"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
-            ?: closes.getOrNull(closes.lastIndex - 1)
-            ?: meta["chartPreviousClose"]?.jsonPrimitive?.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 }
+        // Round 6 R6-01/R6-03: NEVER use multi-day `chartPreviousClose` or static baseline change!
+        val prevDouble = YahooQuoteNormalizer.resolveSafePreviousClose(
+            resultObj = result0,
+            rangeIsMultiDay = true,
+        )
 
         val prevScaled = prevDouble?.let { doubleToPriceScaled(it) }
         val changeBps = if (prevScaled != null && prevScaled > 0L) {
             MoneyMath.mulDivHalfEven(lastScaled - prevScaled, MoneyMath.BPS_SCALE, prevScaled).toInt()
         } else {
-            spec.baselineChangeBps
+            0
         }
 
         return UsIndexFutureQuote(
@@ -629,54 +625,58 @@ class MarketRadarService(
     }
 
     internal fun parseNasdaqEarningsCalendarJson(dateIso: String, body: String): List<MarketCalendarEvent> {
-        val date = runCatching { LocalDate.parse(dateIso) }.getOrNull() ?: return emptyList()
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
         val rows = root["data"]?.jsonObject?.get("rows")?.jsonArray ?: return emptyList()
-        val nyZone = ZoneId.of("America/New_York")
-        val shZone = ZoneId.of("Asia/Shanghai")
-        val out = mutableListOf<MarketCalendarEvent>()
 
-        for (el in rows.take(25)) {
-            val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
+        // Round 6 Batch 5: Parse market cap & prioritize major companies (NEVER alphabetical AACG/AEXA!),
+        // and NEVER fabricate confirmed 07:30 / 16:15 / 08:30 clock times from BMO/AMC!
+        data class ParsedRow(
+            val symbol: String,
+            val company: String,
+            val marketCapUsd: Long,
+            val timeSlot: String,
+            val epsEst: String?,
+        )
+        val parsed = rows.mapNotNull { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
             val symbol = obj["symbol"]?.jsonPrimitive?.content?.trim()?.uppercase(Locale.US)
-                ?.takeIf { it.isNotEmpty() && it.length <= 10 } ?: continue
+                ?.takeIf { it.isNotEmpty() && it.length <= 10 } ?: return@mapNotNull null
             val rawName = obj["name"]?.jsonPrimitive?.content?.trim().orEmpty()
             val company = UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = rawName.ifBlank { symbol })
             val timeSlot = obj["time"]?.jsonPrimitive?.content?.trim()?.lowercase(Locale.US).orEmpty()
             val epsEst = obj["epsForecast"]?.jsonPrimitive?.content?.trim()?.takeIf { it.isNotBlank() && it != "N/A" }
+            val capStr = obj["marketCap"]?.jsonPrimitive?.content?.replace(Regex("[^0-9]"), "").orEmpty()
+            val capUsd = capStr.toLongOrNull() ?: 0L
+            ParsedRow(symbol, company, capUsd, timeSlot, epsEst)
+        }.sortedByDescending { it.marketCapUsd }.take(25)
 
-            val (startLocalTime, sessionZh, sessionEn) = when {
-                timeSlot.contains("pre") -> Triple(LocalTime.of(7, 30), "美股盘前", "Pre-Market")
-                timeSlot.contains("after") -> Triple(LocalTime.of(16, 15), "美股盘后", "After-Hours")
-                else -> Triple(LocalTime.of(8, 30), "当日公布", "Scheduled")
+        return parsed.map { row ->
+            val (sessionZh, sessionEn) = when {
+                row.timeSlot.contains("pre") -> "盘前" to "Pre-Market"
+                row.timeSlot.contains("after") -> "盘后" to "After-Hours"
+                else -> "时间待公布" to "Time TBD"
             }
-            val startEt = ZonedDateTime.of(date, startLocalTime, nyZone)
-            val endEt = startEt.plusHours(1)
-            val bj = startEt.withZoneSameInstant(shZone)
-            val bjLabel = "北京时间 ${bj.toLocalDate()} %02d:%02d".format(bj.hour, bj.minute)
-
-            val epsPartZh = epsEst?.let { " · 市场一致 EPS 预期 $it" }.orEmpty()
-            val epsPartEn = epsEst?.let { " · Consensus EPS est. $it" }.orEmpty()
-            out += MarketCalendarEvent(
-                id = "cal-nasdaq-earn-$dateIso-$symbol",
+            val epsPartZh = row.epsEst?.let { " · 市场一致 EPS 预期 $it" }.orEmpty()
+            val epsPartEn = row.epsEst?.let { " · Consensus EPS est. $it" }.orEmpty()
+            MarketCalendarEvent(
+                id = "cal-nasdaq-earn-$dateIso-${row.symbol}",
                 dateIso = dateIso,
                 kind = MarketCalendarEventKind.EARNINGS,
-                symbol = symbol,
-                titleZh = "$company ($symbol) 财报发布",
-                titleEn = "$company ($symbol) Earnings Release",
-                summaryZh = "$sessionZh 公布季度财报（$bjLabel）$epsPartZh。",
+                symbol = row.symbol,
+                titleZh = "${row.company} (${row.symbol}) 财报发布",
+                titleEn = "${row.company} (${row.symbol}) Earnings Release",
+                summaryZh = "美股$sessionZh 公布季度财报$epsPartZh。",
                 summaryEn = "$sessionEn quarterly earnings release$epsPartEn.",
                 market = "US",
-                verified = true,
+                verified = false, // Session window only; no verified exact release clock time!
                 dataQuality = DataQuality.CONFIRMED,
-                startEpochMs = startEt.toInstant().toEpochMilli(),
-                endEpochMs = endEt.toInstant().toEpochMilli(),
-                timeLabelZh = bjLabel,
+                startEpochMs = null,
+                endEpochMs = null,
+                timeLabelZh = sessionZh,
                 timeLabelEn = sessionEn,
                 sourceLabel = "Nasdaq Earnings Calendar",
             )
         }
-        return out
     }
 
     // -------------------------------------------------------------------------

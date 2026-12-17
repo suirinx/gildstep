@@ -2,11 +2,13 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.domain.analytics.PortfolioRiskBacktestEngine
 import io.github.suirinx.gildstep.domain.analytics.ProAlertsAndBriefEngine
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
+import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.market.CategorizedIndexItem
 import io.github.suirinx.gildstep.market.DisclosureDirectoryService
 import io.github.suirinx.gildstep.market.FearGreedTrendResult
@@ -17,13 +19,16 @@ import io.github.suirinx.gildstep.market.PredictionEventSummary
 import io.github.suirinx.gildstep.market.PredictionHistoryRange
 import io.github.suirinx.gildstep.market.PredictionMarketsFeedResult
 import io.github.suirinx.gildstep.market.PredictionOutcomeHistorySeries
+import io.github.suirinx.gildstep.market.PtrImportResult
 import io.github.suirinx.gildstep.market.PtrPoliticianTrade
+import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.market.Round5MarketFeedService
 import io.github.suirinx.gildstep.market.Sec13FQuarterlyDetail
-import io.github.suirinx.gildstep.market.SocialSentimentSnapshot
+import io.github.suirinx.gildstep.market.SymbolSearchResult
 import io.github.suirinx.gildstep.market.UsExtendedQuoteSnapshot
 import io.github.suirinx.gildstep.market.XndxMonthlyMatrixSnapshot
 import io.github.suirinx.gildstep.model.AppLocale
+import io.github.suirinx.gildstep.model.FxSnapshotRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.notifications.LiveValuationNotificationManager
 import java.time.Instant
@@ -39,17 +44,17 @@ import kotlinx.coroutines.withContext
 
 data class Round5ProUiState(
     val isLoading: Boolean = false,
-    // Batch 4: Categorized Indices & Overnight US Extended Quotes
+    // Batch 1 & 4: Categorized Indices & Overnight US Extended Quotes (progressive bounded concurrent updates!)
     val categorizedIndices: List<CategorizedIndexItem> = Round5MarketFeedService.DEFAULT_INDEX_DIRECTORY,
     val extendedUsQuotes: Map<String, UsExtendedQuoteSnapshot> = emptyMap(),
-    // Batch 4: XNDX Total-Return Monthly Matrix
-    val selectedMatrixSymbol: String = "^XNDX",
+    // Batch 4: Monthly Returns Matrix (default ^NDX!)
+    val selectedMatrixSymbol: String = "^NDX",
     val isLoadingMatrix: Boolean = false,
     val monthlyMatrix: XndxMonthlyMatrixSnapshot? = null,
-    // Batch 4: CNN Fear & Greed 1Y Continuous Trend
+    // Batch 4: Unified CNN Fear & Greed (Current + 1Y Continuous Trend)
     val isLoadingFearGreedTrend: Boolean = false,
     val fearGreedTrend: FearGreedTrendResult? = null,
-    // Batch 4: Polymarket Prediction Markets (Read-Only)
+    // Batch 5: Polymarket Prediction Markets (Read-Only)
     val isLoadingPredictions: Boolean = false,
     val predictionFeed: PredictionMarketsFeedResult? = null,
     val bookmarkedPredictionIds: Set<String> = emptySet(),
@@ -57,28 +62,32 @@ data class Round5ProUiState(
     val predictionHistoryRange: PredictionHistoryRange = PredictionHistoryRange.W1,
     val isLoadingPredictionHistory: Boolean = false,
     val predictionHistories: List<PredictionOutcomeHistorySeries> = emptyList(),
-    // Batch 4: Social Sentiment & US Leaderboard
-    val isLoadingSocial: Boolean = false,
-    val socialSnapshot: SocialSentimentSnapshot? = null,
-    // Batch 4: Disclosures (22 13F + Custom CIK, Form 4, PTR) + Subscriptions + Inbox
+    // Batch 5: Disclosures (Canonical 22 13F + Custom CIK, Form 4 Live Detail, PTR) + Subscriptions + Inbox
     val institutions13F: List<Flagship13FInstitution> = DisclosureDirectoryService.FLAGSHIP_22_13F,
     val isLoading13FDetail: Boolean = false,
     val selected13FDetail: Sec13FQuarterlyDetail? = null,
-    val form4Directory: List<Form4ExecutiveGroup> = emptyList(),
+    val form4Directory: List<Form4ExecutiveGroup> = DisclosureDirectoryService.DEFAULT_FORM4_DIRECTORY,
+    val isLoadingForm4Detail: Boolean = false,
+    val selectedForm4Detail: Form4ExecutiveGroup? = null,
     val ptrTrades: List<PtrPoliticianTrade> = emptyList(),
     val disclosureSubscriptions: Set<String> = emptySet(),
     val disclosureInbox: List<ProAlertsAndBriefEngine.DisclosureInboxItem> = emptyList(),
-    // Batch 4: Custom Fund Watchlist Editor
+    // Batch 6 & Addendum A1: Empty-by-default Watchlist with Full Instrument Identity + Type-to-Match Search
+    val watchlistEntries: List<PreferencesRepository.WatchlistEntry> = emptyList(),
     val customWatchlistCodes: List<String> = emptyList(),
-    // Batch 5: Pro P3 & P13 Fund Full Holdings & Multi-Quarter Evolution
+    val watchlistSearchQuery: String = "",
+    val watchlistSearchResults: List<SymbolSearchResult> = emptyList(),
+    val isSearchingWatchlist: Boolean = false,
+    // Batch 6: On-Demand Single-Fund Detail Multi-Quarter Evolution + Single-Fund Quota
     val fundEvolutionByCode: Map<String, FundMultiQuarterEvolution> = emptyMap(),
-    // Batch 5: Pro P9 Portfolio Risk Backtest
+    val singleFundQuotaByCode: Map<String, QdiiQuotaItem> = emptyMap(),
+    // Batch 2 & 5: Pro P9 Point-in-Time Cashflow-Adjusted TWR Portfolio Risk Backtest
     val riskMethodology: PortfolioRiskBacktestEngine.BacktestMethodology =
         PortfolioRiskBacktestEngine.BacktestMethodology.ACTUAL_HISTORICAL_PORTFOLIO,
     val riskBenchmarkCode: String = "NDX",
     val isLoadingRiskBacktest: Boolean = false,
     val riskBacktestResult: PortfolioRiskBacktestEngine.PortfolioRiskResult? = null,
-    // Batch 5: Pro P5/P6/P7/P8 Drawdown Hysteresis Alerts & Morning Daily Brief
+    // Batch 4 & 5: Core 7 Index Drawdown Rules & Morning Daily Brief
     val drawdownRules: List<ProAlertsAndBriefEngine.DrawdownAlertRule> = ProAlertsAndBriefEngine.defaultDrawdownRules(),
     val dailyBriefConfig: ProAlertsAndBriefEngine.DailyBriefConfig = ProAlertsAndBriefEngine.DailyBriefConfig(),
     val dailyBriefs: List<ProAlertsAndBriefEngine.MorningDailyBrief> = emptyList(),
@@ -86,8 +95,10 @@ data class Round5ProUiState(
 )
 
 /**
- * Task-scoped ViewModel orchestrating **Round 5 Batch 4 (Complete Market Suite)**
- * and **Batch 5 (Pro Risk Backtest, Active Alerts, Disclosure Inbox, Morning Daily Brief & Multi-Quarter F10)**.
+ * Round 6 Task-Scoped ViewModel orchestrating Market Research Tools, Progressive Index Refresh,
+ * Unified CNN Sentiment, Disclosures (22 13F / Form 4 / PTR), Polymarket Events, Empty-Default Watchlist,
+ * Point-in-Time Portfolio Risk Backtest, Core 7 Index Drawdown, On-Demand Single-Fund Quota & Daily Brief.
+ * (Social Sentiment cleanly removed per Round 6 §16.3.)
  */
 class Round5ProViewModel(
     private val container: GildstepAppContainer,
@@ -106,7 +117,7 @@ class Round5ProViewModel(
     fun loadPersistedLocalState() {
         viewModelScope.launch {
             val bookmarks = container.preferencesRepo.listPredictionBookmarks()
-            val watchlist = container.preferencesRepo.listCustomWatchlistCodes()
+            val watchlistEntries = container.preferencesRepo.listCustomWatchlistEntries()
             val subs = container.preferencesRepo.listDisclosureSubscriptions()
             val custom13F = container.preferencesRepo.listCustom13FInstitutions()
             val importedPtr = container.preferencesRepo.listImportedPtrTrades()
@@ -115,17 +126,16 @@ class Round5ProViewModel(
             val briefCfg = container.preferencesRepo.loadDailyBriefConfig()
             val briefs = container.preferencesRepo.listMorningDailyBriefs()
             val institutions = container.disclosureDirectoryService.flagship22Institutions(custom13F)
-            val form4 = container.disclosureDirectoryService.defaultForm4Directory()
-            val ptr = (importedPtr + container.disclosureDirectoryService.defaultPtrDirectory()).distinctBy { it.id }
 
             _uiState.update {
                 it.copy(
                     bookmarkedPredictionIds = bookmarks,
-                    customWatchlistCodes = watchlist,
+                    watchlistEntries = watchlistEntries,
+                    customWatchlistCodes = watchlistEntries.map { e -> e.symbol },
                     disclosureSubscriptions = subs,
                     institutions13F = institutions,
-                    form4Directory = form4,
-                    ptrTrades = ptr,
+                    form4Directory = DisclosureDirectoryService.DEFAULT_FORM4_DIRECTORY,
+                    ptrTrades = importedPtr,
                     disclosureInbox = inbox,
                     drawdownRules = ddRules,
                     dailyBriefConfig = briefCfg,
@@ -135,19 +145,32 @@ class Round5ProViewModel(
         }
     }
 
-    // ---- Batch 4: Categorized Market Indices & Pro P1 US Extended/Overnight Quotes ----
+    // ---- Batch 1 & 4: Progressive Bounded Concurrent Index & Extended Quotes Refresh ----
     fun refreshIndicesAndOvernight() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
             val online = allowOnline()
-            val indices = container.round5MarketFeedService.fetchCategorizedIndicesDirectory(allowOnline = online)
+
+            // Stage 1 (Highest Priority): Top 3 US indices paint immediately!
+            val top3 = container.round5MarketFeedService.fetchPriorityIndices(setOf("NDX", "SPX", "DJI"), allowOnline = online)
+            mergeCategorizedIndicesPreservingValid(top3)
+
+            // Stage 2: Extended US quotes (for Overnight strip + Heatmap caps) & remaining full directory concurrently
             val extended = container.round5MarketFeedService.fetchExtendedUsQuotes(
-                symbols = listOf("QQQ", "SPY", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO"),
+                symbols = listOf("QQQ", "SPY", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "AMD", "NFLX"),
                 allowOnline = online,
             )
-            // Update non-sensitive public index line for Glance widget & Ongoing Notification
-            val ndx = indices.firstOrNull { it.code == "NDX" }?.changeBps
-            val spx = indices.firstOrNull { it.code == "SPX" }?.changeBps
+            if (extended.isNotEmpty()) {
+                _uiState.update { cur -> cur.copy(extendedUsQuotes = cur.extendedUsQuotes + extended) }
+            }
+
+            val fullDirectory = container.round5MarketFeedService.fetchCategorizedIndicesDirectory(allowOnline = online)
+            mergeCategorizedIndicesPreservingValid(fullDirectory)
+
+            // Update non-sensitive public index summary for Glance widget & Ongoing Notification
+            val curIndices = _uiState.value.categorizedIndices
+            val ndx = curIndices.firstOrNull { it.code == "NDX" }?.changeBps
+            val spx = curIndices.firstOrNull { it.code == "SPX" }?.changeBps
             val pubLine = listOfNotNull(
                 ndx?.let { "NDX ${PrivacyFormatters.formatReturnBps(it)}" },
                 spx?.let { "SPX ${PrivacyFormatters.formatReturnBps(it)}" },
@@ -156,17 +179,30 @@ class Round5ProViewModel(
                 container.updatePublicMarketSummaryText(pubLine)
                 container.refreshSafeWidgetStatusAsync()
             }
-            _uiState.update {
-                it.copy(
-                    isLoading = false,
-                    categorizedIndices = indices,
-                    extendedUsQuotes = extended,
-                )
-            }
+            _uiState.update { it.copy(isLoading = false) }
         }
     }
 
-    // ---- Batch 4: XNDX Total-Return Monthly Matrix ----
+    private fun mergeCategorizedIndicesPreservingValid(incoming: List<CategorizedIndexItem>) {
+        if (incoming.isEmpty()) return
+        val incomingByCode = incoming.associateBy { it.code.uppercase() }
+        _uiState.update { cur ->
+            val merged = cur.categorizedIndices.map { existing ->
+                val fresh = incomingByCode[existing.code.uppercase()] ?: return@map existing
+                // Retain last valid live snapshot with its timestamp on transient error!
+                if (fresh.dataQuality == DataQuality.CONFIRMED && fresh.lastPrice != null) {
+                    fresh
+                } else if (existing.dataQuality == DataQuality.CONFIRMED && existing.lastPrice != null) {
+                    existing
+                } else {
+                    fresh
+                }
+            }
+            cur.copy(categorizedIndices = merged)
+        }
+    }
+
+    // ---- Batch 4: Monthly Matrix (^NDX default, ^GSPC, QQQ adjclose, ^XNDX) ----
     fun loadMonthlyMatrix(symbol: String = _uiState.value.selectedMatrixSymbol) {
         viewModelScope.launch {
             _uiState.update { it.copy(selectedMatrixSymbol = symbol, isLoadingMatrix = true) }
@@ -175,20 +211,31 @@ class Round5ProViewModel(
         }
     }
 
-    // ---- Batch 4: CNN Fear & Greed 1Y Continuous Trend ----
+    // ---- Batch 4: Unified CNN Fear & Greed (Current + 1Y Continuous Trend) ----
     fun loadFearGreed1YTrend() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingFearGreedTrend = true) }
             val trend = container.round5MarketFeedService.fetchCnnFearGreed1YTrend(allowOnline = allowOnline())
-            _uiState.update { it.copy(isLoadingFearGreedTrend = false, fearGreedTrend = trend) }
+            _uiState.update { cur ->
+                // Preserve prior confirmed trend if transient network failure occurs, while showing clear retry!
+                val effective = if (trend.dataQuality == DataQuality.CONFIRMED || cur.fearGreedTrend?.dataQuality != DataQuality.CONFIRMED) {
+                    trend
+                } else {
+                    cur.fearGreedTrend
+                }
+                cur.copy(isLoadingFearGreedTrend = false, fearGreedTrend = effective)
+            }
         }
     }
 
-    // ---- Batch 4: Prediction Markets (Read-Only Polymarket) ----
+    // ---- Batch 5: Prediction Markets (Read-Only Polymarket + Independent Bookmarks) ----
     fun loadPredictionMarkets() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingPredictions = true) }
-            val feed = container.predictionMarketService.fetchEvents(allowOnline = allowOnline())
+            val feed = container.predictionMarketService.fetchEvents(
+                allowOnline = allowOnline(),
+                bookmarkedIds = _uiState.value.bookmarkedPredictionIds,
+            )
             _uiState.update { it.copy(isLoadingPredictions = false, predictionFeed = feed) }
         }
     }
@@ -227,31 +274,12 @@ class Round5ProViewModel(
         }
     }
 
-    // ---- Batch 4: Social Sentiment & Encrypted API Tokens ----
-    fun loadSocialSentiment() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingSocial = true) }
-            val snap = container.socialSentimentService.fetchSnapshot(allowOnline = allowOnline())
-            _uiState.update { it.copy(isLoadingSocial = false, socialSnapshot = snap) }
-        }
-    }
-
-    fun saveSocialProviderKeys(redditToken: String?, xBearerToken: String?) {
-        viewModelScope.launch {
-            withContext(Dispatchers.IO) {
-                container.socialSentimentService.saveProviderTokens(redditToken, xBearerToken)
-            }
-            loadSocialSentiment()
-        }
-    }
-
-    // ---- Batch 4: 13F / Form 4 / PTR Disclosures, Subscriptions & Inbox ----
+    // ---- Batch 5: 13F / Form 4 / PTR Disclosures, Subscriptions & Inbox ----
     fun inspect13FInstitution(inst: Flagship13FInstitution) {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading13FDetail = true, selected13FDetail = null) }
             val detail = container.disclosureDirectoryService.fetch13FQuarterlyDetail(inst, allowOnline = allowOnline())
             _uiState.update { it.copy(isLoading13FDetail = false, selected13FDetail = detail) }
-            // If subscribed & live confirmed, idempotently append to Disclosure Inbox!
             if (detail.dataQuality == DataQuality.CONFIRMED && inst.cik in _uiState.value.disclosureSubscriptions) {
                 val period = detail.latestReportPeriod ?: LocalDate.now().toString()
                 val item = ProAlertsAndBriefEngine.DisclosureInboxItem(
@@ -260,9 +288,17 @@ class Round5ProViewModel(
                     entityId = inst.cik,
                     entityName = if (isZh()) inst.nameZh else inst.nameEn,
                     periodOrDate = period,
-                    summaryZh = "${inst.nameZh} $period 13F-HR：新建仓 ${detail.newCount} · 增持 ${detail.increasedCount} · 减持 ${detail.decreasedCount} · 清仓 ${detail.exitedCount}",
-                    summaryEn = "${inst.nameEn} $period 13F-HR: ${detail.newCount} new, ${detail.increasedCount} inc, ${detail.decreasedCount} dec, ${detail.exitedCount} exit",
-                    sourceUrl = inst.secBrowseUrl,
+                    summaryZh = if (detail.comparisonAvailable) {
+                        "${inst.nameZh} $period：新建仓 ${detail.newCount} · 增持 ${detail.increasedCount} · 减持 ${detail.decreasedCount} · 清仓 ${detail.exitedCount}"
+                    } else {
+                        "${inst.nameZh} $period 季报已公布（共 ${detail.holdings.size} 项持仓）"
+                    },
+                    summaryEn = if (detail.comparisonAvailable) {
+                        "${inst.nameEn} $period: ${detail.newCount} new, ${detail.increasedCount} inc, ${detail.decreasedCount} dec, ${detail.exitedCount} exit"
+                    } else {
+                        "${inst.nameEn} $period 13F-HR filed (${detail.holdings.size} holdings)"
+                    },
+                    sourceUrl = detail.filingUrl ?: inst.secBrowseUrl,
                     createdAtUtc = Instant.now().toString(),
                 )
                 val (merged, _) = ProAlertsAndBriefEngine.mergeDisclosureInboxItems(_uiState.value.disclosureInbox, listOf(item))
@@ -274,6 +310,27 @@ class Round5ProViewModel(
 
     fun clearSelected13FDetail() {
         _uiState.update { it.copy(selected13FDetail = null) }
+    }
+
+    fun inspectForm4Executive(grp: Form4ExecutiveGroup) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingForm4Detail = true, selectedForm4Detail = grp) }
+            val trades = container.disclosureDirectoryService.fetchForm4FilingsForCik(
+                cik = grp.cik,
+                fallbackGroup = grp,
+                allowOnline = allowOnline(),
+            )
+            _uiState.update {
+                it.copy(
+                    isLoadingForm4Detail = false,
+                    selectedForm4Detail = grp.copy(trades = trades, tradeCount = trades.size),
+                )
+            }
+        }
+    }
+
+    fun clearSelectedForm4Detail() {
+        _uiState.update { it.copy(selectedForm4Detail = null) }
     }
 
     fun addCustom13FCik(cikRaw: String, nameRaw: String) {
@@ -307,15 +364,17 @@ class Round5ProViewModel(
         }
     }
 
-    fun importPtrDisclosures(rawText: String): Int {
-        val parsed = container.disclosureDirectoryService.importPtrText(rawText)
-        if (parsed.isEmpty()) return 0
-        viewModelScope.launch {
-            val merged = (parsed + _uiState.value.ptrTrades).distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}" }
-            runCatching { container.preferencesRepo.saveImportedPtrTrades(merged) }
-            _uiState.update { it.copy(ptrTrades = merged, statusMessage = "PTR_IMPORTED:${parsed.size}") }
+    fun importPtrDisclosuresStrict(rawText: String): PtrImportResult {
+        val res = container.disclosureDirectoryService.importPtrTextStrict(rawText)
+        if (res.imported.isNotEmpty()) {
+            viewModelScope.launch {
+                val merged = (res.imported + _uiState.value.ptrTrades)
+                    .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}" }
+                runCatching { container.preferencesRepo.saveImportedPtrTrades(merged) }
+                _uiState.update { it.copy(ptrTrades = merged, statusMessage = "PTR_IMPORTED:${res.imported.size}") }
+            }
         }
-        return parsed.size
+        return res
     }
 
     fun markDisclosureInboxItemRead(filingId: String) {
@@ -348,9 +407,17 @@ class Round5ProViewModel(
                         entityId = inst.cik,
                         entityName = if (isZh()) inst.nameZh else inst.nameEn,
                         periodOrDate = period,
-                        summaryZh = "${inst.nameZh} $period：新建仓 ${detail.newCount} · 增持 ${detail.increasedCount} · 减持 ${detail.decreasedCount} · 清仓 ${detail.exitedCount}",
-                        summaryEn = "${inst.nameEn} $period: ${detail.newCount} new, ${detail.increasedCount} inc, ${detail.decreasedCount} dec, ${detail.exitedCount} exit",
-                        sourceUrl = inst.secBrowseUrl,
+                        summaryZh = if (detail.comparisonAvailable) {
+                            "${inst.nameZh} $period：新建仓 ${detail.newCount} · 增持 ${detail.increasedCount} · 减持 ${detail.decreasedCount} · 清仓 ${detail.exitedCount}"
+                        } else {
+                            "${inst.nameZh} $period 季报已公布（${detail.holdings.size} 项持仓）"
+                        },
+                        summaryEn = if (detail.comparisonAvailable) {
+                            "${inst.nameEn} $period: ${detail.newCount} new, ${detail.increasedCount} inc, ${detail.decreasedCount} dec, ${detail.exitedCount} exit"
+                        } else {
+                            "${inst.nameEn} $period 13F-HR filed (${detail.holdings.size} holdings)"
+                        },
+                        sourceUrl = detail.filingUrl ?: inst.secBrowseUrl,
                         createdAtUtc = Instant.now().toString(),
                     )
                 }
@@ -361,40 +428,89 @@ class Round5ProViewModel(
         }
     }
 
-    // ---- Batch 4: Custom Fund Watchlist Editor ----
-    fun addWatchlistCode(code: String) {
-        val clean = code.trim().uppercase()
-        if (clean.isBlank()) return
+    // ---- Batch 6 & Addendum A1: Empty-Default Watchlist + Type-to-Match Live Stock & Fund Search ----
+    fun onWatchlistSearchQueryChanged(query: String) {
+        val trimmed = query.trim()
+        _uiState.update {
+            it.copy(
+                watchlistSearchQuery = query,
+                watchlistSearchResults = if (trimmed.isEmpty()) emptyList() else it.watchlistSearchResults,
+                isSearchingWatchlist = trimmed.isNotEmpty(),
+            )
+        }
+        if (trimmed.isEmpty()) return
         viewModelScope.launch {
-            val next = container.preferencesRepo.saveCustomWatchlistCodes(_uiState.value.customWatchlistCodes + clean)
-            _uiState.update { it.copy(customWatchlistCodes = next) }
+            val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+            val local = withContext(Dispatchers.Default) {
+                container.symbolSearchService.searchLocal(trimmed, localAssets, limit = 15)
+            }
+            _uiState.update { cur ->
+                if (cur.watchlistSearchQuery.trim() == trimmed) cur.copy(watchlistSearchResults = local) else cur
+            }
+            if (allowOnline() && trimmed.length >= 1) {
+                val online = runCatching {
+                    container.symbolSearchService.searchOnline(trimmed, allowOnline = true, limit = 15)
+                }.getOrDefault(emptyList())
+                val merged = container.symbolSearchService.mergeLocalAndOnlineResults(local, online, limit = 20)
+                _uiState.update { cur ->
+                    if (cur.watchlistSearchQuery.trim() == trimmed) {
+                        cur.copy(watchlistSearchResults = merged, isSearchingWatchlist = false)
+                    } else {
+                        cur.copy(isSearchingWatchlist = false)
+                    }
+                }
+            } else {
+                _uiState.update { it.copy(isSearchingWatchlist = false) }
+            }
+        }
+    }
+
+    fun addWatchlistItem(result: SymbolSearchResult) {
+        viewModelScope.launch {
+            val entry = PreferencesRepository.WatchlistEntry(
+                symbol = result.symbol.trim().uppercase(),
+                name = result.name,
+                market = result.market,
+                assetClass = if (result.market == "CN_OTC_FUND") "mutual_fund" else "equity",
+                currency = result.currency,
+            )
+            val saved = container.preferencesRepo.saveCustomWatchlistEntries(_uiState.value.watchlistEntries + entry)
+            _uiState.update {
+                it.copy(
+                    watchlistEntries = saved,
+                    customWatchlistCodes = saved.map { e -> e.symbol },
+                    watchlistSearchQuery = "",
+                    watchlistSearchResults = emptyList(),
+                )
+            }
         }
     }
 
     fun removeWatchlistCode(code: String) {
         val clean = code.trim().uppercase()
         viewModelScope.launch {
-            val next = container.preferencesRepo.saveCustomWatchlistCodes(_uiState.value.customWatchlistCodes - clean)
-            _uiState.update { it.copy(customWatchlistCodes = next) }
+            val next = _uiState.value.watchlistEntries.filterNot { it.symbol.equals(clean, ignoreCase = true) }
+            val saved = container.preferencesRepo.saveCustomWatchlistEntries(next)
+            _uiState.update { it.copy(watchlistEntries = saved, customWatchlistCodes = saved.map { e -> e.symbol }) }
         }
     }
 
     fun moveWatchlistCode(code: String, moveUp: Boolean) {
         viewModelScope.launch {
-            val list = _uiState.value.customWatchlistCodes.toMutableList()
-            val idx = list.indexOfFirst { it.equals(code, ignoreCase = true) }
+            val list = _uiState.value.watchlistEntries.toMutableList()
+            val idx = list.indexOfFirst { it.symbol.equals(code, ignoreCase = true) }
             val target = if (moveUp) idx - 1 else idx + 1
             if (idx >= 0 && target in list.indices) {
                 val tmp = list[target]
                 list[target] = list[idx]
                 list[idx] = tmp
-                val saved = container.preferencesRepo.saveCustomWatchlistCodes(list)
-                _uiState.update { it.copy(customWatchlistCodes = saved) }
+                val saved = container.preferencesRepo.saveCustomWatchlistEntries(list)
+                _uiState.update { it.copy(watchlistEntries = saved, customWatchlistCodes = saved.map { e -> e.symbol }) }
             }
         }
     }
 
-    // ---- Batch 5: Pro P3 & P13 Fund Full Holdings & Multi-Quarter History ----
+    // ---- Batch 6 & Addendum A1: On-Demand Single-Fund Multi-Quarter Evolution + Single-Fund Quota ----
     fun loadFundEvolution(fundCode: String) {
         val clean = fundCode.trim().uppercase().removeSuffix(".OF")
         if (clean.length != 6) return
@@ -406,7 +522,20 @@ class Round5ProViewModel(
         }
     }
 
-    // ---- Batch 5: Pro P9 Portfolio Risk Backtest ----
+    fun loadSingleFundQuota(fundCode: String) {
+        val clean = fundCode.trim().uppercase().removeSuffix(".OF")
+        if (clean.length != 6) return
+        viewModelScope.launch {
+            val item = runCatching {
+                container.qdiiFetcher.fetchSingleFundQuota(clean, allowOnline = allowOnline())
+            }.getOrNull() ?: return@launch
+            _uiState.update { cur ->
+                cur.copy(singleFundQuotaByCode = cur.singleFundQuotaByCode + (clean to item))
+            }
+        }
+    }
+
+    // ---- Batch 2 H-07 (R6-23, R6-24): Point-in-Time Cashflow-Adjusted TWR Portfolio Risk Backtest ----
     fun runPortfolioRiskBacktest(
         methodology: PortfolioRiskBacktestEngine.BacktestMethodology = _uiState.value.riskMethodology,
         benchmarkCode: String = _uiState.value.riskBenchmarkCode,
@@ -429,40 +558,22 @@ class Round5ProViewModel(
                 val cash = container.ledgerRepo.listAllCashEntries()
                 val quotes = container.ledgerRepo.listQuoteSnapshots()
                 val histQuotes = container.ledgerRepo.listQuoteHistory()
-                val fx = container.ledgerRepo.listFxSnapshots()
+                val fxHistory = container.ledgerRepo.listFxHistory()
+                val today = LocalDate.now().toString()
 
-                val dates = (events.filter { it.materializedStatus == "active" }.map { it.businessDate } +
+                val activeEvents = events.filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
+                val dates = (activeEvents.map { it.businessDate } +
                     histQuotes.values.flatten().map { it.marketTradeDate } +
-                    LocalDate.now().toString())
+                    today)
                     .distinct()
                     .sorted()
                     .takeLast(90)
 
-                val navPoints = mutableListOf<Pair<String, Double>>()
-                for (d in dates) {
-                    val s = LedgerEngine.computePortfolioSummary(
-                        scope = PortfolioScope.INVESTMENT,
-                        asOfDate = d,
-                        baseCurrency = prefs.baseCurrency,
-                        accounts = accounts,
-                        assets = assets,
-                        events = events,
-                        positionEntries = pos,
-                        cashEntries = cash,
-                        quoteSnapshots = quotes,
-                        fxSnapshots = fx,
-                        instruments = instruments,
-                    )
-                    if (s.totalAssetsBaseMinor > 0L) {
-                        navPoints += d to (s.totalAssetsBaseMinor.toDouble() / 100.0)
-                    }
-                }
-
                 val (benchSym, benchMkt, benchZh, benchEn) = when (benchmarkCode.uppercase()) {
-                    "SPX" -> Quad("SPY", "US", "标普 500", "S&P 500")
-                    "CSI300" -> Quad("510300", "CN_ETF", "沪深 300", "CSI 300")
-                    "HSI" -> Quad("03033", "HK", "恒生科技/指数", "Hang Seng")
-                    else -> Quad("QQQ", "US", "纳斯达克 100", "Nasdaq-100")
+                    "SPX" -> Quad("SPY", "US", "标普 500 (SPY 参考)", "S&P 500 (SPY Ref)")
+                    "CSI300" -> Quad("510300", "CN_ETF", "沪深 300 (510300 参考)", "CSI 300 (510300 Ref)")
+                    "HSI" -> Quad("03033", "HK", "恒生科技 (03033 参考)", "Hang Seng Tech (03033 Ref)")
+                    else -> Quad("QQQ", "US", "纳斯达克 100 (QQQ 参考)", "Nasdaq-100 (QQQ Ref)")
                 }
 
                 val benchSeries: List<Pair<String, Double>> = if (allowOnline()) {
@@ -479,33 +590,204 @@ class Round5ProViewModel(
                     emptyList()
                 }
 
-                PortfolioRiskBacktestEngine.evaluate(
-                    methodology = methodology,
-                    portfolioNavSeries = navPoints,
-                    benchmarkSeries = benchSeries,
-                    benchmarkCode = benchmarkCode.uppercase(),
-                    benchmarkLabelZh = benchZh,
-                    benchmarkLabelEn = benchEn,
-                )
+                // Point-in-time historical FX map for a given date `d` (strictly rateDate <= d; NEVER today's live FX!)
+                fun historicalFxForDate(dateIso: String): Map<String, FxSnapshotRecord> {
+                    val out = linkedMapOf<String, FxSnapshotRecord>()
+                    fxHistory.forEach { (pair, rows) ->
+                        val latest = rows.lastOrNull { it.rateDate <= dateIso && it.rateMicros > 0L } ?: return@forEach
+                        val parts = pair.split("/")
+                        val fromC = parts.getOrNull(0) ?: return@forEach
+                        val toC = parts.getOrNull(1) ?: return@forEach
+                        out[pair] = FxSnapshotRecord(
+                            pair = pair,
+                            fromCurrency = fromC,
+                            toCurrency = toC,
+                            rateMicros = latest.rateMicros,
+                            source = latest.source,
+                            isCnhOffshore = latest.isCnhOffshore,
+                            referenceType = "historical",
+                            observedAt = latest.observedAt,
+                            firstAvailableAt = latest.firstAvailableAt,
+                            fetchedAt = latest.observedAt,
+                            quality = "confirmed",
+                        )
+                    }
+                    return out
+                }
+
+                if (methodology == PortfolioRiskBacktestEngine.BacktestMethodology.CURRENT_WEIGHTS_SIMULATION) {
+                    // Simulate holding TODAY'S weights over historical prices in `histQuotes`
+                    val todaySummary = LedgerEngine.computePortfolioSummary(
+                        scope = PortfolioScope.INVESTMENT,
+                        asOfDate = today,
+                        baseCurrency = prefs.baseCurrency,
+                        accounts = accounts,
+                        assets = assets,
+                        events = events,
+                        positionEntries = pos,
+                        cashEntries = cash,
+                        quoteSnapshots = quotes,
+                        fxSnapshots = container.ledgerRepo.listFxSnapshots(),
+                        instruments = instruments,
+                    )
+                    val valuedHoldings = todaySummary.holdings.filter { (it.marketValueBaseMinor ?: 0L) > 0L }
+                    val totalVal = valuedHoldings.sumOf { it.marketValueBaseMinor ?: 0L }.toDouble()
+                    val simSeries = mutableListOf<Pair<String, Double>>()
+                    if (totalVal > 0.0) {
+                        val instById = instruments.associateBy { it.id }
+                        val priceMaps = valuedHoldings.map { h ->
+                            val weight = (h.marketValueBaseMinor ?: 0L).toDouble() / totalVal
+                            val key = instById[h.instrumentId]?.identityKey ?: h.instrumentId
+                            val series = (histQuotes[h.instrumentId] ?: histQuotes[key]).orEmpty()
+                                .associate { it.marketTradeDate to (it.priceScaled.toDouble() / 1_000_000.0) }
+                            weight to series
+                        }
+                        val firstPriceByHolding = priceMaps.map { (_, m) -> m.entries.minByOrNull { it.key }?.value }
+                        for (d in dates) {
+                            var acc = 0.0
+                            var coveredWeight = 0.0
+                            priceMaps.forEachIndexed { idx, (w, m) ->
+                                val baseP = firstPriceByHolding[idx] ?: return@forEachIndexed
+                                val curP = m.entries.filter { it.key <= d }.maxByOrNull { it.key }?.value ?: return@forEachIndexed
+                                if (baseP > 0.0) {
+                                    acc += w * (curP / baseP) * 100.0
+                                    coveredWeight += w
+                                }
+                            }
+                            if (coveredWeight >= 0.50) {
+                                simSeries += d to (acc / coveredWeight)
+                            }
+                        }
+                    }
+                    PortfolioRiskBacktestEngine.evaluate(
+                        methodology = methodology,
+                        portfolioNavSeries = simSeries,
+                        benchmarkSeries = benchSeries,
+                        benchmarkCode = benchmarkCode.uppercase(),
+                        benchmarkLabelZh = benchZh,
+                        benchmarkLabelEn = benchEn,
+                    )
+                } else {
+                    // ACTUAL_HISTORICAL_PORTFOLIO: Genuine point-in-time historical valuation + Cashflow-Adjusted TWR!
+                    val eventById = activeEvents.associateBy { it.id }
+                    val externalCashFlowByDate = mutableMapOf<String, Long>()
+                    cash.forEach { ce ->
+                        val evt = eventById[ce.eventId] ?: return@forEach
+                        if (evt.eventType in setOf("DEPOSIT", "WITHDRAW", "CONTRIBUTION", "OPENING_BALANCE")) {
+                            val amtBase = if (ce.currency.equals(prefs.baseCurrency, ignoreCase = true)) {
+                                ce.amountDeltaMinor
+                            } else {
+                                ce.baseAmountMinor
+                            }
+                            externalCashFlowByDate[evt.businessDate] = (externalCashFlowByDate[evt.businessDate] ?: 0L) + amtBase
+                        }
+                    }
+                    pos.filter { it.pendingStatus == "settled" }.forEach { pe ->
+                        val evt = eventById[pe.eventId] ?: return@forEach
+                        if (evt.eventType in setOf("OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT")) {
+                            val amtBase = if (pe.currency.equals(prefs.baseCurrency, ignoreCase = true)) {
+                                pe.grossAmountMinor
+                            } else {
+                                pe.baseAmountMinor
+                            }
+                            externalCashFlowByDate[evt.businessDate] = (externalCashFlowByDate[evt.businessDate] ?: 0L) + amtBase
+                        }
+                    }
+
+                    val datedSnapshots = mutableListOf<PortfolioRiskBacktestEngine.DatedPortfolioValue>()
+                    for (d in dates) {
+                        val isPast = d < today
+                        val fxForDate = if (isPast) historicalFxForDate(d) else container.ledgerRepo.listFxSnapshots()
+                        val s = LedgerEngine.computePortfolioSummary(
+                            scope = PortfolioScope.INVESTMENT,
+                            asOfDate = d,
+                            baseCurrency = prefs.baseCurrency,
+                            accounts = accounts,
+                            assets = assets,
+                            events = events,
+                            positionEntries = pos,
+                            cashEntries = cash,
+                            // Strictly NEVER pass today's live quotes for past historical dates (R6-24)!
+                            quoteSnapshots = if (isPast) emptyMap() else quotes,
+                            fxSnapshots = fxForDate,
+                            historicalQuotesByInstrument = histQuotes,
+                            asOfTimestampUtc = "${d}T23:59:59Z",
+                            instruments = instruments,
+                        )
+                        if (s.totalAssetsBaseMinor > 0L) {
+                            datedSnapshots += PortfolioRiskBacktestEngine.DatedPortfolioValue(
+                                dateIso = d,
+                                totalValueBase = s.totalAssetsBaseMinor.toDouble() / 100.0,
+                                netExternalCashFlowBase = (externalCashFlowByDate[d] ?: 0L).toDouble() / 100.0,
+                            )
+                        }
+                    }
+
+                    PortfolioRiskBacktestEngine.evaluateWithCashFlows(
+                        methodology = methodology,
+                        snapshots = datedSnapshots,
+                        benchmarkSeries = benchSeries,
+                        benchmarkCode = benchmarkCode.uppercase(),
+                        benchmarkLabelZh = benchZh,
+                        benchmarkLabelEn = benchEn,
+                    )
+                }
             }
             _uiState.update { it.copy(isLoadingRiskBacktest = false, riskBacktestResult = result) }
         }
     }
 
-    // ---- Batch 5: Drawdown Hysteresis Alerts & Morning Daily Brief ----
+    // ---- Batch 4 & 5: Core 7 Index Drawdown Rules & Morning Daily Brief ----
+    fun toggleOrCreateDrawdownRule(symbol: String, nameZh: String, nameEn: String, enabled: Boolean) {
+        val cleanSym = symbol.trim().uppercase()
+        viewModelScope.launch {
+            val cur = _uiState.value.drawdownRules
+            val existing = cur.firstOrNull { it.symbol.equals(cleanSym, ignoreCase = true) }
+            val updated = if (existing != null) {
+                cur.map { if (it.id == existing.id) it.copy(enabled = enabled) else it }
+            } else {
+                cur + ProAlertsAndBriefEngine.DrawdownAlertRule(
+                    id = "dd-${cleanSym.lowercase()}-${UUID.randomUUID().toString().take(6)}",
+                    symbol = cleanSym,
+                    displayNameZh = nameZh.ifBlank { cleanSym },
+                    displayNameEn = nameEn.ifBlank { cleanSym },
+                    triggerDrawdownBps = -1000,
+                    rearmDrawdownBps = -500,
+                    enabled = enabled,
+                )
+            }
+            runCatching { container.preferencesRepo.saveDrawdownAlertRules(updated) }
+            _uiState.update { it.copy(drawdownRules = updated) }
+        }
+    }
+
     fun upsertDrawdownRule(symbol: String, nameZh: String, nameEn: String, triggerPct: Int, rearmPct: Int) {
         val cleanSym = symbol.trim().uppercase()
         if (cleanSym.isBlank() || triggerPct <= 0) return
         viewModelScope.launch {
-            val newRule = ProAlertsAndBriefEngine.DrawdownAlertRule(
-                id = "dd-${cleanSym.lowercase()}-${UUID.randomUUID().toString().take(6)}",
-                symbol = cleanSym,
-                displayNameZh = nameZh.ifBlank { cleanSym },
-                displayNameEn = nameEn.ifBlank { cleanSym },
-                triggerDrawdownBps = -(triggerPct * 100),
-                rearmDrawdownBps = -(rearmPct.coerceIn(1, triggerPct) * 100),
-            )
-            val updated = _uiState.value.drawdownRules + newRule
+            val cur = _uiState.value.drawdownRules
+            val existing = cur.firstOrNull { it.symbol.equals(cleanSym, ignoreCase = true) }
+            val updated = if (existing != null) {
+                cur.map {
+                    if (it.id == existing.id) {
+                        it.copy(
+                            triggerDrawdownBps = -(triggerPct * 100),
+                            rearmDrawdownBps = -(rearmPct.coerceIn(1, triggerPct) * 100),
+                            enabled = true,
+                        )
+                    } else it
+                }
+            } else {
+                cur + ProAlertsAndBriefEngine.DrawdownAlertRule(
+                    id = "dd-${cleanSym.lowercase()}-${UUID.randomUUID().toString().take(6)}",
+                    symbol = cleanSym,
+                    displayNameZh = nameZh.ifBlank { cleanSym },
+                    displayNameEn = nameEn.ifBlank { cleanSym },
+                    triggerDrawdownBps = -(triggerPct * 100),
+                    rearmDrawdownBps = -(rearmPct.coerceIn(1, triggerPct) * 100),
+                    enabled = true,
+                )
+            }
             runCatching { container.preferencesRepo.saveDrawdownAlertRules(updated) }
             _uiState.update { it.copy(drawdownRules = updated) }
         }
@@ -522,12 +804,20 @@ class Round5ProViewModel(
     fun evaluateDrawdownAlertsNow() {
         viewModelScope.launch {
             _uiState.update { it.copy(isLoading = true) }
-            val indices = container.round5MarketFeedService.fetchCategorizedIndicesDirectory(allowOnline = allowOnline())
-            val ddByCode = indices.associate { it.code.uppercase() to it.drawdown52wBps }
+            val core7 = container.round5MarketFeedService.fetchPriorityIndices(
+                codes = Round5MarketFeedService.CORE_7_DRAWDOWN_CODES.toSet(),
+                allowOnline = allowOnline(),
+            )
+            mergeCategorizedIndicesPreservingValid(core7)
+            val ddByCode = _uiState.value.categorizedIndices
+                .filter { it.dataQuality == DataQuality.CONFIRMED && it.peak52wVerified }
+                .associate { it.code.uppercase() to it.drawdown52wBps }
             val nowUtc = Instant.now().toString()
             var firedCount = 0
+            // R6-16: Missing/unverified market data NEVER fires, resets, or mutates rule state!
             val updated = _uiState.value.drawdownRules.map { rule ->
-                val eval = ProAlertsAndBriefEngine.evaluateDrawdownRule(rule, ddByCode[rule.symbol.uppercase()], nowUtc)
+                val obs = ddByCode[rule.symbol.uppercase()]
+                val eval = ProAlertsAndBriefEngine.evaluateDrawdownRule(rule, obs, nowUtc)
                 if (eval.didFireNow) firedCount += 1
                 eval.updatedRule
             }
@@ -535,7 +825,6 @@ class Round5ProViewModel(
             _uiState.update {
                 it.copy(
                     isLoading = false,
-                    categorizedIndices = indices,
                     drawdownRules = updated,
                     statusMessage = "DRAWDOWN_EVAL:$firedCount",
                 )
@@ -598,5 +887,5 @@ class Round5ProViewModel(
         }
     }
 
-    private data class Quad(val a: String, val b: String, val c: String, val d: String)
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 }

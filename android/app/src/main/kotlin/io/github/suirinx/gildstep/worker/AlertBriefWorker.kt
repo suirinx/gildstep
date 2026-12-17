@@ -43,14 +43,13 @@ class AlertBriefWorker(
 
         val nowUtc = Instant.now().toString()
 
-        // 1. Outage-immune QDII Quota Alerts
+        // 1. Outage-immune On-Demand QDII Quota Alerts (ONLY user-watched funds — never blasts full 52-fund board!)
         val watchedCodes = prefs.watchedQuotaFundCodes.map { it.trim().uppercase() }.toSet()
         if (watchedCodes.isNotEmpty()) {
             runCatching {
-                val latestQuotas = container.qdiiFetcher.fetchQdiiQuotaList(
-                    allowOnline = true,
-                    priorityFundCodes = watchedCodes,
-                )
+                val latestQuotas = watchedCodes.take(8).map { code ->
+                    container.qdiiFetcher.fetchSingleFundQuota(code, allowOnline = true)
+                }
                 val prevMemory = container.preferencesRepo.loadQuotaSnapshotMemory()
                 val (nextMemory, alerts) = ProAlertsAndBriefEngine.detectQdiiQuotaChanges(
                     watchedFundCodes = watchedCodes,

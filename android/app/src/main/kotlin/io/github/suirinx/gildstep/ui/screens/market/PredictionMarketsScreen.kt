@@ -7,8 +7,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -24,18 +22,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -51,7 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -63,13 +61,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
-import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.market.PredictionCategory
-import io.github.suirinx.gildstep.market.PredictionEventSummary
 import io.github.suirinx.gildstep.market.PredictionHistoryRange
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
@@ -77,14 +74,13 @@ import io.github.suirinx.gildstep.viewmodel.Round5ProViewModel
 import java.util.Locale
 
 /**
- * Batch 4: Read-Only **`预测市场` (Polymarket)** Screen.
+ * Round 6 Batch 5: **`事件概率` (Polymarket 只读财经概率)** Screen.
  *
- * - 4 categories (`热门 | 美国经济 | 美股与公司 | 科技`) + `已收藏`
- * - Beijing deadlines, top 3 outcomes with implied %, 24h shift, 24h volume
- * - Detail dialog with `1天 | 1周 | 1月 | 全部` pure Compose Canvas multi-series line chart +
- *   1–4 colored outcome comparison checkboxes + bookmark pin + read-only official link
+ * - Strictly excludes closed/inactive sub-markets and sports/entertainment clutter!
+ * - Clean Chinese title/outcome templates with 1-tap `查看原文` toggle.
+ * - Independent bookmarked event loading so saved events persist even when leaving Finance Hot.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PredictionMarketsScreen(
     viewModel: Round5ProViewModel,
@@ -95,6 +91,7 @@ fun PredictionMarketsScreen(
     val isZh = isChineseLocale()
     val context = LocalContext.current
     var activeCategory by rememberSaveable { mutableStateOf(PredictionCategory.HOT) }
+    var showOriginalEnglish by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (state.predictionFeed == null) {
@@ -102,11 +99,14 @@ fun PredictionMarketsScreen(
         }
     }
 
-    val allEvents = state.predictionFeed?.events.orEmpty()
-    val filtered = when (activeCategory) {
-        PredictionCategory.HOT -> allEvents
-        PredictionCategory.BOOKMARKED -> allEvents.filter { it.eventId in state.bookmarkedPredictionIds }
-        else -> allEvents.filter { it.category == activeCategory }
+    val feed = state.predictionFeed
+    val allEvents = feed?.events.orEmpty()
+    val filtered = remember(allEvents, activeCategory, state.bookmarkedPredictionIds) {
+        when (activeCategory) {
+            PredictionCategory.HOT -> allEvents
+            PredictionCategory.BOOKMARKED -> allEvents.filter { it.eventId in state.bookmarkedPredictionIds }
+            else -> allEvents.filter { it.category == activeCategory }
+        }
     }
 
     Scaffold(
@@ -126,8 +126,13 @@ fun PredictionMarketsScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
-                title = { Text(if (isZh) "预测市场（只读观察）" else "Prediction Markets (Read-Only)") },
+                title = { Text(if (isZh) "事件概率" else "Event Probabilities") },
                 actions = {
+                    if (isZh) {
+                        TextButton(onClick = { showOriginalEnglish = !showOriginalEnglish }) {
+                            Text(if (showOriginalEnglish) "译文" else "原文", color = colors.accent)
+                        }
+                    }
                     IconButton(onClick = { viewModel.loadPredictionMarkets() }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
                     }
@@ -143,8 +148,9 @@ fun PredictionMarketsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (state.isLoadingPredictions) {
-                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent, trackColor = colors.elevated) }
+                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent) }
             }
+
             item {
                 SegmentedPillBar(
                     items = PredictionCategory.entries,
@@ -153,15 +159,15 @@ fun PredictionMarketsScreen(
                     labelProvider = { cat -> if (isZh) cat.labelZh else cat.labelEn },
                 )
             }
-            val feed = state.predictionFeed
+
             if (feed == null || feed.dataQuality == DataQuality.UNAVAILABLE) {
                 item {
                     SectionCard(borderColor = colors.statusWarn) {
                         Text(
                             text = if (isZh) {
-                                feed?.errorZh ?: "预测市场公开只读数据暂不可用，请联网后点击刷新。"
+                                feed?.errorZh ?: "暂未获取公开事件概率数据，联网后点击右上角刷新重试。"
                             } else {
-                                feed?.errorEn ?: "Prediction market feed unavailable; connect and tap Refresh."
+                                feed?.errorEn ?: "Prediction market feed unavailable. Connect and tap refresh."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
@@ -172,41 +178,109 @@ fun PredictionMarketsScreen(
                 item {
                     SectionCard {
                         Text(
-                            text = if (isZh) "当前分类下暂无活跃预测事件。" else "No active prediction events in this category.",
+                            text = if (activeCategory == PredictionCategory.BOOKMARKED) {
+                                if (isZh) "暂无收藏的事件，点击卡片右上角书签即可收藏跟踪。" else "No bookmarked events yet."
+                            } else {
+                                if (isZh) "当前分类下暂无活跃财经事件。" else "No active financial events in this category."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
                     }
                 }
             } else {
-                items(filtered, key = { it.eventId }) { ev ->
-                    val saved = ev.eventId in state.bookmarkedPredictionIds
-                    PredictionEventCard(
-                        event = ev,
-                        bookmarked = saved,
-                        isZh = isZh,
-                        onToggleBookmark = { viewModel.togglePredictionBookmark(ev.eventId) },
-                        onClick = { viewModel.selectPredictionEvent(ev) },
-                    )
+                items(filtered, key = { it.eventId }) { event ->
+                    val bookmarked = event.eventId in state.bookmarkedPredictionIds
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = colors.card,
+                        border = BorderStroke(1.dp, if (bookmarked) colors.accentBorder else colors.border),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { viewModel.selectPredictionEvent(event) },
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top,
+                            ) {
+                                Text(
+                                    text = event.displayTitle(isZh, showOriginalEnglish),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkPrimary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = { viewModel.togglePredictionBookmark(event.eventId) },
+                                    modifier = Modifier.size(36.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
+                                        contentDescription = if (isZh) "收藏" else "Bookmark",
+                                        tint = if (bookmarked) colors.accent else colors.inkMuted,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (isZh) {
+                                    "截止 ${event.deadlineBeijing} · 24h 成交额 $${formatCompactUsd(event.volume24hUsd)}"
+                                } else {
+                                    "Ends ${event.deadlineBeijing} · 24h Vol $${formatCompactUsd(event.volume24hUsd)}"
+                                },
+                                style = GildstepType.tabularLabel,
+                                color = colors.inkMuted,
+                            )
+                            event.outcomes.take(3).forEach { out ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (isZh && !showOriginalEnglish) out.labelZh else out.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val deltaStr = out.change24hBps?.let { d ->
+                                        val pts = d / 100.0
+                                        if (isZh) {
+                                            " (${String.format(Locale.US, "%+.1f", pts)}个百分点)"
+                                        } else {
+                                            " (${String.format(Locale.US, "%+.1fpp", pts)})"
+                                        }
+                                    }.orEmpty()
+                                    Text(
+                                        text = "${String.format(Locale.US, "%.1f%%", out.impliedProbBps / 100.0)}$deltaStr",
+                                        style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
+                                        color = colors.accent,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 
-    // Detail Modal with `1天 | 1周 | 1月 | 全部` pure Canvas multi-series chart + 1-4 colored outcome checkboxes
-    val selected = state.selectedPredictionEvent
-    if (selected != null) {
-        val seriesPalette = listOf(colors.series1, colors.series2, colors.series3, colors.series4)
-        var visibleOutcomeIds by remember(selected.eventId) {
-            mutableStateOf(selected.outcomes.take(4).map { it.id }.toSet())
-        }
+    // Event Detail Modal w/ 1D | 1W | 1M | ALL pure Canvas multi-series chart + 1-4 colored outcome checkboxes
+    state.selectedPredictionEvent?.let { ev ->
+        val seriesColors = listOf(colors.accent, colors.sageAccent, colors.statusWarn, colors.statusDanger)
+        var enabledIds by remember(ev.eventId) { mutableStateOf(ev.outcomes.map { it.id }.toSet()) }
+
         AlertDialog(
             onDismissRequest = { viewModel.selectPredictionEvent(null) },
             containerColor = colors.card,
             title = {
                 Text(
-                    text = selected.title,
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    text = ev.displayTitle(isZh, showOriginalEnglish),
+                    style = MaterialTheme.typography.titleMedium,
                     color = colors.inkPrimary,
                     maxLines = 3,
                 )
@@ -214,7 +288,7 @@ fun PredictionMarketsScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${selected.deadlineBeijing} · 24h Vol $${formatUsdVolume(selected.volume24hUsd)}",
+                        text = if (isZh) "截止 ${ev.deadlineBeijing} · 只读公开概率参考" else "Ends ${ev.deadlineBeijing} · Read-only odds",
                         style = GildstepType.tabularLabel,
                         color = colors.inkMuted,
                     )
@@ -226,176 +300,82 @@ fun PredictionMarketsScreen(
                     )
                     if (state.isLoadingPredictionHistory) {
                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+                    } else if (state.predictionHistories.isEmpty()) {
+                        Text(
+                            text = if (isZh) "当前区间暂无足够历史走势点。" else "No price history returned for this range.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    } else {
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(140.dp)
+                                .testTag("canvas_prediction_history"),
+                        ) {
+                            state.predictionHistories.forEachIndexed { sIdx, series ->
+                                if (series.outcomeId !in enabledIds || series.points.size < 2) return@forEachIndexed
+                                val col: Color = seriesColors[sIdx % seriesColors.size]
+                                val path = Path()
+                                series.points.forEachIndexed { i, p ->
+                                    val x = (i.toFloat() / (series.points.size - 1).toFloat()) * size.width
+                                    val y = size.height * (1f - (p.probBps / 10_000f).coerceIn(0f, 1f))
+                                    if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                }
+                                drawPath(path, color = col, style = Stroke(width = 2.2.dp.toPx(), cap = StrokeCap.Round))
+                            }
+                        }
                     }
-                    // 1-4 colored outcome comparison checkboxes
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        selected.outcomes.take(4).forEachIndexed { idx, out ->
-                            val checked = out.id in visibleOutcomeIds
-                            FilterChip(
-                                selected = checked,
-                                onClick = {
-                                    visibleOutcomeIds = if (checked && visibleOutcomeIds.size > 1) {
-                                        visibleOutcomeIds - out.id
-                                    } else {
-                                        visibleOutcomeIds + out.id
-                                    }
+
+                    // 1–4 colored outcome toggle checkboxes
+                    ev.outcomes.forEachIndexed { idx, out ->
+                        val col = seriesColors[idx % seriesColors.size]
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Checkbox(
+                                checked = out.id in enabledIds,
+                                onCheckedChange = { chk ->
+                                    enabledIds = if (chk) enabledIds + out.id else enabledIds - out.id
                                 },
-                                label = {
-                                    Text(
-                                        text = "${out.label.take(14)} ${"%.0f".format(out.impliedProbBps / 100.0)}%",
-                                        color = if (checked) seriesPalette[idx % seriesPalette.size] else colors.inkMuted,
-                                    )
-                                },
+                            )
+                            Text(
+                                text = if (isZh && !showOriginalEnglish) out.labelZh else out.label,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = col,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1f%%", out.impliedProbBps / 100.0),
+                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
+                                color = colors.inkPrimary,
                             )
                         }
                     }
 
-                    // Pure Compose Canvas multi-series probability line chart (0%..100%)
-                    val visibleHistories = state.predictionHistories.filter { it.outcomeId in visibleOutcomeIds }
-                    if (visibleHistories.isNotEmpty()) {
-                        Canvas(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(150.dp)
-                                .testTag("canvas_prediction_history"),
-                        ) {
-                            // 25% / 50% / 75% horizontal reference lines
-                            listOf(0.25f, 0.5f, 0.75f).forEach { frac ->
-                                val y = size.height * (1f - frac)
-                                drawLine(
-                                    color = colors.border,
-                                    start = Offset(0f, y),
-                                    end = Offset(size.width, y),
-                                    strokeWidth = 1f,
-                                )
-                            }
-                            visibleHistories.forEachIndexed { idx, series ->
-                                val pts = series.points
-                                if (pts.size >= 2) {
-                                    val path = Path()
-                                    val strokeColor = seriesPalette[idx % seriesPalette.size]
-                                    pts.forEachIndexed { i, pt ->
-                                        val x = (i.toFloat() / (pts.size - 1).toFloat()) * size.width
-                                        val y = size.height * (1f - (pt.probBps.toFloat() / 10_000f).coerceIn(0f, 1f))
-                                        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                                    }
-                                    drawPath(path, color = strokeColor, style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round))
-                                }
-                            }
-                        }
-                    } else if (!state.isLoadingPredictionHistory) {
-                        Text(
-                            text = if (isZh) "暂无该区间的历史概率曲线，可切换时间范围查看。" else "No probability history returned for this range.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = colors.inkMuted,
-                        )
+                    OutlinedButton(
+                        onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ev.officialUrl))) } },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Text(if (isZh) " 打开 Polymarket 原页面" else " Open Official Polymarket Page")
                     }
                 }
             },
             confirmButton = {
-                TextButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(selected.officialUrl)))
-                        }
-                    },
-                ) {
-                    Icon(Icons.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp), tint = colors.accent)
-                    Text(if (isZh) " 官网详情" else " Official", color = colors.accent)
-                }
-            },
-            dismissButton = {
                 TextButton(onClick = { viewModel.selectPredictionEvent(null) }) {
-                    Text(stringResource(R.string.action_close), color = colors.inkSecondary)
+                    Text(if (isZh) "关闭" else "Close", color = colors.accent)
                 }
             },
         )
     }
 }
 
-@Composable
-private fun PredictionEventCard(
-    event: PredictionEventSummary,
-    bookmarked: Boolean,
-    isZh: Boolean,
-    onToggleBookmark: () -> Unit,
-    onClick: () -> Unit,
-) {
-    val colors = GildstepThemeTokens.colors
-    Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = colors.card,
-        border = BorderStroke(1.dp, colors.border),
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-    ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = event.title,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.inkPrimary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = "${event.deadlineBeijing} · 24h $${formatUsdVolume(event.volume24hUsd)}",
-                        style = GildstepType.tabularLabel,
-                        color = colors.inkMuted,
-                    )
-                }
-                IconButton(onClick = onToggleBookmark, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        imageVector = if (bookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                        contentDescription = if (isZh) "收藏" else "Bookmark",
-                        tint = if (bookmarked) colors.accent else colors.inkMuted,
-                    )
-                }
-            }
-            HorizontalDivider(color = colors.border)
-            event.outcomes.take(3).forEach { out ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = out.label,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        out.change24hBps?.let { ch ->
-                            Text(
-                                text = PrivacyFormatters.formatReturnBps(ch),
-                                style = GildstepType.tabularLabel,
-                                color = colors.pnlColor(ch),
-                            )
-                        }
-                        Text(
-                            text = "${"%.1f".format(out.impliedProbBps / 100.0)}%",
-                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
-                            color = colors.accent,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-private fun formatUsdVolume(vol: Double): String = when {
-    vol >= 1_000_000.0 -> String.format(Locale.US, "%.1fM", vol / 1_000_000.0)
-    vol >= 1_000.0 -> String.format(Locale.US, "%.1fK", vol / 1_000.0)
-    else -> String.format(Locale.US, "%.0f", vol)
+private fun formatCompactUsd(v: Double): String = when {
+    v >= 1_000_000.0 -> String.format(Locale.US, "%.2fM", v / 1_000_000.0)
+    v >= 1_000.0 -> String.format(Locale.US, "%.1fK", v / 1_000.0)
+    else -> String.format(Locale.US, "%.0f", v)
 }

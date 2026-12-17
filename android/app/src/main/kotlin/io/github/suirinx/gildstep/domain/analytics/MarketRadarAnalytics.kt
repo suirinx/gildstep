@@ -273,7 +273,17 @@ enum class FearGreedZone(
     FEAR("恐惧", "Fear"),
     NEUTRAL("中性", "Neutral"),
     GREED("贪婪", "Greed"),
-    EXTREME_GREED("极度贪婪", "Extreme Greed"),
+    EXTREME_GREED("极度贪婪", "Extreme Greed");
+
+    companion object {
+        fun fromScore(score: Int): FearGreedZone = when {
+            score <= 25 -> EXTREME_FEAR
+            score <= 45 -> FEAR
+            score <= 55 -> NEUTRAL
+            score <= 75 -> GREED
+            else -> EXTREME_GREED
+        }
+    }
 }
 
 @Serializable
@@ -435,7 +445,7 @@ data class ManualFundDisclosureOverride(
 object MarketRadarAnalytics {
 
     // -------------------------------------------------------------------------
-    // G1: US Index Futures Reference Specs (STRICTLY Reference-Only)
+    // G1: US Index Futures Reference Specs (STRICTLY Reference-Only, Identity-Only — ZERO static prices!)
     // -------------------------------------------------------------------------
     val US_INDEX_FUTURES_SPECS: List<UsIndexFutureSpec> = listOf(
         UsIndexFutureSpec(
@@ -443,8 +453,8 @@ object MarketRadarAnalytics {
             underlyingCode = "NDX",
             nameZh = "纳指100期货",
             nameEn = "Nasdaq-100 Futures",
-            baselinePriceScaled = 21_510_250_000L,
-            baselineChangeBps = 46,
+            baselinePriceScaled = 0L,
+            baselineChangeBps = 0,
             isReferenceFuturesOnly = true,
         ),
         UsIndexFutureSpec(
@@ -452,8 +462,8 @@ object MarketRadarAnalytics {
             underlyingCode = "SPX",
             nameZh = "标普500期货",
             nameEn = "S&P 500 Futures",
-            baselinePriceScaled = 6_072_500_000L,
-            baselineChangeBps = 31,
+            baselinePriceScaled = 0L,
+            baselineChangeBps = 0,
             isReferenceFuturesOnly = true,
         ),
         UsIndexFutureSpec(
@@ -461,8 +471,8 @@ object MarketRadarAnalytics {
             underlyingCode = "DJI",
             nameZh = "道指期货",
             nameEn = "Dow Futures",
-            baselinePriceScaled = 44_245_000_000L,
-            baselineChangeBps = 19,
+            baselinePriceScaled = 0L,
+            baselineChangeBps = 0,
             isReferenceFuturesOnly = true,
         ),
     )
@@ -800,14 +810,9 @@ object MarketRadarAnalytics {
         }
         return items.map { item ->
             val live = liveQuotesBySymbol[item.symbol.uppercase(Locale.US)]
-            val priceScaled = live?.first?.takeIf { it > 0L } ?: item.baselinePriceScaled
-            val changeBps = if (live != null) {
-                live.second
-            } else if (sessionMode == UsHeatmapSessionMode.CURRENT) {
-                item.baselinePreMarketChangeBps
-            } else {
-                item.baselineChangeBps
-            }
+            // Round 6 Batch 1: NEVER fabricate static prices or baseline changes when live quote is absent!
+            val priceScaled = live?.first?.takeIf { it > 0L } ?: 0L
+            val changeBps = live?.second ?: 0
             UsHeatmapQuoteTile(
                 symbol = item.symbol,
                 officialName = UsStockNamePolicy.resolveCanonicalUsName(item.symbol, rawName = item.officialName),
@@ -919,14 +924,16 @@ object MarketRadarAnalytics {
                 val upper = sym.uppercase(Locale.US)
                 val tile = bySym[upper]
                 val cat = fallbackBySym[upper]
+                // Round 6 Batch 1: ONLY use real live quotes (never static catalog baselines!)
                 ConceptConstituentMove(
                     symbol = upper,
                     officialName = tile?.officialName ?: cat?.officialName ?: upper,
-                    changeBps = tile?.changeBps ?: cat?.baselineChangeBps ?: 0,
+                    changeBps = if (tile?.isLive == true) tile.changeBps else 0,
                 )
             }
-            val avgBps = if (moves.isNotEmpty()) {
-                moves.sumOf { it.changeBps } / moves.size
+            val liveMoves = moves.filter { bySym[it.symbol]?.isLive == true }
+            val avgBps = if (liveMoves.isNotEmpty()) {
+                liveMoves.sumOf { it.changeBps } / liveMoves.size
             } else {
                 0
             }
@@ -1523,11 +1530,27 @@ object MarketRadarAnalytics {
             }
         }
 
+        val disclosedCombinedBps = commonHoldings.sumOf { it.overlapContributionBps }.coerceIn(0, 10_000)
+        // Round 6 Addendum #2: When ALL selected funds track the exact same canonical passive index,
+        // compute full index-equivalent overlap instead of capping at Top-10 disclosed subset!
+        val resolvedSpecs = selectedDisclosures.map { d ->
+            val pre = IndexEquivalenceResolver.resolve(d.fundCode, d.displayName(isZh))
+            val targetRatio = pre?.let { IndexEquivalenceResolver.extractDisclosedTargetEtfRatioBps(it.indexKey, d.positions) }
+            IndexEquivalenceResolver.resolve(d.fundCode, d.displayName(isZh), targetRatio)
+        }
+        val allSameIndex = resolvedSpecs.all { it != null } &&
+            resolvedSpecs.map { it!!.indexKey }.distinct().size == 1
+        val combinedOverlapBps = if (allSameIndex) {
+            maxOf(disclosedCombinedBps, resolvedSpecs.minOf { it!!.trackingRatioBps }).coerceIn(0, 10_000)
+        } else {
+            disclosedCombinedBps
+        }
+
         return CustomMultiFundOverlapResult(
             selectedFundCodes = selectedDisclosures.map { it.fundCode },
             pairwiseMatrix = matrix,
             commonHoldingsAcrossAll = commonHoldings,
-            combinedTopOverlapBps = commonHoldings.sumOf { it.overlapContributionBps },
+            combinedTopOverlapBps = combinedOverlapBps,
             sectorWeightsBps = sectorTotals,
             regionWeightsBps = regionTotals,
         )

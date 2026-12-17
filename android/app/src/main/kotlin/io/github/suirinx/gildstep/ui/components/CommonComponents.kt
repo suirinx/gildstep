@@ -420,11 +420,12 @@ fun <T> SegmentedPillBar(
     labelProvider: @Composable (T) -> String,
     modifier: Modifier = Modifier,
     itemTestTag: ((T) -> String)? = null,
+    fillMaxWidth: Boolean = true,
 ) {
     val colors = GildstepThemeTokens.colors
     Row(
         modifier = modifier
-            .fillMaxWidth()
+            .then(if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier)
             .clip(RoundedCornerShape(12.dp))
             .background(colors.elevated)
             .border(1.dp, colors.border, RoundedCornerShape(12.dp))

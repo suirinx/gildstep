@@ -109,7 +109,6 @@ fun OverviewScreen(
     qdiiPortfolioSummary: QdiiPortfolioEstimateSummary? = null,
     qdiiEstimates: List<QdiiReferenceEstimate> = emptyList(),
     onOpenPortfolioComposition: () -> Unit = {},
-    onOpenFundQuota: () -> Unit = {},
     onOpenFindFund: () -> Unit = {},
     onOpenValuationCalibration: () -> Unit = {},
     onSelectHolding: (ComputedHolding) -> Unit = {},
@@ -412,13 +411,6 @@ fun OverviewScreen(
                             modifier = Modifier.weight(1f),
                         )
                         ValuationQuickActionChip(
-                            label = if (isZh) "基金额度" else "Quotas",
-                            icon = Icons.Rounded.NotificationsActive,
-                            onClick = onOpenFundQuota,
-                            testTag = "pill_quick_fund_quota",
-                            modifier = Modifier.weight(1f),
-                        )
-                        ValuationQuickActionChip(
                             label = if (isZh) "正式收益" else "Returns",
                             icon = Icons.Rounded.ShowChart,
                             onClick = onOpenReturns,
@@ -426,7 +418,7 @@ fun OverviewScreen(
                             modifier = Modifier.weight(1f),
                         )
                         ValuationQuickActionChip(
-                            label = if (isZh) "找基金" else "Find Fund",
+                            label = if (isZh) "添持仓" else "Add Holding",
                             icon = Icons.Rounded.Search,
                             onClick = onOpenFindFund,
                             testTag = "pill_quick_find_fund",

@@ -136,7 +136,6 @@ fun MarketHubScreen(
     onSelectSymbolForQuickRecord: (symbol: String, name: String, market: String, currency: String, livePriceText: String?) -> Unit = { _, _, _, _, _ -> },
     onOpenBrokerConnect: () -> Unit = {},
     embeddedInMainTabs: Boolean = false,
-    onOpenFundQuota: () -> Unit = {},
     onOpenFindFund: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -208,26 +207,13 @@ fun MarketHubScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            // High-visibility Market Quick Action Strip (Entry #2 for 基金额度 + 4-in-1 找基金 + Refresh)
+            // Clean Market Quick Action Strip (Add Holding + Refresh; standalone Fund Quota removed per Addendum A1)
             item {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    OutlinedButton(
-                        onClick = onOpenFundQuota,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 44.dp)
-                            .testTag("btn_market_open_fund_quota"),
-                        shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp),
-                        border = BorderStroke(1.dp, colors.accentBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
-                    ) {
-                        Text(if (isZh) "基金额度" else "Quotas", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
                     OutlinedButton(
                         onClick = onOpenFindFund,
                         modifier = Modifier
@@ -236,10 +222,10 @@ fun MarketHubScreen(
                             .testTag("btn_market_open_find_fund"),
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 8.dp),
-                        border = BorderStroke(1.dp, colors.borderStrong),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
                     ) {
-                        Text(if (isZh) "找基金" else "Find Fund", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(if (isZh) "搜索添加持仓" else "Search & Add Holding", maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     IconButton(
                         onClick = { viewModel.refreshLive() },
@@ -275,7 +261,7 @@ fun MarketHubScreen(
                             MarketHubSection.INDICES_AND_HEATMAP -> if (isZh) "大盘·热力图" else "Indices & Map"
                             MarketHubSection.QUOTES_AND_KLINE -> if (isZh) "行情·K线" else "Quotes & K-Line"
                             MarketHubSection.LIVE_NEWS -> if (isZh) "实时快讯" else "Live News"
-                            MarketHubSection.QDII_ESTIMATE_AND_QUOTA -> if (isZh) "QDII估值·限额" else "QDII & Quotas"
+                            MarketHubSection.QDII_ESTIMATE_AND_QUOTA -> if (isZh) "QDII估值" else "QDII Est."
                             MarketHubSection.FUND_OVERLAP_AND_DISCOVERY -> if (isZh) "基金穿透·重合" else "Fund Overlap"
                             MarketHubSection.DISCLOSURES_13F -> if (isZh) "机构13F·公告" else "13F & Filings"
                             MarketHubSection.CALENDAR -> if (isZh) "财经日历" else "Calendar"
@@ -1137,159 +1123,7 @@ fun MarketHubScreen(
                         }
                     }
 
-                    // C08 + Round 4 G7: Full 52-Fund QDII Subscription Quota & Purchase Limit Board
-                    item {
-                        SectionCard(
-                            title = if (isZh) "QDII 申购额度与限购看板 (${state.qdiiQuotas.size} 只)" else "QDII Subscription Quota Board (${state.qdiiQuotas.size} Funds)",
-                            modifier = Modifier.testTag("card_qdii_quota_board"),
-                        ) {
-                            val categories: List<QdiiCategory?> = listOf(null) + QdiiCategory.entries
-                            SegmentedPillBar(
-                                items = categories,
-                                selectedItem = if (state.onlyMyQdiiHoldings) null else state.selectedQdiiCategory,
-                                onSelect = { viewModel.setQdiiCategory(it) },
-                                labelProvider = { c ->
-                                    when (c) {
-                                        null -> if (isZh) "全部" else "All"
-                                        QdiiCategory.NASDAQ100 -> if (isZh) "纳指100" else "Nasdaq100"
-                                        QdiiCategory.SP500 -> if (isZh) "标普500" else "S&P500"
-                                        QdiiCategory.TECH -> if (isZh) "科技" else "Tech"
-                                        QdiiCategory.GLOBAL -> if (isZh) "全球" else "Global"
-                                        QdiiCategory.GOLD -> if (isZh) "黄金" else "Gold"
-                                    }
-                                },
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val statuses: List<QdiiQuotaStatus?> = listOf(null) + QdiiQuotaStatus.entries
-                            SegmentedPillBar(
-                                items = statuses,
-                                selectedItem = state.qdiiStatusFilter,
-                                onSelect = { viewModel.setQdiiStatusFilter(it) },
-                                labelProvider = { st ->
-                                    when (st) {
-                                        null -> if (isZh) "全部状态" else "All Status"
-                                        QdiiQuotaStatus.OPEN -> if (isZh) "开放" else "Open"
-                                        QdiiQuotaStatus.LIMITED -> if (isZh) "限购" else "Limited"
-                                        QdiiQuotaStatus.SUSPENDED -> if (isZh) "暂停" else "Paused"
-                                    }
-                                },
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = if (isZh) "仅看我持有的基金" else "Only My Held Funds",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkSecondary,
-                                )
-                                Switch(
-                                    checked = state.onlyMyQdiiHoldings,
-                                    onCheckedChange = { viewModel.toggleOnlyMyQdiiHoldings() },
-                                )
-                            }
-                            Spacer(modifier = Modifier.height(6.dp))
-                            val filteredQuotas = state.qdiiQuotas.filter { q ->
-                                val matchMine = !state.onlyMyQdiiHoldings || q.fundCode in state.heldFundCodes
-                                val matchCat = state.selectedQdiiCategory == null || q.category == state.selectedQdiiCategory
-                                val matchSt = state.qdiiStatusFilter == null || q.status == state.qdiiStatusFilter
-                                matchMine && matchCat && matchSt
-                            }
-                            if (filteredQuotas.isEmpty()) {
-                                Text(
-                                    text = if (isZh) "当前筛选条件下暂无 QDII 限额条目。" else "No matching QDII quota entries.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkMuted,
-                                )
-                            } else {
-                                filteredQuotas.forEachIndexed { idx, q ->
-                                    if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
-                                    val alertOn = q.fundCode in state.quotaAlertFundCodes
-                                    val (stLabel, stFg, stBg) = when (q.status) {
-                                        QdiiQuotaStatus.OPEN -> Triple(if (isZh) "开放申购" else "Open", colors.statusOk, colors.statusOkSoft)
-                                        QdiiQuotaStatus.LIMITED -> Triple(if (isZh) "单日限额" else "Limited", colors.statusWarn, colors.statusWarnSoft)
-                                        QdiiQuotaStatus.SUSPENDED -> Triple(if (isZh) "暂停申购" else "Paused", colors.statusDanger, colors.statusDangerSoft)
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(
-                                                text = "${q.displayName(isZh)} (${q.fundCode})",
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.inkPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                            )
-                                            val companyText = q.displayCompany(isZh)
-                                            val ytdPart = q.ytdReturnBps?.let { (if (isZh) "今年以来 " else "YTD ") + PrivacyFormatters.formatReturnBps(it) }
-                                            val oneYPart = if (q.return1YVerified) {
-                                                q.oneYearReturnBps?.let { (if (isZh) "近1年 " else "1Y ") + PrivacyFormatters.formatReturnBps(it) }
-                                            } else {
-                                                null
-                                            }
-                                            val metaLine = listOfNotNull(companyText.takeIf { it.isNotBlank() }, ytdPart, oneYPart).joinToString(" · ")
-                                            if (metaLine.isNotEmpty()) {
-                                                Text(
-                                                    text = metaLine,
-                                                    style = GildstepType.tabularLabel,
-                                                    color = colors.inkMuted,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            ) {
-                                                val displayStatusLabel = when {
-                                                    !q.isLive -> if (isZh) "待核实" else "Unverified"
-                                                    q.status == QdiiQuotaStatus.OPEN && !q.limitVerified -> if (isZh) "可申购·限额待核实" else "Open · Cap Unverified"
-                                                    else -> stLabel
-                                                }
-                                                StatusPill(
-                                                    text = displayStatusLabel,
-                                                    color = if (q.isLive) stFg else colors.inkMuted,
-                                                    backgroundColor = if (q.isLive) stBg else colors.elevated,
-                                                )
-                                                if (q.limitVerified && q.dailyLimitMinor != null && q.dailyLimitMinor > 0L) {
-                                                    MaskedAmountText(
-                                                        amountMinor = q.dailyLimitMinor,
-                                                        currency = q.currency,
-                                                        privacyMasked = privacyMasked,
-                                                        style = GildstepType.tabularLabel,
-                                                        color = colors.inkSecondary,
-                                                        animated = false,
-                                                    )
-                                                }
-                                            }
-                                            val notice = if (isZh) q.limitChangedNoticeZh else q.limitChangedNoticeEn
-                                            if (!notice.isNullOrBlank()) {
-                                                Text(
-                                                    text = notice,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.inkMuted,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                )
-                                            }
-                                        }
-                                        IconButton(onClick = { viewModel.toggleQuotaAlert(q.fundCode) }, modifier = Modifier.size(48.dp)) {
-                                            Icon(
-                                                imageVector = if (alertOn) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
-                                                contentDescription = if (isZh) "额度提醒" else "Quota alert",
-                                                tint = if (alertOn) colors.accent else colors.inkMuted,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    // Addendum A1: Standalone 52-Fund Quota Board removed from MarketHub; single-fund quota is queried on-demand inside Fund Detail!
                 }
 
                 MarketHubSection.FUND_OVERLAP_AND_DISCOVERY -> {
@@ -1361,24 +1195,34 @@ fun MarketHubScreen(
                                 }
                                 custom.pairwiseMatrix.pairs.take(4).forEachIndexed { idx, pair ->
                                     HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "${pair.fundNameA} × ${pair.fundNameB}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkPrimary,
-                                            modifier = Modifier.weight(1f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = "${pair.overlapBps / 100.0}%",
-                                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.accent,
-                                        )
+                                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Text(
+                                                text = "${pair.fundNameA} × ${pair.fundNameB}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.inkPrimary,
+                                                modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text(
+                                                text = "${pair.overlapBps / 100.0}%",
+                                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.accent,
+                                            )
+                                        }
+                                        if (pair.isFullIndexEquivalence && pair.matchedIndexLabelZh != null) {
+                                            StatusPill(
+                                                text = if (isZh) "同跟踪指数完全匹配 · ${pair.matchedIndexLabelZh}" else "Full Index Match · ${pair.matchedIndexLabelEn}",
+                                                color = colors.statusOk,
+                                                backgroundColor = colors.statusOkSoft,
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1511,53 +1355,7 @@ fun MarketHubScreen(
                         }
                     }
 
-                    // C09 + Round 4 G8: 4-in-1 Fund Discovery & Quick Add Card
-                    item {
-                        SectionCard(
-                            title = if (isZh) "找基金与添持仓（按方向 / 按持仓公司）" else "Discover & Add Funds (Theme / Company)",
-                            subtitle = if (isZh) "支持按主题方向、底层重仓股反查基金，点击一键去记一笔" else "Find funds by theme or constituent company; tap to record directly",
-                        ) {
-                            SegmentedPillBar(
-                                items = SymbolSearchService.SUPPORTED_FUND_THEMES,
-                                selectedItem = state.selectedDiscoveryTheme,
-                                onSelect = { viewModel.selectDiscoveryTheme(it) },
-                                labelProvider = { themeLabel(it, isZh) },
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            OutlinedTextField(
-                                value = state.discoveryCompanyQuery,
-                                onValueChange = { viewModel.searchFundsByCompany(it) },
-                                label = { Text(if (isZh) "按公司搜索含该股的基金（如 NVDA / 腾讯 / 茅台）" else "Search company held inside funds (e.g. NVDA, AAPL)") },
-                                singleLine = true,
-                                colors = gildstepFieldColors(),
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            state.discoveredFunds.take(6).forEachIndexed { idx, fund ->
-                                if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onSelectSymbolForQuickRecord(fund.symbol, fund.displayName(isZh), fund.market, fund.currency, null)
-                                        }
-                                        .padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text("${fund.displayName(isZh)} (${fund.symbol})", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
-                                        Text("${localizedMarketLabel(fund.market, isZh)} · ${fund.currency}", style = GildstepType.tabularLabel, color = colors.inkMuted)
-                                    }
-                                    StatusPill(
-                                        text = if (isZh) "去记一笔" else "Record",
-                                        color = colors.accent,
-                                        backgroundColor = colors.accentSoft,
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    // Addendum #2: Static "按方向 / 按持仓公司" hardcoded library card removed; use full-market Search & Add sheet instead!
                 }
 
                 MarketHubSection.DISCLOSURES_13F -> {

@@ -44,7 +44,7 @@ class YahooProvider(
         MarketQuoteRedlines.assertNotFuturesOrPerpetual(identity.standardSymbol)
         MarketQuoteRedlines.assertNotFuturesOrPerpetual(yahooSym)
 
-        val encoded = URLEncoder.encode(yahooSym, "UTF-8")
+        val encoded = io.github.suirinx.gildstep.market.YahooQuoteNormalizer.encodeYahooPathSymbol(yahooSym)
         val url = "${baseUrl.trimEnd('/')}/v8/finance/chart/$encoded?interval=1d&range=5d"
         NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
 
@@ -79,8 +79,15 @@ class YahooProvider(
         if (!rawPrice.isFinite() || rawPrice <= 0.0) return null
         val priceScaled = doubleToScaledPrice(rawPrice) ?: return null
 
-        val prevClose = meta["chartPreviousClose"]?.jsonPrimitive?.doubleOrNull
-            ?: meta["previousClose"]?.jsonPrimitive?.doubleOrNull
+        val tzName = meta["exchangeTimezoneName"]?.jsonPrimitive?.content ?: identity.tradingTimezone
+        val zone = runCatching { ZoneId.of(tzName) }.getOrDefault(ZoneId.of("UTC"))
+
+        // Round 6 R6-01/R6-03: NEVER use multi-day `meta.chartPreviousClose` on 5d ranges!
+        val prevClose = io.github.suirinx.gildstep.market.YahooQuoteNormalizer.resolveSafePreviousClose(
+            resultObj = result0,
+            rangeIsMultiDay = true,
+            fallbackZone = zone,
+        )
         val prevCloseScaled = prevClose?.takeIf { it.isFinite() && it > 0.0 }?.let { doubleToScaledPrice(it) }
         val changeBps = if (prevCloseScaled != null && prevCloseScaled > 0L) {
             MoneyMath.mulDivHalfEven(priceScaled - prevCloseScaled, MoneyMath.BPS_SCALE, prevCloseScaled).toInt()
@@ -94,8 +101,6 @@ class YahooProvider(
         val observedAt = observedInstant?.toString()
         val fetchedAt = fetchedInstant.toString()
 
-        val tzName = meta["exchangeTimezoneName"]?.jsonPrimitive?.content ?: identity.tradingTimezone
-        val zone = runCatching { ZoneId.of(tzName) }.getOrDefault(ZoneId.of("UTC"))
         val tradeDate = (observedInstant ?: fetchedInstant).atZone(zone).toLocalDate()
             .format(DateTimeFormatter.ISO_LOCAL_DATE)
 

@@ -227,11 +227,18 @@ object AutoSipSettlementEngine {
             if (!plan.active || !plan.autoPostOnNav) continue
             val asset = assetsById[plan.assetId] ?: continue
             val quote = officialQuotesByInstrumentId[asset.instrumentId] ?: continue
-            // Strictly require confirmed official NAV / close quote, NEVER an intraday reference estimate!
+            // Round 6 H-06 (R6-21): Strictly allow ONLY confirmed official NAV / EOD close quotes!
+            // Reject spot, intraday, reference estimates, estimated, stale, unavailable, and currency mismatches.
             if (quote.priceScaled <= 0L) continue
-            if (quote.priceType.equals("reference_estimate", ignoreCase = true) ||
-                quote.priceType.equals("intraday_estimate", ignoreCase = true)
-            ) {
+            val normalizedPriceType = quote.priceType.trim().lowercase()
+            if (normalizedPriceType !in setOf("nav", "official_nav", "close", "eod")) {
+                continue
+            }
+            val normalizedQuality = quote.quality.trim().lowercase()
+            if (normalizedQuality in setOf("estimated", "reference_estimate", "stale", "unavailable")) {
+                continue
+            }
+            if (!quote.currency.equals(plan.currency, ignoreCase = true)) {
                 continue
             }
             val navDate = quote.marketTradeDate.take(10)

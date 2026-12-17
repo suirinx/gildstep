@@ -63,7 +63,7 @@ data class QdiiQuotaItem(
     val fundName: String,
     val category: QdiiCategory,
     val status: QdiiQuotaStatus,
-    /** Daily per-account subscription cap in minor units (`1000_00L = 1,000.00`), or `null` if unknown / unverified. */
+    /** Daily per-account subscription cap in minor units (`1000_00L = 1,000.00`), or `null` if unknown / unverified / unlimited. */
     val dailyLimitMinor: Long? = null,
     val currency: String = "CNY",
     val ytdReturnBps: Int? = null,
@@ -80,6 +80,8 @@ data class QdiiQuotaItem(
     val verifiedAtUtc: String? = null,
     val limitVerified: Boolean = false,
     val return1YVerified: Boolean = false,
+    /** True ONLY when official `jjfl` explicitly confirms no daily purchase cap (`无限额`/`不限额`); NEVER guessed from generic `开放申购`! */
+    val isConfirmedUnlimited: Boolean = false,
 ) {
     fun displayName(isZh: Boolean): String = if (isZh) fundName else fundNameEn.ifBlank { "Fund $fundCode" }
     fun displayCompany(isZh: Boolean): String = if (isZh) fundCompanyZh else fundCompanyEn
@@ -125,11 +127,45 @@ class QdiiQuotaAndDisclosureFetcher(
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * Fetches QDII daily subscription quota statuses across ALL 52 catalog funds (P0-05).
-     * Prioritizes held funds (`priorityFundCodes`), then flagship funds, then the remaining catalog
-     * using bounded concurrency (`Semaphore(6)`). Each fund updates independently with its own
-     * [QdiiQuotaItem.verifiedAtUtc], [QdiiQuotaItem.dataQuality], and [QdiiQuotaItem.limitVerified];
-     * unprobed or failed funds are NEVER marked live or shown with unverified limits.
+     * On-demand single-fund quota lookup for Fund Detail (Addendum A1 & R6-26).
+     *
+     * Queries EastMoney `jjfl_{code}.html` first to extract the exact official daily subscription limit
+     * (`日累计申购限额` / `单日累计购买上限`), falling back to `lsjz` (`SGZT`) when needed.
+     * Strictly preserves `open_cap_unknown` (`limitVerified = false, isConfirmedUnlimited = false`) so
+     * UI NEVER fabricates `"不限额"`!
+     */
+    suspend fun fetchSingleFundQuota(
+        fundCode: String,
+        allowOnline: Boolean = true,
+    ): QdiiQuotaItem {
+        val clean = fundCode.trim().uppercase().removeSuffix(".OF").padStart(6, '0')
+        val baseline = curatedQdiiQuotaItems().firstOrNull { it.fundCode == clean } ?: QdiiQuotaItem(
+            fundCode = clean,
+            fundName = "基金 $clean",
+            fundNameEn = "Fund $clean",
+            category = QdiiCategory.GLOBAL,
+            status = QdiiQuotaStatus.OPEN,
+            dailyLimitMinor = null,
+            currency = "CNY",
+            updatedDate = "",
+            isLive = false,
+            dataQuality = DataQuality.UNAVAILABLE,
+            limitVerified = false,
+            isConfirmedUnlimited = false,
+            limitChangedNoticeZh = "限额待联网核实",
+            limitChangedNoticeEn = "Quota pending live verification",
+        )
+        if (!allowOnline) return baseline
+
+        return withContext(Dispatchers.IO) {
+            fetchSingleQdiiQuotaWithJjfl(baseline) ?: baseline
+        }
+    }
+
+    /**
+     * Fetches QDII daily subscription quota statuses across the canonical 52-fund catalog (gently throttled
+     * at concurrency = 2 to respect upstream rate limits). Each fund updates independently; unprobed or failed
+     * funds are NEVER marked live or shown with unverified limits.
      */
     suspend fun fetchQdiiQuotaList(
         allowOnline: Boolean = true,
@@ -148,14 +184,14 @@ class QdiiQuotaAndDisclosureFetcher(
                     }
                 },
             )
-            val sem = Semaphore(6)
+            val sem = Semaphore(2)
             val liveMap = linkedMapOf<String, QdiiQuotaItem>()
-            withTimeoutOrNull(12_000L) {
+            withTimeoutOrNull(14_000L) {
                 coroutineScope {
                     orderedToProbe.map { item ->
                         async {
                             sem.withPermit {
-                                val updated = runCatching { fetchSingleQdiiQuotaLive(item) }.getOrNull()
+                                val updated = runCatching { fetchSingleQdiiQuotaWithJjfl(item) }.getOrNull()
                                 if (updated != null) {
                                     synchronized(liveMap) { liveMap[item.fundCode] = updated }
                                 }
@@ -226,6 +262,38 @@ class QdiiQuotaAndDisclosureFetcher(
         }
     }
 
+    private fun fetchSingleQdiiQuotaWithJjfl(baseline: QdiiQuotaItem): QdiiQuotaItem? {
+        val jjflResult = runCatching { fetchSingleQdiiQuotaFromJjfl(baseline) }.getOrNull()
+        val lsjzResult = runCatching { fetchSingleQdiiQuotaLive(baseline) }.getOrNull()
+        return when {
+            jjflResult != null && lsjzResult != null -> {
+                // Prefer exact numeric limit / suspension from jjfl, enriched with latest NAV date from lsjz
+                if (jjflResult.limitVerified || jjflResult.status == QdiiQuotaStatus.SUSPENDED) {
+                    jjflResult.copy(updatedDate = lsjzResult.updatedDate.ifBlank { jjflResult.updatedDate })
+                } else {
+                    lsjzResult
+                }
+            }
+            jjflResult != null -> jjflResult
+            else -> lsjzResult
+        }
+    }
+
+    private fun fetchSingleQdiiQuotaFromJjfl(baseline: QdiiQuotaItem): QdiiQuotaItem? {
+        val url = "${fundF10BaseUrl.trimEnd('/')}/jjfl_${baseline.fundCode}.html"
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
+        val req = Request.Builder()
+            .url(url)
+            .header("Referer", "https://fundf10.eastmoney.com/")
+            .header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+            .get()
+            .build()
+        return client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            parseJjflQuotaHtml(baseline, resp.body?.string().orEmpty())
+        }
+    }
+
     private fun fetchSingleQdiiQuotaLive(baseline: QdiiQuotaItem): QdiiQuotaItem? {
         val url = "${fundApiBaseUrl.trimEnd('/')}/f10/lsjz?fundCode=${baseline.fundCode}&pageIndex=1&pageSize=1"
         NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
@@ -239,6 +307,108 @@ class QdiiQuotaAndDisclosureFetcher(
             if (!resp.isSuccessful) return null
             parseQdiiStatusJson(baseline, resp.body?.string().orEmpty())
         }
+    }
+
+    /**
+     * Parses EastMoney `jjfl_{code}.html` fee & subscription status page (R6-26).
+     *
+     * Extracts:
+     * - Exact `日累计申购限额` / `单日累计购买上限` (e.g. `5.00元`, `100.00元`, `1万元`, `100美元`),
+     * - Explicit `暂停申购` -> `SUSPENDED` (`dailyLimitMinor = 0L, limitVerified = true`),
+     * - Explicit `无限额` / `无限制` -> `OPEN` (`isConfirmedUnlimited = true, limitVerified = true`),
+     * - Generic `开放申购` without confirmed cap -> `OPEN` (`limitVerified = false, isConfirmedUnlimited = false`,
+     *   honest `"可申购 · 限额待核实"`, NEVER fake `"不限额"`!).
+     */
+    internal fun parseJjflQuotaHtml(baseline: QdiiQuotaItem, html: String): QdiiQuotaItem? {
+        if (html.isBlank()) return null
+        val plain = html
+            .replace(Regex("<script[\\s\\S]*?</script>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<style[\\s\\S]*?</style>", RegexOption.IGNORE_CASE), " ")
+            .replace(Regex("<[^>]+>"), " ")
+            .replace("&nbsp;", " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+        if (plain.isEmpty()) return null
+
+        val statusRaw = Regex("""申购状态\s*[：:]?\s*([^\s|，,。;；]{2,16})""").find(plain)?.groupValues?.get(1)?.trim().orEmpty()
+        val limitRaw = Regex("""(?:日累计申购限额|单日累计申购上限|单日累计购买上限|单日限额)\s*[：:]?\s*([^\s|，,。;；]{1,24})""")
+            .find(plain)?.groupValues?.get(1)?.trim().orEmpty()
+        if (statusRaw.isEmpty() && limitRaw.isEmpty()) return null
+
+        val todayStr = LocalDate.now(ZoneId.of("Asia/Shanghai")).toString()
+        val parsedCap = parseDailyLimitMinor(limitRaw) ?: parseDailyLimitMinor(statusRaw)
+        val isUsdCap = limitRaw.contains("美元") || limitRaw.contains("USD", ignoreCase = true) || baseline.currency.equals("USD", ignoreCase = true)
+        val effCurrency = if (isUsdCap) "USD" else baseline.currency
+        val explicitlyUnlimited = limitRaw.contains("无限额") || limitRaw.contains("无限制") || limitRaw.contains("不限额")
+
+        val status: QdiiQuotaStatus
+        val dailyLimitMinor: Long?
+        val limitVerified: Boolean
+        val confirmedUnlimited: Boolean
+        val noticeZh: String
+        val noticeEn: String
+
+        when {
+            statusRaw.contains("暂停") || statusRaw.contains("封闭") -> {
+                status = QdiiQuotaStatus.SUSPENDED
+                dailyLimitMinor = 0L
+                limitVerified = true
+                confirmedUnlimited = false
+                noticeZh = "官方申购状态：$statusRaw（赎回一般不受限）"
+                noticeEn = "Official status: Subscription suspended"
+            }
+            parsedCap != null && parsedCap > 0L -> {
+                status = QdiiQuotaStatus.LIMITED
+                dailyLimitMinor = parsedCap
+                limitVerified = true
+                confirmedUnlimited = false
+                val fmt = MoneyMath.formatCanonicalMinor(parsedCap, effCurrency)
+                noticeZh = "单日累计申购限额：$fmt $effCurrency（来源：官方费率页）"
+                noticeEn = "Daily purchase cap: $fmt $effCurrency (official fee schedule)"
+            }
+            statusRaw.contains("限大额") || statusRaw.contains("限制大额") || statusRaw.contains("限额") || statusRaw.contains("限购") -> {
+                status = QdiiQuotaStatus.LIMITED
+                dailyLimitMinor = null
+                limitVerified = false
+                confirmedUnlimited = false
+                noticeZh = "限大额申购 · 具体限额待核实"
+                noticeEn = "Daily cap active · exact amount unverified"
+            }
+            explicitlyUnlimited && (statusRaw.isEmpty() || statusRaw.contains("开放")) -> {
+                status = QdiiQuotaStatus.OPEN
+                dailyLimitMinor = null
+                limitVerified = true
+                confirmedUnlimited = true
+                noticeZh = "开放申购 · 官方确认无单日大额限额"
+                noticeEn = "Open · Official schedule confirms no daily cap"
+            }
+            statusRaw.contains("开放") -> {
+                status = QdiiQuotaStatus.OPEN
+                dailyLimitMinor = null
+                limitVerified = false
+                confirmedUnlimited = false
+                noticeZh = "可申购 · 限额待核实"
+                noticeEn = "Open · Cap Unverified"
+            }
+            else -> return null
+        }
+
+        return baseline.copy(
+            status = status,
+            dailyLimitMinor = dailyLimitMinor,
+            currency = effCurrency,
+            limitChangedNoticeZh = noticeZh,
+            limitChangedNoticeEn = noticeEn,
+            updatedDate = todayStr,
+            isLive = true,
+            dataQuality = if (limitVerified) DataQuality.CONFIRMED else DataQuality.PARTIAL,
+            verifiedAtUtc = nowProvider().toString(),
+            limitVerified = limitVerified,
+            isConfirmedUnlimited = confirmedUnlimited,
+            return1YVerified = false,
+            ytdReturnBps = null,
+            oneYearReturnBps = null,
+        )
     }
 
     private fun fetchFundF10TopHoldingsLive(fundCode: String, fallbackName: String): FundTopHoldingsDisclosure? {
@@ -318,6 +488,7 @@ class QdiiQuotaAndDisclosureFetcher(
             dataQuality = if (isLimitVerified) DataQuality.CONFIRMED else DataQuality.PARTIAL,
             verifiedAtUtc = nowProvider().toString(),
             limitVerified = isLimitVerified,
+            isConfirmedUnlimited = false,
             return1YVerified = false,
             ytdReturnBps = null,
             oneYearReturnBps = null,
@@ -392,21 +563,22 @@ class QdiiQuotaAndDisclosureFetcher(
                 else -> 0
             }
 
-            val dayHighScaled = obj["f15"]?.jsonPrimitive?.doubleOrNull
-                ?.takeIf { it.isFinite() && it > 0.0 }
-                ?.let { doubleToPriceScaled(it) } ?: priceScaled
             val high52wFromFeed = obj["f174"]?.jsonPrimitive?.doubleOrNull
                 ?.takeIf { it.isFinite() && it > 0.0 }
                 ?.let { doubleToPriceScaled(it) }
-            // P0-05: Never anchor live drawdown against stale hardcoded baseline peaks!
-            // Use verified 52W high (`f174`) when provided; otherwise compare honestly against live intraday high (`f15`).
+            // Round 6 Batch 1: NEVER substitute intraday `dayHigh` (`f15`) for 52-week high!
+            // When verified 52W high (`f174`) is missing, keep peak52wScaled = 0L and peak52wVerified = false.
             val peak52wVerified = high52wFromFeed != null
             val peak52wScaled = if (high52wFromFeed != null) {
-                maxOf(high52wFromFeed, priceScaled, dayHighScaled)
+                maxOf(high52wFromFeed, priceScaled)
             } else {
-                maxOf(priceScaled, dayHighScaled)
+                0L
             }
-            val drawdownBps = MarketHubAnalytics.computeDrawdownFromPeakBps(priceScaled, peak52wScaled)
+            val drawdownBps = if (peak52wVerified && peak52wScaled > 0L) {
+                MarketHubAnalytics.computeDrawdownFromPeakBps(priceScaled, peak52wScaled)
+            } else {
+                0
+            }
             val status = MarketHubAnalytics.evaluateMarketStatus(spec.market, nowUtc)
 
             out += MajorIndexSnapshot(
@@ -461,15 +633,16 @@ class QdiiQuotaAndDisclosureFetcher(
     }
 
     private fun parseDailyLimitMinor(statusText: String): Long? {
-        val wanMatch = Regex("""(\d+(?:\.\d+)?)\s*万""").find(statusText)
+        val cleaned = statusText.replace(",", "").replace("，", "")
+        val wanMatch = Regex("""(\d+(?:\.\d+)?)\s*万""").find(cleaned)
         if (wanMatch != null) {
             val valWan = wanMatch.groupValues[1].toDoubleOrNull() ?: return null
             return kotlin.math.round(valWan * 10_000.0 * 100.0).toLong()
         }
-        val yuanMatch = Regex("""(\d+(?:\.\d+)?)\s*元""").find(statusText)
-        if (yuanMatch != null) {
-            val valYuan = yuanMatch.groupValues[1].toDoubleOrNull() ?: return null
-            return kotlin.math.round(valYuan * 100.0).toLong()
+        val yuanOrUsdMatch = Regex("""(\d+(?:\.\d+)?)\s*(?:元|美元|人民币|USD|CNY)""", RegexOption.IGNORE_CASE).find(cleaned)
+        if (yuanOrUsdMatch != null) {
+            val valAmt = yuanOrUsdMatch.groupValues[1].toDoubleOrNull() ?: return null
+            return kotlin.math.round(valAmt * 100.0).toLong()
         }
         return null
     }
@@ -509,9 +682,6 @@ class QdiiQuotaAndDisclosureFetcher(
         val nameZh: String,
         val nameEn: String,
         val market: String,
-        val baselinePriceScaled: Long,
-        val baselineChangeBps: Int,
-        val baselinePeak52wScaled: Long,
     )
 
     companion object {
@@ -519,87 +689,89 @@ class QdiiQuotaAndDisclosureFetcher(
         const val DEFAULT_FUND_F10_BASE_URL = "https://fundf10.eastmoney.com"
         const val DEFAULT_PUSH2_BASE_URL = "https://push2.eastmoney.com"
 
+        // Round 6 Batch 1: Identity-only index directory — ZERO static fake prices, changes, or 52W highs!
         private val MAJOR_INDEX_SPECS: List<MajorIndexSpec> = listOf(
-            MajorIndexSpec("000001.SH", "000001", "1.000001", "上证指数", "SSE Composite", "CN", 3_380_250_000L, 42, 3_674_400_000L),
-            MajorIndexSpec("399001.SZ", "399001", "0.399001", "深证成指", "SZSE Component", "CN", 10_645_800_000L, 68, 11_864_110_000L),
-            MajorIndexSpec("399006.SZ", "399006", "0.399006", "创业板指", "ChiNext Index", "CN", 2_218_500_000L, 115, 2_576_220_000L),
-            MajorIndexSpec("000300.SH", "000300", "1.000300", "沪深300", "CSI 300", "CN", 3_965_400_000L, 54, 4_450_370_000L),
-            MajorIndexSpec("HSI", "HSI", "100.HSI", "恒生指数", "Hang Seng Index", "HK", 20_480_000_000L, 86, 23_241_740_000L),
-            MajorIndexSpec("HSTECH", "HSTECH", "124.HSTECH", "恒生科技", "Hang Seng TECH", "HK", 4_620_500_000L, 142, 5_451_530_000L),
-            MajorIndexSpec("NDX", "NDX", "100.NDX", "纳斯达克100", "Nasdaq-100", "US", 21_420_000_000L, 95, 22_133_220_000L),
-            MajorIndexSpec("SPX", "SPX", "100.SPX", "标普500", "S&P 500", "US", 6_050_250_000L, 62, 6_099_970_000L),
-            MajorIndexSpec("DJI", "DJIA", "100.DJIA", "道琼斯", "Dow Jones", "US", 44_120_000_000L, 38, 45_073_630_000L),
-            MajorIndexSpec("N225", "N225", "100.N225", "日经225", "Nikkei 225", "JP", 39_480_000_000L, 74, 42_426_770_000L),
-            MajorIndexSpec("KS11", "KS11", "100.KS11", "韩国KOSPI", "KOSPI", "KR", 2_515_600_000L, -28, 2_896_430_000L),
+            MajorIndexSpec("000001.SH", "000001", "1.000001", "上证指数", "SSE Composite", "CN"),
+            MajorIndexSpec("399001.SZ", "399001", "0.399001", "深证成指", "SZSE Component", "CN"),
+            MajorIndexSpec("399006.SZ", "399006", "0.399006", "创业板指", "ChiNext Index", "CN"),
+            MajorIndexSpec("000300.SH", "000300", "1.000300", "沪深300", "CSI 300", "CN"),
+            MajorIndexSpec("HSI", "HSI", "100.HSI", "恒生指数", "Hang Seng Index", "HK"),
+            MajorIndexSpec("HSTECH", "HSTECH", "124.HSTECH", "恒生科技", "Hang Seng TECH", "HK"),
+            MajorIndexSpec("NDX", "NDX", "100.NDX", "纳斯达克100", "Nasdaq-100", "US"),
+            MajorIndexSpec("SPX", "SPX", "100.SPX", "标普500", "S&P 500", "US"),
+            MajorIndexSpec("DJI", "DJIA", "100.DJIA", "道琼斯", "Dow Jones", "US"),
+            MajorIndexSpec("N225", "N225", "100.N225", "日经225", "Nikkei 225", "JP"),
+            MajorIndexSpec("KS11", "KS11", "100.KS11", "韩国KOSPI", "KOSPI", "KR"),
         )
 
         /**
-         * Expanded 52 widely-held QDII fund quota catalog across all 5 categories
-         * (`NASDAQ100`: 20, `SP500`: 10, `TECH`: 12, `GLOBAL`: 8, `GOLD`: 2) covering A/C/E/F/I shares,
-         * fund companies, YTD & 1Y returns, and limit-change notices (G7).
+         * Round 6 Canonical 52 Live-Verified Official QDII Fund Identity Directory (R6-26).
+         * Matches `canonical_52_qdii.json` 1:1 (NASDAQ100: 20, SP500: 9, TECH: 11, GLOBAL: 9, GOLD: 3 = 52).
+         * Strictly identity-only: ZERO static fake limits (`dailyLimitMinor = null`), ZERO fake returns
+         * (`ytdReturnBps = null`, `oneYearReturnBps = null`), `limitVerified = false`, `isConfirmedUnlimited = false`.
          */
         fun curatedQdiiQuotaItems(): List<QdiiQuotaItem> = listOf(
             // --- NASDAQ100 (20) ---
-            qdii("016532", "嘉实纳斯达克100ETF联接(QDII)A", "Harvest Nasdaq-100 ETF Feeder (QDII) A", "嘉实基金", "Harvest Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2240, 2680, "NDX", "单日单账户限额 500 元（外汇额度动态调整）", "Daily cap CNY 500 per account (QDII quota)"),
-            qdii("016533", "嘉实纳斯达克100ETF联接(QDII)C", "Harvest Nasdaq-100 ETF Feeder (QDII) C", "嘉实基金", "Harvest Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2215, 2650, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
-            qdii("270042", "广发纳斯达克100ETF联接(QDII)A", "GF Nasdaq-100 ETF Feeder (QDII) A", "广发基金", "GF Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 100_00L, 2210, 2640, "NDX", "单日单账户限额 100 元，赎回正常", "Daily cap CNY 100 per account; redemptions open"),
-            qdii("006479", "广发纳斯达克100ETF联接(QDII)C", "GF Nasdaq-100 ETF Feeder (QDII) C", "广发基金", "GF Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 100_00L, 2185, 2610, "NDX", "单日单账户限额 100 元", "Daily cap CNY 100 per account"),
-            qdii("040046", "华安纳斯达克100ETF联接(QDII)A", "HuaAn Nasdaq-100 ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2195, 2610, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("014978", "华安纳斯达克100ETF联接(QDII)C", "HuaAn Nasdaq-100 ETF Feeder (QDII) C", "华安基金", "HuaAn Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2170, 2585, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("160213", "国泰纳斯达克100指数(QDII)", "Guotai Nasdaq-100 Index (QDII)", "国泰基金", "Guotai Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 300_00L, 2230, 2665, "NDX", "单日单账户限额 300 元", "Daily cap CNY 300 per account"),
-            qdii("019547", "招商纳斯达克100ETF联接(QDII)A", "China Merchants Nasdaq-100 Feeder (QDII) A", "招商基金", "China Merchants Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2205, 2630, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
-            qdii("019548", "招商纳斯达克100ETF联接(QDII)C", "China Merchants Nasdaq-100 Feeder (QDII) C", "招商基金", "China Merchants Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2180, 2600, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
-            qdii("017436", "华宝纳斯达克精选股票(QDII)A", "Hwabao Nasdaq Select Equity (QDII) A", "华宝基金", "Hwabao WP Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 2_000_00L, 2680, 3190, "NDX", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
-            qdii("017437", "华宝纳斯达克精选股票(QDII)C", "Hwabao Nasdaq Select Equity (QDII) C", "华宝基金", "Hwabao WP Fund", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 2_000_00L, 2645, 3150, "NDX", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
-            qdii("019172", "摩根纳斯达克100指数(QDII)A", "JPMorgan Nasdaq-100 Index (QDII) A", "摩根资产管理", "JPMorgan AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.OPEN, null, 2190, 2605, "NDX", "当前开放正常申购", "Open for normal subscription"),
-            qdii("019173", "摩根纳斯达克100指数(QDII)C", "JPMorgan Nasdaq-100 Index (QDII) C", "摩根资产管理", "JPMorgan AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.OPEN, null, 2165, 2575, "NDX", "当前开放正常申购", "Open for normal subscription"),
-            qdii("016055", "博时纳斯达克100ETF联接(QDII)A", "Bosera Nasdaq-100 ETF Feeder (QDII) A", "博时基金", "Bosera Funds", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2200, 2625, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("016056", "博时纳斯达克100ETF联接(QDII)C", "Bosera Nasdaq-100 ETF Feeder (QDII) C", "博时基金", "Bosera Funds", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2175, 2595, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("015299", "华夏纳斯达克100ETF联接(QDII)A", "ChinaAMC Nasdaq-100 ETF Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2225, 2655, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
-            qdii("015300", "华夏纳斯达克100ETF联接(QDII)C", "ChinaAMC Nasdaq-100 ETF Feeder (QDII) C", "华夏基金", "ChinaAMC", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2195, 2620, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
-            qdii("016453", "南方纳斯达克100指数(QDII)A", "China Southern Nasdaq-100 Index (QDII) A", "南方基金", "China Southern AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 1_000_00L, 2188, 2608, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("018043", "天弘纳斯达克100指数(QDII)A", "TianHong Nasdaq-100 Index (QDII) A", "天弘基金", "TianHong AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2178, 2598, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
-            qdii("018044", "天弘纳斯达克100指数(QDII)C", "TianHong Nasdaq-100 Index (QDII) C", "天弘基金", "TianHong AM", QdiiCategory.NASDAQ100, QdiiQuotaStatus.LIMITED, 500_00L, 2152, 2568, "NDX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
+            qdii("270042", "广发纳斯达克100ETF联接人民币(QDII)A", "GF Nasdaq-100 ETF Feeder (QDII) A", "广发基金", "GF Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("006479", "广发纳斯达克100ETF联接人民币(QDII)C", "GF Nasdaq-100 ETF Feeder (QDII) C", "广发基金", "GF Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("000055", "广发纳斯达克100ETF联接美元(QDII)A", "GF Nasdaq-100 ETF Feeder (QDII) USD A", "广发基金", "GF Fund", QdiiCategory.NASDAQ100, "QQQ", currency = "USD"),
+            qdii("016532", "嘉实纳斯达克100ETF发起联接(QDII)A人民币", "Harvest Nasdaq-100 ETF Feeder (QDII) A", "嘉实基金", "Harvest Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("016533", "嘉实纳斯达克100ETF发起联接(QDII)C人民币", "Harvest Nasdaq-100 ETF Feeder (QDII) C", "嘉实基金", "Harvest Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("161130", "易方达纳斯达克100ETF联接(QDII-LOF)A(人民币)", "E Fund Nasdaq-100 ETF Feeder (QDII-LOF) A", "易方达基金", "E Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("012870", "易方达纳斯达克100ETF联接(QDII-LOF)C(人民币)", "E Fund Nasdaq-100 ETF Feeder (QDII-LOF) C", "易方达基金", "E Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("015299", "华夏纳斯达克100ETF发起式联接(QDII)A", "ChinaAMC Nasdaq-100 ETF Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("015300", "华夏纳斯达克100ETF发起式联接(QDII)C", "ChinaAMC Nasdaq-100 ETF Feeder (QDII) C", "华夏基金", "ChinaAMC", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("016055", "博时纳斯达克100ETF发起式联接(QDII)A人民币", "Bosera Nasdaq-100 ETF Feeder (QDII) A", "博时基金", "Bosera Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("016057", "博时纳斯达克100ETF发起式联接(QDII)C人民币", "Bosera Nasdaq-100 ETF Feeder (QDII) C", "博时基金", "Bosera Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("040046", "华安纳斯达克100ETF联接(QDII)A", "HuaAn Nasdaq-100 ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("160213", "国泰纳斯达克100指数", "Guotai Nasdaq-100 Index (QDII)", "国泰基金", "Guotai AMC", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("017436", "华宝纳斯达克精选股票发起式(QDII)A", "Hwabao Nasdaq Select Equity (QDII) A", "华宝基金", "Hwabao WP", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("017437", "华宝纳斯达克精选股票发起式(QDII)C", "Hwabao Nasdaq Select Equity (QDII) C", "华宝基金", "Hwabao WP", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("019172", "摩根纳斯达克100指数(QDII)人民币A", "JPMorgan China Nasdaq-100 Index (QDII) A", "摩根资产管理", "JPMorgan AM China", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("016452", "南方纳斯达克100指数发起(QDII)A", "China Southern Nasdaq-100 Index (QDII) A", "南方基金", "China Southern AM", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("016453", "南方纳斯达克100指数发起(QDII)C", "China Southern Nasdaq-100 Index (QDII) C", "南方基金", "China Southern AM", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("018043", "天弘纳斯达克100指数发起(QDII)A", "TianHong Nasdaq-100 Index (QDII) A", "天弘基金", "TianHong AM", QdiiCategory.NASDAQ100, "QQQ"),
+            qdii("019547", "招商纳斯达克100ETF发起式联接(QDII)A", "China Merchants Nasdaq-100 ETF Feeder (QDII) A", "招商基金", "China Merchants Fund", QdiiCategory.NASDAQ100, "QQQ"),
 
-            // --- SP500 (10) ---
-            qdii("050025", "博时标普500ETF联接(QDII)A", "Bosera S&P 500 ETF Feeder (QDII) A", "博时基金", "Bosera Funds", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1860, 2150, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("006075", "博时标普500ETF联接(QDII)C", "Bosera S&P 500 ETF Feeder (QDII) C", "博时基金", "Bosera Funds", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1835, 2120, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("019304", "摩根标普500指数(QDII)A", "JPMorgan S&P 500 Index (QDII) A", "摩根资产管理", "JPMorgan AM", QdiiCategory.SP500, QdiiQuotaStatus.OPEN, null, 1830, 2110, "SPX", "当前开放正常申购（无单日大额限制）", "Open for normal subscription without daily cap"),
-            qdii("019305", "摩根标普500指数(QDII)C", "JPMorgan S&P 500 Index (QDII) C", "摩根资产管理", "JPMorgan AM", QdiiCategory.SP500, QdiiQuotaStatus.OPEN, null, 1805, 2085, "SPX", "当前开放正常申购", "Open for normal subscription"),
-            qdii("017641", "摩根标普500指数(QDII)美元现汇", "JPMorgan S&P 500 Index (QDII) USD", "摩根资产管理", "JPMorgan AM", QdiiCategory.SP500, QdiiQuotaStatus.OPEN, null, 1790, 2060, "SPX", "美元份额开放申购", "USD share class open", currency = "USD"),
-            qdii("096001", "大成标普500等权重指数(QDII)A", "Dacheng S&P 500 Equal Weight (QDII) A", "大成基金", "Dacheng Fund", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 2_000_00L, 1420, 1680, "SPX", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
-            qdii("018064", "华夏标普500ETF联接(QDII)A", "ChinaAMC S&P 500 ETF Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1848, 2135, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("018065", "华夏标普500ETF联接(QDII)C", "ChinaAMC S&P 500 ETF Feeder (QDII) C", "华夏基金", "ChinaAMC", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1822, 2105, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("007721", "天弘标普500发起(QDII-FOF)A", "TianHong S&P 500 (QDII-FOF) A", "天弘基金", "TianHong AM", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 500_00L, 1815, 2095, "SPX", "单日单账户限额 500 元", "Daily cap CNY 500 per account"),
-            qdii("017028", "南方标普500ETF联接(QDII)A", "China Southern S&P 500 Feeder (QDII) A", "南方基金", "China Southern AM", QdiiCategory.SP500, QdiiQuotaStatus.LIMITED, 1_000_00L, 1842, 2128, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            // --- SP500 (9) ---
+            qdii("050025", "博时标普500ETF联接A", "Bosera S&P 500 ETF Feeder (QDII) A", "博时基金", "Bosera Fund", QdiiCategory.SP500, "SPY"),
+            qdii("006075", "博时标普500ETF联接C", "Bosera S&P 500 ETF Feeder (QDII) C", "博时基金", "Bosera Fund", QdiiCategory.SP500, "SPY"),
+            qdii("161125", "易方达标普500指数人民币A", "E Fund S&P 500 Index (QDII-LOF) A", "易方达基金", "E Fund", QdiiCategory.SP500, "SPY"),
+            qdii("017641", "摩根标普500指数(QDII)人民币A", "JPMorgan China S&P 500 Index (QDII) A", "摩根资产管理", "JPMorgan AM China", QdiiCategory.SP500, "SPY"),
+            qdii("019305", "摩根标普500指数(QDII)人民币C", "JPMorgan China S&P 500 Index (QDII) C", "摩根资产管理", "JPMorgan AM China", QdiiCategory.SP500, "SPY"),
+            qdii("017643", "摩根标普500指数(QDII)美汇", "JPMorgan China S&P 500 Index (QDII) USD", "摩根资产管理", "JPMorgan AM China", QdiiCategory.SP500, "SPY", currency = "USD"),
+            qdii("018064", "华夏标普500ETF发起式联接(QDII)A(人民币)", "ChinaAMC S&P 500 ETF Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.SP500, "SPY"),
+            qdii("096001", "大成标普500等权重指数(QDII)A人民币", "Dacheng S&P 500 Equal Weight (QDII) A", "大成基金", "Dacheng Fund", QdiiCategory.SP500, "SPY"),
+            qdii("017028", "国泰标普500ETF发起联接(QDII)A人民币", "Guotai S&P 500 ETF Feeder (QDII) A", "国泰基金", "Guotai AMC", QdiiCategory.SP500, "SPY"),
 
-            // --- TECH (12) ---
-            qdii("017091", "景顺长城纳斯达克科技ETF联接(QDII)A", "Invesco Great Wall Nasdaq Tech Feeder (QDII) A", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, QdiiQuotaStatus.SUSPENDED, 0L, 3120, 3650, "NDX", "因 QDII 额度紧张暂停申购，场内溢价需注意风险", "Subscription suspended due to QDII quota; watch ETF premium risk"),
-            qdii("017093", "景顺长城纳斯达克科技ETF联接(QDII)C", "Invesco Great Wall Nasdaq Tech Feeder (QDII) C", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, QdiiQuotaStatus.SUSPENDED, 0L, 3085, 3610, "NDX", "暂停申购，赎回正常", "Subscriptions paused; redemptions open"),
-            qdii("019118", "景顺长城纳斯达克科技ETF联接(QDII)E", "Invesco Great Wall Nasdaq Tech Feeder (QDII) E", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, QdiiQuotaStatus.SUSPENDED, 0L, 3095, 3620, "NDX", "暂停申购，赎回正常", "Subscriptions paused; redemptions open"),
-            qdii("161128", "易方达标普信息科技指数(QDII-LOF)A", "E Fund S&P Info Tech Index (QDII-LOF) A", "易方达基金", "E Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 200_00L, 2640, 3090, "NDX", "单日单账户限额 200 元", "Daily cap CNY 200 per account"),
-            qdii("012868", "易方达标普信息科技指数(QDII-LOF)C", "E Fund S&P Info Tech Index (QDII-LOF) C", "易方达基金", "E Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 200_00L, 2610, 3055, "NDX", "单日单账户限额 200 元", "Daily cap CNY 200 per account"),
-            qdii("012348", "天弘恒生科技指数(QDII)A", "TianHong Hang Seng Tech Index (QDII) A", "天弘基金", "TianHong AM", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1620, 1940, "HSTECH", "港股通 / QDII 双通道，当前开放申购", "Open for subscription"),
-            qdii("012349", "天弘恒生科技指数(QDII)C", "TianHong Hang Seng Tech Index (QDII) C", "天弘基金", "TianHong AM", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1595, 1910, "HSTECH", "开放正常申购", "Open for subscription"),
-            qdii("013402", "华夏恒生科技ETF联接(QDII)A", "ChinaAMC Hang Seng Tech Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1635, 1960, "HSTECH", "开放正常申购", "Open for subscription"),
-            qdii("018463", "南方恒生科技ETF联接(QDII)A", "China Southern Hang Seng Tech Feeder A", "南方基金", "China Southern AM", QdiiCategory.TECH, QdiiQuotaStatus.OPEN, null, 1610, 1930, "HSTECH", "开放正常申购", "Open for subscription"),
-            qdii("006327", "易方达中证海外互联ETF联接(QDII)A", "E Fund China Overseas Internet Feeder A", "易方达基金", "E Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 5_000_00L, 1490, 1780, "HSTECH", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
-            qdii("016495", "建信新兴市场优选混合(QDII)A", "CCB Principal Emerging Markets Select A", "建信基金", "CCB Principal", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 1_000_00L, 2140, 2490, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("017630", "广发全球精选股票(QDII)A", "GF Global Select Equity (QDII) A", "广发基金", "GF Fund", QdiiCategory.TECH, QdiiQuotaStatus.LIMITED, 1_000_00L, 2410, 2860, "NDX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            // --- TECH (11) ---
+            qdii("017091", "景顺长城纳斯达克科技ETF联接(QDII)A人民币", "Invesco Great Wall Nasdaq Tech Feeder (QDII) A", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, "XLK"),
+            qdii("017093", "景顺长城纳斯达克科技ETF联接(QDII)C人民币", "Invesco Great Wall Nasdaq Tech Feeder (QDII) C", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, "XLK"),
+            qdii("019118", "景顺长城纳斯达克科技ETF联接(QDII)E人民币", "Invesco Great Wall Nasdaq Tech Feeder (QDII) E", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, "XLK"),
+            qdii("501225", "景顺长城全球半导体芯片股票A(QDII-LOF)(人民币)", "Invesco Great Wall Global Semis (QDII-LOF) A", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, "SMH"),
+            qdii("016668", "景顺长城全球半导体芯片股票C(QDII-LOF)(人民币)", "Invesco Great Wall Global Semis (QDII-LOF) C", "景顺长城基金", "Invesco Great Wall", QdiiCategory.TECH, "SMH"),
+            qdii("161128", "易方达标普信息科技指数(QDII-LOF)A(人民币)", "E Fund S&P Info Tech Index (QDII-LOF) A", "易方达基金", "E Fund", QdiiCategory.TECH, "XLK"),
+            qdii("012868", "易方达标普信息科技指数(QDII-LOF)C(人民币)", "E Fund S&P Info Tech Index (QDII-LOF) C", "易方达基金", "E Fund", QdiiCategory.TECH, "XLK"),
+            qdii("006327", "易方达中证海外互联网50ETF联接(QDII)A", "E Fund China Internet 50 ETF Feeder (QDII) A", "易方达基金", "E Fund", QdiiCategory.TECH, "KWEB"),
+            qdii("164906", "交银中证海外中国互联网指数(LOF)A", "BoCom China Internet Index (QDII-LOF) A", "交银施罗德基金", "BoCom Schroders", QdiiCategory.TECH, "KWEB"),
+            qdii("012348", "天弘恒生科技ETF联接A", "TianHong Hang Seng Tech ETF Feeder A", "天弘基金", "TianHong AM", QdiiCategory.TECH, "KWEB"),
+            qdii("013402", "华夏恒生科技ETF发起式联接(QDII)A", "ChinaAMC Hang Seng Tech Feeder (QDII) A", "华夏基金", "ChinaAMC", QdiiCategory.TECH, "KWEB"),
 
-            // --- GLOBAL (8) ---
-            qdii("016452", "南方全球精选配置股票(QDII)", "China Southern Global Select Equity (QDII)", "南方基金", "China Southern AM", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 10_000_00L, 1480, 1720, "SPX", "单日单账户限额 10,000 元", "Daily cap CNY 10,000 per account"),
-            qdii("000043", "嘉实美国成长股票(QDII)", "Harvest US Growth Equity (QDII)", "嘉实基金", "Harvest Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 1_000_00L, 2080, 2440, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
-            qdii("000044", "嘉实美国成长股票(QDII)美元现汇", "Harvest US Growth Equity (QDII) USD", "嘉实基金", "Harvest Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 200_00L, 2040, 2390, "SPX", "美元份额单日限额 $200", "USD share daily cap $200", currency = "USD"),
-            qdii("019448", "摩根日本精选股票(QDII)A", "JPMorgan Japan Select Equity (QDII) A", "摩根资产管理", "JPMorgan AM", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 5_000_00L, 1380, 1650, "N225", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
-            qdii("007280", "华夏野村日经225ETF联接(QDII)A", "ChinaAMC Nomura Nikkei 225 Feeder A", "华夏基金", "ChinaAMC", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 2_000_00L, 1410, 1690, "N225", "单日单账户限额 2,000 元", "Daily cap CNY 2,000 per account"),
-            qdii("016667", "华安法国CAC40ETF联接(QDII)A", "HuaAn France CAC40 ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.OPEN, null, 820, 1050, "SPX", "当前开放正常申购", "Open for normal subscription"),
-            qdii("000614", "华安德国(DAX)ETF联接(QDII)A", "HuaAn Germany DAX ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 5_000_00L, 1290, 1540, "SPX", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
-            qdii("164824", "工银印度基金(QDII-LOF)A", "ICBC CS India Equity (QDII-LOF) A", "工银瑞信基金", "ICBC Credit Suisse", QdiiCategory.GLOBAL, QdiiQuotaStatus.LIMITED, 1_000_00L, 1180, 1460, "SPX", "单日单账户限额 1,000 元", "Daily cap CNY 1,000 per account"),
+            // --- GLOBAL (9) ---
+            qdii("000043", "嘉实美国成长股票人民币", "Harvest US Growth Equity (QDII) CNY", "嘉实基金", "Harvest Fund", QdiiCategory.GLOBAL, "SPY"),
+            qdii("000044", "嘉实美国成长股票美元现汇", "Harvest US Growth Equity (QDII) USD", "嘉实基金", "Harvest Fund", QdiiCategory.GLOBAL, "SPY", currency = "USD"),
+            qdii("270023", "广发全球精选股票(QDII)人民币A", "GF Global Select Equity (QDII) CNY A", "广发基金", "GF Fund", QdiiCategory.GLOBAL, "VT"),
+            qdii("007280", "摩根日本精选股票(QDII)A", "JPMorgan China Japan Select Equity (QDII) A", "摩根资产管理", "JPMorgan AM China", QdiiCategory.GLOBAL, "EWJ"),
+            qdii("019449", "摩根日本精选股票(QDII)C", "JPMorgan China Japan Select Equity (QDII) C", "摩根资产管理", "JPMorgan AM China", QdiiCategory.GLOBAL, "EWJ"),
+            qdii("000614", "华安德国(DAX)联接(QDII)A", "HuaAn Germany DAX ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.GLOBAL, "EWG"),
+            qdii("021539", "华安法国CAC40ETF发起式联接(QDII)A", "HuaAn France CAC40 ETF Feeder (QDII) A", "华安基金", "HuaAn Fund", QdiiCategory.GLOBAL, "EWQ"),
+            qdii("164824", "工银印度基金人民币", "ICBC Credit Suisse India Market (QDII-LOF) CNY", "工银瑞信基金", "ICBC Credit Suisse", QdiiCategory.GLOBAL, "INDA"),
+            qdii("008763", "天弘越南市场股票发起(QDII)A", "TianHong Vietnam Market Equity (QDII) A", "天弘基金", "TianHong AM", QdiiCategory.GLOBAL, "VNM"),
 
-            // --- GOLD (2) ---
-            qdii("161116", "易方达黄金主题(QDII-LOF)A", "E Fund Gold Theme (QDII-LOF) A", "易方达基金", "E Fund", QdiiCategory.GOLD, QdiiQuotaStatus.LIMITED, 5_000_00L, 2410, 2780, "GLD", "单日单账户限额 5,000 元", "Daily cap CNY 5,000 per account"),
-            qdii("160719", "嘉实黄金(QDII-FOF-LOF)", "Harvest Gold (QDII-FOF-LOF)", "嘉实基金", "Harvest Fund", QdiiCategory.GOLD, QdiiQuotaStatus.LIMITED, 3_000_00L, 2360, 2720, "GLD", "单日单账户限额 3,000 元", "Daily cap CNY 3,000 per account"),
+            // --- GOLD (3) ---
+            qdii("161116", "易方达黄金主题人民币A", "E Fund Gold Theme (QDII-LOF) CNY A", "易方达基金", "E Fund", QdiiCategory.GOLD, "GLD"),
+            qdii("164701", "汇添富黄金及贵金属(QDII-LOF-FOF)A", "China Universal Gold & Precious Metals (QDII-LOF) A", "汇添富基金", "China Universal", QdiiCategory.GOLD, "GLD"),
+            qdii("160719", "嘉实黄金", "Harvest Gold (QDII-FOF-LOF)", "嘉实基金", "Harvest Fund", QdiiCategory.GOLD, "GLD"),
         )
 
         private fun qdii(
@@ -609,13 +781,7 @@ class QdiiQuotaAndDisclosureFetcher(
             companyZh: String,
             companyEn: String,
             category: QdiiCategory,
-            status: QdiiQuotaStatus,
-            @Suppress("UNUSED_PARAMETER") dailyLimitMinor: Long?,
-            @Suppress("UNUSED_PARAMETER") ytdBps: Int,
-            @Suppress("UNUSED_PARAMETER") oneYearBps: Int,
             proxySymbol: String,
-            @Suppress("UNUSED_PARAMETER") noticeZh: String,
-            @Suppress("UNUSED_PARAMETER") noticeEn: String,
             currency: String = "CNY",
         ): QdiiQuotaItem = QdiiQuotaItem(
             fundCode = code,
@@ -624,13 +790,13 @@ class QdiiQuotaAndDisclosureFetcher(
             fundCompanyZh = companyZh,
             fundCompanyEn = companyEn,
             category = category,
-            status = status,
+            status = QdiiQuotaStatus.OPEN,
             dailyLimitMinor = null,
             currency = currency,
             ytdReturnBps = null,
             oneYearReturnBps = null,
-            limitChangedNoticeZh = "限额与业绩待联网核实",
-            limitChangedNoticeEn = "Quota & return pending live verification",
+            limitChangedNoticeZh = "限额待联网核实",
+            limitChangedNoticeEn = "Quota pending live verification",
             updatedDate = "",
             isLive = false,
             proxySymbol = proxySymbol,
@@ -638,24 +804,25 @@ class QdiiQuotaAndDisclosureFetcher(
             verifiedAtUtc = null,
             limitVerified = false,
             return1YVerified = false,
+            isConfirmedUnlimited = false,
         )
 
-        /** Representative flagship QDII codes across all 5 categories probed concurrently for live quota updates. */
+        /** Representative flagship QDII codes across all 5 categories. */
         val DEFAULT_LIVE_PROBE_CODES: Set<String> = setOf(
-            "016532", "270042", "040046", "050025", "019304",
-            "017091", "161128", "012348", "016452", "161116",
+            "270042", "016532", "040046", "050025", "017641",
+            "017091", "161128", "013402", "270023", "161116",
             "019172", "017436",
         )
 
-        /** 24 representative hot QDII funds for the expandable multi-session estimate leaderboard (G2). */
+        /** 24 representative hot QDII funds from the verified canonical catalog (G2). */
         val HOT_QDII_ESTIMATE_CODES: List<String> = listOf(
-            "016532", "270042", "040046", "160213", "019547", "017436", "019172", "016055",
-            "015299", "018043", "050025", "019304", "018064", "007721", "017028", "017091",
-            "161128", "012348", "013402", "006327", "016452", "000043", "007280", "161116",
+            "270042", "006479", "000055", "016532", "016533", "161130", "015299", "016055",
+            "040046", "160213", "017436", "019172", "019547", "050025", "006075", "161125",
+            "017641", "018064", "017091", "017093", "501225", "161128", "006327", "161116",
         )
 
         /**
-         * Curated representative 11 major index snapshots for offline cold-start / fallback.
+         * Identity-only 11 major index placeholders when offline / unavailable (ZERO static fake prices or 52W highs!).
          */
         fun curatedMajorIndexSnapshots(nowUtc: Instant = Instant.now()): List<MajorIndexSnapshot> =
             MAJOR_INDEX_SPECS.map { spec ->
@@ -665,17 +832,15 @@ class QdiiQuotaAndDisclosureFetcher(
                     nameZh = spec.nameZh,
                     nameEn = spec.nameEn,
                     market = spec.market,
-                    priceScaled = spec.baselinePriceScaled,
-                    changeBps = spec.baselineChangeBps,
-                    peak52wScaled = spec.baselinePeak52wScaled,
-                    drawdownFromPeakBps = MarketHubAnalytics.computeDrawdownFromPeakBps(
-                        spec.baselinePriceScaled,
-                        spec.baselinePeak52wScaled,
-                    ),
+                    priceScaled = 0L,
+                    changeBps = 0,
+                    peak52wScaled = 0L,
+                    drawdownFromPeakBps = 0,
                     isMarketOpen = status.isOpenNow,
                     sessionStatusZh = status.statusLabelZh,
                     sessionStatusEn = status.statusLabelEn,
                     isLive = false,
+                    peak52wVerified = false,
                 )
             }
 

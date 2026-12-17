@@ -1059,7 +1059,9 @@ class LedgerRepository(
                         put("tx_fx_rate_micros", txFxRateMicros)
                         put("base_amount_minor", baseAmount)
                         put("split_ratio_micros", splitRatioMicros)
-                        put("pending_status", if (opType == "FUND_SUBSCRIBE_PENDING") "pending_confirm" else "settled")
+                        val isPendingOp = opType == "FUND_SUBSCRIBE_PENDING" ||
+                            runCatching { op.payload["pendingConfirmation"]?.jsonPrimitive?.content }.getOrNull()?.equals("true", ignoreCase = true) == true
+                        put("pending_status", if (isPendingOp) "pending_confirm" else "settled")
                     }
                     db.insertOrThrow("position_entries", null, posCv)
 
@@ -1335,27 +1337,37 @@ class LedgerRepository(
             null
         }
 
-        // P0-10 Local Oversell Guard: reject selling more shares than currently held in (accountId, instrumentId)
+        // P0-10 + Round 6 H-03 (R6-28): Local Oversell Guard with ZERO real holding quantity leak!
         if (instrumentAsset != null && opType in setOf("SELL", "REDEMPTION") && !input.allowShortOrOversell) {
             val heldQty = queryActiveHeldQuantityInTx(db, account.id, instrumentAsset.first.id)
             if (kotlin.math.abs(input.quantityScaled) > heldQty) {
                 throw IllegalArgumentException(
-                    "Sell quantity exceeds available holding in this account (${MoneyMath.formatCanonicalQty(heldQty)} available)",
+                    "Sell quantity exceeds available holding in this account",
                 )
             }
         }
 
+        // Round 6 H-02: Case-insensitive 15:00 cutoff handling (`after_1500` == `AFTER_1500`)!
+        val normalizedCutoff = input.cutoffWindow?.trim()?.uppercase()
         val effectiveNote = listOfNotNull(
             input.note?.trim()?.takeIf { it.isNotEmpty() },
-            input.cutoffWindow?.takeIf { it.isNotBlank() }?.let { cw ->
+            normalizedCutoff?.takeIf { it.isNotBlank() }?.let { cw ->
                 if (cw == "AFTER_1500") "[15:00后·次交易日确认]" else "[15:00前·当交易日确认]"
             },
         ).joinToString(" ").takeIf { it.isNotEmpty() }
 
+        // Round 6 H-02 (R6-18): Pending OTC fund BUY emits canonical `FUND_SUBSCRIBE_PENDING` AND preserves
+        // `pendingConfirmation: true` in op-log payload so Desktop sync NEVER turns pending orders into confirmed shares!
+        val effectiveWireOpType = if (input.pendingConfirmation && opType == "BUY") {
+            "FUND_SUBSCRIBE_PENDING"
+        } else {
+            opType
+        }
+
         val payloadCanonical = buildCanonicalOpPayload(
             accountId = account.id,
             accountName = account.name,
-            opType = opType,
+            opType = effectiveWireOpType,
             businessDate = input.businessDate,
             currency = input.currency,
             instrumentKey = instrumentAsset?.first?.identityKey,
@@ -1371,6 +1383,8 @@ class LedgerRepository(
             txFxRateMicros = input.txFxRateMicros,
             settleCashAutomatically = input.settleCashAutomatically,
             note = effectiveNote,
+            pendingConfirmation = input.pendingConfirmation || effectiveWireOpType == "FUND_SUBSCRIBE_PENDING",
+            cutoffWindow = normalizedCutoff,
         )
         val payloadObj = json.parseToJsonElement(payloadCanonical).jsonObject
 
@@ -1382,7 +1396,7 @@ class LedgerRepository(
             actorEpoch = actorEpoch,
             actorSeq = nextSeq,
             businessDate = input.businessDate,
-            opType = opType,
+            opType = effectiveWireOpType,
             entityType = "ledger_event",
             entityId = eventId,
             payloadObj = payloadObj,
@@ -1401,7 +1415,7 @@ class LedgerRepository(
         val fingerprint = buildContentFingerprint(
             accountId = account.id,
             businessDate = input.businessDate,
-            eventType = opType,
+            eventType = effectiveWireOpType,
             symbol = instrumentAsset?.first?.standardSymbol ?: "",
             quantityScaled = input.quantityScaled,
             unitPriceScaled = input.unitPriceScaled,
@@ -1413,10 +1427,10 @@ class LedgerRepository(
         val evtCv = ContentValues().apply {
             put("id", eventId)
             put("source_operation_id", opId)
-            put("event_type", mapToLedgerEventType(opType))
+            put("event_type", mapToLedgerEventType(effectiveWireOpType))
             put("business_date", input.businessDate)
             put("intraday_sequence", input.intradaySequence)
-            put("op_priority_rank", IntradayOrdering.priorityRank(opType))
+            put("op_priority_rank", IntradayOrdering.priorityRank(effectiveWireOpType))
             put("operation_hash", signedOp.operationHash)
             put("recorded_at_utc", now)
             put("batch_id", input.batchId)
@@ -1431,16 +1445,19 @@ class LedgerRepository(
         db.insertOrThrow("ledger_events", null, evtCv)
 
         // 3. Materialize position_entries & holdings_snapshots when applicable
+        // Round 6 H-03 (R6-20): NEVER fabricate 1:1 base_amount_minor for cross-currency events when FX is missing!
         val absGross = kotlin.math.abs(resolvedGross)
-        val baseAmount = if (input.txFxRateMicros > 0L && input.txFxRateMicros != MoneyMath.FX_SCALE) {
-            MoneyMath.mulDivHalfEven(absGross, input.txFxRateMicros, MoneyMath.FX_SCALE)
-        } else {
-            absGross
+        val isSameAsAccountBase = input.currency.equals(account.defaultCurrency, ignoreCase = true)
+        val baseAmount = when {
+            input.txFxRateMicros > 0L && input.txFxRateMicros != MoneyMath.FX_SCALE ->
+                MoneyMath.mulDivHalfEven(absGross, input.txFxRateMicros, MoneyMath.FX_SCALE)
+            isSameAsAccountBase -> absGross
+            else -> 0L // Cross-currency with missing explicit FX -> never fabricate 1:1 projection!
         }
 
-        if (instrumentAsset != null && opType in POSITION_OP_TYPES) {
+        if (instrumentAsset != null && effectiveWireOpType in POSITION_OP_TYPES) {
             val (inst, asset) = instrumentAsset
-            val signedQty = if (opType in setOf("SELL", "REDEMPTION")) -kotlin.math.abs(input.quantityScaled) else kotlin.math.abs(input.quantityScaled)
+            val signedQty = if (effectiveWireOpType in setOf("SELL", "REDEMPTION")) -kotlin.math.abs(input.quantityScaled) else kotlin.math.abs(input.quantityScaled)
             val posCv = ContentValues().apply {
                 put("id", "pos-${UUID.randomUUID().toString().take(12)}")
                 put("event_id", eventId)
@@ -1458,11 +1475,11 @@ class LedgerRepository(
                 put("tx_fx_rate_micros", input.txFxRateMicros)
                 put("base_amount_minor", baseAmount)
                 put("split_ratio_micros", input.splitRatioMicros)
-                put("pending_status", if (opType == "FUND_SUBSCRIBE_PENDING" || input.pendingConfirmation) "pending_confirm" else "settled")
+                put("pending_status", if (effectiveWireOpType == "FUND_SUBSCRIBE_PENDING" || input.pendingConfirmation) "pending_confirm" else "settled")
             }
             db.insertOrThrow("position_entries", null, posCv)
 
-            if (opType in setOf("OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT")) {
+            if (effectiveWireOpType in setOf("OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT")) {
                 val snapCv = ContentValues().apply {
                     put("id", "hsnap-${UUID.randomUUID().toString().take(12)}")
                     put("source_operation_id", opId)
@@ -1487,13 +1504,14 @@ class LedgerRepository(
         }
 
         // 4. Materialize cash_entries
-        val cashDeltaAndRole = computeCashDeltaAndRole(opType, resolvedGross, input.feeMinor, input.taxMinor, input.settleCashAutomatically)
+        val cashDeltaAndRole = computeCashDeltaAndRole(effectiveWireOpType, resolvedGross, input.feeMinor, input.taxMinor, input.settleCashAutomatically)
         if (cashDeltaAndRole != null) {
             val (cashDelta, entryRole) = cashDeltaAndRole
-            val cashBase = if (input.txFxRateMicros > 0L && input.txFxRateMicros != MoneyMath.FX_SCALE) {
-                MoneyMath.mulDivHalfEven(cashDelta, input.txFxRateMicros, MoneyMath.FX_SCALE)
-            } else {
-                cashDelta
+            val cashBase = when {
+                input.txFxRateMicros > 0L && input.txFxRateMicros != MoneyMath.FX_SCALE ->
+                    MoneyMath.mulDivHalfEven(cashDelta, input.txFxRateMicros, MoneyMath.FX_SCALE)
+                isSameAsAccountBase -> cashDelta
+                else -> 0L
             }
             val cashCv = ContentValues().apply {
                 put("id", "cash-${UUID.randomUUID().toString().take(12)}")
@@ -2740,6 +2758,8 @@ class LedgerRepository(
         txFxRateMicros: Long,
         settleCashAutomatically: Boolean,
         note: String?,
+        pendingConfirmation: Boolean = false,
+        cutoffWindow: String? = null,
     ): String {
         val fields = linkedMapOf(
             "accountId" to escapeJson(accountId),
@@ -2761,6 +2781,12 @@ class LedgerRepository(
             "txFxRate" to escapeJson(MoneyMath.formatCanonicalFx(txFxRateMicros)),
             "unitPrice" to escapeJson(MoneyMath.formatCanonicalPrice(unitPriceScaled)),
         )
+        if (pendingConfirmation) {
+            fields["pendingConfirmation"] = "true"
+        }
+        if (!cutoffWindow.isNullOrBlank()) {
+            fields["cutoffWindow"] = escapeJson(cutoffWindow)
+        }
         return fields.entries.sortedBy { it.key }.joinToString(prefix = "{", postfix = "}") { (k, v) ->
             "\"$k\":$v"
         }

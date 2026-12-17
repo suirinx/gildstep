@@ -50,10 +50,13 @@ data class ModeDraftSnapshot(
     val cutoffWindow: String? = null,
     val pendingConfirmation: Boolean = false,
     val priceManuallyEdited: Boolean = false,
+    val quantityManuallyEdited: Boolean = false,
     val amountManuallyEdited: Boolean = false,
     val isAutoCalculatedAmount: Boolean = false,
+    val isAutoCalculatedQuantity: Boolean = false,
     val referencePriceHint: String? = null,
     val referencePriceSourceTag: String? = null,
+    val referencePriceDate: String? = null,
 )
 
 data class QuickRecordFormState(
@@ -77,12 +80,15 @@ data class QuickRecordFormState(
     val cutoffWindow: String? = null, // "before_1500" | "after_1500" for CN OTC funds
     val pendingConfirmation: Boolean = false,
     val showAdvancedFields: Boolean = false,
-    // Round 3: Live price prefill + instant Qty × Price = Amount auto-calculation flags
+    // Round 3 + Round 6 H-01: Explicit manual vs derived state for Qty, Price, and Total Amount
     val priceManuallyEdited: Boolean = false,
+    val quantityManuallyEdited: Boolean = false,
     val amountManuallyEdited: Boolean = false,
     val isAutoCalculatedAmount: Boolean = false,
+    val isAutoCalculatedQuantity: Boolean = false,
     val isFetchingReferencePrice: Boolean = false,
     val referencePriceSourceTag: String? = null,
+    val referencePriceDate: String? = null,
     // A06 + C09: Live Symbol Search & Fund Discovery
     val symbolSearchQuery: String = "",
     val symbolSearchResults: List<SymbolSearchResult> = emptyList(),
@@ -192,10 +198,13 @@ class QuickRecordViewModel(
                 cutoffWindow = cur.cutoffWindow,
                 pendingConfirmation = cur.pendingConfirmation,
                 priceManuallyEdited = cur.priceManuallyEdited,
+                quantityManuallyEdited = cur.quantityManuallyEdited,
                 amountManuallyEdited = cur.amountManuallyEdited,
                 isAutoCalculatedAmount = cur.isAutoCalculatedAmount,
+                isAutoCalculatedQuantity = cur.isAutoCalculatedQuantity,
                 referencePriceHint = cur.referencePriceHint,
                 referencePriceSourceTag = cur.referencePriceSourceTag,
+                referencePriceDate = cur.referencePriceDate,
             )
 
             val restored = modeDrafts[normalized] ?: ModeDraftSnapshot()
@@ -213,10 +222,13 @@ class QuickRecordViewModel(
                 cutoffWindow = restored.cutoffWindow,
                 pendingConfirmation = restored.pendingConfirmation,
                 priceManuallyEdited = restored.priceManuallyEdited,
+                quantityManuallyEdited = restored.quantityManuallyEdited,
                 amountManuallyEdited = restored.amountManuallyEdited,
                 isAutoCalculatedAmount = restored.isAutoCalculatedAmount,
+                isAutoCalculatedQuantity = restored.isAutoCalculatedQuantity,
                 referencePriceHint = restored.referencePriceHint,
                 referencePriceSourceTag = restored.referencePriceSourceTag,
+                referencePriceDate = restored.referencePriceDate,
                 validationError = null,
                 pendingOverlapPreview = null,
                 pendingOverlapSnapshot = null,
@@ -236,27 +248,29 @@ class QuickRecordViewModel(
     }
 
     /**
-     * Round 3: Typing quantity immediately computes `amountText = Quantity × UnitPrice` via exact
-     * [MoneyMath.calcGrossMinor] without blocking or waiting for submit. Clearing quantity clears
-     * the auto-calculated amount cleanly.
+     * Round 6 H-01: Typing quantity marks `quantityManuallyEdited = newQty.isNotBlank()` and clears
+     * derived-quantity state. Immediately computes `amountText = Quantity × UnitPrice` via exact
+     * [MoneyMath.calcGrossMinor]. Clearing quantity clears any auto-calculated amount cleanly.
      */
     fun onQuantityChanged(newQty: String) {
         _uiState.update { cur ->
             val base = cur.copy(
                 quantityText = newQty,
+                quantityManuallyEdited = newQty.isNotBlank(),
+                isAutoCalculatedQuantity = false,
                 amountManuallyEdited = false,
                 validationError = null,
             )
             if (newQty.isBlank()) {
                 return@update base.copy(
-                    amountText = "",
+                    amountText = if (cur.isAutoCalculatedAmount) "" else cur.amountText,
                     isAutoCalculatedAmount = false,
                 )
             }
             val qtyRes = MoneyMath.parseScaledQty(newQty)
             if (qtyRes is MoneyParseResult.Ok && qtyRes.value <= 0L) {
                 return@update base.copy(
-                    amountText = "",
+                    amountText = if (cur.isAutoCalculatedAmount) "" else cur.amountText,
                     isAutoCalculatedAmount = false,
                 )
             }
@@ -274,29 +288,50 @@ class QuickRecordViewModel(
     }
 
     /**
-     * Round 3: Typing or editing unit price locks out background live-price overwrites
-     * (`priceManuallyEdited = newPrice.isNotBlank()`) and synchronously recomputes `Total Amount`.
+     * Round 6 H-01: Typing or editing unit price locks out background live-price overwrites
+     * (`priceManuallyEdited = newPrice.isNotBlank()`) and recalculates whichever companion field
+     * (Amount or Quantity) is currently auto-derived!
      */
     fun onUnitPriceChanged(newPrice: String) {
         _uiState.update { cur ->
             val base = cur.copy(
                 unitPriceText = newPrice,
                 priceManuallyEdited = newPrice.isNotBlank(),
-                amountManuallyEdited = false,
                 validationError = null,
             )
             if (newPrice.isBlank()) {
                 return@update base.copy(
                     amountText = if (cur.isAutoCalculatedAmount) "" else cur.amountText,
                     isAutoCalculatedAmount = false,
+                    quantityText = if (cur.isAutoCalculatedQuantity) "" else cur.quantityText,
+                    isAutoCalculatedQuantity = false,
                 )
             }
-            val qtyRes = if (cur.quantityText.isBlank()) null else MoneyMath.parseScaledQty(cur.quantityText)
             val priceRes = MoneyMath.parseScaledPrice(newPrice)
+            val opType = cur.eventType.uppercase()
+            val isTradeMode = opType in setOf("BUY", "SELL", "OPENING_POSITION", "OPENING_SNAPSHOT")
+
+            // If user entered Amount manually and did NOT manually override Quantity, re-derive Quantity!
+            if (isTradeMode && cur.amountManuallyEdited && !cur.quantityManuallyEdited && cur.amountText.isNotBlank()) {
+                val amtRes = MoneyMath.parseMinorUnits(cur.amountText, cur.currency)
+                if (amtRes is MoneyParseResult.Ok && amtRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
+                    val derivedQtyScaled = deriveQtyScaledFromAmount(amtRes.value, priceRes.value, cur.currency)
+                    if (derivedQtyScaled > 0L) {
+                        return@update base.copy(
+                            quantityText = formatDerivedQuantity(derivedQtyScaled),
+                            isAutoCalculatedQuantity = true,
+                        )
+                    }
+                }
+                return@update base
+            }
+
+            val qtyRes = if (cur.quantityText.isBlank()) null else MoneyMath.parseScaledQty(cur.quantityText)
             if (qtyRes is MoneyParseResult.Ok && qtyRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
                 val grossMinor = MoneyMath.calcGrossMinor(qtyRes.value, priceRes.value, cur.currency)
                 base.copy(
                     amountText = MoneyMath.formatCanonicalMinor(grossMinor, cur.currency),
+                    amountManuallyEdited = false,
                     isAutoCalculatedAmount = true,
                 )
             } else if (priceRes is MoneyParseResult.Ok && priceRes.value <= 0L) {
@@ -311,9 +346,9 @@ class QuickRecordViewModel(
     }
 
     /**
-     * Round 3: Typing Total Amount marks `amountManuallyEdited = true`. When Quantity is blank and
-     * a valid positive Unit Price is present on a trade event, automatically derives Quantity
-     * (`Amount / UnitPrice`) via exact BigInteger Half-Even division!
+     * Round 6 H-01 (R6-17): Typing Total Amount marks `amountManuallyEdited = newAmount.isNotBlank()`.
+     * Continuously re-derives Quantity (`Amount / UnitPrice`) on EVERY keystroke (`1 -> 10 -> 100`
+     * yields `0.1 -> 1 -> 10`) as long as `!cur.quantityManuallyEdited`!
      */
     fun onAmountChanged(newAmount: String) {
         _uiState.update { cur ->
@@ -325,13 +360,29 @@ class QuickRecordViewModel(
             )
             val opType = cur.eventType.uppercase()
             val isTradeMode = opType in setOf("BUY", "SELL", "OPENING_POSITION", "OPENING_SNAPSHOT")
-            if (isTradeMode && cur.quantityText.isBlank() && newAmount.isNotBlank() && cur.unitPriceText.isNotBlank()) {
-                val amtRes = MoneyMath.parseMinorUnits(newAmount, cur.currency)
-                val priceRes = MoneyMath.parseScaledPrice(cur.unitPriceText)
-                if (amtRes is MoneyParseResult.Ok && amtRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
-                    val derivedQtyScaled = deriveQtyScaledFromAmount(amtRes.value, priceRes.value, cur.currency)
-                    if (derivedQtyScaled > 0L) {
-                        return@update base.copy(quantityText = formatDerivedQuantity(derivedQtyScaled))
+            if (isTradeMode && !cur.quantityManuallyEdited) {
+                if (newAmount.isBlank()) {
+                    return@update base.copy(
+                        quantityText = if (cur.isAutoCalculatedQuantity) "" else cur.quantityText,
+                        isAutoCalculatedQuantity = false,
+                    )
+                }
+                if (cur.unitPriceText.isNotBlank()) {
+                    val amtRes = MoneyMath.parseMinorUnits(newAmount, cur.currency)
+                    val priceRes = MoneyMath.parseScaledPrice(cur.unitPriceText)
+                    if (amtRes is MoneyParseResult.Ok && amtRes.value > 0L && priceRes is MoneyParseResult.Ok && priceRes.value > 0L) {
+                        val derivedQtyScaled = deriveQtyScaledFromAmount(amtRes.value, priceRes.value, cur.currency)
+                        if (derivedQtyScaled > 0L) {
+                            return@update base.copy(
+                                quantityText = formatDerivedQuantity(derivedQtyScaled),
+                                isAutoCalculatedQuantity = true,
+                            )
+                        }
+                    } else if (amtRes is MoneyParseResult.Ok && amtRes.value <= 0L) {
+                        return@update base.copy(
+                            quantityText = if (cur.isAutoCalculatedQuantity) "" else cur.quantityText,
+                            isAutoCalculatedQuantity = false,
+                        )
                     }
                 }
             }
@@ -339,23 +390,70 @@ class QuickRecordViewModel(
         }
     }
 
-    // A06: Instant (<50ms) local search + debounced online search
-    fun onSymbolSearchQueryChanged(query: String) {
+    /**
+     * Round 6 H-03 (R6-19): Switching to a historical trade date clears any auto-prefilled live price
+     * so today's spot/NAV quote is NEVER silently saved as a historical execution price!
+     */
+    fun onBusinessDateChanged(newDate: String) {
         _uiState.update { cur ->
+            val isPast = isHistoricalTradeDate(newDate)
+            val clearAutoPrice = isPast && !cur.priceManuallyEdited && cur.referencePriceHint != null &&
+                cur.unitPriceText == cur.referencePriceHint
+            cur.copy(
+                businessDate = newDate,
+                unitPriceText = if (clearAutoPrice) "" else cur.unitPriceText,
+                amountText = if (clearAutoPrice && cur.isAutoCalculatedAmount) "" else cur.amountText,
+                isAutoCalculatedAmount = if (clearAutoPrice) false else cur.isAutoCalculatedAmount,
+                quantityText = if (clearAutoPrice && cur.isAutoCalculatedQuantity) "" else cur.quantityText,
+                isAutoCalculatedQuantity = if (clearAutoPrice) false else cur.isAutoCalculatedQuantity,
+                validationError = null,
+            )
+        }
+    }
+
+    private fun isHistoricalTradeDate(dateStr: String): Boolean {
+        val parsed = runCatching { LocalDate.parse(dateStr.trim()) }.getOrNull() ?: return false
+        return parsed.isBefore(LocalDate.now())
+    }
+
+    // A06 + Round 6 H-03 + Addendum A1: Empty query shows ZERO bare catalog dumps; >=1 char runs local + live search!
+    fun onSymbolSearchQueryChanged(query: String) {
+        quoteFetchSeq.incrementAndGet()
+        val trimmed = query.trim()
+        _uiState.update { cur ->
+            val changed = !cur.symbol.trim().equals(trimmed, ignoreCase = true)
             cur.copy(
                 symbolSearchQuery = query,
                 symbol = query,
+                assetName = if (changed) "" else cur.assetName,
+                unitPriceText = if (changed && !cur.priceManuallyEdited) "" else cur.unitPriceText,
+                amountText = if (changed && cur.isAutoCalculatedAmount) "" else cur.amountText,
+                isAutoCalculatedAmount = if (changed && cur.isAutoCalculatedAmount) false else cur.isAutoCalculatedAmount,
+                quantityText = if (changed && cur.isAutoCalculatedQuantity) "" else cur.quantityText,
+                isAutoCalculatedQuantity = if (changed && cur.isAutoCalculatedQuantity) false else cur.isAutoCalculatedQuantity,
+                referencePriceHint = if (changed) null else cur.referencePriceHint,
+                referencePriceSourceTag = if (changed) null else cur.referencePriceSourceTag,
+                referencePriceDate = if (changed) null else cur.referencePriceDate,
+                isFetchingReferencePrice = false,
+                symbolSearchResults = if (trimmed.isEmpty()) emptyList() else cur.symbolSearchResults,
+                isSearchingOnline = if (trimmed.isEmpty()) false else cur.isSearchingOnline,
                 validationError = null,
             )
+        }
+        if (trimmed.isEmpty()) {
+            searchQueryFlow.value = ""
+            return
         }
         viewModelScope.launch {
             val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
             val localMatches = withContext(Dispatchers.Default) {
-                container.symbolSearchService.searchLocal(query, localAssets, limit = 15)
+                container.symbolSearchService.searchLocal(trimmed, localAssets, limit = 15)
             }
-            _uiState.update { it.copy(symbolSearchResults = localMatches) }
+            _uiState.update { cur ->
+                if (cur.symbolSearchQuery.trim() == trimmed) cur.copy(symbolSearchResults = localMatches) else cur
+            }
         }
-        searchQueryFlow.value = query
+        searchQueryFlow.value = trimmed
     }
 
     private suspend fun runOnlineSymbolSearchIfAllowed(query: String) {
@@ -432,34 +530,41 @@ class QuickRecordViewModel(
         }
         val isOtcFund = result.market.equals("CN_OTC_FUND", ignoreCase = true)
         _uiState.update { cur ->
+            val isPastDate = isHistoricalTradeDate(cur.businessDate)
+            val initialPrice = if (isPastDate) "" else prefilledPrice.orEmpty()
             val updated = cur.copy(
                 symbol = result.symbol,
                 symbolSearchQuery = result.symbol,
                 assetName = result.name,
                 market = result.market,
                 currency = result.currency,
-                unitPriceText = prefilledPrice.orEmpty(),
+                unitPriceText = initialPrice,
                 priceManuallyEdited = false,
+                quantityManuallyEdited = cur.quantityText.isNotBlank() && !cur.isAutoCalculatedQuantity,
                 amountManuallyEdited = false,
                 isAutoCalculatedAmount = false,
+                isAutoCalculatedQuantity = false,
                 amountText = if (cur.isAutoCalculatedAmount) "" else cur.amountText,
                 cutoffWindow = if (isOtcFund && cur.cutoffWindow == null) "before_1500" else cur.cutoffWindow,
                 symbolSearchResults = emptyList(),
                 fundDiscoveryResults = emptyList(),
-                referencePriceHint = prefilledPrice,
-                referencePriceSourceTag = if (prefilledPrice != null) "cache" else null,
-                isFetchingReferencePrice = true,
+                referencePriceHint = if (isPastDate) null else prefilledPrice,
+                referencePriceSourceTag = if (!isPastDate && prefilledPrice != null) "cache" else null,
+                referencePriceDate = null,
+                isFetchingReferencePrice = !isPastDate,
                 validationError = null,
             )
             recomputeAutoAmountIfValid(updated)
         }
 
-        fetchAndApplyLiveReferencePrice(
-            symbol = result.symbol,
-            market = result.market,
-            currency = result.currency,
-            identityKey = result.identityKey,
-        )
+        if (!isHistoricalTradeDate(_uiState.value.businessDate)) {
+            fetchAndApplyLiveReferencePrice(
+                symbol = result.symbol,
+                market = result.market,
+                currency = result.currency,
+                identityKey = result.identityKey,
+            )
+        }
     }
 
     private fun fetchAndApplyLiveReferencePrice(
@@ -489,6 +594,7 @@ class QuickRecordViewModel(
                     expectedSymbol = cleanSymbol,
                     priceScaled = cached.priceScaled,
                     sourceTag = cached.source.ifBlank { "cache" },
+                    priceDate = cached.marketTradeDate.takeIf { it.isNotBlank() },
                     stillFetching = true,
                 )
             }
@@ -514,6 +620,7 @@ class QuickRecordViewModel(
                     expectedSymbol = cleanSymbol,
                     priceScaled = fetched.priceScaled,
                     sourceTag = fetched.source.ifBlank { "public" },
+                    priceDate = fetched.marketTradeDate.takeIf { it.isNotBlank() },
                     stillFetching = false,
                 )
             } else {
@@ -526,6 +633,7 @@ class QuickRecordViewModel(
         expectedSymbol: String,
         priceScaled: Long,
         sourceTag: String,
+        priceDate: String? = null,
         stillFetching: Boolean,
     ) {
         val formatted = MoneyMath.formatDisplayPrice(priceScaled)
@@ -533,16 +641,33 @@ class QuickRecordViewModel(
             if (!cur.symbol.trim().equals(expectedSymbol, ignoreCase = true)) {
                 return@update cur.copy(isFetchingReferencePrice = false)
             }
+            // Round 6 H-03 (R6-19): NEVER auto-fill today's live price into a historical trade date!
+            if (isHistoricalTradeDate(cur.businessDate)) {
+                return@update cur.copy(isFetchingReferencePrice = false)
+            }
             val withHint = cur.copy(
                 referencePriceHint = formatted,
                 referencePriceSourceTag = sourceTag,
+                referencePriceDate = priceDate,
                 isFetchingReferencePrice = stillFetching,
             )
             if (cur.priceManuallyEdited) {
                 return@update withHint
             }
             val withPrice = withHint.copy(unitPriceText = formatted)
-            if (cur.amountManuallyEdited) {
+            if (cur.amountManuallyEdited && !cur.quantityManuallyEdited && cur.amountText.isNotBlank()) {
+                val amtRes = MoneyMath.parseMinorUnits(cur.amountText, cur.currency)
+                if (amtRes is MoneyParseResult.Ok && amtRes.value > 0L) {
+                    val derivedQty = deriveQtyScaledFromAmount(amtRes.value, priceScaled, cur.currency)
+                    if (derivedQty > 0L) {
+                        return@update withPrice.copy(
+                            quantityText = formatDerivedQuantity(derivedQty),
+                            isAutoCalculatedQuantity = true,
+                        )
+                    }
+                }
+                withPrice
+            } else if (cur.amountManuallyEdited) {
                 withPrice
             } else {
                 recomputeAutoAmountIfValid(withPrice)
@@ -620,8 +745,13 @@ class QuickRecordViewModel(
     ) {
         val cleanSymbol = symbol.orEmpty().trim()
         val resolvedMarket = market?.takeIf { it.isNotBlank() } ?: _uiState.value.market
-        val hasExplicitPrice = !priceText.isNullOrBlank()
+        val effectiveBizDate = businessDate.ifBlank { LocalDate.now().toString() }
+        val isPastDate = isHistoricalTradeDate(effectiveBizDate)
+        val effectivePriceText = if (isPastDate && priceText.isNullOrBlank()) null else priceText
+        val hasExplicitPrice = !effectivePriceText.isNullOrBlank()
         val hasExplicitAmount = !amountText.isNullOrBlank()
+        val hasExplicitQty = !quantityText.isNullOrBlank()
+        quoteFetchSeq.incrementAndGet()
 
         _uiState.update { cur ->
             val resolvedAccountId = accountId?.takeIf { id -> cur.accounts.any { it.id == id } }
@@ -634,16 +764,19 @@ class QuickRecordViewModel(
                 market = resolvedMarket,
                 assetName = name.orEmpty(),
                 quantityText = quantityText.orEmpty(),
-                unitPriceText = priceText.orEmpty(),
+                unitPriceText = effectivePriceText.orEmpty(),
                 amountText = amountText.orEmpty(),
                 priceManuallyEdited = hasExplicitPrice,
+                quantityManuallyEdited = hasExplicitQty,
                 amountManuallyEdited = hasExplicitAmount,
                 isAutoCalculatedAmount = false,
-                referencePriceHint = priceText?.takeIf { it.isNotBlank() },
+                isAutoCalculatedQuantity = false,
+                referencePriceHint = effectivePriceText?.takeIf { it.isNotBlank() },
                 referencePriceSourceTag = null,
-                isFetchingReferencePrice = !hasExplicitPrice && cleanSymbol.isNotEmpty(),
+                referencePriceDate = null,
+                isFetchingReferencePrice = !hasExplicitPrice && !isPastDate && cleanSymbol.isNotEmpty(),
                 currency = currency,
-                businessDate = businessDate.ifBlank { LocalDate.now().toString() },
+                businessDate = effectiveBizDate,
                 note = note.orEmpty(),
                 symbolSearchResults = emptyList(),
                 validationError = null,
@@ -653,7 +786,7 @@ class QuickRecordViewModel(
             if (!hasExplicitAmount) recomputeAutoAmountIfValid(updated) else updated
         }
 
-        if (!hasExplicitPrice && cleanSymbol.isNotEmpty()) {
+        if (!hasExplicitPrice && !isPastDate && cleanSymbol.isNotEmpty()) {
             fetchAndApplyLiveReferencePrice(
                 symbol = cleanSymbol,
                 market = resolvedMarket,
@@ -716,40 +849,8 @@ class QuickRecordViewModel(
             if (!submitMutex.tryLock()) return@launch
             try {
                 val snapshot = _uiState.value
-                // Auto-create inline or sensible default account when 0 accounts exist
-                var accountId = snapshot.selectedAccountId
-                if (accountId.isBlank()) {
-                    val existing = container.accountRepo.listAccounts(includeArchived = false)
-                    if (existing.isNotEmpty()) {
-                        accountId = existing.first().id
-                    } else {
-                        val isFund = snapshot.market.equals("CN_OTC_FUND", ignoreCase = true)
-                        val autoName = snapshot.inlineAccountName.trim().ifEmpty {
-                            when {
-                                isFund && isZh -> "默认基金账户"
-                                isFund -> "Default Fund Account"
-                                isZh -> "默认投资账户"
-                                else -> "Default Investment Account"
-                            }
-                        }
-                        val autoType = if (snapshot.inlineAccountName.isNotBlank()) {
-                            snapshot.inlineAccountType
-                        } else if (isFund) {
-                            AccountType.FUND_PLATFORM
-                        } else {
-                            AccountType.BROKER
-                        }
-                        val created = container.accountRepo.createAccount(
-                            name = autoName,
-                            accountType = autoType,
-                            defaultCurrency = snapshot.currency.ifBlank { container.preferencesRepo.preferences.value.baseCurrency },
-                            defaultTrackingMode = AccountRepository.defaultTrackingModeFor(autoType),
-                        )
-                        accountId = created.id
-                    }
-                }
-
-                // Parse & sanitize all numeric fields with ZERO-DIGIT-LEAK errors; blank fields default to 0
+                // Round 6 H-03: Validate ALL fields BEFORE auto-creating any default account so validation failure
+                // NEVER leaves behind an orphan empty account!
                 val opType = snapshot.eventType.uppercase()
                 val isCashOnlyMode = opType in setOf("DEPOSIT", "WITHDRAW", "TRANSFER_INTERNAL", "DIVIDEND", "INTEREST", "FEE")
 
@@ -820,12 +921,74 @@ class QuickRecordViewModel(
                         0L
                     }
 
-                // Zero mandatory nag prompts: only ticker symbol (for position ops) & distinct target account (for transfers) are required.
-                // Any unfilled quantity / price / amount / fee / tax cleanly defaults to 0!
                 val requiresSymbol = opType in setOf("BUY", "SELL", "OPENING_SNAPSHOT", "OPENING_POSITION", "CALIBRATE_SHARES")
                 if (requiresSymbol && snapshot.symbol.trim().isEmpty()) {
                     _uiState.update { it.copy(validationError = localizedMsg("Please select or enter a ticker symbol.", "请搜索或输入标的代码。")) }
                     return@launch
+                }
+
+                // Round 6 H-01: Pre-save fixed-precision consistency check between Qty × Price and explicit Total Amount!
+                val isTradeConsistencyCheck = opType in setOf("BUY", "SELL", "OPENING_POSITION", "OPENING_SNAPSHOT")
+                if (isTradeConsistencyCheck && qtyScaled > 0L && priceScaled > 0L && explicitAmountMinor != null && explicitAmountMinor > 0L) {
+                    val expectedGross = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, snapshot.currency)
+                    val diff = kotlin.math.abs(explicitAmountMinor - expectedGross)
+                    val tolerance = maxOf(5L, expectedGross / 100L) // <= 1% or 5 minor units rounding tolerance
+                    if (diff > tolerance) {
+                        _uiState.update {
+                            it.copy(
+                                validationError = localizedMsg(
+                                    "Quantity × Unit Price does not match Total Amount. Please check and update one field.",
+                                    "份额 × 单价与成交总额不一致，请核对后修改其中一项。",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+                }
+
+                if (opType == "TRANSFER_INTERNAL") {
+                    val existingAccs = container.accountRepo.listAccounts(includeArchived = false)
+                    val candidateFrom = snapshot.selectedAccountId.ifBlank { existingAccs.firstOrNull()?.id.orEmpty() }
+                    val toAcc = snapshot.transferTargetAccountId
+                    if (toAcc.isBlank() || toAcc == candidateFrom) {
+                        _uiState.update {
+                            it.copy(validationError = localizedMsg("Select a different destination account for transfer.", "请选择不同的转入账户。"))
+                        }
+                        return@launch
+                    }
+                }
+
+                // Validation passed! Now resolve or auto-create default account when 0 accounts exist
+                var accountId = snapshot.selectedAccountId
+                if (accountId.isBlank()) {
+                    val existing = container.accountRepo.listAccounts(includeArchived = false)
+                    if (existing.isNotEmpty()) {
+                        accountId = existing.first().id
+                    } else {
+                        val isFund = snapshot.market.equals("CN_OTC_FUND", ignoreCase = true)
+                        val autoName = snapshot.inlineAccountName.trim().ifEmpty {
+                            when {
+                                isFund && isZh -> "默认基金账户"
+                                isFund -> "Default Fund Account"
+                                isZh -> "默认投资账户"
+                                else -> "Default Investment Account"
+                            }
+                        }
+                        val autoType = if (snapshot.inlineAccountName.isNotBlank()) {
+                            snapshot.inlineAccountType
+                        } else if (isFund) {
+                            AccountType.FUND_PLATFORM
+                        } else {
+                            AccountType.BROKER
+                        }
+                        val created = container.accountRepo.createAccount(
+                            name = autoName,
+                            accountType = autoType,
+                            defaultCurrency = snapshot.currency.ifBlank { container.preferencesRepo.preferences.value.baseCurrency },
+                            defaultTrackingMode = AccountRepository.defaultTrackingModeFor(autoType),
+                        )
+                        accountId = created.id
+                    }
                 }
 
                 // Check as_of_date overlap against any existing opening snapshot
@@ -993,10 +1156,13 @@ class QuickRecordViewModel(
                             unitPriceText = "",
                             amountText = "",
                             priceManuallyEdited = false,
+                            quantityManuallyEdited = false,
                             amountManuallyEdited = false,
                             isAutoCalculatedAmount = false,
+                            isAutoCalculatedQuantity = false,
                             referencePriceHint = null,
                             referencePriceSourceTag = null,
+                            referencePriceDate = null,
                             feeText = "",
                             taxText = "",
                             note = "",
@@ -1007,10 +1173,22 @@ class QuickRecordViewModel(
                         )
                     }
                 }.onFailure { err ->
+                    // Round 6 H-03 / R6-28: Never echo raw balances or holding share counts (Canary 8362517 zero-leak!)
+                    val rawMsg = err.message.orEmpty()
+                    val safeMsg = when {
+                        rawMsg.contains("exceeds available holding", ignoreCase = true) ->
+                            localizedMsg(
+                                "Sell quantity exceeds available shares in this account.",
+                                "卖出份额超过该账户当前可用持仓，请核对后再试。",
+                            )
+                        rawMsg.contains("Unknown account", ignoreCase = true) ->
+                            localizedMsg("Please select a valid account.", "请选择有效账户。")
+                        else -> localizedMsg("Commit failed. Please verify inputs and retry.", "记账提交失败，请核对输入后重试。")
+                    }
                     _uiState.update { state ->
                         state.copy(
                             isSubmitting = false,
-                            validationError = err.message ?: localizedMsg("Commit failed", "记账提交失败"),
+                            validationError = safeMsg,
                         )
                     }
                 }

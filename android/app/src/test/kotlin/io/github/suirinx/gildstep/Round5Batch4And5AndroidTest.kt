@@ -17,7 +17,6 @@ import io.github.suirinx.gildstep.market.QdiiCategory
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
 import io.github.suirinx.gildstep.market.Round5MarketFeedService
-import io.github.suirinx.gildstep.market.SocialSentimentService
 import io.github.suirinx.gildstep.model.VaultStateMode
 import io.github.suirinx.gildstep.notifications.LiveValuationNotificationManager
 import io.github.suirinx.gildstep.sync.NetworkPolicies
@@ -99,10 +98,6 @@ class Round5Batch4And5AndroidTest {
     @Test
     fun networkPoliciesIsolateMarketIntelHostsStrictly() {
         val intelUrls = listOf(
-            "https://apewisdom.io/api/v1/filter/all-stocks/page/1",
-            "https://oauth.reddit.com/r/wallstreetbets/hot",
-            "https://api.x.com/2/tweets/search/recent?query=NVDA",
-            "https://api.twitter.com/2/tweets/search/recent?query=NVDA",
             "https://data.sec.gov/submissions/CIK0001067983.json",
             "https://www.sec.gov/Archives/edgar/data/1067983/index.json",
             "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm",
@@ -110,7 +105,6 @@ class Round5Batch4And5AndroidTest {
             "https://clob.polymarket.com/prices-history?market=abc",
             "https://disclosures-clerk.house.gov/FinancialDisclosure",
             "https://efdsearch.senate.gov/search/",
-            "https://api.stocktwits.com/api/2/streams/symbol/NVDA.json",
         )
         for (url in intelUrls) {
             NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url)
@@ -123,6 +117,22 @@ class Round5Batch4And5AndroidTest {
             try {
                 NetworkPolicies.assertOutboundUrl(NetworkPolicyId.GOOGLE_DRIVE_POLICY, url)
                 fail("Expected GOOGLE_DRIVE_POLICY to reject intel host: $url")
+            } catch (_: NetworkPolicyViolationException) {
+                // expected
+            }
+        }
+        // Round 6 §16.3: Deprecated social hosts MUST be rejected by MARKET_INTEL_POLICY!
+        val removedSocialUrls = listOf(
+            "https://apewisdom.io/api/v1/filter/all-stocks/page/1",
+            "https://oauth.reddit.com/r/wallstreetbets/hot",
+            "https://api.x.com/2/tweets/search/recent?query=NVDA",
+            "https://api.twitter.com/2/tweets/search/recent?query=NVDA",
+            "https://api.stocktwits.com/api/2/streams/symbol/NVDA.json",
+        )
+        for (url in removedSocialUrls) {
+            try {
+                NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url)
+                fail("Removed social host MUST be blocked by MARKET_INTEL_POLICY: $url")
             } catch (_: NetworkPolicyViolationException) {
                 // expected
             }
@@ -398,48 +408,23 @@ class Round5Batch4And5AndroidTest {
     }
 
     // -------------------------------------------------------------------------
-    // 8. Multi-Channel Social Sentiment Parser & Keystore Encrypted Token Scrub
+    // 8. Round 6 §16.3: Targeted Legacy Social Token Cleanup Preserves Other Prefs
     // -------------------------------------------------------------------------
     @Test
-    fun socialSentimentParserAndKeystoreTokenEncryptionScrubsSecrets() {
+    fun deprecatedSocialTokenPrefsAreCleanedWithoutTouchingOtherPrefs() = runBlocking {
         val ctx = ApplicationProvider.getApplicationContext<Context>()
-        val svc = SocialSentimentService(appContext = ctx, secretCipher = InMemorySecretCipher())
+        ctx.getSharedPreferences("gildstep_social_tokens_enc_v1", Context.MODE_PRIVATE)
+            .edit().putString("x_bearer_enc", "legacy_cipher_blob").commit()
+        ctx.getSharedPreferences("gildstep_unrelated_keep_v1", Context.MODE_PRIVATE)
+            .edit().putString("keep_me", "ok").commit()
 
-        val rawToken = "x_secret_bearer_token_991188"
-        svc.saveProviderTokens(redditToken = "reddit_tok_77", xBearerToken = rawToken)
-        assertTrue(svc.hasRedditTokenConfigured())
-        assertTrue(svc.hasXTokenConfigured())
+        newIsolatedContainer()
 
-        // Raw secret must NEVER be stored in plaintext inside SharedPreferences!
-        val prefsRaw = ctx.getSharedPreferences("gildstep_social_tokens_enc_v1", Context.MODE_PRIVATE)
-            .getString("x_bearer_enc", "").orEmpty()
-        assertFalse("Encrypted token must not contain plaintext secret", prefsRaw.contains(rawToken))
-
-        // Error sanitizer must scrub secret token & Bearer headers
-        val scrubbed = svc.sanitizeError("HTTP 401 Authorization: Bearer $rawToken failed", secretToScrub = rawToken)
-        assertFalse(scrubbed.contains(rawToken))
-        assertTrue(scrubbed.contains("[REDACTED]"))
-
-        // Clear tokens
-        svc.saveProviderTokens(redditToken = "", xBearerToken = "")
-        assertFalse(svc.hasRedditTokenConfigured())
-        assertFalse(svc.hasXTokenConfigured())
-
-        // ApeWisdom JSON parsing with canonical English US stock names
-        val apeJson = """
-            {
-              "results": [
-                {"ticker": "NVDA", "name": "NVIDIA", "mentions": 420, "upvotes": 2100, "mentions_24h_ago": 280},
-                {"ticker": "AAPL", "name": "Apple", "mentions": 150, "upvotes": 300, "mentions_24h_ago": 300}
-              ]
-            }
-        """.trimIndent()
-        val parsed = svc.parseApeWisdomJson(apeJson)
-        assertEquals(2, parsed.size)
-        assertEquals("NVDA", parsed[0].symbol)
-        assertTrue("Canonical English US name expected", parsed[0].displayName.contains("NVIDIA", ignoreCase = true))
-        assertTrue("Accelerating NVDA should skew bullish", parsed[0].bullishPct > parsed[0].bearishPct)
-        assertTrue("Cooling AAPL should skew bearish", parsed[1].bearishPct > parsed[1].bullishPct)
+        val socialRemaining = ctx.getSharedPreferences("gildstep_social_tokens_enc_v1", Context.MODE_PRIVATE).all
+        assertTrue("Legacy social token prefs must be cleared on container init", socialRemaining.isEmpty())
+        val unrelated = ctx.getSharedPreferences("gildstep_unrelated_keep_v1", Context.MODE_PRIVATE)
+            .getString("keep_me", null)
+        assertEquals("Unrelated preferences must NEVER be touched", "ok", unrelated)
     }
 
     // -------------------------------------------------------------------------

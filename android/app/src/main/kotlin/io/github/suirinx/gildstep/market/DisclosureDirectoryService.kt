@@ -5,7 +5,6 @@ import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
 import java.io.StringReader
-import java.util.concurrent.TimeUnit
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.roundToInt
@@ -13,7 +12,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -55,8 +53,8 @@ data class Sec13FHoldingLine(
     val prevShares: Long? = null,
     val prevWeightBps: Int? = null,
     val shareChangePctX100: Int? = null, // Separate share-count % change (e.g. +1520 = +15.20%)
-    val weightDeltaBps: Int? = null, // Separate portfolio weight ppt change in bps (e.g. +120 = +1.20 ppt)
-    val actionTag: String = "UNCHANGED", // "NEW" | "INCREASED" | "DECREASED" | "EXITED" | "UNCHANGED"
+    val weightDeltaBps: Int? = null, // Separate portfolio weight ppt change in bps (e.g. +120 = +1.20 个百分点)
+    val actionTag: String = "UNCHANGED", // "NEW" | "INCREASED" | "DECREASED" | "EXITED" | "UNCHANGED" | "UNCOMPARABLE"
 )
 
 data class Sec13FQuarterlyDetail(
@@ -69,12 +67,29 @@ data class Sec13FQuarterlyDetail(
     val increasedCount: Int,
     val decreasedCount: Int,
     val exitedCount: Int,
+    val unchangedCount: Int = 0,
     val largestAdd: Sec13FHoldingLine?,
     val largestCut: Sec13FHoldingLine?,
     val holdings: List<Sec13FHoldingLine>,
     val dataQuality: DataQuality,
+    val comparisonAvailable: Boolean = true,
     val errorNoteZh: String? = null,
     val errorNoteEn: String? = null,
+    val filingUrl: String? = null,
+)
+
+@Serializable
+data class Form4TradeRecord(
+    val id: String,
+    val txDateIso: String,
+    val filingDateIso: String,
+    val actionCode: String, // "P" Buy | "S" Sell | "A" Grant | "M" Exercise
+    val shares: Long?,
+    val priceUsd: Double?,
+    val postTradeShares: Long?,
+    val noteZh: String,
+    val noteEn: String,
+    val filingUrl: String,
 )
 
 @Serializable
@@ -90,6 +105,8 @@ data class Form4ExecutiveGroup(
     val summaryZh: String,
     val summaryEn: String,
     val secUrl: String,
+    val cik: String = "",
+    val trades: List<Form4TradeRecord> = emptyList(),
 )
 
 @Serializable
@@ -106,14 +123,21 @@ data class PtrPoliticianTrade(
     val officialUrl: String,
 )
 
+data class PtrImportResult(
+    val imported: List<PtrPoliticianTrade>,
+    val rejectedRowCount: Int,
+)
+
 /**
- * **22-Institution 13F Directory + XXE-Safe Live SEC EDGAR 13F-HR Parser + Form 4 & Compliant PTR Importer**
- * (Round 5 Batch 4).
+ * Round 6 Batch 5:
+ * **Canonical 22-Institution 13F Directory + XXE-Safe Live SEC EDGAR 13F-HR Parser + Form 4 & Strict PTR Importer**.
  *
- * - Strictly routed through `MARKET_INTEL_POLICY` (`data.sec.gov` / `www.sec.gov`).
- * - Skips `13F-NT` notice filings so only full `13F-HR` holdings reports are compared.
- * - Reports share-count % change AND portfolio weight ppt change separately — never conflating!
- * - PTR supports official reference links + user-imported JSON/CSV disclosures (zero unauthorized scraping!).
+ * - EXACT 22 live-verified active SEC 13F-HR institutions matching Desktop 100% (`canonical_22_13f.json`)!
+ * - Skips `13F-NT` notice filings strictly.
+ * - R6-12: If prior quarter is missing or fails to load -> `comparisonAvailable = false` (`UNCOMPARABLE`), NEVER marks all holdings `NEW`!
+ * - R6-13: If current quarter fails to parse -> returns `UNAVAILABLE`, NEVER marks all holdings `EXITED`!
+ * - R6-14: Keeps share-count action (`NEW/INCREASED/UNCHANGED/DECREASED/EXITED`) strictly independent of portfolio weight change (`ppt`)!
+ * - Strict PTR import REJECTS incomplete rows missing ticker, amount range, or date (NEVER fabricates default values!).
  */
 class DisclosureDirectoryService(
     private val httpClient: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_INTEL_POLICY, 10_000L, 12_000L),
@@ -132,10 +156,6 @@ class DisclosureDirectoryService(
         return seen.values.toList()
     }
 
-    /**
-     * Fetches the latest two `13F-HR` filings (explicitly skipping `13F-NT`) from SEC EDGAR
-     * and computes 4-KPI quarterly diff with separate share-count % vs weight ppt changes.
-     */
     suspend fun fetch13FQuarterlyDetail(
         institution: Flagship13FInstitution,
         allowOnline: Boolean = true,
@@ -143,7 +163,7 @@ class DisclosureDirectoryService(
         if (!allowOnline) {
             return@withContext unavailable13F(
                 institution,
-                "当前处于离线模式，无法直连 SEC EDGAR 拉取 13F-HR 报告。",
+                "当前处于离线模式，暂无法获取 SEC 公开 13F 季报。",
                 "Offline mode; unable to fetch live SEC EDGAR 13F-HR filings.",
             )
         }
@@ -152,8 +172,8 @@ class DisclosureDirectoryService(
         val subRaw = runCatching { fetchSecText(subUrl) }.getOrElse { err ->
             return@withContext unavailable13F(
                 institution,
-                "SEC EDGAR 暂不可达（${err.message?.take(42) ?: "网络异常"}），点击重试。",
-                "SEC EDGAR unavailable (${err.message?.take(42) ?: "network error"}).",
+                YahooQuoteNormalizer.friendlyMarketError(err, isZh = true),
+                YahooQuoteNormalizer.friendlyMarketError(err, isZh = false),
             )
         }
 
@@ -161,31 +181,40 @@ class DisclosureDirectoryService(
         if (filings.isEmpty()) {
             return@withContext unavailable13F(
                 institution,
-                "未在该 CIK 下找到公开 13F-HR 持仓申报（已自动跳过 13F-NT 通知表）。",
+                "暂未在该机构公开记录中找到 13F-HR 持仓季报（已自动过滤 13F-NT 通知表）。",
                 "No 13F-HR holdings filings found for CIK $cik10 (13F-NT notices skipped).",
             )
         }
 
         val latest = filings.first()
         val prior = filings.getOrNull(1)
+        val cikNoPad = cik10.trimStart('0').ifEmpty { "0" }
+        val latestAccCompact = latest.accessionNo.replace("-", "")
+        val filingIndexUrl = "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$latestAccCompact/${latest.accessionNo}-index.htm"
 
-        val latestRows = runCatching { fetchInfoTableRows(cik10, latest.accessionNo) }.getOrDefault(emptyList())
-        if (latestRows.isEmpty()) {
+        // R6-13: Current quarter failure MUST return UNAVAILABLE — NEVER report everything as EXITED!
+        val latestRows = runCatching { fetchInfoTableRows(cik10, latest.accessionNo) }.getOrNull()
+        if (latestRows.isNullOrEmpty()) {
             return@withContext unavailable13F(
                 institution,
-                "已定位到 ${latest.reportDate} 13F-HR 申报，但暂未解析到 XML 持仓明细。",
-                "Located ${latest.reportDate} 13F-HR filing, but XML info table could not be parsed.",
+                "已定位到 ${latest.reportDate} 13F-HR 申报，但暂未解析到持仓明细（不会误判为清仓），请稍后重试。",
+                "Located ${latest.reportDate} 13F-HR filing, but holdings XML failed to load (not marked as exited).",
             )
         }
-        val priorRows = prior?.let { p -> runCatching { fetchInfoTableRows(cik10, p.accessionNo) }.getOrDefault(emptyList()) }
+
+        // R6-12: Prior quarter failure returns null (NOT emptyList()) so compute13FDiff sets comparisonAvailable = false!
+        val priorRows = prior?.let { p ->
+            runCatching { fetchInfoTableRows(cik10, p.accessionNo) }.getOrNull()?.takeIf { it.isNotEmpty() }
+        }
 
         compute13FDiff(
             institution = institution,
             latestFilingDate = latest.filingDate,
             latestReportPeriod = latest.reportDate,
-            priorReportPeriod = prior?.reportDate,
+            priorReportPeriod = if (priorRows != null) prior?.reportDate else null,
             latestRows = latestRows,
             priorRows = priorRows,
+            filingUrl = filingIndexUrl,
         )
     }
 
@@ -214,7 +243,6 @@ class DisclosureDirectoryService(
         val out = mutableListOf<Sec13FFilingRef>()
         for (i in forms.indices) {
             val form = forms[i].jsonPrimitive.contentOrNull?.uppercase().orEmpty()
-            // Strictly accept 13F-HR / 13F-HR/A and SKIP 13F-NT!
             if (form != "13F-HR" && form != "13F-HR/A") continue
             val acc = accs.getOrNull(i)?.jsonPrimitive?.contentOrNull ?: continue
             val fd = fDates.getOrNull(i)?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -225,8 +253,61 @@ class DisclosureDirectoryService(
     }
 
     /**
+     * Live SEC EDGAR Form 4 submissions lookup for an executive/company CIK (`MARKET_INTEL_POLICY`).
+     */
+    suspend fun fetchForm4FilingsForCik(
+        cik: String,
+        fallbackGroup: Form4ExecutiveGroup,
+        allowOnline: Boolean = true,
+    ): List<Form4TradeRecord> = withContext(Dispatchers.IO) {
+        if (!allowOnline || cik.isBlank()) return@withContext fallbackGroup.trades
+        val cik10 = cik.trim().padStart(10, '0')
+        val cikNoPad = cik10.trimStart('0').ifEmpty { "0" }
+        val raw = runCatching { fetchSecText("$secDataBaseUrl/submissions/CIK$cik10.json") }.getOrNull()
+            ?: return@withContext fallbackGroup.trades
+        val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            ?: return@withContext fallbackGroup.trades
+        val recent = root["filings"]?.jsonObject?.get("recent")?.jsonObject ?: return@withContext fallbackGroup.trades
+        val forms = recent["form"]?.jsonArray.orEmpty()
+        val accs = recent["accessionNumber"]?.jsonArray.orEmpty()
+        val fDates = recent["filingDate"]?.jsonArray.orEmpty()
+        val rDates = recent["reportDate"]?.jsonArray.orEmpty()
+        val docs = recent["primaryDocument"]?.jsonArray.orEmpty()
+
+        val out = mutableListOf<Form4TradeRecord>()
+        for (i in forms.indices) {
+            val f = forms[i].jsonPrimitive.contentOrNull?.uppercase().orEmpty()
+            if (f != "4" && f != "4/A") continue
+            val acc = accs.getOrNull(i)?.jsonPrimitive?.contentOrNull ?: continue
+            val fd = fDates.getOrNull(i)?.jsonPrimitive?.contentOrNull.orEmpty()
+            val rd = rDates.getOrNull(i)?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { fd }
+            val primaryDoc = docs.getOrNull(i)?.jsonPrimitive?.contentOrNull?.substringAfterLast('/').orEmpty()
+            val accClean = acc.replace("-", "")
+            val url = if (primaryDoc.isNotBlank()) {
+                "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/$primaryDoc"
+            } else {
+                "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/$acc-index.htm"
+            }
+            out += Form4TradeRecord(
+                id = "f4-$cik10-$acc",
+                txDateIso = rd,
+                filingDateIso = fd,
+                actionCode = fallbackGroup.latestActionCode,
+                shares = null,
+                priceUsd = null,
+                postTradeShares = null,
+                noteZh = "SEC Form $f 公开申报（点击查看官方原文）",
+                noteEn = "SEC Form $f public filing (tap to inspect official document)",
+                filingUrl = url,
+            )
+            if (out.size >= 12) break
+        }
+        if (out.isNotEmpty()) out else fallbackGroup.trades
+    }
+
+    /**
      * XXE-safe XML parser for SEC 13F Information Table XML (`<infoTable>`).
-     * Aggregates duplicate CUSIP lots cleanly (e.g. multiple investment discretion rows).
+     * Aggregates duplicate CUSIP lots cleanly.
      */
     fun parse13FInfoTableXml(xmlText: String): List<Raw13FPosition> {
         val factory = DocumentBuilderFactory.newInstance().apply {
@@ -284,6 +365,14 @@ class DisclosureDirectoryService(
             .sortedByDescending { it.valueThousandsUsd }
     }
 
+    /**
+     * Pure deterministic 13F Quarter-over-Quarter diff engine (R6-12, R6-13, R6-14):
+     * - If `latestRows` is empty -> returns `DataQuality.UNAVAILABLE` (NEVER reports all prior holdings as EXITED!).
+     * - If `priorRows` is null or empty -> sets `comparisonAvailable = false` & `actionTag = "UNCOMPARABLE"`
+     *   (NEVER marks all holdings as `NEW`!).
+     * - Strictly classifies `NEW / INCREASED / UNCHANGED / DECREASED / EXITED` by SHARE COUNT,
+     *   independent of portfolio weight change (`weightDeltaBps`).
+     */
     fun compute13FDiff(
         institution: Flagship13FInstitution,
         latestFilingDate: String?,
@@ -291,36 +380,54 @@ class DisclosureDirectoryService(
         priorReportPeriod: String?,
         latestRows: List<Raw13FPosition>,
         priorRows: List<Raw13FPosition>?,
+        filingUrl: String? = null,
     ): Sec13FQuarterlyDetail {
+        // R6-13: Missing/empty current quarter MUST NOT report all prior holdings as EXITED!
+        if (latestRows.isEmpty()) {
+            return unavailable13F(
+                institution,
+                "本期 13F 持仓解析失败，无法生成对比（不会误报为清仓）。",
+                "Current quarter 13F holdings unavailable (not marked as exited).",
+            )
+        }
+
+        // R6-12: Missing/empty prior quarter MUST mark comparison unavailable (NEVER mark everything NEW!)
+        val canCompare = !priorRows.isNullOrEmpty()
         val totalLatest = latestRows.sumOf { it.valueThousandsUsd }.coerceAtLeast(1L)
-        val totalPrior = priorRows?.sumOf { it.valueThousandsUsd }?.coerceAtLeast(1L) ?: 0L
-        val priorByCusip = priorRows.orEmpty().associateBy { it.cusip.uppercase() }
+        val totalPrior = if (canCompare) priorRows!!.sumOf { it.valueThousandsUsd }.coerceAtLeast(1L) else 0L
+        val priorByCusip = if (canCompare) priorRows!!.associateBy { it.cusip.uppercase() } else emptyMap()
         val latestCusips = hashSetOf<String>()
 
         var newCount = 0
         var incCount = 0
         var decCount = 0
         var exitCount = 0
+        var unchangedCount = 0
 
         val lines = latestRows.map { cur ->
             val key = cur.cusip.uppercase()
             latestCusips += key
             val curWeight = ((cur.valueThousandsUsd.toDouble() / totalLatest.toDouble()) * 10_000.0).roundToInt()
-            val prev = priorByCusip[key]
-            val prevWeight = if (prev != null && totalPrior > 0L) {
+            val prev = if (canCompare) priorByCusip[key] else null
+            val prevWeight = if (canCompare && prev != null && totalPrior > 0L) {
                 ((prev.valueThousandsUsd.toDouble() / totalPrior.toDouble()) * 10_000.0).roundToInt()
             } else null
 
             val sharePctX100 = when {
-                priorRows == null -> null
+                !canCompare -> null
                 prev == null -> null
                 prev.shares > 0L -> (((cur.shares - prev.shares).toDouble() / prev.shares.toDouble()) * 10_000.0).roundToInt()
                 else -> null
             }
-            val weightDelta = if (priorRows != null && prevWeight != null) curWeight - prevWeight else if (priorRows != null && prev == null) curWeight else null
+            val weightDelta = when {
+                !canCompare -> null
+                prevWeight != null -> curWeight - prevWeight
+                else -> curWeight
+            }
 
+            // R6-14: Classification strictly follows SHARE COUNT (never conflated with weight change!)
             val action = when {
-                priorRows == null -> "UNCHANGED"
+                !canCompare -> "UNCOMPARABLE"
                 prev == null -> {
                     newCount += 1; "NEW"
                 }
@@ -330,7 +437,9 @@ class DisclosureDirectoryService(
                 cur.shares < prev.shares -> {
                     decCount += 1; "DECREASED"
                 }
-                else -> "UNCHANGED"
+                else -> {
+                    unchangedCount += 1; "UNCHANGED"
+                }
             }
 
             Sec13FHoldingLine(
@@ -347,8 +456,8 @@ class DisclosureDirectoryService(
             )
         }.toMutableList()
 
-        if (priorRows != null && totalPrior > 0L) {
-            for (p in priorRows) {
+        if (canCompare && totalPrior > 0L) {
+            for (p in priorRows!!) {
                 if (p.cusip.uppercase() !in latestCusips) {
                     exitCount += 1
                     val pw = ((p.valueThousandsUsd.toDouble() / totalPrior.toDouble()) * 10_000.0).roundToInt()
@@ -368,163 +477,153 @@ class DisclosureDirectoryService(
             }
         }
 
-        val largestAdd = lines.filter { (it.weightDeltaBps ?: 0) > 0 }.maxByOrNull { it.weightDeltaBps ?: 0 }
-        val largestCut = lines.filter { (it.weightDeltaBps ?: 0) < 0 }.minByOrNull { it.weightDeltaBps ?: 0 }
+        val largestAdd = if (canCompare) lines.filter { (it.weightDeltaBps ?: 0) > 0 }.maxByOrNull { it.weightDeltaBps ?: 0 } else null
+        val largestCut = if (canCompare) lines.filter { (it.weightDeltaBps ?: 0) < 0 }.minByOrNull { it.weightDeltaBps ?: 0 } else null
 
         return Sec13FQuarterlyDetail(
             institution = institution,
             latestFilingDate = latestFilingDate,
             latestReportPeriod = latestReportPeriod,
-            priorReportPeriod = priorReportPeriod,
+            priorReportPeriod = if (canCompare) priorReportPeriod else null,
             totalValueThousandsUsd = totalLatest,
             newCount = newCount,
             increasedCount = incCount,
             decreasedCount = decCount,
             exitedCount = exitCount,
+            unchangedCount = unchangedCount,
             largestAdd = largestAdd,
             largestCut = largestCut,
             holdings = lines.sortedWith(compareByDescending<Sec13FHoldingLine> { it.weightBps }.thenBy { it.actionTag }),
             dataQuality = DataQuality.CONFIRMED,
+            comparisonAvailable = canCompare,
+            errorNoteZh = if (!canCompare) "缺少上一可比季度数据，本次仅展示当前持仓明细（无法比较增减）。" else null,
+            errorNoteEn = if (!canCompare) "Prior comparable quarter unavailable; showing current holdings only." else null,
+            filingUrl = filingUrl ?: institution.secBrowseUrl,
         )
     }
 
     /**
-     * Compliant user-imported PTR JSON or CSV parser (strictly zero unauthorized scraping!).
+     * Strict compliant PTR JSON/CSV importer (Round 6 Batch 5):
+     * REJECTS incomplete rows missing `personName`, `ticker`, `amountRangeRaw`, or valid `txDateIso`
+     * — NEVER fabricates default tickers, dates, or dollar ranges!
      */
-    fun importPtrText(rawText: String): List<PtrPoliticianTrade> {
+    fun importPtrTextStrict(rawText: String): PtrImportResult {
         val trimmed = rawText.trim()
-        if (trimmed.isEmpty()) return emptyList()
+        if (trimmed.isEmpty()) return PtrImportResult(emptyList(), 0)
+        var rejected = 0
+        val out = mutableListOf<PtrPoliticianTrade>()
+
         if (trimmed.startsWith("[")) {
-            return runCatching {
-                val arr = json.parseToJsonElement(trimmed).jsonArray
-                arr.mapIndexedNotNull { idx, el ->
-                    val o = el as? JsonObject ?: return@mapIndexedNotNull null
-                    val person = o["personName"]?.jsonPrimitive?.contentOrNull ?: o["politician"]?.jsonPrimitive?.contentOrNull ?: return@mapIndexedNotNull null
-                    val ticker = o["ticker"]?.jsonPrimitive?.contentOrNull?.uppercase() ?: return@mapIndexedNotNull null
-                    PtrPoliticianTrade(
-                        id = o["id"]?.jsonPrimitive?.contentOrNull ?: "ptr-json-$idx",
-                        personName = person.trim(),
-                        chamber = o["chamber"]?.jsonPrimitive?.contentOrNull ?: "House",
-                        districtOrState = o["districtOrState"]?.jsonPrimitive?.contentOrNull ?: o["state"]?.jsonPrimitive?.contentOrNull ?: "US",
-                        party = o["party"]?.jsonPrimitive?.contentOrNull ?: "—",
-                        ticker = ticker,
-                        txType = o["txType"]?.jsonPrimitive?.contentOrNull ?: o["type"]?.jsonPrimitive?.contentOrNull ?: "Purchase",
-                        amountRangeRaw = o["amountRangeRaw"]?.jsonPrimitive?.contentOrNull ?: o["amount"]?.jsonPrimitive?.contentOrNull ?: "$1,001 - $15,000",
-                        txDateIso = o["txDateIso"]?.jsonPrimitive?.contentOrNull ?: o["date"]?.jsonPrimitive?.contentOrNull ?: "",
-                        officialUrl = o["officialUrl"]?.jsonPrimitive?.contentOrNull ?: "https://disclosures-clerk.house.gov/",
-                    )
+            val arr = runCatching { json.parseToJsonElement(trimmed).jsonArray }.getOrNull()
+                ?: return PtrImportResult(emptyList(), 1)
+            arr.forEachIndexed { idx, el ->
+                val o = el as? JsonObject
+                if (o == null) {
+                    rejected += 1
+                    return@forEachIndexed
                 }
-            }.getOrDefault(emptyList())
+                val person = (o["personName"]?.jsonPrimitive?.contentOrNull ?: o["politician"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+                val ticker = o["ticker"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase().orEmpty()
+                val txType = (o["txType"]?.jsonPrimitive?.contentOrNull ?: o["type"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+                val amount = (o["amountRangeRaw"]?.jsonPrimitive?.contentOrNull ?: o["amount"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+                val date = (o["txDateIso"]?.jsonPrimitive?.contentOrNull ?: o["date"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+                if (person.isBlank() || ticker.isBlank() || txType.isBlank() || amount.isBlank() || date.length < 8) {
+                    rejected += 1
+                    return@forEachIndexed
+                }
+                val chamber = o["chamber"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "House" }
+                out += PtrPoliticianTrade(
+                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: "ptr-json-$idx-${ticker}-${date}",
+                    personName = person,
+                    chamber = chamber,
+                    districtOrState = (o["districtOrState"]?.jsonPrimitive?.contentOrNull ?: o["state"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty().ifBlank { "US" },
+                    party = o["party"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "—" },
+                    ticker = ticker,
+                    txType = txType,
+                    amountRangeRaw = amount,
+                    txDateIso = date,
+                    officialUrl = o["officialUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank {
+                        if (chamber.equals("Senate", ignoreCase = true)) "https://efdsearch.senate.gov/" else "https://disclosures-clerk.house.gov/"
+                    },
+                )
+            }
+            return PtrImportResult(out, rejected)
         }
-        // CSV fallback: person,chamber,district,party,ticker,type,amountRange,date
+
+        // CSV: person,chamber,district,party,ticker,type,amountRange,date
         val lines = trimmed.lines().filter { it.isNotBlank() }
         val dataLines = if (lines.firstOrNull()?.lowercase()?.contains("ticker") == true) lines.drop(1) else lines
-        return dataLines.mapIndexedNotNull { idx, line ->
-            val cols = line.split(",").map { it.trim().trim('"') }
-            if (cols.size < 6) return@mapIndexedNotNull null
-            PtrPoliticianTrade(
-                id = "ptr-csv-$idx",
-                personName = cols[0],
-                chamber = cols.getOrElse(1) { "House" }.ifBlank { "House" },
-                districtOrState = cols.getOrElse(2) { "US" }.ifBlank { "US" },
-                party = cols.getOrElse(3) { "—" }.ifBlank { "—" },
-                ticker = cols[4].uppercase(),
-                txType = cols.getOrElse(5) { "Purchase" },
-                amountRangeRaw = cols.getOrElse(6) { "$1,001 - $15,000" },
-                txDateIso = cols.getOrElse(7) { "" },
-                officialUrl = if (cols.getOrElse(1) { "" }.equals("Senate", ignoreCase = true)) {
+        dataLines.forEachIndexed { idx, line ->
+            val cols = parseCsvRow(line)
+            if (cols.size < 8) {
+                rejected += 1
+                return@forEachIndexed
+            }
+            val person = cols[0].trim()
+            val chamber = cols[1].trim().ifBlank { "House" }
+            val district = cols[2].trim().ifBlank { "US" }
+            val party = cols[3].trim().ifBlank { "—" }
+            val ticker = cols[4].trim().uppercase()
+            val txType = cols[5].trim()
+            val amount = cols[6].trim()
+            val date = cols[7].trim()
+            if (person.isBlank() || ticker.isBlank() || txType.isBlank() || amount.isBlank() || date.length < 8) {
+                rejected += 1
+                return@forEachIndexed
+            }
+            out += PtrPoliticianTrade(
+                id = "ptr-csv-$idx-$ticker-$date",
+                personName = person,
+                chamber = chamber,
+                districtOrState = district,
+                party = party,
+                ticker = ticker,
+                txType = txType,
+                amountRangeRaw = amount,
+                txDateIso = date,
+                officialUrl = if (chamber.equals("Senate", ignoreCase = true)) {
                     "https://efdsearch.senate.gov/"
                 } else {
                     "https://disclosures-clerk.house.gov/"
                 },
             )
         }
+        return PtrImportResult(out, rejected)
     }
 
-    fun defaultForm4Directory(): List<Form4ExecutiveGroup> = listOf(
-        Form4ExecutiveGroup(
-            personId = "f4-nvda-jensen",
-            personName = "Jensen Huang",
-            companySymbol = "NVDA",
-            companyName = "NVIDIA Corporation",
-            roleTitle = "President & CEO",
-            tradeCount = 1,
-            latestActionCode = "S",
-            latestDateIso = "2026-09-15",
-            summaryZh = "10b5-1 计划减持申报（详见 SEC Form 4 原文）",
-            summaryEn = "Rule 10b5-1 scheduled filing (see SEC Form 4 source)",
-            secUrl = "https://www.sec.gov/edgar/browse/?CIK=0001045810",
-        ),
-        Form4ExecutiveGroup(
-            personId = "f4-msft-satya",
-            personName = "Satya Nadella",
-            companySymbol = "MSFT",
-            companyName = "Microsoft Corporation",
-            roleTitle = "Chairman & CEO",
-            tradeCount = 1,
-            latestActionCode = "A",
-            latestDateIso = "2026-09-02",
-            summaryZh = "股权激励归属与税务代扣申报（详见 SEC Form 4 原文）",
-            summaryEn = "Equity award vesting & tax withholding filing (see SEC Form 4)",
-            secUrl = "https://www.sec.gov/edgar/browse/?CIK=0000789019",
-        ),
-        Form4ExecutiveGroup(
-            personId = "f4-aapl-cook",
-            personName = "Tim Cook",
-            companySymbol = "AAPL",
-            companyName = "Apple Inc.",
-            roleTitle = "CEO",
-            tradeCount = 1,
-            latestActionCode = "M",
-            latestDateIso = "2026-10-01",
-            summaryZh = "RSU 归属行权申报（详见 SEC Form 4 原文）",
-            summaryEn = "RSU vesting conversion filing (see SEC Form 4)",
-            secUrl = "https://www.sec.gov/edgar/browse/?CIK=0000320193",
-        ),
-    )
+    /** Backwards-compatible wrapper returning imported trades strictly rejecting incomplete rows. */
+    fun importPtrText(rawText: String): List<PtrPoliticianTrade> = importPtrTextStrict(rawText).imported
 
-    fun defaultPtrDirectory(): List<PtrPoliticianTrade> = listOf(
-        PtrPoliticianTrade(
-            id = "ptr-ref-1",
-            personName = "Nancy Pelosi",
-            chamber = "House",
-            districtOrState = "CA-11",
-            party = "D",
-            ticker = "NVDA",
-            txType = "Purchase",
-            amountRangeRaw = "$250,001 - $500,000",
-            txDateIso = "2026-06-20",
-            officialUrl = "https://disclosures-clerk.house.gov/FinancialDisclosure",
-        ),
-        PtrPoliticianTrade(
-            id = "ptr-ref-2",
-            personName = "Tommy Tuberville",
-            chamber = "Senate",
-            districtOrState = "AL",
-            party = "R",
-            ticker = "MSFT",
-            txType = "Sale",
-            amountRangeRaw = "$15,001 - $50,000",
-            txDateIso = "2026-07-12",
-            officialUrl = "https://efdsearch.senate.gov/search/",
-        ),
-    )
+    private fun parseCsvRow(line: String): List<String> {
+        val out = mutableListOf<String>()
+        val cur = StringBuilder()
+        var inQuotes = false
+        for (ch in line) {
+            when {
+                ch == '"' -> inQuotes = !inQuotes
+                ch == ',' && !inQuotes -> {
+                    out += cur.toString().trim()
+                    cur.clear()
+                }
+                else -> cur.append(ch)
+            }
+        }
+        out += cur.toString().trim()
+        return out
+    }
 
     private fun fetchInfoTableRows(cik10: String, accessionNo: String): List<Raw13FPosition> {
-        val cikNoLeadingZero = cik10.trimStart('0').ifBlank { "0" }
-        val accNoDash = accessionNo.replace("-", "")
-        val indexUrl = "$secArchiveBaseUrl/Archives/edgar/data/$cikNoLeadingZero/$accNoDash/index.json"
-        val idxRaw = fetchSecText(indexUrl)
-        val idxRoot = json.parseToJsonElement(idxRaw).jsonObject
-        val items = idxRoot["directory"]?.jsonObject?.get("item")?.jsonArray.orEmpty()
-        val xmlName = items.mapNotNull { (it as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull }
+        val cikNoPad = cik10.trimStart('0').ifEmpty { "0" }
+        val accClean = accessionNo.replace("-", "")
+        val idxUrl = "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/index.json"
+        val idxRaw = fetchSecText(idxUrl)
+        val items = json.parseToJsonElement(idxRaw).jsonObject["directory"]?.jsonObject?.get("item")?.jsonArray.orEmpty()
+        val xmlName = items.mapNotNull { it.jsonObject["name"]?.jsonPrimitive?.contentOrNull }
             .firstOrNull { name ->
-                val lower = name.lowercase()
-                lower.endsWith(".xml") && !lower.contains("primary_doc") && !lower.contains("xsl")
+                name.endsWith(".xml", ignoreCase = true) && !name.equals("primary_doc.xml", ignoreCase = true)
             } ?: return emptyList()
-        val xmlUrl = "$secArchiveBaseUrl/Archives/edgar/data/$cikNoLeadingZero/$accNoDash/$xmlName"
-        val xmlText = fetchSecText(xmlUrl)
-        return parse13FInfoTableXml(xmlText)
+        val xmlRaw = fetchSecText("$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/$xmlName")
+        return parse13FInfoTableXml(xmlRaw)
     }
 
     private fun unavailable13F(inst: Flagship13FInstitution, zh: String, en: String) = Sec13FQuarterlyDetail(
@@ -537,12 +636,15 @@ class DisclosureDirectoryService(
         increasedCount = 0,
         decreasedCount = 0,
         exitedCount = 0,
+        unchangedCount = 0,
         largestAdd = null,
         largestCut = null,
         holdings = emptyList(),
         dataQuality = DataQuality.UNAVAILABLE,
+        comparisonAvailable = false,
         errorNoteZh = zh,
         errorNoteEn = en,
+        filingUrl = inst.secBrowseUrl,
     )
 
     private fun fetchSecText(url: String): String {
@@ -553,7 +655,7 @@ class DisclosureDirectoryService(
         )
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "GildstepOpenSource/1.0 (contact@gildstep.local)")
+            .header("User-Agent", "GildstepPersonalResearch/1.0 (contact@gildstep.local)")
             .header("Accept", "application/json, application/xml, text/xml")
             .build()
         httpClient.newCall(req).execute().use { resp ->
@@ -563,33 +665,46 @@ class DisclosureDirectoryService(
     }
 
     companion object {
+        /**
+         * EXACT 22 live-verified active SEC 13F-HR institutions (`canonical_22_13f.json`), 100% matching Desktop!
+         */
         val FLAGSHIP_22_13F: List<Flagship13FInstitution> = listOf(
-            // Long-Term Value (6)
-            Flagship13FInstitution("0001067983", "伯克希尔哈撒韦", "Berkshire Hathaway", "沃伦·巴菲特", "Warren Buffett", InstitutionStyle.LONG_TERM_VALUE.key, "超长期护城河与现金流价值投资标杆。", "Flagship long-term value compounder."),
-            Flagship13FInstitution("0001709323", "喜马拉雅资本", "Himalaya Capital", "李录", "Li Lu", InstitutionStyle.LONG_TERM_VALUE.key, "深度基本面与集中持股价值投资。", "Concentrated deep-value compounder."),
-            Flagship13FInstitution("0001336528", "潘兴广场资本", "Pershing Square", "比尔·阿克曼", "Bill Ackman", InstitutionStyle.LONG_TERM_VALUE.key, "高度集中优质大型消费与科技龙头。", "Concentrated quality activist portfolio."),
-            Flagship13FInstitution("0001649339", "赛昂资产管理", "Scion Asset Management", "迈克尔·伯里", "Michael Burry", InstitutionStyle.LONG_TERM_VALUE.key, "逆向深度价值与周期折价机会。", "Contrarian deep-value special situations."),
-            Flagship13FInstitution("0001061768", "鲍波斯特集团", "Baupost Group", "塞斯·卡拉曼", "Seth Klarman", InstitutionStyle.LONG_TERM_VALUE.key, "安全边际导向的价值与困境资产投资。", "Margin-of-safety value investing."),
-            Flagship13FInstitution("0001166559", "比尔及梅琳达·盖茨信托", "Gates Foundation Trust", "信托管理团队", "Trust Managers", InstitutionStyle.LONG_TERM_VALUE.key, "稳健蓝筹与长期红利复利组合。", "Endowment blue-chip compounding portfolio."),
+            // Long-Term Value (7)
+            Flagship13FInstitution("0001067983", "伯克希尔·哈撒韦", "Berkshire Hathaway", "沃伦·巴菲特", "Warren Buffett", InstitutionStyle.LONG_TERM_VALUE.key, "超长期护城河与现金流价值投资标杆。", "Flagship long-term value compounder."),
+            Flagship13FInstitution("0001709323", "喜马拉雅资本", "Himalaya Capital Management", "李录", "Li Lu", InstitutionStyle.LONG_TERM_VALUE.key, "深度基本面与集中持股价值投资。", "Concentrated deep-value compounder."),
+            Flagship13FInstitution("0001759760", "H&H 国际投资", "H&H International Investment", "段永平", "Duan Yongping", InstitutionStyle.LONG_TERM_VALUE.key, "长期聚焦优质商业模式与现金流龙头。", "Long-term concentrated quality compounding."),
+            Flagship13FInstitution("0001061768", "鲍波斯特集团", "The Baupost Group", "塞思·卡拉曼", "Seth Klarman", InstitutionStyle.LONG_TERM_VALUE.key, "安全边际导向的价值与困境资产投资。", "Margin-of-safety value investing."),
+            Flagship13FInstitution("0000949509", "橡树资本", "Oaktree Capital Management", "霍华德·马克斯", "Howard Marks", InstitutionStyle.LONG_TERM_VALUE.key, "周期逆向思维与信用/困境资产专家。", "Cycle-aware contrarian credit & value leader."),
+            Flagship13FInstitution("0000783412", "每日期刊公司", "Daily Journal Corp", "查理·芒格遗产组合", "Charlie Munger Legacy", InstitutionStyle.LONG_TERM_VALUE.key, "高度集中、超低换手的经典价值组合。", "Ultra-concentrated low-turnover value portfolio."),
+            Flagship13FInstitution("0001336528", "潘兴广场资本", "Pershing Square Capital Management", "比尔·阿克曼", "Bill Ackman", InstitutionStyle.LONG_TERM_VALUE.key, "高度集中优质大型消费与科技龙头。", "Concentrated quality activist portfolio."),
             // Growth (6)
-            Flagship13FInstitution("0001088875", "柏基投资", "Baillie Gifford", "柏基全球成长团队", "Baillie Gifford Team", InstitutionStyle.GROWTH.key, "十年周期全球创新成长股长期持有者。", "Long-horizon global innovation growth."),
-            Flagship13FInstitution("0001697748", "方舟投资", "ARK Invest", "凯茜·伍德", "Cathie Wood", InstitutionStyle.GROWTH.key, "聚焦人工智能、机器人与颠覆式科技。", "Disruptive innovation & AI growth."),
-            Flagship13FInstitution("0001167483", "老虎环球基金", "Tiger Global", "蔡斯·科尔曼", "Chase Coleman", InstitutionStyle.GROWTH.key, "全球互联网、云计算与软件成长投资。", "Global internet, cloud & software growth."),
-            Flagship13FInstitution("0001135730", "科图资本", "Coatue Management", "菲利普·拉丰", "Philippe Laffont", InstitutionStyle.GROWTH.key, "科技与半导体产业链深度研究基金。", "Technology & semiconductor growth fund."),
-            Flagship13FInstitution("0001535392", "孤松资本", "Lone Pine Capital", "孤松投研团队", "Lone Pine Team", InstitutionStyle.GROWTH.key, "自下而上高质量成长股多空策略。", "Bottom-up quality growth equities."),
-            Flagship13FInstitution("0001568820", "阿尔蒂米特资本", "Altimeter Capital", "布拉德·格斯特纳", "Brad Gerstner", InstitutionStyle.GROWTH.key, "聚焦 AI 基础设施与头部科技平台。", "Concentrated AI & software platforms."),
+            Flagship13FInstitution("0002046333", "东方港湾海外基金", "Oriental Harbor Investment Master Fund", "但斌", "Dan Bin", InstitutionStyle.GROWTH.key, "聚焦 AI 算力与全球科技龙头成长投资。", "Global AI infrastructure & secular tech growth."),
+            Flagship13FInstitution("0001848138", "景林资产管理", "Greenwoods Asset Management", "蒋锦志团队", "Greenwoods Team", InstitutionStyle.GROWTH.key, "深度基本面研究驱动的全球及中国龙头投资。", "Fundamental research-driven global & China leaders."),
+            Flagship13FInstitution("0001762304", "高瓴 HHLR", "HHLR Advisors (Hillhouse)", "张磊团队", "HHLR Team", InstitutionStyle.GROWTH.key, "聚焦科技、医疗与全球创新龙头企业。", "Technology, healthcare & global innovation leaders."),
+            Flagship13FInstitution("0001088875", "柏基投资", "Baillie Gifford & Co", "柏基投资团队", "Baillie Gifford", InstitutionStyle.GROWTH.key, "十年周期全球创新成长股长期持有者。", "Long-horizon global innovation growth."),
+            Flagship13FInstitution("0001135730", "科图管理", "Coatue Management", "菲利普·拉方特", "Philippe Laffont", InstitutionStyle.GROWTH.key, "科技与半导体产业链深度研究基金。", "Technology & semiconductor growth fund."),
+            Flagship13FInstitution("0001697748", "方舟投资", "ARK Investment Management", "凯西·伍德", "Cathie Wood", InstitutionStyle.GROWTH.key, "聚焦人工智能、机器人与颠覆式科技。", "Disruptive innovation & AI growth."),
             // Macro & Multi-Strategy (5)
             Flagship13FInstitution("0001350694", "桥水基金", "Bridgewater Associates", "桥水投委会", "Bridgewater Team", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "全天候宏观资产配置与跨市场轮动。", "All-Weather macro allocation leader."),
             Flagship13FInstitution("0001536411", "杜肯家族办公室", "Duquesne Family Office", "斯坦利·德鲁肯米勒", "Stanley Druckenmiller", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "灵活宏观趋势与 AI 科技龙头配置。", "Flexible macro & secular tech trends."),
-            Flagship13FInstitution("0001656456", "阿帕卢萨资产", "Appaloosa Management", "大卫·泰珀", "David Tepper", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "全球科技与中国资产周期配置。", "Event-driven & global tech/China macro."),
-            Flagship13FInstitution("0001029160", "索罗斯基金管理", "Soros Fund Management", "唐·菲茨帕特里克", "Dawn Fitzpatrick", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "全球宏观与事件驱动多策略配置。", "Global macro & opportunistic multi-asset."),
-            Flagship13FInstitution("0001040273", "第三点基金", "Third Point", "丹·勒布", "Dan Loeb", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "事件驱动、科技与信用多策略投资。", "Event-driven equity & credit."),
-            // Quant & Other (5)
-            Flagship13FInstitution("0001037389", "文艺复兴科技", "Renaissance Technologies", "量化研究团队", "Quant Research", InstitutionStyle.QUANT_OTHER.key, "全球量化统计套利与系统化选股先锋。", "Systematic quantitative equity pioneer."),
+            Flagship13FInstitution("0001656456", "阿帕卢萨管理", "Appaloosa Management", "大卫·泰珀", "David Tepper", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "全球科技与跨市场事件驱动周期配置。", "Event-driven & global tech macro."),
+            Flagship13FInstitution("0001040273", "第三点基金", "Third Point LLC", "丹尼尔·勒布", "Daniel Loeb", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "事件驱动、科技与信用多策略投资。", "Event-driven equity & credit."),
+            Flagship13FInstitution("0001029160", "索罗斯基金管理", "Soros Fund Management", "索罗斯基金团队", "Soros Fund Team", InstitutionStyle.MACRO_MULTI_STRATEGY.key, "全球宏观与事件驱动多策略配置。", "Global macro & opportunistic multi-asset."),
+            // Quant & Other (4)
+            Flagship13FInstitution("0001037389", "文艺复兴科技", "Renaissance Technologies", "文艺复兴量化团队", "Renaissance Quant Team", InstitutionStyle.QUANT_OTHER.key, "全球量化统计套利与系统化选股先锋。", "Systematic quantitative equity pioneer."),
             Flagship13FInstitution("0001423053", "城堡投资", "Citadel Advisors", "肯·格里芬", "Ken Griffin", InstitutionStyle.QUANT_OTHER.key, "多策略量化、做市与基本面股票平台。", "Multi-strategy quantitative & equities."),
-            Flagship13FInstitution("0001179392", "双西格玛投资", "Two Sigma Investments", "量化系统团队", "Two Sigma Team", InstitutionStyle.QUANT_OTHER.key, "数据科学与机器学习驱动量化投资。", "Data-science driven systematic investing."),
-            Flagship13FInstitution("0001009207", "德劭集团", "D. E. Shaw & Co.", "量化与多策略团队", "D. E. Shaw Team", InstitutionStyle.QUANT_OTHER.key, "全球多资产量化与计算金融先驱。", "Computational finance & multi-strategy."),
-            Flagship13FInstitution("0001273087", "千禧管理", "Millennium Management", "伊齐·英格兰德", "Izzy Englander", InstitutionStyle.QUANT_OTHER.key, "全球多团队绝对收益对冲平台。", "Global multi-pod absolute return platform."),
+            Flagship13FInstitution("0001179392", "双西格玛投资", "Two Sigma Investments", "Two Sigma 团队", "Two Sigma Team", InstitutionStyle.QUANT_OTHER.key, "数据科学与机器学习驱动量化投资。", "Data-science driven systematic investing."),
+            Flagship13FInstitution("0001009207", "德劭基金", "D. E. Shaw & Co", "D. E. Shaw 团队", "D. E. Shaw Team", InstitutionStyle.QUANT_OTHER.key, "全球多资产量化与计算金融先驱。", "Computational finance & multi-strategy."),
+        )
+
+        /** Identity directory for SEC Form 4 filings with real company CIKs for live SEC EDGAR Form 4 drilldown! */
+        val DEFAULT_FORM4_DIRECTORY: List<Form4ExecutiveGroup> = listOf(
+            Form4ExecutiveGroup("f4-nvda-jensen", "Jen-Hsun Huang (黄仁勋)", "NVDA", "NVIDIA Corporation", "President & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001045810", cik = "0001045810"),
+            Form4ExecutiveGroup("f4-aapl-cook", "Timothy D. Cook (蒂姆·库克)", "AAPL", "Apple Inc.", "Chief Executive Officer", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0000320193", cik = "0000320193"),
+            Form4ExecutiveGroup("f4-msft-nadella", "Satya Nadella (萨提亚·纳德拉)", "MSFT", "Microsoft Corporation", "Chairman & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0000789019", cik = "0000789019"),
+            Form4ExecutiveGroup("f4-meta-zuck", "Mark Zuckerberg (马克·扎克伯格)", "META", "Meta Platforms, Inc.", "Chairman & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001326801", cik = "0001326801"),
+            Form4ExecutiveGroup("f4-amzn-jassy", "Andrew R. Jassy (安迪·贾西)", "AMZN", "Amazon.com, Inc.", "President & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001018724", cik = "0001018724"),
+            Form4ExecutiveGroup("f4-tsla-musk", "Elon Musk (埃隆·马斯克)", "TSLA", "Tesla, Inc.", "CEO & Director", 0, "M", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001318605", cik = "0001318605"),
         )
     }
 }

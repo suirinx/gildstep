@@ -67,7 +67,6 @@ fun MoreScreen(
     preferences: UserPreferences,
     privacyMasked: Boolean,
     openConflictCount: Int,
-    watchedQuotaCount: Int,
     unreadInboxCount: Int = 0,
     onTogglePrivacy: () -> Unit,
     onToggleHideTrendCharts: (Boolean) -> Unit,
@@ -82,7 +81,6 @@ fun MoreScreen(
     onOpenPortfolioComposition: () -> Unit,
     onOpenPortfolioRiskBacktest: () -> Unit = {},
     onOpenFundCompare: () -> Unit,
-    onOpenFundQuota: () -> Unit,
     onOpenValuationCalibration: () -> Unit,
     onOpenDrawdownAlerts: () -> Unit = {},
     onOpenDisclosureInbox: () -> Unit = {},
@@ -126,7 +124,7 @@ fun MoreScreen(
                 MoreToggleRow(
                     icon = Icons.Rounded.NotificationsActive,
                     title = if (isZh) "通知栏常驻实时估值" else "Ongoing Live Valuation Ticker",
-                    subtitle = if (isZh) "锁屏与隐私脱敏时严格隐藏金额（对标灵动岛）" else "Persistent status bar ticker; lock-screen redacted",
+                    subtitle = if (isZh) "锁屏与隐私脱敏时严格隐藏金额" else "Persistent status bar ticker; lock-screen redacted",
                     checked = preferences.persistentTickerNotification,
                     onCheckedChange = onTogglePersistentNotification,
                     testTag = "more_toggle_live_notification",
@@ -155,8 +153,8 @@ fun MoreScreen(
             SectionCard(title = if (isZh) "添加与导入" else "Add & Import") {
                 MoreActionRow(
                     icon = Icons.Rounded.Search,
-                    title = if (isZh) "找基金（四合一发现与添加）" else "Find Fund (4-in-1 Wizard)",
-                    subtitle = if (isZh) "按方向 / 按重仓公司(最多8家) / 搜索 / 截图导入" else "By direction, up to 8 companies, search, or OCR",
+                    title = if (isZh) "搜索添加持仓" else "Search & Add Holding",
+                    subtitle = if (isZh) "实时搜索全市场股票、ETF 与基金，或离线截图导入" else "Search stocks, ETFs & funds live, or import via offline OCR",
                     onClick = onOpenFindFund,
                     testTag = "more_item_find_fund",
                 )
@@ -236,21 +234,9 @@ fun MoreScreen(
         item {
             SectionCard(title = if (isZh) "提醒与报告" else "Alerts & Reports") {
                 MoreActionRow(
-                    icon = Icons.Rounded.NotificationsActive,
-                    title = if (isZh) "QDII 基金申购额度提醒" else "QDII Quota Board & Alerts",
-                    subtitle = if (isZh) {
-                        if (watchedQuotaCount > 0) "已关注 $watchedQuotaCount 只基金额度状态" else "追踪纳指/标普/全球/黄金每日限额变动"
-                    } else {
-                        if (watchedQuotaCount > 0) "$watchedQuotaCount fund quota alerts active" else "Track daily subscription caps & status"
-                    },
-                    onClick = onOpenFundQuota,
-                    testTag = "more_item_fund_quota",
-                )
-                HorizontalDivider(color = colors.border)
-                MoreActionRow(
                     icon = Icons.Rounded.Analytics,
-                    title = if (isZh) "前高回撤提醒（滞回防抖）" else "52W Drawdown Alerts",
-                    subtitle = if (isZh) "纳指/标普/道指回撤触发与回升自动重置" else "NDX/SPX/DJI ARMED-TRIGGERED hysteresis rules",
+                    title = if (isZh) "指数回撤" else "Index Drawdown",
+                    subtitle = if (isZh) "查看主要指数距52周高点回撤，按需开启提醒" else "Track 52W peak drawdowns for major indices with optional alerts",
                     onClick = onOpenDrawdownAlerts,
                     testTag = "more_item_drawdown_alerts",
                 )
@@ -273,8 +259,8 @@ fun MoreScreen(
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
                     icon = Icons.Rounded.AccountBalance,
-                    title = if (isZh) "公开披露目录（22家13F / Form 4 / PTR）" else "Public Disclosures Directory",
-                    subtitle = if (isZh) "机构季度重仓对比、高管申报与 PTR 导入" else "22 13F filers, Form 4 executives & PTR import",
+                    title = if (isZh) "公开披露目录（机构 / 高管 / 议员）" else "Public Disclosures Directory",
+                    subtitle = if (isZh) "机构季度持仓 (13F)、高管持股变动 (Form 4) 与议员交易申报" else "22 institutional 13F filers, Form 4 insiders & PTR disclosures",
                     onClick = onOpenDisclosures,
                     testTag = "more_item_disclosures",
                 )

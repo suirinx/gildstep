@@ -178,9 +178,10 @@ class GildstepComposeUiTest {
         composeRule.waitUntil(5_000L) {
             runCatching { composeRule.onNodeWithTag("screen_overview").assertIsDisplayed(); true }.getOrDefault(false)
         }
-        // Quick actions remain visible even when all optional overview cards are hidden
+        // Quick actions remain visible even when all optional overview cards are hidden (Addendum A1: no standalone fund quota!)
         composeRule.onNodeWithTag("row_valuation_quick_actions").assertIsDisplayed()
-        composeRule.onNodeWithTag("pill_quick_fund_quota").assertIsDisplayed()
+        composeRule.onNodeWithTag("pill_quick_composition").assertIsDisplayed()
+        composeRule.onNodeWithTag("pill_quick_official_returns").assertIsDisplayed()
         composeRule.onNodeWithTag("pill_quick_find_fund").assertIsDisplayed()
     }
 

@@ -23,8 +23,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -45,6 +43,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.analytics.ProAlertsAndBriefEngine
+import io.github.suirinx.gildstep.market.Round5MarketFeedService
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -71,6 +71,10 @@ import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.Round5ProViewModel
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 enum class ProAlertsHubTab {
     DRAWDOWN_ALERTS,
@@ -79,10 +83,12 @@ enum class ProAlertsHubTab {
 }
 
 /**
- * Batch 5 (Pro P5 / P6 / P7 / P8): Unified **提醒与持仓日报中心** Screen:
- * 1. `前高回撤提醒` (`ARMED / TRIGGERED` hysteresis on NDX/SPX/DJI + custom watchlist rules)
- * 2. `公开披露动态收件箱` (`全部 | 未读`, 1-tap check subscribed updates, mark read + SEC link)
- * 3. `持仓日报` (time + Nasdaq-100 threshold config, 1-tap generate, structured Daily Brief card with strict Privacy Mask!)
+ * Round 6 Batch 4 & 5: Unified **指数回撤、披露收件箱与持仓日报** Screen:
+ * 1. **`指数回撤`**: Immediately auto-loads & displays live `当前点位 / 52周最高 / 距52周高点回撤 % / 更新时间`
+ *    for ALL 7 core indices (`^NDX`, `^GSPC`, `^DJI`, `000300.SS`, `^HSI`, `^HSTECH`, `^N225`) with ZERO
+ *    prerequisite alert rules (R6-15)! Optional default-OFF alert switch per index card with plain Chinese copy!
+ * 2. **`披露收件箱`**: `全部 | 未读`, 1-tap check subscribed updates, mark read + official source link.
+ * 3. **`持仓日报`**: schedule config, 1-tap generate, structured Daily Brief card with strict Privacy Mask!
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -99,10 +105,22 @@ fun ProAlertsAndBriefScreen(
 
     var activeTab by rememberSaveable(initialTab) { mutableStateOf(initialTab) }
     var inboxFilter by rememberSaveable { mutableStateOf("all") } // "all" | "unread"
-    var showAddRuleDialog by rememberSaveable { mutableStateOf(false) }
-    var ruleSymbol by rememberSaveable { mutableStateOf("NDX") }
+    var editingRuleSymbol by rememberSaveable { mutableStateOf<String?>(null) }
+    var editingRuleNameZh by rememberSaveable { mutableStateOf("") }
+    var editingRuleNameEn by rememberSaveable { mutableStateOf("") }
     var ruleTriggerPct by rememberSaveable { mutableStateOf("10") }
     var ruleRearmPct by rememberSaveable { mutableStateOf("5") }
+
+    // Round 6 Batch 4 (R6-15): Auto-load the 7 core drawdown indices immediately upon entering!
+    LaunchedEffect(Unit) {
+        viewModel.evaluateDrawdownAlertsNow()
+    }
+
+    val core7Indices = Round5MarketFeedService.CORE_7_DRAWDOWN_CODES.mapNotNull { code ->
+        state.categorizedIndices.firstOrNull { it.code.equals(code, ignoreCase = true) }
+            ?: Round5MarketFeedService.DEFAULT_INDEX_DIRECTORY.firstOrNull { it.code.equals(code, ignoreCase = true) }
+    }
+    val ruleBySymbol = state.drawdownRules.associateBy { it.symbol.uppercase() }
 
     Scaffold(
         modifier = Modifier
@@ -121,11 +139,19 @@ fun ProAlertsAndBriefScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
-                title = { Text(if (isZh) "提醒与持仓日报" else "Alerts, Inbox & Daily Brief") },
+                title = {
+                    Text(
+                        when (activeTab) {
+                            ProAlertsHubTab.DRAWDOWN_ALERTS -> if (isZh) "指数回撤" else "Index Drawdown"
+                            ProAlertsHubTab.DISCLOSURE_INBOX -> if (isZh) "披露收件箱" else "Disclosure Inbox"
+                            ProAlertsHubTab.DAILY_BRIEF -> if (isZh) "持仓日报" else "Daily Brief"
+                        },
+                    )
+                },
                 actions = {
                     if (activeTab == ProAlertsHubTab.DRAWDOWN_ALERTS) {
-                        IconButton(onClick = { showAddRuleDialog = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = if (isZh) "新增回撤规则" else "Add rule", tint = colors.accent)
+                        IconButton(onClick = { viewModel.evaluateDrawdownAlertsNow() }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新指数回撤" else "Refresh drawdown", tint = colors.accent)
                         }
                     }
                 },
@@ -150,7 +176,7 @@ fun ProAlertsAndBriefScreen(
                     onSelect = { activeTab = it },
                     labelProvider = { t ->
                         when (t) {
-                            ProAlertsHubTab.DRAWDOWN_ALERTS -> if (isZh) "前高回撤" else "Drawdown"
+                            ProAlertsHubTab.DRAWDOWN_ALERTS -> if (isZh) "指数回撤" else "Drawdown"
                             ProAlertsHubTab.DISCLOSURE_INBOX -> {
                                 val unread = state.disclosureInbox.count { !it.read }
                                 if (isZh) "披露收件箱${if (unread > 0) "($unread)" else ""}" else "Inbox${if (unread > 0) "($unread)" else ""}"
@@ -164,54 +190,158 @@ fun ProAlertsAndBriefScreen(
             when (activeTab) {
                 ProAlertsHubTab.DRAWDOWN_ALERTS -> {
                     item {
-                        Button(
-                            onClick = { viewModel.evaluateDrawdownAlertsNow() },
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(Icons.Rounded.Refresh, null, modifier = Modifier.size(18.dp))
-                            Text(if (isZh) " 立即核验 52 周前高回撤" else " Check 52W Drawdown Now")
+                            Text(
+                                text = if (isZh) "核心指数距 52 周高点" else "Core Indices vs 52-Week High",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkPrimary,
+                                modifier = Modifier.weight(1f),
+                            )
+                            TextButton(onClick = { viewModel.evaluateDrawdownAlertsNow() }) {
+                                Text(if (isZh) "刷新" else "Refresh", color = colors.accent)
+                            }
                         }
                     }
-                    items(state.drawdownRules, key = { it.id }) { rule ->
-                        val isTriggered = rule.state == ProAlertsAndBriefEngine.HysteresisState.TRIGGERED
-                        val liveIdx = state.categorizedIndices.firstOrNull { it.code.equals(rule.symbol, ignoreCase = true) }
+
+                    // Always render all 7 core indices with ZERO prerequisite rules!
+                    items(core7Indices, key = { it.code }) { idx ->
+                        val rule = ruleBySymbol[idx.code.uppercase()]
+                        val alertOn = rule?.enabled == true
+                        val isTriggered = alertOn && rule?.state == ProAlertsAndBriefEngine.HysteresisState.TRIGGERED
+                        val priceStr = idx.lastPrice?.let { String.format(Locale.US, "%,.2f", it) } ?: "—"
+                        val high52Str = if (idx.peak52wVerified && idx.high52w != null) {
+                            String.format(Locale.US, "%,.2f", idx.high52w)
+                        } else {
+                            if (isZh) "待更新" else "Pending"
+                        }
+                        val ddStr = if (idx.peak52wVerified && idx.drawdown52wBps != null) {
+                            PrivacyFormatters.formatReturnBps(idx.drawdown52wBps)
+                        } else {
+                            if (isZh) "待更新" else "Pending"
+                        }
+                        val updatedStr = formatLocalTimeHhMm(idx.observedAtUtc ?: idx.fetchedAtUtc)
+
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.card,
                             border = BorderStroke(1.dp, if (isTriggered) colors.statusWarn else colors.border),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("drawdown_index_card_${idx.code}"),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        text = if (isZh) "${rule.displayNameZh} (${rule.symbol})" else "${rule.displayNameEn} (${rule.symbol})",
+                                        text = if (isZh) idx.nameZh else idx.nameEn,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.inkPrimary,
+                                        modifier = Modifier.weight(1f),
                                     )
-                                    val obsStr = liveIdx?.drawdown52wBps?.let { PrivacyFormatters.formatReturnBps(it) } ?: "—"
-                                    Text(
-                                        text = if (isZh) {
-                                            "触发 ${rule.triggerDrawdownBps / 100}% · 回升重置 ${rule.rearmDrawdownBps / 100}% · 当前 $obsStr"
-                                        } else {
-                                            "Trigger ${rule.triggerDrawdownBps / 100}% · Rearm ${rule.rearmDrawdownBps / 100}% · Now $obsStr"
-                                        },
-                                        style = GildstepType.tabularLabel,
-                                        color = colors.inkMuted,
-                                    )
+                                    if (alertOn) {
+                                        StatusPill(
+                                            text = if (isTriggered) {
+                                                if (isZh) "已触发" else "Triggered"
+                                            } else {
+                                                if (isZh) "等待触发" else "Waiting"
+                                            },
+                                            color = if (isTriggered) colors.statusWarn else colors.statusOk,
+                                            backgroundColor = if (isTriggered) colors.statusWarnSoft else colors.statusOkSoft,
+                                        )
+                                    }
                                 }
-                                StatusPill(
-                                    text = if (isTriggered) (if (isZh) "已触发" else "TRIGGERED") else (if (isZh) "待触发" else "ARMED"),
-                                    color = if (isTriggered) colors.statusWarn else colors.statusOk,
-                                    backgroundColor = if (isTriggered) colors.statusWarnSoft else colors.statusOkSoft,
+
+                                DrawdownMetricRow(
+                                    label = if (isZh) "当前点位" else "Current Level",
+                                    value = priceStr,
+                                    valueColor = colors.inkPrimary,
                                 )
-                                IconButton(onClick = { viewModel.deleteDrawdownRule(rule.id) }, modifier = Modifier.size(40.dp)) {
-                                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.inkMuted)
+                                DrawdownMetricRow(
+                                    label = if (isZh) "52周最高" else "52-Week High",
+                                    value = high52Str,
+                                    valueColor = colors.inkSecondary,
+                                )
+                                DrawdownMetricRow(
+                                    label = if (isZh) "距52周高点" else "From 52W High",
+                                    value = ddStr,
+                                    valueColor = if (idx.peak52wVerified && (idx.drawdown52wBps ?: 0) < 0) colors.statusWarn else colors.inkPrimary,
+                                )
+                                DrawdownMetricRow(
+                                    label = if (isZh) "更新时间" else "Updated",
+                                    value = updatedStr,
+                                    valueColor = colors.inkMuted,
+                                )
+
+                                HorizontalDivider(color = colors.border)
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isZh) "回撤提醒" else "Drawdown Alert",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = colors.inkPrimary,
+                                        )
+                                        if (alertOn && rule != null) {
+                                            Text(
+                                                text = if (isZh) {
+                                                    "回撤达 ${rule.triggerDrawdownBps / 100}% 提醒 · 回升至 ${rule.rearmDrawdownBps / 100}% 后再次提醒"
+                                                } else {
+                                                    "Alert at ${rule.triggerDrawdownBps / 100}% · Re-arms above ${rule.rearmDrawdownBps / 100}%"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                                modifier = Modifier.clickable {
+                                                    editingRuleSymbol = idx.code
+                                                    editingRuleNameZh = idx.nameZh
+                                                    editingRuleNameEn = idx.nameEn
+                                                    ruleTriggerPct = kotlin.math.abs(rule.triggerDrawdownBps / 100).toString()
+                                                    ruleRearmPct = kotlin.math.abs(rule.rearmDrawdownBps / 100).toString()
+                                                },
+                                            )
+                                        } else {
+                                            Text(
+                                                text = if (isZh) "默认关闭，可按需开启" else "Off by default; toggle on to alert",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = colors.inkMuted,
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = alertOn,
+                                        onCheckedChange = { checked ->
+                                            if (checked) {
+                                                viewModel.toggleOrCreateDrawdownRule(
+                                                    symbol = idx.code,
+                                                    nameZh = idx.nameZh,
+                                                    nameEn = idx.nameEn,
+                                                    enabled = true,
+                                                )
+                                            } else {
+                                                viewModel.toggleOrCreateDrawdownRule(
+                                                    symbol = idx.code,
+                                                    nameZh = idx.nameZh,
+                                                    nameEn = idx.nameEn,
+                                                    enabled = false,
+                                                )
+                                            }
+                                        },
+                                    )
                                 }
                             }
                         }
@@ -247,9 +377,9 @@ fun ProAlertsAndBriefScreen(
                             SectionCard {
                                 Text(
                                     text = if (isZh) {
-                                        "公开披露收件箱暂无动态。可在「持仓与交易披露」页面点击铃铛订阅关注机构或高管，然后点击上方「检查更新」。"
+                                        "公开披露收件箱暂无动态。可在「持仓披露」页面点击铃铛订阅关注机构，然后点击「检查更新」。"
                                     } else {
-                                        "No disclosure inbox updates yet. Subscribe to 13F institutions or Form 4 executives to receive filing alerts here."
+                                        "No disclosure inbox updates yet. Subscribe to institutional filers and tap Check."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkMuted,
@@ -275,6 +405,7 @@ fun ProAlertsAndBriefScreen(
                                             text = "${item.category} · ${item.entityName}",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = colors.inkPrimary,
+                                            modifier = Modifier.weight(1f),
                                         )
                                         Text(item.periodOrDate, style = GildstepType.tabularLabel, color = colors.inkMuted)
                                     }
@@ -301,7 +432,12 @@ fun ProAlertsAndBriefScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(if (isZh) "启用每日晨报生成" else "Enable Daily Morning Brief", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
+                                Text(
+                                    text = if (isZh) "启用每日晨报生成" else "Enable Daily Morning Brief",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = colors.inkPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
                                 Switch(
                                     checked = cfg.enabled,
                                     onCheckedChange = { on ->
@@ -312,7 +448,7 @@ fun ProAlertsAndBriefScreen(
                             Spacer(modifier = Modifier.height(6.dp))
                             Text(
                                 text = if (isZh) {
-                                    "推送时间：每日 ${cfg.pushHour.toString().padStart(2, '0')}:${cfg.pushMinute.toString().padStart(2, '0')} · 纳指波动关注阈值 ±${"%.1f".format(cfg.nasdaqMoveThresholdBps / 100.0)}%"
+                                    "预计生成时间：每日 ${cfg.pushHour.toString().padStart(2, '0')}:${cfg.pushMinute.toString().padStart(2, '0')} · 纳指波动提示 ±${"%.1f".format(cfg.nasdaqMoveThresholdBps / 100.0)}%"
                                 } else {
                                     "Schedule: ${cfg.pushHour.toString().padStart(2, '0')}:${cfg.pushMinute.toString().padStart(2, '0')} daily · NDX threshold ±${"%.1f".format(cfg.nasdaqMoveThresholdBps / 100.0)}%"
                                 },
@@ -331,71 +467,88 @@ fun ProAlertsAndBriefScreen(
                         }
                     }
 
-                    items(state.dailyBriefs, key = { it.id }) { brief ->
-                        SectionCard(
-                            title = if (isZh) "${brief.dateIso} 持仓日报" else "${brief.dateIso} Daily Brief",
-                            borderColor = colors.accentBorder,
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(if (isZh) "当日正式盈亏" else "Daily Official P&L", style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
-                                PnlBadge(
-                                    bps = brief.portfolioDailyReturnBps,
-                                    amountMinor = brief.portfolioDailyPnlBaseMinor,
-                                    currency = brief.baseCurrency,
-                                    privacyMasked = privacyMasked,
+                    if (state.dailyBriefs.isEmpty()) {
+                        item {
+                            SectionCard {
+                                Text(
+                                    text = if (isZh) {
+                                        "暂无历史日报。点击上方按钮即可基于最新市场指数与账本持仓生成今日简报。"
+                                    } else {
+                                        "No daily briefs yet. Tap above to generate today's digest."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
                                 )
                             }
-                            if (brief.topContributors.isNotEmpty()) {
-                                HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
-                                Text(if (isZh) "主要收益贡献" else "Top Contributors", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-                                brief.topContributors.forEach { c ->
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("${c.name} (${c.symbol})", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
-                                        MaskedAmountText(
-                                            amountMinor = c.pnlBaseMinor,
-                                            currency = brief.baseCurrency,
-                                            privacyMasked = privacyMasked,
-                                            signed = true,
-                                            style = GildstepType.tabularLabel,
-                                            color = colors.pnlUp,
-                                            animated = false,
-                                        )
+                        }
+                    } else {
+                        items(state.dailyBriefs, key = { it.id }) { brief ->
+                            SectionCard(
+                                title = if (isZh) "${brief.dateIso} 持仓日报" else "${brief.dateIso} Daily Brief",
+                                borderColor = colors.accentBorder,
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(if (isZh) "当日正式盈亏" else "Daily Official P&L", style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
+                                    PnlBadge(
+                                        bps = brief.portfolioDailyReturnBps,
+                                        amountMinor = brief.portfolioDailyPnlBaseMinor,
+                                        currency = brief.baseCurrency,
+                                        privacyMasked = privacyMasked,
+                                    )
+                                }
+                                if (brief.topContributors.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(if (isZh) "主要正贡献" else "Top Contributors", style = MaterialTheme.typography.labelMedium, color = colors.pnlUp)
+                                    brief.topContributors.forEach { c ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(c.name, style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                                            MaskedAmountText(
+                                                amountMinor = c.pnlBaseMinor,
+                                                currency = brief.baseCurrency,
+                                                privacyMasked = privacyMasked,
+                                                signed = true,
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.pnlUp,
+                                                animated = false,
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            if (brief.topDetractors.isNotEmpty()) {
-                                HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
-                                Text(if (isZh) "主要拖累资产" else "Top Detractors", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-                                brief.topDetractors.forEach { d ->
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("${d.name} (${d.symbol})", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
-                                        MaskedAmountText(
-                                            amountMinor = d.pnlBaseMinor,
-                                            currency = brief.baseCurrency,
-                                            privacyMasked = privacyMasked,
-                                            signed = true,
-                                            style = GildstepType.tabularLabel,
-                                            color = colors.pnlDown,
-                                            animated = false,
-                                        )
+                                if (brief.topDetractors.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text(if (isZh) "主要拖累" else "Top Detractors", style = MaterialTheme.typography.labelMedium, color = colors.pnlDown)
+                                    brief.topDetractors.forEach { c ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(c.name, style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                                            MaskedAmountText(
+                                                amountMinor = c.pnlBaseMinor,
+                                                currency = brief.baseCurrency,
+                                                privacyMasked = privacyMasked,
+                                                signed = true,
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.pnlDown,
+                                                animated = false,
+                                            )
+                                        }
                                     }
                                 }
-                            }
-                            if (brief.marketLines.isNotEmpty()) {
-                                HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
-                                Text(if (isZh) "核心指数参考与距 52 周高点" else "Market Benchmarks & 52W Drawdown", style = MaterialTheme.typography.labelSmall, color = colors.inkSecondary)
-                                brief.marketLines.forEach { m ->
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text(if (isZh) m.nameZh else m.nameEn, style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
-                                        Text(
-                                            text = "${m.changeBps?.let { PrivacyFormatters.formatReturnBps(it) } ?: "—"} · 52W ${m.drawdownFrom52wHighBps?.let { PrivacyFormatters.formatReturnBps(it) } ?: "—"}",
-                                            style = GildstepType.tabularLabel,
-                                            color = colors.inkSecondary,
-                                        )
+                                if (brief.marketLines.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    HorizontalDivider(color = colors.border)
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    brief.marketLines.forEach { ml ->
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                            Text(if (isZh) ml.nameZh else ml.nameEn, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                                            val chg = ml.changeBps?.let { PrivacyFormatters.formatReturnBps(it) } ?: "—"
+                                            val dd = ml.drawdownFrom52wHighBps?.let {
+                                                if (isZh) " · 距52周高点 ${PrivacyFormatters.formatReturnBps(it)}" else " · 52W ${PrivacyFormatters.formatReturnBps(it)}"
+                                            }.orEmpty()
+                                            Text("$chg$dd", style = GildstepType.tabularLabel, color = colors.inkPrimary)
+                                        }
                                     }
                                 }
                             }
@@ -406,25 +559,17 @@ fun ProAlertsAndBriefScreen(
         }
     }
 
-    if (showAddRuleDialog) {
+    editingRuleSymbol?.let { sym ->
         AlertDialog(
-            onDismissRequest = { showAddRuleDialog = false },
+            onDismissRequest = { editingRuleSymbol = null },
             containerColor = colors.card,
-            title = { Text(if (isZh) "新增前高回撤提醒规则" else "Add Drawdown Alert Rule", color = colors.inkPrimary) },
+            title = { Text(if (isZh) "设置回撤提醒阈值 · $editingRuleNameZh" else "Alert Threshold · $editingRuleNameEn", color = colors.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
-                        value = ruleSymbol,
-                        onValueChange = { ruleSymbol = it },
-                        label = { Text(if (isZh) "指数/标的代号（如 NDX / SPX / SOX）" else "Symbol (NDX, SPX, SOX)") },
-                        singleLine = true,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
                         value = ruleTriggerPct,
                         onValueChange = { ruleTriggerPct = it },
-                        label = { Text(if (isZh) "回撤触发阈值 %（如 10 表示 -10%）" else "Trigger Drawdown % (e.g. 10)") },
+                        label = { Text(if (isZh) "触发回撤幅度 %（如 10 表示距52周高点跌 10%）" else "Trigger Drawdown % (e.g. 10)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         colors = gildstepFieldColors(),
@@ -433,7 +578,7 @@ fun ProAlertsAndBriefScreen(
                     OutlinedTextField(
                         value = ruleRearmPct,
                         onValueChange = { ruleRearmPct = it },
-                        label = { Text(if (isZh) "回升重武装阈值 %（如 5 表示反弹至 -5%）" else "Re-arm Threshold % (e.g. 5)") },
+                        label = { Text(if (isZh) "回升至该幅度后再次提醒 %（如 5）" else "Re-arm Above % (e.g. 5)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         colors = gildstepFieldColors(),
@@ -442,23 +587,50 @@ fun ProAlertsAndBriefScreen(
                 }
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         viewModel.upsertDrawdownRule(
-                            symbol = ruleSymbol,
-                            nameZh = ruleSymbol.uppercase(),
-                            nameEn = ruleSymbol.uppercase(),
+                            symbol = sym,
+                            nameZh = editingRuleNameZh,
+                            nameEn = editingRuleNameEn,
                             triggerPct = ruleTriggerPct.toIntOrNull() ?: 10,
                             rearmPct = ruleRearmPct.toIntOrNull() ?: 5,
                         )
-                        showAddRuleDialog = false
+                        editingRuleSymbol = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                ) { Text(stringResource(R.string.action_save)) }
+                ) {
+                    Text(if (isZh) "保存" else "Save", color = colors.accent)
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showAddRuleDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { editingRuleSymbol = null }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
             },
         )
     }
+}
+
+@Composable
+private fun DrawdownMetricRow(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+) {
+    val colors = GildstepThemeTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
+        Text(text = value, style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold), color = valueColor)
+    }
+}
+
+private fun formatLocalTimeHhMm(isoUtc: String?): String {
+    if (isoUtc.isNullOrBlank()) return "—"
+    return runCatching {
+        Instant.parse(isoUtc).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("HH:mm"))
+    }.getOrDefault("—")
 }

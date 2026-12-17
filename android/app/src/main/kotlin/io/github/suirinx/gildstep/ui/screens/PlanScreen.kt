@@ -57,6 +57,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
@@ -549,9 +550,11 @@ fun PlanScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = asset?.let { "${it.name} (${it.symbol})" } ?: plan.assetId,
+                                            text = asset?.let { "${it.name} (${it.symbol})" } ?: if (isZh) "定投计划资产" else "SIP Asset",
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (plan.active) colors.inkPrimary else colors.inkMuted,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                         Text(
                                             text = if (isZh) {
@@ -621,8 +624,18 @@ fun PlanScreen(
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         state.dcaPlanHistory.take(5).forEach { h ->
+                            val actionLabel = when (h.action.uppercase()) {
+                                "CREATED" -> if (isZh) "已创建" else "Created"
+                                "UPDATED" -> if (isZh) "已更新" else "Updated"
+                                "SETTLED" -> if (isZh) "已入账" else "Settled"
+                                "SKIPPED" -> if (isZh) "已跳过本期" else "Skipped"
+                                "PAUSED" -> if (isZh) "已暂停" else "Paused"
+                                "RESUMED" -> if (isZh) "已恢复" else "Resumed"
+                                "DELETED" -> if (isZh) "已删除" else "Deleted"
+                                else -> h.action
+                            }
                             Text(
-                                text = "${h.recordedAtUtc.take(10)} · ${h.assetSymbol} · ${h.action} · ${h.summary}",
+                                text = "${h.recordedAtUtc.take(10)} · ${h.assetSymbol} · $actionLabel · ${h.summary}",
                                 style = GildstepType.tabularLabel,
                                 color = colors.inkMuted,
                             )
@@ -750,13 +763,16 @@ fun PlanScreen(
                         )
                     } else {
                         SegmentedPillBar(
-                            items = assetOptions.take(6).map { it.id },
+                            items = assetOptions.map { it.id },
                             selectedItem = sipAssetId.ifBlank { assetOptions.first().id },
                             onSelect = { id ->
                                 sipAssetId = id
                                 state.assetsById[id]?.let { sipAccountId = it.accountId }
                             },
-                            labelProvider = { id -> state.assetsById[id]?.symbol ?: id },
+                            labelProvider = { id ->
+                                val a = state.assetsById[id]
+                                if (a != null) "${a.name.take(10)} (${a.symbol})" else id
+                            },
                         )
                     }
                     SegmentedPillBar(

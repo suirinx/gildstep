@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -38,6 +37,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +52,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.market.MatrixMethodology
+import io.github.suirinx.gildstep.market.Round5MarketFeedService
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -62,14 +63,12 @@ import io.github.suirinx.gildstep.viewmodel.Round5ProViewModel
 import java.util.Locale
 
 /**
- * Batch 4: **`纳指月度表现` (`^XNDX` Total Return vs `^NDX` / `^GSPC` Price Return)** Screen.
- *
- * Features:
- * - Explicit `全收益指数 (含股息)` vs `价格指数 (不含股息)` methodology badge (never conflating!)
- * - `5年 | 10年 | 20年 | 全部` window filter
- * - **Sticky frozen left columns (`年份` + `年度收益`)** synced with horizontal scrolling months 1–12
- * - Preserves blank gaps (`—`) for missing months (never shifting values!)
- * - YTD row highlight + 6-row monthly statistics summary (`样本数`, `上涨率`, `中位数`, `均值`, `最佳月`, `最差月`)
+ * Round 6 Batch 4: **`月度涨跌`** Matrix Screen:
+ * - Defaults to **`纳指100 (^NDX)`** (reliable full multi-decade history!), alongside
+ *   **`标普500 (^GSPC)`**, explicitly labeled **`纳指ETF复权 (QQQ)`** (`adjclose`), and **`全收益 (^XNDX)`**
+ *   (honest unavailable notice if `< 2` bars, NEVER substituted!).
+ * - Window-scoped statistics (`近5年 | 近10年 | 近20年 | 全部`) recomputed dynamically over visible rows (R6-07)!
+ * - Blank gaps preserved (`—`), empty months show `—` (NEVER `0%`), incomplete partial years excluded from annual return!
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -82,17 +81,23 @@ fun XndxMonthlyMatrixScreen(
     val isZh = isChineseLocale()
     var windowYears by rememberSaveable { mutableIntStateOf(10) } // 5, 10, 20, 999 (ALL)
     val horizontalScroll = rememberScrollState()
+    val statsCalculator = remember { Round5MarketFeedService() }
 
     LaunchedEffect(Unit) {
         if (state.monthlyMatrix == null) {
-            viewModel.loadMonthlyMatrix("^XNDX")
+            viewModel.loadMonthlyMatrix("^NDX")
         }
     }
 
     val matrix = state.monthlyMatrix
-    val visibleRows = matrix?.rows?.let { all ->
+    val visibleRows = remember(matrix?.rows, windowYears) {
+        val all = matrix?.rows.orEmpty()
         if (windowYears >= 100) all else all.take(windowYears)
-    }.orEmpty()
+    }
+    // R6-07: Window-scoped statistics strictly match the selected 5Y / 10Y / 20Y / ALL rows!
+    val windowScopedStats = remember(visibleRows) {
+        statsCalculator.computeStatsForRows(visibleRows)
+    }
 
     Scaffold(
         modifier = Modifier
@@ -111,7 +116,7 @@ fun XndxMonthlyMatrixScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
-                title = { Text(if (isZh) "纳指月度表现矩阵" else "Monthly Returns Matrix") },
+                title = { Text(if (isZh) "历年月度涨跌" else "Monthly Returns Matrix") },
                 actions = {
                     IconButton(onClick = { viewModel.loadMonthlyMatrix(state.selectedMatrixSymbol) }, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新" else "Refresh", tint = colors.accent)
@@ -131,17 +136,18 @@ fun XndxMonthlyMatrixScreen(
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent, trackColor = colors.elevated) }
             }
 
-            // Symbol Switcher (^XNDX Total Return | ^NDX Price | ^GSPC Price)
+            // Symbol Switcher: ^NDX (Default) | ^GSPC | QQQ (ETF Adj) | ^XNDX (Total Return)
             item {
                 SegmentedPillBar(
-                    items = listOf("^XNDX", "^NDX", "^GSPC"),
+                    items = listOf("^NDX", "^GSPC", "QQQ", "^XNDX"),
                     selectedItem = state.selectedMatrixSymbol,
                     onSelect = { viewModel.loadMonthlyMatrix(it) },
                     labelProvider = { sym ->
                         when (sym) {
-                            "^XNDX" -> if (isZh) "XNDX 全收益" else "XNDX TR"
-                            "^GSPC" -> if (isZh) "SPX 价格" else "SPX Price"
-                            else -> if (isZh) "NDX 价格" else "NDX Price"
+                            "^NDX" -> if (isZh) "纳指100" else "NDX"
+                            "^GSPC" -> if (isZh) "标普500" else "SPX"
+                            "QQQ" -> if (isZh) "QQQ复权" else "QQQ Adj"
+                            else -> if (isZh) "XNDX全收益" else "XNDX TR"
                         }
                     },
                 )
@@ -172,7 +178,7 @@ fun XndxMonthlyMatrixScreen(
                     ) {
                         Text(
                             text = if (isZh) {
-                                matrix?.errorZh ?: "正在等待拉取真实月度行情，请联网后点击右上角刷新。"
+                                matrix?.errorZh ?: "暂未获取到该指数的月度表现，请联网后点击刷新重试。"
                             } else {
                                 matrix?.errorEn ?: "Connect and tap refresh to load real monthly returns."
                             },
@@ -189,16 +195,16 @@ fun XndxMonthlyMatrixScreen(
                         trailing = {
                             StatusPill(
                                 text = if (isZh) matrix.methodology.labelZh else matrix.methodology.labelEn,
-                                color = if (matrix.methodology == MatrixMethodology.TOTAL_RETURN) colors.accent else colors.inkSecondary,
-                                backgroundColor = if (matrix.methodology == MatrixMethodology.TOTAL_RETURN) colors.accentSoft else colors.elevated,
+                                color = if (matrix.methodology != MatrixMethodology.PRICE_RETURN) colors.accent else colors.inkSecondary,
+                                backgroundColor = if (matrix.methodology != MatrixMethodology.PRICE_RETURN) colors.accentSoft else colors.elevated,
                             )
                         },
                     ) {
                         Text(
                             text = if (isZh) {
-                                "左侧「年份 + 年度收益」固定冻结，右侧 1–12 月可横向滑动；缺失月份严格保留空白（—），不以其他指数替代。"
+                                "左侧「年份 + 年度」固定冻结，右侧 1–12 月可横向滑动；缺失月份严格留空（—），不跨缺口计算。"
                             } else {
-                                "Year & Annual columns stay frozen on the left; scroll months 1–12 horizontally. Missing months remain blank (—)."
+                                "Year & Annual stay frozen on the left; scroll months 1–12 horizontally. Missing months stay blank (—)."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
@@ -245,8 +251,13 @@ fun XndxMonthlyMatrixScreen(
                                         modifier = Modifier.height(30.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
+                                        val yrText = when {
+                                            row.isYtd -> "${row.year}*"
+                                            !row.isCompleteYear -> "${row.year}†"
+                                            else -> "${row.year}"
+                                        }
                                         Text(
-                                            text = if (row.isYtd) "${row.year}*" else "${row.year}",
+                                            text = yrText,
                                             style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
                                             color = if (row.isYtd) colors.accent else colors.inkPrimary,
                                             modifier = Modifier.width(56.dp),
@@ -301,10 +312,16 @@ fun XndxMonthlyMatrixScreen(
                     }
                 }
 
-                // 6-Row Monthly Statistics Table (`样本数`, `上涨率`, `中位数`, `均值`, `最佳月`, `最差月`)
-                if (matrix.monthStats.isNotEmpty()) {
+                // 6-Row Window-Scoped Monthly Statistics Table (`样本数`, `上涨率`, `中位数`, `均值`, `最佳月`, `最差月`)
+                if (windowScopedStats.isNotEmpty()) {
                     item {
-                        SectionCard(title = if (isZh) "各月份历史统计（样本数 / 上涨率 / 中位数 / 均值 / 极值）" else "Monthly Historical Statistics") {
+                        val windowLabel = when (windowYears) {
+                            5 -> if (isZh) "近5年" else "5Y"
+                            10 -> if (isZh) "近10年" else "10Y"
+                            20 -> if (isZh) "近20年" else "20Y"
+                            else -> if (isZh) "全部年份" else "ALL"
+                        }
+                        SectionCard(title = if (isZh) "各月份历史统计（$windowLabel）" else "Monthly Stats ($windowLabel)") {
                             Row(modifier = Modifier.fillMaxWidth()) {
                                 Column(modifier = Modifier.width(74.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     Text("", style = MaterialTheme.typography.labelSmall, modifier = Modifier.height(22.dp))
@@ -326,7 +343,7 @@ fun XndxMonthlyMatrixScreen(
                                 }
                                 Row(modifier = Modifier.weight(1f).horizontalScroll(horizontalScroll)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        matrix.monthStats.forEach { st ->
+                                        windowScopedStats.forEach { st ->
                                             Column(
                                                 modifier = Modifier.width(58.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -339,11 +356,11 @@ fun XndxMonthlyMatrixScreen(
                                                     modifier = Modifier.height(22.dp),
                                                 )
                                                 Text("${st.sampleCount}", style = GildstepType.tabularLabel, color = colors.inkSecondary, modifier = Modifier.height(22.dp))
-                                                Text("${st.upRatePct}%", style = GildstepType.tabularLabel, color = colors.inkPrimary, modifier = Modifier.height(22.dp))
-                                                Text(formatCompactPct(st.medianBps), style = GildstepType.tabularLabel, color = colors.pnlColor(st.medianBps), modifier = Modifier.height(22.dp))
-                                                Text(formatCompactPct(st.meanBps), style = GildstepType.tabularLabel, color = colors.pnlColor(st.meanBps), modifier = Modifier.height(22.dp))
-                                                Text(formatCompactPct(st.bestBps), style = GildstepType.tabularLabel, color = colors.pnlUp, modifier = Modifier.height(22.dp))
-                                                Text(formatCompactPct(st.worstBps), style = GildstepType.tabularLabel, color = colors.pnlDown, modifier = Modifier.height(22.dp))
+                                                Text(st.upRatePct?.let { "$it%" } ?: "—", style = GildstepType.tabularLabel, color = colors.inkPrimary, modifier = Modifier.height(22.dp))
+                                                Text(formatOptionalPct(st.medianBps), style = GildstepType.tabularLabel, color = st.medianBps?.let { colors.pnlColor(it) } ?: colors.inkMuted, modifier = Modifier.height(22.dp))
+                                                Text(formatOptionalPct(st.meanBps), style = GildstepType.tabularLabel, color = st.meanBps?.let { colors.pnlColor(it) } ?: colors.inkMuted, modifier = Modifier.height(22.dp))
+                                                Text(formatOptionalPct(st.bestBps), style = GildstepType.tabularLabel, color = if (st.bestBps != null) colors.pnlUp else colors.inkMuted, modifier = Modifier.height(22.dp))
+                                                Text(formatOptionalPct(st.worstBps), style = GildstepType.tabularLabel, color = if (st.worstBps != null) colors.pnlDown else colors.inkMuted, modifier = Modifier.height(22.dp))
                                             }
                                         }
                                     }
@@ -361,9 +378,9 @@ fun XndxMonthlyMatrixScreen(
 private fun MatrixCellText(bps: Int?, modifier: Modifier = Modifier) {
     val colors = GildstepThemeTokens.colors
     val bg = when {
-        bps == null -> colors.subtle.copy(alpha = 0.35f)
-        bps > 0 -> colors.pnlUpSoft
-        bps < 0 -> colors.pnlDownSoft
+        bps == null -> colors.elevated.copy(alpha = 0.45f)
+        bps > 0 -> colors.pnlUp.copy(alpha = 0.14f)
+        bps < 0 -> colors.pnlDown.copy(alpha = 0.14f)
         else -> colors.elevated
     }
     Box(
@@ -374,12 +391,13 @@ private fun MatrixCellText(bps: Int?, modifier: Modifier = Modifier) {
         contentAlignment = Alignment.Center,
     ) {
         Text(
-            text = bps?.let { formatCompactPct(it) } ?: "—",
+            text = formatOptionalPct(bps),
             style = GildstepType.tabularLabel,
-            color = if (bps == null) colors.inkMuted else colors.pnlColor(bps),
+            color = bps?.let { colors.pnlColor(it) } ?: colors.inkMuted,
             maxLines = 1,
         )
     }
 }
 
-private fun formatCompactPct(bps: Int): String = String.format(Locale.US, "%+.1f%%", bps / 100.0)
+private fun formatOptionalPct(bps: Int?): String =
+    bps?.let { String.format(Locale.US, "%+.1f%%", it / 100.0) } ?: "—"

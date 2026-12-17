@@ -468,7 +468,7 @@ class PublicMarketChartService(
         if (!isIndex) {
             MarketQuoteRedlines.assertNotFuturesOrPerpetual(yahooSymbol)
         }
-        val encoded = URLEncoder.encode(yahooSymbol, "UTF-8")
+        val encoded = YahooQuoteNormalizer.encodeYahooPathSymbol(yahooSymbol)
         val url = "${yahooBaseUrl.trimEnd('/')}/v8/finance/chart/$encoded" +
             "?interval=${interval.yahooInterval}&range=${interval.yahooRange}"
         NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_DATA_POLICY, url, validationOptions)
@@ -583,27 +583,30 @@ class PublicMarketChartService(
             metaLast != null &&
             metaLast != lastBar.close
 
-        // Yahoo `chartPreviousClose` is the close BEFORE the start of the requested range (6mo/1y/5y ago),
-        // NOT yesterday's close! Prefer explicit `previousClose` or derive prior session close from `bars`.
+        // Round 6 R6-01/R6-03: NEVER use `meta.chartPreviousClose` on multi-day ranges (`5d`, `1mo`, `6mo`, `2y`, `5y`),
+        // and NEVER present last week's/month's bar close as "yesterday's close" in the header!
         val explicitMetaPrev = meta["previousClose"]?.jsonPrimitive?.doubleOrNull
-            ?.takeIf { it.isFinite() && it > 0.0 }
-            ?.let { doubleToPriceScaled(it) }
-        val rangeStartPrev = meta["chartPreviousClose"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
         val prevCloseScaled = explicitMetaPrev ?: when {
             interval.isIntraday && lastBar != null -> {
                 val lastDayPrefix = lastBar.dateLabel.take(5)
                 bars.dropLast(1).lastOrNull { it.dateLabel.take(5) != lastDayPrefix }?.close
-                    ?: rangeStartPrev
             }
-            interval == PublicChartInterval.D1 -> when {
-                isMetaNewerSession -> lastBar!!.close
-                bars.size >= 2 -> bars[bars.lastIndex - 1].close
-                else -> rangeStartPrev
+            interval == PublicChartInterval.D1 -> {
+                val safeDaily = YahooQuoteNormalizer.resolveSafePreviousClose(
+                    resultObj = result0,
+                    rangeIsMultiDay = true,
+                    fallbackZone = zone,
+                )
+                safeDaily?.let { doubleToPriceScaled(it) } ?: when {
+                    isMetaNewerSession -> lastBar!!.close
+                    bars.size >= 2 -> bars[bars.lastIndex - 1].close
+                    else -> null
+                }
             }
-            bars.size >= 2 -> bars[bars.lastIndex - 1].close
-            else -> rangeStartPrev ?: lastBar?.open
+            // Weekly (W1) / Monthly (MO1): do NOT disguise last week's or last month's close as daily prevClose!
+            else -> null
         }
         val changeBps = if (prevCloseScaled != null && prevCloseScaled > 0L) {
             MoneyMath.mulDivHalfEven(

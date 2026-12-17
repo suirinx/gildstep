@@ -163,16 +163,72 @@ class PreferencesRepository(
         next
     }
 
+    @kotlinx.serialization.Serializable
+    data class WatchlistEntry(
+        val symbol: String,
+        val name: String = "",
+        val market: String = "US",
+        val assetClass: String = "equity",
+        val currency: String = "USD",
+    )
+
+    suspend fun listCustomWatchlistEntries(): List<WatchlistEntry> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_CUSTOM_WATCHLIST_V2)
+        if (raw != null) {
+            return@withContext runCatching {
+                json.decodeFromString(ListSerializer(WatchlistEntry.serializer()), raw)
+            }.getOrDefault(emptyList())
+        }
+        // Migrate any user-saved legacy string codes ONLY if explicitly saved by user (never seed defaults!)
+        val legacyRaw = getKeyValue(KEY_CUSTOM_WATCHLIST) ?: return@withContext emptyList()
+        val legacyCodes = runCatching { json.decodeFromString(ListSerializer(String.serializer()), legacyRaw) }.getOrDefault(emptyList())
+        legacyCodes.map { code ->
+            val isFund6 = code.length == 6 && code.all { it.isDigit() }
+            WatchlistEntry(
+                symbol = code,
+                name = code,
+                market = if (isFund6) "CN_OTC_FUND" else "US",
+                assetClass = if (isFund6) "mutual_fund" else "equity",
+                currency = if (isFund6) "CNY" else "USD",
+            )
+        }
+    }
+
+    suspend fun saveCustomWatchlistEntries(entries: List<WatchlistEntry>): List<WatchlistEntry> = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val clean = entries
+            .map { it.copy(symbol = it.symbol.trim().uppercase()) }
+            .filter { it.symbol.isNotBlank() }
+            .distinctBy { "${it.market}:${it.symbol}" }
+        // Persist explicitly even when empty (`"[]"`) so emptying watchlist stays empty across restarts (R6-25)!
+        setKeyValue(KEY_CUSTOM_WATCHLIST_V2, json.encodeToString(ListSerializer(WatchlistEntry.serializer()), clean))
+        setKeyValue(KEY_CUSTOM_WATCHLIST, json.encodeToString(ListSerializer(String.serializer()), clean.map { it.symbol }))
+        bumpRevision()
+        clean
+    }
+
     suspend fun listCustomWatchlistCodes(): List<String> = withContext(Dispatchers.IO) {
-        if (recoveryGuard.isWriteBlocked) return@withContext DEFAULT_WATCHLIST_CODES
-        val raw = getKeyValue(KEY_CUSTOM_WATCHLIST) ?: return@withContext DEFAULT_WATCHLIST_CODES
-        runCatching { json.decodeFromString(ListSerializer(String.serializer()), raw) }.getOrDefault(DEFAULT_WATCHLIST_CODES)
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_CUSTOM_WATCHLIST) ?: return@withContext emptyList()
+        runCatching { json.decodeFromString(ListSerializer(String.serializer()), raw) }.getOrDefault(emptyList())
     }
 
     suspend fun saveCustomWatchlistCodes(codes: List<String>): List<String> = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         val clean = codes.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct()
         setKeyValue(KEY_CUSTOM_WATCHLIST, json.encodeToString(ListSerializer(String.serializer()), clean))
+        val entries = clean.map { code ->
+            val isFund6 = code.length == 6 && code.all { it.isDigit() }
+            WatchlistEntry(
+                symbol = code,
+                name = code,
+                market = if (isFund6) "CN_OTC_FUND" else "US",
+                assetClass = if (isFund6) "mutual_fund" else "equity",
+                currency = if (isFund6) "CNY" else "USD",
+            )
+        }
+        setKeyValue(KEY_CUSTOM_WATCHLIST_V2, json.encodeToString(ListSerializer(WatchlistEntry.serializer()), entries))
         bumpRevision()
         clean
     }
@@ -366,6 +422,7 @@ class PreferencesRepository(
         const val KEY_DCA_PLAN_HISTORY = "dca_plan_history_v1"
         const val KEY_PREDICTION_BOOKMARKS = "prediction_bookmarks_v1"
         const val KEY_CUSTOM_WATCHLIST = "custom_watchlist_codes_v1"
+        const val KEY_CUSTOM_WATCHLIST_V2 = "custom_watchlist_entries_v2"
         const val KEY_DISCLOSURE_SUBS = "disclosure_subscriptions_v1"
         const val KEY_CUSTOM_13F_INSTS = "custom_13f_institutions_v1"
         const val KEY_IMPORTED_PTR_TRADES = "imported_ptr_trades_v1"
@@ -374,6 +431,7 @@ class PreferencesRepository(
         const val KEY_QUOTA_MEMORY = "qdii_quota_memory_v1"
         const val KEY_DAILY_BRIEF_CONFIG = "daily_brief_config_v1"
         const val KEY_MORNING_BRIEFS = "morning_daily_briefs_v1"
-        val DEFAULT_WATCHLIST_CODES = listOf("016532", "513100", "050025", "513500", "017091")
+        // Addendum A1: Default watchlist MUST start EMPTY — zero pre-seeded bare recommended funds!
+        val DEFAULT_WATCHLIST_CODES: List<String> = emptyList()
     }
 }

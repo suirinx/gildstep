@@ -599,6 +599,8 @@ class MarketHubViewModel(
         if (cleanSym.isEmpty()) return
         val normalizedMarket = if (market.equals("CN", ignoreCase = true)) "CN_A" else market
         _uiState.update { cur ->
+            val symbolChanged = !cur.chartSymbol.equals(cleanSym, ignoreCase = true) ||
+                !cur.chartMarket.equals(normalizedMarket, ignoreCase = true)
             cur.copy(
                 activeSection = if (switchToTab) MarketHubSection.QUOTES_AND_KLINE else cur.activeSection,
                 chartSymbol = cleanSym,
@@ -606,6 +608,9 @@ class MarketHubViewModel(
                 chartDisplayNameEn = nameEn.ifBlank { cleanSym },
                 chartMarket = normalizedMarket,
                 chartCurrency = currency.ifBlank { "USD" },
+                // Round 6 H-03 (R6-19): Immediately invalidate previous symbol's snapshot on switch!
+                chartSnapshot = if (symbolChanged) null else cur.chartSnapshot,
+                isLoadingChart = true,
                 chartSearchQuery = "",
                 chartSearchResults = emptyList(),
                 chartError = null,

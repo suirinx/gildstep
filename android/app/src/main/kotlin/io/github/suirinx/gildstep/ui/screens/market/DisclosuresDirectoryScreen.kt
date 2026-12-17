@@ -22,20 +22,20 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.material.icons.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -43,6 +43,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,7 +60,9 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
+import io.github.suirinx.gildstep.market.Form4ExecutiveGroup
 import io.github.suirinx.gildstep.market.InstitutionStyle
+import io.github.suirinx.gildstep.market.PtrPoliticianTrade
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
@@ -70,14 +73,20 @@ import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.Round5ProViewModel
 import java.util.Locale
 
-private enum class DisclosureDirTab {
-    INST_13F,
-    FORM_4,
-    PTR,
+private enum class DisclosureMainTab {
+    INSTITUTIONAL_13F,
+    INSIDER_FORM4,
+    CONGRESS_PTR,
 }
 
 /**
- * Batch 4: **`持仓与交易披露` (22 Flagship 13F + Custom CIK / Form 4 Executives / Compliant PTR Importer)** Screen.
+ * Round 6 Batch 5: **`持仓披露` (机构季度持仓 13F / 高管持股变动 Form 4 / 议员交易申报 PTR)** Screen.
+ *
+ * - EXACT 22 live-verified active SEC 13F-HR institutions (`canonical_22_13f.json`) + custom CIK
+ * - ALL 3 tabs are clickable to open FULL in-app scrollable detail bottom sheets:
+ *   - 13F: full holdings list (NO 8-item cap!), filterable `全部 / 新建 / 增持 / 减持 / 清仓`, separate share % vs weight `个百分点`
+ *   - Form 4: live SEC EDGAR Form 4 filing records + direct filing links
+ *   - PTR: person-grouped trade details + strict JSON/CSV importer rejecting incomplete rows!
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,13 +99,21 @@ fun DisclosuresDirectoryScreen(
     val isZh = isChineseLocale()
     val context = LocalContext.current
 
-    var activeTab by rememberSaveable { mutableStateOf(DisclosureDirTab.INST_13F) }
-    var selectedStyle by rememberSaveable { mutableStateOf<String?>(null) } // null = All
+    var mainTab by rememberSaveable { mutableStateOf(DisclosureMainTab.INSTITUTIONAL_13F) }
+    var styleFilter by rememberSaveable { mutableStateOf("all") }
+    var query by rememberSaveable { mutableStateOf("") }
+    var holdingActionFilter by rememberSaveable { mutableStateOf("ALL") }
     var showAddCikDialog by rememberSaveable { mutableStateOf(false) }
     var customCik by rememberSaveable { mutableStateOf("") }
     var customName by rememberSaveable { mutableStateOf("") }
     var showImportPtrDialog by rememberSaveable { mutableStateOf(false) }
     var ptrImportText by rememberSaveable { mutableStateOf("") }
+    var ptrFeedback by rememberSaveable { mutableStateOf<String?>(null) }
+    var selectedPtrPerson by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val openUrl: (String) -> Unit = { url ->
+        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+    }
 
     Scaffold(
         modifier = Modifier
@@ -115,15 +132,15 @@ fun DisclosuresDirectoryScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
-                title = { Text(if (isZh) "公开持仓与交易披露" else "Public Disclosures") },
+                title = { Text(if (isZh) "持仓披露" else "Public Disclosures") },
                 actions = {
-                    if (activeTab == DisclosureDirTab.INST_13F) {
+                    if (mainTab == DisclosureMainTab.INSTITUTIONAL_13F) {
                         IconButton(onClick = { showAddCikDialog = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.Add, contentDescription = if (isZh) "添加自定义 CIK" else "Add CIK", tint = colors.accent)
+                            Icon(Icons.Rounded.Add, contentDescription = if (isZh) "添加机构 CIK" else "Add CIK", tint = colors.accent)
                         }
-                    } else if (activeTab == DisclosureDirTab.PTR) {
+                    } else if (mainTab == DisclosureMainTab.CONGRESS_PTR) {
                         IconButton(onClick = { showImportPtrDialog = true }, modifier = Modifier.size(48.dp)) {
-                            Icon(Icons.Rounded.UploadFile, contentDescription = if (isZh) "导入 PTR" else "Import PTR", tint = colors.accent)
+                            Icon(Icons.Rounded.UploadFile, contentDescription = if (isZh) "导入议员申报" else "Import PTR", tint = colors.accent)
                         }
                     }
                 },
@@ -139,50 +156,75 @@ fun DisclosuresDirectoryScreen(
         ) {
             item {
                 SegmentedPillBar(
-                    items = DisclosureDirTab.entries,
-                    selectedItem = activeTab,
-                    onSelect = { activeTab = it },
-                    labelProvider = { t ->
-                        when (t) {
-                            DisclosureDirTab.INST_13F -> if (isZh) "机构持仓 13F" else "13F Filers"
-                            DisclosureDirTab.FORM_4 -> if (isZh) "高管 Form 4" else "Form 4"
-                            DisclosureDirTab.PTR -> if (isZh) "议员 PTR" else "PTR"
+                    items = DisclosureMainTab.entries,
+                    selectedItem = mainTab,
+                    onSelect = { mainTab = it },
+                    labelProvider = { tab ->
+                        when (tab) {
+                            DisclosureMainTab.INSTITUTIONAL_13F -> if (isZh) "机构持仓 (13F)" else "Institutions (13F)"
+                            DisclosureMainTab.INSIDER_FORM4 -> if (isZh) "高管交易 (Form 4)" else "Insiders (Form 4)"
+                            DisclosureMainTab.CONGRESS_PTR -> if (isZh) "议员申报 (PTR)" else "Congress (PTR)"
                         }
                     },
                 )
             }
 
-            when (activeTab) {
-                DisclosureDirTab.INST_13F -> {
+            if (state.isLoading13FDetail || state.isLoadingForm4Detail) {
+                item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent) }
+            }
+
+            when (mainTab) {
+                DisclosureMainTab.INSTITUTIONAL_13F -> {
                     item {
-                        val styles: List<String?> = listOf(null) + InstitutionStyle.entries.map { it.key }
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            label = { Text(if (isZh) "搜索机构、基金经理或 CIK" else "Search institution, manager, or CIK") },
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                    item {
                         SegmentedPillBar(
-                            items = styles,
-                            selectedItem = selectedStyle,
-                            onSelect = { selectedStyle = it },
+                            items = listOf("all") + InstitutionStyle.entries.map { it.key },
+                            selectedItem = styleFilter,
+                            onSelect = { styleFilter = it },
                             labelProvider = { key ->
-                                if (key == null) {
-                                    if (isZh) "全部 (${state.institutions13F.size})" else "All (${state.institutions13F.size})"
-                                } else {
-                                    val st = InstitutionStyle.entries.first { it.key == key }
-                                    if (isZh) st.labelZh else st.labelEn
+                                when (key) {
+                                    "all" -> if (isZh) "全部 (${state.institutions13F.size})" else "All (${state.institutions13F.size})"
+                                    else -> InstitutionStyle.entries.firstOrNull { it.key == key }
+                                        ?.let { if (isZh) it.labelZh else it.labelEn } ?: key
                                 }
                             },
                         )
                     }
-                    if (state.isLoading13FDetail) {
-                        item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent) }
+
+                    val needle = query.trim().lowercase()
+                    val filtered = state.institutions13F.filter { inst ->
+                        val styleOk = styleFilter == "all" || inst.style == styleFilter
+                        val qOk = needle.isEmpty() ||
+                            inst.nameZh.lowercase().contains(needle) ||
+                            inst.nameEn.lowercase().contains(needle) ||
+                            inst.managerZh.lowercase().contains(needle) ||
+                            inst.managerEn.lowercase().contains(needle) ||
+                            inst.cik.contains(needle)
+                        styleOk && qOk
                     }
-                    val filteredInsts = state.institutions13F.filter { selectedStyle == null || it.style == selectedStyle }
-                    items(filteredInsts, key = { it.cik }) { inst ->
-                        val subscribed = inst.cik in state.disclosureSubscriptions
+
+                    items(filtered, key = { it.cik }) { inst ->
+                        val isSub = inst.cik in state.disclosureSubscriptions
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.card,
-                            border = BorderStroke(1.dp, colors.border),
+                            border = BorderStroke(1.dp, if (isSub) colors.accentBorder else colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { viewModel.inspect13FInstitution(inst) },
+                                .testTag("inst_13f_card_${inst.cik}")
+                                .clickable {
+                                    holdingActionFilter = "ALL"
+                                    viewModel.inspect13FInstitution(inst)
+                                },
                         ) {
                             Row(
                                 modifier = Modifier
@@ -191,27 +233,35 @@ fun DisclosuresDirectoryScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     Text(
-                                        text = if (isZh) "${inst.nameZh} · ${inst.managerZh}" else "${inst.nameEn} · ${inst.managerEn}",
+                                        text = if (isZh) inst.nameZh else inst.nameEn,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.inkPrimary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     Text(
-                                        text = "CIK ${inst.cik} · ${if (isZh) inst.bioZh else inst.bioEn}",
-                                        style = MaterialTheme.typography.bodySmall,
+                                        text = "${if (isZh) inst.managerZh else inst.managerEn} · CIK ${inst.cik}",
+                                        style = GildstepType.tabularLabel,
                                         color = colors.inkMuted,
+                                    )
+                                    Text(
+                                        text = if (isZh) inst.bioZh else inst.bioEn,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
-                                IconButton(onClick = { viewModel.toggleDisclosureSubscription(inst.cik) }, modifier = Modifier.size(44.dp)) {
+                                IconButton(
+                                    onClick = { viewModel.toggleDisclosureSubscription(inst.cik) },
+                                    modifier = Modifier.size(44.dp),
+                                ) {
                                     Icon(
-                                        imageVector = if (subscribed) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
-                                        contentDescription = if (isZh) "订阅更新提醒" else "Subscribe",
-                                        tint = if (subscribed) colors.accent else colors.inkMuted,
+                                        imageVector = if (isSub) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                        contentDescription = if (isZh) "订阅更新" else "Subscribe",
+                                        tint = if (isSub) colors.accent else colors.inkMuted,
                                     )
                                 }
                             }
@@ -219,23 +269,31 @@ fun DisclosuresDirectoryScreen(
                     }
                 }
 
-                DisclosureDirTab.FORM_4 -> {
-                    items(state.form4Directory, key = { it.personId }) { exec ->
-                        val subscribed = exec.personId in state.disclosureSubscriptions
-                        val actionLabel = when (exec.latestActionCode.uppercase()) {
-                            "P" -> if (isZh) "买入 (P)" else "Buy (P)"
-                            "S" -> if (isZh) "卖出 (S)" else "Sale (S)"
-                            "A" -> if (isZh) "授予 (A)" else "Grant (A)"
-                            "M" -> if (isZh) "行权 (M)" else "Exercise (M)"
-                            else -> exec.latestActionCode
+                DisclosureMainTab.INSIDER_FORM4 -> {
+                    item {
+                        SectionCard {
+                            Text(
+                                text = if (isZh) {
+                                    "点击任意高管或公司卡片，实时查询 SEC EDGAR 公开 Form 4 持股变动申报记录。"
+                                } else {
+                                    "Tap any executive card to inspect live SEC EDGAR Form 4 insider filings."
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                            )
                         }
+                    }
+                    items(state.form4Directory, key = { it.personId }) { grp ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.card,
                             border = BorderStroke(1.dp, colors.border),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("form4_card_${grp.personId}")
+                                .clickable { viewModel.inspectForm4Executive(grp) },
                         ) {
-                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -243,93 +301,120 @@ fun DisclosuresDirectoryScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "${exec.personName} · ${exec.companySymbol}",
+                                            text = grp.personName,
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = colors.inkPrimary,
                                         )
                                         Text(
-                                            text = "${exec.companyName} · ${exec.roleTitle}",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            text = "${grp.companySymbol} · ${grp.companyName} · ${grp.roleTitle}",
+                                            style = GildstepType.tabularLabel,
                                             color = colors.inkMuted,
                                         )
                                     }
-                                    StatusPill(text = actionLabel, color = colors.accent, backgroundColor = colors.accentSoft)
-                                    IconButton(onClick = { viewModel.toggleDisclosureSubscription(exec.personId) }, modifier = Modifier.size(40.dp)) {
-                                        Icon(
-                                            imageVector = if (subscribed) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
-                                            contentDescription = null,
-                                            tint = if (subscribed) colors.accent else colors.inkMuted,
-                                        )
-                                    }
+                                    StatusPill(
+                                        text = if (isZh) "查看申报" else "Filings",
+                                        color = colors.accent,
+                                        backgroundColor = colors.accentSoft,
+                                    )
                                 }
                                 Text(
-                                    text = "${exec.latestDateIso} · ${if (isZh) exec.summaryZh else exec.summaryEn}",
+                                    text = if (isZh) grp.summaryZh else grp.summaryEn,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkSecondary,
-                                )
-                                Text(
-                                    text = if (isZh) "查看 SEC EDGAR 原文 >" else "Open SEC EDGAR Filing >",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = colors.accent,
-                                    modifier = Modifier.clickable {
-                                        runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(exec.secUrl))) }
-                                    },
                                 )
                             }
                         }
                     }
                 }
 
-                DisclosureDirTab.PTR -> {
+                DisclosureMainTab.CONGRESS_PTR -> {
                     item {
-                        SectionCard(borderColor = colors.accentBorder) {
-                            Text(
-                                text = if (isZh) {
-                                    "议员 PTR 披露严格遵循官方合规路径，展示原始美元区间并提供官方原文链接；可点击右上角导入您下载的官方 PTR JSON/CSV 披露文件。"
-                                } else {
-                                    "PTR disclosures show raw official dollar ranges and official filing links. Tap the upload button above to import your own PTR JSON/CSV."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
-                            )
+                        SectionCard(
+                            title = if (isZh) "美国国会议员公开交易申报（合规导入与官方索引）" else "US Congress PTR Disclosures (Compliant Import)",
+                            subtitle = if (isZh) {
+                                "支持导入官方公开 CSV/JSON 申报文件（仅展示原始金额区间，不推算精确持仓）。"
+                            } else {
+                                "Import official CSV/JSON PTR disclosures (displays raw disclosed dollar bands only)."
+                            },
+                        ) {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { openUrl("https://disclosures-clerk.house.gov/FinancialDisclosure") },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(if (isZh) "众议院官网" else "House Clerk", maxLines = 1)
+                                }
+                                OutlinedButton(
+                                    onClick = { openUrl("https://efdsearch.senate.gov/") },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text(if (isZh) "参议院官网" else "Senate EFD", maxLines = 1)
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { showImportPtrDialog = true },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(Icons.Rounded.UploadFile, null, modifier = Modifier.size(16.dp))
+                                Text(if (isZh) " 导入议员申报 (CSV / JSON)" else " Import PTR (CSV / JSON)")
+                            }
+                            ptrFeedback?.let { fb ->
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(text = fb, style = MaterialTheme.typography.labelSmall, color = colors.accent)
+                            }
                         }
                     }
-                    val grouped = state.ptrTrades.groupBy { it.personName }
-                    grouped.forEach { (person, trades) ->
-                        item(key = "ptr_$person") {
+
+                    val byPerson = state.ptrTrades.groupBy { it.personName }
+                    if (byPerson.isEmpty()) {
+                        item {
+                            SectionCard {
+                                Text(
+                                    text = if (isZh) {
+                                        "尚未导入议员公开交易记录。可前往上方美国众议院/参议院官网核查公开 PDF/CSV，或点击导入按钮本地解析。"
+                                    } else {
+                                        "No imported PTR disclosures yet. Use official House/Senate portals above or import CSV/JSON locally."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+                        }
+                    } else {
+                        items(byPerson.entries.toList(), key = { it.key }) { (person, trades) ->
                             val first = trades.first()
-                            SectionCard(
-                                title = "$person (${first.party} · ${first.chamber} ${first.districtOrState})",
-                                subtitle = if (isZh) "共 ${trades.size} 笔披露记录" else "${trades.size} disclosed trade(s)",
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.card,
+                                border = BorderStroke(1.dp, colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { selectedPtrPerson = person },
                             ) {
-                                trades.forEachIndexed { idx, t ->
-                                    if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+                                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "${t.ticker} · ${t.txType} · ${t.txDateIso}",
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = colors.inkPrimary,
-                                            )
-                                            Text(
-                                                text = t.amountRangeRaw,
-                                                style = GildstepType.tabularLabel,
-                                                color = colors.accent,
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(t.officialUrl))) }
-                                            },
-                                            modifier = Modifier.size(40.dp),
-                                        ) {
-                                            Icon(Icons.Rounded.OpenInNew, null, tint = colors.inkSecondary, modifier = Modifier.size(18.dp))
-                                        }
+                                        Text(
+                                            text = "$person (${first.party} · ${first.chamber} ${first.districtOrState})",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.inkPrimary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        StatusPill(
+                                            text = if (isZh) "${trades.size} 笔 · 查看" else "${trades.size} · View",
+                                            color = colors.accent,
+                                            backgroundColor = colors.accentSoft,
+                                        )
                                     }
+                                    Text(
+                                        text = "${first.txDateIso} · ${first.ticker} · ${first.txType} · ${first.amountRangeRaw}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkSecondary,
+                                    )
                                 }
                             }
                         }
@@ -339,89 +424,312 @@ fun DisclosuresDirectoryScreen(
         }
     }
 
-    // Live 13F-HR Quarterly Diff Modal (4 KPIs + Separate Share % vs Weight ppt!)
-    val detail = state.selected13FDetail
-    if (detail != null) {
-        AlertDialog(
+    // FULL 13F Quarterly Detail Bottom Sheet (NO 8-item cap, filterable by action, separate share % vs weight 个百分点!)
+    state.selected13FDetail?.let { detail ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
             onDismissRequest = { viewModel.clearSelected13FDetail() },
+            sheetState = sheetState,
             containerColor = colors.card,
-            title = {
-                Text(
-                    text = if (isZh) detail.institution.nameZh else detail.institution.nameEn,
-                    color = colors.inkPrimary,
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (detail.dataQuality == DataQuality.UNAVAILABLE) {
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 620.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        text = if (isZh) detail.institution.nameZh else detail.institution.nameEn,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.inkPrimary,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = if (isZh) {
+                            "报告期 ${detail.latestReportPeriod ?: "—"} · 披露日 ${detail.latestFilingDate ?: "—"} · 对比上期 ${detail.priorReportPeriod ?: "无法比较"}"
+                        } else {
+                            "Period ${detail.latestReportPeriod ?: "—"} · Filed ${detail.latestFilingDate ?: "—"} · Prior ${detail.priorReportPeriod ?: "N/A"}"
+                        },
+                        style = GildstepType.tabularLabel,
+                        color = colors.inkMuted,
+                    )
+                }
+
+                if (detail.dataQuality == DataQuality.UNAVAILABLE) {
+                    item {
                         Text(
                             text = if (isZh) detail.errorNoteZh.orEmpty() else detail.errorNoteEn.orEmpty(),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.statusWarn,
                         )
-                    } else {
-                        Text(
-                            text = "${detail.latestReportPeriod ?: "—"} vs ${detail.priorReportPeriod ?: "—"} · " +
-                                (if (isZh) "新建 ${detail.newCount} · 增持 ${detail.increasedCount} · 减持 ${detail.decreasedCount} · 清仓 ${detail.exitedCount}"
-                                else "New ${detail.newCount} · Inc ${detail.increasedCount} · Dec ${detail.decreasedCount} · Exit ${detail.exitedCount}"),
-                            style = GildstepType.tabularLabel,
-                            color = colors.accent,
-                        )
-                        detail.largestAdd?.let { add ->
-                            Text(
-                                text = if (isZh) "最大加仓：${add.issuerName} (占比 ${formatPpt(add.weightDeltaBps)})"
-                                else "Largest Add: ${add.issuerName} (${formatPpt(add.weightDeltaBps)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.pnlUp,
-                            )
-                        }
-                        detail.largestCut?.let { cut ->
-                            Text(
-                                text = if (isZh) "最大减仓：${cut.issuerName} (占比 ${formatPpt(cut.weightDeltaBps)})"
-                                else "Largest Cut: ${cut.issuerName} (${formatPpt(cut.weightDeltaBps)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.pnlDown,
-                            )
-                        }
-                        HorizontalDivider(color = colors.border)
-                        detail.holdings.take(8).forEach { h ->
-                            Row(
+                    }
+                } else {
+                    if (!detail.comparisonAvailable) {
+                        item {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.statusWarnSoft,
+                                border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.45f)),
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(h.issuerName, style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    val shareTxt = h.shareChangePctX100?.let { String.format(Locale.US, "股数 %+.1f%%", it / 100.0) } ?: h.actionTag
-                                    val wtTxt = h.weightDeltaBps?.let { "占比 ${formatPpt(it)}" }.orEmpty()
-                                    Text("$shareTxt · $wtTxt", style = GildstepType.tabularLabel, color = colors.inkMuted)
+                                Text(
+                                    text = if (isZh) detail.errorNoteZh.orEmpty() else detail.errorNoteEn.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.statusWarn,
+                                    modifier = Modifier.padding(10.dp),
+                                )
+                            }
+                        }
+                    } else {
+                        item {
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                KpiTiny(if (isZh) "新建" else "New", "${detail.newCount}", colors.accent, Modifier.weight(1f))
+                                KpiTiny(if (isZh) "增持" else "Inc", "${detail.increasedCount}", colors.pnlUp, Modifier.weight(1f))
+                                KpiTiny(if (isZh) "减持" else "Dec", "${detail.decreasedCount}", colors.pnlDown, Modifier.weight(1f))
+                                KpiTiny(if (isZh) "清仓" else "Exit", "${detail.exitedCount}", colors.inkMuted, Modifier.weight(1f))
+                                KpiTiny(if (isZh) "持平" else "Hold", "${detail.unchangedCount}", colors.inkSecondary, Modifier.weight(1f))
+                            }
+                        }
+                        item {
+                            SegmentedPillBar(
+                                items = listOf("ALL", "NEW", "INCREASED", "DECREASED", "EXITED"),
+                                selectedItem = holdingActionFilter,
+                                onSelect = { holdingActionFilter = it },
+                                labelProvider = { tag ->
+                                    when (tag) {
+                                        "ALL" -> if (isZh) "全部 (${detail.holdings.size})" else "All (${detail.holdings.size})"
+                                        "NEW" -> if (isZh) "新建" else "New"
+                                        "INCREASED" -> if (isZh) "增持" else "Inc"
+                                        "DECREASED" -> if (isZh) "减持" else "Dec"
+                                        else -> if (isZh) "清仓" else "Exit"
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    val visibleHoldings = detail.holdings.filter {
+                        holdingActionFilter == "ALL" || it.actionTag == holdingActionFilter
+                    }
+                    items(visibleHoldings, key = { "${it.cusip}-${it.actionTag}" }) { line ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = line.issuerName,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    val localizedAction = localize13FAction(line.actionTag, isZh)
+                                    Text(
+                                        text = localizedAction,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = when (line.actionTag) {
+                                            "NEW", "INCREASED" -> colors.pnlUp
+                                            "DECREASED", "EXITED" -> colors.pnlDown
+                                            else -> colors.inkSecondary
+                                        },
+                                    )
+                                }
+                                val wPct = String.format(Locale.US, "%.2f%%", line.weightBps / 100.0)
+                                val shareChg = line.shareChangePctX100?.let {
+                                    if (isZh) "股数变化 ${String.format(Locale.US, "%+.1f%%", it / 100.0)}" else "Shares ${String.format(Locale.US, "%+.1f%%", it / 100.0)}"
+                                }
+                                val wDelta = line.weightDeltaBps?.let {
+                                    if (isZh) "权重 ${String.format(Locale.US, "%+.2f 个百分点", it / 100.0)}" else "Weight ${String.format(Locale.US, "%+.2f ppt", it / 100.0)}"
                                 }
                                 Text(
-                                    text = "${"%.2f".format(h.weightBps / 100.0)}%",
-                                    style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
-                                    color = colors.inkPrimary,
+                                    text = listOfNotNull(
+                                        if (isZh) "当前占比 $wPct" else "Weight $wPct",
+                                        if (isZh) "持股 ${String.format(Locale.US, "%,d", line.shares)}" else "Shares ${String.format(Locale.US, "%,d", line.shares)}",
+                                    ).joinToString(" · "),
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkSecondary,
+                                )
+                                if (shareChg != null || wDelta != null) {
+                                    Text(
+                                        text = listOfNotNull(shareChg, wDelta).joinToString(" · "),
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    OutlinedButton(
+                        onClick = { openUrl(detail.filingUrl ?: detail.institution.secBrowseUrl) },
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Text(if (isZh) " 查看 SEC 申报原文" else " Open SEC EDGAR Filing")
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    // FULL Form 4 Executive Detail Bottom Sheet!
+    state.selectedForm4Detail?.let { grp: Form4ExecutiveGroup ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.clearSelectedForm4Detail() },
+            sheetState = sheetState,
+            containerColor = colors.card,
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 560.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        text = grp.personName,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.inkPrimary,
+                    )
+                    Text(
+                        text = "${grp.companySymbol} · ${grp.companyName} · ${grp.roleTitle}",
+                        style = GildstepType.tabularLabel,
+                        color = colors.inkMuted,
+                    )
+                }
+                if (grp.trades.isEmpty()) {
+                    item {
+                        Text(
+                            text = if (isZh) "暂未拉取到最新 Form 4 申报列表，可点击下方按钮直达 SEC 官网查看。" else "No Form 4 records fetched; open SEC EDGAR directly below.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                } else {
+                    items(grp.trades, key = { it.id }) { tr ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { openUrl(tr.filingUrl) },
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        text = if (isZh) "申报日 ${tr.filingDateIso}" else "Filed ${tr.filingDateIso}",
+                                        style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(
+                                        text = if (isZh) "交易日 ${tr.txDateIso}" else "Tx ${tr.txDateIso}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                                Text(
+                                    text = if (isZh) tr.noteZh else tr.noteEn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
                                 )
                             }
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(detail.institution.secBrowseUrl)))
-                        }
-                    },
+                item {
+                    OutlinedButton(onClick = { openUrl(grp.secUrl) }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                        Text(if (isZh) " 打开 SEC EDGAR 官方申报页" else " Open SEC EDGAR Filings")
+                    }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    // FULL PTR Person Detail Bottom Sheet!
+    selectedPtrPerson?.let { person ->
+        val personTrades: List<PtrPoliticianTrade> = state.ptrTrades.filter { it.personName == person }
+        if (personTrades.isNotEmpty()) {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = { selectedPtrPerson = null },
+                sheetState = sheetState,
+                containerColor = colors.card,
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 560.dp),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("SEC EDGAR", color = colors.accent)
+                    val head = personTrades.first()
+                    item {
+                        Text(
+                            text = "$person (${head.party} · ${head.chamber} ${head.districtOrState})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = colors.inkPrimary,
+                        )
+                        Text(
+                            text = if (isZh) "仅展示原始申报区间，不推算精确交易额或完整个人持仓。" else "Displays raw disclosed dollar bands only.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                        )
+                    }
+                    items(personTrades, key = { it.id }) { tr ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.elevated,
+                            border = BorderStroke(1.dp, colors.border),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { openUrl(tr.officialUrl) },
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                    Text(
+                                        text = "${tr.ticker} · ${tr.txType}",
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                    Text(tr.txDateIso, style = GildstepType.tabularLabel, color = colors.inkMuted)
+                                }
+                                Text(
+                                    text = if (isZh) "申报金额区间：${tr.amountRangeRaw}" else "Disclosed Band: ${tr.amountRangeRaw}",
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.accent,
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        OutlinedButton(onClick = { openUrl(head.officialUrl) }, modifier = Modifier.fillMaxWidth()) {
+                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
+                            Text(if (isZh) " 前往官方披露网站" else " Open Official Portal")
+                        }
+                        Spacer(modifier = Modifier.height(16.dp))
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { viewModel.clearSelected13FDetail() }) {
-                    Text(stringResource(R.string.action_close), color = colors.inkSecondary)
-                }
-            },
-        )
+            }
+        }
     }
 
     if (showAddCikDialog) {
@@ -450,18 +758,21 @@ fun DisclosuresDirectoryScreen(
                 }
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
                         viewModel.addCustom13FCik(customCik, customName)
                         customCik = ""
                         customName = ""
                         showAddCikDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                ) { Text(stringResource(R.string.action_save)) }
+                ) {
+                    Text(if (isZh) "添加" else "Add", color = colors.accent)
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showAddCikDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { showAddCikDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
             },
         )
     }
@@ -470,34 +781,66 @@ fun DisclosuresDirectoryScreen(
         AlertDialog(
             onDismissRequest = { showImportPtrDialog = false },
             containerColor = colors.card,
-            title = { Text(if (isZh) "导入议员 PTR JSON / CSV" else "Import PTR JSON / CSV", color = colors.inkPrimary) },
+            title = { Text(if (isZh) "导入议员交易申报 (CSV / JSON)" else "Import PTR Disclosures", color = colors.inkPrimary) },
             text = {
                 OutlinedTextField(
                     value = ptrImportText,
                     onValueChange = { ptrImportText = it },
-                    label = { Text(if (isZh) "粘贴 JSON 数组或 CSV 行" else "Paste JSON array or CSV lines") },
+                    label = { Text("person,chamber,district,party,ticker,type,amountRange,date") },
+                    minLines = 4,
+                    maxLines = 8,
                     colors = gildstepFieldColors(),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
             },
             confirmButton = {
-                Button(
+                TextButton(
                     onClick = {
-                        viewModel.importPtrDisclosures(ptrImportText)
+                        val res = viewModel.importPtrDisclosuresStrict(ptrImportText)
+                        ptrFeedback = if (isZh) {
+                            "已导入 ${res.imported.size} 条有效记录" +
+                                (if (res.rejectedRowCount > 0) "（已拒绝 ${res.rejectedRowCount} 条字段不完整行）" else "")
+                        } else {
+                            "Imported ${res.imported.size} valid rows" +
+                                (if (res.rejectedRowCount > 0) " (${res.rejectedRowCount} incomplete rows rejected)" else "")
+                        }
                         ptrImportText = ""
                         showImportPtrDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                ) { Text(if (isZh) "导入" else "Import") }
+                ) {
+                    Text(if (isZh) "解析并导入" else "Import", color = colors.accent)
+                }
             },
             dismissButton = {
-                TextButton(onClick = { showImportPtrDialog = false }) { Text(stringResource(R.string.action_cancel)) }
+                TextButton(onClick = { showImportPtrDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
             },
         )
     }
 }
 
-private fun formatPpt(bps: Int?): String {
-    if (bps == null) return "—"
-    return String.format(Locale.US, "%+.2fppt", bps / 100.0)
+private fun localize13FAction(tag: String, isZh: Boolean): String = when (tag.uppercase()) {
+    "NEW" -> if (isZh) "新建仓" else "New"
+    "INCREASED" -> if (isZh) "增持" else "Increased"
+    "DECREASED" -> if (isZh) "减持" else "Decreased"
+    "EXITED" -> if (isZh) "清仓" else "Exited"
+    "UNCOMPARABLE" -> if (isZh) "无法比较" else "N/A"
+    else -> if (isZh) "持平" else "Unchanged"
+}
+
+@Composable
+private fun KpiTiny(label: String, value: String, color: androidx.compose.ui.graphics.Color, modifier: Modifier = Modifier) {
+    val colors = GildstepThemeTokens.colors
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(8.dp),
+        color = colors.elevated,
+        border = BorderStroke(1.dp, colors.border),
+    ) {
+        Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(label, style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+            Text(value, style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold), color = color)
+        }
+    }
 }

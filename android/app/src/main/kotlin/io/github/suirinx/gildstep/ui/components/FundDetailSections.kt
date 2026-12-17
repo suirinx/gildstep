@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -87,6 +88,7 @@ fun FundDetailExtendedSections(
     onOpenOfficialReturns: () -> Unit,
     onOpenCompareFunds: (String) -> Unit,
     onToggleQuotaWatch: (String) -> Unit,
+    onRefreshQuota: (String) -> Unit = {},
     onOpenSipManager: () -> Unit,
     onOpenCalibration: () -> Unit,
 ) {
@@ -315,20 +317,29 @@ fun FundDetailExtendedSections(
                 if (holdingsTab == "full") {
                     val fullList = fundEvolution?.fullHoldingsPositions.orEmpty()
                     if (fullList.isNotEmpty()) {
+                        val dateNote = fundEvolution?.fullHoldingsDisclosureDate?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
                         Text(
                             text = if (isZh) {
-                                "完整披露（${fundEvolution?.fullHoldingsPeriod.orEmpty()} · 共 ${fullList.size} 只成分股，展示前 20）"
+                                "完整披露（${fundEvolution?.fullHoldingsPeriod.orEmpty()}$dateNote · 共 ${fullList.size} 只成分股，完整展示）"
                             } else {
-                                "Full Filing (${fundEvolution?.fullHoldingsPeriod.orEmpty()} · ${fullList.size} holdings, top 20 shown)"
+                                "Full Filing (${fundEvolution?.fullHoldingsPeriod.orEmpty()}$dateNote · All ${fullList.size} holdings)"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.sageAccent,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
-                        fullList.take(20).forEachIndexed { idx, p ->
+                        // Round 6 Batch 6: NEVER truncate semi-annual/annual full holdings to 20 rows!
+                        fullList.forEachIndexed { idx, p ->
                             if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 4.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${p.name} (${p.symbol})", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+                                Text(
+                                    text = "${p.name} (${p.symbol})",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkPrimary,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                                 Text("${"%.2f".format(p.weightBps / 100.0)}%", style = GildstepType.tabularLabel, color = colors.accent)
                             }
                         }
@@ -554,37 +565,78 @@ fun FundDetailExtendedSections(
             }
         }
 
-        // Section 9: Inline Quota Status & Persisted Watch Toggle
-        if (quotaItem != null) {
+        // Section 9: On-Demand Single-Fund Quota Status (Addendum A1 & R6-26: ONLY inside Fund Detail; NEVER fake "不限额"!)
+        if (holding.market == "CN_OTC_FUND" || quotaItem != null) {
             SectionCard(
-                title = if (isZh) "申购额度状态与提醒" else "Subscription Quota & Alert",
+                title = if (isZh) "当前基金申购状态与限额" else "Fund Subscription Status & Cap",
                 trailing = {
-                    IconButton(
-                        onClick = { onToggleQuotaWatch(quotaItem.fundCode) },
-                        modifier = Modifier.size(44.dp),
-                    ) {
-                        Icon(
-                            imageVector = if (isQuotaWatched) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
-                            contentDescription = if (isZh) "额度提醒" else "Quota alert",
-                            tint = if (isQuotaWatched) colors.accent else colors.inkMuted,
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { onRefreshQuota(fundCode) },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = if (isZh) "刷新申购限额" else "Refresh quota",
+                                tint = colors.accent,
+                            )
+                        }
+                        if (quotaItem != null) {
+                            IconButton(
+                                onClick = { onToggleQuotaWatch(quotaItem.fundCode) },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    imageVector = if (isQuotaWatched) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsNone,
+                                    contentDescription = if (isZh) "额度提醒" else "Quota alert",
+                                    tint = if (isQuotaWatched) colors.accent else colors.inkMuted,
+                                )
+                            }
+                        }
                     }
                 },
             ) {
-                val limitStr = when {
-                    quotaItem.status == QdiiQuotaStatus.SUSPENDED -> if (isZh) "暂停申购" else "Suspended"
-                    quotaItem.dailyLimitMinor != null && quotaItem.dailyLimitMinor > 0L -> {
-                        val cap = MoneyMath.formatCanonicalMinor(quotaItem.dailyLimitMinor, quotaItem.currency)
-                        if (isZh) "单日限额 $cap ${quotaItem.currency}" else "Daily limit $cap ${quotaItem.currency}"
+                if (quotaItem == null || !quotaItem.isLive) {
+                    Text(
+                        text = if (isZh) {
+                            "限额待联网核实，点击右上角刷新按需查询本基金最新申购限额。"
+                        } else {
+                            "Subscription limit pending live check. Tap refresh to query this fund on demand."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkMuted,
+                    )
+                } else {
+                    val limitStr = when {
+                        quotaItem.status == QdiiQuotaStatus.SUSPENDED ->
+                            if (isZh) "暂停申购" else "Suspended"
+                        quotaItem.limitVerified && quotaItem.dailyLimitMinor != null && quotaItem.dailyLimitMinor > 0L -> {
+                            val cap = MoneyMath.formatCanonicalMinor(quotaItem.dailyLimitMinor, quotaItem.currency)
+                            if (isZh) "单日限额 $cap ${quotaItem.currency}" else "Daily cap $cap ${quotaItem.currency}"
+                        }
+                        quotaItem.status == QdiiQuotaStatus.OPEN && quotaItem.isConfirmedUnlimited ->
+                            if (isZh) "开放申购 · 官方确认不限额" else "Open · Confirmed Unlimited"
+                        quotaItem.status == QdiiQuotaStatus.OPEN ->
+                            if (isZh) "可申购 · 限额待核实" else "Open · Cap Unverified"
+                        else ->
+                            if (isZh) "限大额申购 · 限额待核实" else "Capped · Amount Unverified"
                     }
-                    quotaItem.status == QdiiQuotaStatus.OPEN -> if (isZh) "正常开放申购" else "Open"
-                    else -> if (isZh) "限额待核实" else "Pending verification"
+                    val dateSuffix = quotaItem.updatedDate.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()
+                    Text(
+                        text = "$limitStr$dateSuffix",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = colors.inkPrimary,
+                    )
+                    val notice = if (isZh) quotaItem.limitChangedNoticeZh else quotaItem.limitChangedNoticeEn
+                    if (!notice.isNullOrBlank()) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = notice,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.inkMuted,
+                        )
+                    }
                 }
-                Text(
-                    text = "$limitStr · ${quotaItem.updatedDate}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.inkPrimary,
-                )
             }
         }
 

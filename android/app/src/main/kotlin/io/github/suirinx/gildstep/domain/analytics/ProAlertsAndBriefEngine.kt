@@ -126,6 +126,7 @@ object ProAlertsAndBriefEngine {
             displayNameEn = "Nasdaq-100",
             triggerDrawdownBps = -1000,
             rearmDrawdownBps = -500,
+            enabled = false,
         ),
         DrawdownAlertRule(
             id = "dd-spx-10",
@@ -134,6 +135,7 @@ object ProAlertsAndBriefEngine {
             displayNameEn = "S&P 500",
             triggerDrawdownBps = -1000,
             rearmDrawdownBps = -500,
+            enabled = false,
         ),
         DrawdownAlertRule(
             id = "dd-dji-10",
@@ -142,6 +144,7 @@ object ProAlertsAndBriefEngine {
             displayNameEn = "Dow Jones",
             triggerDrawdownBps = -1000,
             rearmDrawdownBps = -500,
+            enabled = false,
         ),
     )
 
@@ -294,7 +297,7 @@ object ProAlertsAndBriefEngine {
                     nameZh = idx.nameZh,
                     nameEn = idx.nameEn,
                     changeBps = if (idx.isLive) idx.changeBps else null,
-                    drawdownFrom52wHighBps = idx.drawdownFromPeakBps,
+                    drawdownFrom52wHighBps = if (idx.isLive && idx.peak52wVerified) idx.drawdownFromPeakBps else null,
                 )
             }
 

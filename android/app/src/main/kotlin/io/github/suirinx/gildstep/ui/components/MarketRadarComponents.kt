@@ -137,15 +137,15 @@ fun UsIndicesAndFuturesReferenceCard(
                                 overflow = TextOverflow.Ellipsis,
                             )
                             Text(
-                                text = formatScaled2dp(idx.priceScaled),
+                                text = if (idx.isLive && idx.priceScaled > 0L) formatScaled2dp(idx.priceScaled) else "—",
                                 style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
                                 color = colors.inkPrimary,
                                 maxLines = 1,
                             )
                             Text(
-                                text = PrivacyFormatters.formatReturnBps(idx.changeBps),
+                                text = if (idx.isLive && idx.priceScaled > 0L) PrivacyFormatters.formatReturnBps(idx.changeBps) else "—",
                                 style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.pnlColor(idx.changeBps),
+                                color = if (idx.isLive && idx.priceScaled > 0L) colors.pnlColor(idx.changeBps) else colors.inkMuted,
                                 maxLines = 1,
                             )
                         }
@@ -186,7 +186,7 @@ fun UsIndicesAndFuturesReferenceCard(
                                 )
                             }
                             Text(
-                                text = formatScaled2dp(fut.priceScaled),
+                                text = if (fut.isLive && fut.priceScaled > 0L) formatScaled2dp(fut.priceScaled) else "—",
                                 style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.inkPrimary,
                                 maxLines = 1,
@@ -197,9 +197,9 @@ fun UsIndicesAndFuturesReferenceCard(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 Text(
-                                    text = PrivacyFormatters.formatReturnBps(fut.changeBps),
+                                    text = if (fut.isLive && fut.priceScaled > 0L) PrivacyFormatters.formatReturnBps(fut.changeBps) else "—",
                                     style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.pnlColor(fut.changeBps),
+                                    color = if (fut.isLive && fut.priceScaled > 0L) colors.pnlColor(fut.changeBps) else colors.inkMuted,
                                     maxLines = 1,
                                 )
                                 Text(

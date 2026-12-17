@@ -623,7 +623,7 @@ class WaveCAnalyticsAndSearchTest {
                     p.contains("/f10/lsjz") && p.contains("fundCode=017091") -> MockResponse().setBody(
                         """{"Data":{"LSJZList":[{"FSRQ":"2026-12-16","DWJZ":"1.4210","SGZT":"暂停申购"}]}}""",
                     )
-                    p.contains("/f10/lsjz") && p.contains("fundCode=019304") -> MockResponse().setBody(
+                    p.contains("/f10/lsjz") && p.contains("fundCode=017641") -> MockResponse().setBody(
                         """{"Data":{"LSJZList":[{"FSRQ":"2026-12-16","DWJZ":"1.3100","SGZT":"开放申购"}]}}""",
                     )
                     p.contains("/FundArchivesDatas.aspx") -> MockResponse().setBody(
@@ -642,8 +642,8 @@ class WaveCAnalyticsAndSearchTest {
                     p.contains("/api/qt/ulist.np/get") -> MockResponse().setBody(
                         """
                         {"data":{"diff":[
-                          {"f12":"000001","f14":"上证指数","f2":3400.00,"f3":0.75,"f15":3410.00,"f18":3374.69},
-                          {"f12":"NDX","f14":"纳斯达克100","f2":21500.00,"f3":1.20,"f15":21550.00,"f18":21245.06}
+                          {"f12":"000001","f14":"上证指数","f2":3400.00,"f3":0.75,"f15":3410.00,"f18":3374.69,"f174":3600.00},
+                          {"f12":"NDX","f14":"纳斯达克100","f2":21500.00,"f3":1.20,"f15":21550.00,"f18":21245.06,"f174":22500.00}
                         ]}}
                         """.trimIndent(),
                     )
@@ -681,9 +681,9 @@ class WaveCAnalyticsAndSearchTest {
         assertTrue(q017091.isLive)
         assertEquals(QdiiQuotaStatus.SUSPENDED, q017091.status)
 
-        val q019304 = liveQuotas.first { it.fundCode == "019304" }
-        assertTrue(q019304.isLive)
-        assertEquals(QdiiQuotaStatus.OPEN, q019304.status)
+        val q017641 = liveQuotas.first { it.fundCode == "017641" }
+        assertTrue(q017641.isLive)
+        assertEquals(QdiiQuotaStatus.OPEN, q017641.status)
 
         val liveDisclosure = fetcher.fetchTopHoldingsDisclosure("016532", allowOnline = true)
         assertTrue(liveDisclosure.isLive)

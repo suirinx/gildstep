@@ -1570,10 +1570,39 @@ export class Round5MarketFeedService {
       }
     }
 
+    const needsMoreData = (row: CategorizedMarketIndexRow | null): boolean =>
+      row === null || row.price === null || row.changeBps === null
+
+    const mergeIndexRow = (
+      existing: CategorizedMarketIndexRow | null,
+      incoming: CategorizedMarketIndexRow
+    ): CategorizedMarketIndexRow => {
+      if (!existing || existing.price === null) return incoming
+      const mergedPrice = existing.price ?? incoming.price
+      const mergedPrevClose = existing.previousClose ?? incoming.previousClose
+      const mergedChangeBps = existing.changeBps ?? incoming.changeBps
+      const merged52wHigh = existing.fiftyTwoWeekHigh ?? incoming.fiftyTwoWeekHigh
+      const mergedDrawdown =
+        existing.drawdownFrom52wPeakBps ?? computeDrawdownFromPeakBps(mergedPrice, merged52wHigh)
+      const mergedSource =
+        existing.changeBps === null && incoming.changeBps !== null && existing.source !== incoming.source
+          ? `${existing.source}+${incoming.source}`
+          : existing.source
+      return {
+        ...existing,
+        price: mergedPrice,
+        previousClose: mergedPrevClose,
+        changeBps: mergedChangeBps,
+        fiftyTwoWeekHigh: merged52wHigh,
+        drawdownFrom52wPeakBps: mergedDrawdown,
+        source: mergedSource
+      }
+    }
+
     const fetchTencentIndicesForMissing = async (): Promise<void> => {
       const targets: Array<{ idx: number; spec: IndexDirectorySpec; code: string }> = []
       for (let i = 0; i < CATEGORIZED_MARKET_INDEX_DIRECTORY.length; i += 1) {
-        if (rowsByIndex[i]?.price !== null && rowsByIndex[i] !== null) continue
+        if (!needsMoreData(rowsByIndex[i])) continue
         const spec = CATEGORIZED_MARKET_INDEX_DIRECTORY[i]
         if (spec.tencentCode) {
           targets.push({ idx: i, spec, code: spec.tencentCode })
@@ -1591,7 +1620,7 @@ export class Round5MarketFeedService {
         for (const t of targets) {
           const entry = parsed.get(t.code.toLowerCase())
           if (!entry) continue
-          rowsByIndex[t.idx] = buildRowFromNumbers(t.spec, {
+          const incoming = buildRowFromNumbers(t.spec, {
             price: entry.price,
             previousClose: entry.prevClose,
             fiftyTwoWeekHigh: entry.fiftyTwoWeekHigh,
@@ -1600,6 +1629,7 @@ export class Round5MarketFeedService {
             source: 'tencent_qt_index',
             sourceUrl: url
           })
+          rowsByIndex[t.idx] = mergeIndexRow(rowsByIndex[t.idx], incoming)
         }
       } catch {
         // Fallback to remaining sources
@@ -1609,7 +1639,7 @@ export class Round5MarketFeedService {
     const fetchYahooIndicesForMissing = async (): Promise<void> => {
       const missingIndices: number[] = []
       for (let i = 0; i < CATEGORIZED_MARKET_INDEX_DIRECTORY.length; i += 1) {
-        if (rowsByIndex[i]?.price !== null && rowsByIndex[i] !== null) continue
+        if (!needsMoreData(rowsByIndex[i])) continue
         missingIndices.push(i)
       }
       if (missingIndices.length === 0) return
@@ -1653,7 +1683,7 @@ export class Round5MarketFeedService {
             const marketTimeSec = finiteOrNull(meta.regularMarketTime)
             const observedAt = marketTimeSec ? new Date(marketTimeSec * 1000).toISOString() : fetchedAt
 
-            rowsByIndex[idx] = buildRowFromNumbers(spec, {
+            const incoming = buildRowFromNumbers(spec, {
               price,
               previousClose,
               fiftyTwoWeekHigh,
@@ -1662,6 +1692,7 @@ export class Round5MarketFeedService {
               source: 'yahoo_v8_index_chart',
               sourceUrl: url
             })
+            rowsByIndex[idx] = mergeIndexRow(rowsByIndex[idx], incoming)
           } catch {
             // Continue to fallback source
           }
@@ -1673,7 +1704,7 @@ export class Round5MarketFeedService {
     const fetchEastMoneyIndicesForMissing = async (): Promise<void> => {
       const missingIndices: number[] = []
       for (let i = 0; i < CATEGORIZED_MARKET_INDEX_DIRECTORY.length; i += 1) {
-        if (rowsByIndex[i]?.price !== null && rowsByIndex[i] !== null) continue
+        if (!needsMoreData(rowsByIndex[i])) continue
         if (CATEGORIZED_MARKET_INDEX_DIRECTORY[i].eastmoneySecid) {
           missingIndices.push(i)
         }
@@ -1710,7 +1741,7 @@ export class Round5MarketFeedService {
             if (closes.length === 0) continue
             const price = closes[closes.length - 1]
             const previousClose = closes.length >= 2 ? closes[closes.length - 2] : null
-            rowsByIndex[idx] = buildRowFromNumbers(spec, {
+            const incoming = buildRowFromNumbers(spec, {
               price,
               previousClose,
               fiftyTwoWeekHigh: maxHigh > 0 ? maxHigh : null,
@@ -1719,6 +1750,7 @@ export class Round5MarketFeedService {
               source: 'eastmoney_push2his_index',
               sourceUrl: url
             })
+            rowsByIndex[idx] = mergeIndexRow(rowsByIndex[idx], incoming)
           } catch {
             // Continue
           }

@@ -21,7 +21,8 @@ import { SquarifiedHeatmapPanel } from '../../src/renderer/components/market/Squ
 import { FlashNews48hPanel } from '../../src/renderer/components/market/FlashNews48hPanel'
 import {
   MarketCalendarRelatedPanel,
-  formatCleanCalendarClock
+  formatCleanCalendarClock,
+  shouldAutoLoadTop50Earnings
 } from '../../src/renderer/components/wavec/MarketCalendarRelatedPanel'
 import {
   DisclosuresDirectoryPanel,
@@ -511,10 +512,32 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
       createElement(MarketCalendarRelatedPanel, {
         events: [],
         directSymbols: ['AAPL'],
-        fundDisclosures: []
+        fundDisclosures: [],
+        initialCategory: 'top50',
+        initialTop50Earnings: null
       })
     )
     expect(calHtml).toContain('data-testid="calendar-category-top50"')
+    expect(calHtml).toContain('data-testid="calendar-top50-unavailable"')
+    expect(calHtml).toContain('data-testid="calendar-top50-retry-btn"')
+
+    // Round 7.1: Top-50 auto-load guard MUST stop after first attempt (zero infinite retry loop)
+    expect(
+      shouldAutoLoadTop50Earnings({
+        categoryFilter: 'top50',
+        attempted: false,
+        hasData: false,
+        loading: false
+      })
+    ).toBe(true)
+    expect(
+      shouldAutoLoadTop50Earnings({
+        categoryFilter: 'top50',
+        attempted: true,
+        hasData: false,
+        loading: false
+      })
+    ).toBe(false)
 
     // Congress PTR ZH duplicate dedup
     expect(canonicalizePoliticianNameEn('南希·佩洛西')).toBe('Nancy Pelosi')

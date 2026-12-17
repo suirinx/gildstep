@@ -582,4 +582,66 @@ class Round7Wave1AndroidTest {
         assertTrue("Image-only PDF must be flagged isScannedPdf = true for Offline ML Kit OCR!", scannedRes.isScannedPdf)
         assertTrue(scannedRes.trades.isEmpty())
     }
+
+    @Test
+    fun nasdaqLiveReportTextParsesEmbeddedMmDdYyyyAndNullFallsThroughToSurprise() = runBlocking {
+        val observedHeaders = mutableListOf<Pair<String?, String?>>()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                synchronized(observedHeaders) {
+                    observedHeaders += (request.getHeader("Origin") to request.getHeader("Referer"))
+                }
+                return when {
+                    path.contains("/api/analyst/AAPL/earnings-date") -> MockResponse().setBody(
+                        """{"data":{"announcement":null,"reportText":"Apple Inc. Common Stock is estimated to report earnings on 02/04/2027. The upcoming earnings date is derived from an algorithm based on a company's historical reporting dates."}}""",
+                    )
+                    path.contains("/api/analyst/NVDA/earnings-date") -> MockResponse().setBody(
+                        """{"data":{"announcement":null,"reportText":"NVIDIA Corporation upcoming earnings date has not been announced yet."}}""",
+                    )
+                    path.contains("/api/company/NVDA/earnings-surprise") -> MockResponse().setBody(
+                        """{"data":{"earningsSurpriseTable":{"rows":[{"dateReported":"11/19/2026","eps":"1.30"}]}}}""",
+                    )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        val radar = MarketRadarService(
+            nasdaqCalendarBaseUrl = baseUrl,
+            validationOptions = loopOpts,
+        )
+        // 1. Direct unit check of parseNasdaqAnalystEarningsDateJson with live `reportText`
+        val aaplBody = """{"data":{"announcement":null,"reportText":"Apple Inc. Common Stock is estimated to report earnings on 02/04/2027. The upcoming earnings date is derived from an algorithm based on a company's historical reporting dates."}}"""
+        val aaplEvent = radar.parseNasdaqAnalystEarningsDateJson("AAPL", aaplBody)
+        assertNotNull(aaplEvent)
+        assertEquals("2027-02-04", aaplEvent!!.dateIso)
+        assertEquals("Zacks 预估", aaplEvent.timeLabelZh)
+        assertEquals("Zacks 预估", aaplEvent.sourceLabel)
+        assertFalse(aaplEvent.verified)
+
+        // 2. Missing date in `reportText` must return null so `fetchTop50NextEarnings` falls through to `earnings-surprise`
+        val noDateBody = """{"data":{"announcement":null,"reportText":"NVIDIA Corporation upcoming earnings date has not been announced yet."}}"""
+        assertNull(radar.parseNasdaqAnalystEarningsDateJson("NVDA", noDateBody))
+
+        // 3. End-to-end `fetchTop50NextEarnings` for AAPL + NVDA (verifying Origin/Referer headers too)
+        val events = radar.fetchTop50NextEarnings(symbols = listOf("AAPL", "NVDA"), allowOnline = true)
+        assertEquals(2, events.size)
+        val aapl = events.first { it.symbol == "AAPL" }
+        assertEquals("2027-02-04", aapl.dateIso)
+        assertEquals("Zacks 预估", aapl.timeLabelZh)
+        assertEquals("Zacks 预估", aapl.sourceLabel)
+
+        val nvda = events.first { it.symbol == "NVDA" }
+        assertEquals("TBD", nvda.dateIso)
+        assertEquals("待公告", nvda.timeLabelZh)
+        assertEquals("待公告", nvda.sourceLabel)
+        assertTrue("Should preserve last reported date from earnings-surprise fallback", nvda.summaryZh.contains("11/19/2026"))
+
+        assertEquals(3, observedHeaders.size)
+        assertTrue(
+            "All Nasdaq API calls must send Origin + Referer headers",
+            observedHeaders.all { it.first == "https://www.nasdaq.com" && it.second == "https://www.nasdaq.com/" },
+        )
+    }
 }

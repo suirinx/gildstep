@@ -50,6 +50,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -619,7 +620,7 @@ class MarketRadarService(
         referenceDate: LocalDate = LocalDate.now(),
     ): List<MarketCalendarEvent> = withContext(Dispatchers.IO) {
         if (!allowOnline) return@withContext emptyList()
-        val sem = Semaphore(5)
+        val sem = Semaphore(10)
         val collected = mutableListOf<MarketCalendarEvent>()
         withTimeoutOrNull(14_000L) {
             coroutineScope {
@@ -650,6 +651,8 @@ class MarketRadarService(
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "application/json")
+            .header("Origin", "https://www.nasdaq.com")
+            .header("Referer", "https://www.nasdaq.com/")
             .get()
             .build()
         val primary = runCatching {
@@ -667,14 +670,35 @@ class MarketRadarService(
             .url(fallbackUrl)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "application/json")
+            .header("Origin", "https://www.nasdaq.com")
+            .header("Referer", "https://www.nasdaq.com/")
             .get()
             .build()
-        return runCatching {
+        val fallback = runCatching {
             intelClient.newCall(fbReq).execute().use { resp ->
                 if (!resp.isSuccessful) null
                 else parseNasdaqEarningsSurpriseJson(cleanSym, resp.body?.string().orEmpty())
             }
         }.getOrNull()
+        if (fallback != null) return fallback
+
+        val company = UsStockNamePolicy.resolveCanonicalUsName(cleanSym, rawName = cleanSym)
+        return MarketCalendarEvent(
+            id = "cal-top50-tbd-$cleanSym",
+            dateIso = "TBD",
+            kind = MarketCalendarEventKind.EARNINGS,
+            symbol = cleanSym,
+            titleZh = "$company ($cleanSym) 下季财报待公告",
+            titleEn = "$company ($cleanSym) Next Earnings TBD",
+            summaryZh = "公司尚未公布下一季度确切财报日期（待公告）。",
+            summaryEn = "Next earnings date not yet announced (TBD).",
+            market = "US",
+            verified = false,
+            dataQuality = DataQuality.UNAVAILABLE,
+            timeLabelZh = "待公告",
+            timeLabelEn = "TBD",
+            sourceLabel = "待公告",
+        )
     }
 
     internal fun parseNasdaqAnalystEarningsDateJson(
@@ -683,36 +707,24 @@ class MarketRadarService(
         referenceDate: LocalDate = LocalDate.now(),
     ): MarketCalendarEvent? {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-        val data = root["data"]?.jsonObject ?: return null
-        val announcement = data["announcement"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val notification = data["notification"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val combined = "$announcement $notification"
+        val data = runCatching { root["data"]?.jsonObject }.getOrNull() ?: return null
+        val reportText = runCatching { data["reportText"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
+        val announcement = runCatching { data["announcement"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
+        val notification = runCatching { data["notification"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
+        val combined = "$reportText $announcement $notification"
         val company = UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = symbol)
 
-        val parsedDate = parseNasdaqHumanDate(announcement) ?: parseNasdaqHumanDate(notification)
+        val parsedDate = parseNasdaqHumanDate(reportText)
+            ?: parseNasdaqHumanDate(announcement)
+            ?: parseNasdaqHumanDate(notification)
         val isZacksEstimated = announcement.contains("*") ||
+            reportText.contains("*") ||
             combined.contains("zacks", ignoreCase = true) ||
             combined.contains("derived from an algorithm", ignoreCase = true) ||
             combined.contains("estimated", ignoreCase = true)
 
-        if (parsedDate == null) {
-            return MarketCalendarEvent(
-                id = "cal-top50-tbd-$symbol",
-                dateIso = "TBD",
-                kind = MarketCalendarEventKind.EARNINGS,
-                symbol = symbol,
-                titleZh = "$company ($symbol) 下季财报",
-                titleEn = "$company ($symbol) Next Earnings",
-                summaryZh = "公司尚未公布下一季度确切财报日期（待公告）。",
-                summaryEn = "Next earnings date not yet announced (TBD).",
-                market = "US",
-                verified = false,
-                dataQuality = DataQuality.UNAVAILABLE,
-                timeLabelZh = "待公告",
-                timeLabelEn = "TBD",
-                sourceLabel = "待公告",
-            )
-        }
+        // Return null when no date was found so caller cleanly falls through to `/earnings-surprise`
+        if (parsedDate == null) return null
 
         val dateIso = parsedDate.toString()
         val (badgeZh, badgeEn, isOfficial) = if (isZacksEstimated) {
@@ -750,11 +762,12 @@ class MarketRadarService(
 
     internal fun parseNasdaqEarningsSurpriseJson(symbol: String, body: String): MarketCalendarEvent? {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
-        val rows = root["data"]?.jsonObject?.get("earningsSurpriseTable")?.jsonObject?.get("rows")?.jsonArray
-            ?: return null
+        val rows = runCatching {
+            root["data"]?.jsonObject?.get("earningsSurpriseTable")?.jsonObject?.get("rows")?.jsonArray
+        }.getOrNull() ?: return null
         val latest = rows.firstOrNull()?.let { runCatching { it.jsonObject }.getOrNull() } ?: return null
-        val reported = latest["dateReported"]?.jsonPrimitive?.content?.trim().orEmpty()
-        val eps = latest["eps"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val reported = runCatching { latest["dateReported"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
+        val eps = runCatching { latest["eps"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
         val company = UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = symbol)
         return MarketCalendarEvent(
             id = "cal-top50-tbd-$symbol",
@@ -804,6 +817,8 @@ class MarketRadarService(
             .url(url)
             .header("User-Agent", BROWSER_USER_AGENT)
             .header("Accept", "application/json")
+            .header("Origin", "https://www.nasdaq.com")
+            .header("Referer", "https://www.nasdaq.com/")
             .get()
             .build()
         return intelClient.newCall(req).execute().use { resp ->

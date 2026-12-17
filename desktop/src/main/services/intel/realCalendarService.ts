@@ -894,10 +894,11 @@ export class RealCalendarService {
     const targets = useDefaultList ? TOP_50_US_EARNINGS_SYMBOLS : options!.symbols!
     const rows: UsTop50EarningsRowDto[] = new Array(targets.length)
     let cursor = 0
-    const workerCount = Math.min(5, Math.max(1, targets.length))
+    const workerCount = Math.min(10, Math.max(1, targets.length))
 
     const nasdaqHeaders: Record<string, string> = {
       'User-Agent': NASDAQ_BROWSER_UA,
+      Origin: 'https://www.nasdaq.com',
       Referer: 'https://www.nasdaq.com/'
     }
 
@@ -922,6 +923,7 @@ export class RealCalendarService {
           const json = JSON.parse(text) as {
             data?: {
               announcement?: string | null
+              reportText?: string | null
               date?: string | null
               reportDate?: string | null
               fiscalQuarterEnding?: string | null
@@ -931,9 +933,11 @@ export class RealCalendarService {
           }
           const d = json?.data
           const announcement = String(d?.announcement ?? '')
+          const reportText = String(d?.reportText ?? '')
           const parsedCandidate =
             parseNasdaqDateToIso(d?.reportDate) ??
             parseNasdaqDateToIso(d?.date) ??
+            parseNasdaqDateToIso(reportText) ??
             parseNasdaqDateToIso(announcement)
 
           if (d?.fiscalQuarterEnding && String(d.fiscalQuarterEnding).trim()) {
@@ -947,7 +951,8 @@ export class RealCalendarService {
             nextEarningsDate = parsedCandidate
             const isEstimated =
               announcement.includes('*') ||
-              /estimated|algorithm|derived/i.test(`${announcement} ${d?.notificationText ?? ''}`)
+              reportText.includes('*') ||
+              /estimated|algorithm|derived/i.test(`${announcement} ${reportText} ${d?.notificationText ?? ''}`)
             dateStatus = isEstimated ? 'estimated' : 'confirmed'
           } else if (parsedCandidate && parsedCandidate < todayIso) {
             lastReportDate = parsedCandidate

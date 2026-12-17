@@ -45,6 +45,7 @@ import {
 import {
   CURATED_FORM4_EXECUTIVES,
   DisclosureDirectoryService,
+  doesForm4PersonMatch,
   extractFileFromZipBuffer,
   extractTradesFromElectronicPtrPdf,
   parseHouseFdIndexText
@@ -1127,5 +1128,91 @@ describe('Round 7 Wave 1 Backend Verification Suite', () => {
     expect(typeof r5Api.fetchUsSentimentCockpit).toBe('function')
     expect(typeof r5Api.fetchUsTop50Earnings).toBe('function')
     expect(typeof r5Api.fetchCongressMemberDetail).toBe('function')
+  })
+
+  // -------------------------------------------------------------------------
+  // 9. Round 7.1 Live-Audit Surgical Fixes (Nasdaq reportText, 000300.SS merge, Form 4 legal aliases)
+  // -------------------------------------------------------------------------
+  it('R7.1: parses Nasdaq reportText dates, merges 000300.SS Yahoo price+52wHigh w/ Tencent changeBps, and matches SEC Form 4 legal names', async () => {
+    // 1. Live Nasdaq `data.reportText` prose parsing ("... on 02/04/2027. ... derived from an algorithm...")
+    let observedOrigin = ''
+    const calSvc = new RealCalendarService({
+      nowProvider: () => new Date('2026-12-17T12:00:00Z'),
+      fetchFn: async (url: string, init?: RequestInit) => {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>
+        observedOrigin = hdrs.Origin ?? hdrs.origin ?? ''
+        if (url.includes('/analyst/AAPL/earnings-date')) {
+          return jsonResponse({
+            data: {
+              reportText:
+                'Apple Inc. Common Stock is estimated to report earnings on 02/04/2027. The upcoming earnings date is derived from an algorithm based on a company\'s historical reporting dates.'
+            }
+          })
+        }
+        return new Response('not found', { status: 404 })
+      }
+    })
+    const top50 = await calSvc.fetchUsTop50NextEarnings({
+      symbols: [{ symbol: 'AAPL', name: 'Apple Inc.', marketCapRank: 1 }]
+    })
+    expect(observedOrigin).toBe('https://www.nasdaq.com')
+    expect(top50.rows[0]).toMatchObject({
+      symbol: 'AAPL',
+      nextEarningsDate: '2027-02-04',
+      dateStatus: 'estimated'
+    })
+
+    // 2. 000300.SS Yahoo returns price + 52wHigh with missing previousClose -> Tencent merges changeBps while preserving Yahoo 52wHigh!
+    const feedSvc = new Round5MarketFeedService({
+      getMarketDataSourcePreference: () => 'auto',
+      quoteFetchFn: async (url: string) => {
+        if (url.includes('query1.finance.yahoo.com') && url.includes('000300.SS')) {
+          return jsonResponse({
+            chart: {
+              result: [
+                {
+                  meta: {
+                    currency: 'CNY',
+                    regularMarketPrice: 3992.54,
+                    fiftyTwoWeekHigh: 4250.0,
+                    regularMarketTime: 1797494400
+                  },
+                  timestamp: [1797494400],
+                  indicators: { quote: [{ close: [3992.54] }] }
+                }
+              ]
+            }
+          })
+        }
+        if (url.includes('qt.gtimg.cn')) {
+          const cols = Array.from({ length: 52 }, () => '')
+          cols[3] = '3992.54'
+          cols[4] = '3960.00'
+          cols[32] = '0.82'
+          return textResponse(`v_sh000300="${cols.join('~')}";`)
+        }
+        return new Response('down', { status: 503 })
+      },
+      nowProvider: () => new Date('2026-12-17T08:00:00Z')
+    })
+
+    const idxBundle = await feedSvc.fetchCategorizedIndices()
+    const csi300 = idxBundle.categories.global.find((r) => r.symbol === '000300.SS')!
+    expect(csi300.price).toBe(3992.54)
+    expect(csi300.previousClose).toBe(3960.0)
+    expect(csi300.changeBps).toBe(82)
+    expect(csi300.fiftyTwoWeekHigh).toBe(4250.0)
+    expect(csi300.drawdownFrom52wPeakBps).not.toBeNull()
+    expect(idxBundle.snapshotsBySymbol['000300.SS']?.changeBps).toBe(82)
+
+    // 3. SEC Form 4 legal name matching (`HUANG JEN HSUN` <-> `Jensen Huang`, `COOK TIMOTHY D` <-> `Timothy D. Cook`, etc.)
+    expect(doesForm4PersonMatch('HUANG JEN HSUN', 'Jensen Huang')).toBe(true)
+    expect(doesForm4PersonMatch('HUANG JEN-HSUN', 'Jensen Huang')).toBe(true)
+    expect(doesForm4PersonMatch('COOK TIMOTHY D', 'Timothy D. Cook')).toBe(true)
+    expect(doesForm4PersonMatch('Nadella Satya', 'Satya Nadella')).toBe(true)
+    expect(doesForm4PersonMatch('Zuckerberg Mark', 'Mark Zuckerberg')).toBe(true)
+    expect(doesForm4PersonMatch('Musk Elon', 'Elon Musk')).toBe(true)
+    expect(doesForm4PersonMatch('DIMON JAMES', 'Jamie Dimon')).toBe(true)
+    expect(doesForm4PersonMatch('Random Director', 'Jensen Huang')).toBe(false)
   })
 })

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Calendar, Download, ExternalLink, Filter, RefreshCw, Sparkles } from 'lucide-react'
 import type {
@@ -210,6 +210,15 @@ function kindTone(kind: MarketCalendarEventKind): BadgeTone {
   }
 }
 
+export function shouldAutoLoadTop50Earnings(params: {
+  categoryFilter: CalendarCategoryFilter
+  attempted: boolean
+  hasData: boolean
+  loading: boolean
+}): boolean {
+  return params.categoryFilter === 'top50' && !params.attempted && !params.hasData && !params.loading
+}
+
 export function MarketCalendarRelatedPanel({
   events,
   directSymbols,
@@ -232,6 +241,8 @@ export function MarketCalendarRelatedPanel({
   const [showAllEarnings, setShowAllEarnings] = useState(false)
   const [top50Data, setTop50Data] = useState<UsTop50EarningsResponseDto | null>(initialTop50Earnings)
   const [top50Loading, setTop50Loading] = useState(false)
+  const [top50Error, setTop50Error] = useState<string | null>(null)
+  const top50AttemptedRef = useRef<boolean>(Boolean(initialTop50Earnings))
   const [agentBrief, setAgentBrief] = useState<AgentGenerateTop50EarningsBriefResult | null>(null)
   const [briefLoading, setBriefLoading] = useState(false)
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
@@ -241,23 +252,42 @@ export function MarketCalendarRelatedPanel({
   )
 
   const loadTop50 = useCallback(async (forceRefresh = false) => {
+    top50AttemptedRef.current = true
+    setTop50Error(null)
     const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
-    if (!r5?.fetchUsTop50Earnings) return
+    if (!r5?.fetchUsTop50Earnings) {
+      setTop50Error('BRIDGE_UNAVAILABLE')
+      return
+    }
     setTop50Loading(true)
     try {
       const res = await r5.fetchUsTop50Earnings({ forceRefresh })
       if (res && res.ok && res.data) {
         setTop50Data(res.data)
+      } else {
+        setTop50Error(res && !res.ok ? res.message : 'FETCH_FAILED')
       }
     } catch {
-      // keep existing state
+      setTop50Error('FETCH_FAILED')
     } finally {
       setTop50Loading(false)
     }
   }, [])
 
+  const handleRetryTop50 = useCallback(() => {
+    top50AttemptedRef.current = false
+    void loadTop50(true)
+  }, [loadTop50])
+
   useEffect(() => {
-    if (categoryFilter === 'top50' && !top50Data && !top50Loading) {
+    if (
+      shouldAutoLoadTop50Earnings({
+        categoryFilter,
+        attempted: top50AttemptedRef.current,
+        hasData: Boolean(top50Data),
+        loading: top50Loading
+      })
+    ) {
       void loadTop50(false)
     }
   }, [categoryFilter, loadTop50, top50Data, top50Loading])
@@ -670,7 +700,7 @@ export function MarketCalendarRelatedPanel({
                 type="button"
                 data-testid="calendar-top50-refresh-btn"
                 disabled={top50Loading}
-                onClick={() => void loadTop50(true)}
+                onClick={handleRetryTop50}
                 className="fv-icon-btn !h-7 !w-7"
               >
                 <RefreshCw size={12} className={top50Loading ? 'animate-spin' : ''} />
@@ -782,8 +812,32 @@ export function MarketCalendarRelatedPanel({
               </table>
             </div>
           ) : (
-            <div className="rounded-[8px] border border-dashed px-4 py-6 text-center text-[12px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
-              {t('v1:wavec.calendar.emptyAll')}
+            <div
+              data-testid="calendar-top50-unavailable"
+              className="flex flex-col items-center gap-2 rounded-[8px] border px-4 py-6 text-center"
+              style={{
+                backgroundColor: 'var(--status-warn-soft)',
+                borderColor: 'var(--status-warn-border)'
+              }}
+            >
+              <AlertTriangle size={18} strokeWidth={1.85} style={{ color: 'var(--status-warn)' }} />
+              <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:truthP0.calendarUnavailableTitle')}
+              </div>
+              <p className="m-0 max-w-[520px] text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                {t('v1:truthP0.calendarUnavailableHint')}
+                {top50Error ? ` (${top50Error})` : ''}
+              </p>
+              <button
+                type="button"
+                data-testid="calendar-top50-retry-btn"
+                disabled={top50Loading}
+                onClick={handleRetryTop50}
+                className="fv-btn !h-7 px-3 text-[12px]"
+              >
+                <RefreshCw size={12.5} strokeWidth={1.85} />
+                <span>{t('v1:truthP0.calendarRetryBtn')}</span>
+              </button>
             </div>
           )}
         </div>

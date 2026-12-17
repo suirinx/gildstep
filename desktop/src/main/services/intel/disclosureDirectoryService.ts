@@ -685,21 +685,87 @@ function normalizePersonTokens(name: string): string[] {
     .filter((tok) => tok.length >= 2)
 }
 
+/**
+ * Canonical SEC Form 4 legal-name alias groups so display names (e.g. `Jensen Huang`, `Jamie Dimon`,
+ * `Tim Cook`, `Andy Jassy`, `Doug McMillon`) reliably match official SEC `rptOwnerName` strings
+ * (`HUANG JEN HSUN`, `DIMON JAMES`, `COOK TIMOTHY D`, `JASSY ANDREW R`, `MCMILLON C DOUGLAS`).
+ */
+const FORM4_LEGAL_NAME_ALIAS_GROUPS: ReadonlyArray<readonly string[]> = [
+  ['jensen huang', 'huang jen hsun', 'jen hsun huang', 'huang jensen'],
+  ['timothy d cook', 'tim cook', 'cook timothy d', 'cook timothy', 'cook tim'],
+  ['satya nadella', 'nadella satya'],
+  ['mark zuckerberg', 'zuckerberg mark'],
+  ['elon musk', 'musk elon', 'musk elon reeve'],
+  ['andrew r jassy', 'andy jassy', 'jassy andrew r', 'jassy andrew', 'jassy andy'],
+  ['jeffrey p bezos', 'jeff bezos', 'bezos jeffrey p', 'bezos jeffrey'],
+  ['sundar pichai', 'pichai sundar'],
+  ['james dimon', 'jamie dimon', 'dimon james', 'dimon jamie'],
+  ['hock e tan', 'hock tan', 'tan hock e', 'tan hock'],
+  ['lisa t su', 'lisa su', 'su lisa t', 'su lisa'],
+  ['marc benioff', 'benioff marc', 'benioff marc r'],
+  ['safra a catz', 'safra catz', 'catz safra a', 'catz safra'],
+  ['brian t moynihan', 'brian moynihan', 'moynihan brian t', 'moynihan brian'],
+  ['david a ricks', 'david ricks', 'ricks david a', 'ricks david'],
+  ['alexander c karp', 'alex karp', 'karp alexander c', 'karp alexander', 'karp alex'],
+  ['shantanu narayen', 'narayen shantanu'],
+  ['theodore a sarandos', 'ted sarandos', 'sarandos theodore a', 'sarandos theodore', 'sarandos ted'],
+  ['c douglas mcmillon', 'doug mcmillon', 'douglas mcmillon', 'mcmillon c douglas', 'mcmillon douglas'],
+  ['darren w woods', 'darren woods', 'woods darren w', 'woods darren']
+]
+
+function normalizeAliasKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
 export function doesForm4PersonMatch(candidateName: string, queryName: string): boolean {
-  const cNorm = candidateName.trim().toLowerCase()
-  const qNorm = queryName.trim().toLowerCase()
+  const cNorm = normalizeAliasKey(candidateName)
+  const qNorm = normalizeAliasKey(queryName)
   if (!cNorm || !qNorm) return false
   if (cNorm.includes(qNorm) || qNorm.includes(cNorm)) return true
+
+  // 1. Check canonical SEC legal-name alias groups (bidirectional)
+  for (const group of FORM4_LEGAL_NAME_ALIAS_GROUPS) {
+    const qInGroup = group.some((alias) => qNorm === alias || qNorm.includes(alias) || alias.includes(qNorm))
+    if (qInGroup) {
+      const cInGroup = group.some((alias) => cNorm === alias || cNorm.includes(alias) || alias.includes(cNorm))
+      if (cInGroup) return true
+    }
+  }
+
+  // 2. Order-insensitive token-set matching (`FIRST LAST` <-> `LAST FIRST MIDDLE`)
   const qTokens = normalizePersonTokens(qNorm)
   const cTokens = normalizePersonTokens(cNorm)
   if (qTokens.length === 0 || cTokens.length === 0) return false
-  // Last token of query ("Tim Cook" -> "cook") must appear in candidate ("Cook Timothy D")
-  const qLast = qTokens[qTokens.length - 1]
   const cSet = new Set(cTokens)
-  if (!cSet.has(qLast)) return false
-  if (qTokens.length === 1) return true
-  const qFirst = qTokens[0]
-  return cTokens.some((ct) => ct.startsWith(qFirst.slice(0, 3)) || qFirst.startsWith(ct.slice(0, 3)))
+  const qSet = new Set(qTokens)
+
+  // Every query token matches a candidate token (either exact or 3-char prefix)
+  const allQueryTokensMatch = qTokens.every((qt) =>
+    cTokens.some((ct) => ct === qt || (qt.length >= 3 && ct.startsWith(qt.slice(0, 3))) || (ct.length >= 3 && qt.startsWith(ct.slice(0, 3))))
+  )
+  if (allQueryTokensMatch) return true
+
+  // Last-name anchor match in either first or last token position + given-name prefix
+  const qLast = qTokens[qTokens.length - 1]
+  if (cSet.has(qLast)) {
+    if (qTokens.length === 1) return true
+    const qFirst = qTokens[0]
+    if (cTokens.some((ct) => ct.startsWith(qFirst.slice(0, 3)) || qFirst.startsWith(ct.slice(0, 3)))) {
+      return true
+    }
+  }
+  const cLast = cTokens[0]
+  if (qSet.has(cLast) && cTokens.length >= 2) {
+    const cFirst = cTokens[1]
+    if (qTokens.some((qt) => qt.startsWith(cFirst.slice(0, 3)) || cFirst.startsWith(qt.slice(0, 3)))) {
+      return true
+    }
+  }
+  return false
 }
 
 export function groupForm4TradesByPerson(

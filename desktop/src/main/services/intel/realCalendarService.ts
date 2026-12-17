@@ -549,12 +549,16 @@ export class RealCalendarService {
     url: string,
     accept: string,
     signal?: AbortSignal,
-    extraHeaders?: Record<string, string>
+    extraHeaders?: Record<string, string>,
+    timeoutOverrideMs?: number
   ): Promise<string> {
     const controller = new AbortController()
     const onAbort = (): void => controller.abort()
     signal?.addEventListener('abort', onAbort, { once: true })
-    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    const effectiveTimeout = timeoutOverrideMs
+      ? Math.max(500, Math.min(this.timeoutMs, timeoutOverrideMs))
+      : this.timeoutMs
+    const timer = setTimeout(() => controller.abort(), effectiveTimeout)
     try {
       const res = await this.scopedFetch(url, {
         method: 'GET',
@@ -894,7 +898,11 @@ export class RealCalendarService {
     const targets = useDefaultList ? TOP_50_US_EARNINGS_SYMBOLS : options!.symbols!
     const rows: UsTop50EarningsRowDto[] = new Array(targets.length)
     let cursor = 0
-    const workerCount = Math.min(10, Math.max(1, targets.length))
+    const workerCount = Math.min(8, Math.max(1, targets.length))
+    const batchStartMs = Date.now()
+    const PRIMARY_TIMEOUT_MS = 10_000
+    const SURPRISE_TIMEOUT_MS = 3_000
+    const SURPRISE_BUDGET_MS = 12_000
 
     const nasdaqHeaders: Record<string, string> = {
       'User-Agent': NASDAQ_BROWSER_UA,
@@ -917,9 +925,16 @@ export class RealCalendarService {
         let lastReportDate: string | null = null
         let fiscalQuarter: string | null = null
         let epsForecast: string | null = null
+        let primaryTimedOut = false
 
         try {
-          const text = await this.fetchText(earningsDateUrl, 'application/json', options?.signal, nasdaqHeaders)
+          const text = await this.fetchText(
+            earningsDateUrl,
+            'application/json',
+            options?.signal,
+            nasdaqHeaders,
+            PRIMARY_TIMEOUT_MS
+          )
           const json = JSON.parse(text) as {
             data?: {
               announcement?: string | null
@@ -957,14 +972,23 @@ export class RealCalendarService {
           } else if (parsedCandidate && parsedCandidate < todayIso) {
             lastReportDate = parsedCandidate
           }
-        } catch {
-          // Proceed to earnings-surprise fallback cleanly
+        } catch (err) {
+          if (err instanceof Error && err.name === 'AbortError') {
+            primaryTimedOut = true
+          }
+          // Proceed to earnings-surprise fallback cleanly when primary did not time out
         }
 
-        // If upcoming date is missing (or to enrich lastReportDate for pending announcements), query earnings-surprise
-        if (nextEarningsDate === null) {
+        // If upcoming date is missing and batch still within fast budget, query earnings-surprise for lastReportDate
+        if (nextEarningsDate === null && !primaryTimedOut && Date.now() - batchStartMs < SURPRISE_BUDGET_MS) {
           try {
-            const text = await this.fetchText(surpriseUrl, 'application/json', options?.signal, nasdaqHeaders)
+            const text = await this.fetchText(
+              surpriseUrl,
+              'application/json',
+              options?.signal,
+              nasdaqHeaders,
+              SURPRISE_TIMEOUT_MS
+            )
             const json = JSON.parse(text) as {
               data?: {
                 earningsSurpriseTable?: {

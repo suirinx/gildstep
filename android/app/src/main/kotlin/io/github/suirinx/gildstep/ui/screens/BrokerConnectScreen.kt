@@ -131,31 +131,47 @@ fun BrokerConnectScreen(
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
     var schwabClientId by rememberSaveable { mutableStateOf("") }
-    var schwabClientSecret by rememberSaveable { mutableStateOf("") }
-    var schwabCallbackText by rememberSaveable { mutableStateOf("") }
-    var ibkrFlexToken by rememberSaveable { mutableStateOf("") }
+    // P1-7: Keep ALL secrets strictly in-memory (`remember`, never `rememberSaveable`) and wipe on dispose
+    var schwabClientSecret by remember { mutableStateOf("") }
+    var schwabCallbackText by remember { mutableStateOf("") }
+    var ibkrFlexToken by remember { mutableStateOf("") }
     var ibkrQueryId by rememberSaveable { mutableStateOf("") }
     var symbolInput by rememberSaveable { mutableStateOf(state.quoteQuerySymbol) }
 
-    // IBKR Live Dual-Mode Config inputs
+    // IBKR Live Dual-Mode Config inputs with `isConfigDirty` guard so async load never clobbers edits
+    var isConfigDirty by remember { mutableStateOf(false) }
     var ibkrLiveMode by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.mode) }
     var ibkrGatewayUrl by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.gatewayBaseUrl) }
     var ibkrAllowSelfSigned by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.allowSelfSignedLanCert) }
+    var ibkrPinnedCertSha256 by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.pinnedCertSha256) }
     var ibkrOAuthClientId by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.oauthClientId) }
     var ibkrOAuthKeyId by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.oauthKeyId) }
-    var ibkrOAuthPrivateKeyPem by rememberSaveable { mutableStateOf("") }
+    var ibkrOAuthPrivateKeyPem by remember { mutableStateOf("") }
     var ibkrLiveAccountIdInput by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.accountId) }
 
-    LaunchedEffect(state.ibkrLiveConfig) {
-        if (ibkrGatewayUrl.isBlank()) ibkrGatewayUrl = state.ibkrLiveConfig.gatewayBaseUrl
-        if (ibkrOAuthClientId.isBlank() && state.ibkrLiveConfig.oauthClientId.isNotBlank()) {
+    LaunchedEffect(state.ibkrLiveConfigLoaded, state.ibkrLiveConfig) {
+        if (state.ibkrLiveConfigLoaded && !isConfigDirty) {
+            ibkrLiveMode = state.ibkrLiveConfig.mode
+            ibkrGatewayUrl = state.ibkrLiveConfig.gatewayBaseUrl
+            ibkrAllowSelfSigned = state.ibkrLiveConfig.allowSelfSignedLanCert
+            ibkrPinnedCertSha256 = state.ibkrLiveConfig.pinnedCertSha256
             ibkrOAuthClientId = state.ibkrLiveConfig.oauthClientId
-        }
-        if (ibkrOAuthKeyId.isBlank() && state.ibkrLiveConfig.oauthKeyId.isNotBlank()) {
             ibkrOAuthKeyId = state.ibkrLiveConfig.oauthKeyId
-        }
-        if (ibkrLiveAccountIdInput.isBlank() && state.ibkrLiveConfig.accountId.isNotBlank()) {
             ibkrLiveAccountIdInput = state.ibkrLiveConfig.accountId
+        }
+    }
+    LaunchedEffect(state.probedGatewayCertSha256) {
+        state.probedGatewayCertSha256?.takeIf { it.isNotBlank() }?.let { sha ->
+            ibkrPinnedCertSha256 = sha
+            isConfigDirty = true
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            schwabClientSecret = ""
+            schwabCallbackText = ""
+            ibkrFlexToken = ""
+            ibkrOAuthPrivateKeyPem = ""
         }
     }
 
@@ -556,7 +572,7 @@ fun BrokerConnectScreen(
                             SegmentedPillBar(
                                 items = IbkrLiveConnectionMode.entries,
                                 selectedItem = ibkrLiveMode,
-                                onSelect = { ibkrLiveMode = it },
+                                onSelect = { ibkrLiveMode = it; isConfigDirty = true },
                                 labelProvider = { mode ->
                                     when (mode) {
                                         IbkrLiveConnectionMode.OAUTH2_DIRECT -> if (isZh) "OAuth 2.0 独立直连" else "OAuth 2.0 Direct"
@@ -585,9 +601,27 @@ fun BrokerConnectScreen(
                             Spacer(modifier = Modifier.height(10.dp))
 
                             if (ibkrLiveMode == IbkrLiveConnectionMode.OAUTH2_DIRECT) {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = colors.statusWarnSoft,
+                                    border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.5f)),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        text = if (isZh) {
+                                            "提示：IBKR OAuth 2.0 直连实盘下单仅面向已通过机构 SSO 认证的账号；个人零售用户请优先使用「Client Portal Gateway（证书指纹锁定）」或嘉信理财 / Flex 对账 / IBKR Mobile。"
+                                        } else {
+                                            "Note: IBKR OAuth 2.0 Direct live order placement requires institutional SSO verification. Retail accounts should use Client Portal Gateway (pinned SHA-256), Schwab Direct, Flex, or IBKR Mobile."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.statusWarn,
+                                        modifier = Modifier.padding(10.dp),
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
                                 OutlinedTextField(
                                     value = ibkrOAuthClientId,
-                                    onValueChange = { ibkrOAuthClientId = it },
+                                    onValueChange = { ibkrOAuthClientId = it; isConfigDirty = true },
                                     label = { Text(if (isZh) "OAuth 2.0 Client ID" else "OAuth 2.0 Client ID") },
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
@@ -596,7 +630,7 @@ fun BrokerConnectScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 OutlinedTextField(
                                     value = ibkrOAuthKeyId,
-                                    onValueChange = { ibkrOAuthKeyId = it },
+                                    onValueChange = { ibkrOAuthKeyId = it; isConfigDirty = true },
                                     label = { Text(if (isZh) "密钥编号 (Key ID / kid)" else "Key ID (kid)") },
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
@@ -605,7 +639,7 @@ fun BrokerConnectScreen(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 OutlinedTextField(
                                     value = ibkrOAuthPrivateKeyPem,
-                                    onValueChange = { ibkrOAuthPrivateKeyPem = it },
+                                    onValueChange = { ibkrOAuthPrivateKeyPem = it; isConfigDirty = true },
                                     label = { Text(if (isZh) "RSA PKCS#8 私钥 PEM（硬件加密保存）" else "RSA PKCS#8 Private Key PEM (Encrypted)") },
                                     visualTransformation = PasswordVisualTransformation(),
                                     minLines = 2,
@@ -616,7 +650,7 @@ fun BrokerConnectScreen(
                             } else {
                                 OutlinedTextField(
                                     value = ibkrGatewayUrl,
-                                    onValueChange = { ibkrGatewayUrl = it },
+                                    onValueChange = { ibkrGatewayUrl = it; isConfigDirty = true },
                                     label = { Text(if (isZh) "Gateway HTTPS 地址（如 https://192.168.1.10:5000）" else "Gateway HTTPS URL") },
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
@@ -632,28 +666,50 @@ fun BrokerConnectScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = if (isZh) "信任局域网/Tailscale Gateway 自签名证书" else "Trust Self-Signed LAN/Tailscale Gateway Cert",
+                                            text = if (isZh) "启用局域网/Tailscale 自签名 TLS 证书指纹锁定" else "Pin Self-Signed LAN/Tailscale TLS Fingerprint",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.inkPrimary,
                                         )
                                         Text(
-                                            text = if (isZh) "仅对该内网主机生效，绝不放行公网" else "Scoped strictly to the validated private host",
+                                            text = if (isZh) "严格校验 64 位 SHA-256 指纹 + 主机名，绝不信任任意证书" else "Verifies exact 64-hex SHA-256 leaf fingerprint + hostname",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.inkMuted,
                                         )
                                     }
                                     Switch(
                                         checked = ibkrAllowSelfSigned,
-                                        onCheckedChange = { ibkrAllowSelfSigned = it },
+                                        onCheckedChange = { ibkrAllowSelfSigned = it; isConfigDirty = true },
                                     )
+                                }
+                                if (ibkrAllowSelfSigned) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedTextField(
+                                        value = ibkrPinnedCertSha256,
+                                        onValueChange = { ibkrPinnedCertSha256 = it.trim(); isConfigDirty = true },
+                                        label = { Text(if (isZh) "网关 TLS 证书 SHA-256 指纹（64 位十六进制）" else "Pinned Gateway SHA-256 Fingerprint (64 hex)") },
+                                        singleLine = true,
+                                        colors = gildstepFieldColors(),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    OutlinedButton(
+                                        onClick = { viewModel.probeIbkrGatewayCertSha256(ibkrGatewayUrl) },
+                                        enabled = !state.isBusy && ibkrGatewayUrl.isNotBlank(),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.accentBorder),
+                                    ) {
+                                        Text(if (isZh) "探测并填充当前网关 SHA-256 指纹" else "Probe Gateway SHA-256 Fingerprint", color = colors.accent)
+                                    }
                                 }
                             }
 
                             Spacer(modifier = Modifier.height(8.dp))
                             OutlinedTextField(
                                 value = ibkrLiveAccountIdInput,
-                                onValueChange = { ibkrLiveAccountIdInput = it.uppercase(Locale.US) },
+                                onValueChange = { ibkrLiveAccountIdInput = it.uppercase(Locale.US); isConfigDirty = true },
                                 label = { Text(if (isZh) "IBKR 账户编号（可选，如 U1234567）" else "IBKR Account ID (Optional)") },
+                                visualTransformation = sensitiveTransformation,
                                 singleLine = true,
                                 colors = gildstepFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
@@ -670,6 +726,7 @@ fun BrokerConnectScreen(
                                                 mode = ibkrLiveMode,
                                                 gatewayBaseUrl = ibkrGatewayUrl.trim(),
                                                 allowSelfSignedLanCert = ibkrAllowSelfSigned,
+                                                pinnedCertSha256 = ibkrPinnedCertSha256.trim(),
                                                 oauthClientId = ibkrOAuthClientId.trim(),
                                                 oauthKeyId = ibkrOAuthKeyId.trim(),
                                                 accountId = ibkrLiveAccountIdInput.trim(),
@@ -677,6 +734,7 @@ fun BrokerConnectScreen(
                                             privateKeyPem = ibkrOAuthPrivateKeyPem.takeIf { it.isNotBlank() },
                                         )
                                         ibkrOAuthPrivateKeyPem = ""
+                                        isConfigDirty = false
                                     },
                                     enabled = !state.isBusy,
                                     modifier = Modifier
@@ -896,8 +954,16 @@ fun BrokerConnectScreen(
                             BrokerProviderId.SCHWAB
                         }
                         val availableAccounts: List<Pair<String, String>> = when (activeProvider) {
-                            BrokerProviderId.SCHWAB -> state.schwabAccounts.map { it.accountHash to "${it.accountName} (${it.accountId})" }
-                            BrokerProviderId.IBKR_LIVE -> state.ibkrLiveAccounts.map { it.accountId to "${it.accountName} (${it.accountId})" }
+                            BrokerProviderId.SCHWAB -> state.schwabAccounts
+                                .filter { it.accountHash.isNotBlank() }
+                                .map {
+                                    val acctLabel = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else it.accountId
+                                    it.accountHash to "${it.accountName} ($acctLabel)"
+                                }
+                            BrokerProviderId.IBKR_LIVE -> state.ibkrLiveAccounts.map {
+                                val acctLabel = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else it.accountId
+                                it.accountId to "${it.accountName} ($acctLabel)"
+                            }
                             BrokerProviderId.IBKR_FLEX -> emptyList()
                         }
 
@@ -960,6 +1026,7 @@ fun BrokerConnectScreen(
                                             },
                                         )
                                     },
+                                    visualTransformation = sensitiveTransformation,
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
                                     modifier = Modifier.fillMaxWidth(),
@@ -1140,6 +1207,17 @@ fun BrokerConnectScreen(
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.inkPrimary,
                                 )
+                                preview.resolvedConid?.let { cid ->
+                                    Text(
+                                        text = if (isZh) {
+                                            "锁定合约：conid $cid · ${preview.resolvedExchange.orEmpty()} (${preview.resolvedCurrency.orEmpty()})"
+                                        } else {
+                                            "Frozen Contract: conid $cid · ${preview.resolvedExchange.orEmpty()} (${preview.resolvedCurrency.orEmpty()})"
+                                        },
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
+                                }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = if (isZh) "预估成交额：$notionalText" else "Estimated Notional: $notionalText",
@@ -1148,25 +1226,37 @@ fun BrokerConnectScreen(
                                 )
                                 preview.commissionEstimate?.let { comm ->
                                     Text(
-                                        text = if (isZh) "预估佣金：$comm" else "Commission Estimate: $comm",
+                                        text = if (isZh) {
+                                            "预估佣金：${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else comm}"
+                                        } else {
+                                            "Commission Estimate: ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else comm}"
+                                        },
                                         style = GildstepType.tabularLabel,
                                         color = colors.inkMuted,
                                     )
                                 }
                                 if (preview.warnings.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(6.dp))
-                                    preview.warnings.forEach { warn ->
+                                    if (privacyMasked) {
                                         Text(
-                                            text = "• $warn",
+                                            text = if (isZh) "• 存在 ${preview.warnings.size} 条风控提示（请关闭隐私脱敏后查看详情）" else "• ${preview.warnings.size} warning(s) hidden in Privacy Mask mode",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.statusWarn,
                                         )
+                                    } else {
+                                        preview.warnings.forEach { warn ->
+                                            Text(
+                                                text = "• $warn",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.statusWarn,
+                                            )
+                                        }
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Button(
                                     onClick = { showSubmitConfirmDialog = true },
-                                    enabled = preview.canSubmit && !state.brokerReadOnlyLock && !state.isBusy,
+                                    enabled = preview.canSubmit && !preview.hasBlockingError && !state.brokerReadOnlyLock && !state.isBusy && !privacyMasked,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
@@ -1177,10 +1267,13 @@ fun BrokerConnectScreen(
                                     Icon(Icons.Rounded.Send, null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (state.brokerReadOnlyLock) {
-                                            if (isZh) "已锁定（请先解除顶部只读锁）" else "Locked (Unlock Read-Only First)"
-                                        } else {
-                                            if (isZh) "确认并提交委托" else "Review & Submit Live Order"
+                                        text = when {
+                                            state.brokerReadOnlyLock ->
+                                                if (isZh) "已锁定（请先解除顶部只读锁）" else "Locked (Unlock Read-Only First)"
+                                            privacyMasked ->
+                                                if (isZh) "请先关闭隐私脱敏核对委托参数" else "Disable Privacy Mask to Confirm"
+                                            else ->
+                                                if (isZh) "确认并提交委托" else "Review & Submit Live Order"
                                         },
                                     )
                                 }
@@ -1224,7 +1317,7 @@ fun BrokerConnectScreen(
 
                     // Active Working Orders across Schwab & IBKR Live
                     if (state.schwabWorkingOrders.isNotEmpty()) {
-                        val firstHash = state.schwabAccounts.firstOrNull()?.accountHash.orEmpty()
+                        val firstHash = state.schwabAccounts.firstOrNull { it.accountHash.isNotBlank() }?.accountHash.orEmpty()
                         item {
                             WorkingOrdersSectionCard(
                                 title = if (isZh) "嘉信在途委托" else "Schwab Working Orders",
@@ -1233,7 +1326,7 @@ fun BrokerConnectScreen(
                                 isZh = isZh,
                                 canCancel = !state.brokerReadOnlyLock && firstHash.isNotBlank(),
                                 onRequestCancel = { ord ->
-                                    pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, firstHash, ord)
+                                    pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, ord.accountId.ifBlank { firstHash }, ord)
                                 },
                             )
                         }
@@ -1248,7 +1341,7 @@ fun BrokerConnectScreen(
                                 isZh = isZh,
                                 canCancel = !state.brokerReadOnlyLock && ibkrAcct.isNotBlank(),
                                 onRequestCancel = { ord ->
-                                    pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ibkrAcct, ord)
+                                    pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ord.accountId.ifBlank { ibkrAcct }, ord)
                                 },
                             )
                         }
@@ -1288,8 +1381,9 @@ fun BrokerConnectScreen(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             SegmentedPillBar(
-                                items = BrokerPriceHistoryInterval.entries,
-                                selectedItem = state.selectedInterval,
+                                items = BrokerPriceHistoryInterval.entries.filter { it != BrokerPriceHistoryInterval.M1 },
+                                selectedItem = state.selectedInterval.takeIf { it != BrokerPriceHistoryInterval.M1 }
+                                    ?: BrokerPriceHistoryInterval.M5,
                                 onSelect = { interval -> viewModel.loadSchwabMarketData(symbolInput, interval) },
                                 labelProvider = { it.label },
                             )
@@ -1464,18 +1558,22 @@ fun BrokerConnectScreen(
 
     // 2. Mandatory 2-Step Live Order Submission Confirmation Dialog
     if (showSubmitConfirmDialog) {
-        val draft = state.orderDraft
+        val previewSnap = state.orderPreview
+        val draft = previewSnap?.frozenDraft ?: state.orderDraft
         val providerLabel = if (draft.provider == BrokerProviderId.SCHWAB) {
             if (isZh) "嘉信理财 Schwab" else "Charles Schwab"
         } else {
             if (isZh) "盈透证券 IBKR" else "Interactive Brokers"
         }
-        val priceDetail = when (draft.orderType) {
+        val rawPriceDetail = when (draft.orderType) {
             BrokerOrderType.MARKET -> if (isZh) "市价成交" else "Market"
             BrokerOrderType.LIMIT -> "$${draft.limitPriceDecimal.orEmpty()}"
             BrokerOrderType.STOP -> "Stop $${draft.stopPriceDecimal.orEmpty()}"
             BrokerOrderType.STOP_LIMIT -> "Stop $${draft.stopPriceDecimal.orEmpty()} / Lmt $${draft.limitPriceDecimal.orEmpty()}"
         }
+        val safeAccount = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.accountId
+        val safeQty = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.quantityDecimal
+        val safePrice = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else rawPriceDetail
         AlertDialog(
             onDismissRequest = { showSubmitConfirmDialog = false },
             containerColor = colors.card,
@@ -1484,15 +1582,25 @@ fun BrokerConnectScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(if (isZh) "券商：$providerLabel" else "Broker: $providerLabel", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
-                    Text(if (isZh) "账户：${draft.accountId}" else "Account: ${draft.accountId}", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text(if (isZh) "账户：$safeAccount" else "Account: $safeAccount", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
                     Text(if (isZh) "标的：${draft.symbol}" else "Symbol: ${draft.symbol}", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    previewSnap?.resolvedConid?.let { cid ->
+                        Text(
+                            text = if (isZh) "合约：conid $cid · ${previewSnap.resolvedExchange.orEmpty()} (${previewSnap.resolvedCurrency.orEmpty()})" else "Contract: conid $cid · ${previewSnap.resolvedExchange.orEmpty()} (${previewSnap.resolvedCurrency.orEmpty()})",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
                     Text(if (isZh) "方向：${draft.side.name}" else "Side: ${draft.side.name}", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
-                    Text(
-                        text = if (isZh) "数量：${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.quantityDecimal}" else "Qty: ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.quantityDecimal}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkPrimary,
-                    )
-                    Text(if (isZh) "类型：${draft.orderType.name} · 价格：$priceDetail · 时效：${draft.tif.name}" else "Type: ${draft.orderType.name} · Price: $priceDetail · TIF: ${draft.tif.name}", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    Text(if (isZh) "数量：$safeQty" else "Qty: $safeQty", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text(if (isZh) "类型：${draft.orderType.name} · 价格：$safePrice · 时效：${draft.tif.name}" else "Type: ${draft.orderType.name} · Price: $safePrice · TIF: ${draft.tif.name}", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    if (privacyMasked) {
+                        Text(
+                            text = if (isZh) "隐私脱敏模式已开启：请先关闭隐私脱敏核对真实数量与价格后再确认提交。" else "Privacy Mask is active: disable Privacy Mask to inspect exact quantity & price before submitting.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWarn,
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -1501,6 +1609,7 @@ fun BrokerConnectScreen(
                         showSubmitConfirmDialog = false
                         viewModel.submitLiveOrder()
                     },
+                    enabled = !privacyMasked && !state.brokerReadOnlyLock && previewSnap != null && previewSnap.canSubmit && !previewSnap.hasBlockingError,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
                     modifier = Modifier.testTag("btn_confirm_submit_live_order"),
                 ) {
@@ -1589,7 +1698,7 @@ fun BrokerConnectScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${receipt.symbol} · ${receipt.side.name} ${receipt.quantityDecimal}",
+                        text = "${receipt.symbol} · ${receipt.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.quantityDecimal}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkPrimary,
                     )
@@ -1597,6 +1706,7 @@ fun BrokerConnectScreen(
                         value = bookingFillPriceText,
                         onValueChange = { bookingFillPriceText = it },
                         label = { Text(if (isZh) "成交单价 (USD)" else "Fill Price (USD)") },
+                        visualTransformation = sensitiveTransformation,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         colors = gildstepFieldColors(),
@@ -1663,7 +1773,7 @@ private fun WorkingOrdersSectionCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     StatusPill(ord.status, colors.accent, colors.accentSoft)
-                    if (canCancel) {
+                    if (canCancel && ord.isCancellable) {
                         OutlinedButton(
                             onClick = { onRequestCancel(ord) },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -1689,8 +1799,9 @@ private fun BrokerAccountSummaryCard(
     isZh: Boolean,
 ) {
     val colors = GildstepThemeTokens.colors
+    val maskedAcctId = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else account.accountId
     SectionCard(
-        title = "${account.accountName} (${account.accountId})",
+        title = "${account.accountName} ($maskedAcctId)",
         subtitle = if (isZh) "可用现金、购买力与持仓概览" else "Cash, Buying Power & Positions",
     ) {
         Row(
@@ -1788,9 +1899,16 @@ private fun adaptBrokerHistoryToPublicSnapshot(
             volume = b.volume,
         )
     }
+    val isIntraday = hist.interval in setOf(
+        BrokerPriceHistoryInterval.M1,
+        BrokerPriceHistoryInterval.M5,
+        BrokerPriceHistoryInterval.M15,
+        BrokerPriceHistoryInterval.M30,
+    )
     val lastBar = publicBars.lastOrNull()
-    val prevBar = if (publicBars.size >= 2) publicBars[publicBars.size - 2] else null
+    val prevBar = if (!isIntraday && publicBars.size >= 2) publicBars[publicBars.size - 2] else null
     val lastPrice = quote?.lastPriceScaled ?: lastBar?.close ?: 0L
+    // P1-7: Never fabricate daily prevClose/OHLC from intraday minute bars; use official quote when intraday
     val prevClose = quote?.prevCloseScaled ?: prevBar?.close
     val changeBps = if (prevClose != null && prevClose > 0L) {
         (((lastPrice - prevClose).toDouble() / prevClose.toDouble()) * 10_000.0).toInt()
@@ -1808,10 +1926,10 @@ private fun adaptBrokerHistoryToPublicSnapshot(
         lastPriceScaled = lastPrice,
         prevCloseScaled = prevClose,
         changeBps = changeBps,
-        openScaled = lastBar?.open,
-        highScaled = lastBar?.high,
-        lowScaled = lastBar?.low,
-        volume = quote?.volume ?: lastBar?.volume,
+        openScaled = if (isIntraday) null else lastBar?.open,
+        highScaled = if (isIntraday) null else lastBar?.high,
+        lowScaled = if (isIntraday) null else lastBar?.low,
+        volume = quote?.volume ?: if (isIntraday) null else lastBar?.volume,
         week52HighScaled = quote?.week52HighScaled,
         week52LowScaled = quote?.week52LowScaled,
         bars = publicBars,
@@ -1820,9 +1938,8 @@ private fun adaptBrokerHistoryToPublicSnapshot(
 }
 
 private fun mapBrokerIntervalToPublic(interval: BrokerPriceHistoryInterval): PublicChartInterval = when (interval) {
-    BrokerPriceHistoryInterval.M1,
-    BrokerPriceHistoryInterval.M5,
-    -> PublicChartInterval.M5
+    BrokerPriceHistoryInterval.M1 -> PublicChartInterval.M5
+    BrokerPriceHistoryInterval.M5 -> PublicChartInterval.M5
     BrokerPriceHistoryInterval.M15 -> PublicChartInterval.M15
     BrokerPriceHistoryInterval.M30 -> PublicChartInterval.M30
     BrokerPriceHistoryInterval.D1 -> PublicChartInterval.D1
@@ -1863,7 +1980,19 @@ private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh:
     "ORDER_REPLACED" -> if (isZh) "实盘改单已发送至券商。" else "Order replacement submitted."
     "ORDER_CANCELLED" -> if (isZh) "撤单指令已发送至券商。" else "Cancel request sent to broker."
     "ORDER_BOOKED_TO_LEDGER" -> if (isZh) "已将该笔委托记录同步至本机账本。" else "Order recorded to local ledger."
+    "ORDER_ALREADY_BOOKED" -> if (isZh) "该笔委托编号已记入过账本，已自动跳过重复记账。" else "Order ID already booked in local ledger; duplicate skipped."
+    "ORDER_PREVIEW_EXPIRED" -> if (isZh) "预演快照已过期，请重新点击「预演订单」。" else "Order preview expired; preview again before submitting."
+    "ORDER_PREVIEW_STALE" -> if (isZh) "委托参数已变更，请重新预演后再提交。" else "Order draft changed since preview; preview again."
+    "UNVERIFIED_RECONCILE_REQUIRED" -> if (isZh) "券商未返回可验证的委托号，请先刷新在途委托核对状态。" else "Broker returned no verifiable order ID; refresh working orders to reconcile."
     "IBKR_REPLY_REQUIRED" -> if (isZh) "盈透返回风控确认提示，请在弹窗中核对。" else "IBKR returned a confirmation prompt."
+    "IBKR_ORDER_REJECTED" -> if (isZh) "盈透拒绝了该笔委托，请检查账户资金与风控限制。" else "IBKR rejected the order; check margin and risk rules."
+    "IBKR_GATEWAY_CERT_UNTRUSTED" -> if (isZh) "网关 TLS 证书指纹缺失或不匹配，已拒绝连接。请先探测并确认 64 位 SHA-256 指纹。" else "Gateway TLS certificate fingerprint missing or mismatched; probe and pin SHA-256 first."
+    "IBKR_GATEWAY_CERT_PROBED" -> if (isZh) "已读取网关 TLS 证书 SHA-256 指纹，请核对无误后点击「保存配置」。" else "Gateway TLS SHA-256 fingerprint probed; verify and save config."
+    "OAUTH2_DIRECT_UNVERIFIED" -> if (isZh) "盈透 OAuth 2.0 直连下单需机构 SSO 认证，请改用 Client Portal Gateway（指纹锁定）或嘉信理财。" else "IBKR OAuth 2.0 Direct order placement requires institutional SSO; use Client Portal Gateway or Schwab."
+    "OAUTH_STATE_MISMATCH" -> if (isZh) "OAuth 授权状态校验失败或已过期，请重新发起授权。" else "OAuth state check failed or expired; restart authorization."
+    "INVALID_ORDER_ID" -> if (isZh) "撤单编号无效（已拦截非法或全撤编号）。" else "Invalid order ID; cancel rejected."
+    "CONID_NOT_FOUND", "CONID_AMBIGUOUS" -> if (isZh) "未能唯一匹配该标的的美股合约，已中止下单以防误操作。" else "Could not uniquely resolve US equity contract on IBKR."
+    "MISSING_ACCOUNT_HASH" -> if (isZh) "未获取到已验证的账户 Hash，请先刷新账户列表。" else "Verified account hash missing; refresh accounts first."
     "SSRF_BLOCKED" -> if (isZh) "安全策略已拦截：Gateway 仅允许 localhost / 局域网 / Tailscale HTTPS 地址。" else "Blocked by SSRF policy: Gateway requires localhost, LAN, or Tailscale HTTPS."
     "INVALID_ORDER" -> if (isZh) "委托参数无效，请检查代码、数量与价格。" else "Invalid order parameters."
     "MISSING_BROKER_ACCOUNT" -> if (isZh) "请先连接并拉取券商账户，或填写交易账户编号。" else "Select or enter a broker account first."

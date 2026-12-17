@@ -46,8 +46,10 @@ const MAX_IBKR_GATEWAY_RESPONSE_BYTES = 10 * 1024 * 1024 // 10 MiB
 const DEFAULT_IBKR_GATEWAY_TIMEOUT_MS = 12_000
 const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 const SAFE_IBKR_SEGMENT_PATTERN = /^[A-Za-z0-9._-]{1,64}$/
+const STRICT_IBKR_SINGLE_ORDER_ID_PATTERN = /^[1-9][0-9]{0,19}$/
 
 export type IbkrGatewayErrorCode =
+  | 'ORDER_LIMIT_ZERO_LOCKED'
   | 'SSRF_BLOCKED'
   | 'VALIDATION_ERROR'
   | 'BROKER_NOT_CONFIGURED'
@@ -93,12 +95,24 @@ export interface IbkrClientPortalClientOptions {
   timeoutMs?: number
   transportImpl?: IbkrGatewayTransportFn
   nowProvider?: () => Date
+  /** Optional final write-gate lock check evaluated right before any mutating HTTP request. */
+  getReadOnlyLock?: () => boolean
+}
+
+export interface IbkrResolvedContract {
+  conid: string
+  symbol: string
+  secType: string
+  exchange: string | null
+  currency: CurrencyCode | null
 }
 
 export interface IbkrOrderSubmissionReceipt {
   orderId: string
   status: string
   message: string
+  replyId?: string | null
+  replyMessage?: string | null
 }
 
 /**
@@ -209,8 +223,76 @@ function mapIbkrOrderType(orderType: BrokerLiveOrderType): string {
     case 'STP':
       return 'STP'
     case 'STP_LMT':
-      return 'STP_LIMIT'
+      return 'STP LMT'
   }
+}
+
+function assertValidIbkrSingleOrderId(raw: string): string {
+  const trimmed = raw.trim()
+  if (!STRICT_IBKR_SINGLE_ORDER_ID_PATTERN.test(trimmed)) {
+    throw new IbkrClientPortalError(
+      'VALIDATION_ERROR',
+      `Invalid IBKR single-order ID "${trimmed}"; must be a positive numeric ID (cancel-all sentinel "-1" and non-numeric IDs are rejected)`
+    )
+  }
+  return trimmed
+}
+
+function buildIbkrOrderPriceFields(
+  orderType: BrokerLiveOrderType,
+  limitPrice: number | null | undefined,
+  stopPrice: number | null | undefined
+): Record<string, number> {
+  if (orderType === 'MKT') return {}
+  if (orderType === 'LMT') {
+    return typeof limitPrice === 'number' && Number.isFinite(limitPrice) && limitPrice > 0
+      ? { price: limitPrice }
+      : {}
+  }
+  if (orderType === 'STP') {
+    // IBKR Client Portal Web API expects stop trigger price in `price` for STP orders
+    return typeof stopPrice === 'number' && Number.isFinite(stopPrice) && stopPrice > 0
+      ? { price: stopPrice }
+      : {}
+  }
+  // STP_LMT ('STP LMT'): limit price in `price`, stop trigger price in `auxPrice`
+  const fields: Record<string, number> = {}
+  if (typeof limitPrice === 'number' && Number.isFinite(limitPrice) && limitPrice > 0) {
+    fields.price = limitPrice
+  }
+  if (typeof stopPrice === 'number' && Number.isFinite(stopPrice) && stopPrice > 0) {
+    fields.auxPrice = stopPrice
+  }
+  return fields
+}
+
+function extractIbkrBusinessError(data: unknown): string | null {
+  const checkRec = (rec: Record<string, unknown> | null): string | null => {
+    if (!rec) return null
+    if (typeof rec.error === 'string' && rec.error.trim().length > 0) {
+      return rec.error.trim()
+    }
+    return null
+  }
+  if (Array.isArray(data)) {
+    for (const item of data) {
+      const err = checkRec(asRecord(item))
+      if (err) return err
+    }
+    return null
+  }
+  return checkRec(asRecord(data))
+}
+
+function extractIbkrReplyMessage(rawMsg: unknown): string {
+  if (Array.isArray(rawMsg)) {
+    return rawMsg
+      .filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+      .map((m) => m.trim())
+      .join(' ')
+  }
+  if (typeof rawMsg === 'string') return rawMsg.trim()
+  return ''
 }
 
 function normalizeIbkrOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
@@ -404,8 +486,9 @@ export class IbkrClientPortalClient {
   private readonly timeoutMs: number
   private readonly transportImpl: IbkrGatewayTransportFn
   private readonly nowProvider: () => Date
+  private readonly getReadOnlyLock?: () => boolean
   private readonly activeControllers = new Set<AbortController>()
-  private readonly conidCache = new Map<string, string>()
+  private readonly contractCache = new Map<string, IbkrResolvedContract>()
 
   constructor(options?: IbkrClientPortalClientOptions) {
     const validated = validateIbkrGatewayBaseUrl(options?.baseUrl ?? DEFAULT_IBKR_GATEWAY_BASE_URL)
@@ -415,6 +498,7 @@ export class IbkrClientPortalClient {
     this.timeoutMs = options?.timeoutMs ?? DEFAULT_IBKR_GATEWAY_TIMEOUT_MS
     this.transportImpl = options?.transportImpl ?? defaultIbkrLoopbackTransport
     this.nowProvider = options?.nowProvider ?? (() => new Date())
+    this.getReadOnlyLock = options?.getReadOnlyLock
   }
 
   public configure(opts: { baseUrl?: string; allowSelfSignedLoopbackTls?: boolean }): void {
@@ -422,7 +506,7 @@ export class IbkrClientPortalClient {
       const validated = validateIbkrGatewayBaseUrl(opts.baseUrl)
       const cleanBasePath = validated.pathname.replace(/\/+$/, '')
       this.baseUrl = `${validated.protocol}//${validated.host}${cleanBasePath}`
-      this.conidCache.clear()
+      this.contractCache.clear()
     }
     if (opts.allowSelfSignedLoopbackTls !== undefined) {
       this.allowSelfSignedLoopbackTls = Boolean(opts.allowSelfSignedLoopbackTls)
@@ -446,8 +530,16 @@ export class IbkrClientPortalClient {
       method: 'GET' | 'POST' | 'DELETE'
       body?: unknown
       query?: Record<string, string>
+      isMutation?: boolean
     }
   ): Promise<{ status: number; ok: boolean; data: T; rawText: string }> {
+    if (init.isMutation && this.getReadOnlyLock?.()) {
+      throw new IbkrClientPortalError(
+        'ORDER_LIMIT_ZERO_LOCKED',
+        'Broker read-only lock (Order Limit = 0) blocked mutating IBKR Client Portal request'
+      )
+    }
+
     const validatedBase = validateIbkrGatewayBaseUrl(this.baseUrl)
     const cleanBasePath = validatedBase.pathname.replace(/\/+$/, '')
     const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`
@@ -773,14 +865,20 @@ export class IbkrClientPortalClient {
         const symbol = String(row.ticker ?? row.contractDesc ?? '').trim().toUpperCase()
         if (!symbol) continue
 
-        if (conid) {
-          this.conidCache.set(symbol, conid)
+        if (conid && (assetClassRaw === 'STK' || assetClassRaw === 'ETF')) {
+          this.contractCache.set(`${symbol}:STK`, {
+            conid,
+            symbol,
+            secType: 'STK',
+            exchange: typeof row.listingExchange === 'string' ? row.listingExchange.trim() || null : null,
+            currency
+          })
         }
 
         const mvMinor = toMinor(mktValue, currency)
-        const mvBaseMinor = convertMinorToBaseMinor(mvMinor, currency, baseCurrency, fxRatesToBase)
+        const mvBaseMinor = convertMinorToBaseMinor(mvMinor, currency, baseCurrency, fxRatesToBase) ?? 0
         const pnlMinor = toMinor(unrealizedPnl, currency)
-        const pnlBaseMinor = convertMinorToBaseMinor(pnlMinor, currency, baseCurrency, fxRatesToBase)
+        const pnlBaseMinor = convertMinorToBaseMinor(pnlMinor, currency, baseCurrency, fxRatesToBase) ?? 0
 
         if (assetClassRaw === 'OPT' || assetClassRaw === 'FOP') {
           const putCallRaw = String(row.putOrCall ?? '').toUpperCase()
@@ -836,12 +934,8 @@ export class IbkrClientPortalClient {
         })
         const costBasisMajor = Math.abs(qty) * avgCost
         const costBasisMinor = toMinor(costBasisMajor, currency)
-        const costBasisBaseMinor = convertMinorToBaseMinor(
-          costBasisMinor,
-          currency,
-          baseCurrency,
-          fxRatesToBase
-        )
+        const costBasisBaseMinor =
+          convertMinorToBaseMinor(costBasisMinor, currency, baseCurrency, fxRatesToBase) ?? 0
         const unrealizedPnlPct =
           costBasisMinor > 0 ? Math.round((pnlMinor / costBasisMinor) * 10_000) / 100 : 0
 
@@ -951,10 +1045,15 @@ export class IbkrClientPortalClient {
     return out
   }
 
-  public async resolveConid(symbol: string): Promise<string | null> {
+  public async resolveContract(
+    symbol: string,
+    assetClass: string = 'STK'
+  ): Promise<IbkrResolvedContract | null> {
     const clean = symbol.trim().toUpperCase()
+    const targetSecType = assetClass.trim().toUpperCase() || 'STK'
     if (!clean) return null
-    const cached = this.conidCache.get(clean)
+    const cacheKey = `${clean}:${targetSecType}`
+    const cached = this.contractCache.get(cacheKey)
     if (cached) return cached
 
     const res = await this.requestJson<unknown>('/v1/api/iserver/secdef/search', {
@@ -962,14 +1061,73 @@ export class IbkrClientPortalClient {
       query: { symbol: clean }
     })
     if (!res.ok || !Array.isArray(res.data)) return null
+
+    const US_EXCHANGES = new Set(['NASDAQ', 'NYSE', 'ARCA', 'AMEX', 'BATS', 'IEX', 'ISLAND', 'SMART'])
+    const matches: Array<{ contract: IbkrResolvedContract; score: number }> = []
+    const seenConids = new Set<string>()
+
     for (const item of res.data) {
       const rec = asRecord(item)
       if (!rec || rec.conid === undefined || rec.conid === null) continue
-      const conid = String(rec.conid)
-      this.conidCache.set(clean, conid)
-      return conid
+      const conid = String(rec.conid).trim()
+      if (!/^[1-9]\d*$/.test(conid) || seenConids.has(conid)) continue
+
+      const rowSymbol = String(rec.symbol ?? rec.ticker ?? '').trim().toUpperCase()
+      if (rowSymbol !== clean) continue
+
+      const directSecType = String(rec.secType ?? rec.assetClass ?? '').trim().toUpperCase()
+      const sections = Array.isArray(rec.sections) ? rec.sections : []
+      const sectionSecTypes = sections
+        .map((s) => String(asRecord(s)?.secType ?? '').trim().toUpperCase())
+        .filter(Boolean)
+      const secTypeMatches =
+        directSecType === targetSecType || sectionSecTypes.includes(targetSecType)
+      if (!secTypeMatches) continue
+
+      const exchangeRaw = String(
+        rec.listingExchange ?? rec.exchange ?? rec.description ?? ''
+      )
+        .trim()
+        .toUpperCase()
+      const exchange = exchangeRaw || null
+      const currencyRaw = typeof rec.currency === 'string' ? rec.currency.trim().toUpperCase() : ''
+      const currency = currencyRaw ? normalizeBrokerCurrency(currencyRaw) : null
+
+      let score = 0
+      if (currency === 'USD') score += 2
+      if (exchange && US_EXCHANGES.has(exchange)) score += 2
+      if (directSecType === targetSecType) score += 1
+
+      seenConids.add(conid)
+      matches.push({
+        contract: {
+          conid,
+          symbol: clean,
+          secType: targetSecType,
+          exchange,
+          currency
+        },
+        score
+      })
     }
-    return null
+
+    if (matches.length === 0) return null
+    if (matches.length > 1) {
+      matches.sort((a, b) => b.score - a.score)
+      // Ambiguous: multiple distinct contracts tie at the highest priority — fail closed!
+      if (matches[0].score === matches[1].score) {
+        return null
+      }
+    }
+
+    const resolved = matches[0].contract
+    this.contractCache.set(cacheKey, resolved)
+    return resolved
+  }
+
+  public async resolveConid(symbol: string, assetClass: string = 'STK'): Promise<string | null> {
+    const resolved = await this.resolveContract(symbol, assetClass)
+    return resolved?.conid ?? null
   }
 
   public async getLiveQuote(symbols: string[]): Promise<BrokerLiveQuote[]> {
@@ -1187,7 +1345,6 @@ export class IbkrClientPortalClient {
       const rec = asRecord(item)
       if (!rec || rec.conid === undefined || rec.conid === null) continue
       underlyingConid = String(rec.conid)
-      this.conidCache.set(symbol, underlyingConid)
       const sections = Array.isArray(rec.sections) ? rec.sections : []
       for (const secRaw of sections) {
         const sec = asRecord(secRaw)
@@ -1409,19 +1566,37 @@ export class IbkrClientPortalClient {
   ): Promise<BrokerOrderWhatIfPreview> {
     const safeAcct = assertSafePathSegment(accountId, 'accountId')
     const symbol = intent.symbol.trim().toUpperCase()
-    const conid = intent.conid ?? (await this.resolveConid(symbol))
+    const resolvedContract =
+      intent.conid
+        ? null
+        : await this.resolveContract(symbol, 'STK')
+    const conid = intent.conid ?? resolvedContract?.conid ?? null
     if (!conid) {
       throw new IbkrClientPortalError(
         'VALIDATION_ERROR',
-        `Unable to resolve IBKR contract ID (conid) for symbol "${symbol}"`
+        `Unable to resolve unambiguous IBKR STK contract ID (conid) for symbol "${symbol}"`
       )
     }
+
+    // Official IBKR Client Portal prerequisite: prime market data snapshot before What-If preview
+    try {
+      await this.requestJson<unknown>('/v1/api/iserver/marketdata/snapshot', {
+        method: 'GET',
+        query: {
+          conids: conid,
+          fields: '31'
+        }
+      })
+    } catch {
+      // Non-fatal pre-warm; proceed to what-if endpoint which will report authoritative error if unavailable
+    }
+
     const side: BrokerLiveOrderSide =
       intent.side ?? (intent.action === 'SELL' ? 'SELL' : 'BUY')
     const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
     const tif: BrokerLiveOrderTif = intent.tif ?? 'DAY'
     const quantity = intent.quantity ?? 0
-    const currency: CurrencyCode = intent.currency ?? 'USD'
+    const currency: CurrencyCode = intent.currency ?? resolvedContract?.currency ?? 'USD'
 
     const orderBody = {
       orders: [
@@ -1432,12 +1607,7 @@ export class IbkrClientPortalClient {
           side,
           tif,
           quantity,
-          ...(intent.limitPrice !== undefined && intent.limitPrice !== null
-            ? { price: intent.limitPrice }
-            : {}),
-          ...(intent.stopPrice !== undefined && intent.stopPrice !== null
-            ? { auxPrice: intent.stopPrice }
-            : {})
+          ...buildIbkrOrderPriceFields(orderType, intent.limitPrice, intent.stopPrice)
         }
       ]
     }
@@ -1456,7 +1626,22 @@ export class IbkrClientPortalClient {
       )
     }
 
-    const data = asRecord(res.data) ?? {}
+    const businessErr = extractIbkrBusinessError(res.data)
+    if (businessErr) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR What-If order preview rejected: ${businessErr}`
+      )
+    }
+
+    const data = asRecord(res.data)
+    if (!data || Object.keys(data).length === 0) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        'IBKR What-If order preview returned an empty payload'
+      )
+    }
+
     const amountRec = asRecord(data.amount) ?? {}
     const equityRec = asRecord(data.equity) ?? {}
     const initMarginRec = asRecord(data.initial) ?? {}
@@ -1472,9 +1657,6 @@ export class IbkrClientPortalClient {
     const warnings: string[] = []
     if (typeof data.warning === 'string' && data.warning.trim()) {
       warnings.push(data.warning.trim())
-    }
-    if (typeof data.error === 'string' && data.error.trim()) {
-      warnings.push(data.error.trim())
     }
 
     const estimatedPrice =
@@ -1507,6 +1689,9 @@ export class IbkrClientPortalClient {
       postTradePositionWeightPct: 0,
       weightDeltaPct: 0,
       warnings,
+      resolvedConid: conid,
+      resolvedExchange: resolvedContract?.exchange ?? null,
+      resolvedCurrency: resolvedContract?.currency ?? currency,
       previewedAt: this.nowProvider().toISOString(),
       mode: 'real',
       source: 'ibkr_whatif'
@@ -1519,11 +1704,11 @@ export class IbkrClientPortalClient {
   ): Promise<IbkrOrderSubmissionReceipt> {
     const safeAcct = assertSafePathSegment(accountId, 'accountId')
     const symbol = intent.symbol.trim().toUpperCase()
-    const conid = intent.conid ?? (await this.resolveConid(symbol))
+    const conid = intent.conid ?? (await this.resolveConid(symbol, 'STK'))
     if (!conid) {
       throw new IbkrClientPortalError(
         'VALIDATION_ERROR',
-        `Unable to resolve IBKR contract ID (conid) for symbol "${symbol}"`
+        `Unable to resolve unambiguous IBKR STK contract ID (conid) for symbol "${symbol}"`
       )
     }
     const side: BrokerLiveOrderSide =
@@ -1534,6 +1719,7 @@ export class IbkrClientPortalClient {
 
     const res = await this.requestJson<unknown>(`/v1/api/iserver/account/${safeAcct}/orders`, {
       method: 'POST',
+      isMutation: true,
       body: {
         orders: [
           {
@@ -1543,12 +1729,7 @@ export class IbkrClientPortalClient {
             side,
             tif,
             quantity,
-            ...(intent.limitPrice !== undefined && intent.limitPrice !== null
-              ? { price: intent.limitPrice }
-              : {}),
-            ...(intent.stopPrice !== undefined && intent.stopPrice !== null
-              ? { auxPrice: intent.stopPrice }
-              : {})
+            ...buildIbkrOrderPriceFields(orderType, intent.limitPrice, intent.stopPrice)
           }
         ]
       }
@@ -1560,34 +1741,105 @@ export class IbkrClientPortalClient {
       )
     }
 
+    const businessErr = extractIbkrBusinessError(res.data)
+    if (businessErr) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR placeOrder rejected: ${businessErr}`
+      )
+    }
+
     const first = Array.isArray(res.data) ? asRecord(res.data[0]) : asRecord(res.data)
-    // IBKR Client Portal may return a reply challenge `{ id: '...', message: [...] }` after order submit
-    if (first && typeof first.id === 'string' && !first.order_id && !first.orderId) {
+    if (!first) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        'IBKR placeOrder returned an empty response payload'
+      )
+    }
+
+    // NEVER auto-confirm IBKR reply challenges (`{ id, message }`)! Surface explicitly for human confirmation.
+    if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
       const replyId = assertSafePathSegment(first.id, 'replyId')
-      const confirmRes = await this.requestJson<unknown>(`/v1/api/iserver/reply/${replyId}`, {
-        method: 'POST',
-        body: { confirmed: true }
-      })
-      if (!confirmRes.ok) {
-        throw new IbkrClientPortalError(
-          'BROKER_API_ERROR',
-          `IBKR order reply confirmation failed with HTTP ${confirmRes.status}`
-        )
-      }
-      const confirmedFirst = Array.isArray(confirmRes.data)
-        ? asRecord(confirmRes.data[0])
-        : asRecord(confirmRes.data)
+      const replyMessage =
+        extractIbkrReplyMessage(first.message) ||
+        'IBKR requires explicit confirmation before accepting this order'
       return {
-        orderId: String(confirmedFirst?.order_id ?? confirmedFirst?.orderId ?? replyId),
-        status: String(confirmedFirst?.order_status ?? confirmedFirst?.status ?? 'SUBMITTED'),
-        message: 'Order submitted to IBKR Client Portal Gateway'
+        orderId: '',
+        status: 'CONFIRMATION_REQUIRED',
+        replyId,
+        replyMessage,
+        message: replyMessage
       }
     }
 
+    const rawOrderId = first.order_id ?? first.orderId
+    if (rawOrderId === undefined || rawOrderId === null || String(rawOrderId).trim().length === 0) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        'IBKR placeOrder response missing both order_id and confirmation replyId'
+      )
+    }
+
     return {
-      orderId: String(first?.order_id ?? first?.orderId ?? 'IBKR-SUBMITTED'),
-      status: String(first?.order_status ?? first?.status ?? 'SUBMITTED'),
+      orderId: String(rawOrderId).trim(),
+      status: String(first.order_status ?? first.status ?? 'SUBMITTED'),
       message: 'Order submitted to IBKR Client Portal Gateway'
+    }
+  }
+
+  public async confirmOrderReply(replyId: string): Promise<IbkrOrderSubmissionReceipt> {
+    const safeReplyId = assertSafePathSegment(replyId, 'replyId')
+    const confirmRes = await this.requestJson<unknown>(`/v1/api/iserver/reply/${safeReplyId}`, {
+      method: 'POST',
+      isMutation: true,
+      body: { confirmed: true }
+    })
+    if (!confirmRes.ok) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR order reply confirmation failed with HTTP ${confirmRes.status}`
+      )
+    }
+    const businessErr = extractIbkrBusinessError(confirmRes.data)
+    if (businessErr) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR order reply confirmation rejected: ${businessErr}`
+      )
+    }
+    const first = Array.isArray(confirmRes.data)
+      ? asRecord(confirmRes.data[0])
+      : asRecord(confirmRes.data)
+    if (!first) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        'IBKR order reply confirmation returned an empty payload'
+      )
+    }
+    if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
+      const nextReplyId = assertSafePathSegment(first.id, 'replyId')
+      const replyMessage =
+        extractIbkrReplyMessage(first.message) ||
+        'IBKR requires an additional explicit confirmation before accepting this order'
+      return {
+        orderId: '',
+        status: 'CONFIRMATION_REQUIRED',
+        replyId: nextReplyId,
+        replyMessage,
+        message: replyMessage
+      }
+    }
+    const rawOrderId = first.order_id ?? first.orderId
+    if (rawOrderId === undefined || rawOrderId === null || String(rawOrderId).trim().length === 0) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        'IBKR order reply confirmation response missing order_id'
+      )
+    }
+    return {
+      orderId: String(rawOrderId).trim(),
+      status: String(first.order_status ?? first.status ?? 'SUBMITTED'),
+      message: 'IBKR order confirmation submitted'
     }
   }
 
@@ -1597,9 +1849,9 @@ export class IbkrClientPortalClient {
     intent: BrokerOrderIntentInput
   ): Promise<IbkrOrderSubmissionReceipt> {
     const safeAcct = assertSafePathSegment(accountId, 'accountId')
-    const safeOrderId = assertSafePathSegment(orderId, 'orderId')
+    const safeOrderId = assertValidIbkrSingleOrderId(orderId)
     const symbol = intent.symbol.trim().toUpperCase()
-    const conid = intent.conid ?? (await this.resolveConid(symbol))
+    const conid = intent.conid ?? (await this.resolveConid(symbol, 'STK'))
     const side: BrokerLiveOrderSide =
       intent.side ?? (intent.action === 'SELL' ? 'SELL' : 'BUY')
     const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
@@ -1609,6 +1861,7 @@ export class IbkrClientPortalClient {
       `/v1/api/iserver/account/${safeAcct}/order/${safeOrderId}`,
       {
         method: 'POST',
+        isMutation: true,
         body: {
           acctId: safeAcct,
           ...(conid ? { conid: Number.parseInt(conid, 10) || conid } : {}),
@@ -1616,12 +1869,7 @@ export class IbkrClientPortalClient {
           side,
           tif,
           quantity: intent.quantity ?? 0,
-          ...(intent.limitPrice !== undefined && intent.limitPrice !== null
-            ? { price: intent.limitPrice }
-            : {}),
-          ...(intent.stopPrice !== undefined && intent.stopPrice !== null
-            ? { auxPrice: intent.stopPrice }
-            : {})
+          ...buildIbkrOrderPriceFields(orderType, intent.limitPrice, intent.stopPrice)
         }
       }
     )
@@ -1631,10 +1879,36 @@ export class IbkrClientPortalClient {
         `IBKR replaceOrder failed for ${safeOrderId} with HTTP ${res.status}`
       )
     }
+    const businessErr = extractIbkrBusinessError(res.data)
+    if (businessErr) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR replaceOrder rejected: ${businessErr}`
+      )
+    }
     const first = Array.isArray(res.data) ? asRecord(res.data[0]) : asRecord(res.data)
+    if (!first) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR replaceOrder returned an empty payload for ${safeOrderId}`
+      )
+    }
+    if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
+      const replyId = assertSafePathSegment(first.id, 'replyId')
+      const replyMessage =
+        extractIbkrReplyMessage(first.message) ||
+        'IBKR requires explicit confirmation before replacing this order'
+      return {
+        orderId: '',
+        status: 'CONFIRMATION_REQUIRED',
+        replyId,
+        replyMessage,
+        message: replyMessage
+      }
+    }
     return {
-      orderId: String(first?.order_id ?? first?.orderId ?? safeOrderId),
-      status: String(first?.order_status ?? first?.status ?? 'REPLACED'),
+      orderId: String(first.order_id ?? first.orderId ?? safeOrderId),
+      status: String(first.order_status ?? first.status ?? 'REPLACED'),
       message: `Order ${safeOrderId} replacement submitted to IBKR Client Portal Gateway`
     }
   }
@@ -1644,15 +1918,22 @@ export class IbkrClientPortalClient {
     orderId: string
   ): Promise<IbkrOrderSubmissionReceipt> {
     const safeAcct = assertSafePathSegment(accountId, 'accountId')
-    const safeOrderId = assertSafePathSegment(orderId, 'orderId')
+    const safeOrderId = assertValidIbkrSingleOrderId(orderId)
     const res = await this.requestJson<Record<string, unknown>>(
       `/v1/api/iserver/account/${safeAcct}/order/${safeOrderId}`,
-      { method: 'DELETE' }
+      { method: 'DELETE', isMutation: true }
     )
     if (!res.ok) {
       throw new IbkrClientPortalError(
         'BROKER_API_ERROR',
         `IBKR cancelOrder failed for ${safeOrderId} with HTTP ${res.status}`
+      )
+    }
+    const businessErr = extractIbkrBusinessError(res.data)
+    if (businessErr) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR cancelOrder rejected: ${businessErr}`
       )
     }
     const rec = asRecord(res.data)

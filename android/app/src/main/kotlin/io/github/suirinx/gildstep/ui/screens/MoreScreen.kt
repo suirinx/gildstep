@@ -180,8 +180,8 @@ fun MoreScreen(
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
                     icon = Icons.Rounded.AccountBalance,
-                    title = if (isZh) "账户与券商只读直连" else "Accounts & Read-Only Brokers",
-                    subtitle = if (isZh) "只读对账，绝不持有交易下单权限" else "Read-only reconciliation; never places orders",
+                    title = if (isZh) "券商直连与实盘交易" else "Brokers & Live Trading",
+                    subtitle = if (isZh) "默认只读安全锁（下单限额 = 0），可选解锁嘉信 / 盈透实盘交易" else "Read-only lock ON by default; opt-in Schwab & IBKR live trading",
                     onClick = onOpenBrokerConnect,
                     testTag = "more_item_brokers",
                 )

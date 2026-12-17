@@ -2170,7 +2170,12 @@
       "headerJumpTicketBtn": "前往下单票据",
       "unlockConfirmText": "确认解除只读安全锁？解除后允许向已连接的 IBKR / Schwab 账户提交实盘委托（仍保留方案 A 二次确认弹窗）。",
       "unlockConfirmBtn": "确认解锁",
-      "unlockCancelBtn": "保持锁定"
+      "unlockCancelBtn": "保持锁定",
+      "approvalLimitLabel": "限价",
+      "approvalStopLabel": "止损触发价",
+      "privacyBlockApprove": "隐私遮罩已开启：请先关闭顶部隐私模式，核实真实委托数量与价格后再执行实盘确认。",
+      "ibkrConfirmRequiredTitle": "券商风控提示需再次确认",
+      "ibkrConfirmRequiredDesc": "回复编号 {{replyId}}：{{message}}"
     }
   }
 }

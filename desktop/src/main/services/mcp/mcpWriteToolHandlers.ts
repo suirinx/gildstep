@@ -2307,7 +2307,7 @@ export function parseMcpBrokerTradeIntent(
       ? parseRequiredNonEmptyString(args.orderId, 'orderId', 120)
       : (parseOptionalNullableString(args.orderId, 'orderId', 120) ?? null)
 
-  let side: BrokerLiveOrderSide
+  let side: BrokerLiveOrderSide | undefined
   if (args.side !== undefined && args.side !== null && args.side !== '') {
     if (typeof args.side !== 'string') {
       throw new McpPolicyError('INVALID_ARGUMENT', 'side must be "BUY" or "SELL"', 'error')
@@ -2316,11 +2316,16 @@ export function parseMcpBrokerTradeIntent(
     if (!(BROKER_LIVE_ORDER_SIDES as readonly string[]).includes(upperSide)) {
       throw new McpPolicyError('INVALID_ARGUMENT', 'side must be "BUY" or "SELL"', 'error')
     }
+    if ((normalizedAction === 'BUY' || normalizedAction === 'SELL') && upperSide !== normalizedAction) {
+      throw new McpPolicyError(
+        'INVALID_ARGUMENT',
+        `Conflicting order action "${normalizedAction}" and side "${upperSide}"; side must match action or be omitted`,
+        'error'
+      )
+    }
     side = upperSide as BrokerLiveOrderSide
   } else if (normalizedAction === 'BUY' || normalizedAction === 'SELL') {
     side = normalizedAction
-  } else {
-    side = 'BUY'
   }
 
   const quantity = parsePositiveBrokerNumber(args.quantity, 'quantity')

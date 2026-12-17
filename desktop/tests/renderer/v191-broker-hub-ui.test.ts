@@ -627,8 +627,8 @@ describe('v1.9.1 Broker Live Hub UI, Plan A Trade Approval Modal & IBKR Dual-Cha
       path.resolve(__dirname, '../../src/renderer/components/v191/BrokerTradeApprovalModal.tsx'),
       'utf8'
     )
-    expect(modalSource).toContain("if (decision === 'approve' && (!humanConfirmed || isExpired)) return")
-    expect(modalSource).toContain('disabled={!humanConfirmed || isResolving || isExpired}')
+    expect(modalSource).toContain("if (decision === 'approve' && (!humanConfirmed || isExpired || blockedByPrivacyMask)) return")
+    expect(modalSource).toContain('disabled={!humanConfirmed || isResolving || isExpired || blockedByPrivacyMask}')
     expect(modalSource).toContain('humanConfirmedCheckbox: decision === \'approve\' ? humanConfirmed : false')
 
     const pendingApprove = makePendingApproval({ approvalId: 'bta-approve-1' })

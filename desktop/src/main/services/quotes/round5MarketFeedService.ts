@@ -252,6 +252,11 @@ export interface TencentParsedQuoteEntry {
  * - `fields[45]` = total market cap in 亿 USD (`1e8 USD`), fallback `fields[44]` (circulating cap in 亿 USD)
  * - `fields[48]` = 52-week high
  */
+function positiveOrNull(raw: string | undefined): number | null {
+  const val = finiteOrNull(raw)
+  return val !== null && val > 0 ? val : null
+}
+
 export function parseTencentUsHeatmapBatch(
   rawBody: string
 ): Map<string, TencentParsedQuoteEntry> {
@@ -271,7 +276,7 @@ export function parseTencentUsHeatmapBatch(
       rawPct !== null
         ? Math.round(rawPct * 100)
         : Math.round(((price - prevClose) / prevClose) * 10_000)
-    const capYi = finiteOrNull(fields[45]) ?? finiteOrNull(fields[44])
+    const capYi = positiveOrNull(fields[45]) ?? positiveOrNull(fields[44])
     const marketCapUsd = capYi !== null && capYi > 0 ? Math.round(capYi * 100_000_000) : null
     const high52w = finiteOrNull(fields[48])
     out.set(symKey, {
@@ -307,7 +312,7 @@ export function parseTencentMultiMarketQuoteBatch(
       rawPct !== null
         ? Math.round(rawPct * 100)
         : Math.round(((price - prevClose) / prevClose) * 10_000)
-    const capYi = finiteOrNull(fields[45]) ?? finiteOrNull(fields[44])
+    const capYi = positiveOrNull(fields[45]) ?? positiveOrNull(fields[44])
     const marketCapUsd = capYi !== null && capYi > 0 ? Math.round(capYi * 100_000_000) : null
     const high52w = finiteOrNull(fields[48])
     out.set(code.toLowerCase(), {

@@ -515,12 +515,14 @@ fun MarketHomeScreen(
                     val quotaByCode = hubState.qdiiQuotas.associateBy { it.fundCode.uppercase() }
                     val estByCode = (hubState.qdiiEstimates + hubState.hotQdiiEstimates).associateBy { it.fundCode.uppercase() }
 
-                    fun displayChangeBps(code: String): Int? {
+                    fun displayChangeBps(market: String, code: String): Int? {
                         val upper = code.uppercase()
+                        val wlKey = Round5ProViewModel.watchlistKey(market, upper)
                         return when (watchlistMetric) {
                             WatchlistMetricDisplay.TODAY_CHANGE -> {
-                                proState.watchlistQuotesBySymbol[upper]?.changeBps
-                                    ?: proState.extendedUsQuotes[upper]?.regularChangeBps
+                                proState.watchlistQuotesBySymbol[wlKey]?.changeBps
+                                    ?: proState.watchlistQuotesBySymbol[upper]?.changeBps
+                                    ?: (if (market.equals("US", ignoreCase = true)) proState.extendedUsQuotes[upper]?.regularChangeBps else null)
                                     ?: estByCode[upper]?.takeIf { it.dataQuality != DataQuality.UNAVAILABLE }?.estimatedChangeBps
                             }
                             WatchlistMetricDisplay.ONE_YEAR_RETURN -> {
@@ -529,13 +531,16 @@ fun MarketHomeScreen(
                         }
                     }
 
-                    fun displayLivePriceText(code: String, currency: String): String? {
+                    fun displayLivePriceText(market: String, code: String, currency: String): String? {
                         val upper = code.uppercase()
-                        val wl = proState.watchlistQuotesBySymbol[upper]
+                        val wlKey = Round5ProViewModel.watchlistKey(market, upper)
+                        val wl = proState.watchlistQuotesBySymbol[wlKey] ?: proState.watchlistQuotesBySymbol[upper]
                         if (wl != null && wl.priceScaled > 0L) {
                             return "${MoneyMath.currencySymbol(wl.currency)}${MoneyMath.formatDisplayPrice(wl.priceScaled)}"
                         }
-                        val ext = proState.extendedUsQuotes[upper]?.regularPrice?.takeIf { it > 0.0 }
+                        val ext = if (market.equals("US", ignoreCase = true)) {
+                            proState.extendedUsQuotes[upper]?.regularPrice?.takeIf { it > 0.0 }
+                        } else null
                         if (ext != null) {
                             return "${MoneyMath.currencySymbol(currency)}${String.format(Locale.US, "%.2f", ext)}"
                         }
@@ -544,19 +549,21 @@ fun MarketHomeScreen(
 
                     val sortedEntries = when (watchlistSort) {
                         WatchlistSortMode.CUSTOM -> proState.watchlistEntries
-                        WatchlistSortMode.CHANGE_DESC -> proState.watchlistEntries.sortedByDescending { displayChangeBps(it.symbol) ?: Int.MIN_VALUE }
-                        WatchlistSortMode.CHANGE_ASC -> proState.watchlistEntries.sortedBy { displayChangeBps(it.symbol) ?: Int.MAX_VALUE }
+                        WatchlistSortMode.CHANGE_DESC -> proState.watchlistEntries.sortedByDescending { displayChangeBps(it.market, it.symbol) ?: Int.MIN_VALUE }
+                        WatchlistSortMode.CHANGE_ASC -> proState.watchlistEntries.sortedBy { displayChangeBps(it.market, it.symbol) ?: Int.MAX_VALUE }
                     }
 
                     itemsIndexed(sortedEntries, key = { idx, entry -> "${entry.market}_${entry.symbol}_$idx" }) { _, entry ->
                         val code = entry.symbol.uppercase()
                         val q = quotaByCode[code]
                         val isHeld = code in hubState.heldFundCodes
-                        val idxInCustom = proState.watchlistEntries.indexOfFirst { it.symbol.equals(code, ignoreCase = true) }
+                        val idxInCustom = proState.watchlistEntries.indexOfFirst {
+                            it.symbol.equals(code, ignoreCase = true) && it.market.equals(entry.market, ignoreCase = true)
+                        }
                         val titleName = entry.name.takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
                             ?: q?.displayName(isZh)
                             ?: code
-                        val bps = displayChangeBps(code)
+                        val bps = displayChangeBps(entry.market, code)
 
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -596,23 +603,23 @@ fun MarketHomeScreen(
                                 if (editingWatchlist) {
                                     Row {
                                         IconButton(
-                                            onClick = { proVm.moveWatchlistCode(code, moveUp = true) },
+                                            onClick = { proVm.moveWatchlistCode(code, moveUp = true, market = entry.market) },
                                             enabled = idxInCustom > 0,
                                             modifier = Modifier.size(36.dp),
                                         ) { Icon(Icons.Rounded.ArrowUpward, null, tint = colors.inkSecondary) }
                                         IconButton(
-                                            onClick = { proVm.moveWatchlistCode(code, moveUp = false) },
+                                            onClick = { proVm.moveWatchlistCode(code, moveUp = false, market = entry.market) },
                                             enabled = idxInCustom in 0 until proState.watchlistEntries.lastIndex,
                                             modifier = Modifier.size(36.dp),
                                         ) { Icon(Icons.Rounded.ArrowDownward, null, tint = colors.inkSecondary) }
                                         IconButton(
-                                            onClick = { proVm.removeWatchlistCode(code) },
+                                            onClick = { proVm.removeWatchlistCode(code, market = entry.market) },
                                             modifier = Modifier.size(36.dp),
                                         ) { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) }
                                     }
                                 } else {
                                     Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                        displayLivePriceText(code, entry.currency)?.let { pxText ->
+                                        displayLivePriceText(entry.market, code, entry.currency)?.let { pxText ->
                                             Text(
                                                 text = pxText,
                                                 style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),

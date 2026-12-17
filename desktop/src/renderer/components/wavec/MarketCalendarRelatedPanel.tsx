@@ -225,14 +225,37 @@ export interface Top50Next7DaysResult {
   within7Days: UsTop50EarningsRowDto[]
   nextUpcoming: UsTop50EarningsRowDto | null
   windowEndIso: string
+  datedRowCount: number
 }
 
+export function getCurrentMarketDateIso(now: Date = new Date()): string {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/New_York',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(now)
+    if (ISO_DATE_RE.test(formatted)) return formatted
+  } catch {
+    // Fallback to local calendar date
+  }
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+/**
+ * Strictly 7 calendar days inclusive: [todayIso, todayIso + 6d] (equivalently todayIso <= d < todayIso + 7d).
+ * Rows on todayIso + 7d or later are surfaced in `nextUpcoming`.
+ */
 export function filterTop50Next7Days(
   rows: readonly UsTop50EarningsRowDto[],
   todayIso: string
 ): Top50Next7DaysResult {
-  const safeToday = ISO_DATE_RE.test(todayIso) ? todayIso : new Date().toISOString().slice(0, 10)
-  const endMs = Date.parse(`${safeToday}T00:00:00Z`) + 7 * 86_400_000
+  const safeToday = ISO_DATE_RE.test(todayIso) ? todayIso : getCurrentMarketDateIso()
+  const endMs = Date.parse(`${safeToday}T00:00:00Z`) + 6 * 86_400_000
   const windowEndIso = Number.isFinite(endMs)
     ? new Date(endMs).toISOString().slice(0, 10)
     : safeToday
@@ -260,8 +283,22 @@ export function filterTop50Next7Days(
   return {
     within7Days,
     nextUpcoming: afterWindow[0] ?? null,
-    windowEndIso
+    windowEndIso,
+    datedRowCount: validDated.length
   }
+}
+
+export type Top50WindowState = 'unavailable' | 'has_rows' | 'verified_empty_7d'
+
+export function classifyTop50WindowState(
+  top50Data: UsTop50EarningsResponseDto | null,
+  filtered: Top50Next7DaysResult,
+  top50Error: string | null
+): Top50WindowState {
+  if (!top50Data || top50Error) return 'unavailable'
+  if (top50Data.credibility?.dataQuality === 'UNAVAILABLE') return 'unavailable'
+  if (top50Data.rows.length === 0 || filtered.datedRowCount === 0) return 'unavailable'
+  return filtered.within7Days.length > 0 ? 'has_rows' : 'verified_empty_7d'
 }
 
 export function MarketCalendarRelatedPanel({
@@ -290,11 +327,12 @@ export function MarketCalendarRelatedPanel({
   const top50AttemptedRef = useRef<boolean>(Boolean(initialTop50Earnings))
   const [agentBrief, setAgentBrief] = useState<AgentGenerateTop50EarningsBriefResult | null>(null)
   const [briefLoading, setBriefLoading] = useState(false)
-  const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
+  const todayIso = getCurrentMarketDateIso()
   const top50Next7 = useMemo(
     () => filterTop50Next7Days(top50Data?.rows ?? [], todayIso),
     [top50Data, todayIso]
   )
+  const top50WindowState = classifyTop50WindowState(top50Data, top50Next7, top50Error)
 
   const canUseAgentBrief = Boolean(
     agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.top50EarningsBrief
@@ -343,11 +381,11 @@ export function MarketCalendarRelatedPanel({
 
   const handleGenerateAgentBrief = async () => {
     const api = typeof window !== 'undefined' ? window.folioApi : undefined
-    if (!api?.generateTop50EarningsBrief || !top50Data?.rows.length) return
+    if (!api?.generateTop50EarningsBrief || !top50Next7.within7Days.length) return
     setBriefLoading(true)
     try {
       const res = await api.generateTop50EarningsBrief({
-        entries: top50Data.rows.map((r) => ({
+        entries: top50Next7.within7Days.map((r) => ({
           symbol: r.symbol,
           name: r.name,
           marketCapRank: r.marketCapRank,
@@ -728,7 +766,7 @@ export function MarketCalendarRelatedPanel({
                 <button
                   type="button"
                   data-testid="calendar-top50-agent-brief-btn"
-                  disabled={briefLoading || !top50Data?.rows.length}
+                  disabled={briefLoading || top50Next7.within7Days.length === 0}
                   onClick={() => void handleGenerateAgentBrief()}
                   className="fv-btn !h-7 !px-2.5 !text-[11px]"
                   style={{
@@ -792,7 +830,7 @@ export function MarketCalendarRelatedPanel({
             <div className="py-6 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>
               {t('v1:truthP0.calendarLoading')}
             </div>
-          ) : top50Data && top50Next7.within7Days.length > 0 ? (
+          ) : top50WindowState === 'has_rows' ? (
             <div className="max-h-[420px] overflow-auto rounded-[8px] border" style={{ borderColor: 'var(--border-hairline)' }}>
               <table className="w-full border-collapse text-[11.5px]">
                 <thead>
@@ -860,7 +898,7 @@ export function MarketCalendarRelatedPanel({
                 </tbody>
               </table>
             </div>
-          ) : top50Data ? (
+          ) : top50WindowState === 'verified_empty_7d' ? (
             <div
               data-testid="calendar-top50-empty-7d"
               className="flex flex-col items-center gap-2 rounded-[8px] border px-4 py-6 text-center"

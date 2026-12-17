@@ -478,30 +478,39 @@ function buildQuoteSummaryFromBars(
     week52High: number | null
     week52Low: number | null
     observedAt: string | null
-  }>
+  }>,
+  options?: { isIntraday?: boolean }
 ): PublicKlineQuoteSummary {
+  const isIntraday = options?.isIntraday === true
   const lastBar = bars.length > 0 ? bars[bars.length - 1] : null
   const prevBar = bars.length > 1 ? bars[bars.length - 2] : null
 
   let computedHigh: number | null = null
   let computedLow: number | null = null
-  for (const bar of bars) {
-    if (bar.high > 0 && (computedHigh === null || bar.high > computedHigh)) {
-      computedHigh = bar.high
-    }
-    if (bar.low > 0 && (computedLow === null || bar.low < computedLow)) {
-      computedLow = bar.low
+  if (!isIntraday) {
+    for (const bar of bars) {
+      if (bar.high > 0 && (computedHigh === null || bar.high > computedHigh)) {
+        computedHigh = bar.high
+      }
+      if (bar.low > 0 && (computedLow === null || bar.low < computedLow)) {
+        computedLow = bar.low
+      }
     }
   }
 
   const lastPrice = overrides?.lastPrice ?? lastBar?.close ?? null
-  const prevClose = overrides?.prevClose ?? prevBar?.close ?? lastBar?.open ?? null
+  // Do NOT fabricate daily prevClose/open/high/low/52W from intraday minute bars!
+  const prevClose = isIntraday
+    ? (overrides?.prevClose ?? null)
+    : (overrides?.prevClose ?? prevBar?.close ?? lastBar?.open ?? null)
   const open =
     overrides && Object.prototype.hasOwnProperty.call(overrides, 'open')
       ? (overrides.open ?? null)
-      : (lastBar?.open ?? null)
-  const high = overrides?.high ?? lastBar?.high ?? null
-  const low = overrides?.low ?? lastBar?.low ?? null
+      : isIntraday
+        ? null
+        : (lastBar?.open ?? null)
+  const high = isIntraday ? (overrides?.high ?? null) : (overrides?.high ?? lastBar?.high ?? null)
+  const low = isIntraday ? (overrides?.low ?? null) : (overrides?.low ?? lastBar?.low ?? null)
   const volume = overrides?.volume ?? lastBar?.volume ?? null
   const week52High = overrides?.week52High ?? computedHigh
   const week52Low = overrides?.week52Low ?? computedLow
@@ -638,12 +647,17 @@ export function parseEastMoneyPublicKlineResponse(
 
   const trimmed = parsed.length > limit ? parsed.slice(parsed.length - limit) : parsed
   const preKPrice = safePositiveNumber(payload?.data?.preKPrice)
-  const quoteSummary = buildQuoteSummaryFromBars(trimmed, {
-    prevClose:
-      trimmed.length > 1
-        ? trimmed[trimmed.length - 2].close
-        : preKPrice
-  })
+  const quoteSummary = buildQuoteSummaryFromBars(
+    trimmed,
+    {
+      prevClose: isIntraday
+        ? preKPrice
+        : trimmed.length > 1
+          ? trimmed[trimmed.length - 2].close
+          : preKPrice
+    },
+    { isIntraday }
+  )
   return { bars: trimmed, quoteSummary }
 }
 
@@ -783,9 +797,10 @@ export function parseYahooPublicKlineResponse(
     }
   }
 
-  // Never mix yesterday's bar Open with today's live DayHigh/DayLow (prevents impossible Open > High)
+  // Never mix yesterday's bar Open with today's live DayHigh/DayLow (prevents impossible Open > High),
+  // and never substitute a single intraday minute bar's open for the daily session open.
   let resolvedOpen: number | null = metaDayOpen
-  if (resolvedOpen === null && lastBar && !isMetaNewerSession) {
+  if (resolvedOpen === null && !isIntraday && lastBar && !isMetaNewerSession) {
     const withinMetaRange =
       (metaDayHigh === null || lastBar.open <= metaDayHigh + 1e-6) &&
       (metaDayLow === null || lastBar.open >= metaDayLow - 1e-6)
@@ -794,17 +809,21 @@ export function parseYahooPublicKlineResponse(
     }
   }
 
-  const quoteSummary = buildQuoteSummaryFromBars(trimmed, {
-    lastPrice: metaLastPrice,
-    prevClose: derivedPrevClose,
-    open: resolvedOpen,
-    high: metaDayHigh,
-    low: metaDayLow,
-    volume: safeNonNegativeNumber(meta.regularMarketVolume),
-    week52High: safePositiveNumber(meta.fiftyTwoWeekHigh),
-    week52Low: safePositiveNumber(meta.fiftyTwoWeekLow),
-    observedAt: metaObservedAt
-  })
+  const quoteSummary = buildQuoteSummaryFromBars(
+    trimmed,
+    {
+      lastPrice: metaLastPrice,
+      prevClose: derivedPrevClose,
+      open: resolvedOpen,
+      high: metaDayHigh,
+      low: metaDayLow,
+      volume: safeNonNegativeNumber(meta.regularMarketVolume),
+      week52High: safePositiveNumber(meta.fiftyTwoWeekHigh),
+      week52Low: safePositiveNumber(meta.fiftyTwoWeekLow),
+      observedAt: metaObservedAt
+    },
+    { isIntraday }
+  )
 
   return {
     bars: trimmed,
@@ -833,6 +852,11 @@ export function parseEastMoneyOtcFundNavResponse(
   interval: PublicKlineInterval,
   limit = 120
 ): { bars: PublicKlineBar[]; quoteSummary: PublicKlineQuoteSummary } {
+  if (interval === '5m' || interval === '15m' || interval === '30m') {
+    throw new Error(
+      `Unsupported intraday interval "${interval}" for CN_OTC_FUND; official OTC fund NAV supports 1d, 1w, or 1mo only`
+    )
+  }
   const rows = payload?.Data?.LSJZList
   if (!Array.isArray(rows) || rows.length === 0) {
     return { bars: [], quoteSummary: buildEmptyQuoteSummary() }
@@ -1250,7 +1274,7 @@ export async function fetchPublicKline(
           currency: resolvedCurrency,
           source: activeUsSource === 'schwab' ? 'schwab_official' : 'ibkr_official',
           isOfficialBroker: true,
-          quoteSummary: buildQuoteSummaryFromBars(bars),
+          quoteSummary: buildQuoteSummaryFromBars(bars, undefined, { isIntraday }),
           bars,
           fetchedAt
         }
@@ -1260,8 +1284,13 @@ export async function fetchPublicKline(
     }
   }
 
-  // 2. CN OTC Mutual Funds -> official historical NAV trend
+  // 2. CN OTC Mutual Funds -> official historical NAV trend (daily/weekly/monthly ONLY)
   if (resolvedMarket === 'CN_OTC_FUND') {
+    if (interval === '5m' || interval === '15m' || interval === '30m') {
+      throw new Error(
+        `Unsupported intraday interval "${interval}" for CN_OTC_FUND; official OTC fund NAV supports 1d, 1w, or 1mo only`
+      )
+    }
     const otc = await fetchOtcFundNavBars(canonical, interval, limit, deps.sessionClient, deps.signal)
     if (otc) {
       return {

@@ -291,6 +291,18 @@ export function PublicQuoteAndKlineWorkbench({
     }
   }, [focusGlobalIndexCode, setFocusGlobalIndexCode, t])
 
+  const isOtcFundTarget = target.market === 'CN_OTC_FUND'
+  const effectiveInterval: PublicKlineInterval =
+    isOtcFundTarget && (interval === '5m' || interval === '15m' || interval === '30m')
+      ? '1d'
+      : interval
+
+  useEffect(() => {
+    if (isOtcFundTarget && (interval === '5m' || interval === '15m' || interval === '30m')) {
+      setInterval('1d')
+    }
+  }, [interval, isOtcFundTarget])
+
   const loadKline = useCallback(
     async (reqTarget: PublicKlineTarget, reqInterval: PublicKlineInterval) => {
       const fetchFn = window.gildstepMarket?.fetchPublicKline
@@ -298,6 +310,13 @@ export function PublicQuoteAndKlineWorkbench({
       const seq = ++fetchSeqRef.current
       setLoading(true)
       setHoverIdx(null)
+      setData((prev) =>
+        prev &&
+        prev.symbol.trim().toUpperCase() === reqTarget.symbol.trim().toUpperCase() &&
+        prev.market === reqTarget.market
+          ? prev
+          : null
+      )
       try {
         const res = await fetchFn({
           symbol: reqTarget.symbol,
@@ -320,11 +339,15 @@ export function PublicQuoteAndKlineWorkbench({
   )
 
   useEffect(() => {
-    if (initialData && target.symbol === defaultTarget.symbol && interval === initialInterval) {
+    if (
+      initialData &&
+      target.symbol === defaultTarget.symbol &&
+      effectiveInterval === initialInterval
+    ) {
       return
     }
-    void loadKline(target, interval)
-  }, [defaultTarget.symbol, initialData, initialInterval, interval, loadKline, target])
+    void loadKline(target, effectiveInterval)
+  }, [defaultTarget.symbol, effectiveInterval, initialData, initialInterval, loadKline, target])
 
   const formatSourceBadge = (source: string | undefined, isOfficialBroker: boolean | undefined): string => {
     if (source === 'schwab_official') return t('tradeCalc.sourceSchwab')
@@ -353,8 +376,16 @@ export function PublicQuoteAndKlineWorkbench({
     }
   }
 
+  // Strictly guard against stale previous-symbol data leaking into quote summary or trade prefill
+  const activeData =
+    data &&
+    data.symbol.trim().toUpperCase() === target.symbol.trim().toUpperCase() &&
+    data.market === target.market
+      ? data
+      : null
+
   // Compute ALL technical indicators (MA5..MA250, BOLL, MACD, RSI, KDJ) on full 360D+ history BEFORE lookback/pan slicing!
-  const allBars = data?.bars ?? []
+  const allBars = activeData?.bars ?? []
   const fullMa5 = useMemo(() => computeMaSeries(allBars, 5), [allBars])
   const fullMa20 = useMemo(() => computeMaSeries(allBars, 20), [allBars])
   const fullIndicatorSeries = useMemo(() => {
@@ -405,8 +436,8 @@ export function PublicQuoteAndKlineWorkbench({
     () => fullIndicatorSeries.slice(sliceWindow.start, sliceWindow.end),
     [fullIndicatorSeries, sliceWindow]
   )
-  const summary = data?.quoteSummary ?? null
-  const displayCurrency = data?.currency ?? target.currency
+  const summary = activeData?.quoteSummary ?? null
+  const displayCurrency = activeData?.currency ?? target.currency
   const changePct = summary?.changePct ?? null
   const lastPrice =
     summary?.lastPriceScaled && summary.lastPriceScaled > 0
@@ -829,17 +860,20 @@ export function PublicQuoteAndKlineWorkbench({
                 borderColor: 'var(--border-hairline)'
               }}
             >
-              {INTERVAL_OPTIONS.map((iv) => (
+              {(isOtcFundTarget
+                ? INTERVAL_OPTIONS.filter((iv) => iv === '1d' || iv === '1w' || iv === '1mo')
+                : INTERVAL_OPTIONS
+              ).map((iv) => (
                 <button
                   key={iv}
                   type="button"
                   data-testid={`public-kline-interval-${iv}`}
-                  aria-pressed={interval === iv}
+                  aria-pressed={effectiveInterval === iv}
                   onClick={() => setInterval(iv)}
                   className="rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium transition-colors"
                   style={{
-                    backgroundColor: interval === iv ? 'var(--bg-surface)' : 'transparent',
-                    color: interval === iv ? 'var(--ink-primary)' : 'var(--ink-muted)'
+                    backgroundColor: effectiveInterval === iv ? 'var(--bg-surface)' : 'transparent',
+                    color: effectiveInterval === iv ? 'var(--ink-primary)' : 'var(--ink-muted)'
                   }}
                 >
                   {intervalLabel(iv)}
@@ -1326,13 +1360,31 @@ export function PublicQuoteAndKlineWorkbench({
                     })()
                   : (() => {
                       const subH = VOL_BOTTOM - VOL_TOP
-                      const oToY = (v: number) =>
-                        VOL_TOP + ((100 - Math.max(-10, Math.min(110, v))) / 120) * subH
-                      const buildOscLine = (vals: Array<number | null | undefined>) =>
+                      const rsiToY = (v: number) =>
+                        VOL_TOP + ((100 - Math.max(0, Math.min(100, v))) / 100) * subH
+                      let kdjMin = 0
+                      let kdjMax = 100
+                      for (const pt of indicatorSlice) {
+                        for (const v of [pt.kdjK, pt.kdjD, pt.kdjJ]) {
+                          if (v !== null && v !== undefined && Number.isFinite(v)) {
+                            if (v < kdjMin) kdjMin = v
+                            if (v > kdjMax) kdjMax = v
+                          }
+                        }
+                      }
+                      const kdjSpan = Math.max(100, kdjMax - kdjMin)
+                      const kdjPadMin = kdjMin < 0 ? kdjMin - kdjSpan * 0.05 : -5
+                      const kdjPadMax = kdjMax > 100 ? kdjMax + kdjSpan * 0.05 : 105
+                      const kdjToY = (v: number) =>
+                        VOL_TOP + ((kdjPadMax - v) / Math.max(1, kdjPadMax - kdjPadMin)) * subH
+                      const buildOscLine = (
+                        vals: Array<number | null | undefined>,
+                        toY: (v: number) => number
+                      ) =>
                         vals
                           .map((v, i) =>
                             v !== null && v !== undefined && Number.isFinite(v)
-                              ? `${xForIndex(i).toFixed(1)},${oToY(v).toFixed(1)}`
+                              ? `${xForIndex(i).toFixed(1)},${toY(v).toFixed(1)}`
                               : null
                           )
                           .filter(Boolean)
@@ -1340,18 +1392,18 @@ export function PublicQuoteAndKlineWorkbench({
                       return subChartMode === 'rsi' ? (
                         <g data-testid="public-kline-sub-svg-rsi">
                           {[70, 30].map((lvl) => (
-                            <line key={`prsi-${lvl}`} x1={PAD_L} x2={SVG_W - PAD_R} y1={oToY(lvl)} y2={oToY(lvl)} stroke="var(--border-hairline)" strokeDasharray="3 3" />
+                            <line key={`prsi-${lvl}`} x1={PAD_L} x2={SVG_W - PAD_R} y1={rsiToY(lvl)} y2={rsiToY(lvl)} stroke="var(--border-hairline)" strokeDasharray="3 3" />
                           ))}
-                          <polyline fill="none" stroke="var(--accent)" strokeWidth={1.35} points={buildOscLine(indicatorSlice.map((p) => p.rsi14))} />
+                          <polyline fill="none" stroke="var(--accent)" strokeWidth={1.35} points={buildOscLine(indicatorSlice.map((p) => p.rsi14), rsiToY)} />
                         </g>
                       ) : (
                         <g data-testid="public-kline-sub-svg-kdj">
                           {[80, 20].map((lvl) => (
-                            <line key={`pkdj-${lvl}`} x1={PAD_L} x2={SVG_W - PAD_R} y1={oToY(lvl)} y2={oToY(lvl)} stroke="var(--border-hairline)" strokeDasharray="3 3" />
+                            <line key={`pkdj-${lvl}`} x1={PAD_L} x2={SVG_W - PAD_R} y1={kdjToY(lvl)} y2={kdjToY(lvl)} stroke="var(--border-hairline)" strokeDasharray="3 3" />
                           ))}
-                          <polyline fill="none" stroke="#D6B872" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjK))} />
-                          <polyline fill="none" stroke="#60A5FA" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjD))} />
-                          <polyline fill="none" stroke="#A78BFA" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjJ))} />
+                          <polyline fill="none" stroke="#D6B872" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjK), kdjToY)} />
+                          <polyline fill="none" stroke="#60A5FA" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjD), kdjToY)} />
+                          <polyline fill="none" stroke="#A78BFA" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjJ), kdjToY)} />
                         </g>
                       )
                     })()}

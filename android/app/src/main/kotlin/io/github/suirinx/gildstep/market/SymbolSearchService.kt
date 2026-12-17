@@ -540,7 +540,9 @@ class SymbolSearchService(
                     Triple(rawCode, "HK", if (isEtf) "etf" else "stock")
                 }
                 "us" -> {
-                    val stripped = rawCode.substringBefore('.')
+                    // Preserve share-class dot tickers like `BRK.B` while stripping Tencent exchange suffixes (`BRK.B.N` -> `BRK.B`, `AAPL.OQ` -> `AAPL`)
+                    val stripped = rawCode.uppercase(Locale.ROOT)
+                        .replace(Regex("\\.(OQ|N|AM|P|US)$"), "")
                     val isEtf = typeTag.contains("ETF")
                     Triple(stripped, "US", if (isEtf) "etf" else "stock")
                 }

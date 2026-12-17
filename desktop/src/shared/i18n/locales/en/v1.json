@@ -2170,7 +2170,12 @@
       "headerJumpTicketBtn": "Go to Order Ticket",
       "unlockConfirmText": "Confirm unlocking Read-Only Safety Lock? Live orders can then be staged to connected IBKR / Schwab accounts (Plan A 2-step confirmation stays active).",
       "unlockConfirmBtn": "Confirm Unlock",
-      "unlockCancelBtn": "Keep Locked"
+      "unlockCancelBtn": "Keep Locked",
+      "approvalLimitLabel": "Limit",
+      "approvalStopLabel": "Stop",
+      "privacyBlockApprove": "Privacy Mask is active: disable Privacy Mask first to inspect actual order quantities and prices before approving a live order.",
+      "ibkrConfirmRequiredTitle": "Broker Risk Prompt Requires Confirmation",
+      "ibkrConfirmRequiredDesc": "Reply ID {{replyId}}: {{message}}"
     }
   }
 }

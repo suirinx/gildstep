@@ -60,6 +60,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -99,6 +101,7 @@ private enum class DisclosureMainTab {
 fun DisclosuresDirectoryScreen(
     viewModel: Round5ProViewModel,
     onBack: () -> Unit,
+    privacyMasked: Boolean = false,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -983,13 +986,17 @@ fun DisclosuresDirectoryScreen(
 
                             // Transparent OCR feedback when failed or 0 structured trades matched
                             if (parsed?.ocrErrorDetail != null) {
-                                val errMsg = when {
-                                    parsed.ocrErrorDetail.startsWith("DOWNLOAD_FAILED") ->
-                                        if (isZh) "下载官方 PDF 失败，请检查网络连接后重试或点击「查看官方 PDF」。" else "Failed to download official PDF. Check network and retry or open PDF directly."
-                                    parsed.ocrErrorDetail.startsWith("PDF_RENDER_FAILED") ->
-                                        if (isZh) "PDF 页面渲染失败（${parsed.ocrErrorDetail}），建议直接查看官方原件。" else "PDF rendering failed (${parsed.ocrErrorDetail}). Open official PDF directly."
-                                    else ->
-                                        if (isZh) "本地 OCR 引擎异常（${parsed.ocrErrorDetail}），可重试或直接查看官方 PDF。" else "Offline OCR error (${parsed.ocrErrorDetail}). Retry or open official PDF."
+                                val errMsg = if (privacyMasked) {
+                                    if (isZh) "离线识别暂未完成（隐私模式下已隐藏错误详情）。" else "Offline OCR failed (detail hidden in Privacy Mask mode)."
+                                } else {
+                                    when {
+                                        parsed.ocrErrorDetail.startsWith("DOWNLOAD_FAILED") ->
+                                            if (isZh) "下载官方 PDF 失败，请检查网络连接后重试或点击「查看官方 PDF」。" else "Failed to download official PDF. Check network and retry or open PDF directly."
+                                        parsed.ocrErrorDetail.startsWith("PDF_RENDER_FAILED") ->
+                                            if (isZh) "PDF 页面渲染失败，建议直接查看官方原件。" else "PDF rendering failed. Open official PDF directly."
+                                        else ->
+                                            if (isZh) "本地 OCR 引擎异常，可重试或直接查看官方 PDF。" else "Offline OCR error. Retry or open official PDF."
+                                    }
                                 }
                                 Text(
                                     text = errMsg,
@@ -1016,7 +1023,7 @@ fun DisclosuresDirectoryScreen(
                                 )
                             }
 
-                            if (parsed != null && parsed.rawExtractedPreview.isNotBlank()) {
+                            if (parsed != null && parsed.rawExtractedPreview.isNotBlank() && !privacyMasked) {
                                 Surface(
                                     shape = RoundedCornerShape(8.dp),
                                     color = colors.card,
@@ -1166,6 +1173,7 @@ fun DisclosuresDirectoryScreen(
                         onValueChange = { customCik = it },
                         label = { Text("SEC CIK (e.g. 0001067983)") },
                         singleLine = true,
+                        visualTransformation = if (privacyMasked) PasswordVisualTransformation() else VisualTransformation.None,
                         colors = gildstepFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1174,6 +1182,7 @@ fun DisclosuresDirectoryScreen(
                         onValueChange = { customName = it },
                         label = { Text(if (isZh) "机构名称" else "Institution Name") },
                         singleLine = true,
+                        visualTransformation = if (privacyMasked) PasswordVisualTransformation() else VisualTransformation.None,
                         colors = gildstepFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
@@ -1211,6 +1220,7 @@ fun DisclosuresDirectoryScreen(
                     label = { Text("person,chamber,district,party,ticker,type,amountRange,date") },
                     minLines = 4,
                     maxLines = 8,
+                    visualTransformation = if (privacyMasked) PasswordVisualTransformation() else VisualTransformation.None,
                     colors = gildstepFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )

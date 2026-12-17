@@ -117,6 +117,10 @@ export interface BrokerLiveAccountSummary {
   realizedPnlMinor: number
   marginUtilizationPct: number
   updatedAt: string
+  /** Verified broker order-routing account hash (empty string when unverified / non-tradable). */
+  accountHash?: string
+  /** False when the account lacks a verified per-account routing hash. */
+  tradable?: boolean
 }
 
 export interface BrokerLivePosition {
@@ -393,6 +397,8 @@ export interface BrokerLivePortfolioAnalytics {
     missingInLocalCount: number
     missingInBrokerCount: number
   }
+  /** Currencies skipped from base-currency aggregation because no live FX rate was available (never 1:1). */
+  missingFxCurrencies?: CurrencyCode[]
 }
 
 export interface BrokerLiveSnapshot {
@@ -464,6 +470,12 @@ export interface BrokerOrderWhatIfPreview {
   postTradePositionWeightPct: number
   weightDeltaPct: number
   warnings: string[]
+  /** Hard broker preview rejections that MUST block creating an approvable order ticket. */
+  rejects?: string[]
+  /** Frozen IBKR contract identity resolved during preview & reused on submit. */
+  resolvedConid?: string | null
+  resolvedExchange?: string | null
+  resolvedCurrency?: CurrencyCode | null
   previewedAt: string
   mode: 'demo' | 'real'
   source: 'ibkr_whatif' | 'schwab_preview' | 'demo_simulated' | 'local_estimate'
@@ -497,6 +509,8 @@ export interface BrokerPendingTradeApproval {
   mode: 'demo' | 'real'
   intent: BrokerTradeApprovalDigestPayload & {
     conid?: string | null
+    resolvedExchange?: string | null
+    resolvedCurrency?: CurrencyCode | null
     currency: CurrencyCode
     reason?: string | null
   }
@@ -535,7 +549,13 @@ export interface ResolveLiveTradeApprovalInput {
 
 export interface BrokerLiveExecutionReceipt {
   approvalId: string
-  status: 'approved_executed' | 'approved_demo_simulated' | 'rejected' | 'failed'
+  status:
+    | 'approved_executed'
+    | 'approved_demo_simulated'
+    | 'confirmation_required'
+    | 'unverified_reconcile_required'
+    | 'rejected'
+    | 'failed'
   mode: 'demo' | 'real'
   provider: BrokerLiveProviderId
   accountId: string
@@ -547,6 +567,10 @@ export interface BrokerLiveExecutionReceipt {
   resolvedAt: string
   message: string
   demoSimulated: boolean
+  /** Explicit IBKR reply challenge ID requiring user confirmation via `confirmIbkrOrderReply`. */
+  replyId?: string | null
+  /** Explicit IBKR risk warning text associated with `replyId`. */
+  replyMessage?: string | null
 }
 
 export type BrokerLiveAuditEventType =

@@ -1622,7 +1622,7 @@ fun MarketHubScreen(
                                     when (f) {
                                         CalendarCategoryFilter.RECENT_48H -> if (isZh) "48h 近期" else "Next 48h"
                                         CalendarCategoryFilter.MACRO_EVENTS -> if (isZh) "宏观日程" else "Macro"
-                                        CalendarCategoryFilter.TOP_50_EARNINGS -> if (isZh) "近 7 日 Top 50 财报" else "US Top 50 (7D)"
+                                        CalendarCategoryFilter.TOP_50_EARNINGS -> if (isZh) "7日Top50" else "Top50 7D"
                                         else -> ""
                                     }
                                 },
@@ -1675,6 +1675,8 @@ fun MarketHubScreen(
                                     val emptyText = when {
                                         activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && state.top50EarningsEvents.isEmpty() ->
                                             if (isZh) "暂未加载近 7 日美股 Top 50 财报排期，点击下方按钮立即拉取。" else "US Top 50 (7D) earnings schedule not loaded yet."
+                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && top50Window.hasOnlyUnavailableOrTbd ->
+                                            if (isZh) "Top 50 财报日期暂不可用或均处于待公告状态，请稍后点击刷新重试（未确认 7 日内无财报）。" else "Top 50 earnings dates unavailable or TBD only; retry refresh."
                                         activeTab == CalendarCategoryFilter.TOP_50_EARNINGS ->
                                             if (isZh) "未来 7 天内暂无美股 Top 50 公司发布财报。" else "No US Top 50 companies scheduled to report within the next 7 days."
                                         else ->
@@ -2131,21 +2133,23 @@ private fun formatThousands(value: Long): String {
 internal data class Top50EarningsWindow(
     val within7Days: List<MatchedCalendarEvent>,
     val nextUpcoming: MatchedCalendarEvent?,
+    val hasOnlyUnavailableOrTbd: Boolean = false,
 )
 
 private val ISO_DATE_10_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
 /**
- * Round 7.3: Filters US Top-50 earnings events strictly to `todayIso <= dateIso <= today + 7 days`
- * (valid 10-char ISO date, sorted ascending by date then Top-50 market-cap rank) and surfaces
- * the nearest upcoming Top-50 company beyond 7 days for honest empty-state guidance.
+ * Round 7.3: Filters US Top-50 earnings events strictly to 7 calendar days `[today, today + 6]`
+ * (`todayIso <= dateIso < today.plusDays(7)` — valid 10-char ISO date, sorted ascending by date
+ * then Top-50 market-cap rank), surfaces the nearest upcoming Top-50 company from `today + 7`
+ * onward, and distinguishes unavailable/TBD-only schedules from a verified empty 7-day window.
  */
 internal fun filterTop50Next7Days(
     events: List<MatchedCalendarEvent>,
     todayDate: LocalDate = LocalDate.now(),
 ): Top50EarningsWindow {
     val todayIso = todayDate.toString()
-    val cutoff7dIso = todayDate.plusDays(7).toString()
+    val exclusiveEndIso = todayDate.plusDays(7).toString()
     val rankIndex = MarketRadarService.TOP_50_US_EARNINGS_SYMBOLS
         .withIndex()
         .associate { (idx, sym) -> sym.uppercase() to idx }
@@ -2155,20 +2159,24 @@ internal fun filterTop50Next7Days(
 
     val validDated = events.filter { m ->
         val d = m.event.dateIso.trim()
-        d.length == 10 && ISO_DATE_10_REGEX.matches(d) && runCatching { LocalDate.parse(d) }.isSuccess
+        m.event.dataQuality != DataQuality.UNAVAILABLE &&
+            d.length == 10 &&
+            ISO_DATE_10_REGEX.matches(d) &&
+            runCatching { LocalDate.parse(d) }.isSuccess
     }
 
     val within7Days = validDated
-        .filter { m -> m.event.dateIso in todayIso..cutoff7dIso }
+        .filter { m -> m.event.dateIso >= todayIso && m.event.dateIso < exclusiveEndIso }
         .sortedWith(compareBy<MatchedCalendarEvent> { it.event.dateIso }.thenBy { rankOf(it) })
 
     val nextUpcoming = validDated
-        .filter { m -> m.event.dateIso > cutoff7dIso }
+        .filter { m -> m.event.dateIso >= exclusiveEndIso }
         .sortedWith(compareBy<MatchedCalendarEvent> { it.event.dateIso }.thenBy { rankOf(it) })
         .firstOrNull()
 
     return Top50EarningsWindow(
         within7Days = within7Days,
         nextUpcoming = nextUpcoming,
+        hasOnlyUnavailableOrTbd = events.isNotEmpty() && validDated.isEmpty(),
     )
 }

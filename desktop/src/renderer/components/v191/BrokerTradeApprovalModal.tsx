@@ -97,6 +97,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
   const isResolving = resolvingBrokerTradeApproval || resolvingId === pending.approvalId
   const humanConfirmed = confirmedApprovalId === pending.approvalId
   const isDemo = pending.mode === 'demo'
+  const blockedByPrivacyMask = !isDemo && privacyBlur
 
   const originLabel = (source: BrokerTradeSource): string => {
     switch (source) {
@@ -153,8 +154,12 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
   }
 
   const preview = pending.preview
-  const priceDisplay =
-    preview.limitPrice !== null
+  const isDualStopLimit =
+    preview.orderType === 'STP_LMT' ||
+    (preview.limitPrice !== null && preview.stopPrice !== null)
+  const priceDisplay = isDualStopLimit
+    ? `${t('v1:r73.broker.approvalLimitLabel')}: ${formatUnitPrice(preview.limitPrice, preview.currency)} · ${t('v1:r73.broker.approvalStopLabel')}: ${formatUnitPrice(preview.stopPrice, preview.currency)}`
+    : preview.limitPrice !== null
       ? formatUnitPrice(preview.limitPrice, preview.currency)
       : preview.stopPrice !== null
         ? formatUnitPrice(preview.stopPrice, preview.currency)
@@ -193,7 +198,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
 
   const handleResolve = async (decision: 'approve' | 'reject') => {
     if (isResolving) return
-    if (decision === 'approve' && (!humanConfirmed || isExpired)) return
+    if (decision === 'approve' && (!humanConfirmed || isExpired || blockedByPrivacyMask)) return
     setResolvingId(pending.approvalId)
     try {
       const res = await resolveLiveTradeApproval({
@@ -222,8 +227,12 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
       }
 
       setConfirmedApprovalId(null)
-      const receipt = res.data
-      if (receipt.status === 'rejected') {
+      const receipt = res.data as typeof res.data & {
+        replyId?: string | null
+        replyMessage?: string | null
+      }
+      const normalizedStatus = String(receipt.status ?? '').toLowerCase()
+      if (normalizedStatus === 'rejected') {
         pushToast({
           tone: 'info',
           title: t('brokerTradeApproval.rejectedToast', {
@@ -231,7 +240,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
             defaultValue: 'Rejected order request for {{symbol}}'
           })
         })
-      } else if (receipt.status === 'approved_demo_simulated') {
+      } else if (normalizedStatus === 'approved_demo_simulated') {
         pushToast({
           tone: 'ok',
           title: t('brokerTradeApproval.demoExecutedToast', {
@@ -239,7 +248,21 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
             defaultValue: 'Demo trade simulated for {{symbol}} (no live broker call)'
           })
         })
-      } else if (receipt.status === 'approved_executed') {
+      } else if (
+        normalizedStatus === 'confirmation_required' ||
+        Boolean(receipt.replyId)
+      ) {
+        pushToast({
+          tone: 'warn',
+          title: t('v1:r73.broker.ibkrConfirmRequiredTitle'),
+          description: privacyBlur
+            ? undefined
+            : t('v1:r73.broker.ibkrConfirmRequiredDesc', {
+                replyId: receipt.replyId ?? '--',
+                message: systemText(receipt.replyMessage ?? receipt.message ?? '')
+              })
+        })
+      } else if (normalizedStatus === 'approved_executed') {
         pushToast({
           tone: 'ok',
           title: t('brokerTradeApproval.executedToast', {
@@ -312,7 +335,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
             <button
               type="button"
               data-testid="broker-approval-confirm-btn"
-              disabled={!humanConfirmed || isResolving || isExpired}
+              disabled={!humanConfirmed || isResolving || isExpired || blockedByPrivacyMask}
               onClick={() => void handleResolve('approve')}
               className="fv-btn fv-btn-danger"
             >
@@ -458,6 +481,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
               {t('brokerTradeApproval.fieldPriceType', { defaultValue: 'Price / Order Type' })}
             </div>
             <div
+              data-testid={isDualStopLimit ? 'broker-approval-stp-lmt-prices' : undefined}
               className="mt-0.5 font-mono-num text-[12.5px] font-medium"
               style={{ color: 'var(--ink-primary)' }}
             >
@@ -621,6 +645,23 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
           </div>
         ) : null}
 
+        {/* Privacy Mask Hard-Block Notice for Live Orders */}
+        {blockedByPrivacyMask ? (
+          <div
+            role="alert"
+            data-testid="broker-approval-privacy-block-banner"
+            className="flex items-start gap-2 rounded-[8px] border px-3 py-2.5 text-[12px]"
+            style={{
+              backgroundColor: 'var(--status-danger-soft)',
+              borderColor: 'var(--status-danger-border)',
+              color: 'var(--status-danger)'
+            }}
+          >
+            <AlertTriangle size={14} strokeWidth={1.9} className="mt-0.5 shrink-0" />
+            <span>{t('v1:r73.broker.privacyBlockApprove')}</span>
+          </div>
+        ) : null}
+
         {/* Mandatory Unchecked Human Safety Checkbox */}
         <label
           className="flex cursor-pointer items-start gap-2.5 rounded-[8px] border px-3.5 py-3 text-[12px]"
@@ -635,7 +676,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
             type="checkbox"
             data-testid="broker-approval-checkbox"
             checked={humanConfirmed}
-            disabled={isResolving || isExpired}
+            disabled={isResolving || isExpired || blockedByPrivacyMask}
             onChange={(e) =>
               setConfirmedApprovalId(e.target.checked ? pending.approvalId : null)
             }

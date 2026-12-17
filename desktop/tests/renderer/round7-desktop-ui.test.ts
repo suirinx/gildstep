@@ -15,17 +15,24 @@ import { Sidebar } from '../../src/renderer/components/layout/Sidebar'
 import { WorkspaceContextHeader } from '../../src/renderer/components/layout/WorkspaceContextHeader'
 import { OverviewView } from '../../src/renderer/views/OverviewView'
 import { HoldingsView } from '../../src/renderer/views/HoldingsView'
-import { KlineOverlayChart } from '../../src/renderer/components/dossier/KlineOverlayChart'
+import {
+  KlineOverlayChart,
+  computeDynamicKdjYScale
+} from '../../src/renderer/components/dossier/KlineOverlayChart'
+import { PublicQuoteAndKlineWorkbench } from '../../src/renderer/components/wavec/PublicQuoteAndKlineWorkbench'
 import { FearGreedTrendPanel } from '../../src/renderer/components/market/FearGreedTrendPanel'
 import { SquarifiedHeatmapPanel } from '../../src/renderer/components/market/SquarifiedHeatmapPanel'
 import { FlashNews48hPanel } from '../../src/renderer/components/market/FlashNews48hPanel'
 import {
   MarketCalendarRelatedPanel,
+  classifyTop50WindowState,
   filterTop50Next7Days,
   formatCleanCalendarClock,
+  getCurrentMarketDateIso,
   shouldAutoLoadTop50Earnings
 } from '../../src/renderer/components/wavec/MarketCalendarRelatedPanel'
 import { BrokerLiveHubPanel } from '../../src/renderer/components/v191/BrokerLiveHubPanel'
+import { BrokerTradeApprovalModal } from '../../src/renderer/components/v191/BrokerTradeApprovalModal'
 import { formatMarketCap } from '../../src/renderer/components/dossier/dossierHelpers'
 import {
   DisclosuresDirectoryPanel,
@@ -742,7 +749,7 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     const zhR73 = flatten((zh as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
     const enR73 = flatten((en as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
     expect(zhR73).toEqual(enR73)
-    expect(zhR73.length).toBeGreaterThanOrEqual(19)
+    expect(zhR73.length).toBeGreaterThanOrEqual(24)
   })
 
   it('Round 7.2: renders CreditCardModal manual notes, ObligationsView due-date banner/utilization/notes, OverviewView due-date strip, TransactionModal/AccountModal profile bridges, and enforces zero privacy-canary leak', () => {
@@ -1167,10 +1174,21 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
         sourceUrl: 'https://finance.yahoo.com'
       },
       {
+        symbol: 'AMZN',
+        name: 'Amazon.com Inc.',
+        marketCapRank: 4,
+        nextEarningsDate: '2026-12-23',
+        dateStatus: 'confirmed' as const,
+        lastReportDate: null,
+        fiscalQuarter: 'Q4',
+        epsForecast: '1.45',
+        sourceUrl: 'https://finance.yahoo.com'
+      },
+      {
         symbol: 'NVDA',
         name: 'NVIDIA Corp.',
         marketCapRank: 3,
-        nextEarningsDate: '2027-01-15',
+        nextEarningsDate: '2026-12-24',
         dateStatus: 'estimated' as const,
         lastReportDate: null,
         fiscalQuarter: 'Q4',
@@ -1189,13 +1207,40 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
         sourceUrl: 'https://finance.yahoo.com'
       }
     ]
+    // Strictly 7 calendar days inclusive: [2026-12-17, 2026-12-23]; 2026-12-24 (today+7) MUST go to nextUpcoming!
     const filtered = filterTop50Next7Days(sampleRows, '2026-12-17')
-    expect(filtered.windowEndIso).toBe('2026-12-24')
-    expect(filtered.within7Days.map((r) => r.symbol)).toEqual(['AAPL', 'MSFT'])
+    expect(filtered.windowEndIso).toBe('2026-12-23')
+    expect(filtered.within7Days.map((r) => r.symbol)).toEqual(['AAPL', 'MSFT', 'AMZN'])
     expect(filtered.nextUpcoming?.symbol).toBe('NVDA')
 
-    // Empty 7-day state surfaces nextUpcoming hint cleanly
-    const todayIso = new Date().toISOString().slice(0, 10)
+    // UNAVAILABLE or pending_announcement-only must render unavailable retry banner, NEVER false "0 earnings"
+    const todayIso = getCurrentMarketDateIso()
+    const pendingOnlyDto = {
+      fetchedAt: `${todayIso}T08:00:00Z`,
+      source: 'yahoo',
+      credibility: { dataQuality: 'CONFIRMED', source: 'yahoo', fetchedAt: `${todayIso}T08:00:00Z` },
+      rows: [sampleRows[sampleRows.length - 1]]
+    } as never
+    expect(
+      classifyTop50WindowState(
+        pendingOnlyDto,
+        filterTop50Next7Days([sampleRows[sampleRows.length - 1]], todayIso),
+        null
+      )
+    ).toBe('unavailable')
+    const pendingOnlyHtml = renderWithI18n(
+      createElement(MarketCalendarRelatedPanel, {
+        events: [],
+        directSymbols: [],
+        fundDisclosures: [],
+        initialCategory: 'top50',
+        initialTop50Earnings: pendingOnlyDto
+      })
+    )
+    expect(pendingOnlyHtml).toContain('data-testid="calendar-top50-unavailable"')
+    expect(pendingOnlyHtml).not.toContain('data-testid="calendar-top50-empty-7d"')
+
+    // Empty verified 7-day state surfaces nextUpcoming hint cleanly
     const futureDate = new Date(Date.parse(`${todayIso}T00:00:00Z`) + 20 * 86_400_000)
       .toISOString()
       .slice(0, 10)
@@ -1211,7 +1256,7 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
           credibility: { dataQuality: 'CONFIRMED', source: 'yahoo', fetchedAt: `${todayIso}T08:00:00Z` },
           rows: [
             {
-              ...sampleRows[3],
+              ...sampleRows[4],
               nextEarningsDate: futureDate
             }
           ]
@@ -1223,7 +1268,20 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(empty7dHtml).toContain('NVDA')
     expect(empty7dHtml).toContain(futureDate)
 
-    // 2. KlineOverlayChart KDJ(9,3,3) diagnostic card + all 4 sub-chart buttons
+    // 2. KlineOverlayChart KDJ(9,3,3) diagnostic card + dynamic non-clipping KDJ Y-axis (J > 100 / J < 0)
+    const kdjScale = computeDynamicKdjYScale(
+      [
+        { kdjK: 92, kdjD: 85, kdjJ: 128 },
+        { kdjK: 10, kdjD: 15, kdjJ: -18 }
+      ],
+      300,
+      60
+    )
+    expect(kdjScale.toY(128)).toBeGreaterThanOrEqual(300)
+    expect(kdjScale.toY(-18)).toBeLessThanOrEqual(360)
+    expect(kdjScale.toY(80)).toBeGreaterThan(300)
+    expect(kdjScale.toY(20)).toBeLessThan(360)
+
     const klineHtml = renderWithI18n(
       createElement(KlineOverlayChart, {
         data: makeKlineData(120),
@@ -1240,7 +1298,23 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(klineHtml).toContain('data-testid="kline-subchart-rsi"')
     expect(klineHtml).toContain('data-testid="kline-subchart-kdj"')
 
-    // 3. BrokerLiveHubPanel header Read-Only Safety Lock quick-toggle (locked vs unlocked)
+    // PublicQuoteAndKlineWorkbench hides intraday 5m/15m/30m intervals for CN_OTC_FUND
+    const otcWorkbenchHtml = renderWithI18n(
+      createElement(PublicQuoteAndKlineWorkbench, {
+        initialTarget: {
+          symbol: '110011',
+          name: 'Sample OTC Fund',
+          market: 'CN_OTC_FUND',
+          currency: 'CNY'
+        }
+      })
+    )
+    expect(otcWorkbenchHtml).not.toContain('data-testid="public-kline-interval-5m"')
+    expect(otcWorkbenchHtml).not.toContain('data-testid="public-kline-interval-15m"')
+    expect(otcWorkbenchHtml).not.toContain('data-testid="public-kline-interval-30m"')
+    expect(otcWorkbenchHtml).toContain('data-testid="public-kline-interval-1d"')
+
+    // 3. BrokerLiveHubPanel empty order ticket defaults + header Read-Only Safety Lock quick-toggle
     const baseBrokerConfig = {
       ibkrFlexConfigured: false,
       schwabConfigured: false,
@@ -1262,6 +1336,8 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(lockedHubHtml).toContain('data-testid="broker-header-readonly-lock-bar"')
     expect(lockedHubHtml).toContain('data-testid="broker-header-unlock-btn"')
     expect(lockedHubHtml).not.toContain('data-testid="broker-header-relock-btn"')
+    expect(lockedHubHtml).not.toContain('value="AAPL"')
+    expect(lockedHubHtml).not.toContain('value="215.00"')
 
     setStoreForSsr({
       brokerLiveConfig: {
@@ -1275,7 +1351,74 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(unlockedHubHtml).toContain('data-testid="broker-header-jump-ticket-btn"')
     expect(unlockedHubHtml).not.toContain('data-testid="broker-header-unlock-btn"')
 
-    // 4. Market cap formatting sanity (no 10x error)
+    // 4. BrokerTradeApprovalModal STP_LMT dual-price display + privacyBlur live-order approval block
+    const stpLmtApproval = {
+      approvalId: 'apr-stp-lmt-1',
+      nonce: 'nonce-1',
+      digest: 'deadbeef12345678',
+      status: 'pending' as const,
+      mode: 'live' as const,
+      source: 'ui' as const,
+      createdAt: '2026-12-17T08:00:00Z',
+      expiresAt: '2026-12-17T08:01:30Z',
+      intent: {
+        provider: 'ibkr' as const,
+        accountId: 'U123456',
+        action: 'BUY' as const,
+        symbol: 'NVDA',
+        quantity: 10,
+        orderType: 'STP_LMT' as const,
+        limitPrice: 145.5,
+        stopPrice: 142.25,
+        tif: 'DAY' as const
+      },
+      preview: {
+        provider: 'ibkr' as const,
+        accountId: 'U123456',
+        symbol: 'NVDA',
+        action: 'BUY' as const,
+        quantity: 10,
+        orderType: 'STP_LMT' as const,
+        tif: 'DAY' as const,
+        currency: 'USD' as const,
+        limitPrice: 145.5,
+        stopPrice: 142.25,
+        estimatedPrice: 145.5,
+        estimatedAmountMinor: 145_500,
+        estimatedCommissionMinor: 100,
+        marginImpactMinor: null,
+        buyingPowerAfterMinor: null,
+        currentPositionWeightPct: 5,
+        postTradePositionWeightPct: 7,
+        weightDeltaPct: 2,
+        warnings: [],
+        source: 'ibkr_whatif' as const
+      }
+    }
+    setStoreForSsr({
+      pendingTradeApprovals: [stpLmtApproval as never],
+      security: { ...useAppStore.getState().security, privacyBlur: false }
+    })
+    const stpLmtOpenHtml = renderWithI18n(
+      createElement(BrokerTradeApprovalModal, { nowMs: Date.parse('2026-12-17T08:00:10Z') })
+    )
+    expect(stpLmtOpenHtml).toContain('data-testid="broker-approval-stp-lmt-prices"')
+    expect(stpLmtOpenHtml).toContain('145.50')
+    expect(stpLmtOpenHtml).toContain('142.25')
+    expect(stpLmtOpenHtml).not.toContain('data-testid="broker-approval-privacy-block-banner"')
+
+    setStoreForSsr({
+      pendingTradeApprovals: [stpLmtApproval as never],
+      security: { ...useAppStore.getState().security, privacyBlur: true }
+    })
+    const stpLmtBlurredHtml = renderWithI18n(
+      createElement(BrokerTradeApprovalModal, { nowMs: Date.parse('2026-12-17T08:00:10Z') })
+    )
+    expect(stpLmtBlurredHtml).toContain('data-testid="broker-approval-privacy-block-banner"')
+    expect(stpLmtBlurredHtml).toContain('data-testid="broker-approval-checkbox" disabled=""')
+    expect(stpLmtBlurredHtml).toContain('data-testid="broker-approval-confirm-btn" disabled=""')
+
+    // 5. Market cap formatting sanity (no 10x error)
     expect(formatMarketCap('en', 2.96e12, 'USD')).toBe('USD 2.96T')
   })
 })

@@ -246,6 +246,7 @@ fun UsSquarifiedHeatmapScreen(
     onOpenKline: (symbol: String, name: String, market: String) -> Unit,
     initialAreaModeKey: String = "change_abs",
     onSelectAreaMode: (String) -> Unit = {},
+    privacyMasked: Boolean = false,
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -429,15 +430,20 @@ fun UsSquarifiedHeatmapScreen(
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     if (tileW >= 34.dp && tileH >= 24.dp) {
+                                        val maskHoldingTile = privacyMasked && areaMode == HeatmapAreaMode.MY_HOLDINGS
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Text(
-                                                text = rect.item.label,
+                                                text = if (maskHoldingTile) "****" else rect.item.label,
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                                 color = tileFg,
                                                 maxLines = 1,
                                             )
                                             if (tileW >= 56.dp && tileH >= 42.dp) {
-                                                val pctTxt = bps?.let { String.format(Locale.US, "%+.1f%%", it / 100.0) } ?: "—"
+                                                val pctTxt = if (maskHoldingTile) {
+                                                    "****"
+                                                } else {
+                                                    bps?.let { String.format(Locale.US, "%+.1f%%", it / 100.0) } ?: "—"
+                                                }
                                                 Text(
                                                     text = pctTxt,
                                                     style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
@@ -469,9 +475,10 @@ fun UsSquarifiedHeatmapScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            val maskHoldingRow = privacyMasked && areaMode == HeatmapAreaMode.MY_HOLDINGS
                             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    text = "${tile.input.label} · ${tile.displayName}",
+                                    text = if (maskHoldingRow) "**** · ****" else "${tile.input.label} · ${tile.displayName}",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.inkPrimary,
                                     maxLines = 1,
@@ -479,8 +486,13 @@ fun UsSquarifiedHeatmapScreen(
                                 )
                                 val subHint = when {
                                     tile.holdingWeightBps != null ->
-                                        if (isZh) "穿透占比 ${String.format(Locale.US, "%.1f%%", tile.holdingWeightBps / 100.0)}"
-                                        else "Weight ${String.format(Locale.US, "%.1f%%", tile.holdingWeightBps / 100.0)}"
+                                        if (privacyMasked) {
+                                            if (isZh) "穿透占比 ****" else "Weight ****"
+                                        } else if (isZh) {
+                                            "穿透占比 ${String.format(Locale.US, "%.1f%%", tile.holdingWeightBps / 100.0)}"
+                                        } else {
+                                            "Weight ${String.format(Locale.US, "%.1f%%", tile.holdingWeightBps / 100.0)}"
+                                        }
                                     tile.marketCapUsd != null ->
                                         "${tile.input.groupKey} · ${formatMarketCapUsd(tile.marketCapUsd, isZh)}"
                                     else -> tile.input.groupKey
@@ -492,7 +504,11 @@ fun UsSquarifiedHeatmapScreen(
                                     maxLines = 1,
                                 )
                             }
-                            PnlBadge(bps = tile.input.changeBps)
+                            if (maskHoldingRow) {
+                                Text("****", style = GildstepType.tabularLabel, color = colors.inkMuted)
+                            } else {
+                                PnlBadge(bps = tile.input.changeBps)
+                            }
                         }
                     }
                 }

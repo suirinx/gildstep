@@ -44,6 +44,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.market.SymbolSearchResult
@@ -78,6 +80,7 @@ fun FindFundWizardSheet(
     onAddHolding: (symbol: String, name: String, market: String, currency: String) -> Unit,
     onAddToWatchlist: (SymbolSearchResult) -> Unit = {},
     onOpenOcrImport: () -> Unit,
+    privacyMasked: Boolean = false,
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -147,6 +150,7 @@ fun FindFundWizardSheet(
                                     )
                                 },
                                 singleLine = true,
+                                visualTransformation = if (privacyMasked) PasswordVisualTransformation() else VisualTransformation.None,
                                 colors = gildstepFieldColors(),
                                 modifier = Modifier
                                     .fillMaxWidth()

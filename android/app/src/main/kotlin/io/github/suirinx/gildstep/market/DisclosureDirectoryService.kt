@@ -24,7 +24,9 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -914,12 +916,18 @@ class DisclosureDirectoryService(
         }
 
         // Pass 1: Parenthesized / bracketed tickers `(NVDA)` / `[NVDA]` / `( NVDA )`
-        // Pre-filter non-ticker markers like `[ST]`, `[OP]`, `(full)` BEFORE slicing windows so
-        // real PTR lines like `NVIDIA Corp (NVDA) [ST] Purchase $100,001 - $250,000` are never cut off at `[ST]`!
+        // Pre-filter non-ticker markers like `[ST]`, `[OP]`, `[GS]`, `(full)` BEFORE slicing windows so
+        // real PTR lines like `Goldman Sachs Group (GS) [ST] Purchase $100,001 - $250,000` keep `(GS)` as a real ticker
+        // while filtering the House PTR `[GS]` asset-type marker!
         val matches = tickerRegex.findAll(normalized)
             .filter { m ->
                 val tok = m.groupValues[1].uppercase(Locale.US).replace('-', '.')
-                tok !in NON_TICKER_PAREN_TOKENS
+                val isBracketed = m.value.trimStart().startsWith("[")
+                if (isBracketed && tok in NON_TICKER_BRACKET_ONLY_TOKENS) {
+                    false
+                } else {
+                    tok !in NON_TICKER_PAREN_TOKENS
+                }
             }
             .toList()
         matches.forEachIndexed { idx, match ->
@@ -929,10 +937,11 @@ class DisclosureDirectoryService(
             val afterChunk = normalized.substring(afterStart, windowEnd)
 
             val amountMatch = amountRegex.find(afterChunk) ?: return@forEachIndexed
+            // Require an explicit Purchase / Sale / Exchange / P / S token (never silently default unknown rows to Purchase!)
+            val rawTx = txRegex.find(afterChunk)?.groupValues?.getOrNull(1) ?: return@forEachIndexed
             capturedAmountOffsets += (afterStart + amountMatch.range.first)
             capturedAmountEnds += (afterStart + amountMatch.range.last + 1)
             val amount = amountMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
-            val rawTx = txRegex.find(afterChunk)?.groupValues?.getOrNull(1) ?: "Purchase"
             val txType = when {
                 rawTx.startsWith("S", ignoreCase = true) -> "Sale"
                 rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
@@ -946,9 +955,14 @@ class DisclosureDirectoryService(
 
         // Pass 2: OCR fallback for bare uppercase tickers adjacent to dollar bands & Purchase/Sale
         // (e.g. scanned table rows where OCR dropped parentheses around `NVDA` or `AAPL`)
+        var prevAnyAmountEnd = 0
         for (amtMatch in amountRegex.findAll(normalized)) {
+            val prevBound = maxOf(
+                prevAnyAmountEnd,
+                capturedAmountEnds.filter { it <= amtMatch.range.first }.maxOrNull() ?: 0,
+            )
+            prevAnyAmountEnd = amtMatch.range.last + 1
             if (amtMatch.range.first in capturedAmountOffsets) continue
-            val prevBound = capturedAmountEnds.filter { it <= amtMatch.range.first }.maxOrNull() ?: 0
             val winStart = maxOf(prevBound, amtMatch.range.first - 160)
             val winEnd = minOf(normalized.length, amtMatch.range.last + 48)
             val chunk = normalized.substring(winStart, winEnd)
@@ -959,9 +973,14 @@ class DisclosureDirectoryService(
                 else -> "Purchase"
             }
             val beforeAmount = normalized.substring(winStart, amtMatch.range.first)
+                .replace(Regex("\\[\\s*(?:ST|OP|OT|GS|JT|SP|DC)\\s*\\]", RegexOption.IGNORE_CASE), " ")
             val candidateTicker = bareTickerRegex.findAll(beforeAmount)
                 .map { it.groupValues[1].uppercase(Locale.US) }
-                .filter { tok -> tok !in NON_TICKER_PAREN_TOKENS && tok !in NON_TICKER_BARE_OCR_TOKENS }
+                .filter { tok ->
+                    tok !in NON_TICKER_PAREN_TOKENS &&
+                        tok !in NON_TICKER_BRACKET_ONLY_TOKENS &&
+                        tok !in NON_TICKER_BARE_OCR_TOKENS
+                }
                 .lastOrNull() ?: continue
             val amount = amtMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
             val dateRaw = dateRegex.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
@@ -990,7 +1009,7 @@ class DisclosureDirectoryService(
         }.getOrDefault(t)
     }
 
-    private fun fetchIntelBytes(url: String): ByteArray {
+    private fun fetchIntelBytes(url: String, maxBytes: Int = MAX_PTR_PDF_BYTES): ByteArray {
         NetworkPolicies.assertOutboundUrl(
             policy = NetworkPolicyId.MARKET_INTEL_POLICY,
             rawUrl = url,
@@ -1002,7 +1021,25 @@ class DisclosureDirectoryService(
             .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
-            return resp.body?.bytes() ?: ByteArray(0)
+            val body = resp.body ?: return ByteArray(0)
+            val contentLen = body.contentLength()
+            if (contentLen > maxBytes.toLong()) {
+                throw IllegalStateException("PTR PDF exceeds maximum allowed size ($maxBytes bytes)")
+            }
+            val stream = body.byteStream()
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val read = stream.read(buf)
+                if (read == -1) break
+                total += read
+                if (total > maxBytes) {
+                    throw IllegalStateException("PTR PDF exceeded maximum allowed size ($maxBytes bytes)")
+                }
+                out.write(buf, 0, read)
+            }
+            return out.toByteArray()
         }
     }
 
@@ -1215,37 +1252,49 @@ class DisclosureDirectoryService(
         val out = mutableListOf<PtrPoliticianTrade>()
 
         if (trimmed.startsWith("[")) {
-            val arr = runCatching { json.parseToJsonElement(trimmed).jsonArray }.getOrNull()
+            val arr = runCatching { json.parseToJsonElement(trimmed) as? JsonArray }.getOrNull()
                 ?: return PtrImportResult(emptyList(), 1)
+            fun JsonObject.safeStr(key: String): String? =
+                (this[key] as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
             arr.forEachIndexed { idx, el ->
                 val o = el as? JsonObject
                 if (o == null) {
                     rejected += 1
                     return@forEachIndexed
                 }
-                val person = (o["personName"]?.jsonPrimitive?.contentOrNull ?: o["politician"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
-                val ticker = o["ticker"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase().orEmpty()
-                val txType = (o["txType"]?.jsonPrimitive?.contentOrNull ?: o["type"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
-                val amount = (o["amountRangeRaw"]?.jsonPrimitive?.contentOrNull ?: o["amount"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
-                val date = (o["txDateIso"]?.jsonPrimitive?.contentOrNull ?: o["date"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty()
+                val person = (o.safeStr("personName") ?: o.safeStr("politician")).orEmpty()
+                val ticker = o.safeStr("ticker")?.uppercase().orEmpty()
+                val txType = (o.safeStr("txType") ?: o.safeStr("type")).orEmpty()
+                val amount = (o.safeStr("amountRangeRaw") ?: o.safeStr("amount")).orEmpty()
+                val date = (o.safeStr("txDateIso") ?: o.safeStr("date")).orEmpty()
                 if (person.isBlank() || ticker.isBlank() || txType.isBlank() || amount.isBlank() || date.length < 8) {
                     rejected += 1
                     return@forEachIndexed
                 }
-                val chamber = o["chamber"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "House" }
+                val chamber = o.safeStr("chamber").orEmpty().ifBlank { "House" }
+                val defaultOfficial = if (chamber.equals("Senate", ignoreCase = true)) {
+                    "https://efdsearch.senate.gov/"
+                } else {
+                    "https://disclosures-clerk.house.gov/"
+                }
+                val rawUrl = o.safeStr("officialUrl")
+                val safeOfficialUrl = if (rawUrl != null && isAllowedOfficialPtrUrl(rawUrl)) {
+                    rawUrl
+                } else {
+                    defaultOfficial
+                }
                 out += PtrPoliticianTrade(
-                    id = o["id"]?.jsonPrimitive?.contentOrNull ?: "ptr-json-$idx-${ticker}-${date}",
+                    id = o.safeStr("id") ?: "ptr-json-$idx-$ticker-$date",
                     personName = person,
                     chamber = chamber,
-                    districtOrState = (o["districtOrState"]?.jsonPrimitive?.contentOrNull ?: o["state"]?.jsonPrimitive?.contentOrNull)?.trim().orEmpty().ifBlank { "US" },
-                    party = o["party"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank { "—" },
+                    districtOrState = (o.safeStr("districtOrState") ?: o.safeStr("state")).orEmpty().ifBlank { "US" },
+                    party = o.safeStr("party").orEmpty().ifBlank { "—" },
                     ticker = ticker,
                     txType = txType,
                     amountRangeRaw = amount,
                     txDateIso = date,
-                    officialUrl = o["officialUrl"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty().ifBlank {
-                        if (chamber.equals("Senate", ignoreCase = true)) "https://efdsearch.senate.gov/" else "https://disclosures-clerk.house.gov/"
-                    },
+                    officialUrl = safeOfficialUrl,
                 )
             }
             return PtrImportResult(out, rejected)
@@ -1448,8 +1497,19 @@ class DisclosureDirectoryService(
             "Hern", "Fallon", "Green", "Crenshaw", "Jackson", "Keating",
         )
 
+        private const val MAX_PTR_PDF_BYTES = 15 * 1024 * 1024
+
+        internal fun isAllowedOfficialPtrUrl(rawUrl: String): Boolean {
+            val trimmed = rawUrl.trim()
+            return trimmed.startsWith("https://disclosures-clerk.house.gov/", ignoreCase = true) ||
+                trimmed.startsWith("https://efdsearch.senate.gov/", ignoreCase = true)
+        }
+
+        // `[GS]` is a House PTR asset-type marker (Government Security), whereas `(GS)` is Goldman Sachs!
+        private val NON_TICKER_BRACKET_ONLY_TOKENS: Set<String> = setOf("GS")
+
         private val NON_TICKER_PAREN_TOKENS: Set<String> = setOf(
-            "ST", "OP", "OT", "GS", "JT", "SP", "DC", "PDF", "PTR", "LLC", "INC", "CORP", "FULL", "PART",
+            "ST", "OP", "OT", "JT", "SP", "DC", "PDF", "PTR", "LLC", "INC", "CORP", "FULL", "PART",
         )
 
         private val NON_TICKER_BARE_OCR_TOKENS: Set<String> = setOf(

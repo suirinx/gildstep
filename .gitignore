@@ -78,6 +78,9 @@ mcp-config.json
 lock-config*.json
 locale-config.json
 agent-config.json
+broker-live-config.json
+broker-live-audit.jsonl
+broker-sync-config.json
 last-backup-drill-*.json
 
 # Personal user exports (keep docs/*-guide.* explicitly unignored)

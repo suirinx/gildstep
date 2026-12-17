@@ -105,6 +105,9 @@ class AndroidSchwabClient(
                 message = "Schwab client credentials must be saved before starting OAuth",
             )
         val redirectUri = loadDecrypted(KEY_REDIRECT_URI) ?: DEFAULT_REDIRECT_URI
+        // P1-6: persist timed single-use OAuth state for strict CSRF verification on callback
+        saveEncrypted(KEY_PENDING_OAUTH_STATE, cleanState)
+        saveEncrypted(KEY_PENDING_OAUTH_STATE_AT_MS, System.currentTimeMillis().toString())
         val url = buildString {
             append(normalizedBaseUrl)
             append("/v1/oauth/authorize?response_type=code")
@@ -118,10 +121,14 @@ class AndroidSchwabClient(
 
     /**
      * Extracts and decodes the OAuth authorization `code` from a Schwab callback URI.
-     * Accepts Android deep links (`gildstep://schwab/callback?code=...`) and pasted loopback
-     * callback URLs (`https://127.0.0.1...` / `https://localhost...`).
+     * Strictly accepts `gildstep://schwab/callback` or loopback (`127.0.0.1`/`localhost`) callbacks.
+     * When [requireStateMatch] is true, validates that the callback `state` parameter matches
+     * the non-expired single-use state persisted by [buildAuthorizeUrl], then consumes it (P1-6).
      */
-    fun extractAuthCodeFromCallback(callbackUri: String): String? {
+    fun extractAuthCodeFromCallback(
+        callbackUri: String,
+        requireStateMatch: Boolean = false,
+    ): String? {
         val trimmed = callbackUri.trim()
         if (trimmed.isEmpty() || trimmed.length > MAX_CALLBACK_URI_LENGTH) return null
         val uri = try {
@@ -132,8 +139,9 @@ class AndroidSchwabClient(
 
         val scheme = uri.scheme?.lowercase(Locale.US) ?: return null
         val host = uri.host?.lowercase(Locale.US)?.trim('[', ']').orEmpty()
+        val path = uri.path?.trimEnd('/').orEmpty()
         val isAllowedCallbackTarget = when (scheme) {
-            "gildstep" -> host == "schwab" || host == "callback" || host.isNotEmpty()
+            "gildstep" -> host == "schwab" && path == "/callback"
             "https", "http" -> NetworkPolicies.isLoopback(host)
             else -> false
         }
@@ -141,6 +149,7 @@ class AndroidSchwabClient(
 
         val rawQuery = uri.rawQuery ?: return null
         var extractedCode: String? = null
+        var extractedState: String? = null
         for (pair in rawQuery.split('&')) {
             if (pair.isEmpty()) continue
             val idx = pair.indexOf('=')
@@ -153,13 +162,37 @@ class AndroidSchwabClient(
             }
             if (key == "code") {
                 extractedCode = runCatching { BrokerParsingUtils.urlDecodeQueryComponent(rawVal) }.getOrNull()
+            } else if (key == "state") {
+                extractedState = runCatching { BrokerParsingUtils.urlDecodeQueryComponent(rawVal) }.getOrNull()
+            }
+        }
+
+        if (requireStateMatch) {
+            val expectedState = runCatching { loadDecrypted(KEY_PENDING_OAUTH_STATE) }.getOrNull()
+            val issuedAtMs = runCatching { loadDecrypted(KEY_PENDING_OAUTH_STATE_AT_MS)?.toLongOrNull() }.getOrNull() ?: 0L
+            val expired = (System.currentTimeMillis() - issuedAtMs) > OAUTH_STATE_TTL_MS
+            if (expectedState.isNullOrBlank() || expired || extractedState.isNullOrBlank() || extractedState != expectedState) {
+                throw BrokerApiException(
+                    errorCode = "OAUTH_STATE_MISMATCH",
+                    message = "Schwab OAuth state verification failed or expired; restart authorization.",
+                )
             }
         }
 
         val cleaned = extractedCode?.trim() ?: return null
         if (cleaned.isEmpty() || cleaned.length > MAX_AUTH_CODE_LENGTH) return null
         if (cleaned.any { it.code < 0x20 || it.code == 0x7F }) return null
+        if (requireStateMatch) {
+            clearPendingOAuthState()
+        }
         return cleaned
+    }
+
+    fun clearPendingOAuthState() {
+        prefs.edit()
+            .remove(KEY_PENDING_OAUTH_STATE)
+            .remove(KEY_PENDING_OAUTH_STATE_AT_MS)
+            .apply()
     }
 
     suspend fun exchangeAuthorizationCode(
@@ -305,17 +338,15 @@ class AndroidSchwabClient(
         if (cleanSym.isEmpty() || !cleanSym.all { it.isLetterOrDigit() || it == '.' || it == '-' }) {
             throw BrokerApiException("INVALID_ORDER", "Order symbol is invalid")
         }
-        val qty = BrokerParsingUtils.parseBigDecimal(draft.quantityDecimal)
-        if (qty == null || qty.signum() <= 0) {
-            throw BrokerApiException("INVALID_ORDER", "Order quantity must be positive")
-        }
+        val qty = BrokerParsingUtils.parseStrictOrderDecimal(draft.quantityDecimal)
+            ?: throw BrokerApiException("INVALID_ORDER", "Order quantity must be a strict positive decimal (max 4dp)")
         val limitBd = draft.limitPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            BrokerParsingUtils.parseBigDecimal(it)
-                ?: throw BrokerApiException("INVALID_ORDER", "Limit price is invalid")
+            BrokerParsingUtils.parseStrictOrderDecimal(it)
+                ?: throw BrokerApiException("INVALID_ORDER", "Limit price must be a strict positive decimal (max 4dp)")
         }
         val stopBd = draft.stopPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            BrokerParsingUtils.parseBigDecimal(it)
-                ?: throw BrokerApiException("INVALID_ORDER", "Stop price is invalid")
+            BrokerParsingUtils.parseStrictOrderDecimal(it)
+                ?: throw BrokerApiException("INVALID_ORDER", "Stop price must be a strict positive decimal (max 4dp)")
         }
 
         when (draft.orderType) {
@@ -372,14 +403,15 @@ class AndroidSchwabClient(
      */
     suspend fun previewOrder(accountHash: String, draft: BrokerOrderDraft): BrokerOrderPreviewResult {
         val warnings = mutableListOf<String>()
+        val cleanHash = accountHash.trim()
         val cleanSym = draft.symbol.trim().uppercase(Locale.US)
         val cleanQty = draft.quantityDecimal.trim()
-        val validationError = runCatching { buildSchwabEquityOrderJson(draft) }.exceptionOrNull()
-        if (validationError != null) {
-            warnings += (validationError.message ?: "Invalid order parameters")
+        val expiresAt = System.currentTimeMillis() + PREVIEW_TTL_MS
+        if (cleanHash.isEmpty()) {
+            warnings += "Verified Schwab account hash is missing; refresh accounts first."
             return BrokerOrderPreviewResult(
                 provider = BrokerProviderId.SCHWAB,
-                accountId = accountHash,
+                accountId = "",
                 symbol = cleanSym,
                 side = draft.side,
                 orderType = draft.orderType,
@@ -388,15 +420,51 @@ class AndroidSchwabClient(
                 commissionEstimate = "$0.00 (Schwab Online US Equity)",
                 warnings = warnings,
                 canSubmit = false,
+                frozenDraft = draft,
+                hasBlockingError = true,
+                expiresAtEpochMs = expiresAt,
+            )
+        }
+        val validationError = runCatching { buildSchwabEquityOrderJson(draft) }.exceptionOrNull()
+        if (validationError != null) {
+            warnings += (validationError.message ?: "Invalid order parameters")
+            return BrokerOrderPreviewResult(
+                provider = BrokerProviderId.SCHWAB,
+                accountId = cleanHash,
+                symbol = cleanSym,
+                side = draft.side,
+                orderType = draft.orderType,
+                quantityDecimal = cleanQty,
+                estimatedTotalUsd = null,
+                commissionEstimate = "$0.00 (Schwab Online US Equity)",
+                warnings = warnings,
+                canSubmit = false,
+                frozenDraft = draft,
+                hasBlockingError = true,
+                expiresAtEpochMs = expiresAt,
             )
         }
 
-        val qtyDouble = BrokerParsingUtils.parseBigDecimal(cleanQty)?.toDouble() ?: 0.0
+        val canonicalQty = BrokerParsingUtils.parseStrictOrderDecimal(cleanQty)!!
+        val canonicalLimit = draft.limitPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { BrokerParsingUtils.parseStrictOrderDecimal(it)?.stripTrailingZeros()?.toPlainString() }
+        val canonicalStop = draft.stopPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }
+            ?.let { BrokerParsingUtils.parseStrictOrderDecimal(it)?.stripTrailingZeros()?.toPlainString() }
+        val canonicalDraft = draft.copy(
+            provider = BrokerProviderId.SCHWAB,
+            accountId = cleanHash,
+            symbol = cleanSym,
+            quantityDecimal = canonicalQty.stripTrailingZeros().toPlainString(),
+            limitPriceDecimal = canonicalLimit,
+            stopPriceDecimal = canonicalStop,
+        )
+
+        val qtyDouble = canonicalQty.toDouble()
         val refPrice: Double? = when (draft.orderType) {
             BrokerOrderType.LIMIT, BrokerOrderType.STOP_LIMIT ->
-                BrokerParsingUtils.parseBigDecimal(draft.limitPriceDecimal)?.toDouble()
+                canonicalLimit?.toDoubleOrNull()
             BrokerOrderType.STOP ->
-                BrokerParsingUtils.parseBigDecimal(draft.stopPriceDecimal)?.toDouble()
+                canonicalStop?.toDoubleOrNull()
             BrokerOrderType.MARKET -> {
                 val live = runCatching { fetchExtendedQuotes(listOf(cleanSym))[cleanSym] }.getOrNull()
                 val livePrice = live?.lastPriceScaled?.takeIf { it > 0L }?.let { it.toDouble() / MoneyMath.PRICE_SCALE.toDouble() }
@@ -415,15 +483,20 @@ class AndroidSchwabClient(
 
         return BrokerOrderPreviewResult(
             provider = BrokerProviderId.SCHWAB,
-            accountId = accountHash,
+            accountId = cleanHash,
             symbol = cleanSym,
             side = draft.side,
             orderType = draft.orderType,
-            quantityDecimal = cleanQty,
+            quantityDecimal = canonicalDraft.quantityDecimal,
             estimatedTotalUsd = refPrice?.let { it * qtyDouble },
             commissionEstimate = "$0.00 (Schwab Online US Equity)",
             warnings = warnings,
             canSubmit = !isReadOnlyLocked(),
+            frozenDraft = canonicalDraft,
+            resolvedExchange = "US",
+            resolvedCurrency = "USD",
+            hasBlockingError = false,
+            expiresAtEpochMs = expiresAt,
         )
     }
 
@@ -431,13 +504,21 @@ class AndroidSchwabClient(
         if (isReadOnlyLocked()) {
             throw BrokerReadOnlyLockedException()
         }
+        if (accountHash.trim().isEmpty()) {
+            throw BrokerApiException("MISSING_ACCOUNT_HASH", "Verified Schwab account hash is required to place orders")
+        }
         val orderJson = buildSchwabEquityOrderJson(draft)
-        val orderId = placeOrder(accountHash, orderJson)
+        val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
+        val verifiedOrderId = withContext(Dispatchers.IO) {
+            val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders"
+            val result = executeAuthedRequest(url = url, method = "POST", jsonBody = orderJson, isMutation = true)
+            extractVerifiedOrderIdFromResponse(result, expectedAccountHash = safeHash)
+        }
         return BrokerOrderReceipt(
             provider = BrokerProviderId.SCHWAB,
-            accountId = accountHash,
-            orderId = orderId,
-            status = "SUBMITTED",
+            accountId = safeHash,
+            orderId = verifiedOrderId.orEmpty(),
+            status = if (verifiedOrderId != null) "SUBMITTED" else "UNVERIFIED_RECONCILE_REQUIRED",
             symbol = draft.symbol.trim().uppercase(Locale.US),
             side = draft.side,
             orderType = draft.orderType,
@@ -450,13 +531,22 @@ class AndroidSchwabClient(
         if (isReadOnlyLocked()) {
             throw BrokerReadOnlyLockedException()
         }
+        if (accountHash.trim().isEmpty()) {
+            throw BrokerApiException("MISSING_ACCOUNT_HASH", "Verified Schwab account hash is required to replace orders")
+        }
         val orderJson = buildSchwabEquityOrderJson(draft)
-        val newOrderId = replaceOrder(accountHash, orderId, orderJson)
+        val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
+        val safeOrderId = BrokerParsingUtils.assertSafePathSegment(orderId, "orderId")
+        val verifiedOrderId = withContext(Dispatchers.IO) {
+            val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders/${BrokerParsingUtils.urlEncode(safeOrderId)}"
+            val result = executeAuthedRequest(url = url, method = "PUT", jsonBody = orderJson, isMutation = true)
+            extractVerifiedOrderIdFromResponse(result, expectedAccountHash = safeHash)
+        }
         return BrokerOrderReceipt(
             provider = BrokerProviderId.SCHWAB,
-            accountId = accountHash,
-            orderId = newOrderId,
-            status = "REPLACED",
+            accountId = safeHash,
+            orderId = verifiedOrderId.orEmpty(),
+            status = if (verifiedOrderId != null) "REPLACED" else "UNVERIFIED_RECONCILE_REQUIRED",
             symbol = draft.symbol.trim().uppercase(Locale.US),
             side = draft.side,
             orderType = draft.orderType,
@@ -476,8 +566,9 @@ class AndroidSchwabClient(
                 throw BrokerApiException("INVALID_ORDER", "Order JSON payload must not be blank")
             }
             val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders"
-            val result = executeAuthedRequest(url = url, method = "POST", jsonBody = bodyTrimmed)
-            extractOrderIdFromResponse(result, fallback = "SCHWAB-SUBMITTED")
+            val result = executeAuthedRequest(url = url, method = "POST", jsonBody = bodyTrimmed, isMutation = true)
+            extractVerifiedOrderIdFromResponse(result, expectedAccountHash = safeHash)
+                ?: throw BrokerApiException("UNVERIFIED_RECONCILE_REQUIRED", "Schwab accepted order without a verifiable Location order ID; reconcile working orders")
         }
     }
 
@@ -493,8 +584,9 @@ class AndroidSchwabClient(
                 throw BrokerApiException("INVALID_ORDER", "Replacement order JSON payload must not be blank")
             }
             val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders/${BrokerParsingUtils.urlEncode(safeOrderId)}"
-            val result = executeAuthedRequest(url = url, method = "PUT", jsonBody = bodyTrimmed)
-            extractOrderIdFromResponse(result, fallback = safeOrderId)
+            val result = executeAuthedRequest(url = url, method = "PUT", jsonBody = bodyTrimmed, isMutation = true)
+            extractVerifiedOrderIdFromResponse(result, expectedAccountHash = safeHash)
+                ?: throw BrokerApiException("UNVERIFIED_RECONCILE_REQUIRED", "Schwab accepted order replacement without a verifiable Location order ID; reconcile working orders")
         }
     }
 
@@ -506,7 +598,7 @@ class AndroidSchwabClient(
             val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
             val safeOrderId = BrokerParsingUtils.assertSafePathSegment(orderId, "orderId")
             val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders/${BrokerParsingUtils.urlEncode(safeOrderId)}"
-            executeAuthedRequest(url = url, method = "DELETE", jsonBody = null)
+            executeAuthedRequest(url = url, method = "DELETE", jsonBody = null, isMutation = true)
         }
     }
 
@@ -542,23 +634,22 @@ class AndroidSchwabClient(
         }
 
         val fetchedAt = Instant.now().toString()
-        val savedHash = runCatching { loadDecrypted(KEY_ACCOUNT_HASH) }.getOrNull()
         val snapshots = mutableListOf<BrokerAccountSnapshot>()
 
         for (wrapper in rawAccounts) {
             val secAcct = wrapper.objectOrNull("securitiesAccount") ?: wrapper
             val accountNumber = secAcct.stringOrNull("accountNumber") ?: "SCHWAB"
+            // P0-6: strict per-account hashValue mapping; NEVER fall back to another account's savedHash or raw accountNumber
             val hashValue = wrapper.stringOrNull("hashValue")
                 ?: secAcct.stringOrNull("hashValue")
                 ?: cachedAccountNumberToHash[accountNumber]
-                ?: savedHash
-                ?: accountNumber
+                ?: ""
 
             if (hashValue.isNotBlank() && hashValue != accountNumber) {
                 cachedAccountNumberToHash[accountNumber] = hashValue
-                saveEncrypted(KEY_ACCOUNT_HASH, hashValue)
-            } else if (savedHash.isNullOrBlank() && hashValue.isNotBlank()) {
-                saveEncrypted(KEY_ACCOUNT_HASH, hashValue)
+                if (snapshots.isEmpty()) {
+                    saveEncrypted(KEY_ACCOUNT_HASH, hashValue)
+                }
             }
 
             val accountName = secAcct.stringOrNull("nickName") ?: maskAccountLabel(accountNumber)
@@ -705,6 +796,7 @@ class AndroidSchwabClient(
                     filledQuantityScaled = filledScaled,
                     limitPriceScaled = limitPriceScaled,
                     enteredTimeUtc = enteredTimeUtc,
+                    accountId = safeHash,
                 ),
             )
         }
@@ -1408,13 +1500,17 @@ class AndroidSchwabClient(
         url: String,
         method: String,
         jsonBody: String? = null,
+        isMutation: Boolean = false,
     ): HttpCallResult {
         assertSchwabUrl(url)
+        if (isMutation && isReadOnlyLocked()) {
+            throw BrokerReadOnlyLockedException()
+        }
         var token = refreshAccessTokenIfNeeded(force = false)
-        var result = performAuthedOnce(url, method, token, jsonBody)
+        var result = performAuthedOnce(url, method, token, jsonBody, isMutation)
         if (result.code == 401) {
             token = refreshAccessTokenIfNeeded(force = true)
-            result = performAuthedOnce(url, method, token, jsonBody)
+            result = performAuthedOnce(url, method, token, jsonBody, isMutation)
         }
         if (result.code !in 200..299) {
             throw BrokerApiException(
@@ -1436,8 +1532,13 @@ class AndroidSchwabClient(
         method: String,
         accessToken: String,
         jsonBody: String?,
+        isMutation: Boolean = false,
     ): HttpCallResult {
         assertSchwabUrl(url)
+        // P0-10: final transport read-only lock re-check immediately before HTTP dispatch (including 401 retry)
+        if (isMutation && isReadOnlyLocked()) {
+            throw BrokerReadOnlyLockedException()
+        }
         val builder = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer $accessToken")
@@ -1500,18 +1601,33 @@ class AndroidSchwabClient(
         return String(out.toByteArray(), Charsets.UTF_8)
     }
 
-    private fun extractOrderIdFromResponse(result: HttpCallResult, fallback: String): String {
-        val fromLocation = result.locationHeader
-            ?.split('/')
-            ?.lastOrNull { it.isNotBlank() }
-            ?.substringBefore('?')
-        if (!fromLocation.isNullOrBlank()) return fromLocation
+    private fun extractVerifiedOrderIdFromResponse(
+        result: HttpCallResult,
+        expectedAccountHash: String,
+    ): String? {
+        val rawLoc = result.locationHeader?.trim()
+        if (!rawLoc.isNullOrEmpty()) {
+            val parsedUri = runCatching { URI(rawLoc) }.getOrNull()
+            val path = parsedUri?.path.orEmpty()
+            val expectedPrefix = "/trader/v1/accounts/$expectedAccountHash/orders/"
+            val encodedPrefix = "/trader/v1/accounts/${BrokerParsingUtils.urlEncode(expectedAccountHash)}/orders/"
+            val candidate = when {
+                path.startsWith(expectedPrefix) -> path.removePrefix(expectedPrefix).substringBefore('/')
+                path.startsWith(encodedPrefix) -> path.removePrefix(encodedPrefix).substringBefore('/')
+                else -> null
+            }
+            if (BrokerParsingUtils.isValidPositiveNumericOrderId(candidate)) {
+                return candidate
+            }
+        }
         if (result.body.isNotBlank()) {
             val obj = runCatching { json.parseToJsonElement(result.body) as? JsonObject }.getOrNull()
             val fromBody = obj?.numberStringOrNull("orderId")
-            if (!fromBody.isNullOrBlank()) return fromBody
+            if (BrokerParsingUtils.isValidPositiveNumericOrderId(fromBody)) {
+                return fromBody
+            }
         }
-        return fallback
+        return null
     }
 
     private fun parseJsonElement(raw: String, label: String): JsonElement {
@@ -1639,6 +1755,8 @@ class AndroidSchwabClient(
         private const val DEFAULT_TRANSACTION_TYPES =
             "TRADE,DIVIDEND_OR_INTEREST,RECEIVE_AND_DELIVER,ACH_RECEIPT,ACH_DISBURSEMENT,WIRE_IN,WIRE_OUT"
         private const val TOKEN_EXPIRY_BUFFER_MS = 60_000L
+        private const val OAUTH_STATE_TTL_MS = 15 * 60_000L
+        private const val PREVIEW_TTL_MS = 120_000L
         private const val DEFAULT_EXPIRES_IN_SEC = 1_800L
         private const val MAX_RESPONSE_BYTES = 15 * 1024 * 1024
         private const val MAX_CALLBACK_URI_LENGTH = 8_192
@@ -1653,5 +1771,7 @@ class AndroidSchwabClient(
         private const val KEY_ACCOUNT_HASH = "schwab_account_hash_enc"
         private const val KEY_ACCOUNT_LABEL = "schwab_account_label_enc"
         private const val KEY_EXPIRES_AT_MS = "schwab_expires_at_ms_enc"
+        private const val KEY_PENDING_OAUTH_STATE = "schwab_pending_oauth_state_enc"
+        private const val KEY_PENDING_OAUTH_STATE_AT_MS = "schwab_pending_oauth_state_at_ms_enc"
     }
 }

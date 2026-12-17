@@ -67,6 +67,13 @@ data class BrokerOrderPreviewResult(
     val commissionEstimate: String? = null,
     val warnings: List<String> = emptyList(),
     val canSubmit: Boolean = true,
+    val frozenDraft: BrokerOrderDraft? = null,
+    val resolvedConid: Long? = null,
+    val resolvedExchange: String? = null,
+    val resolvedCurrency: String? = null,
+    val hasBlockingError: Boolean = false,
+    val previewVersion: Long = 0L,
+    val expiresAtEpochMs: Long = 0L,
 )
 
 @Serializable
@@ -95,6 +102,7 @@ data class IbkrLiveConfig(
     val mode: IbkrLiveConnectionMode = IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY,
     val gatewayBaseUrl: String = "https://localhost:5000",
     val allowSelfSignedLanCert: Boolean = false,
+    val pinnedCertSha256: String = "",
     val oauthClientId: String = "",
     val oauthKeyId: String = "",
     val accountId: String = "",
@@ -195,7 +203,26 @@ data class BrokerWorkingOrderItem(
     val filledQuantityScaled: Long = 0L,
     val limitPriceScaled: Long? = null,
     val enteredTimeUtc: String = "",
-)
+    val accountId: String = "",
+) {
+    val isCancellable: Boolean
+        get() = status.trim().uppercase(Locale.US) in CANCELLABLE_ORDER_STATUSES
+
+    companion object {
+        private val CANCELLABLE_ORDER_STATUSES = setOf(
+            "WORKING",
+            "SUBMITTED",
+            "PRESUBMITTED",
+            "PENDING_SUBMIT",
+            "PENDING_ACTIVATION",
+            "QUEUED",
+            "ACCEPTED",
+            "AWAITING_PARENT_ORDER",
+            "AWAITING_CONDITION",
+            "AWAITING_MANUAL_REVIEW",
+        )
+    }
+}
 
 @Serializable
 data class BrokerExtendedQuote(
@@ -301,6 +328,8 @@ internal object BrokerParsingUtils {
     private val SENTINEL_ABS_THRESHOLD = BigDecimal("900")
     private val IV_PERCENT_THRESHOLD = BigDecimal("2")
     private val SAFE_PATH_SEGMENT_RE = Regex("^[A-Za-z0-9._~-]{1,256}$")
+    private val STRICT_ORDER_DECIMAL_RE = Regex("^\\d+(?:\\.\\d+)?$")
+    private val POSITIVE_NUMERIC_ORDER_ID_RE = Regex("^[1-9][0-9]{0,19}$")
     private val OCC_OPTION_RE = Regex("^([A-Z]{1,6})\\s*(\\d{2})(\\d{2})(\\d{2})([CP])(\\d{8})$")
     private val ISO_DATE_PREFIX_RE = Regex("^(\\d{4}-\\d{2}-\\d{2}).*$")
     private val COMPACT_DATE_PREFIX_RE = Regex("^(\\d{4})(\\d{2})(\\d{2})(?:[;T\\s].*)?$")
@@ -308,6 +337,40 @@ internal object BrokerParsingUtils {
     private val LEADING_ISIN_TICKER_RE = Regex("^([A-Z0-9.]{1,10})\\([A-Z0-9]{9,12}\\)")
     internal val US_EASTERN_ZONE: ZoneId = ZoneId.of("America/New_York")
     private val ISO_DATE_FMT: DateTimeFormatter = DateTimeFormatter.ISO_LOCAL_DATE
+
+    /**
+     * Strict live-order decimal parser (P0-7):
+     * Accepts ONLY ASCII unsigned decimal strings matching `^\d+(\.\d{1,maxDecimals})?$`,
+     * strictly `> 0` and `<= maxValue`. Rejects commas (`"1,5"`), spaces, underscores,
+     * currency symbols, scientific notation, negatives, zero, and overflow.
+     */
+    fun parseStrictOrderDecimal(
+        raw: String?,
+        maxDecimals: Int = 4,
+        maxValue: BigDecimal = BigDecimal("1000000000"),
+    ): BigDecimal? {
+        if (raw == null) return null
+        val trimmed = raw.trim()
+        if (!STRICT_ORDER_DECIMAL_RE.matches(trimmed)) return null
+        val dotIdx = trimmed.indexOf('.')
+        if (dotIdx >= 0 && (trimmed.length - dotIdx - 1) > maxDecimals) return null
+        val bd = try {
+            BigDecimal(trimmed)
+        } catch (_: NumberFormatException) {
+            return null
+        }
+        if (bd.signum() <= 0 || bd > maxValue) return null
+        return bd
+    }
+
+    /**
+     * Validates a single-order broker numeric ID (`^[1-9][0-9]{0,19}$`), explicitly
+     * rejecting IBKR reserved cancel-all `-1`, `0`, and non-numeric strings (P0-3).
+     */
+    fun isValidPositiveNumericOrderId(raw: String?): Boolean {
+        val trimmed = raw?.trim() ?: return false
+        return POSITIVE_NUMERIC_ORDER_ID_RE.matches(trimmed)
+    }
 
     fun parseBigDecimal(raw: String?): BigDecimal? {
         if (raw == null) return null

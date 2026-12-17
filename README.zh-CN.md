@@ -39,6 +39,7 @@
 | **双端统一确定性金融内核** | Desktop（TypeScript `BigInt`）与 Android（Kotlin `BigInteger`）共享同一份黄金测试向量与银行家舍入（`QTY_SCALE=1e8`、`PRICE_SCALE=1e6`、`FX_SCALE=1e6`，`JPY`/`KRW` 0 位小数，8 字段 `InstrumentIdentity`，无时钟同日全序）。 |
 | **Windows 清爽桌面端** | 默认 5 项清爽主导航（**总览 · 持仓 · 流水 · 收益 · 计划**）、`Ctrl+K` 中文/拼音搜股、`+ 记一笔`、`P` 键全域隐私脱敏、白话收益归因瀑布、11 项数据健康中心；设置页提供默认关闭的**「专业模式」**（再平衡实验室、22 套量化策略、多模型研报、券商 API、46-tool 本地 MCP 与独立模拟盘）。 |
 | **Android 离线全能独立端** | 独立 `SQLiteOpenHelper` WAL 主账本（`gildstep_ledger.db`）与可重建行情缓存（`gildstep_market_cache.db`）、15 项本地独立计算、5 项带文字标签底栏（**总览 · 持仓 · ＋ · 流水 · 收益**）、内置零 GMS 离线中英 OCR 截图记账（全量 `.so` 通过 16 KB 内存页校验）、全券商 CSV 导入预设、Fail-Closed 生物识别 + 必填 PIN 锁、`FLAG_SECURE` 防截屏与零明文 Glance 微件。 |
+| **双券商官方 API（默认只读锁 + 可选实盘交易）** | 可选接入 **嘉信理财 Charles Schwab**（桌面端与 Android 手机独立直连 `api.schwabapi.com` OAuth 2.0：实时行情、K 线、期权链与可选实盘委托）与 **盈透证券 IBKR**（桌面端本地回环 Client Portal Gateway、Android 端 OAuth 2.0 直连 / TLS 指纹固定网关与官方 Flex 对账单）。默认开启 `Order Limit = 0` 只读安全锁；显式解锁后仍强制执行两步人工确认（90 秒超时、一次性随机数、SHA-256 摘要、IBKR 风险提示人工复核），所有动作写入脱敏后的 `broker-live-audit.jsonl`。 |
 | **对等端到端加密同步（Operation Log v1）** | 采用 `scrypt + HKDF-SHA256 + AES-256-GCM` 封装 `.gsop`（`GSOP1`）与 `.gsbackup`（`GSBACKUP`），具备 5 状态独立游标、14 类按资产桶隔离冲突引擎、跨账户转账 `batchId` 原子配对、恢复口令签发的 `keyEpoch` 轮换与设备吊销，支持 **Tailscale**、**Google Drive**、**局域网 LAN**、**HTTPS WebDAV** 与 **SAF 目录树**。 |
 
 ---

@@ -261,8 +261,9 @@ object TechnicalIndicatorEngine {
 
         var prevK = 50.0
         var prevD = 50.0
-        for (i in 0 until n) {
-            val start = max(0, i - period + 1)
+        // Align 9-bar warmup window with Desktop `technicalIndicators.ts:257` (indices 0..period-2 stay null)
+        for (i in (period - 1) until n) {
+            val start = i - period + 1
             var hhv = highs[start]
             var llv = lows[start]
             for (j in (start + 1)..i) {

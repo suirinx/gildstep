@@ -45,6 +45,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -324,6 +325,20 @@ private fun GildstepMainNavigationShell(
     val syncVmLazy = remember(container) { lazy { SyncViewModel(container) } }
     val brokerConnectVmLazy = remember(container) { lazy { BrokerConnectViewModel(container) } }
     val pendingSchwabCallback by container.pendingSchwabCallbackUri.collectAsStateWithLifecycle()
+    val lockStateInShell by container.lockManager.state.collectAsStateWithLifecycle()
+
+    LaunchedEffect(lockStateInShell.isLocked) {
+        if (lockStateInShell.isLocked && brokerConnectVmLazy.isInitialized()) {
+            brokerConnectVmLazy.value.revokeSensitiveStateOnLock()
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (brokerConnectVmLazy.isInitialized()) {
+                brokerConnectVmLazy.value.revokeSensitiveStateOnLock()
+            }
+        }
+    }
 
     val prefs by container.preferencesRepo.preferences.collectAsStateWithLifecycle()
     val overviewState by overviewVm.uiState.collectAsStateWithLifecycle()
@@ -709,6 +724,7 @@ private fun GildstepMainNavigationShell(
                             },
                             initialAreaModeKey = round5ProState.preferredHeatmapAreaMode,
                             onSelectAreaMode = { modeKey -> round5ProVm.setPreferredHeatmapAreaMode(modeKey) },
+                            privacyMasked = privacyMasked,
                         )
                     }
 
@@ -716,6 +732,7 @@ private fun GildstepMainNavigationShell(
                         DisclosuresDirectoryScreen(
                             viewModel = round5ProVm,
                             onBack = { navController.popBackStack() },
+                            privacyMasked = privacyMasked,
                         )
                     }
 
@@ -1172,6 +1189,7 @@ private fun GildstepMainNavigationShell(
             onOpenOcrImport = {
                 navController.navigate(GildstepRoutes.importOcr("ocr")) { launchSingleTop = true }
             },
+            privacyMasked = privacyMasked,
         )
     }
 

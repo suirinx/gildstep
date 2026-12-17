@@ -410,18 +410,19 @@ export function BrokerLiveHubPanel() {
   const [diagnosingAi, setDiagnosingAi] = useState(false)
   const [cancellingOrderId, setCancellingOrderId] = useState<string | null>(null)
 
-  // Compact Order Ticket state
+  // Compact Order Ticket state (strictly empty defaults — never prefill real tradable symbol/qty/price)
   const [ticketProvider, setTicketProvider] = useState<BrokerLiveProviderId>('ibkr')
   const [ticketAccountId, setTicketAccountId] = useState<string>('')
   const [ticketSide, setTicketSide] = useState<BrokerLiveOrderSide>('BUY')
-  const [ticketSymbol, setTicketSymbol] = useState<string>('AAPL')
-  const [ticketQuantityStr, setTicketQuantityStr] = useState<string>('10')
+  const [ticketSymbol, setTicketSymbol] = useState<string>('')
+  const [ticketQuantityStr, setTicketQuantityStr] = useState<string>('')
   const [ticketOrderType, setTicketOrderType] = useState<BrokerLiveOrderType>('LMT')
-  const [ticketLimitPriceStr, setTicketLimitPriceStr] = useState<string>('215.00')
+  const [ticketLimitPriceStr, setTicketLimitPriceStr] = useState<string>('')
   const [ticketStopPriceStr, setTicketStopPriceStr] = useState<string>('')
   const [ticketTif, setTicketTif] = useState<BrokerLiveOrderTif>('DAY')
   const [togglingReadOnlyLock, setTogglingReadOnlyLock] = useState(false)
   const [unlockConfirmOpen, setUnlockConfirmOpen] = useState(false)
+  const [ticketUnlockConfirmOpen, setTicketUnlockConfirmOpen] = useState(false)
   const [marketDataProvider, setMarketDataProvider] = useState<BrokerLiveProviderId>('schwab')
   const [marketDataSymbol, setMarketDataSymbol] = useState<string>('NVDA')
   const [klineInterval, setKlineInterval] = useState<BrokerPriceHistoryInterval>('1d')
@@ -452,6 +453,7 @@ export function BrokerLiveHubPanel() {
       const res = await invoker({ readOnlyLock: nextLocked })
       if (res && res.ok) {
         setUnlockConfirmOpen(false)
+        setTicketUnlockConfirmOpen(false)
         await getBrokerLiveConfig()
         pushToast({
           tone: nextLocked ? 'ok' : 'warn',
@@ -3066,7 +3068,7 @@ export function BrokerLiveHubPanel() {
                 {/* Default Order Limit = 0 Read-Only Safety Lock Banner */}
                 <div
                   data-testid="broker-readonly-lock-banner"
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-2 text-[11.5px]"
+                  className="flex flex-col gap-2 rounded-[6px] border px-2.5 py-2 text-[11.5px]"
                   style={{
                     backgroundColor: isOrderReadOnlyLocked
                       ? 'var(--status-ok-soft, var(--bg-surface))'
@@ -3076,28 +3078,69 @@ export function BrokerLiveHubPanel() {
                       : 'var(--status-warn-border, var(--border-strong))'
                   }}
                 >
-                  <div className="min-w-0">
-                    <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      {isOrderReadOnlyLocked
-                        ? t('v1:brokerData.orderLimitLockedBadge', {
-                            defaultValue: 'Read-Only Safe Mode (Order Limit = 0)'
-                          })
-                        : t('v1:brokerData.orderLimitUnlockedBadge', {
-                            defaultValue: 'Order Submission Unlocked (2-Step Confirmation Active)'
-                          })}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        {isOrderReadOnlyLocked
+                          ? t('v1:brokerData.orderLimitLockedBadge', {
+                              defaultValue: 'Read-Only Safe Mode (Order Limit = 0)'
+                            })
+                          : t('v1:brokerData.orderLimitUnlockedBadge', {
+                              defaultValue: 'Order Submission Unlocked (2-Step Confirmation Active)'
+                            })}
+                      </div>
                     </div>
+                    <button
+                      type="button"
+                      data-testid="broker-toggle-readonly-lock-btn"
+                      disabled={togglingReadOnlyLock}
+                      onClick={() => {
+                        if (isOrderReadOnlyLocked) {
+                          setTicketUnlockConfirmOpen((prev) => !prev)
+                        } else {
+                          void handleToggleReadOnlyLock(true)
+                        }
+                      }}
+                      className="fv-btn !h-6 !px-2 !text-[11px]"
+                    >
+                      {isOrderReadOnlyLocked
+                        ? t('v1:brokerData.unlockOrdersBtn', { defaultValue: 'Unlock Ordering' })
+                        : t('v1:brokerData.relockOrdersBtn', { defaultValue: 'Lock Read-Only' })}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    data-testid="broker-toggle-readonly-lock-btn"
-                    disabled={togglingReadOnlyLock}
-                    onClick={() => void handleToggleReadOnlyLock(!isOrderReadOnlyLocked)}
-                    className="fv-btn !h-6 !px-2 !text-[11px]"
-                  >
-                    {isOrderReadOnlyLocked
-                      ? t('v1:brokerData.unlockOrdersBtn', { defaultValue: 'Unlock Ordering' })
-                      : t('v1:brokerData.relockOrdersBtn', { defaultValue: 'Lock Read-Only' })}
-                  </button>
+
+                  {isOrderReadOnlyLocked && ticketUnlockConfirmOpen ? (
+                    <div
+                      data-testid="broker-ticket-unlock-confirm-panel"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-2 text-[11px]"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--status-warn-border, var(--border-strong))',
+                        color: 'var(--ink-primary)'
+                      }}
+                    >
+                      <span>{t('v1:r73.broker.unlockConfirmText')}</span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="broker-ticket-cancel-unlock-btn"
+                          onClick={() => setTicketUnlockConfirmOpen(false)}
+                          className="fv-btn !h-6 !px-2 !text-[11px]"
+                        >
+                          {t('v1:r73.broker.unlockCancelBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="broker-ticket-confirm-unlock-btn"
+                          disabled={togglingReadOnlyLock}
+                          onClick={() => void handleToggleReadOnlyLock(false)}
+                          className="fv-btn fv-btn-primary !h-6 !px-2 !text-[11px]"
+                        >
+                          {t('v1:r73.broker.unlockConfirmBtn')}
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
 
                 {/* Order Ticket Actions */}

@@ -23,6 +23,13 @@ data class OcrRecognitionResult(
 interface OfflineOcrBackend {
     val isInitialized: Boolean
     suspend fun recognizeBitmap(bitmap: Bitmap): OcrRecognitionResult
+    suspend fun recognizeBitmapAndRecycle(bitmap: Bitmap): OcrRecognitionResult {
+        return try {
+            recognizeBitmap(bitmap)
+        } finally {
+            if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
+        }
+    }
     suspend fun recognizeUri(context: Context, imageUri: Uri): OcrRecognitionResult
     fun close()
 }
@@ -53,15 +60,28 @@ class MlKitLazyChineseOcrBackend : OfflineOcrBackend, Closeable {
 
     override suspend fun recognizeBitmap(bitmap: Bitmap): OcrRecognitionResult = withContext(Dispatchers.Default) {
         val image = InputImage.fromBitmap(bitmap, 0)
-        recognizeInputImage(image)
+        recognizeInputImage(image, recycleAfterSettle = null)
+    }
+
+    override suspend fun recognizeBitmapAndRecycle(bitmap: Bitmap): OcrRecognitionResult = withContext(Dispatchers.Default) {
+        val image = try {
+            InputImage.fromBitmap(bitmap, 0)
+        } catch (t: Throwable) {
+            if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
+            throw t
+        }
+        recognizeInputImage(image, recycleAfterSettle = bitmap)
     }
 
     override suspend fun recognizeUri(context: Context, imageUri: Uri): OcrRecognitionResult = withContext(Dispatchers.IO) {
         val image = InputImage.fromFilePath(context, imageUri)
-        recognizeInputImage(image)
+        recognizeInputImage(image, recycleAfterSettle = null)
     }
 
-    private suspend fun recognizeInputImage(image: InputImage): OcrRecognitionResult =
+    private suspend fun recognizeInputImage(
+        image: InputImage,
+        recycleAfterSettle: Bitmap?,
+    ): OcrRecognitionResult =
         suspendCancellableCoroutine { cont ->
             val client = getOrCreateClient()
             val task = client.process(image)
@@ -82,6 +102,14 @@ class MlKitLazyChineseOcrBackend : OfflineOcrBackend, Closeable {
             task.addOnFailureListener { exc ->
                 if (cont.isActive) {
                     cont.resumeWithException(exc)
+                }
+            }
+            if (recycleAfterSettle != null) {
+                // Recycle bitmap strictly AFTER ML Kit native task completes, even if coroutine was cancelled
+                task.addOnCompleteListener {
+                    if (!recycleAfterSettle.isRecycled) {
+                        runCatching { recycleAfterSettle.recycle() }
+                    }
                 }
             }
         }
@@ -111,6 +139,9 @@ class OcrEngine(
 
     suspend fun recognizeRawText(bitmap: Bitmap): OcrRecognitionResult =
         backend.recognizeBitmap(bitmap)
+
+    suspend fun recognizeRawTextAndRecycle(bitmap: Bitmap): OcrRecognitionResult =
+        backend.recognizeBitmapAndRecycle(bitmap)
 
     suspend fun recognizeAndParseBitmap(
         bitmap: Bitmap,

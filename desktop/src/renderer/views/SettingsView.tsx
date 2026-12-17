@@ -564,6 +564,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
 
   const [creditCardFeatureOverride, setCreditCardFeatureOverride] = useState<boolean | null>(null)
   const [creditCardRemindersOverride, setCreditCardRemindersOverride] = useState<boolean | null>(null)
+  const [brokerUnlockConfirmOpen, setBrokerUnlockConfirmOpen] = useState(false)
   const creditCardFeatureEnabled =
     creditCardFeatureOverride ?? (settings?.creditCardFeatureEnabled ?? true)
   const creditCardRemindersEnabled =
@@ -1882,23 +1883,67 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                   checked={settings?.brokerReadOnlyLock ?? true}
                   onChange={(e) => {
                     const nextLocked = e.target.checked
+                    if (!nextLocked) {
+                      setBrokerUnlockConfirmOpen(true)
+                      return
+                    }
+                    setBrokerUnlockConfirmOpen(false)
                     void window.gildstepMarket?.setBrokerReadOnlyLock?.({
-                      readOnlyLock: nextLocked
+                      readOnlyLock: true
                     })
                     void savePartialSettings(
-                      { brokerReadOnlyLock: nextLocked },
-                      nextLocked
-                        ? t('v1:brokerData.readOnlyLockedToast', {
-                            defaultValue: 'Broker read-only lock enabled (Order Limit = 0)'
-                          })
-                        : t('v1:brokerData.readOnlyUnlockedToast', {
-                            defaultValue: 'Broker order lock unlocked (2-step confirmation remains active)'
-                          })
+                      { brokerReadOnlyLock: true },
+                      t('v1:brokerData.readOnlyLockedToast', {
+                        defaultValue: 'Broker read-only lock enabled (Order Limit = 0)'
+                      })
                     )
                   }}
                   className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
                 />
               </label>
+
+              {brokerUnlockConfirmOpen && (settings?.brokerReadOnlyLock ?? true) ? (
+                <div
+                  data-testid="settings-broker-unlock-confirm-panel"
+                  className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[11.5px]"
+                  style={{
+                    backgroundColor: 'var(--status-warn-soft, var(--bg-surface))',
+                    borderColor: 'var(--status-warn-border, var(--border-strong))',
+                    color: 'var(--ink-primary)'
+                  }}
+                >
+                  <span>{t('v1:r73.broker.unlockConfirmText')}</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="settings-broker-cancel-unlock-btn"
+                      onClick={() => setBrokerUnlockConfirmOpen(false)}
+                      className="fv-btn !h-6 !px-2 !text-[11px]"
+                    >
+                      {t('v1:r73.broker.unlockCancelBtn')}
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="settings-broker-confirm-unlock-btn"
+                      onClick={() => {
+                        setBrokerUnlockConfirmOpen(false)
+                        void window.gildstepMarket?.setBrokerReadOnlyLock?.({
+                          readOnlyLock: false
+                        })
+                        void savePartialSettings(
+                          { brokerReadOnlyLock: false },
+                          t('v1:brokerData.readOnlyUnlockedToast', {
+                            defaultValue: 'Broker order lock unlocked (2-step confirmation remains active)'
+                          })
+                        )
+                      }}
+                      className="fv-btn fv-btn-primary !h-6 !px-2.5 !text-[11px]"
+                    >
+                      {t('v1:r73.broker.unlockConfirmBtn')}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             {/* Opt-In US Market Data Source Selector (Defaults to Public Free Sources) */}

@@ -708,13 +708,17 @@ class MarketRadarService(
     ): MarketCalendarEvent? {
         val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
         val data = runCatching { root["data"]?.jsonObject }.getOrNull() ?: return null
+        val reportDateField = runCatching { data["reportDate"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
+        val dateField = runCatching { data["date"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
         val reportText = runCatching { data["reportText"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
         val announcement = runCatching { data["announcement"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
         val notification = runCatching { data["notification"]?.jsonPrimitive?.contentOrNull }.getOrNull()?.trim().orEmpty()
-        val combined = "$reportText $announcement $notification"
+        val combined = "$reportDateField $dateField $reportText $announcement $notification"
         val company = UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = symbol)
 
-        val parsedDate = parseNasdaqHumanDate(reportText)
+        val parsedDate = parseNasdaqHumanDate(reportDateField)
+            ?: parseNasdaqHumanDate(dateField)
+            ?: parseNasdaqHumanDate(reportText)
             ?: parseNasdaqHumanDate(announcement)
             ?: parseNasdaqHumanDate(notification)
         val isZacksEstimated = announcement.contains("*") ||
@@ -1040,12 +1044,13 @@ class MarketRadarService(
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+        // Synced 100% with Desktop `realCalendarService.ts:46-97` (AAPL #1 .. BKNG #50)
         val TOP_50_US_EARNINGS_SYMBOLS: List<String> = listOf(
-            "NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "BRK.B", "LLY",
-            "JPM", "V", "WMT", "UNH", "XOM", "MA", "ORCL", "COST", "NFLX", "AMD",
-            "TSM", "PLTR", "CRM", "ADBE", "QCOM", "INTC", "CSCO", "TXN", "AMAT", "MU",
-            "NOW", "UBER", "ABNB", "SHOP", "PYPL", "SQ", "COIN", "SNOW", "PANW", "CRWD",
-            "BAC", "GS", "MS", "BLK", "C", "JNJ", "PFE", "MRK", "ABBV", "DIS",
+            "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "BRK.B", "AVGO", "TSLA", "LLY",
+            "WMT", "JPM", "V", "XOM", "UNH", "ORCL", "MA", "COST", "HD", "PG",
+            "NFLX", "JNJ", "BAC", "ABBV", "CRM", "CVX", "KO", "TMUS", "MRK", "AMD",
+            "PEP", "LIN", "CSCO", "ACN", "ADBE", "WFC", "TMO", "MCD", "ABT", "NOW",
+            "QCOM", "GE", "IBM", "TXN", "ISRG", "PLTR", "INTU", "DIS", "UBER", "BKNG",
         )
     }
 }

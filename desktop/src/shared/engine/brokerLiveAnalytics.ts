@@ -89,7 +89,7 @@ export function resolveFxRateToBase(
   currency: CurrencyCode,
   baseCurrency: CurrencyCode,
   fxRatesToBase: Readonly<Record<string, number>>
-): number {
+): number | null {
   if (currency === baseCurrency) return 1
   const direct = fxRatesToBase[currency]
   if (typeof direct === 'number' && Number.isFinite(direct) && direct > 0) {
@@ -99,7 +99,7 @@ export function resolveFxRateToBase(
   if (typeof pair === 'number' && Number.isFinite(pair) && pair > 0) {
     return pair
   }
-  return 1
+  return null
 }
 
 export function convertMinorToBaseMinor(
@@ -107,11 +107,13 @@ export function convertMinorToBaseMinor(
   fromCurrency: CurrencyCode,
   baseCurrency: CurrencyCode,
   fxRatesToBase: Readonly<Record<string, number>>
-): number {
-  if (!Number.isFinite(amountMinor) || amountMinor === 0) return 0
+): number | null {
+  if (!Number.isFinite(amountMinor)) return null
+  if (amountMinor === 0) return 0
   const fromFactor = currencyMinorFactor(fromCurrency)
   const toFactor = currencyMinorFactor(baseCurrency)
   const fx = resolveFxRateToBase(fromCurrency, baseCurrency, fxRatesToBase)
+  if (fx === null) return null
   const major = amountMinor / fromFactor
   return Math.round(major * fx * toFactor)
 }
@@ -202,45 +204,25 @@ export function computeBrokerLiveAnalytics(
     return bucket
   }
 
+  const missingFxSet = new Set<CurrencyCode>()
+  const convertOrTrackMissing = (amountMinor: number, cur: CurrencyCode): number => {
+    const converted = convertMinorToBaseMinor(amountMinor, cur, baseCurrency, fxRatesToBase)
+    if (converted === null) {
+      missingFxSet.add(cur)
+      return 0
+    }
+    return converted
+  }
+
   for (const acct of accounts) {
     const b = ensureBrokerBucket(acct.provider)
     b.accountCount += 1
-    b.netLiquidationBaseMinor += convertMinorToBaseMinor(
-      acct.netLiquidationMinor,
-      acct.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
-    b.cashBalanceBaseMinor += convertMinorToBaseMinor(
-      acct.cashBalanceMinor,
-      acct.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
-    b.buyingPowerBaseMinor += convertMinorToBaseMinor(
-      acct.buyingPowerMinor,
-      acct.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
-    b.maintenanceMarginBaseMinor += convertMinorToBaseMinor(
-      acct.maintenanceMarginMinor,
-      acct.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
-    b.unrealizedPnlBaseMinor += convertMinorToBaseMinor(
-      acct.unrealizedPnlMinor,
-      acct.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
-    b.realizedPnlBaseMinor += convertMinorToBaseMinor(
-      acct.realizedPnlMinor,
-      acct.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
+    b.netLiquidationBaseMinor += convertOrTrackMissing(acct.netLiquidationMinor, acct.currency)
+    b.cashBalanceBaseMinor += convertOrTrackMissing(acct.cashBalanceMinor, acct.currency)
+    b.buyingPowerBaseMinor += convertOrTrackMissing(acct.buyingPowerMinor, acct.currency)
+    b.maintenanceMarginBaseMinor += convertOrTrackMissing(acct.maintenanceMarginMinor, acct.currency)
+    b.unrealizedPnlBaseMinor += convertOrTrackMissing(acct.unrealizedPnlMinor, acct.currency)
+    b.realizedPnlBaseMinor += convertOrTrackMissing(acct.realizedPnlMinor, acct.currency)
   }
 
   for (const pos of positions) {
@@ -355,12 +337,7 @@ export function computeBrokerLiveAnalytics(
   }
 
   for (const acct of accounts) {
-    const cashBase = convertMinorToBaseMinor(
-      acct.cashBalanceMinor,
-      acct.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
+    const cashBase = convertOrTrackMissing(acct.cashBalanceMinor, acct.currency)
     if (cashBase > 0) {
       addBucket(currencyBuckets, acct.currency, acct.currency, cashBase)
       addBucket(assetClassBuckets, 'cash', 'cash', cashBase)
@@ -542,12 +519,7 @@ export function computeBrokerLiveAnalytics(
     const notionalMinorNative = Math.round(
       opt.strike * 100 * contracts * currencyMinorFactor(opt.currency)
     )
-    bucket.grossNotionalBaseMinor += convertMinorToBaseMinor(
-      notionalMinorNative,
-      opt.currency,
-      baseCurrency,
-      fxRatesToBase
-    )
+    bucket.grossNotionalBaseMinor += convertOrTrackMissing(notionalMinorNative, opt.currency)
     if (typeof opt.delta === 'number' && Number.isFinite(opt.delta)) {
       bucket.netDelta = round4(bucket.netDelta + opt.delta * contracts * 100)
     }
@@ -705,7 +677,8 @@ export function computeBrokerLiveAnalytics(
       qtyDiffCount,
       missingInLocalCount,
       missingInBrokerCount
-    }
+    },
+    missingFxCurrencies: Array.from(missingFxSet).sort()
   }
 }
 

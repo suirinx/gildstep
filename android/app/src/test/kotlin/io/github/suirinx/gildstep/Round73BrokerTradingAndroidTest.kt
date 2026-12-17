@@ -7,9 +7,11 @@ import io.github.suirinx.gildstep.broker.AndroidIbkrLiveClient
 import io.github.suirinx.gildstep.broker.AndroidSchwabClient
 import io.github.suirinx.gildstep.broker.BrokerApiException
 import io.github.suirinx.gildstep.broker.BrokerOrderDraft
+import io.github.suirinx.gildstep.broker.BrokerOrderReceipt
 import io.github.suirinx.gildstep.broker.BrokerOrderSide
 import io.github.suirinx.gildstep.broker.BrokerOrderTif
 import io.github.suirinx.gildstep.broker.BrokerOrderType
+import io.github.suirinx.gildstep.broker.BrokerParsingUtils
 import io.github.suirinx.gildstep.broker.BrokerProviderId
 import io.github.suirinx.gildstep.broker.BrokerReadOnlyLockedException
 import io.github.suirinx.gildstep.broker.IbkrLiveConfig
@@ -22,7 +24,10 @@ import io.github.suirinx.gildstep.viewmodel.BrokerConnectTab
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectViewModel
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.Signature
+import java.security.cert.CertificateException
+import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.UUID
 import kotlinx.coroutines.delay
@@ -340,7 +345,7 @@ class Round73BrokerTradingAndroidTest {
             assertFalse("Trailing slash should be stripped", normalized.endsWith("/"))
         }
 
-        // Blocked public hosts, plaintext HTTP, embedded creds, wildcard hosts
+        // Blocked public hosts, plaintext HTTP, embedded creds, wildcard hosts, bare suffixes, query/fragment
         val blockedGateways = listOf(
             "https://evil.example.com:5000",
             "https://8.8.8.8:5000",
@@ -350,6 +355,10 @@ class Round73BrokerTradingAndroidTest {
             "https://user:pass@192.168.1.42:5000",
             "https://0.0.0.0:5000",
             "https://api.ibkr.com:5000",
+            "https://.local:5000",
+            "https://.ts.net:5000",
+            "https://192.168.1.42:5000?foo=bar",
+            "https://192.168.1.42:5000#frag",
         )
         for (badUrl in blockedGateways) {
             try {
@@ -460,6 +469,7 @@ class Round73BrokerTradingAndroidTest {
             oauthBaseUrl = "$baseRoot/v1/api",
             oauthTokenUrl = "$baseRoot/oauth2/api/v1/token",
             policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            allowUnverifiedOAuth2ForTest = true,
         )
         ibkr.saveConfig(
             config = IbkrLiveConfig(
@@ -556,7 +566,8 @@ class Round73BrokerTradingAndroidTest {
             cacheDbName = "test_r73_cache_$suffix.db",
             secretCipher = cipher,
         )
-        // Warm SQLite schema & preferences before ViewModel starts
+        // Warm writable SQLite schema & preferences before ViewModel starts
+        container.ledgerDbHelper.writableDatabase
         container.preferencesRepo.load()
         val vm = BrokerConnectViewModel(container)
         waitUntil { !vm.uiState.value.isBusy }
@@ -600,5 +611,306 @@ class Round73BrokerTradingAndroidTest {
         vm.toggleReadOnlyLock(locked = true)
         waitUntil { vm.uiState.value.brokerReadOnlyLock }
         assertTrue(vm.uiState.value.brokerReadOnlyLock)
+    }
+
+    @Test
+    fun astraRemediationStrictDecimalIbkrCancelAllMinusOneStpLmtAndOAuth2DirectGate(): Unit = runBlocking {
+        // P0-7: Strict live order decimal parser rejects locale commas ("1,5"), spaces, zero, negatives, >4dp, overflow
+        assertNull(BrokerParsingUtils.parseStrictOrderDecimal("1,5"))
+        assertNull(BrokerParsingUtils.parseStrictOrderDecimal("1,000"))
+        assertNull(BrokerParsingUtils.parseStrictOrderDecimal("10 0"))
+        assertNull(BrokerParsingUtils.parseStrictOrderDecimal("0"))
+        assertNull(BrokerParsingUtils.parseStrictOrderDecimal("-5"))
+        assertNull(BrokerParsingUtils.parseStrictOrderDecimal("1.12345"))
+        assertNull(BrokerParsingUtils.parseStrictOrderDecimal("1000000001"))
+        assertEquals("12.3456", BrokerParsingUtils.parseStrictOrderDecimal("12.3456")?.toPlainString())
+
+        val (_, privateKeyPem) = generateTestRsaKeyPairPem()
+        val baseRoot = server.url("").toString().trimEnd('/')
+        val prodIbkr = AndroidIbkrLiveClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            oauthBaseUrl = "$baseRoot/v1/api",
+            oauthTokenUrl = "$baseRoot/oauth2/api/v1/token",
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            allowUnverifiedOAuth2ForTest = false,
+        )
+        prodIbkr.saveConfig(
+            config = IbkrLiveConfig(
+                mode = IbkrLiveConnectionMode.OAUTH2_DIRECT,
+                oauthClientId = "cid-prod",
+                oauthKeyId = "kid-prod",
+                accountId = "U1234567",
+            ),
+            privateKeyPem = privateKeyPem,
+        )
+
+        // P1-1: Production OAuth2 Direct must fail closed with OAUTH2_DIRECT_UNVERIFIED on mutations
+        try {
+            prodIbkr.placeOrder(
+                "U1234567",
+                BrokerOrderDraft(
+                    provider = BrokerProviderId.IBKR_LIVE,
+                    accountId = "U1234567",
+                    symbol = "AAPL",
+                    side = BrokerOrderSide.BUY,
+                    orderType = BrokerOrderType.LIMIT,
+                    quantityDecimal = "5",
+                    limitPriceDecimal = "220.00",
+                ),
+                frozenConid = 265598L,
+            )
+            fail("Expected OAUTH2_DIRECT_UNVERIFIED in production mode")
+        } catch (e: BrokerApiException) {
+            assertEquals("OAUTH2_DIRECT_UNVERIFIED", e.errorCode)
+        }
+
+        // Switch to test-enabled Gateway/IBKR to test P0-3 (-1 cancel-all), P1-2 (STP/STP LMT), and P0-11 pinned cert
+        val gwIbkr = AndroidIbkrLiveClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            oauthBaseUrl = "$baseRoot/v1/api",
+            oauthTokenUrl = "$baseRoot/oauth2/api/v1/token",
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            allowUnverifiedOAuth2ForTest = true,
+        )
+
+        // P0-3: Reject IBKR cancel-all `-1`, `0`, and non-numeric orderId BEFORE any HTTP request
+        for (badId in listOf("-1", "0", "abc", "12-34", "")) {
+            try {
+                gwIbkr.cancelOrder("U1234567", badId)
+                fail("Expected INVALID_ORDER_ID for '$badId'")
+            } catch (e: BrokerApiException) {
+                assertEquals("INVALID_ORDER_ID", e.errorCode)
+            }
+        }
+
+        // P1-2: STP uses `price = stopPrice`, STOP_LIMIT uses `orderType = "STP LMT"`, `price = limitPrice`, `auxPrice = stopPrice`
+        val stpObj = json.parseToJsonElement(
+            gwIbkr.buildIbkrOrdersBody(
+                accountId = "U1234567",
+                conid = 265598L,
+                draft = BrokerOrderDraft(
+                    provider = BrokerProviderId.IBKR_LIVE,
+                    accountId = "U1234567",
+                    symbol = "AAPL",
+                    side = BrokerOrderSide.SELL,
+                    orderType = BrokerOrderType.STOP,
+                    quantityDecimal = "4",
+                    stopPriceDecimal = "210.50",
+                ),
+            ),
+        ).jsonObject["orders"]!!.jsonArray[0].jsonObject
+        assertEquals("STP", stpObj["orderType"]?.jsonPrimitive?.content)
+        assertEquals(210.5, stpObj["price"]!!.jsonPrimitive.content.toDouble(), 0.0001)
+        assertNull(stpObj["auxPrice"])
+
+        val stpLmtObj = json.parseToJsonElement(
+            gwIbkr.buildIbkrOrdersBody(
+                accountId = "U1234567",
+                conid = 265598L,
+                draft = BrokerOrderDraft(
+                    provider = BrokerProviderId.IBKR_LIVE,
+                    accountId = "U1234567",
+                    symbol = "AAPL",
+                    side = BrokerOrderSide.SELL,
+                    orderType = BrokerOrderType.STOP_LIMIT,
+                    quantityDecimal = "4",
+                    limitPriceDecimal = "209.25",
+                    stopPriceDecimal = "210.50",
+                ),
+            ),
+        ).jsonObject["orders"]!!.jsonArray[0].jsonObject
+        assertEquals("STP LMT", stpLmtObj["orderType"]?.jsonPrimitive?.content)
+        assertEquals(209.25, stpLmtObj["price"]!!.jsonPrimitive.content.toDouble(), 0.0001)
+        assertEquals(210.5, stpLmtObj["auxPrice"]!!.jsonPrimitive.content.toDouble(), 0.0001)
+
+        // P0-11: Self-signed LAN gateway WITHOUT 64-hex pinned SHA-256 MUST fail closed
+        try {
+            gwIbkr.saveConfig(
+                IbkrLiveConfig(
+                    mode = IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY,
+                    gatewayBaseUrl = "https://192.168.1.50:5000",
+                    allowSelfSignedLanCert = true,
+                    pinnedCertSha256 = "",
+                ),
+            )
+            fail("Expected IBKR_GATEWAY_CERT_UNTRUSTED when allowSelfSignedLanCert=true without pinned SHA-256")
+        } catch (e: BrokerApiException) {
+            assertEquals("IBKR_GATEWAY_CERT_UNTRUSTED", e.errorCode)
+        }
+
+        // P0-11: Pinned leaf TrustManager strictly rejects mismatched cert and accepts exact matching SHA-256
+        val fakeCertBytes = "test-gateway-leaf-cert-der-bytes".toByteArray(Charsets.UTF_8)
+        val fakeDigest = MessageDigest.getInstance("SHA-256").digest(fakeCertBytes)
+        val wrongDigest = MessageDigest.getInstance("SHA-256").digest("different-cert".toByteArray(Charsets.UTF_8))
+        val stubCert = object : X509Certificate() {
+            override fun getEncoded(): ByteArray = fakeCertBytes
+            override fun verify(key: java.security.PublicKey?) = Unit
+            override fun verify(key: java.security.PublicKey?, sigProvider: String?) = Unit
+            override fun toString(): String = "StubCert"
+            override fun getPublicKey(): java.security.PublicKey = generateTestRsaKeyPairPem().first
+            override fun hasUnsupportedCriticalExtension(): Boolean = false
+            override fun getCriticalExtensionOIDs(): MutableSet<String>? = null
+            override fun getNonCriticalExtensionOIDs(): MutableSet<String>? = null
+            override fun getExtensionValue(oid: String?): ByteArray? = null
+            override fun checkValidity() = Unit
+            override fun checkValidity(date: java.util.Date?) = Unit
+            override fun getVersion(): Int = 3
+            override fun getSerialNumber(): java.math.BigInteger = java.math.BigInteger.ONE
+            override fun getIssuerDN(): java.security.Principal = java.security.Principal { "CN=Gateway" }
+            override fun getSubjectDN(): java.security.Principal = java.security.Principal { "CN=Gateway" }
+            override fun getNotBefore(): java.util.Date = java.util.Date(0)
+            override fun getNotAfter(): java.util.Date = java.util.Date(Long.MAX_VALUE)
+            override fun getTBSCertificate(): ByteArray = fakeCertBytes
+            override fun getSignature(): ByteArray = ByteArray(0)
+            override fun getSigAlgName(): String = "SHA256withRSA"
+            override fun getSigAlgOID(): String = "1.2.840.113549.1.1.11"
+            override fun getSigAlgParams(): ByteArray? = null
+            override fun getIssuerUniqueID(): BooleanArray? = null
+            override fun getSubjectUniqueID(): BooleanArray? = null
+            override fun getKeyUsage(): BooleanArray? = null
+            override fun getBasicConstraints(): Int = -1
+        }
+        val matchingTm = AndroidIbkrLiveClient.createPinnedLeafTrustManager(fakeDigest)
+        matchingTm.checkServerTrusted(arrayOf(stubCert), "RSA") // passes!
+        val mismatchTm = AndroidIbkrLiveClient.createPinnedLeafTrustManager(wrongDigest)
+        try {
+            mismatchTm.checkServerTrusted(arrayOf(stubCert), "RSA")
+            fail("Expected CertificateException on SHA-256 pin mismatch")
+        } catch (_: CertificateException) {
+            // expected
+        }
+    }
+
+    @Test
+    fun schwabStateHashIsolationUnverifiedLocAndSqliteSync(): Unit = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                return when {
+                    request.path == "/v1/oauth/token" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"access_token":"tok_s2","refresh_token":"ref_s2","expires_in":1800}""")
+                    request.path == "/trader/v1/accounts/accountNumbers" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""[{"accountNumber":"11110001","hashValue":"HASH_A"}]""")
+                    request.path == "/trader/v1/accounts?fields=positions" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody(
+                            """[
+                                {"securitiesAccount":{"accountNumber":"11110001","currentBalances":{"cashBalance":5000,"liquidationValue":5000}}},
+                                {"securitiesAccount":{"accountNumber":"22220002","currentBalances":{"cashBalance":8000,"liquidationValue":8000}}}
+                            ]""",
+                        )
+                    request.method == "POST" && request.path == "/trader/v1/accounts/HASH_A/orders" -> MockResponse()
+                        .setResponseCode(201) // Intentionally missing Location header!
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val schwab = AndroidSchwabClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            baseUrl = server.url("").toString().trimEnd('/'),
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+        )
+        schwab.saveClientCredentials("cid-state", "csec-state")
+
+        // P1-6: Schwab OAuth single-use state verification & exact callback path
+        schwab.buildAuthorizeUrl(state = "state-xyz-999")
+        assertNull(schwab.extractAuthCodeFromCallback("gildstep://other/path?code=abc&state=state-xyz-999", requireStateMatch = true))
+        try {
+            schwab.extractAuthCodeFromCallback("gildstep://schwab/callback?code=abc&state=WRONG", requireStateMatch = true)
+            fail("Expected OAUTH_STATE_MISMATCH on wrong state")
+        } catch (e: BrokerApiException) {
+            assertEquals("OAUTH_STATE_MISMATCH", e.errorCode)
+        }
+        val code = schwab.extractAuthCodeFromCallback("gildstep://schwab/callback?code=auth_ok_1&state=state-xyz-999", requireStateMatch = true)
+        assertEquals("auth_ok_1", code)
+        // Replay with same state must fail because pending state is single-use!
+        try {
+            schwab.extractAuthCodeFromCallback("gildstep://schwab/callback?code=auth_ok_1&state=state-xyz-999", requireStateMatch = true)
+            fail("Expected OAUTH_STATE_MISMATCH on single-use state replay")
+        } catch (e: BrokerApiException) {
+            assertEquals("OAUTH_STATE_MISMATCH", e.errorCode)
+        }
+
+        schwab.exchangeAuthorizationCode(code!!)
+        // P0-6: Per-account hash isolation (account 22220002 has NO hash -> must stay "", NEVER inherit HASH_A!)
+        schwab.fetchAccountNumbers()
+        val accounts = schwab.fetchAccountsWithPositions()
+        assertEquals(2, accounts.size)
+        assertEquals("HASH_A", accounts[0].accountHash)
+        assertEquals("", accounts[1].accountHash)
+
+        // P1-5: Missing Location header on typed placeOrder returns UNVERIFIED_RECONCILE_REQUIRED (no fake orderId!)
+        val unverifiedReceipt = schwab.placeOrder(
+            accountHash = "HASH_A",
+            draft = BrokerOrderDraft(
+                provider = BrokerProviderId.SCHWAB,
+                accountId = "HASH_A",
+                symbol = "AAPL",
+                side = BrokerOrderSide.BUY,
+                orderType = BrokerOrderType.LIMIT,
+                quantityDecimal = "2",
+                limitPriceDecimal = "220.00",
+            ),
+        )
+        assertEquals("UNVERIFIED_RECONCILE_REQUIRED", unverifiedReceipt.status)
+        assertEquals("", unverifiedReceipt.orderId)
+
+        // CRITICAL SQLITE FIX: Real SQLite insert with `source = "sync"` + duplicate idempotency!
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "r73_$suffix.db",
+            cacheDbName = "r73c_$suffix.db",
+            secretCipher = cipher,
+        )
+        // Open writable SQLite DB first so Robolectric initializes schema-v1.sql + WAL cleanly
+        container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val vm = BrokerConnectViewModel(container)
+        val receipt = BrokerOrderReceipt(
+            provider = BrokerProviderId.SCHWAB,
+            accountId = "HASH_A",
+            orderId = "90012345",
+            status = "SUBMITTED",
+            symbol = "AAPL",
+            side = BrokerOrderSide.BUY,
+            orderType = BrokerOrderType.LIMIT,
+            quantityDecimal = "2",
+            submittedAtUtc = "2026-03-10T15:00:00Z",
+        )
+        val firstInserted = vm.recordExecutedOrderToLedgerSync(receipt, "220.50")
+        assertTrue("First live order ledger booking must succeed under schema-v1.sql CHECK(source='sync')", firstInserted)
+
+        // Verify persisted row directly in SQLite `ledger_events`
+        val db = container.ledgerDbHelper.readableDatabase
+        db.rawQuery(
+            "SELECT source, institution_code, external_account_ref, broker_order_id FROM ledger_events WHERE broker_order_id = ? AND materialized_status = 'active'",
+            arrayOf("90012345"),
+        ).use { c ->
+            assertTrue("Expected persisted ledger_events row", c.moveToFirst())
+            assertEquals("sync", c.getString(0))
+            assertEquals("schwab", c.getString(1))
+            assertEquals("HASH_A", c.getString(2))
+            assertEquals("90012345", c.getString(3))
+        }
+
+        // Second booking of same orderId MUST be idempotent (returns false, zero duplicate row!)
+        val secondInserted = vm.recordExecutedOrderToLedgerSync(receipt, "220.50")
+        assertFalse("Duplicate broker_order_id must be skipped idempotently", secondInserted)
+        db.rawQuery(
+            "SELECT COUNT(*) FROM ledger_events WHERE broker_order_id = ? AND materialized_status = 'active'",
+            arrayOf("90012345"),
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1, c.getInt(0))
+        }
     }
 }

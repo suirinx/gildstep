@@ -234,7 +234,7 @@ describe('v1.9.1 IBKR Client Portal Gateway Client — Loopback SSRF & Scoped TL
             text: JSON.stringify({
               orders: [
                 {
-                  orderId: 'IB-99',
+                  orderId: '99001',
                   acct: 'U100',
                   ticker: 'AAPL',
                   side: 'BUY',
@@ -250,7 +250,19 @@ describe('v1.9.1 IBKR Client Portal Gateway Client — Loopback SSRF & Scoped TL
           }
         }
         if (req.url.includes('/iserver/secdef/search')) {
-          return { status: 200, ok: true, text: JSON.stringify([{ conid: 265598 }]) }
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              {
+                conid: 265598,
+                symbol: 'AAPL',
+                secType: 'STK',
+                listingExchange: 'NASDAQ',
+                currency: 'USD'
+              }
+            ])
+          }
         }
         if (req.url.includes('/iserver/marketdata/snapshot')) {
           return {
@@ -273,17 +285,17 @@ describe('v1.9.1 IBKR Client Portal Gateway Client — Loopback SSRF & Scoped TL
           return {
             status: 200,
             ok: true,
-            text: JSON.stringify([{ order_id: 'IB-NEW-1', order_status: 'Submitted' }])
+            text: JSON.stringify([{ order_id: '777001', order_status: 'Submitted' }])
           }
         }
-        if (req.url.includes('/iserver/account/U100/order/IB-99') && req.method === 'POST') {
+        if (req.url.includes('/iserver/account/U100/order/99001') && req.method === 'POST') {
           return {
             status: 200,
             ok: true,
-            text: JSON.stringify([{ order_id: 'IB-99', order_status: 'Submitted' }])
+            text: JSON.stringify([{ order_id: '99001', order_status: 'Submitted' }])
           }
         }
-        if (req.url.includes('/iserver/account/U100/order/IB-99') && req.method === 'DELETE') {
+        if (req.url.includes('/iserver/account/U100/order/99001') && req.method === 'DELETE') {
           return { status: 200, ok: true, text: JSON.stringify({ msg: 'Cancelled' }) }
         }
         return { status: 200, ok: true, text: '[]' }
@@ -296,7 +308,7 @@ describe('v1.9.1 IBKR Client Portal Gateway Client — Loopback SSRF & Scoped TL
     expect(positions).toHaveLength(1)
     expect(positions[0].symbol).toBe('AAPL')
     const orders = await client.getLiveOrders()
-    expect(orders[0].orderId).toBe('IB-99')
+    expect(orders[0].orderId).toBe('99001')
     const quotes = await client.getLiveQuote(['AAPL'])
     expect(quotes[0].lastPrice).toBe(230.5)
     const whatIf = await client.previewOrder('U100', {
@@ -318,19 +330,19 @@ describe('v1.9.1 IBKR Client Portal Gateway Client — Loopback SSRF & Scoped TL
       orderType: 'LMT',
       limitPrice: 220
     })
-    expect(placed.orderId).toBe('IB-NEW-1')
-    const replaced = await client.replaceOrder('U100', 'IB-99', {
+    expect(placed.orderId).toBe('777001')
+    const replaced = await client.replaceOrder('U100', '99001', {
       provider: 'ibkr',
       accountId: 'U100',
       action: 'REPLACE',
-      orderId: 'IB-99',
+      orderId: '99001',
       symbol: 'AAPL',
       quantity: 12,
       orderType: 'LMT',
       limitPrice: 221
     })
     expect(replaced.status).toBe('Submitted')
-    const cancelled = await client.cancelOrder('U100', 'IB-99')
+    const cancelled = await client.cancelOrder('U100', '99001')
     expect(cancelled.status).toBe('CANCELLED')
     expect(calls.length).toBeGreaterThanOrEqual(8)
   })
@@ -825,7 +837,19 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
       nowProvider: () => new Date(nowMs),
       ibkrTransportImpl: async (req) => {
         if (req.url.includes('/secdef/search')) {
-          return { status: 200, ok: true, text: JSON.stringify([{ conid: 265598 }]) }
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              {
+                conid: 265598,
+                symbol: 'AAPL',
+                secType: 'STK',
+                listingExchange: 'NASDAQ',
+                currency: 'USD'
+              }
+            ])
+          }
         }
         if (req.url.includes('/orders/whatif')) {
           return {
@@ -842,10 +866,10 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
           return {
             status: 200,
             ok: true,
-            text: JSON.stringify([{ order_id: 'LIVE-IB-777', order_status: 'Submitted' }])
+            text: JSON.stringify([{ order_id: '777002', order_status: 'Submitted' }])
           }
         }
-        if (req.url.includes('/iserver/account/U1/order/ORD-55') && req.method === 'DELETE') {
+        if (req.url.includes('/iserver/account/U1/order/55001') && req.method === 'DELETE') {
           liveCancelOrderCalls += 1
           return { status: 200, ok: true, text: JSON.stringify({ msg: 'Cancelled' }) }
         }
@@ -957,7 +981,7 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
       humanConfirmedCheckbox: true
     })
     expect(receipt.status).toBe('approved_executed')
-    expect(receipt.brokerOrderId).toBe('LIVE-IB-777')
+    expect(receipt.brokerOrderId).toBe('777002')
     expect(receipt.demoSimulated).toBe(false)
     expect(livePlaceOrderCalls).toBe(1)
 
@@ -978,7 +1002,7 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
         provider: 'ibkr',
         accountId: 'U1',
         action: 'CANCEL',
-        orderId: 'ORD-55',
+        orderId: '55001',
         symbol: 'AAPL'
       },
       'mcp'

@@ -308,11 +308,30 @@ export function validateTradeOrderIntentStrict(rawIntent: unknown): BrokerOrderI
     )
   }
 
+  if (
+    provider === 'ibkr' &&
+    (action === 'REPLACE' || action === 'CANCEL') &&
+    orderId &&
+    !/^[1-9][0-9]{0,19}$/.test(orderId) &&
+    !/^DEMO-IBKR-\d+$/.test(orderId)
+  ) {
+    throw new BrokerLiveError(
+      'VALIDATION_ERROR',
+      `Invalid IBKR orderId "${orderId}"; single-order operations require a positive numeric ID (cancel-all "-1" and non-numeric IDs are rejected)`
+    )
+  }
+
   let side: BrokerLiveOrderSide | undefined
-  if (rec.side !== undefined && rec.side !== null) {
+  if (rec.side !== undefined && rec.side !== null && String(rec.side).trim() !== '') {
     const s = String(rec.side).trim().toUpperCase()
     if (!(BROKER_LIVE_ORDER_SIDES as readonly string[]).includes(s)) {
       throw new BrokerLiveError('VALIDATION_ERROR', `Invalid order side "${s}"`)
+    }
+    if ((action === 'BUY' || action === 'SELL') && s !== action) {
+      throw new BrokerLiveError(
+        'VALIDATION_ERROR',
+        `Conflicting order action "${action}" and side "${s}"; side must match action or be omitted`
+      )
     }
     side = s as BrokerLiveOrderSide
   } else if (action === 'BUY' || action === 'SELL') {
@@ -520,7 +539,9 @@ export class BrokerTradeApprovalGate {
       mode: args.mode,
       intent: {
         ...digestPayload,
-        conid: args.intent.conid ?? null,
+        conid: args.preview.resolvedConid ?? args.intent.conid ?? null,
+        resolvedExchange: args.preview.resolvedExchange ?? null,
+        resolvedCurrency: args.preview.resolvedCurrency ?? args.intent.currency ?? 'USD',
         currency: args.intent.currency ?? 'USD',
         reason: args.intent.reason ?? null
       },
@@ -709,7 +730,8 @@ export class BrokerLiveHubService {
       baseUrl: initialCfg.baseUrl,
       allowSelfSignedLoopbackTls: initialCfg.allowSelfSignedLoopbackTls,
       transportImpl: options.ibkrTransportImpl,
-      nowProvider: this.nowProvider
+      nowProvider: this.nowProvider,
+      getReadOnlyLock: () => this.getReadOnlyLock()
     })
 
     const schwabTokenProvider: SchwabTokenProvider = {
@@ -721,7 +743,8 @@ export class BrokerLiveHubService {
       tokenProvider: schwabTokenProvider,
       session: options.session ?? null,
       fetchImpl: options.schwabFetchImpl,
-      nowProvider: this.nowProvider
+      nowProvider: this.nowProvider,
+      getReadOnlyLock: () => this.getReadOnlyLock()
     })
 
     this.approvalGate = new BrokerTradeApprovalGate({
@@ -791,11 +814,41 @@ export class BrokerLiveHubService {
     return this.getActiveProfile() === 'demo' ? 'demo' : 'real'
   }
 
+  private maskAuditAccountId(accountId: string | null): string | null {
+    if (!accountId) return null
+    const trimmed = accountId.trim()
+    if (!trimmed) return null
+    if (trimmed.length <= 4) return '***'
+    return `***${trimmed.slice(-4)}`
+  }
+
+  private redactAuditSummary(raw: string): string {
+    let cleaned = raw
+    // Strip bearer tokens & credential assignments
+    cleaned = cleaned.replace(/Bearer\s+[A-Za-z0-9._~+/=-]+/gi, 'Bearer [REDACTED]')
+    cleaned = cleaned.replace(
+      /\b(?:access_token|refresh_token|client_secret|flex_token|password|passphrase)\b\s*[:=]\s*\S+/gi,
+      '[REDACTED_SECRET]'
+    )
+    // Strip raw JSON broker error bodies
+    cleaned = cleaned.replace(/\{[^{}]{16,}\}/g, '[REDACTED_BODY]')
+    // Strip raw order quantities right after BUY/SELL/REPLACE/CANCEL
+    cleaned = cleaned.replace(
+      /\b(BUY|SELL|REPLACE|CANCEL)\s+\d+(?:\.\d+)?\b/g,
+      '$1 [QTY]'
+    )
+    // Strip monetary/canary 5+ digit numbers (including Privacy Canary 8362517 and full account numbers)
+    cleaned = cleaned.replace(/(?<!\d)\d{5,}(?:\.\d+)?(?!\d)/g, '[REDACTED]')
+    return cleaned.slice(0, 280)
+  }
+
   private appendAudit(entry: Omit<BrokerLiveAuditRecord, 'id' | 'timestamp'>): BrokerLiveAuditRecord {
     const record: BrokerLiveAuditRecord = {
       id: this.idGenerator(),
       timestamp: this.nowProvider().toISOString(),
-      ...entry
+      ...entry,
+      accountId: this.maskAuditAccountId(entry.accountId),
+      summary: this.redactAuditSummary(entry.summary)
     }
     try {
       fs.mkdirSync(path.dirname(this.auditPath), { recursive: true })
@@ -1209,12 +1262,18 @@ export class BrokerLiveHubService {
   // Realistic Dual-Broker Demo Preview Builder (Zero Outbound Network)
   // -------------------------------------------------------------------------
 
-  private buildEffectiveFxRatesToBase(baseCurrency: CurrencyCode): Record<string, number> {
+  private buildEffectiveFxRatesToBase(
+    baseCurrency: CurrencyCode,
+    mode: 'demo' | 'real' = this.getActiveMode()
+  ): Record<string, number> {
     const provided = this.getFxRatesToBase()
     const merged: Record<string, number> = { [baseCurrency]: 1 }
-    const baseInUsd = DEFAULT_DEMO_FX_TO_USD[baseCurrency] ?? 1
-    for (const [cur, usdRate] of Object.entries(DEFAULT_DEMO_FX_TO_USD)) {
-      merged[cur] = cur === baseCurrency ? 1 : Math.round((usdRate / baseInUsd) * 1_000_000) / 1_000_000
+    if (mode === 'demo') {
+      const baseInUsd = DEFAULT_DEMO_FX_TO_USD[baseCurrency] ?? 1
+      for (const [cur, usdRate] of Object.entries(DEFAULT_DEMO_FX_TO_USD)) {
+        merged[cur] =
+          cur === baseCurrency ? 1 : Math.round((usdRate / baseInUsd) * 1_000_000) / 1_000_000
+      }
     }
     for (const [k, v] of Object.entries(provided)) {
       if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
@@ -1231,7 +1290,7 @@ export class BrokerLiveHubService {
     const now = this.nowProvider()
     const nowIso = now.toISOString()
     const baseCurrency = this.getBaseCurrency()
-    const fxRates = this.buildEffectiveFxRatesToBase(baseCurrency)
+    const fxRates = this.buildEffectiveFxRatesToBase(baseCurrency, 'demo')
     const allowedProviders = new Set<BrokerLiveProviderId>(
       input?.providers && input.providers.length > 0 ? input.providers : ['ibkr', 'schwab']
     )
@@ -1297,8 +1356,8 @@ export class BrokerLiveHubService {
       const mvMinor = Math.round(args.quantity * args.marketPrice * factor)
       const costMinor = Math.round(args.quantity * args.avgCostPrice * factor)
       const pnlMinor = mvMinor - costMinor
-      const mvBaseMinor = convertMinorToBaseMinor(mvMinor, args.currency, baseCurrency, fxRates)
-      const costBaseMinor = convertMinorToBaseMinor(costMinor, args.currency, baseCurrency, fxRates)
+      const mvBaseMinor = convertMinorToBaseMinor(mvMinor, args.currency, baseCurrency, fxRates) ?? 0
+      const costBaseMinor = convertMinorToBaseMinor(costMinor, args.currency, baseCurrency, fxRates) ?? 0
       const pnlBaseMinor = mvBaseMinor - costBaseMinor
       const pnlPct = costMinor > 0 ? Math.round((pnlMinor / costMinor) * 10_000) / 100 : 0
       return {
@@ -1499,10 +1558,10 @@ export class BrokerLiveHubService {
         currency: 'USD',
         marketPrice: 1.45,
         marketValueMinor: -29_000,
-        marketValueBaseMinor: convertMinorToBaseMinor(-29_000, 'USD', baseCurrency, fxRates),
+        marketValueBaseMinor: convertMinorToBaseMinor(-29_000, 'USD', baseCurrency, fxRates) ?? 0,
         costBasisMinor: 42_000,
         unrealizedPnlMinor: 13_000,
-        unrealizedPnlBaseMinor: convertMinorToBaseMinor(13_000, 'USD', baseCurrency, fxRates),
+        unrealizedPnlBaseMinor: convertMinorToBaseMinor(13_000, 'USD', baseCurrency, fxRates) ?? 0,
         delta: -0.28,
         gamma: -0.021,
         theta: 0.14,
@@ -1527,10 +1586,10 @@ export class BrokerLiveHubService {
         currency: 'USD',
         marketPrice: 3.1,
         marketValueMinor: -31_000,
-        marketValueBaseMinor: convertMinorToBaseMinor(-31_000, 'USD', baseCurrency, fxRates),
+        marketValueBaseMinor: convertMinorToBaseMinor(-31_000, 'USD', baseCurrency, fxRates) ?? 0,
         costBasisMinor: 39_500,
         unrealizedPnlMinor: 8_500,
-        unrealizedPnlBaseMinor: convertMinorToBaseMinor(8_500, 'USD', baseCurrency, fxRates),
+        unrealizedPnlBaseMinor: convertMinorToBaseMinor(8_500, 'USD', baseCurrency, fxRates) ?? 0,
         delta: 0.31,
         gamma: -0.018,
         theta: 0.11,
@@ -1652,7 +1711,7 @@ export class BrokerLiveHubService {
 
     const nowIso = this.nowProvider().toISOString()
     const baseCurrency = this.getBaseCurrency()
-    const fxRates = this.buildEffectiveFxRatesToBase(baseCurrency)
+    const fxRates = this.buildEffectiveFxRatesToBase(baseCurrency, 'real')
     const targetProviders = new Set<BrokerLiveProviderId>(
       input?.providers && input.providers.length > 0 ? input.providers : ['ibkr', 'schwab']
     )
@@ -1767,6 +1826,12 @@ export class BrokerLiveHubService {
       baseCurrency,
       fxRatesToBase: fxRates
     })
+
+    if (analytics.missingFxCurrencies && analytics.missingFxCurrencies.length > 0) {
+      warnings.push(
+        `Missing live FX rate to ${baseCurrency} for: ${analytics.missingFxCurrencies.join(', ')} (excluded from base totals; never defaulted to 1:1)`
+      )
+    }
 
     const denom = analytics.combinedNetLiquidationBaseMinor
     const weightedPositions = positions.map((p) => ({
@@ -2094,9 +2159,28 @@ export class BrokerLiveHubService {
     const mode = this.getActiveMode()
     const cachedSnap = this.getCachedBrokerLiveSnapshot()
     const baseCurrency = cachedSnap?.baseCurrency ?? this.getBaseCurrency()
-    const fxRates = cachedSnap?.fxRatesUsed ?? this.buildEffectiveFxRatesToBase(baseCurrency)
+    const fxRates = cachedSnap?.fxRatesUsed ?? this.buildEffectiveFxRatesToBase(baseCurrency, mode)
     const currency: CurrencyCode = intent.currency ?? 'USD'
     const factor = currencyMinorFactor(currency)
+
+    // For REPLACE, validate side against existing working order when known
+    if (intent.action === 'REPLACE' && intent.orderId) {
+      const existingOrder = cachedSnap?.workingOrders.find(
+        (o) => o.orderId === intent.orderId && o.provider === intent.provider
+      )
+      if (existingOrder) {
+        if (intent.side && intent.side !== existingOrder.side) {
+          throw new BrokerLiveError(
+            'VALIDATION_ERROR',
+            `REPLACE order side "${intent.side}" conflicts with existing working order side "${existingOrder.side}"`
+          )
+        }
+        if (!intent.side) {
+          intent = { ...intent, side: existingOrder.side }
+        }
+      }
+    }
+
     const side: BrokerLiveOrderSide =
       intent.side ?? (intent.action === 'SELL' ? 'SELL' : 'BUY')
     const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
@@ -2235,7 +2319,34 @@ export class BrokerLiveHubService {
     } else {
       try {
         if (intent.provider === 'ibkr') {
-          preview = await this.ibkrClient.previewOrder(intent.accountId, intent)
+          const resolvedContract = await this.ibkrClient.resolveContract(intent.symbol, 'STK')
+          if (!resolvedContract) {
+            throw new BrokerLiveError(
+              'VALIDATION_ERROR',
+              `Unable to resolve unambiguous IBKR STK contract for symbol "${intent.symbol}"`
+            )
+          }
+          if (intent.conid && intent.conid !== resolvedContract.conid) {
+            throw new BrokerLiveError(
+              'VALIDATION_ERROR',
+              `Provided conid "${intent.conid}" conflicts with resolved IBKR STK contract conid "${resolvedContract.conid}" for "${intent.symbol}"`
+            )
+          }
+          const frozenIntent: BrokerOrderIntentInput = {
+            ...intent,
+            conid: resolvedContract.conid,
+            currency: intent.currency ?? resolvedContract.currency ?? 'USD'
+          }
+          const rawPreview = await this.ibkrClient.previewOrder(
+            frozenIntent.accountId,
+            frozenIntent
+          )
+          preview = {
+            ...rawPreview,
+            resolvedConid: resolvedContract.conid,
+            resolvedExchange: resolvedContract.exchange,
+            resolvedCurrency: resolvedContract.currency ?? rawPreview.currency
+          }
         } else {
           preview = await this.schwabClient.previewOrder(intent.accountId, intent)
         }
@@ -2253,14 +2364,22 @@ export class BrokerLiveHubService {
       baseCurrency,
       fxRates
     )
-    const weightImpact = computePostTradeWeightImpact({
-      symbol: intent.symbol,
-      action: intent.action,
-      side,
-      estimatedOrderValueBaseMinor: orderBaseMinor,
-      positions: cachedSnap?.positions ?? [],
-      combinedNetLiquidationBaseMinor: cachedSnap?.analytics.combinedNetLiquidationBaseMinor ?? 0
-    })
+    const weightImpact =
+      orderBaseMinor !== null
+        ? computePostTradeWeightImpact({
+            symbol: intent.symbol,
+            action: intent.action,
+            side,
+            estimatedOrderValueBaseMinor: orderBaseMinor,
+            positions: cachedSnap?.positions ?? [],
+            combinedNetLiquidationBaseMinor:
+              cachedSnap?.analytics.combinedNetLiquidationBaseMinor ?? 0
+          })
+        : {
+            currentPositionWeightPct: 0,
+            postTradePositionWeightPct: 0,
+            weightDeltaPct: 0
+          }
 
     const warningCodes: BrokerWhatIfWarningCode[] = [...(preview.warningCodes ?? [])]
     const enriched: BrokerOrderWhatIfPreviewWithCode = {
@@ -2313,13 +2432,68 @@ export class BrokerLiveHubService {
     rawIntent: BrokerOrderIntentInput,
     source: BrokerTradeSource = 'ui'
   ): Promise<RequestLiveTradeApprovalResult> {
-    const intent = validateTradeOrderIntentStrict(rawIntent)
+    let intent = validateTradeOrderIntentStrict(rawIntent)
     this.assertOrderSubmissionUnlocked(intent, source)
-    const preview = await this.previewBrokerOrderWhatIf(intent, source)
     const mode = this.getActiveMode()
 
+    // Verify target order existence & side consistency when working orders snapshot is available
+    const cachedSnap = this.getCachedBrokerLiveSnapshot()
+    if (mode === 'real' && cachedSnap && (intent.action === 'CANCEL' || intent.action === 'REPLACE') && intent.orderId) {
+      const providerOrders = cachedSnap.workingOrders.filter((o) => o.provider === intent.provider)
+      const matchedOrder = providerOrders.find((o) => o.orderId === intent.orderId)
+      if (providerOrders.length > 0 && !matchedOrder) {
+        throw new BrokerLiveError(
+          'VALIDATION_ERROR',
+          `Target order "${intent.orderId}" was not found in active working orders for ${intent.provider}`
+        )
+      }
+      if (intent.action === 'REPLACE' && matchedOrder) {
+        if (intent.side && intent.side !== matchedOrder.side) {
+          throw new BrokerLiveError(
+            'VALIDATION_ERROR',
+            `REPLACE order side "${intent.side}" conflicts with existing working order side "${matchedOrder.side}"`
+          )
+        }
+        if (!intent.side) {
+          intent = { ...intent, side: matchedOrder.side }
+        }
+      }
+    }
+
+    const preview = await this.previewBrokerOrderWhatIf(intent, source)
+
+    // Hard broker preview rejections MUST refuse to create an approvable ticket!
+    if (preview.rejects && preview.rejects.length > 0) {
+      this.appendAudit({
+        eventType: 'policy_blocked',
+        source,
+        mode,
+        provider: intent.provider,
+        accountId: intent.accountId,
+        symbol: intent.symbol,
+        action: intent.action,
+        approvalId: null,
+        digest: null,
+        brokerOrderId: intent.orderId ?? null,
+        outcome: 'blocked',
+        summary: `Broker preview rejected order intent (${preview.rejects.length} hard reject(s))`
+      })
+      throw new BrokerLiveError(
+        'VALIDATION_ERROR',
+        `Broker preview rejected order intent: ${preview.rejects.join('; ')}`
+      )
+    }
+
+    // Freeze canonical normalized intent (including resolved IBKR conid) shared across approval & submit
+    const canonicalIntent: BrokerOrderIntentInput = {
+      ...intent,
+      side: intent.action === 'CANCEL' ? intent.side : preview.side,
+      conid: preview.resolvedConid ?? intent.conid ?? null,
+      currency: preview.resolvedCurrency ?? intent.currency ?? 'USD'
+    }
+
     const pendingRecord = this.approvalGate.createPendingApproval({
-      intent,
+      intent: canonicalIntent,
       preview,
       source,
       mode
@@ -2518,7 +2692,13 @@ export class BrokerLiveHubService {
     }
 
     try {
-      let receipt: { orderId: string; status: string; message: string }
+      let receipt: {
+        orderId: string
+        status: string
+        message: string
+        replyId?: string | null
+        replyMessage?: string | null
+      }
       if (dispatchIntent.provider === 'ibkr') {
         if (dispatchIntent.action === 'CANCEL') {
           receipt = await this.ibkrClient.cancelOrder(
@@ -2551,6 +2731,72 @@ export class BrokerLiveHubService {
         }
       }
 
+      if (receipt.status === 'CONFIRMATION_REQUIRED') {
+        this.appendAudit({
+          eventType: 'approval_requested',
+          source: record.source,
+          mode: 'real',
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          symbol: record.intent.symbol,
+          action: record.intent.action,
+          approvalId: record.approvalId,
+          digest: record.digest,
+          brokerOrderId: null,
+          outcome: 'pending',
+          summary: `IBKR requires explicit user reply confirmation for ${record.intent.action} ${record.intent.symbol} (replyId=${receipt.replyId ?? ''})`
+        })
+        return {
+          approvalId: record.approvalId,
+          status: 'confirmation_required',
+          mode: 'real',
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          action: record.intent.action,
+          symbol: record.intent.symbol,
+          brokerOrderId: null,
+          brokerStatus: 'CONFIRMATION_REQUIRED',
+          digest: record.digest,
+          resolvedAt,
+          message: receipt.message,
+          demoSimulated: false,
+          replyId: receipt.replyId ?? null,
+          replyMessage: receipt.replyMessage ?? receipt.message
+        }
+      }
+
+      if (receipt.status === 'UNVERIFIED_RECONCILE_REQUIRED') {
+        this.appendAudit({
+          eventType: 'order_executed',
+          source: record.source,
+          mode: 'real',
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          symbol: record.intent.symbol,
+          action: record.intent.action,
+          approvalId: record.approvalId,
+          digest: record.digest,
+          brokerOrderId: null,
+          outcome: 'pending',
+          summary: `Submitted ${record.intent.action} ${record.intent.symbol} via ${record.intent.provider} (status=UNVERIFIED_RECONCILE_REQUIRED)`
+        })
+        return {
+          approvalId: record.approvalId,
+          status: 'unverified_reconcile_required',
+          mode: 'real',
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          action: record.intent.action,
+          symbol: record.intent.symbol,
+          brokerOrderId: null,
+          brokerStatus: 'UNVERIFIED_RECONCILE_REQUIRED',
+          digest: record.digest,
+          resolvedAt,
+          message: receipt.message,
+          demoSimulated: false
+        }
+      }
+
       this.appendAudit({
         eventType: 'order_executed',
         source: record.source,
@@ -2563,7 +2809,7 @@ export class BrokerLiveHubService {
         digest: record.digest,
         brokerOrderId: receipt.orderId,
         outcome: 'ok',
-        summary: `Executed ${record.intent.action} ${record.intent.quantity ?? ''} ${record.intent.symbol} via ${record.intent.provider} (orderId=${receipt.orderId}, status=${receipt.status})`
+        summary: `Executed ${record.intent.action} ${record.intent.symbol} via ${record.intent.provider} (orderId=${receipt.orderId}, status=${receipt.status})`
       })
 
       return {
@@ -2602,6 +2848,69 @@ export class BrokerLiveHubService {
       }
       if (err instanceof BrokerLiveError) throw err
       throw new BrokerLiveError('BROKER_API_ERROR', message, err)
+    }
+  }
+
+  /**
+   * Explicitly confirms a pending IBKR reply challenge (`replyId`) after human review.
+   * Re-checks `humanConfirmedCheckbox` AND `readOnlyLock` before dispatching to IBKR.
+   */
+  public async confirmIbkrOrderReply(input: {
+    replyId: string
+    accountId?: string | null
+    symbol?: string | null
+    humanConfirmedCheckbox: boolean
+  }): Promise<BrokerLiveExecutionReceipt> {
+    if (input.humanConfirmedCheckbox !== true) {
+      throw new BrokerLiveError(
+        'HUMAN_CONFIRMATION_REQUIRED',
+        'Mandatory human confirmation checkbox must be checked before confirming an IBKR order reply warning'
+      )
+    }
+    this.assertOrderSubmissionUnlocked(null, 'ui')
+    const resolvedAt = this.nowProvider().toISOString()
+    try {
+      const receipt = await this.ibkrClient.confirmOrderReply(input.replyId)
+      const isMoreConfirm = receipt.status === 'CONFIRMATION_REQUIRED'
+      this.appendAudit({
+        eventType: isMoreConfirm ? 'approval_requested' : 'order_executed',
+        source: 'ui',
+        mode: 'real',
+        provider: 'ibkr',
+        accountId: input.accountId ?? null,
+        symbol: input.symbol ?? null,
+        action: null,
+        approvalId: null,
+        digest: null,
+        brokerOrderId: receipt.orderId || null,
+        outcome: isMoreConfirm ? 'pending' : 'ok',
+        summary: isMoreConfirm
+          ? `IBKR requires additional explicit confirmation (replyId=${receipt.replyId ?? ''})`
+          : `Confirmed IBKR reply (orderId=${receipt.orderId}, status=${receipt.status})`
+      })
+      return {
+        approvalId: input.replyId,
+        status: isMoreConfirm ? 'confirmation_required' : 'approved_executed',
+        mode: 'real',
+        provider: 'ibkr',
+        accountId: input.accountId ?? '',
+        action: 'BUY',
+        symbol: input.symbol ?? '',
+        brokerOrderId: receipt.orderId || null,
+        brokerStatus: receipt.status,
+        digest: '',
+        resolvedAt,
+        message: receipt.message,
+        demoSimulated: false,
+        replyId: receipt.replyId ?? null,
+        replyMessage: receipt.replyMessage ?? null
+      }
+    } catch (err) {
+      if (err instanceof IbkrClientPortalError) {
+        throw new BrokerLiveError(err.code, err.message, err)
+      }
+      if (err instanceof BrokerLiveError) throw err
+      throw new BrokerLiveError('BROKER_API_ERROR', err instanceof Error ? err.message : String(err), err)
     }
   }
 }

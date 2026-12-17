@@ -48,13 +48,17 @@ import io.github.suirinx.gildstep.notifications.LiveValuationNotificationManager
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -156,6 +160,7 @@ class Round5ProViewModel(
     val uiState: StateFlow<Round5ProUiState> = _uiState.asStateFlow()
 
     private var watchlistSearchJob: Job? = null
+    private val watchlistSearchVersion = AtomicLong(0L)
 
     init {
         loadPersistedLocalState()
@@ -259,16 +264,18 @@ class Round5ProViewModel(
                                 )
                                 val quote = runCatching { container.marketQuoteService.fetchQuote(identity) }.getOrNull()
                                 if (quote != null && quote.priceScaled > 0L) {
+                                    val wlItem = WatchlistLiveQuote(
+                                        symbol = entry.symbol.uppercase(),
+                                        market = entry.market,
+                                        priceScaled = quote.priceScaled,
+                                        changeBps = quote.changeBps,
+                                        currency = quote.currency,
+                                        source = quote.source,
+                                        fetchedAtUtc = quote.fetchedAt,
+                                    )
+                                    val canonicalKey = watchlistKey(entry.market, entry.symbol)
                                     synchronized(out) {
-                                        out[entry.symbol.uppercase()] = WatchlistLiveQuote(
-                                            symbol = entry.symbol.uppercase(),
-                                            market = entry.market,
-                                            priceScaled = quote.priceScaled,
-                                            changeBps = quote.changeBps,
-                                            currency = quote.currency,
-                                            source = quote.source,
-                                            fetchedAtUtc = quote.fetchedAt,
-                                        )
+                                        out[canonicalKey] = wlItem
                                     }
                                 }
                             }
@@ -555,12 +562,16 @@ class Round5ProViewModel(
                 out
             }
             if (parsedMap.isNotEmpty()) {
-                val extractedTrades = parsedMap.values.flatMap { it.trades }
                 _uiState.update { cur ->
+                    // Never overwrite a completed manual offline OCR result (`ocrEngineUsed == true`)
+                    val filteredMap = parsedMap.filterKeys { docId ->
+                        cur.parsedPtrByDocId[docId]?.ocrEngineUsed != true
+                    }
+                    val extractedTrades = filteredMap.values.flatMap { it.trades }
                     val mergedPtr = (extractedTrades + cur.ptrTrades)
                         .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
                     cur.copy(
-                        parsedPtrByDocId = cur.parsedPtrByDocId + parsedMap,
+                        parsedPtrByDocId = cur.parsedPtrByDocId + filteredMap,
                         ptrTrades = mergedPtr,
                     )
                 }
@@ -582,126 +593,145 @@ class Round5ProViewModel(
         if (container.lockManager.isLocked) return
         val job = viewModelScope.launch {
             _uiState.update { it.copy(ocrBusyDocIds = it.ocrBusyDocIds + filing.docId) }
-            val result: PtrPdfParseResult = withContext(Dispatchers.IO) {
-                val pdfBytes = runCatching {
-                    container.disclosureDirectoryService.downloadPtrPdfBytes(filing.pdfUrl)
-                }.getOrNull()
-                if (pdfBytes == null || pdfBytes.isEmpty()) {
-                    return@withContext PtrPdfParseResult(
-                        docId = filing.docId,
-                        pdfUrl = filing.pdfUrl,
-                        trades = emptyList(),
-                        activeDisclosedTickers = emptyList(),
-                        isScannedPdf = true,
-                        rawExtractedPreview = "",
-                        ocrAttempted = true,
-                        ocrEngineUsed = false,
-                        ocrErrorDetail = "DOWNLOAD_FAILED",
-                        pagesScanned = 0,
-                    )
-                }
+            try {
+                val result: PtrPdfParseResult = withContext(Dispatchers.IO) {
+                    currentCoroutineContext().ensureActive()
+                    val pdfBytes = try {
+                        container.disclosureDirectoryService.downloadPtrPdfBytes(filing.pdfUrl)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (pdfBytes == null || pdfBytes.isEmpty()) {
+                        return@withContext PtrPdfParseResult(
+                            docId = filing.docId,
+                            pdfUrl = filing.pdfUrl,
+                            trades = emptyList(),
+                            activeDisclosedTickers = emptyList(),
+                            isScannedPdf = true,
+                            rawExtractedPreview = "",
+                            ocrAttempted = true,
+                            ocrEngineUsed = false,
+                            ocrErrorDetail = "DOWNLOAD_FAILED",
+                            pagesScanned = 0,
+                        )
+                    }
 
-                val electronicText = runCatching {
-                    container.disclosureDirectoryService.extractElectronicPdfText(pdfBytes)
-                }.getOrDefault("")
+                    val electronicText = runCatching {
+                        container.disclosureDirectoryService.extractElectronicPdfText(pdfBytes)
+                    }.getOrDefault("")
 
-                val tmpFile = File(container.appContext.cacheDir, "ptr_${filing.docId}.pdf")
-                val ocrCombined = StringBuilder()
-                var pagesScanned = 0
-                var ocrEngineUsed = false
-                var errorDetail: String? = null
+                    val tmpFile = File(container.appContext.cacheDir, "ptr_${filing.docId}.pdf")
+                    val ocrCombined = StringBuilder()
+                    var pagesScanned = 0
+                    var ocrEngineUsed = false
+                    var errorDetail: String? = null
 
-                try {
-                    tmpFile.writeBytes(pdfBytes)
-                    ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                        PdfRenderer(pfd).use { renderer ->
-                            val maxPages = minOf(renderer.pageCount, 5)
-                            for (pageIdx in 0 until maxPages) {
-                                renderer.openPage(pageIdx).use { page ->
-                                    val w = (page.width * 2).coerceIn(600, 1800)
-                                    val h = (page.height * 2).coerceIn(800, 2400)
-                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                    try {
-                                        val canvas = Canvas(bmp)
-                                        canvas.drawColor(AndroidColor.WHITE)
-                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                        pagesScanned += 1
+                    try {
+                        tmpFile.writeBytes(pdfBytes)
+                        ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                            PdfRenderer(pfd).use { renderer ->
+                                val maxPages = minOf(renderer.pageCount, 5)
+                                for (pageIdx in 0 until maxPages) {
+                                    currentCoroutineContext().ensureActive()
+                                    renderer.openPage(pageIdx).use { page ->
+                                        val w = (page.width * 2).coerceIn(600, 1800)
+                                        val h = (page.height * 2).coerceIn(800, 2400)
+                                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                        var handedToOcr = false
                                         try {
-                                            ocrEngineUsed = true
-                                            val rec = container.ocrEngine.recognizeRawText(bmp)
-                                            if (rec.fullText.isNotBlank()) {
-                                                ocrCombined.append(rec.fullText).append('\n')
+                                            val canvas = Canvas(bmp)
+                                            canvas.drawColor(AndroidColor.WHITE)
+                                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                            pagesScanned += 1
+                                            currentCoroutineContext().ensureActive()
+                                            try {
+                                                ocrEngineUsed = true
+                                                handedToOcr = true
+                                                // Bitmap recycled strictly AFTER ML Kit task settles (even on cancellation!)
+                                                val rec = container.ocrEngine.recognizeRawTextAndRecycle(bmp)
+                                                if (rec.fullText.isNotBlank()) {
+                                                    ocrCombined.append(rec.fullText).append('\n')
+                                                }
+                                            } catch (ce: CancellationException) {
+                                                throw ce
+                                            } catch (ocrErr: Throwable) {
+                                                if (errorDetail == null) {
+                                                    errorDetail = "OCR_ENGINE_ERROR: ${ocrErr.message ?: ocrErr.javaClass.simpleName}"
+                                                }
                                             }
-                                        } catch (ocrErr: Throwable) {
-                                            if (errorDetail == null) {
-                                                errorDetail = "OCR_ENGINE_ERROR: ${ocrErr.message ?: ocrErr.javaClass.simpleName}"
+                                        } finally {
+                                            if (!handedToOcr && !bmp.isRecycled) {
+                                                runCatching { bmp.recycle() }
                                             }
                                         }
-                                    } finally {
-                                        bmp.recycle()
                                     }
                                 }
                             }
                         }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (renderErr: Throwable) {
+                        if (errorDetail == null) {
+                            errorDetail = "PDF_RENDER_FAILED: ${renderErr.message ?: renderErr.javaClass.simpleName}"
+                        }
+                    } finally {
+                        runCatching { tmpFile.delete() }
                     }
-                } catch (renderErr: Throwable) {
-                    if (errorDetail == null) {
-                        errorDetail = "PDF_RENDER_FAILED: ${renderErr.message ?: renderErr.javaClass.simpleName}"
+
+                    val combinedText = buildString {
+                        if (ocrCombined.isNotBlank()) append(ocrCombined.toString().trim())
+                        if (electronicText.isNotBlank()) {
+                            if (isNotEmpty()) append("\n\n")
+                            append(electronicText.trim())
+                        }
                     }
-                } finally {
-                    runCatching { tmpFile.delete() }
+
+                    val parsed = container.disclosureDirectoryService.parsePtrExtractedText(
+                        extractedText = combinedText,
+                        docId = filing.docId,
+                        pdfUrl = filing.pdfUrl,
+                        memberName = filing.memberName,
+                        stateDst = filing.stateDst,
+                        fallbackDateIso = filing.filingDateIso,
+                    )
+                    val finalError = if (combinedText.isNotBlank()) null else errorDetail
+                    parsed.copy(
+                        isScannedPdf = parsed.trades.isEmpty() && combinedText.isBlank(),
+                        rawExtractedPreview = combinedText.take(1200),
+                        ocrAttempted = true,
+                        ocrEngineUsed = ocrEngineUsed,
+                        ocrErrorDetail = finalError,
+                        pagesScanned = pagesScanned,
+                    )
                 }
 
-                val combinedText = buildString {
-                    if (ocrCombined.isNotBlank()) append(ocrCombined.toString().trim())
-                    if (electronicText.isNotBlank()) {
-                        if (isNotEmpty()) append("\n\n")
-                        append(electronicText.trim())
+                var mergedForPersist: List<PtrPoliticianTrade>? = null
+                _uiState.update { cur ->
+                    val mergedPtr = (result.trades + cur.ptrTrades)
+                        .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
+                    if (result.trades.isNotEmpty()) {
+                        mergedForPersist = mergedPtr
                     }
+                    val statusTag = when {
+                        result.trades.isNotEmpty() -> "PTR_OCR_OK:${result.trades.size}"
+                        result.ocrErrorDetail != null -> "PTR_OCR_FAILED:${result.ocrErrorDetail}"
+                        result.rawExtractedPreview.isNotBlank() -> "PTR_OCR_TEXT_ONLY"
+                        else -> "PTR_OCR_EMPTY"
+                    }
+                    cur.copy(
+                        parsedPtrByDocId = cur.parsedPtrByDocId + (filing.docId to result),
+                        ptrTrades = mergedPtr,
+                        statusMessage = statusTag,
+                    )
                 }
-
-                val parsed = container.disclosureDirectoryService.parsePtrExtractedText(
-                    extractedText = combinedText,
-                    docId = filing.docId,
-                    pdfUrl = filing.pdfUrl,
-                    memberName = filing.memberName,
-                    stateDst = filing.stateDst,
-                    fallbackDateIso = filing.filingDateIso,
-                )
-                val finalError = if (combinedText.isNotBlank()) null else errorDetail
-                parsed.copy(
-                    isScannedPdf = parsed.trades.isEmpty() && combinedText.isBlank(),
-                    rawExtractedPreview = combinedText.take(1200),
-                    ocrAttempted = true,
-                    ocrEngineUsed = ocrEngineUsed,
-                    ocrErrorDetail = finalError,
-                    pagesScanned = pagesScanned,
-                )
-            }
-
-            var mergedForPersist: List<PtrPoliticianTrade>? = null
-            _uiState.update { cur ->
-                val nextBusy = cur.ocrBusyDocIds - filing.docId
-                val mergedPtr = (result.trades + cur.ptrTrades)
-                    .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
-                if (result.trades.isNotEmpty()) {
-                    mergedForPersist = mergedPtr
+                mergedForPersist?.let { toSave ->
+                    runCatching { container.preferencesRepo.saveImportedPtrTrades(toSave) }
                 }
-                val statusTag = when {
-                    result.trades.isNotEmpty() -> "PTR_OCR_OK:${result.trades.size}"
-                    result.ocrErrorDetail != null -> "PTR_OCR_FAILED:${result.ocrErrorDetail}"
-                    result.rawExtractedPreview.isNotBlank() -> "PTR_OCR_TEXT_ONLY"
-                    else -> "PTR_OCR_EMPTY"
-                }
-                cur.copy(
-                    ocrBusyDocIds = nextBusy,
-                    parsedPtrByDocId = cur.parsedPtrByDocId + (filing.docId to result),
-                    ptrTrades = mergedPtr,
-                    statusMessage = statusTag,
-                )
-            }
-            mergedForPersist?.let { toSave ->
-                runCatching { container.preferencesRepo.saveImportedPtrTrades(toSave) }
+            } finally {
+                // Outermost finally guarantees ocrBusyDocIds is ALWAYS cleared even on CancellationException!
+                _uiState.update { cur -> cur.copy(ocrBusyDocIds = cur.ocrBusyDocIds - filing.docId) }
             }
         }
         container.lockManager.registerSensitiveJob("ptr_ocr_${filing.docId}", job)
@@ -806,6 +836,7 @@ class Round5ProViewModel(
     fun onWatchlistSearchQueryChanged(query: String) {
         watchlistSearchJob?.cancel()
         val trimmed = query.trim()
+        val reqVersion = watchlistSearchVersion.incrementAndGet()
         _uiState.update {
             it.copy(
                 watchlistSearchQuery = query,
@@ -815,28 +846,47 @@ class Round5ProViewModel(
         }
         if (trimmed.isEmpty()) return
         watchlistSearchJob = viewModelScope.launch {
-            val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
+            val localAssets = try {
+                container.accountRepo.listAssets()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                emptyList()
+            }
             val local = withContext(Dispatchers.Default) {
                 container.symbolSearchService.searchLocal(trimmed, localAssets, limit = 15)
             }
+            if (watchlistSearchVersion.get() != reqVersion) return@launch
             _uiState.update { cur ->
-                if (cur.watchlistSearchQuery.trim() == trimmed) cur.copy(watchlistSearchResults = local) else cur
+                if (watchlistSearchVersion.get() == reqVersion && cur.watchlistSearchQuery.trim() == trimmed) {
+                    cur.copy(watchlistSearchResults = local)
+                } else {
+                    cur
+                }
             }
             if (allowOnline() && trimmed.length >= 1) {
                 delay(200L)
-                val online = runCatching {
+                currentCoroutineContext().ensureActive()
+                val online = try {
                     container.symbolSearchService.searchOnline(trimmed, allowOnline = true, limit = 15)
-                }.getOrDefault(emptyList())
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+                if (watchlistSearchVersion.get() != reqVersion) return@launch
                 val merged = container.symbolSearchService.mergeLocalAndOnlineResults(local, online, limit = 20)
                 _uiState.update { cur ->
-                    if (cur.watchlistSearchQuery.trim() == trimmed) {
+                    if (watchlistSearchVersion.get() == reqVersion && cur.watchlistSearchQuery.trim() == trimmed) {
                         cur.copy(watchlistSearchResults = merged, isSearchingWatchlist = false)
                     } else {
-                        cur.copy(isSearchingWatchlist = false)
+                        cur
                     }
                 }
             } else {
-                _uiState.update { it.copy(isSearchingWatchlist = false) }
+                if (watchlistSearchVersion.get() == reqVersion) {
+                    _uiState.update { it.copy(isSearchingWatchlist = false) }
+                }
             }
         }
     }
@@ -850,7 +900,11 @@ class Round5ProViewModel(
                 assetClass = if (result.market == "CN_OTC_FUND") "mutual_fund" else "equity",
                 currency = result.currency,
             )
-            val saved = container.preferencesRepo.saveCustomWatchlistEntries(_uiState.value.watchlistEntries + entry)
+            val targetKey = watchlistKey(entry.market, entry.symbol)
+            val deduped = _uiState.value.watchlistEntries.filterNot {
+                watchlistKey(it.market, it.symbol) == targetKey
+            } + entry
+            val saved = container.preferencesRepo.saveCustomWatchlistEntries(deduped)
             _uiState.update {
                 it.copy(
                     watchlistEntries = saved,
@@ -863,19 +917,39 @@ class Round5ProViewModel(
         }
     }
 
-    fun removeWatchlistCode(code: String) {
+    fun removeWatchlistCode(code: String, market: String? = null) {
         val clean = code.trim().uppercase()
+        val cleanMarket = market?.trim()?.uppercase()
         viewModelScope.launch {
-            val next = _uiState.value.watchlistEntries.filterNot { it.symbol.equals(clean, ignoreCase = true) }
+            val next = _uiState.value.watchlistEntries.filterNot { entry ->
+                entry.symbol.equals(clean, ignoreCase = true) &&
+                    (cleanMarket.isNullOrEmpty() || entry.market.equals(cleanMarket, ignoreCase = true))
+            }
             val saved = container.preferencesRepo.saveCustomWatchlistEntries(next)
-            _uiState.update { it.copy(watchlistEntries = saved, customWatchlistCodes = saved.map { e -> e.symbol }) }
+            _uiState.update { cur ->
+                val nextQuotes = if (!cleanMarket.isNullOrEmpty()) {
+                    cur.watchlistQuotesBySymbol - watchlistKey(cleanMarket, clean)
+                } else {
+                    cur.watchlistQuotesBySymbol
+                }
+                cur.copy(
+                    watchlistEntries = saved,
+                    customWatchlistCodes = saved.map { e -> e.symbol },
+                    watchlistQuotesBySymbol = nextQuotes,
+                )
+            }
         }
     }
 
-    fun moveWatchlistCode(code: String, moveUp: Boolean) {
+    fun moveWatchlistCode(code: String, moveUp: Boolean, market: String? = null) {
+        val clean = code.trim().uppercase()
+        val cleanMarket = market?.trim()?.uppercase()
         viewModelScope.launch {
             val list = _uiState.value.watchlistEntries.toMutableList()
-            val idx = list.indexOfFirst { it.symbol.equals(code, ignoreCase = true) }
+            val idx = list.indexOfFirst { entry ->
+                entry.symbol.equals(clean, ignoreCase = true) &&
+                    (cleanMarket.isNullOrEmpty() || entry.market.equals(cleanMarket, ignoreCase = true))
+            }
             val target = if (moveUp) idx - 1 else idx + 1
             if (idx >= 0 && target in list.indices) {
                 val tmp = list[target]
@@ -885,6 +959,11 @@ class Round5ProViewModel(
                 _uiState.update { it.copy(watchlistEntries = saved, customWatchlistCodes = saved.map { e -> e.symbol }) }
             }
         }
+    }
+
+    companion object {
+        fun watchlistKey(market: String, symbol: String): String =
+            "${market.trim().uppercase()}:${symbol.trim().uppercase()}"
     }
 
     // ---- Batch 6 & Addendum A1: On-Demand Single-Fund Multi-Quarter Evolution + Single-Fund Quota ----

@@ -13,7 +13,8 @@ function Test-GildstepSensitivePath {
         $name -match '\.sqlite|\.(db|gs(?:backup|op|delta|proj|draft))($|[.-])' -or
         $name -match '\.(pem|key|p8|p12|pfx|keystore|jks|mobileprovision)$' -or
         $name -match '^(credentials|key|keystore|secrets)\.(json|properties)$' -or
-        $name -match '^(sync-config|sync-secrets\.enc|ocr-config|mcp-config|agent-config|locale-config|lock-config.*|last-backup-drill-.*)\.json$' -or
+        $name -match '^(sync-config|sync-secrets\.enc|ocr-config|mcp-config|agent-config|locale-config|broker-live-config|broker-sync-config|lock-config.*|last-backup-drill-.*)\.json$' -or
+        $name -match '^broker-live-audit\.jsonl$' -or
         $name -match '^agent-config\.json\.corrupt-.*\.bak$' -or
         $name -match '^ocr-byok\.bin$' -or
         $name -match '^gildstep-sync-manifest\.json$' -or

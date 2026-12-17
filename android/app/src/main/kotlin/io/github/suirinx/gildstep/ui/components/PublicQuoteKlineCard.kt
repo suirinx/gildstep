@@ -621,7 +621,7 @@ fun PublicQuoteKlineCard(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = if (isZh) "附图指标 · ${subChartMode.paramLabel}" else "Sub-Chart · ${subChartMode.paramLabel}",
+                        text = if (isZh) "副图指标 · ${subChartMode.paramLabel}" else "Sub-Chart · ${subChartMode.paramLabel}",
                         style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.inkSecondary,
                     )

@@ -47,6 +47,7 @@ const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
 const SAFE_SCHWAB_SEGMENT_PATTERN = /^[A-Za-z0-9._~-]{1,256}$/
 
 export type SchwabTraderErrorCode =
+  | 'ORDER_LIMIT_ZERO_LOCKED'
   | 'SSRF_BLOCKED'
   | 'VALIDATION_ERROR'
   | 'BROKER_NOT_CONFIGURED'
@@ -100,6 +101,8 @@ export interface SchwabFullTraderClientOptions {
   fetchImpl?: SchwabFetchFn
   timeoutMs?: number
   nowProvider?: () => Date
+  /** Optional final write-gate lock check evaluated immediately before every mutating HTTP request (incl. 401 retry). */
+  getReadOnlyLock?: () => boolean
 }
 
 export interface SchwabOrderSubmissionReceipt {
@@ -271,12 +274,42 @@ function buildSchwabEquityOrderBody(intent: BrokerOrderIntentInput): Record<stri
   }
 }
 
+function extractVerifiedSchwabLocationOrderId(
+  location: string | null | undefined,
+  expectedAccountHash: string
+): string | null {
+  if (!location || !location.trim()) return null
+  let pathname = location.trim()
+  if (/^https?:\/\//i.test(pathname)) {
+    try {
+      const parsed = new URL(pathname)
+      if (parsed.hostname.toLowerCase() !== SCHWAB_OFFICIAL_API_HOST) {
+        return null
+      }
+      pathname = parsed.pathname
+    } catch {
+      return null
+    }
+  }
+  const match = /^\/trader\/v1\/accounts\/([^/?#]+)\/orders\/([A-Za-z0-9._-]+)\/?$/.exec(pathname)
+  if (!match) return null
+  let pathHash: string
+  try {
+    pathHash = decodeURIComponent(match[1])
+  } catch {
+    pathHash = match[1]
+  }
+  if (pathHash !== expectedAccountHash) return null
+  return match[2]
+}
+
 export class SchwabFullTraderClient {
   private readonly tokenProvider: SchwabTokenProvider
   private readonly session: ElectronSessionLike | null
   private readonly fetchImpl: SchwabFetchFn | null
   private readonly timeoutMs: number
   private readonly nowProvider: () => Date
+  private readonly getReadOnlyLock?: () => boolean
   private readonly activeControllers = new Set<AbortController>()
 
   constructor(options: SchwabFullTraderClientOptions) {
@@ -285,6 +318,7 @@ export class SchwabFullTraderClient {
     this.fetchImpl = options.fetchImpl ?? null
     this.timeoutMs = options.timeoutMs ?? DEFAULT_SCHWAB_TIMEOUT_MS
     this.nowProvider = options.nowProvider ?? (() => new Date())
+    this.getReadOnlyLock = options.getReadOnlyLock
   }
 
   public abortAllInFlight(): void {
@@ -308,6 +342,7 @@ export class SchwabFullTraderClient {
     init: {
       method: 'GET' | 'POST' | 'PUT' | 'DELETE'
       body?: unknown
+      isMutation?: boolean
     }
   ): Promise<{ status: number; ok: boolean; data: T; headers: Record<string, string | null> }> {
     const rawUrl = urlOrPath.startsWith('http')
@@ -319,6 +354,12 @@ export class SchwabFullTraderClient {
     const bodyString = init.body !== undefined ? JSON.stringify(init.body) : undefined
 
     const executeOnce = async (accessToken: string) => {
+      if (init.isMutation && this.getReadOnlyLock?.()) {
+        throw new SchwabFullTraderError(
+          'ORDER_LIMIT_ZERO_LOCKED',
+          'Broker read-only lock (Order Limit = 0) blocked mutating Charles Schwab request'
+        )
+      }
       const controller = new AbortController()
       this.activeControllers.add(controller)
       const timer = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -441,22 +482,24 @@ export class SchwabFullTraderClient {
     const positions: BrokerLivePosition[] = []
     const optionPositions: BrokerLiveOptionPosition[] = []
     const resolvedAccountHashes: string[] = []
-    const configuredHash = this.tokenProvider.getSchwabAccountHash()
 
     for (const rawItem of rawAccounts) {
       const wrapper = asRecord(rawItem)
       if (!wrapper) continue
       const secAcct = asRecord(wrapper.securitiesAccount) ?? wrapper
       const accountNumber = String(secAcct.accountNumber ?? 'SCHWAB').trim()
-      const hashValue =
+      // Match accountNumber -> hashValue strictly per account; NEVER fall back to a global single hash or raw accountNumber
+      const verifiedHash =
         (typeof wrapper.hashValue === 'string' && wrapper.hashValue.trim()) ||
         (typeof secAcct.hashValue === 'string' && secAcct.hashValue.trim()) ||
         numberToHash.get(accountNumber) ||
-        configuredHash ||
-        accountNumber
+        ''
+      const isTradable = verifiedHash.length > 0 && SAFE_SCHWAB_SEGMENT_PATTERN.test(verifiedHash)
+      const accountHash = isTradable ? verifiedHash : ''
+      const accountRef = accountHash || accountNumber
 
-      if (SAFE_SCHWAB_SEGMENT_PATTERN.test(hashValue)) {
-        resolvedAccountHashes.push(hashValue)
+      if (isTradable) {
+        resolvedAccountHashes.push(accountHash)
       }
 
       const balances = asRecord(secAcct.currentBalances) ?? asRecord(secAcct.initialBalances) ?? {}
@@ -506,19 +549,11 @@ export class SchwabFullTraderClient {
         acctUnrealizedPnl += unrealizedPnl
 
         const mvMinor = toMinor(marketValue, posCurrency)
-        const mvBaseMinor = convertMinorToBaseMinor(
-          mvMinor,
-          posCurrency,
-          baseCurrency,
-          fxRatesToBase
-        )
+        const mvBaseMinor =
+          convertMinorToBaseMinor(mvMinor, posCurrency, baseCurrency, fxRatesToBase) ?? 0
         const pnlMinor = toMinor(unrealizedPnl, posCurrency)
-        const pnlBaseMinor = convertMinorToBaseMinor(
-          pnlMinor,
-          posCurrency,
-          baseCurrency,
-          fxRatesToBase
-        )
+        const pnlBaseMinor =
+          convertMinorToBaseMinor(pnlMinor, posCurrency, baseCurrency, fxRatesToBase) ?? 0
 
         if (assetType === 'OPTION') {
           const parsedOcc = parseOccOptionSymbol(symbol)
@@ -541,9 +576,9 @@ export class SchwabFullTraderClient {
           const costBasisMinor = toMinor(contracts * avgPrice * 100, posCurrency)
 
           optionPositions.push({
-            id: `schwab:${hashValue}:opt:${symbol}`,
+            id: `schwab:${accountRef}:opt:${symbol}`,
             provider: 'schwab',
-            accountId: hashValue,
+            accountId: accountRef,
             brokerSymbol: symbol,
             underlyingSymbol,
             putCall,
@@ -573,12 +608,8 @@ export class SchwabFullTraderClient {
         const marketPrice = qty !== 0 ? Math.abs(marketValue / qty) : avgPrice
         const costBasisMajor = Math.abs(qty) * avgPrice
         const costBasisMinor = toMinor(costBasisMajor, posCurrency)
-        const costBasisBaseMinor = convertMinorToBaseMinor(
-          costBasisMinor,
-          posCurrency,
-          baseCurrency,
-          fxRatesToBase
-        )
+        const costBasisBaseMinor =
+          convertMinorToBaseMinor(costBasisMinor, posCurrency, baseCurrency, fxRatesToBase) ?? 0
         const unrealizedPnlPct =
           costBasisMinor > 0 ? Math.round((pnlMinor / costBasisMinor) * 10_000) / 100 : 0
         const isEtf =
@@ -587,9 +618,9 @@ export class SchwabFullTraderClient {
           String(inst.description ?? '').toUpperCase().includes('ETF')
 
         positions.push({
-          id: `schwab:${hashValue}:${symbol}`,
+          id: `schwab:${accountRef}:${symbol}`,
           provider: 'schwab',
-          accountId: hashValue,
+          accountId: accountRef,
           symbol,
           name: String(inst.description ?? symbol),
           market: 'US',
@@ -625,7 +656,9 @@ export class SchwabFullTraderClient {
 
       accounts.push({
         provider: 'schwab',
-        accountId: hashValue,
+        accountId: accountRef,
+        accountHash,
+        tradable: isTradable,
         accountAlias: maskedAlias,
         accountType: String(secAcct.type ?? 'INDIVIDUAL'),
         currency,
@@ -1080,7 +1113,8 @@ export class SchwabFullTraderClient {
         : toFiniteNumber(orderStrategy.price) ?? intent.limitPrice ?? intent.stopPrice ?? 0
 
     const warnings: string[] = []
-    for (const key of ['warns', 'rejects', 'alerts']) {
+    const rejects: string[] = []
+    for (const key of ['warns', 'alerts']) {
       const list = orderValidation[key]
       if (Array.isArray(list)) {
         for (const item of list) {
@@ -1088,6 +1122,16 @@ export class SchwabFullTraderClient {
           if (typeof rec?.message === 'string' && rec.message.trim()) {
             warnings.push(rec.message.trim())
           }
+        }
+      }
+    }
+    if (Array.isArray(orderValidation.rejects)) {
+      for (const item of orderValidation.rejects) {
+        const rec = asRecord(item)
+        if (typeof rec?.message === 'string' && rec.message.trim()) {
+          rejects.push(rec.message.trim())
+        } else if (typeof item === 'string' && item.trim()) {
+          rejects.push(item.trim())
         }
       }
     }
@@ -1117,6 +1161,7 @@ export class SchwabFullTraderClient {
       postTradePositionWeightPct: 0,
       weightDeltaPct: 0,
       warnings,
+      rejects,
       previewedAt: this.nowProvider().toISOString(),
       mode: 'real',
       source: 'schwab_preview'
@@ -1133,7 +1178,8 @@ export class SchwabFullTraderClient {
       `/trader/v1/accounts/${encodeURIComponent(safeHash)}/orders`,
       {
         method: 'POST',
-        body
+        body,
+        isMutation: true
       }
     )
     if (!res.ok) {
@@ -1143,14 +1189,24 @@ export class SchwabFullTraderClient {
       )
     }
 
-    const location = res.headers.location ?? ''
-    const orderIdFromLocation = location.split('/').filter(Boolean).pop() ?? ''
+    const orderIdFromLocation = extractVerifiedSchwabLocationOrderId(res.headers.location, safeHash)
     const rec = asRecord(res.data)
-    const orderId =
-      orderIdFromLocation ||
-      (typeof rec?.orderId === 'string' || typeof rec?.orderId === 'number'
-        ? String(rec.orderId)
-        : 'SCHWAB-SUBMITTED')
+    const bodyOrderId =
+      typeof rec?.orderId === 'string' && rec.orderId.trim()
+        ? rec.orderId.trim()
+        : typeof rec?.orderId === 'number' && Number.isFinite(rec.orderId)
+          ? String(rec.orderId)
+          : null
+    const orderId = orderIdFromLocation ?? bodyOrderId
+
+    if (!orderId) {
+      return {
+        orderId: '',
+        status: 'UNVERIFIED_RECONCILE_REQUIRED',
+        message:
+          'Charles Schwab accepted the order request without a verifiable /trader/v1/accounts/{hash}/orders/{id} Location header; reconcile working orders before retrying'
+      }
+    }
 
     return {
       orderId,
@@ -1171,7 +1227,8 @@ export class SchwabFullTraderClient {
       `/trader/v1/accounts/${encodeURIComponent(safeHash)}/orders/${encodeURIComponent(safeOrderId)}`,
       {
         method: 'PUT',
-        body
+        body,
+        isMutation: true
       }
     )
     if (!res.ok) {
@@ -1180,8 +1237,14 @@ export class SchwabFullTraderClient {
         `Charles Schwab replaceOrder failed for ${safeOrderId} with HTTP ${res.status}`
       )
     }
-    const location = res.headers.location ?? ''
-    const newId = location.split('/').filter(Boolean).pop() || safeOrderId
+    const newId = extractVerifiedSchwabLocationOrderId(res.headers.location, safeHash)
+    if (!newId) {
+      return {
+        orderId: '',
+        status: 'UNVERIFIED_RECONCILE_REQUIRED',
+        message: `Charles Schwab accepted replaceOrder for ${safeOrderId} without a verifiable Location header; reconcile working orders before retrying`
+      }
+    }
     return {
       orderId: newId,
       status: 'REPLACED',
@@ -1197,7 +1260,7 @@ export class SchwabFullTraderClient {
     const safeOrderId = assertSafeSchwabSegment(orderId, 'orderId')
     const res = await this.requestAuthedJson<Record<string, unknown>>(
       `/trader/v1/accounts/${encodeURIComponent(safeHash)}/orders/${encodeURIComponent(safeOrderId)}`,
-      { method: 'DELETE' }
+      { method: 'DELETE', isMutation: true }
     )
     if (!res.ok) {
       throw new SchwabFullTraderError(

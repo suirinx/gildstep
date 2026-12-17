@@ -215,6 +215,42 @@ function pickPrimarySignal(
   return active ?? withLevels[0]
 }
 
+export interface DynamicKdjScale {
+  minVal: number
+  maxVal: number
+  toY: (v: number) => number
+}
+
+/**
+ * Computes a dynamic Y-axis scale for KDJ(9,3,3) that always includes [0, 100] (so 20/80 reference lines remain visible)
+ * while expanding gracefully when extreme J values exceed 100 or drop below 0 (zero clipping!).
+ */
+export function computeDynamicKdjYScale(
+  points: ReadonlyArray<{ kdjK?: number | null; kdjD?: number | null; kdjJ?: number | null }>,
+  topY: number,
+  height: number
+): DynamicKdjScale {
+  let rawMin = 0
+  let rawMax = 100
+  for (const pt of points) {
+    for (const v of [pt.kdjK, pt.kdjD, pt.kdjJ]) {
+      if (v !== null && v !== undefined && Number.isFinite(v)) {
+        if (v < rawMin) rawMin = v
+        if (v > rawMax) rawMax = v
+      }
+    }
+  }
+  const span = Math.max(100, rawMax - rawMin)
+  const minVal = rawMin < 0 ? rawMin - span * 0.05 : -5
+  const maxVal = rawMax > 100 ? rawMax + span * 0.05 : 105
+  const denom = Math.max(1, maxVal - minVal)
+  return {
+    minVal,
+    maxVal,
+    toY: (v: number) => topY + ((maxVal - v) / denom) * height
+  }
+}
+
 function buildLinePath(
   points: readonly TechnicalIndicatorSeriesPoint[],
   key: KlineOverlayMaKey | 'bollUpper' | 'bollMid' | 'bollLower' | 'macdDif' | 'macdDea' | 'rsi14' | 'kdjK' | 'kdjD' | 'kdjJ',
@@ -645,7 +681,8 @@ export function KlineOverlayChart({
     const macdToY = (v: number) =>
       VOL_TOP + ((safeMacdMax - v) / (safeMacdMax * 2)) * VOL_HEIGHT
     const pctOscToY = (v: number) =>
-      VOL_TOP + ((100 - Math.max(-10, Math.min(110, v))) / 120) * VOL_HEIGHT
+      VOL_TOP + ((100 - Math.max(0, Math.min(100, v))) / 100) * VOL_HEIGHT
+    const kdjScale = computeDynamicKdjYScale(visibleSeries, VOL_TOP, VOL_HEIGHT)
 
     const subPaths = {
       macdZeroY: macdToY(0),
@@ -653,10 +690,11 @@ export function KlineOverlayChart({
       macdDif: buildLinePath(visibleSeries, 'macdDif', indexToX, macdToY),
       macdDea: buildLinePath(visibleSeries, 'macdDea', indexToX, macdToY),
       rsi14: buildLinePath(visibleSeries, 'rsi14', indexToX, pctOscToY),
-      kdjK: buildLinePath(visibleSeries, 'kdjK', indexToX, pctOscToY),
-      kdjD: buildLinePath(visibleSeries, 'kdjD', indexToX, pctOscToY),
-      kdjJ: buildLinePath(visibleSeries, 'kdjJ', indexToX, pctOscToY),
-      pctOscToY
+      kdjK: buildLinePath(visibleSeries, 'kdjK', indexToX, kdjScale.toY),
+      kdjD: buildLinePath(visibleSeries, 'kdjD', indexToX, kdjScale.toY),
+      kdjJ: buildLinePath(visibleSeries, 'kdjJ', indexToX, kdjScale.toY),
+      pctOscToY,
+      kdjToY: kdjScale.toY
     }
 
     const avgCostY =
@@ -1447,8 +1485,8 @@ export function KlineOverlayChart({
                         key={`kdj-ref-${lvl}`}
                         x1={PAD_LEFT}
                         x2={SVG_WIDTH - PAD_RIGHT}
-                        y1={geometry.subPaths.pctOscToY(lvl)}
-                        y2={geometry.subPaths.pctOscToY(lvl)}
+                        y1={geometry.subPaths.kdjToY(lvl)}
+                        y2={geometry.subPaths.kdjToY(lvl)}
                         stroke="var(--border-hairline)"
                         strokeDasharray="3 3"
                       />

@@ -381,7 +381,7 @@ fun AssetDetailScreen(
                         }
                     }
                     if (onTradeViaBroker != null &&
-                        holding.market !in setOf("CASH_FI", "NON_STANDARD", "CN_OTC_FUND") &&
+                        holding.market.equals("US", ignoreCase = true) &&
                         holding.symbol.isNotBlank()
                     ) {
                         Spacer(modifier = Modifier.height(8.dp))

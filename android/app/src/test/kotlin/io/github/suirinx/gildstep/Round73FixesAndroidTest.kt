@@ -7,6 +7,7 @@ import io.github.suirinx.gildstep.domain.analytics.MatchedCalendarEvent
 import io.github.suirinx.gildstep.domain.analytics.TechnicalIndicatorEngine
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.market.DisclosureDirectoryService
+import io.github.suirinx.gildstep.market.MarketRadarService
 import io.github.suirinx.gildstep.market.PublicKlineBar
 import io.github.suirinx.gildstep.market.PtrPdfParseResult
 import io.github.suirinx.gildstep.market.Round5MarketFeedService
@@ -266,6 +267,37 @@ class Round73FixesAndroidTest {
         assertEquals(3, diag.pagesScanned)
         assertEquals("OCR_ENGINE_ERROR: mock", diag.ocrErrorDetail)
 
+        // Verify (GS) ticker is allowed while [GS] asset-type marker is filtered,
+        // and rows lacking explicit Purchase/Sale/Exchange token are NOT defaulted to Purchase
+        val gsAndNoSide = svc.parsePtrExtractedText(
+            extractedText = """
+                Goldman Sachs Group (GS) [ST] Purchase 02/10/2026 $15,001 - $50,000
+                US Treasury Note [GS] Purchase 02/11/2026 $50,001 - $100,000
+                Some Holding (MSFT) [ST] 02/12/2026 $100,001 - $250,000
+            """.trimIndent(),
+            docId = "20031235",
+            pdfUrl = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20031235.pdf",
+            memberName = "Test Member",
+            stateDst = "NY01",
+            fallbackDateIso = "2026-02-15",
+        )
+        assertEquals(listOf("GS"), gsAndNoSide.trades.map { it.ticker })
+        assertEquals("Purchase", gsAndNoSide.trades.single().txType)
+
+        // Strict PTR JSON importer: non-primitive fields must not crash, untrusted officialUrl falls back to official portal
+        val importRes = svc.importPtrTextStrict(
+            """[
+                {"personName":"Jane Doe","chamber":"House","ticker":"NVDA","txType":"Purchase","amountRangeRaw":"$15,001 - $50,000","txDateIso":"2026-02-01","officialUrl":"https://evil.example.com/phish","party":{"nested":1}}
+            ]""",
+        )
+        assertEquals(1, importRes.imported.size)
+        assertEquals("https://disclosures-clerk.house.gov/", importRes.imported.single().officialUrl)
+
+        // Tencent US symbol normalization must preserve BRK.B (`BRK.B.N` -> `BRK.B`, not `BRK`)
+        val searchSvc = SymbolSearchService(validationOptions = PolicyValidationOptions(allowLoopbackForTest = true))
+        val parsedTencent = searchSvc.parseTencentSmartboxPayload("""v_hint="us~BRK.B.N~Berkshire Hathaway~bks~GP^us~AAPL.OQ~Apple~pg~GP";""")
+        assertEquals(listOf("BRK.B", "AAPL"), parsedTencent.map { it.symbol })
+
         // Verify ProGuard rules explicitly protect ML Kit classes in Release builds
         val proguardCandidates = listOf(
             File("proguard-rules.pro"),
@@ -306,35 +338,43 @@ class Round73FixesAndroidTest {
             isRelevantToMe = false,
         )
 
+        // Verify exact 50-symbol sync with Desktop `realCalendarService.ts:46-97`
+        assertEquals(50, MarketRadarService.TOP_50_US_EARNINGS_SYMBOLS.size)
+        assertEquals("AAPL", MarketRadarService.TOP_50_US_EARNINGS_SYMBOLS.first())
+        assertEquals("BKNG", MarketRadarService.TOP_50_US_EARNINGS_SYMBOLS.last())
+
         val today = LocalDate.of(2026, 3, 10)
         val all = listOf(
             makeMatched("META", "2026-03-09"), // yesterday -> EXCLUDED
             makeMatched("TSLA", "TBD"), // TBD -> EXCLUDED
-            makeMatched("ORCL", "2026-03-17"), // day +7 (boundary) -> INCLUDED
+            makeMatched("ORCL", "2026-03-16"), // day +6 (7th calendar day inclusive boundary) -> INCLUDED
+            makeMatched("NVDA", "2026-03-17"), // day +7 (8th calendar day!) -> EXCLUDED from 7D, becomes nextUpcoming!
             makeMatched("MSFT", "2026-03-12"), // day +2 (higher market cap rank than AVGO) -> INCLUDED
             makeMatched("AVGO", "2026-03-12"), // day +2 (same date, lower market cap rank) -> INCLUDED
             makeMatched("AAPL", "2026-03-10"), // day 0 (today boundary) -> INCLUDED
-            makeMatched("NVDA", "2026-03-18"), // day +8 -> EXCLUDED from 7D, becomes nextUpcoming!
             makeMatched("AMZN", "2026-04-02"), // day +23 -> EXCLUDED
         )
 
         val window = filterTop50Next7Days(all, todayDate = today)
         assertEquals(listOf("AAPL", "MSFT", "AVGO", "ORCL"), window.within7Days.map { it.event.symbol })
         assertEquals("NVDA", window.nextUpcoming?.event?.symbol)
-        assertEquals("2026-03-18", window.nextUpcoming?.event?.dateIso)
+        assertEquals("2026-03-17", window.nextUpcoming?.event?.dateIso)
+        assertFalse(window.hasOnlyUnavailableOrTbd)
 
         // When 0 companies report within 7 days, within7Days is empty & nextUpcoming surfaces cleanly
         val emptyWindow = filterTop50Next7Days(
-            listOf(makeMatched("TSLA", "TBD"), makeMatched("AMZN", "2026-04-02"), makeMatched("NVDA", "2026-03-18")),
+            listOf(makeMatched("TSLA", "TBD"), makeMatched("AMZN", "2026-04-02"), makeMatched("NVDA", "2026-03-17")),
             todayDate = today,
         )
         assertTrue(emptyWindow.within7Days.isEmpty())
         assertEquals("NVDA", emptyWindow.nextUpcoming?.event?.symbol)
+        assertFalse(emptyWindow.hasOnlyUnavailableOrTbd)
 
-        // When all are TBD/past, nextUpcoming is null
+        // When all are TBD/UNAVAILABLE, hasOnlyUnavailableOrTbd must be true (not confused with verified 0 earnings!)
         val tbdOnly = filterTop50Next7Days(listOf(makeMatched("TSLA", "TBD")), todayDate = today)
         assertTrue(tbdOnly.within7Days.isEmpty())
         assertNull(tbdOnly.nextUpcoming)
+        assertTrue(tbdOnly.hasOnlyUnavailableOrTbd)
     }
 
     // -------------------------------------------------------------------------
@@ -364,6 +404,13 @@ class Round73FixesAndroidTest {
         assertNotNull(ind.bollUpper.last())
         assertNotNull(ind.macdDif.last())
         assertNotNull(ind.rsi14.last())
+        // Verify KDJ 9-bar warmup window aligns with Desktop `technicalIndicators.ts:257` (0..7 null, index 8 first value)
+        for (warmupIdx in 0 until 8) {
+            assertNull("KDJ K[$warmupIdx] must be null during 9-bar warmup", ind.kdjK[warmupIdx])
+            assertNull("KDJ D[$warmupIdx] must be null during 9-bar warmup", ind.kdjD[warmupIdx])
+            assertNull("KDJ J[$warmupIdx] must be null during 9-bar warmup", ind.kdjJ[warmupIdx])
+        }
+        assertNotNull("KDJ K[8] must be first valid value after 9-bar warmup", ind.kdjK[8])
         assertNotNull(ind.kdjK.last())
         assertNotNull(ind.kdjD.last())
         assertNotNull(ind.kdjJ.last())

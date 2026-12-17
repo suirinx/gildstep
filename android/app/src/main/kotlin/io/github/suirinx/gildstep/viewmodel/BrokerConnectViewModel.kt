@@ -108,6 +108,7 @@ data class BrokerConnectUiState(
     val ibkrRecentExecutions: List<BrokerExecutionFillItem> = emptyList(),
     val partialSyncWarning: String? = null,
     val skippedReversedCount: Int = 0,
+    val skippedOverlapReconcileCount: Int = 0,
     val snapshotImportPreview: List<BrokerSnapshotDeltaItem> = emptyList(),
     val orderDraft: BrokerOrderDraft = BrokerOrderDraft(),
     val orderPreview: BrokerOrderPreviewResult? = null,
@@ -159,6 +160,7 @@ class BrokerConnectViewModel(
     val uiState: StateFlow<BrokerConnectUiState> = _uiState.asStateFlow()
 
     private val connectionSessionVersion = AtomicLong(1L)
+    private val busyOwnerToken = AtomicLong(0L)
     private val previewRequestVersion = AtomicLong(0L)
     private val marketDataRequestVersion = AtomicLong(0L)
     private val probeRequestVersion = AtomicLong(0L)
@@ -231,6 +233,7 @@ class BrokerConnectViewModel(
         if (clearIbkrSessionData || clearSchwabSessionData) {
             readableFeedJob?.cancel()
             readableFeedJob = null
+            busyOwnerToken.incrementAndGet()
         }
         probeJob?.cancel()
         probeJob = null
@@ -241,6 +244,7 @@ class BrokerConnectViewModel(
                 (clearSchwabSessionData && cur.lastOrderReceipt?.provider == BrokerProviderId.SCHWAB)
             cur.copy(
                 connectionSessionVersion = nextSession,
+                isBusy = if (clearIbkrSessionData || clearSchwabSessionData) false else cur.isBusy,
                 isPreviewBusy = false,
                 isLoadingReadableFeed = if (clearIbkrSessionData || clearSchwabSessionData) false else cur.isLoadingReadableFeed,
                 orderPreview = null,
@@ -688,24 +692,27 @@ class BrokerConnectViewModel(
 
         val avgPx = weightedNotional.divide(totalQty, 4, java.math.RoundingMode.HALF_EVEN)
         val orderedQty = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(receipt.quantityDecimal)
-        val tolerance = java.math.BigDecimal("0.0001")
+        // P1 #8: EXACT scaled BigDecimal comparison (ZERO tolerance — 0.9999 vs 1.0 stays PARTIALLY_FILLED!)
         val isFullyFilled = orderedQty != null &&
             orderedQty.signum() > 0 &&
-            totalQty.compareTo(orderedQty.subtract(tolerance)) >= 0
-        val canonicalExecId = matched.singleOrNull()?.executionId ?: "ibkr-ord-$expectedOrderId"
+            totalQty.compareTo(orderedQty) >= 0
+        // P0 #3: Preserve EVERY constituent execution with its real authoritative executionId (NEVER synthesize an orderId!)
+        val singleExecId = matched.singleOrNull()?.executionId
 
         return receipt.copy(
             status = if (isFullyFilled) "FILLED" else "PARTIALLY_FILLED",
-            executionId = canonicalExecId,
+            executionId = singleExecId,
             filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
             avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
             feeMinor = totalFeeMinor,
             fillDateIso = latestDateIso,
+            verifiedExecutions = matched,
         )
     }
 
     fun refreshIbkrLiveAccountsAndOrders() {
         val startedSession = connectionSessionVersion.get()
+        val myBusyToken = busyOwnerToken.incrementAndGet()
         ibkrRefreshJob?.cancel()
         val job = viewModelScope.launch {
             if (_uiState.value.isBusy || container.lockManager.isLocked) return@launch
@@ -719,7 +726,8 @@ class BrokerConnectViewModel(
                     _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
                 }
             } finally {
-                if (startedSession == connectionSessionVersion.get()) {
+                // P2 #1: Always release refresh-owned busy state unless a newer active request took ownership!
+                if (busyOwnerToken.get() == myBusyToken || startedSession != connectionSessionVersion.get()) {
                     _uiState.update { it.copy(isBusy = false) }
                 }
             }
@@ -1270,27 +1278,74 @@ class BrokerConnectViewModel(
                 message = "Only broker-verified FILLED executions with verified fill qty & avg fill price can auto-book",
             )
         }
-        val execId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() } ?: receipt.orderId.trim()
-        val qtyScaled = when (val r = MoneyMath.parseScaledQty(receipt.filledQuantityDecimal!!)) {
-            is MoneyParseResult.Ok -> r.value
-            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid verified filled quantity")
-        }
-        val priceScaled = when (val r = MoneyMath.parseScaledPrice(receipt.avgFillPriceDecimal!!)) {
-            is MoneyParseResult.Ok -> r.value
-            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid verified average fill price")
-        }
-        val fillDate = receipt.fillDateIso?.trim()?.takeIf { it.length == 10 } ?: LocalDate.now().toString()
         val institutionCode = if (receipt.provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
         val extRef = receipt.accountId.trim()
-        val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
-        val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
-            listOf(
-                LedgerRepository.BrokerBatchAccountSpec(
+        val acctSpec = LedgerRepository.BrokerBatchAccountSpec(
+            institutionCode = institutionCode,
+            externalAccountRef = extRef,
+            preferredName = "",
+            currency = "USD",
+        )
+        val batchItems = if (receipt.verifiedExecutions.isNotEmpty()) {
+            // P0 #3: Atomically persist EVERY individual constituent execution using its real authoritative executionId!
+            receipt.verifiedExecutions.map { ex ->
+                val exId = ex.executionId.trim()
+                if (exId.isEmpty() || exId.startsWith("ibkr-ord-")) {
+                    throw BrokerApiException(
+                        errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
+                        message = "Constituent execution lacks authoritative broker executionId; reconcile via statement import",
+                    )
+                }
+                val exQtyScaled = when (val r = MoneyMath.parseScaledQty(ex.filledQuantityDecimal)) {
+                    is MoneyParseResult.Ok -> r.value
+                    is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid constituent fill quantity")
+                }
+                val exPriceScaled = when (val r = MoneyMath.parseScaledPrice(ex.avgFillPriceDecimal)) {
+                    is MoneyParseResult.Ok -> r.value
+                    is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid constituent fill price")
+                }
+                val exDate = ex.fillDateIso.trim().takeIf { it.length == 10 } ?: LocalDate.now().toString()
+                val exGross = MoneyMath.calcGrossMinor(exQtyScaled, exPriceScaled, "USD")
+                acctSpec to RecordEconomicEventInput(
+                    accountId = "",
+                    eventType = receipt.side.name,
+                    businessDate = exDate,
+                    currency = "USD",
+                    symbol = ex.symbol.ifBlank { receipt.symbol },
+                    market = "US",
+                    assetName = UsStockNamePolicy.resolveCanonicalUsName(ex.symbol.ifBlank { receipt.symbol }, rawName = ex.symbol.ifBlank { receipt.symbol }),
+                    quantityScaled = exQtyScaled,
+                    unitPriceScaled = exPriceScaled,
+                    grossAmountMinor = exGross,
+                    feeMinor = ex.feeMinor,
+                    note = "Verified broker fill #$exId",
+                    source = "sync",
                     institutionCode = institutionCode,
                     externalAccountRef = extRef,
-                    preferredName = "",
-                    currency = "USD",
-                ) to RecordEconomicEventInput(
+                    brokerOrderId = exId,
+                    brokerChannelKind = "live_fill",
+                )
+            }
+        } else {
+            val execId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() } ?: receipt.orderId.trim()
+            if (execId.isEmpty() || execId.startsWith("ibkr-ord-")) {
+                throw BrokerApiException(
+                    errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
+                    message = "Aggregate fill lacks individual execution IDs; reconcile via Flex/statement import",
+                )
+            }
+            val qtyScaled = when (val r = MoneyMath.parseScaledQty(receipt.filledQuantityDecimal!!)) {
+                is MoneyParseResult.Ok -> r.value
+                is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid verified filled quantity")
+            }
+            val priceScaled = when (val r = MoneyMath.parseScaledPrice(receipt.avgFillPriceDecimal!!)) {
+                is MoneyParseResult.Ok -> r.value
+                is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid verified average fill price")
+            }
+            val fillDate = receipt.fillDateIso?.trim()?.takeIf { it.length == 10 } ?: LocalDate.now().toString()
+            val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
+            listOf(
+                acctSpec to RecordEconomicEventInput(
                     accountId = "",
                     eventType = receipt.side.name,
                     businessDate = fillDate,
@@ -1307,9 +1362,11 @@ class BrokerConnectViewModel(
                     institutionCode = institutionCode,
                     externalAccountRef = extRef,
                     brokerOrderId = execId,
+                    brokerChannelKind = "live_fill",
                 ),
-            ),
-        )
+            )
+        }
+        val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(batchItems)
         commitRes.committed.isNotEmpty()
     }
 
@@ -1465,7 +1522,11 @@ class BrokerConnectViewModel(
                             ?: throw BrokerApiException("INVALID_CALLBACK", "Authorization code missing")
                     }
                     val st = container.schwabClient.exchangeAuthorizationCode(code, AndroidSchwabClient.DEFAULT_REDIRECT_URI)
-                    runCatching { container.schwabClient.fetchAccountNumbers() }
+                    // P1 #6: Check persisted Schwab accountsAndBalances scope BEFORE calling fetchAccountNumbers!
+                    val schwabScopes = container.preferencesRepo.currentBrokerReadableScopesSync().schwab
+                    if (schwabScopes.accountsAndBalances) {
+                        runCatching { container.schwabClient.fetchAccountNumbers() }
+                    }
                     st
                 }
                 _uiState.update {
@@ -1474,8 +1535,11 @@ class BrokerConnectViewModel(
                         statusCode = "SCHWAB_CONNECTED",
                     )
                 }
-                // P1 #6: Run internal refresh inside current coroutine so it is NEVER skipped by isBusy == true!
-                runCatching { performSchwabRefreshInternal(preserveStatusCode = true) }
+                // P1 #6: Skip account/order refresh if accountsAndBalances scope is disabled (0 account HTTP calls)!
+                val schwabScopesAfter = container.preferencesRepo.currentBrokerReadableScopesSync().schwab
+                if (schwabScopesAfter.accountsAndBalances) {
+                    runCatching { performSchwabRefreshInternal(preserveStatusCode = true) }
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
@@ -1635,6 +1699,7 @@ class BrokerConnectViewModel(
 
     fun refreshSchwabAccountsAndOrders() {
         val startedSession = connectionSessionVersion.get()
+        val myBusyToken = busyOwnerToken.incrementAndGet()
         schwabRefreshJob?.cancel()
         val job = viewModelScope.launch {
             if (_uiState.value.isBusy || container.lockManager.isLocked) return@launch
@@ -1648,7 +1713,8 @@ class BrokerConnectViewModel(
                     _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
                 }
             } finally {
-                if (startedSession == connectionSessionVersion.get()) {
+                // P2 #1: Always release refresh-owned busy state unless a newer active request took ownership!
+                if (busyOwnerToken.get() == myBusyToken || startedSession != connectionSessionVersion.get()) {
                     _uiState.update { it.copy(isBusy = false) }
                 }
             }
@@ -2128,7 +2194,12 @@ class BrokerConnectViewModel(
 
         if (batchItems.isEmpty()) return@withContext 0
         val res = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(batchItems)
-        _uiState.update { it.copy(skippedReversedCount = res.skippedReversedCount) }
+        _uiState.update {
+            it.copy(
+                skippedReversedCount = res.skippedReversedCount,
+                skippedOverlapReconcileCount = res.skippedOverlapReconcileCount,
+            )
+        }
         res.committed.size
     }
 
@@ -2159,11 +2230,17 @@ class BrokerConnectViewModel(
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
             try {
                 val imported = importBrokerSnapshotToLedgerSync(provider, allowPositionSnapshot)
-                _uiState.update {
-                    it.copy(
+                _uiState.update { cur ->
+                    val hasUnresolvedOverlap = cur.skippedOverlapReconcileCount > 0
+                    cur.copy(
                         importedCount = imported,
                         snapshotImportPreview = emptyList(),
-                        statusCode = if (imported > 0) "IMPORT_OK" else "IMPORT_NO_NEW_ITEMS",
+                        statusCode = when {
+                            imported > 0 && hasUnresolvedOverlap -> "IMPORT_OK_WITH_OVERLAP_RECONCILE"
+                            imported > 0 -> "IMPORT_OK"
+                            hasUnresolvedOverlap -> "IMPORT_OVERLAP_RECONCILE_REQUIRED"
+                            else -> "IMPORT_NO_NEW_ITEMS"
+                        },
                     )
                 }
             } catch (ce: CancellationException) {

@@ -113,17 +113,20 @@ data class BrokerOrderReceipt(
     val fillDateIso: String? = null,
     val executionId: String? = null,
     val resolvedConid: Long? = null,
+    val verifiedExecutions: List<BrokerExecutionFillItem> = emptyList(),
 ) {
     /**
-     * Strictly true ONLY for broker-verified filled executions with non-blank ID,
-     * verified positive filled quantity, and verified positive average fill price (P1 #9).
+     * Strictly true ONLY for broker-verified filled executions with non-blank ID (or constituent
+     * verified executions), verified positive filled quantity, and verified positive average fill price.
      */
     val isVerifiedFilledExecution: Boolean
         get() {
             val st = status.trim().uppercase(Locale.US)
             if (st !in setOf("FILLED", "EXECUTED")) return false
-            val id = executionId?.trim()?.takeIf { it.isNotEmpty() } ?: orderId.trim()
-            if (id.isEmpty()) return false
+            val hasAuthId = (verifiedExecutions.isNotEmpty() && verifiedExecutions.all { it.executionId.isNotBlank() }) ||
+                executionId?.trim()?.takeIf { it.isNotEmpty() } != null ||
+                orderId.trim().isNotEmpty()
+            if (!hasAuthId) return false
             val fq = BrokerParsingUtils.parseStrictOrderDecimal(filledQuantityDecimal) ?: return false
             val fp = BrokerParsingUtils.parseStrictOrderDecimal(avgFillPriceDecimal) ?: return false
             return fq.signum() > 0 && fp.signum() > 0

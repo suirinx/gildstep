@@ -96,11 +96,13 @@ class AndroidIbkrLiveClient(
     private val baseOkHttpClient: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.BROKER_API_POLICY),
     private val allowUnverifiedOAuth2ForTest: Boolean = false,
     private val gatewayDns: Dns = PrivateGatewayDns,
+    private val readableScopesProvider: () -> IbkrGatewayReadableScopes = { BrokerReadableScopesConfig.allReadable().ibkrGateway },
 ) {
     private val prefs: SharedPreferences =
         (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val gatewayClientCache = ConcurrentHashMap<String, OkHttpClient>()
+    private val gatewayConfigGeneration = java.util.concurrent.atomic.AtomicLong(1L)
 
     @Volatile
     private var cachedAccessToken: String? = null
@@ -214,6 +216,7 @@ class AndroidIbkrLiveClient(
         cachedAccessTokenExpiresAtMs = 0L
         iserverAccountsInitialized = false
         selectedIserverAccountId = null
+        gatewayConfigGeneration.incrementAndGet()
     }
 
     @Volatile
@@ -225,6 +228,7 @@ class AndroidIbkrLiveClient(
     private val iserverAccountLock = Any()
 
     fun disconnect() {
+        gatewayConfigGeneration.incrementAndGet()
         cachedAccessToken = null
         cachedAccessTokenExpiresAtMs = 0L
         iserverAccountsInitialized = false
@@ -663,7 +667,15 @@ class AndroidIbkrLiveClient(
      * - When `/iserver/secdef/search` lacks `currency` or verified US primary exchange, queries
      *   `/iserver/secdef/info?conid=...` to confirm. If still unverified, non-US, or ambiguous -> hard reject!
      */
-    suspend fun resolveContract(symbol: String): ResolvedIbkrContract = withContext(Dispatchers.IO) {
+    suspend fun resolveContract(
+        symbol: String,
+        scopes: IbkrGatewayReadableScopes? = null,
+    ): ResolvedIbkrContract = withContext(Dispatchers.IO) {
+        val effectiveScopes = scopes ?: readableScopesProvider()
+        if (!effectiveScopes.contractInfo) {
+            throw BrokerApiException("DISABLED_BY_USER", "IBKR contract info scope is disabled by user")
+        }
+        val startedGen = gatewayConfigGeneration.get()
         val clean = symbol.trim().uppercase(Locale.US)
         if (clean.isEmpty()) throw BrokerApiException("INVALID_SYMBOL", "Symbol must not be blank")
         val raw = executeIbkrRequest(
@@ -719,49 +731,75 @@ class AndroidIbkrLiveClient(
                 continue
             }
 
-            // P0 #4: ALWAYS require authoritative primary listing metadata from `/iserver/contract/{conid}/info`
-            // (fallback `/iserver/secdef/info?conid=...&sectype=STK`), NEVER `validExchanges` or search `sections[].exchange`!
-            val infoRaw = runCatching {
+            // P0 #4 & P1 #2: ALWAYS require EXPLICIT primary-listing metadata (`listingExchange` / `listing_exchange`
+            // / `primaryExchange` / `primary_exchange`) — NEVER accept generic `exchange` or `validExchanges`!
+            // If `/iserver/contract/{conid}/info` omits explicit primary listing, try `/iserver/secdef/info?conid=...&sectype=STK`.
+            fun extractMatchedEntry(rawJson: String?): JsonObject? {
+                if (rawJson.isNullOrBlank()) return null
+                val root = runCatching { parseJsonElement(rawJson, "contract_info") }.getOrNull() ?: return null
+                val list: List<JsonObject> = when (root) {
+                    is JsonArray -> root.mapNotNull { it as? JsonObject }
+                    is JsonObject -> listOf(root)
+                    else -> emptyList()
+                }
+                return list.firstOrNull { entry ->
+                    val entryConid = entry["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        ?: entry["con_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                    val entrySym = entry["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                        ?: entry["local_symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                    val entrySecType = entry["secType"]?.jsonPrimitive?.contentOrNull
+                        ?: entry["instrument_type"]?.jsonPrimitive?.contentOrNull
+                        ?: entry["assetClass"]?.jsonPrimitive?.contentOrNull
+                        ?: entry["instrumentType"]?.jsonPrimitive?.contentOrNull
+                    entryConid == cand.conid &&
+                        entrySym == clean &&
+                        entrySecType != null &&
+                        entrySecType.equals("STK", ignoreCase = true)
+                }
+            }
+
+            fun extractExplicitPrimaryListing(entry: JsonObject?): String? {
+                if (entry == null) return null
+                return listOf("listingExchange", "listing_exchange", "primaryExchange", "primary_exchange")
+                    .firstNotNullOfOrNull { key ->
+                        entry[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                    }
+            }
+
+            val primaryInfoRaw = runCatching {
                 executeIbkrRequest("/iserver/contract/${cand.conid}/info", method = "GET", isMutation = false)
-            }.getOrNull()?.takeIf { it.isNotBlank() }
-                ?: runCatching {
+            }.getOrNull()
+            var matchedInfo = extractMatchedEntry(primaryInfoRaw)
+            var rawPrimaryExch = extractExplicitPrimaryListing(matchedInfo)
+
+            if (matchedInfo == null || rawPrimaryExch == null) {
+                val secdefInfoRaw = runCatching {
                     executeIbkrRequest(
                         "/iserver/secdef/info?conid=${cand.conid}&sectype=STK",
                         method = "GET",
                         isMutation = false,
                     )
                 }.getOrNull()
-            if (infoRaw.isNullOrBlank()) continue
-
-            val infoRoot = runCatching { parseJsonElement(infoRaw, "contract_info") }.getOrNull() ?: continue
-            val entries: List<JsonObject> = when (infoRoot) {
-                is JsonArray -> infoRoot.mapNotNull { it as? JsonObject }
-                is JsonObject -> listOf(infoRoot)
-                else -> emptyList()
+                val secdefEntry = extractMatchedEntry(secdefInfoRaw)
+                if (secdefEntry != null) {
+                    val secdefPrimary = extractExplicitPrimaryListing(secdefEntry)
+                    if (matchedInfo == null) {
+                        matchedInfo = secdefEntry
+                        rawPrimaryExch = secdefPrimary
+                    } else if (rawPrimaryExch == null && secdefPrimary != null) {
+                        // Verify currency consistency if combining primary & secondary detail records
+                        val pCur = matchedInfo["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                        val sCur = secdefEntry["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                        if (pCur != null && sCur != null && pCur != sCur) {
+                            continue
+                        }
+                        rawPrimaryExch = secdefPrimary
+                    }
+                }
             }
-            // Strictly match entry by conid AND exact symbol AND explicit STK — NEVER borrow another contract's record!
-            val matchedInfo = entries.firstOrNull { entry ->
-                val entryConid = entry["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                    ?: entry["con_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                val entrySym = entry["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                    ?: entry["local_symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                val entrySecType = entry["secType"]?.jsonPrimitive?.contentOrNull
-                    ?: entry["instrument_type"]?.jsonPrimitive?.contentOrNull
-                    ?: entry["assetClass"]?.jsonPrimitive?.contentOrNull
-                    ?: entry["instrumentType"]?.jsonPrimitive?.contentOrNull
-                entryConid == cand.conid &&
-                    entrySym == clean &&
-                    entrySecType != null &&
-                    entrySecType.equals("STK", ignoreCase = true)
-            } ?: continue
+            if (matchedInfo == null || rawPrimaryExch == null) continue
 
-            // Authoritative primary listing exchange ONLY (`listingExchange` / `listing_exchange` / `primaryExchange` / `primary_exchange`).
             // Explicit non-US primary listing (e.g. `LSE`) or multi-token routing list (`SMART;NYSE`) -> IMMEDIATELY REJECT!
-            val rawPrimaryExch = matchedInfo["listingExchange"]?.jsonPrimitive?.contentOrNull
-                ?: matchedInfo["listing_exchange"]?.jsonPrimitive?.contentOrNull
-                ?: matchedInfo["primaryExchange"]?.jsonPrimitive?.contentOrNull
-                ?: matchedInfo["primary_exchange"]?.jsonPrimitive?.contentOrNull
-                ?: matchedInfo["exchange"]?.jsonPrimitive?.contentOrNull
             val verifiedPrimaryExch = normalizeExactSingleUsPrimaryExchange(rawPrimaryExch) ?: continue
 
             // Reject if search metadata explicitly named a conflicting non-US exchange (e.g., LSE/TSX/SEHK)
@@ -785,6 +823,13 @@ class AndroidIbkrLiveClient(
                 symbol = clean,
                 exchange = verifiedPrimaryExch,
                 currency = "USD",
+            )
+        }
+
+        if (gatewayConfigGeneration.get() != startedGen) {
+            throw BrokerApiException(
+                "SESSION_ENDPOINT_CHANGED",
+                "IBKR gateway configuration changed while resolving contract for $clean",
             )
         }
 
@@ -812,10 +857,16 @@ class AndroidIbkrLiveClient(
         accountId: String,
         draft: BrokerOrderDraft,
         sessionVersion: Long = 0L,
+        scopes: IbkrGatewayReadableScopes? = null,
     ): BrokerOrderPreviewResult = withContext(Dispatchers.IO) {
+        val effectiveScopes = scopes ?: readableScopesProvider()
+        // P1 #6: Enforce dependent contractInfo scope BEFORE any HTTP call!
+        if (!effectiveScopes.contractInfo) {
+            throw BrokerApiException("DISABLED_BY_USER", "IBKR contract info scope is disabled by user")
+        }
         val safeAcct = BrokerParsingUtils.assertSafePathSegment(accountId, "accountId")
         val cleanSym = draft.symbol.trim().uppercase(Locale.US)
-        val contract = resolveContract(cleanSym)
+        val contract = resolveContract(cleanSym, effectiveScopes)
         val canonicalQty = BrokerParsingUtils.parseStrictOrderDecimal(draft.quantityDecimal)
             ?: throw BrokerApiException("INVALID_ORDER", "Order quantity must be a strict positive decimal (max 4dp)")
         val canonicalLimit = draft.limitPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }
@@ -837,13 +888,15 @@ class AndroidIbkrLiveClient(
             stopPriceDecimal = canonicalStop,
         )
 
-        // Pre-warm IBKR market data snapshot before what-if preview
-        runCatching {
-            executeIbkrRequest(
-                "/iserver/marketdata/snapshot?conids=${contract.conid}&fields=31",
-                method = "GET",
-                isMutation = false,
-            )
+        // P1 #6: Pre-warm IBKR market data snapshot ONLY when `quotes` scope is enabled (0 snapshot calls when OFF)!
+        if (effectiveScopes.quotes) {
+            runCatching {
+                executeIbkrRequest(
+                    "/iserver/marketdata/snapshot?conids=${contract.conid}&fields=31",
+                    method = "GET",
+                    isMutation = false,
+                )
+            }
         }
 
         val orderPayload = buildIbkrOrdersBody(safeAcct, contract.conid, canonicalDraft)

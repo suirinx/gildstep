@@ -56,6 +56,7 @@ export type IbkrGatewayErrorCode =
   | 'SSRF_BLOCKED'
   | 'VALIDATION_ERROR'
   | 'BROKER_NOT_CONFIGURED'
+  | 'BROKER_SESSION_CHANGED'
   | 'BROKER_API_ERROR'
 
 export class IbkrClientPortalError extends Error {
@@ -622,6 +623,7 @@ export class IbkrClientPortalClient {
   private iserverAccountsInitialized = false
   private selectedTradingAccountId: string | null = null
   private accountSelectionChain: Promise<void> = Promise.resolve()
+  private gatewayGeneration = 0
 
   constructor(options?: IbkrClientPortalClientOptions) {
     const validated = validateIbkrGatewayBaseUrl(options?.baseUrl ?? DEFAULT_IBKR_GATEWAY_BASE_URL)
@@ -635,14 +637,15 @@ export class IbkrClientPortalClient {
   }
 
   public configure(opts: { baseUrl?: string; allowSelfSignedLoopbackTls?: boolean }): void {
+    this.gatewayGeneration += 1
+    this.verifiedUsEquityContractCache.clear()
+    this.positionConidCache.clear()
+    this.iserverAccountsInitialized = false
+    this.selectedTradingAccountId = null
     if (opts.baseUrl !== undefined) {
       const validated = validateIbkrGatewayBaseUrl(opts.baseUrl)
       const cleanBasePath = validated.pathname.replace(/\/+$/, '')
       this.baseUrl = `${validated.protocol}//${validated.host}${cleanBasePath}`
-      this.verifiedUsEquityContractCache.clear()
-      this.positionConidCache.clear()
-      this.iserverAccountsInitialized = false
-      this.selectedTradingAccountId = null
     }
     if (opts.allowSelfSignedLoopbackTls !== undefined) {
       this.allowSelfSignedLoopbackTls = Boolean(opts.allowSelfSignedLoopbackTls)
@@ -651,6 +654,15 @@ export class IbkrClientPortalClient {
 
   public getBaseUrl(): string {
     return this.baseUrl
+  }
+
+  public getTransportSnapshot(): string {
+    const normalizedBase = this.baseUrl.trim().replace(/\/+$/, '')
+    return `${normalizedBase}|selfSigned=${this.allowSelfSignedLoopbackTls ? '1' : '0'}`
+  }
+
+  public getGatewayGeneration(): number {
+    return this.gatewayGeneration
   }
 
   public abortAllInFlight(): void {
@@ -1354,17 +1366,28 @@ export class IbkrClientPortalClient {
     const clean = symbol.trim().toUpperCase()
     const targetSecType = assetClass.trim().toUpperCase() || 'STK'
     if (!clean) return null
+    const startedGen = this.gatewayGeneration
     const cacheKey = `${clean}:${targetSecType}`
     const cached = this.verifiedUsEquityContractCache.get(cacheKey)
     if (cached) return cached
+
+    const assertSameGatewayGeneration = () => {
+      if (this.gatewayGeneration !== startedGen) {
+        throw new IbkrClientPortalError(
+          'BROKER_SESSION_CHANGED',
+          'IBKR Client Portal Gateway configuration changed while contract lookup was in flight'
+        )
+      }
+    }
 
     const res = await this.requestJson<unknown>('/v1/api/iserver/secdef/search', {
       method: 'GET',
       query: { symbol: clean }
     })
+    assertSameGatewayGeneration()
     if (!res.ok || !Array.isArray(res.data)) return null
 
-    // Strict US primary listing exchanges — NEVER accept unverified SMART-only or non-US venues (e.g. LSE)
+    // Strict US primary listing exchanges — NEVER accept unverified SMART-only, generic `exchange`, or non-US venues (e.g. LSE)
     const US_PRIMARY_EXCHANGES = new Set([
       'NASDAQ',
       'NYSE',
@@ -1378,15 +1401,27 @@ export class IbkrClientPortalClient {
     const verifiedMatches: IbkrResolvedContract[] = []
     const seenConids = new Set<string>()
 
-    const extractExchangeCandidate = (rec: Record<string, unknown>): string | null => {
-      const explicitListing = String(
-        rec.listingExchange ?? rec.listing_exchange ?? rec.primary_exchange ?? rec.exchange ?? ''
-      )
-        .trim()
-        .toUpperCase()
-      if (explicitListing) return explicitListing
-      const desc = String(rec.description ?? '').trim().toUpperCase()
-      if (desc && /^[A-Z0-9 ._-]{2,16}$/.test(desc) && US_PRIMARY_EXCHANGES.has(desc)) return desc
+    const extractExplicitPrimaryExchange = (rec: Record<string, unknown>): string | null => {
+      const candidates = [
+        rec.listingExchange,
+        rec.listing_exchange,
+        rec.primaryExchange,
+        rec.primary_exchange
+      ]
+      for (const raw of candidates) {
+        if (typeof raw === 'string') {
+          const trimmed = raw.trim().toUpperCase()
+          if (trimmed.length > 0) return trimmed
+        }
+      }
+      return null
+    }
+
+    const extractGenericExchange = (rec: Record<string, unknown>): string | null => {
+      if (typeof rec.exchange === 'string') {
+        const trimmed = rec.exchange.trim().toUpperCase()
+        if (trimmed.length > 0) return trimmed
+      }
       return null
     }
 
@@ -1431,99 +1466,139 @@ export class IbkrClientPortalClient {
 
       seenConids.add(conid)
 
-      let exchange = extractExchangeCandidate(rec)
+      // Only EXPLICIT primary-listing metadata (`listingExchange`/`primaryExchange`) qualifies!
+      // Generic `exchange` is NEVER accepted as proof of primary listing.
+      let primaryExchange = extractExplicitPrimaryExchange(rec)
+      const genericSearchExchange = extractGenericExchange(rec)
       const currencyRaw = typeof rec.currency === 'string' ? rec.currency.trim().toUpperCase() : ''
       let currency = currencyRaw ? normalizeBrokerCurrency(currencyRaw) : null
 
       // Immediately reject candidates explicitly belonging to a non-US exchange or non-USD currency
-      if (exchange && exchange !== 'SMART' && !US_PRIMARY_EXCHANGES.has(exchange)) {
+      if (primaryExchange && primaryExchange !== 'SMART' && !US_PRIMARY_EXCHANGES.has(primaryExchange)) {
+        continue
+      }
+      if (
+        !primaryExchange &&
+        genericSearchExchange &&
+        genericSearchExchange !== 'SMART' &&
+        !US_PRIMARY_EXCHANGES.has(genericSearchExchange)
+      ) {
         continue
       }
       if (currency && currency !== 'USD') {
         continue
       }
 
-      // If primary exchange or currency was omitted (or only SMART), confirm via official
-      // /iserver/contract/{conid}/info first, falling back to /iserver/secdef/info?conid=...&sectype=STK.
-      // NEVER blindly take [0] — require exact conid + symbol + secType match and reject search/detail conflicts!
+      // If explicit primary listing exchange or currency was omitted (or only SMART), confirm via
+      // /iserver/contract/{conid}/info first, and if still missing explicit primary listing or currency,
+      // also consult /iserver/secdef/info?conid=...&sectype=STK.
+      // NEVER accept generic `exchange` as proof of primary listing, and reject search/detail conflicts!
       let verifiedSecType = directSecType || (sectionSecTypes.includes(targetSecType) ? targetSecType : '')
-      const searchExchange = exchange
+      const searchPrimaryExchange = primaryExchange
       const searchCurrency = currency
-      if (!exchange || exchange === 'SMART' || !currency) {
-        let infoRec: Record<string, unknown> | null = null
+      let detailRejectedByConflict = false
+
+      const applyDetailRecord = (infoRec: Record<string, unknown>): void => {
+        const infoSecType = String(
+          infoRec.instrument_type ?? infoRec.secType ?? infoRec.asset_class ?? infoRec.assetClass ?? ''
+        )
+          .trim()
+          .toUpperCase()
+        if (infoSecType) {
+          verifiedSecType = infoSecType
+        }
+        const infoPrimaryExchange = extractExplicitPrimaryExchange(infoRec)
+        const infoGenericExchange = extractGenericExchange(infoRec)
+        if (infoPrimaryExchange) {
+          if (
+            searchPrimaryExchange &&
+            searchPrimaryExchange !== 'SMART' &&
+            infoPrimaryExchange !== searchPrimaryExchange
+          ) {
+            detailRejectedByConflict = true
+            return
+          }
+          primaryExchange = infoPrimaryExchange
+        } else if (
+          infoGenericExchange &&
+          infoGenericExchange !== 'SMART' &&
+          !US_PRIMARY_EXCHANGES.has(infoGenericExchange)
+        ) {
+          detailRejectedByConflict = true
+          return
+        }
+        const infoCurrencyRaw =
+          typeof infoRec.currency === 'string' ? infoRec.currency.trim().toUpperCase() : ''
+        if (infoCurrencyRaw) {
+          const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencyRaw)
+          if (searchCurrency && parsedDetailCurrency && parsedDetailCurrency !== searchCurrency) {
+            detailRejectedByConflict = true
+            return
+          }
+          currency = parsedDetailCurrency
+        }
+      }
+
+      if (!primaryExchange || primaryExchange === 'SMART' || !currency) {
+        let contractInfoRec: Record<string, unknown> | null = null
         try {
           const contractInfoRes = await this.requestJson<unknown>(
             `/v1/api/iserver/contract/${conid}/info`,
             { method: 'GET' }
           )
+          assertSameGatewayGeneration()
           if (contractInfoRes.ok) {
-            infoRec = findMatchingContractDetail(contractInfoRes.data, conid, clean)
+            contractInfoRec = findMatchingContractDetail(contractInfoRes.data, conid, clean)
           }
-        } catch {
+        } catch (err) {
+          if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
+            throw err
+          }
           // Fall through to secdef/info
         }
-        if (!infoRec) {
+        if (contractInfoRec) {
+          applyDetailRecord(contractInfoRec)
+        }
+        if (detailRejectedByConflict) continue
+
+        // If /contract/{conid}/info omitted explicit primary listing or currency, try /secdef/info
+        if (!primaryExchange || primaryExchange === 'SMART' || !currency) {
           try {
             const infoRes = await this.requestJson<unknown>('/v1/api/iserver/secdef/info', {
               method: 'GET',
               query: { conid, sectype: targetSecType }
             })
+            assertSameGatewayGeneration()
             if (infoRes.ok) {
-              infoRec = findMatchingContractDetail(infoRes.data, conid, clean)
+              const secdefInfoRec = findMatchingContractDetail(infoRes.data, conid, clean)
+              if (secdefInfoRec) {
+                applyDetailRecord(secdefInfoRec)
+              }
             }
-          } catch {
+          } catch (err) {
+            if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
+              throw err
+            }
             // Fail closed below if contract metadata could not be verified
           }
         }
-        if (infoRec) {
-          const infoSecType = String(
-            infoRec.instrument_type ?? infoRec.secType ?? infoRec.asset_class ?? infoRec.assetClass ?? ''
-          )
-            .trim()
-            .toUpperCase()
-          if (infoSecType) {
-            verifiedSecType = infoSecType
-          }
-          const infoExchange = String(
-            infoRec.listingExchange ??
-              infoRec.listing_exchange ??
-              infoRec.primary_exchange ??
-              infoRec.exchange ??
-              ''
-          )
-            .trim()
-            .toUpperCase()
-          if (infoExchange) {
-            // Reject if search and detail explicitly disagree on primary exchange
-            if (searchExchange && searchExchange !== 'SMART' && infoExchange !== searchExchange) {
-              continue
-            }
-            exchange = infoExchange
-          }
-          const infoCurrencyRaw =
-            typeof infoRec.currency === 'string' ? infoRec.currency.trim().toUpperCase() : ''
-          if (infoCurrencyRaw) {
-            const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencyRaw)
-            if (searchCurrency && parsedDetailCurrency && parsedDetailCurrency !== searchCurrency) {
-              continue
-            }
-            currency = parsedDetailCurrency
-          }
-        }
+        if (detailRejectedByConflict) continue
       }
 
       if (verifiedSecType !== targetSecType) continue
-      if (!exchange || !US_PRIMARY_EXCHANGES.has(exchange)) continue
+      if (!primaryExchange || !US_PRIMARY_EXCHANGES.has(primaryExchange)) continue
       if (currency !== 'USD') continue
 
       verifiedMatches.push({
         conid,
         symbol: clean,
         secType: targetSecType,
-        exchange,
+        exchange: primaryExchange,
         currency
       })
     }
+
+    assertSameGatewayGeneration()
 
     // Fail closed if zero verified US primary-exchange USD contracts OR ambiguous multiple matches
     if (verifiedMatches.length !== 1) return null
@@ -1970,7 +2045,8 @@ export class IbkrClientPortalClient {
 
   public async previewOrder(
     accountId: string,
-    intent: BrokerOrderIntentInput
+    intent: BrokerOrderIntentInput,
+    options?: { skipMarketDataPrewarm?: boolean }
   ): Promise<BrokerOrderWhatIfPreview> {
     const safeAcct = assertSafePathSegment(accountId, 'accountId')
     const symbol = intent.symbol.trim().toUpperCase()
@@ -1987,16 +2063,19 @@ export class IbkrClientPortalClient {
     }
 
     // Official IBKR Client Portal prerequisite: prime market data snapshot before What-If preview
-    try {
-      await this.requestJson<unknown>('/v1/api/iserver/marketdata/snapshot', {
-        method: 'GET',
-        query: {
-          conids: conid,
-          fields: '31'
-        }
-      })
-    } catch {
-      // Non-fatal pre-warm; proceed to what-if endpoint which will report authoritative error if unavailable
+    // (skipped cleanly when user disabled the `quotes` readable scope).
+    if (options?.skipMarketDataPrewarm !== true) {
+      try {
+        await this.requestJson<unknown>('/v1/api/iserver/marketdata/snapshot', {
+          method: 'GET',
+          query: {
+            conids: conid,
+            fields: '31'
+          }
+        })
+      } catch {
+        // Non-fatal pre-warm; proceed to what-if endpoint which will report authoritative error if unavailable
+      }
     }
 
     const side: BrokerLiveOrderSide =

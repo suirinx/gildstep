@@ -1287,9 +1287,16 @@ fun BrokerConnectScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
                                 OutlinedTextField(
-                                    value = draft.symbol,
-                                    onValueChange = { s -> viewModel.updateOrderDraft { it.copy(symbol = s.uppercase(Locale.US)) } },
+                                    value = if (privacyMasked) "" else draft.symbol,
+                                    onValueChange = { s ->
+                                        if (!privacyMasked) {
+                                            viewModel.updateOrderDraft { it.copy(symbol = s.uppercase(Locale.US)) }
+                                        }
+                                    },
+                                    enabled = !privacyMasked,
                                     label = { Text(if (isZh) "标的代码（如 NVDA / QQQ）" else "Symbol (e.g. NVDA, QQQ)") },
+                                    placeholder = if (privacyMasked) ({ Text(PrivacyFormatters.PRIVACY_MASK) }) else null,
+                                    visualTransformation = sensitiveTransformation,
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
                                     modifier = Modifier
@@ -1313,17 +1320,19 @@ fun BrokerConnectScreen(
                                     Text(if (isZh) "查价" else "Quote", color = colors.accent)
                                 }
                             }
-                            state.extendedQuote?.takeIf { it.symbol.equals(draft.symbol.trim(), ignoreCase = true) }?.let { q ->
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = if (isZh) {
-                                        "参考现价：$${formatIndexLevel2dp(q.lastPriceScaled)} · 买一 ${q.bidPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"} / 卖一 ${q.askPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"}"
-                                    } else {
-                                        "Last: $${formatIndexLevel2dp(q.lastPriceScaled)} · Bid ${q.bidPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"} / Ask ${q.askPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"}"
-                                    },
-                                    style = GildstepType.tabularLabel,
-                                    color = colors.accent,
-                                )
+                            if (!privacyMasked) {
+                                state.extendedQuote?.takeIf { it.symbol.equals(draft.symbol.trim(), ignoreCase = true) }?.let { q ->
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = if (isZh) {
+                                            "参考现价：$${formatIndexLevel2dp(q.lastPriceScaled)} · 买一 ${q.bidPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"} / 卖一 ${q.askPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"}"
+                                        } else {
+                                            "Last: $${formatIndexLevel2dp(q.lastPriceScaled)} · Bid ${q.bidPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"} / Ask ${q.askPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"}"
+                                        },
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.accent,
+                                    )
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(10.dp))
@@ -1453,14 +1462,18 @@ fun BrokerConnectScreen(
                                     if (privacyMasked) PrivacyFormatters.PRIVACY_MASK
                                     else String.format(Locale.US, "$%,.2f", v)
                                 } ?: "--"
+                                val maskedPreviewSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else preview.symbol
+                                val maskedPreviewSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else preview.side.name
                                 Text(
-                                    text = "${preview.symbol} · ${preview.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else preview.quantityDecimal} (${preview.orderType.name})",
+                                    text = "$maskedPreviewSymbol · $maskedPreviewSide ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else preview.quantityDecimal} (${preview.orderType.name})",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.inkPrimary,
                                 )
                                 preview.resolvedConid?.let { cid ->
                                     Text(
-                                        text = if (isZh) {
+                                        text = if (privacyMasked) {
+                                            if (isZh) "锁定合约：${PrivacyFormatters.PRIVACY_MASK}" else "Frozen Contract: ${PrivacyFormatters.PRIVACY_MASK}"
+                                        } else if (isZh) {
                                             "锁定合约：conid $cid · ${preview.resolvedExchange.orEmpty()} (${preview.resolvedCurrency.orEmpty()})"
                                         } else {
                                             "Frozen Contract: conid $cid · ${preview.resolvedExchange.orEmpty()} (${preview.resolvedCurrency.orEmpty()})"
@@ -1554,8 +1567,10 @@ fun BrokerConnectScreen(
                                         tint = if (receipt.isVerifiedFilledExecution) colors.statusOk else colors.accent,
                                         modifier = Modifier.size(18.dp),
                                     )
+                                    val maskedReceiptSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.symbol
+                                    val maskedReceiptSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.side.name
                                     Text(
-                                        text = "${receipt.symbol} · ${receipt.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.quantityDecimal} · $maskedOrderRef",
+                                        text = "$maskedReceiptSymbol · $maskedReceiptSide ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.quantityDecimal} · $maskedOrderRef",
                                         style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.inkPrimary,
                                     )
@@ -2659,6 +2674,10 @@ private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh:
     "MARKET_DATA_LOADED" -> if (isZh) "已更新实时行情、K线与期权链。" else "Quotes, K-lines, and option chain updated."
     "QUOTE_SOURCE_UPDATED" -> if (isZh) "已更新美股行情数据源设置。" else "US market data source updated."
     "IMPORT_OK" -> if (isZh) "已安全导入 $importedCount 条券商记录至本机账本。" else "Imported $importedCount broker record(s) into local ledger."
+    "IMPORT_OK_WITH_OVERLAP_RECONCILE" -> if (isZh) "已导入 $importedCount 条记录；另有跨通道疑似重复记录已拦截待对账，未重复入账。" else "Imported $importedCount record(s); cross-channel overlapping fill(s) held for reconciliation."
+    "IMPORT_OVERLAP_RECONCILE_REQUIRED" -> if (isZh) "检测到与实盘已记成交高度重叠的跨通道流水，已暂缓重复入账，请核对流水对账。" else "Cross-channel overlapping broker fill(s) detected and held for reconciliation (no duplicate posted)."
+    "IMPORT_NO_NEW_ITEMS" -> if (isZh) "无新增可导入记录（已全部去重）。" else "No new items to import (already deduplicated)."
+    "RECONCILE_REQUIRED_AGGREGATE_FILL" -> if (isZh) "该汇总回执缺少逐笔成交编号，请通过官方对账单导入对账。" else "Aggregate fill lacks individual execution IDs; reconcile via statement import."
     "ORDER_LIMIT_ZERO_LOCKED", "READ_ONLY_LOCKED" -> if (isZh) "已由只读安全锁拦截（下单限额 = 0）。" else "Blocked by Read-Only Lock (Order Limit = 0)."
     "KEYSTORE_LOCKED" -> if (isZh) "硬件密钥库不可用，券商授权已锁定保护。" else "Hardware keystore unavailable; broker credentials locked."
     "MISSING_CREDENTIALS" -> if (isZh) "请先完整填写凭据信息。" else "Please enter required credentials first."

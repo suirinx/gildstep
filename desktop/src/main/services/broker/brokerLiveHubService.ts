@@ -153,6 +153,8 @@ export type BrokerLiveErrorCode =
   | 'SSRF_BLOCKED'
   | 'VALIDATION_ERROR'
   | 'BROKER_NOT_CONFIGURED'
+  | 'BROKER_SESSION_CHANGED'
+  | 'DISABLED_BY_USER'
   | 'BROKER_API_ERROR'
   | 'APPROVAL_NOT_FOUND'
   | 'APPROVAL_EXPIRED'
@@ -1902,7 +1904,6 @@ export class BrokerLiveHubService {
 
   public async tickleIbkrGateway(): Promise<IbkrGatewayTickleResult> {
     const mode = this.getActiveMode()
-    const cfg = this.loadIbkrGatewayConfig()
 
     if (mode === 'demo') {
       const isZh = getAppLocale() === 'zh-CN'
@@ -1919,10 +1920,30 @@ export class BrokerLiveHubService {
       }
     }
 
+    const startedSessionVersion = this.connectionSessionVersion
+    const startedEndpoint = this.getNormalizedEndpoint('ibkr')
+
     try {
       const res = await this.ibkrClient.tickle()
+      // Discard stale keepalive responses completely if session or gateway config changed in-flight!
+      const isStale =
+        this.connectionSessionVersion !== startedSessionVersion ||
+        this.getNormalizedEndpoint('ibkr') !== startedEndpoint ||
+        this.ibkrClient.getTransportSnapshot() !== startedEndpoint
+      if (isStale) {
+        return {
+          ...res,
+          ok: false,
+          authenticated: false,
+          connected: false,
+          message: 'Stale IBKR Client Portal keepalive discarded after gateway/session change'
+        }
+      }
+
+      // Reload current config and update ONLY health fields — NEVER overwrite baseUrl/TLS/enabled!
+      const latestCfg = this.loadIbkrGatewayConfig()
       this.saveIbkrGatewayConfig({
-        ...cfg,
+        ...latestCfg,
         lastTickleAt: res.tickledAt,
         lastAuthState: res.authenticated ? 'authenticated' : 'unauthenticated',
         lastError: res.authenticated ? null : res.message
@@ -1932,7 +1953,7 @@ export class BrokerLiveHubService {
         source: 'ui',
         mode: 'real',
         provider: 'ibkr',
-        accountId: cfg.defaultAccountId,
+        accountId: latestCfg.defaultAccountId,
         symbol: null,
         action: null,
         approvalId: null,
@@ -2656,8 +2677,16 @@ export class BrokerLiveHubService {
     }
 
     const scopes = this.getBrokerReadableScopes()
-    if (input.provider === 'ibkr' && !scopes.ibkrGateway.quotes) {
-      return []
+    if (input.provider === 'ibkr') {
+      if (!scopes.ibkrGateway.quotes) {
+        return []
+      }
+      if (!scopes.ibkrGateway.contractInfo) {
+        throw new BrokerLiveError(
+          'DISABLED_BY_USER',
+          'IBKR Gateway quotes require contractInfo readable scope (disabled_by_user)'
+        )
+      }
     }
     if (input.provider === 'schwab' && !scopes.schwab.quotes) {
       return []
@@ -2922,6 +2951,44 @@ export class BrokerLiveHubService {
   // Verified Tradable Account & Fresh Working-Order Enforcement (Items 1 & 8)
   // -------------------------------------------------------------------------
 
+  private assertIbkrTransportMatches(expectedNormalizedEndpoint: string): void {
+    const actualTransport = this.ibkrClient.getTransportSnapshot()
+    const actualConfigEndpoint = this.getNormalizedEndpoint('ibkr')
+    if (actualTransport !== expectedNormalizedEndpoint || actualConfigEndpoint !== expectedNormalizedEndpoint) {
+      throw new BrokerLiveError(
+        'APPROVAL_EXPIRED',
+        'IBKR Client Portal transport endpoint or TLS mode no longer matches the frozen approval/session'
+      )
+    }
+  }
+
+  private assertTradeVerificationScopesEnabled(intent: BrokerOrderIntentInput): void {
+    const scopes = this.getBrokerReadableScopes()
+    const needsOrders = intent.action === 'CANCEL' || intent.action === 'REPLACE'
+    if (intent.provider === 'ibkr') {
+      const missing: string[] = []
+      if (!scopes.ibkrGateway.accountsAndBalances) missing.push('accountsAndBalances')
+      if (!scopes.ibkrGateway.contractInfo) missing.push('contractInfo')
+      if (needsOrders && !scopes.ibkrGateway.orders) missing.push('orders')
+      if (missing.length > 0) {
+        throw new BrokerLiveError(
+          'DISABLED_BY_USER',
+          `IBKR Gateway order preview/approval blocked (disabled_by_user): enable required readable scope(s): ${missing.join(', ')}`
+        )
+      }
+    } else {
+      const missing: string[] = []
+      if (!scopes.schwab.accountsAndBalances) missing.push('accountsAndBalances')
+      if (needsOrders && !scopes.schwab.orders) missing.push('orders')
+      if (missing.length > 0) {
+        throw new BrokerLiveError(
+          'DISABLED_BY_USER',
+          `Charles Schwab order preview/approval blocked (disabled_by_user): enable required readable scope(s): ${missing.join(', ')}`
+        )
+      }
+    }
+  }
+
   private async assertVerifiedTradableAccount(
     provider: BrokerLiveProviderId,
     accountId: string
@@ -2949,7 +3016,8 @@ export class BrokerLiveHubService {
           const fxRates = this.buildEffectiveFxRatesToBase(baseCurrency, 'real')
           const res = await this.schwabClient.getAccountsAndPositions({
             baseCurrency,
-            fxRatesToBase: fxRates
+            fxRatesToBase: fxRates,
+            includePositions: this.getBrokerReadableScopes().schwab.positions
           })
           verifiedSet = new Set(
             res.accounts
@@ -3142,6 +3210,7 @@ export class BrokerLiveHubService {
 
     const mode = this.getActiveMode()
     if (mode === 'real') {
+      this.assertTradeVerificationScopesEnabled(intent)
       await this.assertVerifiedTradableAccount(intent.provider, intent.accountId)
     }
 
@@ -3319,6 +3388,8 @@ export class BrokerLiveHubService {
     } else {
       try {
         if (intent.provider === 'ibkr') {
+          const expectedIbkrEndpoint = this.getNormalizedEndpoint('ibkr')
+          this.assertIbkrTransportMatches(expectedIbkrEndpoint)
           const resolvedContract = await this.ibkrClient.resolveContract(intent.symbol, 'STK')
           if (!resolvedContract) {
             throw new BrokerLiveError(
@@ -3351,9 +3422,11 @@ export class BrokerLiveHubService {
             conid: resolvedContract.conid,
             currency: resolvedCurrency
           }
+          this.assertIbkrTransportMatches(expectedIbkrEndpoint)
           const rawPreview = await this.ibkrClient.previewOrder(
             frozenIntent.accountId,
-            frozenIntent
+            frozenIntent,
+            { skipMarketDataPrewarm: !this.getBrokerReadableScopes().ibkrGateway.quotes }
           )
           preview = {
             ...rawPreview,
@@ -3496,6 +3569,7 @@ export class BrokerLiveHubService {
     const mode = this.getActiveMode()
 
     if (mode === 'real') {
+      this.assertTradeVerificationScopesEnabled(intent)
       await this.assertVerifiedTradableAccount(intent.provider, intent.accountId)
     }
 
@@ -3799,6 +3873,7 @@ export class BrokerLiveHubService {
         replyMessages?: string[]
       }
       if (dispatchIntent.provider === 'ibkr') {
+        this.assertIbkrTransportMatches(dispatchedEndpoint)
         if (dispatchIntent.action === 'CANCEL') {
           receipt = await this.ibkrClient.cancelOrder(
             dispatchIntent.accountId,
@@ -4208,6 +4283,7 @@ export class BrokerLiveHubService {
     this.emitPendingIbkrRepliesUpdated()
 
     try {
+      this.assertIbkrTransportMatches(frozenEndpoint)
       const receipt = await this.ibkrClient.confirmOrderReply(entry.challenge.replyId)
 
       // Re-verify sessionVersion, normalizedEndpoint, AND readOnlyLock after async HTTP returns!

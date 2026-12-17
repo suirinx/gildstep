@@ -56,7 +56,10 @@ import {
   type BrokerNormalizedOptionPosition,
   type BrokerNormalizedSnapshot
 } from '../../../shared/engine/brokerSyncParsers'
-import { reconcileBrokerSnapshotPure } from '../../../shared/engine/brokerSyncReconciler'
+import {
+  hasAuthoritativeBrokerExternalId,
+  reconcileBrokerSnapshotPure
+} from '../../../shared/engine/brokerSyncReconciler'
 import { resolveFxRateMicros } from '../../../shared/engine/accounting'
 import { buildContentFingerprint } from '../../../shared/engine/csv'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
@@ -2574,9 +2577,16 @@ export class BrokerSyncService {
   private async refreshSchwabAccessToken(
     clientId: string,
     clientSecret: string,
-    refreshToken: string
+    refreshToken: string,
+    expectedGen?: number
   ): Promise<{ accessToken: string; expiresAt: string }> {
-    const startGen = this.schwabCredentialGeneration
+    const startGen = expectedGen ?? this.schwabCredentialGeneration
+    if (this.schwabCredentialGeneration !== startGen) {
+      throw new BrokerSyncError(
+        'BROKER_NOT_CONFIGURED',
+        'Charles Schwab credentials were cleared or modified before token refresh could start'
+      )
+    }
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf-8').toString('base64')
     const formBody = new URLSearchParams({
       grant_type: 'refresh_token',
@@ -2678,6 +2688,7 @@ export class BrokerSyncService {
     expiresAt: string | null
     accountHash: string | null
   }> {
+    const startedGen = this.schwabCredentialGeneration
     const cfg = this.loadConfig().providers.schwab
     const clientId = this.decryptSecret(cfg.schwabClientIdEncBase64, 'Schwab Client ID')
     const clientSecret = this.decryptSecret(cfg.schwabClientSecretEncBase64, 'Schwab Client Secret')
@@ -2700,7 +2711,8 @@ export class BrokerSyncService {
       const refreshed = await this.refreshSchwabAccessToken(
         clientId!,
         clientSecret!,
-        refreshToken!
+        refreshToken!,
+        startedGen
       )
       return {
         accessToken: refreshed.accessToken,
@@ -2730,7 +2742,19 @@ export class BrokerSyncService {
         optionPositions: [],
         transactions: [],
         cashBalances: [],
-        warnings: ['Charles Schwab readable sync scopes are disabled_by_user']
+        warnings: ['Charles Schwab readable sync scopes are disabled_by_user'],
+        calibrationEligible: false
+      }
+    }
+
+    // Capture credential generation BEFORE reading secrets and propagate across ALL async boundaries
+    const startedGen = this.schwabCredentialGeneration
+    const assertSchwabGenUnchanged = () => {
+      if (this.schwabCredentialGeneration !== startedGen) {
+        throw new BrokerSyncError(
+          'BROKER_NOT_CONFIGURED',
+          'Charles Schwab credentials were cleared or modified while sync request was in flight'
+        )
       }
     }
 
@@ -2756,8 +2780,10 @@ export class BrokerSyncService {
       const refreshed = await this.refreshSchwabAccessToken(
         clientId!,
         clientSecret!,
-        refreshToken!
+        refreshToken!,
+        startedGen
       )
+      assertSchwabGenUnchanged()
       accessToken = refreshed.accessToken
       refreshedThisCall = true
     }
@@ -2766,6 +2792,7 @@ export class BrokerSyncService {
     const numberToHash = new Map<string, string>()
     const knownAccountHashes = new Set<string>()
     try {
+      assertSchwabGenUnchanged()
       const numRes = await this.performAllowedFetch(SCHWAB_TRADER_ACCOUNT_NUMBERS_URL, {
         method: 'GET',
         headers: {
@@ -2773,6 +2800,7 @@ export class BrokerSyncService {
           Accept: 'application/json'
         }
       })
+      assertSchwabGenUnchanged()
       if (numRes.ok && numRes.text.trim().length > 0) {
         const parsedNums = JSON.parse(numRes.text) as unknown
         if (Array.isArray(parsedNums)) {
@@ -2787,7 +2815,10 @@ export class BrokerSyncService {
           }
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof BrokerSyncError && err.code === 'BROKER_NOT_CONFIGURED') {
+        throw err
+      }
       // Non-fatal if endpoint unavailable in mock/older payload; strict matching below still enforces exactness
     }
 
@@ -2808,6 +2839,7 @@ export class BrokerSyncService {
     const needAccountsFetch = schwabScopes.accountsAndBalances || schwabScopes.positions
 
     if (needAccountsFetch) {
+      assertSchwabGenUnchanged()
       const accountsUrl = schwabScopes.positions
         ? SCHWAB_TRADER_ACCOUNTS_URL
         : SCHWAB_TRADER_ACCOUNTS_NO_POSITIONS_URL
@@ -2819,14 +2851,18 @@ export class BrokerSyncService {
           Accept: 'application/json'
         }
       })
+      assertSchwabGenUnchanged()
 
       // If an un-expired/manual access token was rejected with 401 and refresh credentials exist, refresh once
       if (accountsRes.status === 401 && !refreshedThisCall && canRefresh) {
+        assertSchwabGenUnchanged()
         const refreshed = await this.refreshSchwabAccessToken(
           clientId!,
           clientSecret!,
-          refreshToken!
+          refreshToken!,
+          startedGen
         )
+        assertSchwabGenUnchanged()
         accessToken = refreshed.accessToken
         accountsRes = await this.performAllowedFetch(accountsUrl, {
           method: 'GET',
@@ -2835,6 +2871,7 @@ export class BrokerSyncService {
             Accept: 'application/json'
           }
         })
+        assertSchwabGenUnchanged()
       }
 
       if (!accountsRes.ok) {
@@ -2902,6 +2939,7 @@ export class BrokerSyncService {
     let transactionsPayload: unknown[] = []
 
     if (accountHash && schwabScopes.transactions) {
+      assertSchwabGenUnchanged()
       if (!SAFE_SCHWAB_HASH_PATTERN.test(accountHash)) {
         throw new BrokerSyncError(
           'VALIDATION_ERROR',
@@ -2923,6 +2961,7 @@ export class BrokerSyncService {
           Accept: 'application/json'
         }
       })
+      assertSchwabGenUnchanged()
 
       if (!txRes.ok) {
         throw new BrokerSyncError(
@@ -2990,8 +3029,36 @@ export class BrokerSyncService {
     } else {
       snapshot.brokerAccountIds = []
     }
+
+    // Require ALL FOUR conditions for cash calibration eligibility:
+    // (a) both accountsAndBalances && positions scopes enabled,
+    // (b) exact 1 matched account,
+    // (c) explicit `Array.isArray(secAcct.positions)` present,
+    // (d) verified `currentBalances` cash balance present (NEVER `initialBalances`-only!).
+    const matchedAcct = filteredAccounts.length === 1 ? filteredAccounts[0] : null
+    const matchedSecAcct = matchedAcct
+      ? (asRecord(matchedAcct.securitiesAccount) ?? matchedAcct)
+      : null
+    const hasExplicitPositionsArray = Boolean(
+      matchedSecAcct && Array.isArray(matchedSecAcct.positions)
+    )
+    const currentBalancesRec = asRecord(matchedSecAcct?.currentBalances)
+    const hasVerifiedCurrentCashBalance = Boolean(
+      currentBalancesRec &&
+        [
+          currentBalancesRec.cashBalance,
+          currentBalancesRec.totalCash,
+          currentBalancesRec.availableFunds,
+          currentBalancesRec.cashAvailableForTrading
+        ].some((val) => typeof val === 'number' && Number.isFinite(val))
+    )
+
     snapshot.calibrationEligible =
-      schwabScopes.accountsAndBalances && schwabScopes.positions && filteredAccounts.length === 1
+      schwabScopes.accountsAndBalances &&
+      schwabScopes.positions &&
+      filteredAccounts.length === 1 &&
+      hasExplicitPositionsArray &&
+      hasVerifiedCurrentCashBalance
 
     if (extraWarnings.length > 0) {
       snapshot.warnings.push(...extraWarnings)
@@ -3423,15 +3490,46 @@ export class BrokerSyncService {
     }
   }
 
-  private collectTargetAccountFingerprints(
+  private collectTargetAccountDedupState(
     engine: SqliteEngine,
-    targetAccountId: string
-  ): Set<string> {
-    const fingerprints = new Set<string>()
+    targetAccountId: string,
+    provider: BrokerSyncProviderId,
+    canonicalExternalAccountRef: string
+  ): {
+    allFingerprints: Set<string>
+    unlinkedFingerprints: Set<string>
+    activeExternalTxIds: Set<string>
+  } {
+    const allFingerprints = new Set<string>()
+    const unlinkedFingerprints = new Set<string>()
+    const activeExternalTxIds = new Set<string>()
+
+    const activeExtRows = engine.all<{ external_tx_id: string }>(
+      `SELECT external_tx_id FROM ledger_events
+       WHERE institution_code = ?
+         AND external_account_ref IN (?, ?)
+         AND external_tx_id IS NOT NULL
+         AND TRIM(external_tx_id) != ''
+         AND event_type != 'REVERSAL'
+         AND id NOT IN (
+           SELECT reverses_event_id FROM ledger_events
+           WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
+         )`,
+      provider,
+      canonicalExternalAccountRef,
+      targetAccountId
+    )
+    for (const r of activeExtRows) {
+      activeExternalTxIds.add(r.external_tx_id.trim())
+    }
 
     // 1. Persisted ledger_events fingerprints associated with targetAccountId (non-reversed)
-    const eventRows = engine.all<{ content_fingerprint: string }>(
-      `SELECT DISTINCT le.content_fingerprint
+    const eventRows = engine.all<{
+      content_fingerprint: string
+      institution_code: string | null
+      external_tx_id: string | null
+    }>(
+      `SELECT DISTINCT le.content_fingerprint, le.institution_code, le.external_tx_id
        FROM ledger_events le
        WHERE le.event_type != 'REVERSAL'
          AND le.content_fingerprint IS NOT NULL
@@ -3441,16 +3539,25 @@ export class BrokerSyncService {
            WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
          )
          AND (
-           le.external_account_ref = ?
+           le.external_account_ref IN (?, ?)
            OR EXISTS (SELECT 1 FROM position_entries pe WHERE pe.event_id = le.id AND pe.account_id = ?)
            OR EXISTS (SELECT 1 FROM cash_entries ce WHERE ce.event_id = le.id AND ce.account_id = ?)
          )`,
+      canonicalExternalAccountRef,
       targetAccountId,
       targetAccountId,
       targetAccountId
     )
     for (const row of eventRows) {
-      fingerprints.add(row.content_fingerprint)
+      allFingerprints.add(row.content_fingerprint)
+      const isSameChannelAuth =
+        row.institution_code === provider &&
+        typeof row.external_tx_id === 'string' &&
+        row.external_tx_id.trim().length > 0 &&
+        hasAuthoritativeBrokerExternalId({ externalId: row.external_tx_id })
+      if (!isSameChannelAuth) {
+        unlinkedFingerprints.add(row.content_fingerprint)
+      }
     }
 
     // 2. Canonical account-bound fingerprints reconstructed from existing non-reversed position entries
@@ -3465,10 +3572,12 @@ export class BrokerSyncService {
       fee_minor: number
       tax_minor: number
       currency: CurrencyCode
+      institution_code: string | null
+      external_tx_id: string | null
     }>(
       `SELECT pe.account_id, le.event_date, le.event_type, a.symbol,
               pe.quantity_delta_scaled, pe.unit_price_scaled, pe.gross_amount_minor,
-              pe.fee_minor, pe.tax_minor, pe.currency
+              pe.fee_minor, pe.tax_minor, pe.currency, le.institution_code, le.external_tx_id
        FROM position_entries pe
        JOIN ledger_events le ON le.id = pe.event_id
        JOIN assets a ON a.id = pe.asset_id
@@ -3481,20 +3590,27 @@ export class BrokerSyncService {
       targetAccountId
     )
     for (const pr of posRows) {
-      fingerprints.add(
-        buildContentFingerprint({
-          accountId: pr.account_id,
-          eventDate: pr.event_date,
-          eventType: pr.event_type,
-          symbol: pr.symbol,
-          quantityScaled: Math.abs(pr.quantity_delta_scaled),
-          unitPriceScaled: Math.abs(pr.unit_price_scaled),
-          grossAmountMinor: Math.abs(pr.gross_amount_minor),
-          currency: pr.currency,
-          feeMinor: Math.abs(pr.fee_minor),
-          taxMinor: Math.abs(pr.tax_minor)
-        })
-      )
+      const fp = buildContentFingerprint({
+        accountId: pr.account_id,
+        eventDate: pr.event_date,
+        eventType: pr.event_type,
+        symbol: pr.symbol,
+        quantityScaled: Math.abs(pr.quantity_delta_scaled),
+        unitPriceScaled: Math.abs(pr.unit_price_scaled),
+        grossAmountMinor: Math.abs(pr.gross_amount_minor),
+        currency: pr.currency,
+        feeMinor: Math.abs(pr.fee_minor),
+        taxMinor: Math.abs(pr.tax_minor)
+      })
+      allFingerprints.add(fp)
+      const isSameChannelAuth =
+        pr.institution_code === provider &&
+        typeof pr.external_tx_id === 'string' &&
+        pr.external_tx_id.trim().length > 0 &&
+        hasAuthoritativeBrokerExternalId({ externalId: pr.external_tx_id })
+      if (!isSameChannelAuth) {
+        unlinkedFingerprints.add(fp)
+      }
     }
 
     // 3. Canonical account-bound fingerprints reconstructed from standalone cash entries
@@ -3504,8 +3620,11 @@ export class BrokerSyncService {
       event_type: LedgerEventType
       amount_delta_minor: number
       currency: CurrencyCode
+      institution_code: string | null
+      external_tx_id: string | null
     }>(
-      `SELECT ce.account_id, le.event_date, le.event_type, ce.amount_delta_minor, ce.currency
+      `SELECT ce.account_id, le.event_date, le.event_type, ce.amount_delta_minor, ce.currency,
+              le.institution_code, le.external_tx_id
        FROM cash_entries ce
        JOIN ledger_events le ON le.id = ce.event_id
        WHERE ce.account_id = ?
@@ -3519,24 +3638,31 @@ export class BrokerSyncService {
     )
     for (const cr of cashRows) {
       const absAmt = Math.abs(cr.amount_delta_minor)
-      fingerprints.add(
-        buildContentFingerprint({
-          accountId: cr.account_id,
-          eventDate: cr.event_date,
-          eventType: cr.event_type,
-          symbol: '',
-          quantityScaled: 0,
-          unitPriceScaled: 0,
-          grossAmountMinor:
-            cr.event_type === 'FEE' || cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? 0 : absAmt,
-          currency: cr.currency,
-          feeMinor: cr.event_type === 'FEE' ? absAmt : 0,
-          taxMinor: cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? absAmt : 0
-        })
-      )
+      const fp = buildContentFingerprint({
+        accountId: cr.account_id,
+        eventDate: cr.event_date,
+        eventType: cr.event_type,
+        symbol: '',
+        quantityScaled: 0,
+        unitPriceScaled: 0,
+        grossAmountMinor:
+          cr.event_type === 'FEE' || cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? 0 : absAmt,
+        currency: cr.currency,
+        feeMinor: cr.event_type === 'FEE' ? absAmt : 0,
+        taxMinor: cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? absAmt : 0
+      })
+      allFingerprints.add(fp)
+      const isSameChannelAuth =
+        cr.institution_code === provider &&
+        typeof cr.external_tx_id === 'string' &&
+        cr.external_tx_id.trim().length > 0 &&
+        hasAuthoritativeBrokerExternalId({ externalId: cr.external_tx_id })
+      if (!isSameChannelAuth) {
+        unlinkedFingerprints.add(fp)
+      }
     }
 
-    return fingerprints
+    return { allFingerprints, unlinkedFingerprints, activeExternalTxIds }
   }
 
   public async fetchPreview(
@@ -3627,7 +3753,13 @@ export class BrokerSyncService {
     const nowIso = now.toISOString()
     const nowMs = now.getTime()
 
-    const existingFingerprints = this.collectTargetAccountFingerprints(engine, targetAccount.id)
+    const canonicalRefForDedup = resolvedBrokerAccountId || targetAccount.id
+    const dedupState = this.collectTargetAccountDedupState(
+      engine,
+      targetAccount.id,
+      provider,
+      canonicalRefForDedup
+    )
 
     const localPositions = repos.portfolio
       .listPositions()
@@ -3653,7 +3785,9 @@ export class BrokerSyncService {
     const basePreview = reconcileBrokerSnapshotPure({
       snapshot,
       targetAccountId: targetAccount.id,
-      existingFingerprints,
+      existingFingerprints: dedupState.allFingerprints,
+      existingActiveExternalIds: dedupState.activeExternalTxIds,
+      existingUnlinkedFingerprints: dedupState.unlinkedFingerprints,
       localPositions,
       localCashByCurrency,
       previewToken,
@@ -3810,12 +3944,17 @@ export class BrokerSyncService {
       }
 
       const baseCurrency = repos.portfolio.getSettings().baseCurrency
-      const liveFingerprints = this.collectTargetAccountFingerprints(engine, targetAccountId)
+      const canonicalExternalAccountRef = bound.brokerAccountId || targetAccountId
+      const liveDedupState = this.collectTargetAccountDedupState(
+        engine,
+        targetAccountId,
+        provider,
+        canonicalExternalAccountRef
+      )
 
       // Track existing (institution_code, external_account_ref, external_tx_id) including reversed rows
       // so we never violate SQLite UNIQUE index `idx_ledger_events_external_idempotency`.
       // Check both canonical brokerAccountId and legacy local targetAccountId refs.
-      const canonicalExternalAccountRef = bound.brokerAccountId || targetAccountId
       const usedExternalTxIds = new Set<string>(
         engine
           .all<{ external_tx_id: string }>(
@@ -3830,24 +3969,7 @@ export class BrokerSyncService {
           .map((r) => r.external_tx_id)
       )
 
-      const activeExternalTxIds = new Set<string>(
-        engine
-          .all<{ external_tx_id: string }>(
-            `SELECT external_tx_id FROM ledger_events
-             WHERE institution_code = ?
-               AND external_account_ref IN (?, ?)
-               AND external_tx_id IS NOT NULL
-               AND event_type != 'REVERSAL'
-               AND id NOT IN (
-                 SELECT reverses_event_id FROM ledger_events
-                 WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
-               )`,
-            provider,
-            canonicalExternalAccountRef,
-            targetAccountId
-          )
-          .map((r) => r.external_tx_id)
-      )
+      const activeExternalTxIds = liveDedupState.activeExternalTxIds
 
       // Map active ledger assets on targetAccountId by (identityKey, currency)
       const assetCache = new Map<string, string>()
@@ -3901,11 +4023,13 @@ export class BrokerSyncService {
 
       for (const item of selectedItems) {
         const tx = item.tx
-        if (
-          item.duplicate ||
-          liveFingerprints.has(tx.contentFingerprint) ||
-          (tx.externalId && activeExternalTxIds.has(tx.externalId))
-        ) {
+        const isAuthId = hasAuthoritativeBrokerExternalId(tx)
+        const normalizedExtId = tx.externalId.trim()
+        const isLiveDup = isAuthId
+          ? activeExternalTxIds.has(normalizedExtId) ||
+            liveDedupState.unlinkedFingerprints.has(tx.contentFingerprint)
+          : liveDedupState.allFingerprints.has(tx.contentFingerprint)
+        if (item.duplicate || isLiveDup) {
           continue
         }
 
@@ -4109,7 +4233,10 @@ export class BrokerSyncService {
           )
         }
 
-        liveFingerprints.add(tx.contentFingerprint)
+        liveDedupState.allFingerprints.add(tx.contentFingerprint)
+        if (!isAuthId) {
+          liveDedupState.unlinkedFingerprints.add(tx.contentFingerprint)
+        }
         if (safeExternalTxId && tx.eventType !== 'DRIP') {
           usedExternalTxIds.add(safeExternalTxId)
           activeExternalTxIds.add(safeExternalTxId)

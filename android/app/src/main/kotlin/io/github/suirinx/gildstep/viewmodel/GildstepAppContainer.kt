@@ -280,6 +280,7 @@ class GildstepAppContainer(
             secretCipher = secretCipher,
             isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
             isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock },
+            readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().ibkrGateway },
         )
     }
 

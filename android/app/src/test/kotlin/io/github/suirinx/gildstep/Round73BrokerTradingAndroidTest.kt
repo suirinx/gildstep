@@ -1937,4 +1937,425 @@ class Round73BrokerTradingAndroidTest {
         )
         assertTrue("Execution preview must hide symbol & side under privacyMasked", screenSrc.contains("Execution symbol, side, and FYI details hidden in Privacy Mask mode"))
     }
+
+    @Test
+    fun r2FinalThreeExecFlexDedupExactPartialAndSeparateDeposits(): Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "r2f1_$suffix.db",
+            cacheDbName = "r2f1c_$suffix.db",
+            secretCipher = cipher,
+        )
+        val db = container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val vm = BrokerConnectViewModel(container)
+
+        // P1 #8: Exact BigDecimal comparison (ZERO 0.0001 tolerance) — 0.9999 against 1 share MUST stay PARTIALLY_FILLED!
+        val oneShareReceipt = BrokerOrderReceipt(
+            provider = BrokerProviderId.IBKR_LIVE,
+            accountId = "U111111",
+            orderId = "66601",
+            status = "SUBMITTED",
+            symbol = "AAPL",
+            side = BrokerOrderSide.BUY,
+            orderType = BrokerOrderType.LIMIT,
+            quantityDecimal = "1",
+            submittedAtUtc = "2026-03-10T15:00:00Z",
+            resolvedConid = 265598L,
+        )
+        val almostFullExec = io.github.suirinx.gildstep.broker.BrokerExecutionFillItem(
+            "EX-ALMOST-1", "66601", "U111111", "AAPL", "BUY", "0.9999", "200", 0L, "2026-03-10", 10L, conid = 265598L,
+        )
+        val afterAlmost = vm.enrichReceiptWithIbkrExecutions(oneShareReceipt, listOf(almostFullExec))!!
+        assertEquals("0.9999 of 1 share MUST remain PARTIALLY_FILLED (zero tolerance)", "PARTIALLY_FILLED", afterAlmost.status)
+        assertFalse(afterAlmost.isVerifiedFilledExecution)
+        // Subsequent enrichment with remaining 0.0001 completes exact 1 share -> FILLED!
+        val finalFractionExec = io.github.suirinx.gildstep.broker.BrokerExecutionFillItem(
+            "EX-ALMOST-2", "66601", "U111111", "AAPL", "BUY", "0.0001", "200", 0L, "2026-03-10", 20L, conid = 265598L,
+        )
+        val afterExact = vm.enrichReceiptWithIbkrExecutions(afterAlmost, listOf(almostFullExec, finalFractionExec))!!
+        assertEquals("FILLED", afterExact.status)
+        assertTrue(afterExact.isVerifiedFilledExecution)
+        assertEquals(2, afterExact.verifiedExecutions.size)
+
+        // P0 #3: Replay 3-execution fixture (3@200 + 2@210 + 5@220 = 10 shares, $2,120) -> book verified fills -> import Flex XML -> EXACTLY 10 shares & $2,120!
+        val tenShareReceipt = oneShareReceipt.copy(orderId = "55501", quantityDecimal = "10")
+        val threeExecs = listOf(
+            io.github.suirinx.gildstep.broker.BrokerExecutionFillItem("EX-P1", "55501", "U111111", "AAPL", "BUY", "3", "200", 100L, "2026-03-10", 10L, conid = 265598L),
+            io.github.suirinx.gildstep.broker.BrokerExecutionFillItem("EX-P2", "55501", "U111111", "AAPL", "BUY", "2", "210", 100L, "2026-03-10", 20L, conid = 265598L),
+            io.github.suirinx.gildstep.broker.BrokerExecutionFillItem("EX-P3", "55501", "U111111", "AAPL", "BUY", "5", "220", 100L, "2026-03-10", 30L, conid = 265598L),
+        )
+        val enrichedThree = vm.enrichReceiptWithIbkrExecutions(tenShareReceipt, threeExecs)!!
+        assertEquals("FILLED", enrichedThree.status)
+        assertEquals(3, enrichedThree.verifiedExecutions.size)
+        assertTrue(vm.recordExecutedOrderToLedgerSync(enrichedThree))
+
+        // Now import Flex XML containing those EXACT same 3 ibExecIDs
+        val flexClient = io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient(
+            context = context,
+            secretCipher = cipher,
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+        )
+        val flex3Xml = """
+            <FlexQueryResponse queryName="ThreeExec" type="AF">
+              <FlexStatements count="1">
+                <FlexStatement accountId="U111111" fromDate="20260301" toDate="20260315">
+                  <Trades>
+                    <Trade ibExecID="EX-P1" tradeID="T1" symbol="AAPL" assetCategory="STK" buySell="BUY" quantity="3" tradePrice="200" proceeds="-600" ibCommission="-1" tradeDate="20260310" currency="USD"/>
+                    <Trade ibExecID="EX-P2" tradeID="T2" symbol="AAPL" assetCategory="STK" buySell="BUY" quantity="2" tradePrice="210" proceeds="-420" ibCommission="-1" tradeDate="20260310" currency="USD"/>
+                    <Trade ibExecID="EX-P3" tradeID="T3" symbol="AAPL" assetCategory="STK" buySell="BUY" quantity="5" tradePrice="220" proceeds="-1100" ibCommission="-1" tradeDate="20260310" currency="USD"/>
+                  </Trades>
+                </FlexStatement>
+              </FlexStatements>
+            </FlexQueryResponse>
+        """.trimIndent()
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        val flexParsed = flexClient.parseFlexQueryResponse(
+            dbf.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(flex3Xml))),
+            "REF-3EX",
+        )
+        val flexBatch = flexParsed.transactions.map { tx ->
+            io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U111111", "IBKR", "USD") to
+                io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                    accountId = "", eventType = tx.eventType, businessDate = tx.businessDate, currency = tx.currency,
+                    symbol = tx.symbol, market = "US", quantityScaled = tx.quantityScaled ?: 0L,
+                    unitPriceScaled = tx.unitPriceScaled ?: 0L, grossAmountMinor = tx.grossAmountMinor,
+                    feeMinor = tx.feeMinor, source = "sync", institutionCode = "ibkr",
+                    externalAccountRef = "U111111", brokerOrderId = tx.externalId,
+                    secondaryBrokerOrderIds = tx.secondaryExternalIds,
+                )
+        }
+        val flexImportRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(flexBatch)
+        assertEquals("All 3 Flex executions already booked by authoritative ibExecID must skip cleanly", 0, flexImportRes.committed.size)
+        assertEquals(3, flexImportRes.skippedActiveCount)
+
+        // Verify exact SQLite position totals: 10 shares (1_000_000_000L) and $2,120.00 (212_000L) — NOT 20 shares / $4,240!
+        db.rawQuery(
+            "SELECT SUM(pe.quantity_delta_scaled), SUM(pe.gross_amount_minor) FROM position_entries pe INNER JOIN ledger_events le ON le.id = pe.event_id WHERE le.materialized_status = 'active'",
+            emptyArray(),
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals(1_000_000_000L, c.getLong(0))
+            assertEquals(212_000L, c.getLong(1))
+        }
+
+        // Aggregate-only receipt with synthetic `ibkr-ord-...` ID without constituent executions MUST fail closed!
+        try {
+            vm.recordExecutedOrderToLedgerSync(
+                tenShareReceipt.copy(
+                    status = "FILLED",
+                    executionId = "ibkr-ord-55501",
+                    filledQuantityDecimal = "10",
+                    avgFillPriceDecimal = "212",
+                    verifiedExecutions = emptyList(),
+                ),
+            )
+            fail("Expected RECONCILE_REQUIRED_AGGREGATE_FILL for synthetic aggregate order ID")
+        } catch (e: BrokerApiException) {
+            assertEquals("RECONCILE_REQUIRED_AGGREGATE_FILL", e.errorCode)
+        }
+
+        // P0 #5: Two distinct $1,000 statement deposits (DEP-1 in batch 1, DEP-2 in batch 2) MUST yield $2,000 cash (NOT $1,000)!
+        val dep1Res = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
+            listOf(
+                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_DEP", "Deposit Acct", "USD") to
+                    io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                        accountId = "", eventType = "DEPOSIT", businessDate = "2026-03-10", currency = "USD",
+                        grossAmountMinor = 100_000L, note = "Wire In 1", source = "sync",
+                        institutionCode = "ibkr", externalAccountRef = "U_DEP", brokerOrderId = "DEP-1",
+                    ),
+            ),
+        )
+        val dep2Res = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
+            listOf(
+                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_DEP", "Deposit Acct", "USD") to
+                    io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                        accountId = "", eventType = "DEPOSIT", businessDate = "2026-03-10", currency = "USD",
+                        grossAmountMinor = 100_000L, note = "Wire In 2", source = "sync",
+                        institutionCode = "ibkr", externalAccountRef = "U_DEP", brokerOrderId = "DEP-2",
+                    ),
+            ),
+        )
+        assertEquals(1, dep1Res.committed.size)
+        assertEquals(1, dep2Res.committed.size)
+        assertEquals(0, dep2Res.skippedOverlapReconcileCount)
+        db.rawQuery(
+            "SELECT SUM(ce.amount_delta_minor) FROM cash_entries ce INNER JOIN ledger_events le ON le.id = ce.event_id WHERE le.external_account_ref = 'U_DEP' AND le.materialized_status = 'active'",
+            emptyArray(),
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("Two distinct statement deposits DEP-1 & DEP-2 MUST total $2,000", 200_000L, c.getLong(0))
+        }
+    }
+
+    @Test
+    fun r2FinalTwoDbDuplicateBrokerReversalConvergence(): Unit = runBlocking {
+        // P0 #7: Two-database real-DDL SQLite replay!
+        // Device A materializes broker trade under `evtA`, Device B under `evtB`.
+        // Both ingest accepted ops + REVERSAL targeting `evtA` -> BOTH MUST converge to EXACTLY 0 shares!
+        val suffix = UUID.randomUUID().toString().take(6)
+        val ledgerId = "ledger-conv-$suffix"
+        val devA = GildstepAppContainer(appContext = context, dbName = "devA_$suffix.db", cacheDbName = "devAc_$suffix.db", secretCipher = cipher)
+        val devB = GildstepAppContainer(appContext = context, dbName = "devB_$suffix.db", cacheDbName = "devBc_$suffix.db", secretCipher = cipher)
+        val dbA = devA.ledgerDbHelper.writableDatabase
+        val dbB = devB.ledgerDbHelper.writableDatabase
+        devA.preferencesRepo.load()
+        devB.preferencesRepo.load()
+
+        val keysA = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.generateDeviceIdentityKeys()
+        val keysB = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.generateDeviceIdentityKeys()
+        val actorA = "actor-A-$suffix"
+        val actorB = "actor-B-$suffix"
+
+        fun regPeers(c: GildstepAppContainer) {
+            c.operationStore.registerTrustedDevice(
+                io.github.suirinx.gildstep.model.TrustedDeviceRecord(
+                    deviceId = actorA, ledgerId = ledgerId, displayName = "Dev A", platform = "android",
+                    ed25519PublicKeyB64 = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.b64Encode(keysA.ed25519PublicKeyRaw),
+                    x25519PublicKeyB64 = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.b64Encode(keysA.x25519PublicKeyRaw),
+                    currentActorEpoch = 1, minKeyEpoch = 1, maxKeyEpoch = 1, status = "active", pairedAt = "2026-03-01T00:00:00Z",
+                ),
+            )
+            c.operationStore.registerTrustedDevice(
+                io.github.suirinx.gildstep.model.TrustedDeviceRecord(
+                    deviceId = actorB, ledgerId = ledgerId, displayName = "Dev B", platform = "windows",
+                    ed25519PublicKeyB64 = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.b64Encode(keysB.ed25519PublicKeyRaw),
+                    x25519PublicKeyB64 = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.b64Encode(keysB.x25519PublicKeyRaw),
+                    currentActorEpoch = 1, minKeyEpoch = 1, maxKeyEpoch = 1, status = "active", pairedAt = "2026-03-01T00:00:00Z",
+                ),
+            )
+        }
+        regPeers(devA)
+        regPeers(devB)
+
+        fun signAs(
+            actor: String,
+            keys: io.github.suirinx.gildstep.sync.protocol.DeviceIdentityKeys,
+            seq: Long,
+            prevHash: String,
+            opId: String,
+            opType: String,
+            entityId: String,
+            payload: kotlinx.serialization.json.JsonObject,
+        ): io.github.suirinx.gildstep.sync.operations.WireLedgerOperation {
+            val unsigned = io.github.suirinx.gildstep.sync.operations.WireLedgerOperation(
+                operationId = opId, protocolVersion = 1, ledgerId = ledgerId, keyEpoch = 1,
+                actorId = actor, actorEpoch = 1, actorSequence = seq, dependencies = emptyMap(),
+                hlc = "2026-03-10T10:00:0${seq}Z:0000:$actor", businessDate = "2026-03-10",
+                opType = opType, entityType = "ledger_event", entityId = entityId, payload = payload,
+                recordedAtUtc = "2026-03-10T10:00:0${seq}Z", previousHash = prevHash,
+                operationHash = "", actorSignatureB64 = "",
+            )
+            val hash = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.computeOperationHash(unsigned.toBodyWithoutHashOrSig())
+            val sig = io.github.suirinx.gildstep.sync.protocol.SyncCrypto.signOperationHash(hash, keys.ed25519SeedRaw)
+            return unsigned.copy(operationHash = hash, actorSignatureB64 = sig)
+        }
+
+        val tradePayload = kotlinx.serialization.json.buildJsonObject {
+            put("accountId", kotlinx.serialization.json.JsonPrimitive("acc-shared-u1"))
+            put("accountName", kotlinx.serialization.json.JsonPrimitive("IBKR Shared"))
+            put("symbol", kotlinx.serialization.json.JsonPrimitive("AAPL"))
+            put("market", kotlinx.serialization.json.JsonPrimitive("US"))
+            put("currency", kotlinx.serialization.json.JsonPrimitive("USD"))
+            put("quantity", kotlinx.serialization.json.JsonPrimitive("10"))
+            put("unitPrice", kotlinx.serialization.json.JsonPrimitive("200"))
+            put("grossAmount", kotlinx.serialization.json.JsonPrimitive("2000"))
+            put("institutionCode", kotlinx.serialization.json.JsonPrimitive("ibkr"))
+            put("externalAccountRef", kotlinx.serialization.json.JsonPrimitive("U111111"))
+            put("brokerOrderId", kotlinx.serialization.json.JsonPrimitive("ORD-CONV-1"))
+        }
+        val opA = signAs(actorA, keysA, 1L, "0".repeat(64), "op-devA-1", "BUY", "evtA", tradePayload)
+        val opB = signAs(actorB, keysB, 1L, "0".repeat(64), "op-devB-1", "BUY", "evtB", tradePayload)
+        val revPayload = kotlinx.serialization.json.buildJsonObject {
+            put("reversesEventId", kotlinx.serialization.json.JsonPrimitive("evtA"))
+            put("reason", kotlinx.serialization.json.JsonPrimitive("Cancel erroneous import"))
+        }
+        val opRev = signAs(actorA, keysA, 2L, opA.operationHash, "op-devA-rev-2", "REVERSAL", "evt-rev-A", revPayload)
+
+        val engineA = devA.createMergeEngine(ledgerId)
+        val engineB = devB.createMergeEngine(ledgerId)
+
+        // Step 1: Device A independently materializes evtA; Device B independently materializes evtB!
+        engineA.ingestOperations(listOf(opA), "local")
+        engineB.ingestOperations(listOf(opB), "local")
+
+        // Step 2: Both devices sync all accepted ops + REVERSAL targeting evtA!
+        engineA.ingestOperations(listOf(opB, opRev), "lan_sync")
+        engineB.ingestOperations(listOf(opA, opRev), "lan_sync")
+
+        fun activeShares(db: android.database.sqlite.SQLiteDatabase): Long = db.rawQuery(
+            "SELECT COALESCE(SUM(pe.quantity_delta_scaled), 0) FROM position_entries pe INNER JOIN ledger_events le ON le.id = pe.event_id WHERE le.materialized_status = 'active'",
+            emptyArray(),
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else -1L }
+
+        assertEquals("Device A MUST converge to 0 active shares after reversal", 0L, activeShares(dbA))
+        assertEquals("Device B MUST ALSO converge to 0 active shares when reversal targets duplicate evtA!", 0L, activeShares(dbB))
+
+        // Verify Device B's REVERSAL row linked non-null `reverses_event_id = 'evtB'`!
+        dbB.rawQuery("SELECT reverses_event_id FROM ledger_events WHERE event_type = 'REVERSAL' LIMIT 1", emptyArray()).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("evtB", c.getString(0))
+        }
+    }
+
+    @Test
+    fun r2FinalExchangeOnlyRejectWhatIfScopesSchwabOAuthDisconnectBusyAndPrivacy(): Unit = runBlocking {
+        val (_, privateKeyPem) = generateTestRsaKeyPairPem()
+        var snapshotHits = 0
+        var totalIbkrHits = 0
+        var schwabAccountNumHits = 0
+        var schwabAccountsHits = 0
+        val releaseSlowRefresh = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val refreshStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path.startsWith("/v1/api/")) totalIbkrHits++
+                return when {
+                    path == "/oauth2/api/v1/token" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"access_token":"tok_r2","expires_in":3600}""")
+                    path == "/v1/api/iserver/secdef/search?symbol=EXONLY" -> MockResponse().setResponseCode(200)
+                        .setBody("""[{"conid":"123","symbol":"EXONLY","currency":"USD","sections":[{"secType":"STK"}]}]""")
+                    path == "/v1/api/iserver/contract/123/info" -> MockResponse().setResponseCode(200)
+                        // P1 #2: Generic `exchange: "NYSE"` WITHOUT `listingExchange` / `primaryExchange` MUST REJECT!
+                        .setBody("""{"con_id":123,"symbol":"EXONLY","assetClass":"STK","exchange":"NYSE","currency":"USD"}""")
+                    path.startsWith("/v1/api/iserver/secdef/info?conid=123") -> MockResponse().setResponseCode(200)
+                        .setBody("""[{"conid":123,"symbol":"EXONLY","secType":"STK","exchange":"NYSE","currency":"USD"}]""")
+                    path == "/v1/api/iserver/secdef/search?symbol=AAPL" -> MockResponse().setResponseCode(200)
+                        .setBody("""[{"conid":"265598","symbol":"AAPL","currency":"USD","sections":[{"secType":"STK"}]}]""")
+                    path == "/v1/api/iserver/contract/265598/info" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"con_id":265598,"symbol":"AAPL","instrument_type":"STK","listing_exchange":"NASDAQ","currency":"USD"}""")
+                    path.startsWith("/v1/api/iserver/marketdata/snapshot") -> {
+                        snapshotHits++
+                        MockResponse().setResponseCode(200).setBody("""[{"conid":265598,"31":"220.0"}]""")
+                    }
+                    path == "/v1/api/iserver/account/U111111/orders/whatif" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"amount":{"amount":"2,200.00 USD","commission":"1.00 USD","total":"2,201.00 USD"}}""")
+                    path == "/v1/api/portfolio/accounts" -> {
+                        refreshStarted.complete(Unit)
+                        runBlocking { runCatching { kotlinx.coroutines.withTimeout(2_000L) { releaseSlowRefresh.await() } } }
+                        MockResponse().setResponseCode(200).setBody("""[{"accountId":"U111111","accountTitle":"IBKR","currency":"USD"}]""")
+                    }
+                    path == "/v1/oauth/token" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"access_token":"tok_s_r2","refresh_token":"ref_s_r2","expires_in":1800}""")
+                    path == "/trader/v1/accounts/accountNumbers" -> {
+                        schwabAccountNumHits++
+                        MockResponse().setResponseCode(200).setBody("""[{"accountNumber":"1111","hashValue":"H1"}]""")
+                    }
+                    path.startsWith("/trader/v1/accounts") -> {
+                        schwabAccountsHits++
+                        MockResponse().setResponseCode(200).setBody("""[]""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val baseRoot = server.url("").toString().trimEnd('/')
+        var activeIbkrScopes = io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes(contractInfo = true, quotes = false)
+        val ibkr = AndroidIbkrLiveClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            oauthBaseUrl = "$baseRoot/v1/api",
+            oauthTokenUrl = "$baseRoot/oauth2/api/v1/token",
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            allowUnverifiedOAuth2ForTest = true,
+            readableScopesProvider = { activeIbkrScopes },
+        )
+        ibkr.saveConfig(
+            IbkrLiveConfig(
+                mode = IbkrLiveConnectionMode.OAUTH2_DIRECT,
+                oauthClientId = "cid-r2",
+                oauthKeyId = "kid-r2",
+                accountId = "U111111",
+            ),
+            privateKeyPem = privateKeyPem,
+        )
+
+        // P1 #2 Android: Generic `exchange: "NYSE"` without `listingExchange` MUST be rejected!
+        try {
+            ibkr.resolveContract("EXONLY")
+            fail("Expected CONID_NOT_FOUND for exchange-only response lacking listingExchange")
+        } catch (e: BrokerApiException) {
+            assertEquals("CONID_NOT_FOUND", e.errorCode)
+        }
+
+        // P1 #6 Android: previewOrderWhatIf with contractInfo=false -> DISABLED_BY_USER with 0 HTTP calls!
+        val draft = BrokerOrderDraft(
+            provider = BrokerProviderId.IBKR_LIVE, accountId = "U111111", symbol = "AAPL",
+            side = BrokerOrderSide.BUY, orderType = BrokerOrderType.LIMIT, quantityDecimal = "10", limitPriceDecimal = "220.00",
+        )
+        activeIbkrScopes = io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes(contractInfo = false, quotes = false)
+        totalIbkrHits = 0
+        try {
+            ibkr.previewOrderWhatIf("U111111", draft)
+            fail("Expected DISABLED_BY_USER when contractInfo=false")
+        } catch (e: BrokerApiException) {
+            assertEquals("DISABLED_BY_USER", e.errorCode)
+        }
+        assertEquals("previewOrderWhatIf with contractInfo=false MUST make 0 IBKR HTTP calls", 0, totalIbkrHits)
+
+        // P1 #6 Android: previewOrderWhatIf with contractInfo=true, quotes=false -> succeeds with 0 snapshot calls!
+        activeIbkrScopes = io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes(contractInfo = true, quotes = false)
+        snapshotHits = 0
+        val previewOk = ibkr.previewOrderWhatIf("U111111", draft)
+        assertTrue(previewOk.canSubmit)
+        assertEquals("previewOrderWhatIf with quotes=false MUST make 0 marketdata/snapshot calls", 0, snapshotHits)
+
+        // P1 #6 Android (Schwab OAuth completion with accountsAndBalances=false -> 0 /accountNumbers or /accounts calls!)
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "r2f3_$suffix.db",
+            cacheDbName = "r2f3c_$suffix.db",
+            secretCipher = cipher,
+        )
+        container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        container.preferencesRepo.saveBrokerReadableScopes(
+            io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults().copy(
+                schwab = io.github.suirinx.gildstep.broker.SchwabReadableScopes(accountsAndBalances = false, positions = false, orders = false, transactions = false),
+            ),
+        )
+        val schwabForOAuth = AndroidSchwabClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            baseUrl = baseRoot,
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            readableScopesProvider = { container.preferencesRepo.currentBrokerReadableScopesSync().schwab },
+        )
+        // Inject test Schwab & IBKR clients onto container via reflection or test VM cleanly
+        val schwabField = GildstepAppContainer::class.java.getDeclaredField("schwabClient\$delegate").apply { isAccessible = true }
+        schwabField.set(container, lazyOf(schwabForOAuth))
+        val ibkrField = GildstepAppContainer::class.java.getDeclaredField("androidIbkrLiveClient\$delegate").apply { isAccessible = true }
+        ibkrField.set(container, lazyOf(ibkr))
+
+        schwabForOAuth.saveClientCredentials("cid-oa", "csec-oa")
+        val vm = BrokerConnectViewModel(container)
+        waitUntil { !vm.uiState.value.isBusy }
+        vm.handleSchwabCallbackUri("auth_code_123456")
+        waitUntil { vm.uiState.value.statusCode == "SCHWAB_CONNECTED" && !vm.uiState.value.isBusy }
+        assertEquals("OAuth completion with accountsAndBalances=false MUST make 0 /accountNumbers calls", 0, schwabAccountNumHits)
+        assertEquals("OAuth completion with accountsAndBalances=false MUST make 0 /accounts calls", 0, schwabAccountsHits)
+
+        // P2 #1: Start IBKR refresh -> disconnect mid-flight -> isBusy MUST be false immediately and after job unwinds!
+        vm.refreshIbkrLiveAccountsAndOrders()
+        waitUntil { refreshStarted.isCompleted }
+        vm.disconnectIbkrLive()
+        assertFalse("isBusy MUST clear immediately on disconnect mid-refresh", vm.uiState.value.isBusy)
+        releaseSlowRefresh.complete(Unit)
+        delay(50)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse("isBusy MUST stay false after cancelled refresh job unwinds", vm.uiState.value.isBusy)
+
+        // P1 #7 Android: Verify draft symbol input clearing + preview/receipt symbol & side masking under privacyMasked == true!
+        val screenSrc = java.io.File("src/main/kotlin/io/github/suirinx/gildstep/ui/screens/BrokerConnectScreen.kt").readText()
+        assertTrue("Draft symbol input must clear value when privacyMasked", screenSrc.contains("value = if (privacyMasked) \"\" else draft.symbol"))
+        assertTrue("Order preview must mask symbol and side under privacyMasked", screenSrc.contains("val maskedPreviewSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else preview.symbol") && screenSrc.contains("val maskedPreviewSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else preview.side.name"))
+        assertTrue("Order receipt must mask symbol and side under privacyMasked", screenSrc.contains("val maskedReceiptSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.symbol") && screenSrc.contains("val maskedReceiptSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.side.name"))
+    }
 }

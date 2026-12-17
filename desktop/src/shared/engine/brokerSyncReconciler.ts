@@ -5,6 +5,7 @@
 // Zero Electron / DOM / Node-FS / SQLite dependencies.
 
 import type {
+  BrokerParsedTransaction,
   BrokerReconciliationCashDiff,
   BrokerReconciliationPositionDiff,
   BrokerReconciliationTxItem,
@@ -37,10 +38,33 @@ export interface ReconcileBrokerSnapshotInput {
   snapshot: BrokerNormalizedSnapshot
   targetAccountId: string
   existingFingerprints: ReadonlySet<string>
+  /** Active (non-reversed) same-channel broker external_tx_ids already persisted in ledger. */
+  existingActiveExternalIds?: ReadonlySet<string>
+  /** Fingerprints of existing ledger rows WITHOUT an authoritative same-channel external_tx_id (e.g., manual/unlinked entries). */
+  existingUnlinkedFingerprints?: ReadonlySet<string>
   localPositions: ReadonlyArray<ReconcileBrokerLocalPosition>
   localCashByCurrency: ReadonlyMap<CurrencyCode, number>
   previewToken: string
   nowIso: string
+}
+
+const SYNTHETIC_BROKER_EXTERNAL_ID_PREFIXES = [
+  'ibkr-trade-',
+  'ibkr-cash-',
+  'ibkr-csv-',
+  'schwab-csv-',
+  'schwab-tx-',
+  'ft-csv-',
+  'ft-ofx-'
+] as const
+
+export function hasAuthoritativeBrokerExternalId(tx: Pick<BrokerParsedTransaction, 'externalId' | 'externalIdAuthoritative'>): boolean {
+  const trimmed = (tx.externalId ?? '').trim()
+  if (trimmed.length === 0) return false
+  if (typeof tx.externalIdAuthoritative === 'boolean') {
+    return tx.externalIdAuthoritative
+  }
+  return !SYNTHETIC_BROKER_EXTERNAL_ID_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
 }
 
 interface AggregatedPosition {
@@ -81,11 +105,27 @@ const POSITION_DIFF_STATUS_ORDER: Readonly<
 export function reconcileBrokerSnapshotPure(
   input: ReconcileBrokerSnapshotInput
 ): BrokerSyncPreviewResult {
-  const { snapshot, targetAccountId, existingFingerprints, localPositions, localCashByCurrency } =
-    input
+  const {
+    snapshot,
+    targetAccountId,
+    existingFingerprints,
+    existingActiveExternalIds,
+    existingUnlinkedFingerprints,
+    localPositions,
+    localCashByCurrency
+  } = input
 
-  // 1. Transaction deduplication (ledger fingerprints + intra-batch deduplication)
-  const seenFingerprints = new Set<string>(existingFingerprints)
+  // 1. Transaction deduplication:
+  //    - Same-channel transactions carrying distinct authoritative broker execution/tx IDs
+  //      (e.g., ibExecID E1 vs E2 on the same date/price/qty) are NEVER collapsed against each other.
+  //    - Authoritative transactions dedup against `existingActiveExternalIds` + intra-batch authoritative IDs
+  //      + `existingUnlinkedFingerprints` (manual/unlinked entries lacking authoritative same-channel IDs).
+  //    - Non-authoritative transactions fall back to economic fingerprint deduplication.
+  const seenAuthoritativeIds = new Set<string>(existingActiveExternalIds ?? [])
+  const seenUnlinkedFingerprints = new Set<string>(
+    existingUnlinkedFingerprints ?? existingFingerprints
+  )
+  const seenAllFingerprints = new Set<string>(existingFingerprints)
   const transactions: BrokerReconciliationTxItem[] = []
   let newTransactionsCount = 0
   let duplicateTransactionsCount = 0
@@ -107,8 +147,14 @@ export function reconcileBrokerSnapshotPure(
       taxMinor: Math.abs(Number.isFinite(tx.taxMinor) ? tx.taxMinor : 0)
     })
 
-    const isDuplicate =
-      seenFingerprints.has(tx.contentFingerprint) || seenFingerprints.has(accountBoundFingerprint)
+    const isAuthId = hasAuthoritativeBrokerExternalId(tx)
+    const normalizedExtId = tx.externalId.trim()
+    const isDuplicate = isAuthId
+      ? seenAuthoritativeIds.has(normalizedExtId) ||
+        seenUnlinkedFingerprints.has(tx.contentFingerprint) ||
+        seenUnlinkedFingerprints.has(accountBoundFingerprint)
+      : seenAllFingerprints.has(tx.contentFingerprint) ||
+        seenAllFingerprints.has(accountBoundFingerprint)
 
     if (isDuplicate) {
       duplicateTransactionsCount += 1
@@ -121,8 +167,14 @@ export function reconcileBrokerSnapshotPure(
       })
     } else {
       newTransactionsCount += 1
-      seenFingerprints.add(tx.contentFingerprint)
-      seenFingerprints.add(accountBoundFingerprint)
+      if (isAuthId) {
+        seenAuthoritativeIds.add(normalizedExtId)
+      } else {
+        seenUnlinkedFingerprints.add(tx.contentFingerprint)
+        seenUnlinkedFingerprints.add(accountBoundFingerprint)
+      }
+      seenAllFingerprints.add(tx.contentFingerprint)
+      seenAllFingerprints.add(accountBoundFingerprint)
       transactions.push({
         index,
         tx,

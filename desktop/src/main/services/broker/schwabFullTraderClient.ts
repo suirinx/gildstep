@@ -835,8 +835,8 @@ export class SchwabFullTraderClient {
       const isSingleLegEquityInstruction =
         legs.length === 1 &&
         (rawInstruction === 'BUY' || rawInstruction === 'SELL') &&
-        (!assetType || assetType === 'EQUITY' || assetType === 'ETF') &&
-        (!orderStrategyType || orderStrategyType === 'SINGLE')
+        (assetType === 'EQUITY' || assetType === 'ETF') &&
+        orderStrategyType === 'SINGLE'
       // NEVER infer missing or multi-leg/option instructions as single-leg equity BUY/SELL!
       const side: BrokerLiveWorkingOrderSide = isSingleLegEquityInstruction
         ? (rawInstruction as BrokerLiveOrderSide)

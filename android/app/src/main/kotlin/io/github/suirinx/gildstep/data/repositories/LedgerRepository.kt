@@ -88,6 +88,7 @@ data class RecordEconomicEventInput(
     val externalAccountRef: String? = null,
     val brokerOrderId: String? = null,
     val secondaryBrokerOrderIds: List<String> = emptyList(),
+    val brokerChannelKind: String = "statement", // "statement" | "live_fill" | "manual_fill"
     val note: String? = null,
     val batchId: String? = null,
     val batchSize: Int? = null,
@@ -381,6 +382,16 @@ class LedgerRepository(
         input: RecordEconomicEventInput,
         insertedEventIdsThisBatch: Set<String>,
     ): Boolean {
+        // P0 #5: NEVER suppress distinct same-channel statement events carrying distinct authoritative IDs
+        // (e.g. DEP-1 vs DEP-2 imported across separate batches). Only trigger economic-overlap reconciliation
+        // when at least ONE side is a non-statement/cross-channel fill (live execution fill or manual/unlinked fill)!
+        val incomingIsCrossChannel = input.brokerChannelKind != "statement" || input.source == "manual"
+        val existingCrossChannelClause = if (incomingIsCrossChannel) {
+            ""
+        } else {
+            "AND (le.source = 'manual' OR le.broker_order_id IS NULL OR le.note LIKE 'Verified broker fill #%' OR le.note LIKE '[Pending Reconcile]%')"
+        }
+
         val cleanSym = input.symbol?.trim()?.uppercase().orEmpty()
         val resolvedStdSym = if (cleanSym.isNotEmpty()) {
             val mkt = input.market?.takeIf { it.isNotBlank() } ?: inferMarketFromSymbol(cleanSym)
@@ -414,6 +425,7 @@ class LedgerRepository(
                   AND ABS(pe.quantity_delta_scaled) = CAST(? AS INTEGER)
                   AND ABS(pe.gross_amount_minor) = CAST(? AS INTEGER)
                   AND pe.currency = ?
+                  $existingCrossChannelClause
                 """.trimIndent(),
                 arrayOf(
                     institutionCode,
@@ -449,6 +461,7 @@ class LedgerRepository(
                   AND ce.account_id = ?
                   AND ABS(ce.amount_delta_minor) = CAST(? AS INTEGER)
                   AND ce.currency = ?
+                  $existingCrossChannelClause
                 """.trimIndent(),
                 arrayOf(
                     institutionCode,
@@ -1611,18 +1624,27 @@ class LedgerRepository(
             }
 
             // Pass 2: Economic ops (idempotently skips any op already materialized by source_operation_id)
+            // P0 #7: Maintain deterministic duplicate-event-ID -> canonical-surviving-event-ID mapping inside
+            // this atomic TX so REVERSAL ops targeting a remote duplicate's eventId still reverse the local survivor!
+            val duplicateEventIdToCanonical = hashMapOf<String, String>()
             for (op in orderedApplied) {
                 val opType = op.opType.trim().uppercase()
                 if (opType !in MATERIALIZABLE_ECONOMIC_OP_TYPES) continue
                 if (eventExistsForSourceOpInTx(db, op.operationId)) continue
 
                 if (opType == "REVERSAL") {
-                    val targetEventId = op.payload.stringField("reversesEventId")
+                    val rawTargetEventId = op.payload.stringField("reversesEventId")
                         ?: op.payload.stringField("reversesEntityId")
                         ?: op.entityId
+                    val resolvedTargetEventId = resolveCanonicalTargetEventIdInTx(
+                        db = db,
+                        rawTargetEventId = rawTargetEventId,
+                        allOps = allOps,
+                        duplicateMap = duplicateEventIdToCanonical,
+                    )
                     val revEventId = op.entityId.takeIf { it.isNotBlank() && !eventIdExistsInTx(db, it) }
                         ?: "evt-sync-rev-${op.operationId.take(12)}"
-                    val targetExists = targetEventId.isNotBlank() && eventIdExistsInTx(db, targetEventId)
+                    val targetExists = resolvedTargetEventId != null && eventIdExistsInTx(db, resolvedTargetEventId)
                     val revCv = ContentValues().apply {
                         put("id", revEventId)
                         put("source_operation_id", op.operationId)
@@ -1632,17 +1654,17 @@ class LedgerRepository(
                         put("op_priority_rank", IntradayOrdering.priorityRank("REVERSAL"))
                         put("operation_hash", op.operationHash)
                         put("recorded_at_utc", op.recordedAtUtc)
-                        put("reverses_event_id", if (targetExists) targetEventId else null)
+                        put("reverses_event_id", if (targetExists) resolvedTargetEventId else null)
                         put("batch_id", op.batchId)
                         put("source", "sync")
-                        put("content_fingerprint", "rev|sync|$targetEventId|${op.operationId.take(8)}")
+                        put("content_fingerprint", "rev|sync|${resolvedTargetEventId ?: rawTargetEventId}|${op.operationId.take(8)}")
                         put("note", op.payload.stringField("reason") ?: op.payload.stringField("note"))
                         put("materialized_status", "active")
                     }
                     db.insertWithOnConflict("ledger_events", null, revCv, SQLiteDatabase.CONFLICT_IGNORE)
-                    if (targetExists) {
+                    if (targetExists && resolvedTargetEventId != null) {
                         val upd = ContentValues().apply { put("materialized_status", "reversed") }
-                        db.update("ledger_events", upd, "id = ?", arrayOf(targetEventId))
+                        db.update("ledger_events", upd, "id = ?", arrayOf(resolvedTargetEventId))
                     }
                     mutated = true
                     continue
@@ -1737,14 +1759,18 @@ class LedgerRepository(
                 val syncExtAcctRef = op.payload.stringField("externalAccountRef")?.trim()?.takeIf { it.isNotEmpty() }
                 val syncBrokerOrderId = (op.payload.stringField("brokerOrderId") ?: op.payload.stringField("externalTxId"))
                     ?.trim()?.takeIf { it.isNotEmpty() }
-                // P0 #6: Defensively skip if this broker tuple is already materialized in `ledger_events`
-                // (prevents UNIQUE constraint rollback on duplicate broker ops across devices!).
+                // P0 #6 + P0 #7: Defensively skip if this broker tuple is already materialized in `ledger_events`
+                // AND record duplicate `op.entityId -> survivingEventId` mapping so subsequent REVERSAL ops targeting
+                // the duplicate event ID deterministically reverse the local surviving row!
                 if (syncInstCode != null && syncBrokerOrderId != null) {
-                    val alreadyExists = db.rawQuery(
-                        "SELECT 1 FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
+                    val survivingEventId = db.rawQuery(
+                        "SELECT id FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
                         arrayOf(syncInstCode, syncExtAcctRef.orEmpty(), syncBrokerOrderId),
-                    ).use { c -> c.moveToFirst() }
-                    if (alreadyExists) {
+                    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    if (survivingEventId != null) {
+                        if (op.entityId.isNotBlank()) {
+                            duplicateEventIdToCanonical[op.entityId] = survivingEventId
+                        }
                         continue
                     }
                 }
@@ -1887,6 +1913,51 @@ class LedgerRepository(
 
     internal fun bumpRevisionAfterSyncCommit() {
         notifyChanged()
+    }
+
+    /**
+     * Deterministically resolves a `REVERSAL` target event ID to the local surviving `ledger_events.id`
+     * inside the atomic projection transaction (P0 #7):
+     * 1. Direct `ledger_events.id` match
+     * 2. In-transaction `duplicateEventIdToCanonical` map
+     * 3. Original op lookup (`allOps` or `ledger_operations`) -> canonical broker 3-tuple
+     *    `(institutionCode, externalAccountRef, brokerOrderId)` -> local surviving `ledger_events.id`!
+     */
+    private fun resolveCanonicalTargetEventIdInTx(
+        db: SQLiteDatabase,
+        rawTargetEventId: String,
+        allOps: List<WireLedgerOperation>,
+        duplicateMap: Map<String, String>,
+    ): String? {
+        val cleanTarget = rawTargetEventId.trim()
+        if (cleanTarget.isEmpty()) return null
+        if (eventIdExistsInTx(db, cleanTarget)) return cleanTarget
+        duplicateMap[cleanTarget]?.let { mapped ->
+            if (eventIdExistsInTx(db, mapped)) return mapped
+        }
+        // Lookup original op payload in `allOps` first, then `ledger_operations`
+        val targetPayload: JsonObject? = allOps.firstOrNull {
+            it.entityId == cleanTarget || it.operationId == cleanTarget
+        }?.payload ?: db.rawQuery(
+            "SELECT payload_json FROM ledger_operations WHERE entity_id = ? OR operation_id = ? LIMIT 1",
+            arrayOf(cleanTarget, cleanTarget),
+        ).use { c ->
+            if (c.moveToFirst()) runCatching { json.parseToJsonElement(c.getString(0)).jsonObject }.getOrNull() else null
+        }
+        if (targetPayload != null) {
+            val inst = targetPayload.stringField("institutionCode")?.trim()?.takeIf { it.isNotEmpty() }
+            val extRef = targetPayload.stringField("externalAccountRef")?.trim().orEmpty()
+            val brokerId = (targetPayload.stringField("brokerOrderId") ?: targetPayload.stringField("externalTxId"))
+                ?.trim()?.takeIf { it.isNotEmpty() }
+            if (inst != null && brokerId != null) {
+                val survivingId = db.rawQuery(
+                    "SELECT id FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
+                    arrayOf(inst, extRef, brokerId),
+                ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                if (survivingId != null) return survivingId
+            }
+        }
+        return null
     }
 
     private fun upsertSyncedAccountInTx(

@@ -59,6 +59,16 @@ interface FlexStatementSegment {
   body: string
 }
 
+function firstNonBlank(...candidates: Array<string | undefined | null>): string {
+  for (const raw of candidates) {
+    if (typeof raw === 'string') {
+      const trimmed = raw.trim()
+      if (trimmed.length > 0) return trimmed
+    }
+  }
+  return ''
+}
+
 /**
  * ReDoS-free linear extractor for `<FlexStatement ...>...</FlexStatement>` boundaries.
  * Preserves each statement's `accountId` attribute so multi-account Flex XML files are
@@ -378,11 +388,16 @@ export function parseIbkrFlexXml(
         grossAmountMinor = 0
       }
 
-      // Prioritize `ibExecID` over `tradeID` for deterministic cross-platform parity
-      // with Android Flex (`ibExecID`) and Gateway execution sync (`execution_id`).
+      // Prioritize first non-blank authoritative ID: `ibExecID` > `tradeID` > `transactionID` > `ibOrderID`
+      // so explicitly empty/whitespace `ibExecID=""` falls back cleanly to `tradeID` (matching Android).
+      const authoritativeTradeId = firstNonBlank(
+        a.ibExecID,
+        a.tradeID,
+        a.transactionID,
+        a.ibOrderID
+      )
       const externalId =
-        (a.ibExecID ?? a.tradeID ?? a.ibOrderID ?? a.transactionID ?? '').trim() ||
-        `ibkr-trade-${eventDate}-${symbol}-${tradeSeq}`
+        authoritativeTradeId || `ibkr-trade-${eventDate}-${symbol}-${tradeSeq}`
 
       const name = (a.description ?? '').trim() || symbol
       const noteParts = [name, a.listingExchange || a.exchange || ''].filter((p) => p.length > 0)
@@ -415,6 +430,7 @@ export function parseIbkrFlexXml(
         taxMinor,
         notes,
         contentFingerprint,
+        externalIdAuthoritative: authoritativeTradeId.length > 0,
         ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
       })
     }
@@ -499,9 +515,9 @@ export function parseIbkrFlexXml(
           : null
       const symbol = rawSym.length > 0 && market ? normalizeBrokerSymbol(rawSym, market) : null
 
+      const authoritativeCashId = firstNonBlank(a.transactionID, a.actionID)
       const externalId =
-        (a.transactionID ?? a.actionID ?? '').trim() ||
-        `ibkr-cash-${eventDate}-${eventType}-${cashTxSeq}`
+        authoritativeCashId || `ibkr-cash-${eventDate}-${eventType}-${cashTxSeq}`
 
       const contentFingerprint = makeTxFingerprint('ibkr', {
         eventDate,
@@ -530,6 +546,7 @@ export function parseIbkrFlexXml(
         taxMinor,
         notes: desc || rawType,
         contentFingerprint,
+        externalIdAuthoritative: authoritativeCashId.length > 0,
         ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
       })
     }

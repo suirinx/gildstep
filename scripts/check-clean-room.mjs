@@ -131,6 +131,8 @@ function walkFiles(dir, relBase = '', acc = []) {
   const entries = fs.readdirSync(dir, { withFileTypes: true })
   for (const entry of entries) {
     const rel = relBase ? `${relBase}/${entry.name}` : entry.name
+    // A linked worktree stores its Git metadata pointer in a file at the repository root.
+    if (rel === '.git' && entry.isFile()) continue
     if (entry.isDirectory()) {
       if (SKIP_DIRS.has(entry.name)) continue
       walkFiles(path.join(dir, entry.name), rel, acc)

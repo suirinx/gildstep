@@ -5,6 +5,7 @@ import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.suirinx.gildstep.broker.AndroidIbkrLiveClient
 import io.github.suirinx.gildstep.broker.AndroidSchwabClient
+import io.github.suirinx.gildstep.broker.BrokerAccountSnapshot
 import io.github.suirinx.gildstep.broker.BrokerApiException
 import io.github.suirinx.gildstep.broker.BrokerOrderDraft
 import io.github.suirinx.gildstep.broker.BrokerOrderReceipt
@@ -14,13 +15,16 @@ import io.github.suirinx.gildstep.broker.BrokerOrderType
 import io.github.suirinx.gildstep.broker.BrokerParsingUtils
 import io.github.suirinx.gildstep.broker.BrokerProviderId
 import io.github.suirinx.gildstep.broker.BrokerReadOnlyLockedException
+import io.github.suirinx.gildstep.broker.BrokerTransactionItem
 import io.github.suirinx.gildstep.broker.IbkrLiveConfig
 import io.github.suirinx.gildstep.broker.IbkrLiveConnectionMode
 import io.github.suirinx.gildstep.crypto.InMemorySecretCipher
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
+import io.github.suirinx.gildstep.ui.screens.localizedBrokerStatusMessage
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectTab
+import io.github.suirinx.gildstep.viewmodel.BrokerConnectUiState
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectViewModel
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import java.security.KeyPairGenerator
@@ -33,6 +37,7 @@ import java.util.UUID
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -1049,6 +1054,31 @@ class Round73BrokerTradingAndroidTest {
         assertEquals(265598L, resolved.conid)
         assertEquals("NASDAQ", resolved.exchange)
         assertEquals("USD", resolved.currency)
+
+        val aliases = listOf(
+            "assetClass" to "OPT", "instrument_type" to "OPT", "primaryExchange" to "LSE",
+            "primary_exchange" to "NYSE", "localSymbol" to "OTHER", "ticker" to "OTHER",
+            "currency_code" to "GBP", "ccy" to "EUR",
+        )
+        val valid = """"conid":265598,"symbol":"AAPL","secType":"STK","currency":"USD","listingExchange":"NASDAQ""""
+        val sections = """"sections":[{"secType":"STK"},{"secType":"OPT"}]"""
+        for ((key, value) in aliases) {
+            val conflict = """"$key":"$value""""
+            currentSearchResponse = """[{$valid,$sections,$conflict}]"""
+            currentSecdefInfoResponse = """[{$valid}]"""
+            val before = server.requestCount
+            val searchErr = runCatching { ibkr.resolveContract("AAPL") }.exceptionOrNull()
+            assertEquals(key, "CONID_NOT_FOUND", (searchErr as? BrokerApiException)?.errorCode)
+            assertEquals("Reject $key before fetching details", before + 1, server.requestCount)
+
+            currentSearchResponse = """[{$valid,$sections}]"""
+            currentSecdefInfoResponse = """[{$valid,$conflict}]"""
+            val detailErr = runCatching { ibkr.resolveContract("AAPL") }.exceptionOrNull()
+            assertEquals(key, "CONID_NOT_FOUND", (detailErr as? BrokerApiException)?.errorCode)
+        }
+        currentSearchResponse = """[{$valid,$sections,"ticker":" ","assetClass":" stk ","ccy":"usd"}]"""
+        currentSecdefInfoResponse = """[{$valid,"primaryExchange":"  "}]"""
+        assertEquals(265598L, ibkr.resolveContract("AAPL").conid)
 
         // P0 #4: Multi-account cancel rejects wrong account ownership (U111111 trying to cancel U222222's order 20002)
         try {
@@ -2816,10 +2846,10 @@ class Round73BrokerTradingAndroidTest {
         }
         assertEquals("cancelOrder with orders=false MUST make 0 HTTP calls", 0, cancelHttpHits)
 
-        // P1 #6: Privacy masking on Cancel Order dialog, Manual Fill Entry dialog, and WorkingOrdersSectionCard!
+        // Privacy masking on the remaining order surfaces.
         val screenSrc = java.io.File("src/main/kotlin/io/github/suirinx/gildstep/ui/screens/BrokerConnectScreen.kt").readText()
         assertTrue("Cancel Order dialog must mask symbol & side", screenSrc.contains("val safeCancelSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.symbol") && screenSrc.contains("val safeCancelSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.side"))
-        assertTrue("Manual Fill Entry dialog must mask symbol & side", screenSrc.contains("val safeManualSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.symbol") && screenSrc.contains("val safeManualSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.side.name"))
+        assertFalse("No manual fill entry form", screenSrc.contains("bookingFillPriceText"))
         assertTrue("WorkingOrdersSectionCard must mask symbol & side", screenSrc.contains("val safeOrderSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.symbol") && screenSrc.contains("val safeOrderSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.side"))
 
         // P2 #1: Overlapping refreshIbkrLiveAccountsAndOrders() while isBusy == true MUST NOT steal busyOwnerToken or cancel active refresh!
@@ -3171,7 +3201,8 @@ class Round73BrokerTradingAndroidTest {
 
         // P0 #9: Block aggregate manual fill booking in BOTH UI & ViewModel when `requiresReconciliation == true`!
         val screenSrc = java.io.File("src/main/kotlin/io/github/suirinx/gildstep/ui/screens/BrokerConnectScreen.kt").readText()
-        assertTrue("UI must block Manual Fill Entry when receipt.requiresReconciliation is true", screenSrc.contains("else if (receipt.requiresReconciliation"))
+        assertFalse(screenSrc.contains("recordManualFillToLedger"))
+        assertTrue(screenSrc.contains("brokerBookingGuidance(isZh)"))
         val aggReceipt = BrokerOrderReceipt(
             provider = BrokerProviderId.SCHWAB,
             accountId = "HASH_MANBLOCK",
@@ -3190,9 +3221,9 @@ class Round73BrokerTradingAndroidTest {
         )
         try {
             vm.recordManualFillToLedgerSync(aggReceipt, "10", "212", "2026-03-11")
-            fail("Expected RECONCILE_REQUIRED_AGGREGATE_FILL when attempting manual fill on requiresReconciliation receipt")
+            fail("Manual booking must remain disabled for aggregates")
         } catch (e: BrokerApiException) {
-            assertEquals("RECONCILE_REQUIRED_AGGREGATE_FILL", e.errorCode)
+            assertEquals("MANUAL_BROKER_FILL_DISABLED", e.errorCode)
         }
         // Importing the 3 authoritative `/transactions` legs (3@200, 2@210, 5@220) yields EXACTLY 10 shares & $2,120!
         val threeLegs = listOf(
@@ -3301,11 +3332,12 @@ class Round73BrokerTradingAndroidTest {
         assertEquals("RECONCILE_REQUIRED", enrichedInv.status)
         assertFalse(enrichedInv.isVerifiedFilledExecution)
 
-        // Partial total quantity (6 of 10 ordered shares) -> PARTIALLY_FILLED, NOT FILLED!
+        // A broker-reported FILLED status with only six of ten shares needs reconciliation.
         val partReport = schwabP1.fetchOrderExecutionReport("H_P1", "7003")
-        assertTrue(partReport.isFullyAuthoritative)
+        assertFalse(partReport.isFullyAuthoritative)
         val enrichedPart = vm.enrichReceiptWithSchwabExecutionReport(baseSchwabReceipt.copy(orderId = "7003"), partReport)
-        assertEquals("PARTIALLY_FILLED", enrichedPart.status)
+        assertEquals("RECONCILE_REQUIRED", enrichedPart.status)
+        assertTrue(enrichedPart.requiresReconciliation)
         assertFalse(enrichedPart.isVerifiedFilledExecution)
 
         // P1 #4 & P1 #5-Android: IBKR immutable transport concurrency guard + primary conid-first / blank-leading secType conflict rejection!
@@ -3617,10 +3649,10 @@ class Round73BrokerTradingAndroidTest {
         container.preferencesRepo.load()
         val vm = BrokerConnectViewModel(container)
 
-        // P0 #10: Stale Manual Fill Entry dialog opened before receipt becomes `requiresReconciliation = true` MUST reject with 0 rows booked!
-        val screenSrc = java.io.File("src/main/kotlin/io/github/suirinx/gildstep/ui/screens/BrokerConnectScreen.kt").readText().replace("\r\n", "\n")
-        assertTrue("Manual Fill Entry button must disable while busy", screenSrc.contains("bookingReceipt = receipt\n                                        },\n                                        enabled = !state.isBusy,"))
-        assertTrue("Open Manual Fill dialog must auto-dismiss on live receipt transition", screenSrc.contains("LaunchedEffect(state.lastOrderReceipt, state.connectionSessionVersion)"))
+        // There is no dialog or button capable of submitting an aggregate.
+        val screenSrc = java.io.File("src/main/kotlin/io/github/suirinx/gildstep/ui/screens/BrokerConnectScreen.kt").readText()
+        assertFalse(screenSrc.contains("Manual Fill Entry"))
+        assertFalse(screenSrc.contains("bookingReceipt"))
 
         val initialSubmitted = BrokerOrderReceipt(
             provider = BrokerProviderId.SCHWAB,
@@ -3635,6 +3667,15 @@ class Round73BrokerTradingAndroidTest {
             requiresReconciliation = false,
         )
         vm.setLastOrderReceiptForTest(initialSubmitted)
+        vm.recordManualFillToLedger(initialSubmitted, "10", "212", "2026-03-11")
+        assertEquals("MANUAL_BROKER_FILL_DISABLED", vm.uiState.value.statusCode)
+        val directError = runCatching {
+            vm.recordManualFillToLedgerSync(initialSubmitted, "10", "212", "2026-03-11")
+        }.exceptionOrNull()
+        assertEquals("MANUAL_BROKER_FILL_DISABLED", (directError as? BrokerApiException)?.errorCode)
+        val orderOnly = initialSubmitted.copy(status = "FILLED", filledQuantityDecimal = "10", avgFillPriceDecimal = "212")
+        assertFalse(orderOnly.isVerifiedFilledExecution)
+        assertTrue(runCatching { vm.recordExecutedOrderToLedgerSync(orderOnly) }.exceptionOrNull() is BrokerApiException)
         // Simulate refresh updating live receipt to `requiresReconciliation = true` while dialog still holds `initialSubmitted`
         vm.setLastOrderReceiptForTest(
             initialSubmitted.copy(
@@ -3645,9 +3686,9 @@ class Round73BrokerTradingAndroidTest {
         )
         try {
             vm.recordManualFillToLedgerSync(initialSubmitted, "10", "212", "2026-03-11")
-            fail("Expected RECONCILE_REQUIRED_AGGREGATE_FILL when saving stale manual dialog after live receipt requires reconciliation")
+            fail("Stale manual booking must remain disabled")
         } catch (e: BrokerApiException) {
-            assertEquals("RECONCILE_REQUIRED_AGGREGATE_FILL", e.errorCode)
+            assertEquals("MANUAL_BROKER_FILL_DISABLED", e.errorCode)
         }
         db.rawQuery("SELECT COUNT(*) FROM ledger_events WHERE external_account_ref = 'H_STALE'", emptyArray()).use { c ->
             assertTrue(c.moveToFirst())
@@ -3687,6 +3728,28 @@ class Round73BrokerTradingAndroidTest {
                             }
                             """.trimIndent(),
                         )
+                    path.endsWith("/7012") -> MockResponse().setBody(
+                        """{"status":"FILLED","quantity":6,"orderLegCollection":[{"instruction":"BUY","quantity":10,"instrument":{"symbol":"AAPL"}}]}""",
+                    )
+                    path.endsWith("/7013") -> MockResponse().setBody(
+                        """{"status":"FILLED","quantity":10,"orderLegCollection":[{"instruction":"BUY","quantity":10,"instrument":{"symbol":"AAPL"}}]}""",
+                    )
+                    path.endsWith("/7014") -> MockResponse().setBody(
+                        """{"status":"FILLED","orderLegCollection":[{"instruction":"BUY","instrument":{"symbol":"AAPL"}}],"orderActivityCollection":[]}""",
+                    )
+                    path.endsWith("/7015") -> MockResponse().setBody("""{"status":"FILLED"}""")
+                    path.endsWith("/7016") -> MockResponse().setBody("""{"status":"WORKING"}""")
+                    path.endsWith("/7017") -> MockResponse().setBody(
+                        """{"status":"WORKING","quantity":6,"orderLegCollection":[{"quantity":10}]}""",
+                    )
+                    path.endsWith("/7018") -> MockResponse().setBody(
+                        """{"status":"FILLED","quantity":10,
+                            "orderLegCollection":[{"instruction":"BUY","quantity":10,"instrument":{"symbol":"AAPL"}}],
+                            "orderActivityCollection":[
+                                {"activityType":"EXECUTION","activityId":811,"executionLegs":[{"quantity":4,"price":100}]},
+                                {"activityType":"EXECUTION","activityId":812,"executionLegs":[{"quantity":6,"price":100}]}
+                            ]}""",
+                    )
                     else -> MockResponse().setResponseCode(404)
                 }
             }
@@ -3721,6 +3784,37 @@ class Round73BrokerTradingAndroidTest {
         val report7011 = schwabR5.fetchOrderExecutionReport("H_Q", "7011")
         assertTrue("Top-level qty=6 vs leg qty=10 MUST set hasOrderedQuantityConflict", report7011.hasOrderedQuantityConflict)
         assertFalse(report7011.isFullyAuthoritative)
+        for (id in listOf("7012", "7013", "7014", "7015")) {
+            val report = schwabR5.fetchOrderExecutionReport("H_Q", id)
+            assertTrue(id, report.brokerReportedFilled)
+            assertTrue(id, report.legs.isEmpty())
+            if (id == "7012") assertTrue(report.hasOrderedQuantityConflict)
+            val receipt = vm.enrichReceiptWithSchwabExecutionReport(submitted10.copy(orderId = id), report)
+            assertEquals(id, "RECONCILE_REQUIRED", receipt.status)
+            assertTrue(id, receipt.requiresReconciliation)
+            assertFalse(id, receipt.isVerifiedFilledExecution)
+            assertTrue(id, receipt.verifiedExecutions.isEmpty())
+            val blocked = runCatching { vm.recordExecutedOrderToLedgerSync(receipt) }.exceptionOrNull()
+            assertEquals(id, "RECONCILE_REQUIRED_AGGREGATE_FILL", (blocked as? BrokerApiException)?.errorCode)
+        }
+        val pending = schwabR5.fetchOrderExecutionReport("H_Q", "7016")
+        assertFalse(pending.brokerReportedFilled)
+        assertEquals(submitted10, vm.enrichReceiptWithSchwabExecutionReport(submitted10, pending))
+        val flagged = schwabR5.fetchOrderExecutionReport("H_Q", "7017")
+        assertTrue(flagged.hasOrderedQuantityConflict)
+        assertTrue(vm.enrichReceiptWithSchwabExecutionReport(submitted10, flagged).requiresReconciliation)
+        db.rawQuery("SELECT COUNT(*) FROM ledger_events", emptyArray()).use {
+            assertTrue(it.moveToFirst())
+            assertEquals(0, it.getInt(0))
+        }
+
+        val completeReport = schwabR5.fetchOrderExecutionReport("H_Q", "7018")
+        val completeReceipt = vm.enrichReceiptWithSchwabExecutionReport(submitted10.copy(orderId = "7018"), completeReport)
+        assertTrue(completeReceipt.isVerifiedFilledExecution)
+        assertEquals(listOf("811", "812"), completeReceipt.verifiedExecutions.map { it.executionId })
+        assertTrue(vm.recordExecutedOrderToLedgerSync(completeReceipt))
+        assertFalse(vm.recordExecutedOrderToLedgerSync(completeReceipt))
+        assertFalse(completeReceipt.copy(verifiedExecutions = completeReceipt.verifiedExecutions.take(1)).isVerifiedFilledExecution)
 
         // P1 #4 & P1 #5 Android: blank `conid: ""` masking `con_id: 777`, conflicting `instrument_type: "STK"` + `secType: "OPT"`,
         // and gateway switch during `GET /iserver/accounts` aborting `POST /iserver/account` & `GET /iserver/account/orders`!
@@ -3829,6 +3923,75 @@ class Round73BrokerTradingAndroidTest {
             assertEquals("0 requests allowed to newly saved Gateway B after switch", 0, serverBHits)
         } finally {
             serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun correctedCommissionIsReportedForLiveFillsAndStatementsIncludingPartialImports(): Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "conflicts_$suffix.db",
+            cacheDbName = "conflicts_cache_$suffix.db",
+            secretCipher = cipher,
+        )
+        val db = container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val vm = BrokerConnectViewModel(container)
+        val live = BrokerOrderReceipt(
+            provider = BrokerProviderId.IBKR_LIVE, accountId = "U_FEES", orderId = "5000",
+            status = "FILLED", symbol = "AAPL", side = BrokerOrderSide.BUY, orderType = BrokerOrderType.LIMIT,
+            quantityDecimal = "10", submittedAtUtc = "2026-03-11T15:00:00Z",
+            filledQuantityDecimal = "10", avgFillPriceDecimal = "100", feeMinor = 100L,
+            fillDateIso = "2026-03-11", executionId = "EX-FEE",
+        )
+        assertTrue(vm.recordExecutedOrderToLedgerSync(live))
+        val conflictCode = "IMPORT_CONFLICT_RECONCILE_REQUIRED"
+        fun assertConflict(imports: Int) {
+            val state = vm.uiState.value
+            assertEquals(conflictCode, state.statusCode)
+            assertEquals(1, state.reconcileConflictCount)
+            assertEquals(imports, state.importedCount)
+            assertTrue(localizedBrokerStatusMessage(conflictCode, imports, false, 1).contains("1 conflicting"))
+            assertTrue(localizedBrokerStatusMessage(conflictCode, imports, true, 1).contains("1 条与账本不符"))
+            assertFalse(localizedBrokerStatusMessage(conflictCode, 0, false, 8362517, true).contains("8362517"))
+        }
+        val error = runCatching { vm.recordExecutedOrderToLedgerSync(live.copy(feeMinor = 200L)) }.exceptionOrNull()
+        assertEquals(conflictCode, (error as? BrokerApiException)?.errorCode)
+        assertConflict(0)
+
+        val provider = BrokerProviderId.IBKR_FLEX
+        val account = BrokerAccountSnapshot(
+            provider = provider, accountId = live.accountId, accountName = "Fees", fetchedAtUtc = live.submittedAtUtc,
+        )
+        val corrected = BrokerTransactionItem(
+            externalId = "EX-FEE", namespacedExternalIds = listOf("exec:EX-FEE"),
+            provider = provider, accountId = live.accountId, eventType = "BUY", businessDate = "2026-03-11",
+            symbol = "AAPL", quantityScaled = 1_000_000_000L, unitPriceScaled = 100_000_000L,
+            grossAmountMinor = 100_000L, feeMinor = 200L,
+        )
+        val deposit = BrokerTransactionItem(
+            externalId = "DEP-1", namespacedExternalIds = listOf("tx:DEP-1"),
+            provider = provider, accountId = live.accountId, eventType = "DEPOSIT", businessDate = "2026-03-11",
+            grossAmountMinor = 10_000L,
+        )
+        @Suppress("UNCHECKED_CAST")
+        val state = BrokerConnectViewModel::class.java.getDeclaredField("_uiState")
+            .apply { isAccessible = true }.get(vm) as MutableStateFlow<BrokerConnectUiState>
+        state.value = state.value.copy(ibkrAccount = account, ibkrTransactions = listOf(corrected))
+        assertEquals(0, vm.importBrokerSnapshotToLedgerSync(provider))
+        assertConflict(0)
+        state.value = state.value.copy(ibkrTransactions = listOf(corrected, deposit))
+        assertEquals(1, vm.importBrokerSnapshotToLedgerSync(provider))
+        assertConflict(1)
+        state.value = state.value.copy(ibkrTransactions = listOf(corrected.copy(feeMinor = 100L)))
+        assertEquals(0, vm.importBrokerSnapshotToLedgerSync(provider))
+        assertEquals(0, vm.uiState.value.reconcileConflictCount)
+        assertEquals("IMPORT_NO_NEW_ITEMS", vm.uiState.value.statusCode)
+        db.rawQuery("SELECT SUM(quantity_delta_scaled), SUM(fee_minor) FROM position_entries", emptyArray()).use {
+            assertTrue(it.moveToFirst())
+            assertEquals(1_000_000_000L, it.getLong(0))
+            assertEquals(100L, it.getLong(1))
         }
     }
 }

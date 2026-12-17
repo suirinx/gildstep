@@ -109,6 +109,7 @@ data class BrokerConnectUiState(
     val partialSyncWarning: String? = null,
     val skippedReversedCount: Int = 0,
     val skippedOverlapReconcileCount: Int = 0,
+    val reconcileConflictCount: Int = 0,
     val snapshotImportPreview: List<BrokerSnapshotDeltaItem> = emptyList(),
     val orderDraft: BrokerOrderDraft = BrokerOrderDraft(),
     val orderPreview: BrokerOrderPreviewResult? = null,
@@ -150,7 +151,7 @@ data class BrokerConnectUiState(
  * - Monotonic `connectionSessionVersion` invalidating previews & pending replies on config/auth/lock change (P0 #5)
  * - Immutable `PendingIbkrReply` preserving `frozenDraft` + `resolvedConid` across chained replies (P1 #3)
  * - Dedicated cancellable `previewJob` & `marketDataJob` with `finally`-safe busy clearing (P1 #8, #21)
- * - Broker-verified `FILLED` auto-booking + separate manual-fill booking + atomic single-TX SQLite dedupe (P1 #9, #10, #12)
+ * - Broker-verified executions and statement imports with atomic SQLite deduplication
  */
 class BrokerConnectViewModel(
     private val container: GildstepAppContainer,
@@ -1341,7 +1342,7 @@ class BrokerConnectViewModel(
                 )
             }
         } else {
-            val execId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() } ?: receipt.orderId.trim()
+            val execId = receipt.executionId?.trim().orEmpty()
             if (execId.isEmpty() || execId.startsWith("ibkr-ord-") || execId.startsWith("schwab-agg:")) {
                 throw BrokerApiException(
                     errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
@@ -1383,131 +1384,63 @@ class BrokerConnectViewModel(
             )
         }
         val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(batchItems)
-        // P0 #2: NEVER report blanket full success if ANY constituent fill was skipped due to unresolved overlap!
-        if (commitRes.skippedOverlapReconcileCount > 0) {
-            _uiState.update { it.copy(skippedOverlapReconcileCount = commitRes.skippedOverlapReconcileCount) }
+        publishBrokerBatchResult(commitRes, verifiedFill = true)
+        if (commitRes.reconcileConflictCount > 0) {
             throw BrokerApiException(
-                errorCode = "IMPORT_OVERLAP_RECONCILE_REQUIRED",
-                message = "${commitRes.skippedOverlapReconcileCount} fill(s) overlapped existing ledger entries and require manual reconciliation",
+                "IMPORT_CONFLICT_RECONCILE_REQUIRED",
+                "${commitRes.reconcileConflictCount} conflicting execution(s) require reconciliation",
+            )
+        }
+        if (commitRes.skippedOverlapReconcileCount > 0) {
+            throw BrokerApiException(
+                "IMPORT_OVERLAP_RECONCILE_REQUIRED",
+                "${commitRes.skippedOverlapReconcileCount} overlapping execution(s) require reconciliation",
             )
         }
         commitRes.committed.isNotEmpty()
     }
 
-    /**
-     * Separate explicit manual-fill entry (P1 #9 & #14):
-     * - Recorded with `source = "manual"`.
-     * - Without a broker-verified `executionId`, marks as pending-reconcile (`brokerOrderId = null`)
-     *   so multiple partial fills aren't collapsed and later broker sync reconciles cleanly!
-     */
+    private fun publishBrokerBatchResult(result: LedgerRepository.BrokerBatchCommitResult, verifiedFill: Boolean) {
+        val imported = result.committed.size
+        val hasOverlap = result.skippedOverlapReconcileCount > 0
+        val code = when {
+            result.reconcileConflictCount > 0 -> "IMPORT_CONFLICT_RECONCILE_REQUIRED"
+            hasOverlap && imported > 0 && !verifiedFill -> "IMPORT_OK_WITH_OVERLAP_RECONCILE"
+            hasOverlap -> "IMPORT_OVERLAP_RECONCILE_REQUIRED"
+            verifiedFill -> if (imported > 0) "ORDER_BOOKED_TO_LEDGER" else "ORDER_ALREADY_BOOKED"
+            imported > 0 -> "IMPORT_OK"
+            else -> "IMPORT_NO_NEW_ITEMS"
+        }
+        _uiState.update {
+            it.copy(
+                statusCode = code,
+                importedCount = imported,
+                skippedReversedCount = result.skippedReversedCount,
+                skippedOverlapReconcileCount = result.skippedOverlapReconcileCount,
+                reconcileConflictCount = result.reconcileConflictCount,
+                snapshotImportPreview = if (verifiedFill) it.snapshotImportPreview else emptyList(),
+            )
+        }
+    }
+
     internal fun setLastOrderReceiptForTest(receipt: BrokerOrderReceipt?) {
         _uiState.update { it.copy(lastOrderReceipt = receipt) }
     }
 
+    // Keep both entry points closed for callers holding an old receipt.
+    @Suppress("UNUSED_PARAMETER")
     internal suspend fun recordManualFillToLedgerSync(
         receipt: BrokerOrderReceipt,
         manualQtyDecimal: String,
         manualFillPriceDecimal: String,
         fillDateIso: String = LocalDate.now().toString(),
         expectedSessionVersion: Long? = null,
-    ): Boolean = withContext(Dispatchers.IO) {
-        // P0 #9 & P0 #10: Always revalidate session, order identity, AND the LATEST live receipt in `_uiState`!
-        // Reject stale dialogs opened before the receipt transitioned to `requiresReconciliation = true`,
-        // `UNVERIFIED_RECONCILE_REQUIRED`, missing orderId, or another order/session!
-        if (expectedSessionVersion != null && expectedSessionVersion != connectionSessionVersion.get()) {
-            throw BrokerApiException(
-                errorCode = "STALE_RECEIPT_REJECTED",
-                message = "Broker session changed since manual fill dialog was opened",
-            )
-        }
-        fun isReceiptBlockedForManual(r: BrokerOrderReceipt): Boolean {
-            val exec = r.executionId?.trim().orEmpty()
-            val st = r.status.trim().uppercase()
-            return r.requiresReconciliation ||
-                r.orderId.trim().isEmpty() ||
-                st == "RECONCILE_REQUIRED" ||
-                st == "UNVERIFIED_RECONCILE_REQUIRED" ||
-                exec.startsWith("schwab-agg:") ||
-                exec.startsWith("ibkr-ord-")
-        }
-        if (isReceiptBlockedForManual(receipt)) {
-            throw BrokerApiException(
-                errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
-                message = "Aggregate or unverified execution requiring reconciliation cannot be booked manually; import broker transactions instead",
-            )
-        }
-        val liveReceipt = _uiState.value.lastOrderReceipt
-        if (liveReceipt != null) {
-            if (liveReceipt.provider != receipt.provider || liveReceipt.orderId != receipt.orderId) {
-                throw BrokerApiException(
-                    errorCode = "STALE_RECEIPT_REJECTED",
-                    message = "Active order receipt changed since manual fill dialog was opened",
-                )
-            }
-            if (isReceiptBlockedForManual(liveReceipt)) {
-                throw BrokerApiException(
-                    errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
-                    message = "Order receipt transitioned to reconciliation-required; stale manual fill rejected",
-                )
-            }
-            if (liveReceipt.isVerifiedFilledExecution) {
-                throw BrokerApiException(
-                    errorCode = "STALE_RECEIPT_REJECTED",
-                    message = "Order is now broker-verified FILLED; use Auto-Book Verified Fill instead",
-                )
-            }
-        }
-        val qtyScaled = when (val r = MoneyMath.parseScaledQty(manualQtyDecimal)) {
-            is MoneyParseResult.Ok -> r.value
-            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual quantity")
-        }
-        val priceScaled = when (val r = MoneyMath.parseScaledPrice(manualFillPriceDecimal)) {
-            is MoneyParseResult.Ok -> r.value
-            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual fill price")
-        }
-        if (qtyScaled <= 0L || priceScaled <= 0L) {
-            throw BrokerApiException("INVALID_ORDER", "Manual quantity and fill price must be positive")
-        }
-        val extRef = receipt.accountId.trim().ifBlank { "manual" }
-        val instCode = if (receipt.provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
-        val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
-        val orderRef = receipt.orderId.trim().takeIf { it.isNotEmpty() }
-        val verifiedExecId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() }
-        val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
-            listOf(
-                LedgerRepository.BrokerBatchAccountSpec(
-                    institutionCode = instCode,
-                    externalAccountRef = extRef,
-                    preferredName = "",
-                    currency = "USD",
-                ) to RecordEconomicEventInput(
-                    accountId = "",
-                    eventType = receipt.side.name,
-                    businessDate = fillDateIso.takeIf { it.length == 10 } ?: LocalDate.now().toString(),
-                    currency = "USD",
-                    symbol = receipt.symbol,
-                    market = "US",
-                    assetName = UsStockNamePolicy.resolveCanonicalUsName(receipt.symbol, rawName = receipt.symbol),
-                    quantityScaled = qtyScaled,
-                    unitPriceScaled = priceScaled,
-                    grossAmountMinor = grossMinor,
-                    note = if (verifiedExecId != null) {
-                        "Manual fill entry (exec #$verifiedExecId)"
-                    } else {
-                        "[Pending Reconcile] Manual fill entry" + (orderRef?.let { " (ref #$it)" }.orEmpty())
-                    },
-                    source = "manual",
-                    institutionCode = instCode,
-                    externalAccountRef = extRef,
-                    brokerOrderId = verifiedExecId,
-                    brokerChannelKind = "manual_fill",
-                    externalIdAuthoritative = false,
-                ),
-            ),
-        )
-        commitRes.committed.isNotEmpty()
-    }
+    ): Boolean = throw BrokerApiException(
+        "MANUAL_BROKER_FILL_DISABLED",
+        "Sync broker executions or record the transaction in Ledger",
+    )
 
+    @Suppress("UNUSED_PARAMETER")
     fun recordManualFillToLedger(
         receipt: BrokerOrderReceipt,
         manualQtyDecimal: String,
@@ -1515,31 +1448,7 @@ class BrokerConnectViewModel(
         fillDateIso: String = LocalDate.now().toString(),
         expectedSessionVersion: Long? = null,
     ) {
-        viewModelScope.launch {
-            if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
-            _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            try {
-                val inserted = recordManualFillToLedgerSync(
-                    receipt = receipt,
-                    manualQtyDecimal = manualQtyDecimal,
-                    manualFillPriceDecimal = manualFillPriceDecimal,
-                    fillDateIso = fillDateIso,
-                    expectedSessionVersion = expectedSessionVersion,
-                )
-                _uiState.update {
-                    it.copy(
-                        importedCount = if (inserted) 1 else 0,
-                        statusCode = if (inserted) "ORDER_BOOKED_TO_LEDGER" else "ORDER_ALREADY_BOOKED",
-                    )
-                }
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (err: Throwable) {
-                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
-            } finally {
-                _uiState.update { it.copy(isBusy = false) }
-            }
-        }
+        _uiState.update { it.copy(statusCode = "MANUAL_BROKER_FILL_DISABLED") }
     }
 
     fun recordVerifiedFilledOrderToLedger(receipt: BrokerOrderReceipt) {
@@ -1547,13 +1456,7 @@ class BrokerConnectViewModel(
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
             try {
-                val inserted = recordExecutedOrderToLedgerSync(receipt)
-                _uiState.update {
-                    it.copy(
-                        importedCount = if (inserted) 1 else 0,
-                        statusCode = if (inserted) "ORDER_BOOKED_TO_LEDGER" else "ORDER_ALREADY_BOOKED",
-                    )
-                }
+                recordExecutedOrderToLedgerSync(receipt)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
@@ -1663,23 +1566,32 @@ class BrokerConnectViewModel(
         }
     }
 
-    /**
-     * Internal suspend Schwab refresh helper (P1 #6/#10/#12/#17 + Part B scope gating):
-     * - Runs cleanly from post-OAuth, post-submit, post-cancel, post-replace, or manual refresh!
-     * - Honors [SchwabReadableScopes] toggles (disabled scopes make ZERO HTTP calls).
-     * - Enriches `lastOrderReceipt` via `fetchOrderExecutionFill` when order is FILLED!
-     */
     internal fun enrichReceiptWithSchwabExecutionReport(
         curReceipt: BrokerOrderReceipt,
         report: io.github.suirinx.gildstep.broker.AndroidSchwabClient.SchwabOrderExecutionReport,
     ): BrokerOrderReceipt {
-        if (report.legs.isEmpty() && !report.hasInvalidLeg) return curReceipt
+        val orderedQty = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(curReceipt.quantityDecimal)
+        val reportedQtys = listOfNotNull(
+            report.topLevelOrderedQuantityDecimal,
+            report.legOrderedQuantityDecimal,
+            report.orderedQuantityDecimal,
+        )
+        val orderedQtyDisagrees = report.hasOrderedQuantityConflict || orderedQty == null || orderedQty.signum() <= 0 ||
+            reportedQtys.any {
+                io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(it)?.compareTo(orderedQty) != 0
+            }
+        if (!report.brokerReportedFilled && !orderedQtyDisagrees && report.legs.isEmpty() &&
+            !report.hasInvalidLeg && !report.hasDuplicateOrMissingActivityId
+        ) return curReceipt
         var totalQty = java.math.BigDecimal.ZERO
         var weightedNotional = java.math.BigDecimal.ZERO
         for (l in report.legs) {
             val q = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.filledQuantityDecimal)
             val p = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.avgFillPriceDecimal)
-            if (q == null || q.signum() <= 0 || p == null || p.signum() <= 0) {
+            if (q == null || q.signum() <= 0 || p == null || p.signum() <= 0 ||
+                l.orderId != curReceipt.orderId || l.accountId != curReceipt.accountId ||
+                !l.symbol.equals(curReceipt.symbol, ignoreCase = true) || !l.side.equals(curReceipt.side.name, ignoreCase = true)
+            ) {
                 return curReceipt.copy(
                     status = "RECONCILE_REQUIRED",
                     executionId = "schwab-agg:${curReceipt.orderId}",
@@ -1695,18 +1607,8 @@ class BrokerConnectViewModel(
         } else {
             java.math.BigDecimal.ZERO
         }
-        // P1 #3: Require exact agreement across ALL explicitly supplied ordered quantities
-        // (top-level order.quantity, orderLegCollection leg quantity sum, AND submitted receipt.quantityDecimal)!
-        val explicitOrderedQtys = listOfNotNull(
-            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(report.topLevelOrderedQuantityDecimal),
-            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(report.legOrderedQuantityDecimal),
-            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(report.orderedQuantityDecimal),
-            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(curReceipt.quantityDecimal),
-        )
-        val orderedQtyDisagrees = report.hasOrderedQuantityConflict ||
-            (explicitOrderedQtys.size >= 2 && explicitOrderedQtys.any { it.compareTo(explicitOrderedQtys.first()) != 0 })
-        val orderedQty = explicitOrderedQtys.firstOrNull()
-        if (orderedQtyDisagrees || report.hasInvalidLeg || report.hasDuplicateOrMissingActivityId || !report.isFullyAuthoritative) {
+        // A FILLED report must account for the entire submitted quantity, even when activities are absent.
+        if (orderedQtyDisagrees || !report.isFullyAuthoritative || totalQty.compareTo(orderedQty) != 0) {
             return curReceipt.copy(
                 status = "RECONCILE_REQUIRED",
                 executionId = "schwab-agg:${curReceipt.orderId}",
@@ -1714,30 +1616,6 @@ class BrokerConnectViewModel(
                 avgFillPriceDecimal = avgPx.takeIf { it.signum() > 0 }?.stripTrailingZeros()?.toPlainString(),
                 feeMinor = report.legs.sumOf { it.feeMinor },
                 fillDateIso = report.legs.lastOrNull()?.fillDateIso ?: curReceipt.fillDateIso,
-                verifiedExecutions = emptyList(),
-                requiresReconciliation = true,
-            )
-        }
-        if (orderedQty == null || totalQty.compareTo(orderedQty) < 0) {
-            return curReceipt.copy(
-                status = "PARTIALLY_FILLED",
-                executionId = null,
-                filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
-                avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
-                feeMinor = report.legs.sumOf { it.feeMinor },
-                fillDateIso = report.legs.last().fillDateIso,
-                verifiedExecutions = emptyList(),
-                requiresReconciliation = false,
-            )
-        }
-        if (totalQty.compareTo(orderedQty) > 0) {
-            return curReceipt.copy(
-                status = "RECONCILE_REQUIRED",
-                executionId = "schwab-agg:${curReceipt.orderId}",
-                filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
-                avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
-                feeMinor = report.legs.sumOf { it.feeMinor },
-                fillDateIso = report.legs.last().fillDateIso,
                 verifiedExecutions = emptyList(),
                 requiresReconciliation = true,
             )
@@ -2360,18 +2238,9 @@ class BrokerConnectViewModel(
                     )
                 }
             }
-        } else {
-            return@withContext 0
         }
-
-        if (batchItems.isEmpty()) return@withContext 0
         val res = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(batchItems)
-        _uiState.update {
-            it.copy(
-                skippedReversedCount = res.skippedReversedCount,
-                skippedOverlapReconcileCount = res.skippedOverlapReconcileCount,
-            )
-        }
+        publishBrokerBatchResult(res, verifiedFill = false)
         res.committed.size
     }
 
@@ -2401,20 +2270,7 @@ class BrokerConnectViewModel(
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
             try {
-                val imported = importBrokerSnapshotToLedgerSync(provider, allowPositionSnapshot)
-                _uiState.update { cur ->
-                    val hasUnresolvedOverlap = cur.skippedOverlapReconcileCount > 0
-                    cur.copy(
-                        importedCount = imported,
-                        snapshotImportPreview = emptyList(),
-                        statusCode = when {
-                            imported > 0 && hasUnresolvedOverlap -> "IMPORT_OK_WITH_OVERLAP_RECONCILE"
-                            imported > 0 -> "IMPORT_OK"
-                            hasUnresolvedOverlap -> "IMPORT_OVERLAP_RECONCILE_REQUIRED"
-                            else -> "IMPORT_NO_NEW_ITEMS"
-                        },
-                    )
-                }
+                importBrokerSnapshotToLedgerSync(provider, allowPositionSnapshot)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {

@@ -733,6 +733,15 @@ export class BrokerTradeApprovalGate {
     }
   }
 
+  public revokeUnverifiedAccounts(provider: BrokerLiveProviderId, verified: ReadonlySet<string>): void {
+    for (const [id, { record, digestPayload }] of this.pending) {
+      if (record.mode !== 'real' || digestPayload.provider !== provider) continue
+      if (verified.has(digestPayload.accountId)) continue
+      this.pending.delete(id)
+      this.rememberConsumed(id)
+    }
+  }
+
   public revokeAll(): number {
     const count = this.pending.size
     for (const id of this.pending.keys()) {
@@ -1060,6 +1069,29 @@ export class BrokerLiveHubService {
   public abortAllInFlight(): void {
     this.ibkrClient.abortAllInFlight()
     this.schwabClient.abortAllInFlight()
+  }
+
+  private publishVerifiedAccounts(provider: BrokerLiveProviderId, verified: Set<string>): void {
+    this.verifiedTradableAccountsByProvider.set(provider, verified)
+    this.approvalGate.revokeUnverifiedAccounts(provider, verified)
+    if (provider !== 'ibkr') return
+    let changed = false
+    for (const [key, entry] of this.pendingIbkrReplies) {
+      if (verified.has(entry.frozenCanonicalOrder.accountId)) continue
+      this.pendingIbkrReplies.delete(key)
+      this.rememberConsumedIbkrReply(key)
+      changed = true
+    }
+    if (changed) this.emitPendingIbkrRepliesUpdated()
+  }
+
+  private assertAccountStillVerified(intent: BrokerOrderIntentInput): void {
+    if (!this.verifiedTradableAccountsByProvider.get(intent.provider)?.has(intent.accountId)) {
+      throw new BrokerLiveError(
+        'APPROVAL_EXPIRED',
+        'Account is no longer verified for live trading. Refresh accounts and request a new preview.'
+      )
+    }
   }
 
   public revokeAllPendingApprovals(reason = 'session_changed'): void {
@@ -2469,7 +2501,7 @@ export class BrokerLiveHubService {
             // Publish authoritative verified tradable accounts IMMEDIATELY after account discovery,
             // strictly independent of optional positions/orders fetches and NEVER promoting a saved
             // defaultAccountId into verified membership when `/accounts` returns empty!
-            this.verifiedTradableAccountsByProvider.set('ibkr', new Set(verifiedIbkrIds))
+            this.publishVerifiedAccounts('ibkr', new Set(verifiedIbkrIds))
             ibkrAccountDiscoverySucceeded = true
             const resolvedIds =
               verifiedIbkrIds.length > 0
@@ -2529,7 +2561,7 @@ export class BrokerLiveHubService {
             if (isIbkrStale()) return
             // If authoritative account discovery itself failed, invalidate any previously cached verified accounts!
             if (!ibkrAccountDiscoverySucceeded) {
-              this.verifiedTradableAccountsByProvider.delete('ibkr')
+              this.publishVerifiedAccounts('ibkr', new Set())
             }
             const msg = err instanceof Error ? err.message : String(err)
             warnings.push(`IBKR Client Portal Gateway: ${msg}`)
@@ -2568,10 +2600,7 @@ export class BrokerLiveHubService {
               if (isSchwabStale()) return
               // Publish verified Schwab hashes IMMEDIATELY after authoritative account discovery,
               // independent of optional orders fetch!
-              this.verifiedTradableAccountsByProvider.set(
-                'schwab',
-                new Set(res.resolvedAccountHashes)
-              )
+              this.publishVerifiedAccounts('schwab', new Set(res.resolvedAccountHashes))
               schwabAccountDiscoverySucceeded = true
               const localOrders: BrokerLiveWorkingOrder[] = []
               if (schwabScopes.orders) {
@@ -2618,7 +2647,7 @@ export class BrokerLiveHubService {
           } catch (err) {
             if (isSchwabStale()) return
             if (!schwabAccountDiscoverySucceeded) {
-              this.verifiedTradableAccountsByProvider.delete('schwab')
+              this.publishVerifiedAccounts('schwab', new Set())
             }
             const msg = err instanceof Error ? err.message : String(err)
             warnings.push(`Charles Schwab API: ${msg}`)
@@ -3099,7 +3128,7 @@ export class BrokerLiveHubService {
           const acctIds = await this.ibkrClient.listAccounts()
           assertAccountLookupSessionUnchanged()
           verifiedSet = new Set(acctIds.map((id) => id.trim()).filter(Boolean))
-          this.verifiedTradableAccountsByProvider.set('ibkr', verifiedSet)
+          this.publishVerifiedAccounts('ibkr', verifiedSet)
         } else {
           const baseCurrency = this.getBaseCurrency()
           const fxRates = this.buildEffectiveFxRatesToBase(baseCurrency, 'real')
@@ -3114,7 +3143,7 @@ export class BrokerLiveHubService {
               .filter((a) => a.tradable === true && typeof a.accountHash === 'string' && a.accountHash.length > 0)
               .map((a) => a.accountHash!)
           )
-          this.verifiedTradableAccountsByProvider.set('schwab', verifiedSet)
+          this.publishVerifiedAccounts('schwab', verifiedSet)
         }
       } catch (err) {
         if (err instanceof BrokerLiveError) {
@@ -3789,6 +3818,7 @@ export class BrokerLiveHubService {
       currency: preview.resolvedCurrency ?? preview.currency ?? intent.currency ?? 'USD'
     }
 
+    if (mode === 'real') this.assertAccountStillVerified(canonicalIntent)
     const pendingRecord = this.approvalGate.createPendingApproval({
       intent: canonicalIntent,
       preview,
@@ -4016,6 +4046,7 @@ export class BrokerLiveHubService {
         replyMessage?: string | null
         replyMessages?: string[]
       }
+      this.assertAccountStillVerified(dispatchIntent)
       if (dispatchIntent.provider === 'ibkr') {
         this.assertIbkrTransportMatches(dispatchedEndpoint)
         if (dispatchIntent.action === 'CANCEL') {
@@ -4055,6 +4086,7 @@ export class BrokerLiveHubService {
       const sessionChangedInFlight =
         this.connectionSessionVersion !== dispatchedSessionVersion ||
         this.getNormalizedEndpoint(dispatchIntent.provider) !== dispatchedEndpoint ||
+        !this.verifiedTradableAccountsByProvider.get(dispatchIntent.provider)?.has(dispatchIntent.accountId) ||
         this.getReadOnlyLock()
       if (sessionChangedInFlight) {
         this.appendAudit({
@@ -4428,6 +4460,7 @@ export class BrokerLiveHubService {
 
     try {
       this.assertIbkrTransportMatches(frozenEndpoint)
+      this.assertAccountStillVerified(frozen)
       const receipt = await this.ibkrClient.confirmOrderReply(entry.challenge.replyId)
 
       // Re-verify sessionVersion, normalizedEndpoint, AND readOnlyLock after async HTTP returns!
@@ -4435,6 +4468,7 @@ export class BrokerLiveHubService {
       const sessionChangedInFlight =
         this.connectionSessionVersion !== frozenSessionVersion ||
         this.getNormalizedEndpoint('ibkr') !== frozenEndpoint ||
+        !this.verifiedTradableAccountsByProvider.get('ibkr')?.has(frozen.accountId) ||
         this.getReadOnlyLock()
       if (sessionChangedInFlight) {
         this.appendAudit({

@@ -1479,31 +1479,6 @@ export class IbkrClientPortalClient {
       'ISLAND'
     ])
     const verifiedMatches: IbkrResolvedContract[] = []
-    const seenConids = new Set<string>()
-
-    const extractExplicitPrimaryExchange = (rec: Record<string, unknown>): string | null => {
-      const candidates = [
-        rec.listingExchange,
-        rec.listing_exchange,
-        rec.primaryExchange,
-        rec.primary_exchange
-      ]
-      for (const raw of candidates) {
-        if (typeof raw === 'string') {
-          const trimmed = raw.trim().toUpperCase()
-          if (trimmed.length > 0) return trimmed
-        }
-      }
-      return null
-    }
-
-    const extractGenericExchange = (rec: Record<string, unknown>): string | null => {
-      if (typeof rec.exchange === 'string') {
-        const trimmed = rec.exchange.trim().toUpperCase()
-        if (trimmed.length > 0) return trimmed
-      }
-      return null
-    }
 
     const collectDistinctNonBlankUpper = (...values: unknown[]): string[] => {
       const seen = new Set<string>()
@@ -1516,6 +1491,38 @@ export class IbkrClientPortalClient {
       return Array.from(seen)
     }
 
+    // Every non-blank alias is evidence, even on a fully populated search hit.
+    // A contradictory field cannot be repaired by a subsequent detail request.
+    const readContractMetadata = (rec: Record<string, unknown>) => {
+      const symbols = collectDistinctNonBlankUpper(rec.symbol, rec.ticker, rec.local_symbol, rec.localSymbol)
+      const types = collectDistinctNonBlankUpper(
+        rec.instrument_type, rec.instrumentType, rec.secType, rec.sec_type, rec.asset_class, rec.assetClass
+      )
+      const exchanges = collectDistinctNonBlankUpper(
+        rec.listingExchange, rec.listing_exchange, rec.primaryExchange, rec.primary_exchange
+      )
+      const currencies = collectDistinctNonBlankUpper(
+        rec.currency, rec.currency_code, rec.currencyCode, rec.ccy
+      )
+      const primary = exchanges.filter((exchange) => exchange !== 'SMART')
+      const generic = collectDistinctNonBlankUpper(rec.exchange)[0]
+      if (
+        symbols.some((symbol) => symbol !== clean) ||
+        types.some((type) => type !== targetSecType) ||
+        exchanges.length > 1 ||
+        primary.some((exchange) => !US_PRIMARY_EXCHANGES.has(exchange)) ||
+        (!primary.length && generic && generic !== 'SMART' && !US_PRIMARY_EXCHANGES.has(generic)) ||
+        currencies.length > 1 ||
+        (currencies.length && normalizeBrokerCurrency(currencies[0]) !== 'USD')
+      ) return null
+      return {
+        symbol: symbols[0],
+        secType: types[0],
+        primaryExchange: primary[0] ?? null,
+        currency: currencies.length ? normalizeBrokerCurrency(currencies[0]) : null
+      }
+    }
+
     const firstNonBlankConid = (...values: unknown[]): string => {
       for (const raw of values) {
         if (raw === undefined || raw === null) continue
@@ -1525,11 +1532,12 @@ export class IbkrClientPortalClient {
       return ''
     }
 
-    const findMatchingContractDetailByConid = (
+    const matchingContractDetails = (
       payload: unknown,
       expectedConid: string
-    ): Record<string, unknown> | null => {
+    ): Record<string, unknown>[] => {
       const candidates = Array.isArray(payload) ? payload : payload ? [payload] : []
+      const matches: Record<string, unknown>[] = []
       for (const rawEntry of candidates) {
         const rec = asRecord(rawEntry)
         if (!rec) continue
@@ -1538,230 +1546,80 @@ export class IbkrClientPortalClient {
         // Match strictly by conid FIRST so conflicting symbol/secType/exchange/currency on the
         // same conid are IMMEDIATELY caught and rejected (never treated as missing!)
         if (!recConid || recConid !== expectedConid) continue
-        return rec
+        matches.push(rec)
       }
-      return null
+      return matches
     }
 
+    const candidates = new Map<string, NonNullable<ReturnType<typeof readContractMetadata>>>()
+    const rejected = new Set<string>()
     for (const item of res.data) {
       const rec = asRecord(item)
-      if (!rec || rec.conid === undefined || rec.conid === null) continue
-      const conid = String(rec.conid).trim()
-      if (!/^[1-9]\d*$/.test(conid) || seenConids.has(conid)) continue
+      if (!rec) continue
+      const conid = firstNonBlankConid(rec.conid, rec.con_id, rec.conId)
+      if (!/^[1-9]\d*$/.test(conid)) continue
 
-      const rowSymbol = String(rec.symbol ?? rec.ticker ?? '').trim().toUpperCase()
-      if (rowSymbol !== clean) continue
-
-      const directSecType = String(rec.secType ?? rec.assetClass ?? '').trim().toUpperCase()
+      const search = readContractMetadata(rec)
+      const previous = candidates.get(conid)
+      if (!search || (previous?.primaryExchange && search.primaryExchange && previous.primaryExchange !== search.primaryExchange)) {
+        rejected.add(conid)
+        continue
+      }
+      if (search.symbol !== clean) continue
       const sections = Array.isArray(rec.sections) ? rec.sections : []
-      const sectionSecTypes = sections
-        .map((s) => String(asRecord(s)?.secType ?? '').trim().toUpperCase())
-        .filter(Boolean)
-      const secTypeMatches =
-        directSecType === targetSecType || sectionSecTypes.includes(targetSecType)
-      if (!secTypeMatches) continue
-
-      seenConids.add(conid)
-
-      // Only EXPLICIT primary-listing metadata (`listingExchange`/`primaryExchange`) qualifies!
-      // Generic `exchange` is NEVER accepted as proof of primary listing.
-      let primaryExchange = extractExplicitPrimaryExchange(rec)
-      const genericSearchExchange = extractGenericExchange(rec)
-      const currencyRaw = typeof rec.currency === 'string' ? rec.currency.trim().toUpperCase() : ''
-      let currency = currencyRaw ? normalizeBrokerCurrency(currencyRaw) : null
-
-      // Immediately reject candidates explicitly belonging to a non-US exchange or non-USD currency
-      if (primaryExchange && primaryExchange !== 'SMART' && !US_PRIMARY_EXCHANGES.has(primaryExchange)) {
+      const matchingSections = sections.map(asRecord).filter(
+        (section) => String(section?.secType ?? '').trim().toUpperCase() === targetSecType
+      )
+      if (matchingSections.some((section) => section && !readContractMetadata(section))) {
+        rejected.add(conid)
         continue
       }
-      if (
-        !primaryExchange &&
-        genericSearchExchange &&
-        genericSearchExchange !== 'SMART' &&
-        !US_PRIMARY_EXCHANGES.has(genericSearchExchange)
-      ) {
-        continue
-      }
-      if (currency && currency !== 'USD') {
-        continue
-      }
+      if (!search.secType && !matchingSections.length) continue
+      candidates.set(conid, {
+        ...search,
+        primaryExchange: search.primaryExchange ?? previous?.primaryExchange ?? null,
+        currency: search.currency ?? previous?.currency ?? null
+      })
+    }
 
-      // If explicit primary listing exchange or currency was omitted (or only SMART), confirm via
-      // /iserver/contract/{conid}/info first, and if still missing explicit primary listing or currency,
-      // also consult /iserver/secdef/info?conid=...&sectype=STK.
-      // NEVER accept generic `exchange` as proof of primary listing, and reject search/detail conflicts!
-      let verifiedSecType = directSecType || (sectionSecTypes.includes(targetSecType) ? targetSecType : '')
-      let hasExplicitDetailSecType = false
-      let hasExplicitDetailPrimaryExchange = false
-      let hasExplicitDetailCurrency = false
-      const searchPrimaryExchange = primaryExchange
-      const searchCurrency = currency
-      let detailRejectedByConflict = false
-
-      const applyDetailRecord = (infoRec: Record<string, unknown>, isSecondary: boolean): void => {
-        // Validate ALL supplied non-blank symbol aliases on matching conid FIRST (immediately reject conflicts!)
-        const infoSymbols = collectDistinctNonBlankUpper(
-          infoRec.symbol,
-          infoRec.ticker,
-          infoRec.local_symbol,
-          infoRec.localSymbol
-        )
-        if (infoSymbols.some((s) => s !== clean)) {
-          detailRejectedByConflict = true
-          return
+    for (const [conid, search] of candidates) {
+      if (rejected.has(conid)) continue
+      let { primaryExchange, currency } = search
+      const applyDetailRecord = (record: Record<string, unknown>): boolean => {
+        const detail = readContractMetadata(record)
+        if (!detail) return false
+        if (primaryExchange && detail.primaryExchange && primaryExchange !== detail.primaryExchange) {
+          return false
         }
-
-        // Validate ALL supplied non-blank security-type aliases — if `instrument_type: "STK"` AND
-        // `secType: "OPT"` both appear (or ANY alias != targetSecType), IMMEDIATELY reject!
-        const infoSecTypes = collectDistinctNonBlankUpper(
-          infoRec.instrument_type,
-          infoRec.secType,
-          infoRec.sec_type,
-          infoRec.asset_class,
-          infoRec.assetClass
-        )
-        if (infoSecTypes.length > 0) {
-          if (infoSecTypes.length > 1 || infoSecTypes[0] !== targetSecType) {
-            detailRejectedByConflict = true
-            return
-          }
-          const infoSecType = infoSecTypes[0]
-          // Secondary detail MUST NOT overwrite an explicit primary value
-          if (isSecondary && hasExplicitDetailSecType && infoSecType !== verifiedSecType) {
-            detailRejectedByConflict = true
-            return
-          }
-          if (!isSecondary) {
-            hasExplicitDetailSecType = true
-            verifiedSecType = infoSecType
-          } else if (!hasExplicitDetailSecType) {
-            verifiedSecType = infoSecType
-          }
-        }
-
-        // Validate ALL supplied non-blank primary-listing exchange aliases!
-        const infoPrimaryExchanges = collectDistinctNonBlankUpper(
-          infoRec.listingExchange,
-          infoRec.listing_exchange,
-          infoRec.primaryExchange,
-          infoRec.primary_exchange
-        )
-        const nonSmartPrimaryExchanges = infoPrimaryExchanges.filter((ex) => ex !== 'SMART')
-        if (
-          nonSmartPrimaryExchanges.length > 1 ||
-          nonSmartPrimaryExchanges.some((ex) => !US_PRIMARY_EXCHANGES.has(ex))
-        ) {
-          detailRejectedByConflict = true
-          return
-        }
-        const infoPrimaryExchange = nonSmartPrimaryExchanges[0] ?? infoPrimaryExchanges[0] ?? null
-        const infoGenericExchange = extractGenericExchange(infoRec)
-        if (infoPrimaryExchange) {
-          if (
-            searchPrimaryExchange &&
-            searchPrimaryExchange !== 'SMART' &&
-            infoPrimaryExchange !== searchPrimaryExchange
-          ) {
-            detailRejectedByConflict = true
-            return
-          }
-          if (
-            isSecondary &&
-            hasExplicitDetailPrimaryExchange &&
-            primaryExchange &&
-            primaryExchange !== 'SMART' &&
-            infoPrimaryExchange !== primaryExchange
-          ) {
-            detailRejectedByConflict = true
-            return
-          }
-          if (!isSecondary) {
-            if (infoPrimaryExchange !== 'SMART') {
-              hasExplicitDetailPrimaryExchange = true
-            }
-            primaryExchange = infoPrimaryExchange
-          } else if (!primaryExchange || primaryExchange === 'SMART') {
-            primaryExchange = infoPrimaryExchange
-          }
-        } else if (
-          infoGenericExchange &&
-          infoGenericExchange !== 'SMART' &&
-          !US_PRIMARY_EXCHANGES.has(infoGenericExchange)
-        ) {
-          detailRejectedByConflict = true
-          return
-        }
-
-        // Validate ALL supplied non-blank currency aliases!
-        const infoCurrencies = collectDistinctNonBlankUpper(
-          infoRec.currency,
-          infoRec.currency_code,
-          infoRec.ccy
-        )
-        if (infoCurrencies.length > 0) {
-          if (infoCurrencies.length > 1) {
-            detailRejectedByConflict = true
-            return
-          }
-          const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencies[0])
-          // Immediately reject any explicit non-USD currency (e.g. GBP) — secondary MUST NEVER override!
-          if (parsedDetailCurrency !== 'USD') {
-            detailRejectedByConflict = true
-            return
-          }
-          if (searchCurrency && parsedDetailCurrency !== searchCurrency) {
-            detailRejectedByConflict = true
-            return
-          }
-          if (isSecondary && hasExplicitDetailCurrency && currency && parsedDetailCurrency !== currency) {
-            detailRejectedByConflict = true
-            return
-          }
-          if (!isSecondary) {
-            hasExplicitDetailCurrency = true
-            currency = parsedDetailCurrency
-          } else if (!currency) {
-            currency = parsedDetailCurrency
-          }
-        }
+        primaryExchange ??= detail.primaryExchange
+        currency ??= detail.currency
+        return true
       }
 
-      if (!primaryExchange || primaryExchange === 'SMART' || !currency) {
-        let contractInfoRec: Record<string, unknown> | null = null
+      if (!primaryExchange || !currency) {
         try {
           const contractInfoRes = await this.requestJson<unknown>(
             `/v1/api/iserver/contract/${conid}/info`,
             { method: 'GET' }
           )
           assertSameGatewayGeneration()
-          if (contractInfoRes.ok) {
-            contractInfoRec = findMatchingContractDetailByConid(contractInfoRes.data, conid)
-          }
+          if (contractInfoRes.ok && !matchingContractDetails(contractInfoRes.data, conid).every(applyDetailRecord)) continue
         } catch (err) {
           if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
             throw err
           }
           // Fall through to secdef/info
         }
-        if (contractInfoRec) {
-          applyDetailRecord(contractInfoRec, false)
-        }
-        if (detailRejectedByConflict) continue
 
         // Only consult /secdef/info to fill genuinely missing/blank fields (NEVER to overwrite explicit primary conflicts!)
-        if (!primaryExchange || primaryExchange === 'SMART' || !currency) {
+        if (!primaryExchange || !currency) {
           try {
             const infoRes = await this.requestJson<unknown>('/v1/api/iserver/secdef/info', {
               method: 'GET',
               query: { conid, sectype: targetSecType }
             })
             assertSameGatewayGeneration()
-            if (infoRes.ok) {
-              const secdefInfoRec = findMatchingContractDetailByConid(infoRes.data, conid)
-              if (secdefInfoRec) {
-                applyDetailRecord(secdefInfoRec, true)
-              }
-            }
+            if (infoRes.ok && !matchingContractDetails(infoRes.data, conid).every(applyDetailRecord)) continue
           } catch (err) {
             if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
               throw err
@@ -1769,10 +1627,7 @@ export class IbkrClientPortalClient {
             // Fail closed below if contract metadata could not be verified
           }
         }
-        if (detailRejectedByConflict) continue
       }
-
-      if (verifiedSecType !== targetSecType) continue
       if (!primaryExchange || !US_PRIMARY_EXCHANGES.has(primaryExchange)) continue
       if (currency !== 'USD') continue
 

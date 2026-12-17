@@ -19,7 +19,11 @@ import {
   toSafeNumber
 } from '../../../shared/engine/money'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
-import { buildBrokerEconomicCompatibilityKey } from '../../../shared/engine/brokerSyncReconciler'
+import {
+  brokerAliasStorageKey,
+  buildBrokerEconomicCompatibilityKey
+} from '../../../shared/engine/brokerSyncReconciler'
+import { ensureBrokerIdAliasesTable } from '../broker/brokerAliasStorage'
 import { buildInstrumentCanonicalKey, normalizeInstrumentSymbol } from '../../../shared/engine/checkin'
 import { sortOperationsDeterministically } from '../../../shared/engine/ordering'
 import {
@@ -265,6 +269,25 @@ function getBrokerOrderKey(op: ImmutableLedgerOperation): string | null {
   const extAcc =
     typeof op.payload.externalAccountRef === 'string' ? op.payload.externalAccountRef.trim() : ''
   return `${inst}|${extAcc}|${brokerOrderId.trim()}`
+}
+
+function reversalTarget(op: ImmutableLedgerOperation): string {
+  return String(
+    op.payload.reversesEventId ?? op.payload.reversesEntityId ?? op.payload.targetEntityId ?? op.entityId
+  )
+}
+
+function applyEconomicEdit(
+  base: Record<string, unknown>,
+  edit: Record<string, unknown>
+): Record<string, unknown> {
+  const payload = { ...base }
+  // These fields encode a single rate. An edit in any encoding replaces all inherited encodings.
+  const rateFields = ['txFxRate', 'fxRate', 'txFxRateMicros', 'fxRateMicros']
+  if (rateFields.some((key) => Object.hasOwn(edit, key))) {
+    for (const key of rateFields) delete payload[key]
+  }
+  return { ...payload, ...edit }
 }
 
 function extractNormalizedBrokerAliasesFromPayload(payload: Record<string, unknown>): string[] {
@@ -844,7 +867,7 @@ export function evaluateOperationLogState(
     const keys = new Set<string>()
     if (mergedAliases.size > 0) {
       for (const alias of mergedAliases) {
-        keys.add(`${effectiveInst}|${effectiveExtAcc}|${alias}`)
+        keys.add(`${effectiveInst}|${effectiveExtAcc}|${brokerAliasStorageKey(op.opType, alias)}`)
       }
       opRawAliases.set(op.operationId, {
         institutionCode: effectiveInst,
@@ -853,7 +876,7 @@ export function evaluateOperationLogState(
       })
     } else {
       const legacyKey = getBrokerOrderKey(op)
-      if (legacyKey) keys.add(legacyKey)
+      if (legacyKey) keys.add(brokerAliasStorageKey(op.opType, legacyKey))
     }
 
     if (keys.size > 0) {
@@ -892,12 +915,55 @@ export function evaluateOperationLogState(
     }
   }
 
+  // A reversal ends one lifetime of the complete alias component, including any concurrent
+  // copies of the target. Two peers reversing the same lifetime must advance it only once.
+  const brokerByEntity = new Map(brokerEconOps.map((op) => [op.entityId, op]))
+  const reversalsByRoot = new Map<string, { reversal: ImmutableLedgerOperation; targetId: string }[]>()
+  for (const reversal of orderedOps) {
+    if (reversal.opType !== 'REVERSAL' || quarantinedOpIds.has(reversal.operationId)) continue
+    const target = brokerByEntity.get(reversalTarget(reversal))
+    if (!target) continue
+    const root = ufFind(target.operationId)
+    const list = reversalsByRoot.get(root) ?? []
+    list.push({ reversal, targetId: target.operationId })
+    reversalsByRoot.set(root, list)
+  }
+
+  // Observation vectors are inserted in causal order, even for backdated replacements.
+  // Use the longest chain of observed reversals, never arrival order or a wall clock.
+  const lifetimeByOp = new Map<string, number>()
+  for (const opId of observed.keys()) {
+    if (!opBrokerKeys.has(opId)) continue
+    const reversals = reversalsByRoot.get(ufFind(opId))
+    if (!reversals) continue
+    let lifetime = 0
+    for (const { reversal, targetId } of reversals) {
+      const prior = lifetimeByOp.get(targetId)
+      if (prior !== undefined && causallyPrecedes(reversal, dedupMap.get(opId)!, observed)) {
+        lifetime = Math.max(lifetime, prior + 1)
+      }
+    }
+    lifetimeByOp.set(opId, lifetime)
+  }
+
   const components = new Map<string, ImmutableLedgerOperation[]>()
+  const aliasesByLifetimeEconomics = new Map<string, Set<string>>()
   for (const op of brokerEconOps) {
     const root = ufFind(op.operationId)
-    const list = components.get(root) ?? []
+    const lifetimeKey = `${root}#${lifetimeByOp.get(op.operationId) ?? 0}`
+    const list = components.get(lifetimeKey) ?? []
     list.push(op)
-    components.set(root, list)
+    components.set(lifetimeKey, list)
+    // Older signed replacements may only contain one of the original execution IDs.
+    // Retain the other compatible aliases without coalescing the economic postings.
+    const meta = opRawAliases.get(op.operationId)
+    if (meta && reversalsByRoot.has(root)) {
+      const key = `${root}#${canonicalEconomicFingerprint(op)}`
+      const aliases = aliasesByLifetimeEconomics.get(key) ?? new Set<string>()
+      for (const alias of meta.aliases) aliases.add(alias)
+      aliasesByLifetimeEconomics.set(key, aliases)
+      meta.aliases = aliases
+    }
   }
 
   for (const group of components.values()) {
@@ -1030,14 +1096,7 @@ export function evaluateOperationLogState(
       list.push(op)
       nonEconomicEditsByEntity.set(targetId, list)
     } else if (op.opType === 'REVERSAL') {
-      const targetId = resolveCanonicalEntityId(
-        String(
-          op.payload.reversesEventId ??
-            op.payload.reversesEntityId ??
-            op.payload.targetEntityId ??
-            op.entityId
-        )
-      )
+      const targetId = resolveCanonicalEntityId(reversalTarget(op))
       const list = reversalsByEntity.get(targetId) ?? []
       list.push(op)
       reversalsByEntity.set(targetId, list)
@@ -1245,7 +1304,7 @@ export function evaluateOperationLogState(
       const maximalEcon = findMaximalOps(activeEconEdits, observed)
       if (maximalEcon.length === 1) {
         const win = maximalEcon[0]
-        effectivePayload = { ...effectivePayload, ...win.payload }
+        effectivePayload = applyEconomicEdit(effectivePayload, win.payload)
         if (typeof win.payload.businessDate === 'string') {
           effectiveBusinessDate = win.payload.businessDate
         }
@@ -1282,7 +1341,7 @@ export function evaluateOperationLogState(
           for (const o of maximalEcon) {
             if (o.operationId !== chosen.operationId) supersededOpIds.add(o.operationId)
           }
-          effectivePayload = { ...effectivePayload, ...chosen.payload }
+          effectivePayload = applyEconomicEdit(effectivePayload, chosen.payload)
           if (typeof chosen.payload.businessDate === 'string') {
             effectiveBusinessDate = chosen.payload.businessDate
           }
@@ -2938,12 +2997,12 @@ export class MergeEngine implements IMergeEngine {
       const direct =
         this.engine.get<{ id: string; event_type: string; event_date: string }>(
           'SELECT id, event_type, event_date FROM ledger_events WHERE id = ?',
-          rawTargetEventId
+          canonicalTargetId
         ) ??
         (canonicalTargetId !== rawTargetEventId
           ? this.engine.get<{ id: string; event_type: string; event_date: string }>(
               'SELECT id, event_type, event_date FROM ledger_events WHERE id = ?',
-              canonicalTargetId
+              rawTargetEventId
             )
           : undefined)
       if (direct) return direct
@@ -2953,7 +3012,8 @@ export class MergeEngine implements IMergeEngine {
           ECONOMIC_OP_TYPES.has(candidate.opType) &&
           (candidate.entityId === rawTargetEventId || candidate.entityId === canonicalTargetId)
       )
-      if (!origOp) return undefined
+      // A bare identifier cannot identify an owner across namespaces or reversed lifetimes.
+      if (!origOp || evaluated.brokerAliasesByEntity.has(canonicalTargetId)) return undefined
       const inst =
         typeof origOp.payload.institutionCode === 'string'
           ? origOp.payload.institutionCode.trim()
@@ -2970,12 +3030,47 @@ export class MergeEngine implements IMergeEngine {
          WHERE institution_code = ?
            AND external_account_ref = ?
            AND external_tx_id = ?
-           AND event_type != 'REVERSAL'
+           AND event_type = ?
          LIMIT 1`,
         inst,
         extAcc,
-        extTx
+        extTx,
+        origOp.opType
       )
+    }
+
+    const allocateExternalTxId = (op: ImmutableLedgerOperation): string | null => {
+      const p = op.payload
+      const raw = p.brokerOrderId ?? p.externalTxId
+      const bare = typeof raw === 'string' ? raw.trim() : ''
+      if (!bare) return null
+      const { institutionCode, externalAccountRef } = p
+      if (typeof institutionCode !== 'string' || typeof externalAccountRef !== 'string') {
+        return bare
+      }
+      const ownerOf = (id: string) =>
+        this.engine.get<{ id: string }>(
+          `SELECT id FROM ledger_events WHERE institution_code = ?
+           AND external_account_ref = ? AND external_tx_id = ?`,
+          institutionCode, externalAccountRef, id
+        )
+      const owner = ownerOf(bare)
+      if (!owner) return bare
+      if (
+        resolveCanonicalEventId(owner.id) === op.entityId ||
+        evaluated.transactionsByEntity.get(owner.id)?.reversed
+      ) {
+        this.engine.run('UPDATE ledger_events SET external_tx_id = NULL WHERE id = ?', owner.id)
+        return bare
+      }
+      // The database index predates namespaced aliases. Preserve the signed identity in the
+      // alias table, qualifying only the storage key when two surviving facts share a bare ID.
+      const aliases = evaluated.brokerAliasesByEntity.get(op.entityId)?.aliases ?? []
+      const qualified = aliases.find((alias) => alias.endsWith(`:${bare}`)) ?? `${op.opType}:${bare}`
+      let candidate = qualified
+      let suffix = 0
+      while (ownerOf(candidate)) candidate = `${qualified}#${++suffix}`
+      return candidate
     }
 
     const resolveTxFxForMaterialization = (
@@ -3271,12 +3366,12 @@ export class MergeEngine implements IMergeEngine {
           if (accIdForCash) {
             const accForCash = ensureAccount(accIdForCash, { defaultCurrency: currency }, false)
             this.engine.run(
-              `INSERT OR IGNORE INTO cash_entries (
+              `INSERT INTO cash_entries (
                 id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
                 currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
                 settlement_status, entry_role
               ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-              `cash-sync-edit-${targetRow.id.slice(0, 16)}`,
+              `cash-sync-edit-${targetRow.id}`,
               targetRow.id,
               accForCash.id,
               accForCash.groupId,
@@ -3293,7 +3388,17 @@ export class MergeEngine implements IMergeEngine {
       }
     }
 
-    for (const op of orderedEffective) {
+    // Materialize all base rows first so even backdated reversals can target their canonical row.
+    const projectionOrder = orderedEffective.filter((op) => op.opType !== 'REVERSAL')
+      .concat(orderedEffective.filter((op) => op.opType === 'REVERSAL'))
+    // An offline reversal might already point to a local copy whose canonical row is about
+    // to be inserted. Its target is remapped when that copy is pruned below.
+    const reversedTargets = new Set(
+      this.engine.all<{ reverses_event_id: string }>(
+        "SELECT reverses_event_id FROM ledger_events WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL"
+      ).map((row) => resolveCanonicalEventId(row.reverses_event_id))
+    )
+    for (const op of projectionOrder) {
       if (op.opType === 'EDIT_NON_ECONOMIC') {
         const rawTargetId = String(op.payload.targetEntityId ?? op.entityId)
         const targetRow = resolveCanonicalLedgerEventRow(rawTargetId)
@@ -3351,21 +3456,13 @@ export class MergeEngine implements IMergeEngine {
       if (existingBySource) continue
 
       if (op.opType === 'REVERSAL') {
-        const rawTargetEventId = String(
-          op.payload.reversesEventId ??
-            op.payload.reversesEntityId ??
-            op.payload.targetEntityId ??
-            op.entityId
-        )
+        const rawTargetEventId = reversalTarget(op)
         const targetRow = resolveCanonicalLedgerEventRow(rawTargetEventId)
         if (!targetRow) continue
-        const alreadyRev = this.engine.get<{ id: string }>(
-          `SELECT id FROM ledger_events WHERE event_type = 'REVERSAL' AND reverses_event_id = ? LIMIT 1`,
-          targetRow.id
-        )
-        if (alreadyRev) continue
+        if (reversedTargets.has(targetRow.id)) continue
+        reversedTargets.add(targetRow.id)
 
-        const revEventId = `evt-sync-rev-${op.operationId.slice(0, 16)}`
+        const revEventId = `evt-sync-rev-${op.operationId}`
         const note =
           typeof op.payload.reason === 'string'
             ? op.payload.reason
@@ -3373,7 +3470,7 @@ export class MergeEngine implements IMergeEngine {
               ? op.payload.note
               : null
         this.engine.run(
-          `INSERT OR IGNORE INTO ledger_events (
+          `INSERT INTO ledger_events (
             id, event_type, event_date, seq_in_day, reverses_event_id, transfer_pair_id,
             batch_id, source_operation_id, operation_hash, op_priority_rank,
             source, content_fingerprint, note, created_at
@@ -3410,13 +3507,13 @@ export class MergeEngine implements IMergeEngine {
         for (let i = 0; i < origPos.length; i += 1) {
           const p = origPos[i]
           this.engine.run(
-            `INSERT OR IGNORE INTO position_entries (
+            `INSERT INTO position_entries (
               id, event_id, asset_id, account_id, group_id_snapshot,
               include_in_investment_snapshot, quantity_delta_scaled, unit_price_scaled,
               gross_amount_minor, fee_minor, tax_minor, currency, tx_fx_rate_micros,
               base_amount_minor, cost_basis_override_minor, split_ratio_micros, pending_status
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-            `pos-sync-rev-${op.operationId.slice(0, 12)}-${i}`,
+            `pos-sync-rev-${op.operationId}-${i}`,
             revEventId,
             p.asset_id,
             p.account_id,
@@ -3449,12 +3546,12 @@ export class MergeEngine implements IMergeEngine {
         for (let i = 0; i < origCash.length; i += 1) {
           const c = origCash[i]
           this.engine.run(
-            `INSERT OR IGNORE INTO cash_entries (
+            `INSERT INTO cash_entries (
               id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
               currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
               settlement_status, entry_role
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reversal')`,
-            `cash-sync-rev-${op.operationId.slice(0, 12)}-${i}`,
+            `cash-sync-rev-${op.operationId}-${i}`,
             revEventId,
             c.account_id,
             c.group_id_snapshot,
@@ -3507,7 +3604,7 @@ export class MergeEngine implements IMergeEngine {
       const eventId =
         !existingById && op.entityId.trim().length > 0
           ? op.entityId
-          : `evt-sync-${op.operationId.slice(0, 16)}`
+          : `evt-sync-${op.operationId}`
       const qtyBig = parseQtyScaled(p)
       const absQtyScaled = toSafeNumber(qtyBig < 0n ? -qtyBig : qtyBig, 'sync.qty')
       const unitPriceScaled = toSafeNumber(parseUnitPriceScaled(p), 'sync.unitPrice')
@@ -3549,8 +3646,8 @@ export class MergeEngine implements IMergeEngine {
                 : op.batchId)
           : op.batchId
 
-      const evInsertRes = this.engine.run(
-        `INSERT OR IGNORE INTO ledger_events (
+      this.engine.run(
+        `INSERT INTO ledger_events (
           id, event_type, event_date, seq_in_day, reverses_event_id, transfer_pair_id,
           batch_id, source_operation_id, operation_hash, op_priority_rank,
           source, institution_code, external_account_ref, external_tx_id,
@@ -3566,18 +3663,11 @@ export class MergeEngine implements IMergeEngine {
         op.operationHash,
         typeof p.institutionCode === 'string' ? p.institutionCode : null,
         typeof p.externalAccountRef === 'string' ? p.externalAccountRef : null,
-        typeof p.brokerOrderId === 'string'
-          ? p.brokerOrderId
-          : typeof p.externalTxId === 'string'
-            ? p.externalTxId
-            : null,
+        allocateExternalTxId(op),
         op.operationHash.slice(0, 16),
         note,
         op.recordedAtUtc || nowIso
       )
-      if (Number(evInsertRes.changes) === 0) {
-        continue
-      }
 
       // Position entry materialization
       if (POSITION_OPS.has(op.opType)) {
@@ -3622,13 +3712,13 @@ export class MergeEngine implements IMergeEngine {
           }
 
           this.engine.run(
-            `INSERT OR IGNORE INTO position_entries (
+            `INSERT INTO position_entries (
               id, event_id, asset_id, account_id, group_id_snapshot,
               include_in_investment_snapshot, quantity_delta_scaled, unit_price_scaled,
               gross_amount_minor, fee_minor, tax_minor, currency, tx_fx_rate_micros,
               base_amount_minor, cost_basis_override_minor, split_ratio_micros, pending_status
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-            `pos-sync-${op.operationId.slice(0, 16)}`,
+            `pos-sync-${op.operationId}`,
             eventId,
             resolvedInst.assetId,
             account.id,
@@ -3709,12 +3799,12 @@ export class MergeEngine implements IMergeEngine {
               ? convertMinorCurrency(cashDeltaMinor, currency, baseCurrency, txFxRateMicros)
               : 0
         this.engine.run(
-          `INSERT OR IGNORE INTO cash_entries (
+          `INSERT INTO cash_entries (
             id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
             currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
             settlement_status, entry_role
           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          `cash-sync-${op.operationId.slice(0, 16)}`,
+          `cash-sync-${op.operationId}`,
           eventId,
           account.id,
           account.groupId,
@@ -3773,6 +3863,22 @@ export class MergeEngine implements IMergeEngine {
       }
     }
 
+    // Resolve the link after both rows exist, including when an adjustment arrived first or
+    // the dividend was subsequently coalesced with another peer's copy.
+    for (const op of orderedEffective) {
+      if (op.opType !== 'DIVIDEND_TAX_ADJUSTMENT') continue
+      const related = op.payload.relatedEventId ?? op.payload.originalDividendEventId
+      if (typeof related !== 'string' || !related.trim()) continue
+      const dividendId = resolveCanonicalEventId(related.trim())
+      const result = this.engine.run(
+        `UPDATE ledger_events SET related_event_id = ?
+         WHERE id = ? AND event_type = 'DIVIDEND_TAX_ADJUSTMENT' AND related_event_id IS NOT ?
+           AND EXISTS (SELECT 1 FROM ledger_events WHERE id = ? AND event_type = 'DIVIDEND')`,
+        dividendId, op.entityId, dividendId, dividendId
+      )
+      if (Number(result.changes) > 0) materializedAny = true
+    }
+
     // Pass 4b: Prune local superseded duplicate broker rows so concurrent offline imports on two
     // paired devices converge to ONE single canonical row in SQLite (10 shares, NOT 20!).
     for (const [loserEntityId, rawWinnerId] of evaluated.duplicateEventIdToCanonical.entries()) {
@@ -3789,6 +3895,11 @@ export class MergeEngine implements IMergeEngine {
       if (loserExists && winnerExists) {
         this.engine.run(
           'UPDATE ledger_events SET reverses_event_id = ? WHERE reverses_event_id = ?',
+          canonicalWinnerId,
+          loserEntityId
+        )
+        this.engine.run(
+          'UPDATE ledger_events SET related_event_id = ? WHERE related_event_id = ?',
           canonicalWinnerId,
           loserEntityId
         )
@@ -3815,16 +3926,7 @@ export class MergeEngine implements IMergeEngine {
     // Pass 4c: Rebuild local `broker_sync_id_aliases` from signed sync operations so receiving
     // Desktop devices immediately know ALL namespaced aliases (`exec:`, `trade:`, `tx:`, `act:`).
     if (evaluated.brokerAliasesByEntity.size > 0) {
-      this.engine.run(
-        `CREATE TABLE IF NOT EXISTS broker_sync_id_aliases (
-           institution_code TEXT NOT NULL,
-           external_account_ref TEXT NOT NULL,
-           alias_key TEXT NOT NULL,
-           event_id TEXT NOT NULL,
-           econ_key TEXT NOT NULL,
-           PRIMARY KEY (institution_code, external_account_ref, alias_key)
-         )`
-      )
+      ensureBrokerIdAliasesTable(this.engine)
       for (const [rawEntityId, aliasMeta] of evaluated.brokerAliasesByEntity.entries()) {
         const canonicalId = resolveCanonicalEventId(rawEntityId)
         const txState =
@@ -3874,7 +3976,7 @@ export class MergeEngine implements IMergeEngine {
                econ_key = excluded.econ_key`,
             aliasMeta.institutionCode,
             aliasMeta.externalAccountRef,
-            aliasKey,
+            brokerAliasStorageKey(txState.opType, aliasKey),
             targetRow.id,
             econKey
           )

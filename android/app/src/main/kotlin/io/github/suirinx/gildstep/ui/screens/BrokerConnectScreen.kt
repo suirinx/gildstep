@@ -77,7 +77,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.broker.BrokerAccountSnapshot
 import io.github.suirinx.gildstep.broker.BrokerExtendedQuote
-import io.github.suirinx.gildstep.broker.BrokerOrderReceipt
 import io.github.suirinx.gildstep.broker.BrokerOrderSide
 import io.github.suirinx.gildstep.broker.BrokerOrderTif
 import io.github.suirinx.gildstep.broker.BrokerOrderType
@@ -184,9 +183,6 @@ fun BrokerConnectScreen(
     var showUnlockConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var showSubmitConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var pendingCancelOrder by remember { mutableStateOf<PendingCancelDialogState?>(null) }
-    var bookingReceipt by remember { mutableStateOf<BrokerOrderReceipt?>(null) }
-    var bookingQtyText by rememberSaveable { mutableStateOf("") }
-    var bookingFillPriceText by rememberSaveable { mutableStateOf("") }
 
     // P0 #2: Immediately dismiss stale cancel confirmation dialog whenever sessionVersion advances!
     LaunchedEffect(state.connectionSessionVersion) {
@@ -344,9 +340,11 @@ fun BrokerConnectScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = localizedBrokerStatusMessage(code, state.importedCount, isZh),
+                            text = localizedBrokerStatusMessage(
+                                code, state.importedCount, isZh, state.reconcileConflictCount, privacyMasked,
+                            ),
                             style = MaterialTheme.typography.bodySmall,
-                            color = colors.accent,
+                            color = if (code == "IMPORT_CONFLICT_RECONCILE_REQUIRED") colors.statusWarn else colors.accent,
                             modifier = Modifier.padding(12.dp),
                         )
                     }
@@ -1545,7 +1543,7 @@ fun BrokerConnectScreen(
                         }
                     }
 
-                    // Latest Submitted Order Receipt + Verified-Fill Auto-Book vs Explicit Manual Fill Entry (P1 #9)
+                    // Only complete, verified executions can be booked from a receipt.
                     state.lastOrderReceipt?.let { receipt ->
                         item {
                             val maskedOrderRef = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "#${receipt.orderId}"
@@ -1596,44 +1594,12 @@ fun BrokerConnectScreen(
                                     ) {
                                         Text(if (isZh) "同步已成交记录至账本" else "Auto-Book Verified Fill")
                                     }
-                                } else if (receipt.requiresReconciliation ||
-                                    receipt.status.equals("UNVERIFIED_RECONCILE_REQUIRED", ignoreCase = true) ||
-                                    receipt.status.equals("RECONCILE_REQUIRED", ignoreCase = true) ||
-                                    receipt.orderId.isBlank()
-                                ) {
-                                    Text(
-                                        text = if (isZh) {
-                                            "该成交缺少逐笔官方成交编号，已禁止自动与手动汇总记账；请通过券商流水导入核对实际分笔成交。"
-                                        } else {
-                                            "Execution lacks authoritative per-leg activity IDs; manual aggregate booking is blocked. Reconcile via broker statement import."
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.statusWarn,
-                                    )
                                 } else {
                                     Text(
-                                        text = if (isZh) {
-                                            "该委托尚未返回券商最终成交均价，不会自动记账；如需提前记账请手动核对实际成交数量与单价。"
-                                        } else {
-                                            "Order is not yet confirmed FILLED by broker; auto-booking is disabled. Use manual fill entry once filled."
-                                        },
+                                        text = brokerBookingGuidance(isZh),
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = colors.inkMuted,
+                                        color = if (receipt.requiresReconciliation) colors.statusWarn else colors.inkMuted,
                                     )
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    OutlinedButton(
-                                        onClick = {
-                                            bookingQtyText = receipt.quantityDecimal
-                                            bookingFillPriceText = ""
-                                            bookingReceipt = receipt
-                                        },
-                                        enabled = !state.isBusy,
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        border = BorderStroke(1.dp, colors.accentBorder),
-                                    ) {
-                                        Text(if (isZh) "手动补录成交" else "Manual Fill Entry", color = colors.accent)
-                                    }
                                 }
                             }
                         }
@@ -2101,83 +2067,6 @@ fun BrokerConnectScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingCancelOrder = null }) {
-                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
-                }
-            },
-        )
-    }
-
-    // P0 #10: Auto-dismiss open Manual Fill Entry dialog if the live receipt transitions to
-    // `requiresReconciliation`, `UNVERIFIED_RECONCILE_REQUIRED`, verified `FILLED`, or changes `orderId`/session!
-    LaunchedEffect(state.lastOrderReceipt, state.connectionSessionVersion) {
-        val open = bookingReceipt ?: return@LaunchedEffect
-        val live = state.lastOrderReceipt
-        if (live == null ||
-            live.provider != open.provider ||
-            live.orderId != open.orderId ||
-            live.requiresReconciliation ||
-            live.isVerifiedFilledExecution ||
-            live.status.equals("UNVERIFIED_RECONCILE_REQUIRED", ignoreCase = true) ||
-            live.status.equals("RECONCILE_REQUIRED", ignoreCase = true)
-        ) {
-            bookingReceipt = null
-        }
-    }
-
-    // 5. Explicit Manual Fill Entry Dialog (P1 #9: user enters actual filled qty & price; booked as source="manual")
-    bookingReceipt?.let { receipt ->
-        AlertDialog(
-            onDismissRequest = { bookingReceipt = null },
-            containerColor = colors.card,
-            title = { Text(if (isZh) "手动补录实际成交" else "Manual Fill Entry", color = colors.inkPrimary) },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val safeManualSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.symbol
-                    val safeManualSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.side.name
-                    Text(
-                        text = "$safeManualSymbol · $safeManualSide",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.inkPrimary,
-                    )
-                    OutlinedTextField(
-                        value = bookingQtyText,
-                        onValueChange = { bookingQtyText = it },
-                        label = { Text(if (isZh) "实际成交数量（股）" else "Filled Quantity") },
-                        visualTransformation = sensitiveTransformation,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = bookingFillPriceText,
-                        onValueChange = { bookingFillPriceText = it },
-                        label = { Text(if (isZh) "实际成交均价 (USD)" else "Actual Fill Price (USD)") },
-                        visualTransformation = sensitiveTransformation,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        colors = gildstepFieldColors(),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val r = receipt
-                        val qty = bookingQtyText
-                        val px = bookingFillPriceText
-                        bookingReceipt = null
-                        viewModel.recordManualFillToLedger(r, qty, px)
-                    },
-                    enabled = bookingQtyText.isNotBlank() && bookingFillPriceText.isNotBlank(),
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                ) {
-                    Text(stringResource(R.string.action_save))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { bookingReceipt = null }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },
@@ -2672,7 +2561,19 @@ private fun mapPublicIntervalToBroker(interval: PublicChartInterval): BrokerPric
 private fun formatGreekMillis(millis: Int?): String =
     if (millis == null) "--" else String.format(Locale.US, "%.3f", millis / 1000.0)
 
-private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh: Boolean): String = when (code) {
+private fun brokerBookingGuidance(isZh: Boolean): String = if (isZh) {
+    "请同步券商逐笔成交或交易流水，也可在「账本」中点「+」记录已核实的交易。"
+} else {
+    "Sync official executions or transactions, or use + in Ledger to record a confirmed trade."
+}
+
+internal fun localizedBrokerStatusMessage(
+    code: String,
+    importedCount: Int,
+    isZh: Boolean,
+    reconcileConflictCount: Int = 0,
+    privacyMasked: Boolean = false,
+): String = when (code) {
     "SCHWAB_AUTH_URL_READY" -> if (isZh) "已生成官方授权链接，请在浏览器完成登录后返回。" else "Authorization URL ready. Complete login in browser."
     "SCHWAB_CONNECTED" -> if (isZh) "嘉信理财授权连接成功。" else "Charles Schwab connected cleanly."
     "SCHWAB_DISCONNECTED" -> if (isZh) "已断开嘉信理财连接并恢复公网行情源。" else "Charles Schwab disconnected; reverted to public quotes."
@@ -2714,6 +2615,12 @@ private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh:
     "IMPORT_OK" -> if (isZh) "已安全导入 $importedCount 条券商记录至本机账本。" else "Imported $importedCount broker record(s) into local ledger."
     "IMPORT_OK_WITH_OVERLAP_RECONCILE" -> if (isZh) "已导入 $importedCount 条记录；另有跨通道疑似重复记录已拦截待对账，未重复入账。" else "Imported $importedCount record(s); cross-channel overlapping fill(s) held for reconciliation."
     "IMPORT_OVERLAP_RECONCILE_REQUIRED" -> if (isZh) "检测到与实盘已记成交高度重叠的跨通道流水，已暂缓重复入账，请核对流水对账。" else "Cross-channel overlapping broker fill(s) detected and held for reconciliation (no duplicate posted)."
+    "IMPORT_CONFLICT_RECONCILE_REQUIRED" -> when {
+        privacyMasked && isZh -> "券商记录与账本不符，冲突记录已暂缓入账，请核对。"
+        privacyMasked -> "Broker records differ from the ledger. Review the withheld transactions."
+        isZh -> "已导入 $importedCount 条记录，另有 $reconcileConflictCount 条与账本不符，已暂缓入账，请核对。"
+        else -> "Imported $importedCount records. Review $reconcileConflictCount conflicting records held for reconciliation."
+    }
     "IMPORT_NO_NEW_ITEMS" -> if (isZh) "无新增可导入记录（已全部去重）。" else "No new items to import (already deduplicated)."
     "RECONCILE_REQUIRED_AGGREGATE_FILL" -> if (isZh) "该汇总回执缺少逐笔成交编号，请通过官方对账单导入对账。" else "Aggregate fill lacks individual execution IDs; reconcile via statement import."
     "ORDER_LIMIT_ZERO_LOCKED", "READ_ONLY_LOCKED" -> if (isZh) "已由只读安全锁拦截（下单限额 = 0）。" else "Blocked by Read-Only Lock (Order Limit = 0)."
@@ -2722,7 +2629,7 @@ private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh:
     "PRIVACY_MASK_BLOCKS_SUBMIT" -> if (isZh) "隐私脱敏模式已开启，请关闭隐私脱敏核对后再确认交易操作。" else "Privacy Mask active; disable Privacy Mask before confirming."
     "SESSION_ENDPOINT_CHANGED" -> if (isZh) "券商连接或网关配置已变更，原预演/确认提示已作废，请重新预演。" else "Broker session or endpoint changed; preview/reply invalidated."
     "IBKR_REPLY_EXPIRED_OR_INVALID" -> if (isZh) "盈透二次确认提示已过期或失效，请重新预演并提交。" else "IBKR reply challenge expired or invalid; preview again."
-    "EXECUTION_NOT_FILLED" -> if (isZh) "该委托尚未确认成交，无法自动记账，请使用「手动补录成交」。" else "Order is not verified FILLED; use Manual Fill Entry."
+    "EXECUTION_NOT_FILLED", "MANUAL_BROKER_FILL_DISABLED" -> brokerBookingGuidance(isZh)
     "ORDER_ACCOUNT_MISMATCH" -> if (isZh) "委托归属账户校验不匹配，已拒绝撤单。" else "Order does not belong to target account; cancel rejected."
     "INVALID_ACCOUNT_ID" -> if (isZh) "缺少有效的券商账户编号，请刷新账户后再试。" else "Valid broker account ID is required."
     "SCHWAB_TX_FETCH_FAILED" -> if (isZh) "部分嘉信账户流水拉取失败，请重新刷新后再导入对账。" else "Schwab transaction history fetch failed; retry before importing."

@@ -125,16 +125,25 @@ data class BrokerOrderReceipt(
             if (requiresReconciliation) return false
             val st = status.trim().uppercase(Locale.US)
             if (st !in setOf("FILLED", "EXECUTED")) return false
-            val hasAuthExecs = verifiedExecutions.isNotEmpty() &&
-                verifiedExecutions.all { it.authoritative && it.executionId.isNotBlank() }
-            val cleanExecId = executionId?.trim()?.takeIf { it.isNotEmpty() }
-            val hasSingleAuthId = verifiedExecutions.isEmpty() &&
-                (cleanExecId != null || orderId.trim().isNotEmpty()) &&
-                (cleanExecId == null || (!cleanExecId.startsWith("ibkr-ord-") && !cleanExecId.startsWith("schwab-agg:")))
-            if (!hasAuthExecs && !hasSingleAuthId) return false
+            fun isExecutionId(id: String): Boolean =
+                id.isNotEmpty() && !id.startsWith("ibkr-ord-") && !id.startsWith("schwab-agg:")
             val fq = BrokerParsingUtils.parseStrictOrderDecimal(filledQuantityDecimal) ?: return false
             val fp = BrokerParsingUtils.parseStrictOrderDecimal(avgFillPriceDecimal) ?: return false
-            return fq.signum() > 0 && fp.signum() > 0
+            val ordered = BrokerParsingUtils.parseStrictOrderDecimal(quantityDecimal) ?: return false
+            if (fq.signum() <= 0 || fp.signum() <= 0 || fq.compareTo(ordered) != 0) return false
+            if (verifiedExecutions.isEmpty()) return isExecutionId(executionId?.trim().orEmpty())
+
+            val seenIds = hashSetOf<String>()
+            var total = java.math.BigDecimal.ZERO
+            for (fill in verifiedExecutions) {
+                val id = fill.executionId.trim()
+                if (!fill.authoritative || !isExecutionId(id) || !seenIds.add(id)) return false
+                val qty = BrokerParsingUtils.parseStrictOrderDecimal(fill.filledQuantityDecimal) ?: return false
+                val price = BrokerParsingUtils.parseStrictOrderDecimal(fill.avgFillPriceDecimal) ?: return false
+                if (qty.signum() <= 0 || price.signum() <= 0) return false
+                total = total.add(qty)
+            }
+            return total.compareTo(fq) == 0
         }
 }
 

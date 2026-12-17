@@ -5627,7 +5627,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     engine.close()
   })
 
-  it('R5 Closure [P0 #6 & P0 #7]: paired Desktop ledgers propagate brokerAliases (10 shares, NOT 20) and linked DIVIDEND_TAX_ADJUSTMENT ($70 net cash, 0 conflicts)', async () => {
+  function pairedBrokerLedgers(baseCurrency: 'USD' | 'CNY' = 'USD') {
     const dirA = makeTempDir('gildstep-r5-sync-A-')
     const dirB = makeTempDir('gildstep-r5-sync-B-')
     const ledgerId = 'a'.repeat(64)
@@ -5635,7 +5635,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
 
     const makePeer = (dir: string, name: string) => {
       const engine = new SqliteEngine(':memory:')
-      initializeFreshDatabase(engine, { profile: 'real', baseCurrency: 'USD', nowIso: '2026-12-10T09:00:00.000Z' })
+      initializeFreshDatabase(engine, { profile: 'real', baseCurrency, nowIso: '2026-12-10T09:00:00.000Z' })
       engine.run(
         `INSERT INTO app_meta (key, value_json, updated_at) VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
@@ -5647,7 +5647,20 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       const bundle = createGildstepSyncEngine({ engine, displayName: name, platform: 'windows', initialMasterKey: sharedKey })
       repos.portfolio.setSyncOutboxWriter(bundle.outboxWriter)
       const syncSvc = new BrokerSyncService({ securityDir: dir, safeStorage: makeMockSafeStorage() })
-      return { engine, repos, bundle, syncSvc }
+      const emit = (opType: string, entityId: string, payload: Record<string, unknown>) =>
+        bundle.operationStore.createSignedLocalOperation({
+          ledgerId,
+          actorId: bundle.identity.deviceId,
+          actorEpoch: bundle.identity.actorEpoch,
+          ed25519PrivateKeyRaw: bundle.identity.keys.ed25519PrivateKeyRaw,
+          keyManager: bundle.keyManager,
+          opType,
+          entityType: 'ledger_event',
+          entityId,
+          businessDate: '2026-12-10',
+          payload
+        })
+      return { engine, repos, bundle, syncSvc, emit }
     }
 
     const peerA = makePeer(dirA, 'Desktop-A')
@@ -5670,6 +5683,190 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     const syncAtoB = () => peerB.bundle.mergeEngine.ingestOperations(peerA.bundle.operationStore.listAllOperations(), { transportId: 'lan' })
     const syncBtoA = () => peerA.bundle.mergeEngine.ingestOperations(peerB.bundle.operationStore.listAllOperations(), { transportId: 'lan' })
     syncAtoB()
+    const trade = {
+      accountId: acctA.id, symbol: 'AAPL', market: 'US', instrumentId: 'US:AAPL',
+      currency: 'USD', quantity: '10', unitPrice: '100', grossAmount: '1000.00',
+      fee: '0.00', tax: '0.00', institutionCode: 'ibkr', externalAccountRef: 'U700'
+    }
+    return { peerA, peerB, acctA, trade, syncAtoB, syncBtoA }
+  }
+
+  it('preserves a real statement reimport after reversal, including the previous alias on both peers', async () => {
+    const { peerA, peerB, acctA, syncAtoB, syncBtoA } = pairedBrokerLedgers()
+    const book = async (ids: string, revision: number) => {
+      const rawContent = `<FlexQueryResponse><FlexStatement accountId="U700"><Trades>
+        <Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
+          quantity="10" tradePrice="100.00" proceeds="-1000.00" ibCommission="0"
+          buySell="BUY" tradeDate="2026-12-10" ${ids} />
+        </Trades></FlexStatement></FlexQueryResponse>`
+      const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: revision }
+      const preview = await peerA.syncSvc.fetchPreview(peerA.repos, peerA.engine, {
+        provider: 'ibkr', targetAccountId: acctA.id, rawContent, fileName: 'trade.xml'
+      }, ctx)
+      const result = peerA.syncSvc.commitPreview(peerA.repos, peerA.engine, {
+        previewToken: preview.previewToken, selectedTxIndices: [0], applyCashCalibration: false
+      }, ctx)
+      expect(result.importedTxCount).toBe(1)
+    }
+    await book('ibExecID="EX-1" tradeID="TRD-1"', 1)
+    const original = peerA.bundle.operationStore.listAllOperations().find((o) => o.opType === 'BUY')!
+    syncAtoB()
+    peerA.repos.portfolio.reverseEvent(original.entityId, 'reconcile statement')
+    await book('ibExecID="EX-1"', 3)
+    const buys = peerA.bundle.operationStore.listAllOperations().filter((o) => o.opType === 'BUY')
+    const replacement = buys.find((o) => o.entityId !== original.entityId)!
+    expect(syncAtoB().quarantinedConflictIds).toEqual([])
+    syncBtoA()
+    for (const peer of [peerA, peerB]) {
+      const state = peer.bundle.mergeEngine.rebuildStateAndPersist()
+      expect(state.transactionsByEntity.get(original.entityId)?.reversed).toBe(true)
+      expect(state.transactionsByEntity.get(replacement.entityId)?.reversed).toBe(false)
+      expect(peer.repos.portfolio.listPositions()[0]?.quantityScaled).toBe(10 * 1e8)
+      expect(peer.repos.portfolio.listCashBalances()[0]?.totalMinor).toBe(-100_000)
+      expect(peer.engine.all('SELECT alias_key, event_id FROM broker_sync_id_aliases ORDER BY alias_key')).toEqual([
+        { alias_key: 'exec:EX-1', event_id: replacement.entityId },
+        { alias_key: 'trade:TRD-1', event_id: replacement.entityId }
+      ])
+      peer.engine.close()
+    }
+  })
+
+  it('coalesces concurrent replacements of a reversed lifetime even when each peer reversed it independently', () => {
+    const { peerA, peerB, trade, syncAtoB, syncBtoA } = pairedBrokerLedgers()
+    const details = { ...trade, brokerOrderId: 'EX-2', brokerAliases: ['exec:EX-2'] }
+    peerA.emit('BUY', 'first', details)
+    syncAtoB()
+    for (const [index, peer] of [peerA, peerB].entries()) {
+      peer.emit('REVERSAL', `rev-${index}`, { reversesEventId: 'first' })
+      peer.emit('BUY', `next-${index}`, details)
+    }
+    syncBtoA()
+    syncAtoB()
+    for (const peer of [peerA, peerB]) {
+      const state = peer.bundle.mergeEngine.rebuildStateAndPersist()
+      expect(state.duplicateEventIdToCanonical.size).toBe(1)
+      expect(state.transactionsByEntity.get('first')?.reversed).toBe(true)
+      expect(peer.repos.portfolio.listPositions()[0]?.quantityScaled).toBe(10 * 1e8)
+      expect(peer.repos.portfolio.listCashBalances()[0]?.totalMinor).toBe(-100_000)
+      peer.engine.close()
+    }
+  })
+
+  it('persists same bare ID in distinct broker namespaces on both peers, including a replay', () => {
+    const { peerA, peerB, trade, syncAtoB, syncBtoA } = pairedBrokerLedgers()
+    peerA.emit('BUY', 'trade-9991', { ...trade, brokerOrderId: '9991', brokerAliases: ['trade:9991'] })
+    peerB.emit('DEPOSIT', 'deposit-9991', {
+      accountId: trade.accountId, institutionCode: 'ibkr', externalAccountRef: 'U700',
+      currency: 'USD', grossAmount: '100', brokerOrderId: '9991', brokerAliases: ['tx:9991']
+    })
+    for (const peer of [peerA, peerB]) peer.bundle.mergeEngine.rebuildStateAndPersist()
+    expect(syncAtoB().quarantinedConflictIds).toEqual([])
+    expect(syncBtoA().quarantinedConflictIds).toEqual([])
+    for (const peer of [peerA, peerB]) {
+      peer.bundle.mergeEngine.rebuildStateAndPersist()
+      expect(peer.engine.get('SELECT count(DISTINCT external_tx_id) AS ids FROM ledger_events')).toEqual({ ids: 2 })
+      expect(peer.repos.portfolio.listPositions()[0]?.quantityScaled).toBe(10 * 1e8)
+      expect(peer.repos.portfolio.listCashBalances()[0]?.totalMinor).toBe(-90_000)
+      peer.engine.close()
+    }
+  })
+
+  it('applies offline reversals of concurrent copies just once before the next statement lifetime', () => {
+    const { peerA, peerB, trade, syncAtoB, syncBtoA } = pairedBrokerLedgers()
+    const details = { ...trade, brokerOrderId: 'EX-3', brokerAliases: ['exec:EX-3'] }
+    for (const [index, peer] of [peerA, peerB].entries()) {
+      const original = `first-${index}`
+      peer.emit('BUY', original, { ...details, brokerAliases: ['exec:EX-3', 'trade:TRD-3'] })
+      peer.emit('REVERSAL', `cancel-${index}`, { reversesEventId: original })
+      peer.emit('BUY', `replacement-${index}`, details)
+      peer.bundle.mergeEngine.rebuildStateAndPersist()
+    }
+    expect(syncBtoA().quarantinedConflictIds).toEqual([])
+    expect(syncAtoB().quarantinedConflictIds).toEqual([])
+    for (const peer of [peerA, peerB]) {
+      const state = peer.bundle.mergeEngine.rebuildStateAndPersist()
+      expect(state.duplicateEventIdToCanonical.size).toBe(2)
+      expect(peer.engine.get("SELECT count(*) AS n FROM ledger_events WHERE event_type = 'REVERSAL'")).toEqual({ n: 1 })
+      expect(peer.engine.get('SELECT count(*) AS n FROM broker_sync_id_aliases')).toEqual({ n: 2 })
+      expect(peer.repos.portfolio.listPositions()[0]?.quantityScaled).toBe(10 * 1e8)
+      expect(peer.repos.portfolio.listCashBalances()[0]?.totalMinor).toBe(-100_000)
+      peer.engine.close()
+    }
+  })
+
+  it('keeps separately charged fees and trades with the same execution ID distinct on replay', () => {
+    const { peerA, peerB, trade, syncAtoB, syncBtoA } = pairedBrokerLedgers()
+    const shared = {
+      accountId: trade.accountId, institutionCode: 'ibkr', externalAccountRef: 'U700',
+      currency: 'USD', brokerOrderId: 'EX-COMPAT-1', brokerAliases: ['exec:EX-COMPAT-1']
+    }
+    peerA.emit('BUY', 'trade-with-fee', { ...trade, ...shared })
+    peerA.emit('FEE', 'fee-a', { ...shared, grossAmount: '5.00' })
+    peerB.emit('FEE', 'fee-b', { ...shared, grossAmount: '5' })
+    expect(syncAtoB().quarantinedConflictIds).toEqual([])
+    expect(syncBtoA().quarantinedConflictIds).toEqual([])
+    for (const peer of [peerA, peerB]) {
+      peer.bundle.mergeEngine.rebuildStateAndPersist()
+      expect(peer.engine.get('SELECT count(*) AS n FROM broker_sync_id_aliases')).toEqual({ n: 2 })
+      expect(peer.repos.portfolio.listPositions()[0]?.quantityScaled).toBe(10 * 1e8)
+      expect(peer.repos.portfolio.listCashBalances()[0]?.totalMinor).toBe(-100_500)
+      peer.engine.close()
+    }
+  })
+
+  it('relinks a tax adjustment referencing the superseded dividend on both peers', () => {
+    const { peerA, peerB, trade, syncAtoB, syncBtoA } = pairedBrokerLedgers()
+    peerA.emit('BUY', 'purchase', trade)
+    syncAtoB()
+    const dividend = {
+      ...trade, quantity: '0', unitPrice: '0', grossAmount: '100.00',
+      brokerOrderId: 'D-1', brokerAliases: ['tx:D-1']
+    }
+    const [winner, loser] = [
+      peerA.emit('DIVIDEND', 'dividend-a', dividend),
+      peerB.emit('DIVIDEND', 'dividend-b', dividend)
+    ].sort((a, b) => a.operationHash.localeCompare(b.operationHash))
+    const issuer = loser.actorId === peerA.bundle.identity.deviceId ? peerA : peerB
+    issuer.emit('DIVIDEND_TAX_ADJUSTMENT', 'withholding', {
+      accountId: trade.accountId, currency: 'USD', grossAmount: '0', tax: '30',
+      relatedEventId: loser.entityId
+    })
+    issuer.bundle.mergeEngine.rebuildStateAndPersist()
+    expect(issuer.engine.get("SELECT related_event_id FROM ledger_events WHERE id = 'withholding'"))
+      .toEqual({ related_event_id: loser.entityId })
+    syncAtoB()
+    syncBtoA()
+    for (const peer of [peerA, peerB]) {
+      peer.bundle.mergeEngine.rebuildStateAndPersist()
+      expect(peer.engine.get("SELECT related_event_id FROM ledger_events WHERE id = 'withholding'"))
+        .toEqual({ related_event_id: winner.entityId })
+      expect(peer.engine.all('PRAGMA foreign_key_check')).toEqual([])
+      const calendar = peer.repos.portfolio.getIncomeCalendar({ asOfDate: '2026-12-11' })
+      expect(calendar.yocSummaries.find((s) => s.symbol === 'AAPL')).toMatchObject({
+        ttmRegularNetMinor: 7_000, yocNetBps: 700
+      })
+      peer.engine.close()
+    }
+  })
+
+  it.each([{ fxRate: '7.20' }, { fxRateMicros: 7_200_000 }])('replaces the original txFxRate using %o on both peers', (edit) => {
+    const { peerA, peerB, trade, syncAtoB, syncBtoA } = pairedBrokerLedgers('CNY')
+    peerA.emit('BUY', 'rate-buy', { ...trade, txFxRate: '7.00' })
+    syncAtoB()
+    peerB.emit('EDIT_ECONOMIC', 'rate-buy', { targetEntityId: 'rate-buy', ...edit })
+    syncBtoA()
+    for (const peer of [peerA, peerB]) {
+      peer.bundle.mergeEngine.rebuildStateAndPersist()
+      expect(peer.engine.get("SELECT tx_fx_rate_micros, base_amount_minor FROM position_entries WHERE event_id = 'rate-buy'"))
+        .toEqual({ tx_fx_rate_micros: 7_200_000, base_amount_minor: 720_000 })
+      expect(peer.engine.get("SELECT tx_fx_rate_micros, base_amount_minor FROM cash_entries WHERE event_id = 'rate-buy'"))
+        .toEqual({ tx_fx_rate_micros: 7_200_000, base_amount_minor: -720_000 })
+      peer.engine.close()
+    }
+  })
+
+  it('R5 Closure [P0 #6 & P0 #7]: paired Desktop ledgers propagate brokerAliases (10 shares, NOT 20) and linked DIVIDEND_TAX_ADJUSTMENT ($70 net cash, 0 conflicts)', async () => {
+    const { peerA, peerB, acctA, syncAtoB, syncBtoA } = pairedBrokerLedgers()
 
     // 1. [P0 #6] Device A imports EX-1 + TRD-1 -> syncs to B -> Device B imports TRD-1 alone -> syncs back -> BOTH hold 10 AAPL & -$1,000!
     const xmlExTrd = `
@@ -5754,6 +5951,12 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     const cashAfterB = peerB.repos.portfolio.listCashBalances().find((b) => b.accountId === acctA.id && b.currency === 'USD')?.totalMinor ?? 0
     expect(cashAfterA - cashBeforeA).toBe(7_000) // Exact +$70.00
     expect(cashAfterB - cashBeforeB).toBe(7_000) // Exact +$70.00 on receiving peer too!
+    for (const peer of [peerA, peerB]) {
+      const calendar = peer.repos.portfolio.getIncomeCalendar({ asOfDate: '2026-12-11' })
+      expect(calendar.yocSummaries.find((s) => s.symbol === 'AAPL')).toMatchObject({
+        ttmRegularNetMinor: 7_000, yocNetBps: 700
+      })
+    }
 
     peerA.engine.close()
     peerB.engine.close()
@@ -5970,5 +6173,285 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     releaseAccounts()
     await expect(ordersPromise).rejects.toThrow(/gateway configuration changed/i)
     expect(newGatewayHits).toEqual([])
+  })
+})
+
+describe('Broker statement alias components', () => {
+  const tradeOnly = 'tradeID="TRD-1"'
+  const execOnly = 'ibExecID="EX-1"'
+  const bridge = `${execOnly} ${tradeOnly}`
+
+  function fixture() {
+    const securityDir = makeTempDir()
+    const engine = new SqliteEngine(path.join(securityDir, 'ledger.db'))
+    initializeFreshDatabase(engine, {
+      profile: 'real', baseCurrency: 'USD', nowIso: '2026-12-10T10:00:00.000Z'
+    })
+    const repos = createRepositories(engine)
+    const account = repos.portfolio.upsertAccount({
+      name: 'Statement account',
+      institution: 'IBKR',
+      accountType: 'broker',
+      defaultCurrency: 'USD',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: repos.portfolio.listGroups()[0].id
+    })
+    const svc = new BrokerSyncService({ securityDir, safeStorage: makeMockSafeStorage() })
+    const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: 1 }
+    const preview = (...rows: string[]) => svc.fetchPreview(repos, engine, {
+      provider: 'ibkr',
+      targetAccountId: account.id,
+      fileName: 'statement.xml',
+      rawContent: `<FlexQueryResponse><FlexStatement accountId="U700"><Trades>
+        ${rows.map((attrs) => `<Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ"
+          currency="USD" quantity="10" tradePrice="100" proceeds="-1000"
+          buySell="BUY" tradeDate="2026-12-10" ${attrs} />`).join('')}
+      </Trades></FlexStatement></FlexQueryResponse>`
+    }, ctx)
+    const previewFee = () => svc.fetchPreview(repos, engine, {
+      provider: 'ibkr',
+      targetAccountId: account.id,
+      fileName: 'fee.xml',
+      rawContent: `<FlexQueryResponse><FlexStatement accountId="U700"><CashTransactions>
+        <CashTransaction currency="USD" amount="-5" type="Fees"
+          dateTime="2026-12-10" transactionID="EX-COMPAT-1" />
+      </CashTransactions></FlexStatement></FlexQueryResponse>`
+    }, ctx)
+    const commit = (p: Awaited<ReturnType<typeof preview>>, selectedTxIndices = [0]) =>
+      svc.commitPreview(repos, engine, {
+        previewToken: p.previewToken, selectedTxIndices, applyCashCalibration: false
+      }, ctx).importedTxCount
+    const checkBalance = (cashMinor: number) => {
+      expect(repos.portfolio.listPositions().filter((p) => p.accountId === account.id))
+        .toMatchObject([{ quantityScaled: 10 * 1e8 }])
+      expect(repos.portfolio.listCashBalances().find(
+        (row) => row.accountId === account.id && row.currency === 'USD'
+      )?.totalMinor).toBe(cashMinor)
+    }
+    const owners = () => engine.all<{ alias_key: string; event_id: string }>(
+      'SELECT alias_key, event_id FROM broker_sync_id_aliases ORDER BY alias_key'
+    )
+    return { engine, repos, preview, previewFee, commit, checkBalance, owners }
+  }
+
+  it.each([
+    { rows: [execOnly, bridge], cost: 'ibCommission="-1"' },
+    { rows: [bridge, execOnly], cost: 'ibCommission="-1"' },
+    { rows: [execOnly, bridge, `${tradeOnly} taxes="-1"`], cost: 'taxes="-1"' },
+    { rows: ['transactionID="X"', `${execOnly} transactionID="X"`, bridge], cost: 'ibCommission="-1"' }
+  ])('quarantines every linked row when an owner has a missing charge ($rows)', async ({ rows, cost }) => {
+    const { engine, preview, commit, checkBalance, owners } = fixture()
+    try {
+      expect(commit(await preview(`${tradeOnly} ${cost}`))).toBe(1)
+      const p = await preview(...rows)
+      expect(p.newTransactionsCount).toBe(0)
+      expect(p.newAliasCount).toBe(0)
+      expect(p.conflictTransactionsCount).toBe(rows.length)
+      for (const item of p.transactions) {
+        expect(item).toMatchObject({
+          status: 'conflict', reconcileRequired: true, selectedByDefault: false
+        })
+      }
+      expect(commit(p, rows.map((_, index) => index))).toBe(0)
+      expect(owners().map((row) => row.alias_key)).toEqual(['trade:TRD-1'])
+      checkBalance(-100_100)
+    } finally {
+      engine.close()
+    }
+  })
+
+  it('rechecks a new live owner at commit even when the bridge is unselected', async () => {
+    const { engine, preview, commit, checkBalance, owners } = fixture()
+    try {
+      const early = await preview(execOnly, bridge)
+      expect(early.newTransactionsCount).toBe(1)
+      expect(commit(await preview(`${tradeOnly} ibCommission="-1"`))).toBe(1)
+      expect(commit(early)).toBe(0)
+      expect(owners().map((row) => row.alias_key)).toEqual(['trade:TRD-1'])
+      checkBalance(-100_100)
+    } finally {
+      engine.close()
+    }
+  })
+
+  it('keeps a legacy standalone fee replay-safe when its ID also belongs to a buy', async () => {
+    const { engine, preview, previewFee, commit, checkBalance, owners } = fixture()
+    try {
+      expect(commit(await previewFee())).toBe(1)
+      engine.run("UPDATE broker_sync_id_aliases SET alias_key = 'tx:EX-COMPAT-1'")
+      expect((await previewFee()).transactions[0].status).toBe('duplicate')
+      const buy = 'transactionID="EX-COMPAT-1"'
+      expect(commit(await preview(buy))).toBe(1)
+      expect(owners().map((row) => row.alias_key)).toEqual(['FEE|tx:EX-COMPAT-1', 'tx:EX-COMPAT-1'])
+      for (const replay of [await previewFee(), await preview(buy)]) {
+        expect(replay.transactions[0].status).toBe('duplicate')
+        expect(commit(replay)).toBe(0)
+      }
+      checkBalance(-100_500)
+    } finally {
+      engine.close()
+    }
+  })
+
+  it('merges a late bridge before selecting the first new transaction', async () => {
+    const { engine, preview, commit, checkBalance, owners } = fixture()
+    try {
+      const p = await preview(execOnly, tradeOnly, bridge)
+      expect(p.newTransactionsCount).toBe(1)
+      expect(commit(p, [0, 1, 2])).toBe(1)
+      expect(owners().map((row) => row.alias_key)).toEqual(['exec:EX-1', 'trade:TRD-1'])
+      checkBalance(-100_000)
+    } finally {
+      engine.close()
+    }
+  })
+
+  it.each([[execOnly, tradeOnly], [tradeOnly, execOnly]])(
+    'transfers complete ownership when a reversed execution is replaced by %s alone',
+    async (partial, other) => {
+      const { engine, repos, preview, commit, checkBalance, owners } = fixture()
+      try {
+        expect(commit(await preview(bridge))).toBe(1)
+        const original = owners()[0].event_id
+        repos.portfolio.reverseEvent(original, 'Replace statement entry')
+        expect(commit(await preview(partial))).toBe(1)
+        const replacements = owners()
+        expect(replacements.map((row) => row.alias_key)).toEqual(['exec:EX-1', 'trade:TRD-1'])
+        expect(new Set(replacements.map((row) => row.event_id)).size).toBe(1)
+        expect(replacements[0].event_id).not.toBe(original)
+        const replay = await preview(other)
+        expect(replay.transactions[0].status).toBe('duplicate')
+        expect(commit(replay)).toBe(0)
+        checkBalance(-100_000)
+      } finally {
+        engine.close()
+      }
+    }
+  )
+})
+
+describe('Verified live broker identity', () => {
+  it.each([
+    { assetClass: 'OPT' },
+    { instrument_type: 'OPT' },
+    { secType: 'OPT', sections: [{ secType: 'STK' }] },
+    { sections: [{ secType: 'STK', assetClass: 'OPT' }] },
+    { primaryExchange: 'LSE' },
+    { primaryExchange: 'SMART' },
+    { primary_exchange: 'NYSE' },
+    { ticker: 'OTHER' },
+    { local_symbol: 'OTHER' },
+    { currency_code: 'GBP' },
+    { ccy: 'CAD' },
+    { listingExchange: '', assetClass: 'OPT' }
+  ])('rejects contradictory search aliases immediately (%j)', async (aliases) => {
+    let requests = 0
+    const client = new IbkrClientPortalClient({
+      baseUrl: 'https://127.0.0.1:5000',
+      transportImpl: async () => {
+        requests++
+        return {
+          status: 200,
+          ok: true,
+          text: JSON.stringify([{
+            conid: 777, symbol: 'AAPL', secType: 'STK', listingExchange: 'NASDAQ', currency: 'USD',
+            ...aliases
+          }])
+        }
+      }
+    })
+    expect(await client.resolveContract('AAPL')).toBeNull()
+    expect(requests).toBe(1)
+  })
+
+  it.each(['search', 'detail'])('rejects contradictory records for the same contract in %s', async (stage) => {
+    const complete = { conid: 777, symbol: 'AAPL', secType: 'STK', listingExchange: 'NASDAQ', currency: 'USD' }
+    const conflicting = [complete, { ...complete, primaryExchange: 'LSE' }]
+    const client = new IbkrClientPortalClient({
+      baseUrl: 'https://127.0.0.1:5000',
+      transportImpl: async ({ url }) => ({
+        status: 200,
+        ok: true,
+        text: JSON.stringify(stage === 'detail' && url.includes('/secdef/search')
+          ? [{ conid: 777, symbol: 'AAPL', secType: 'STK' }]
+          : conflicting)
+      })
+    })
+    expect(await client.resolveContract('AAPL')).toBeNull()
+  })
+
+  it('accepts equivalent and blank search aliases without requiring detail', async () => {
+    const client = new IbkrClientPortalClient({
+      baseUrl: 'https://127.0.0.1:5000',
+      transportImpl: async () => ({
+        status: 200,
+        ok: true,
+        text: JSON.stringify([{
+          conid: 777, symbol: ' ', ticker: 'aapl', secType: '', instrument_type: 'stk',
+          assetClass: 'STK', listingExchange: ' ', primaryExchange: 'nasdaq', currency: '', ccy: 'usd'
+        }])
+      })
+    })
+    expect(await client.resolveContract('AAPL')).toMatchObject({
+      conid: '777', symbol: 'AAPL', secType: 'STK', exchange: 'NASDAQ', currency: 'USD'
+    })
+  })
+
+  it('revokes outstanding tickets when verified accounts change and checks membership again at dispatch', async () => {
+    const securityDir = makeTempDir()
+    let accounts = ['U5000']
+    let posts = 0
+    const hub = new BrokerLiveHubService({
+      securityDir,
+      brokerSyncService: new BrokerSyncService({ securityDir, safeStorage: makeMockSafeStorage() }),
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async ({ url, method }) => {
+        const ok = (data: unknown) => ({ status: 200, ok: true, text: JSON.stringify(data) })
+        if (url.includes('/portfolio/accounts')) return ok(accounts.map((id) => ({ id, accountId: id })))
+        if (url.includes('/iserver/accounts')) return ok({ accounts })
+        if (url.includes('/secdef/search')) {
+          return ok([{ conid: 777, symbol: 'AAPL', secType: 'STK', listingExchange: 'NASDAQ', currency: 'USD' }])
+        }
+        if (url.includes('/orders/whatif')) return ok({ amount: { amount: '100', commission: '1', total: '101' } })
+        if (url.includes('/summary')) return ok({ netliquidation: { amount: 50000, currency: 'USD' } })
+        if (url.includes('/iserver/account/orders')) return { status: 503, ok: false, text: '{}' }
+        if (url.endsWith('/orders') && method === 'POST') {
+          posts++
+          return ok([{ order_id: '1', order_status: 'Submitted' }])
+        }
+        return ok([])
+      }
+    })
+    hub.updateIbkrGatewayConfig({
+      enabled: true, baseUrl: 'https://127.0.0.1:5000', allowSelfSignedLoopbackTls: true
+    })
+    hub.setReadOnlyLock({ readOnlyLock: false })
+    const request = (accountId: string) => hub.requestLiveTradeApproval({
+      provider: 'ibkr', accountId, symbol: 'AAPL', action: 'BUY', quantity: 1, orderType: 'LMT', limitPrice: 100
+    })
+    const approve = ({ approvalId, nonce }: BrokerPendingTradeApproval) =>
+      hub.resolveLiveTradeApproval({ approvalId, nonce, decision: 'approve', humanConfirmedCheckbox: true })
+
+    await request('U5000')
+    await request('U5000')
+    const pending = hub.listPendingTradeApprovals()
+    expect(pending).toHaveLength(2)
+    accounts = ['U4444']
+    await hub.getBrokerLiveSnapshot({ providers: ['ibkr'] })
+    expect(hub.listPendingTradeApprovals()).toEqual([])
+    for (const ticket of pending) {
+      await expect(approve(ticket)).rejects.toMatchObject({ code: 'APPROVAL_ALREADY_USED' })
+    }
+
+    await request('U4444')
+    await hub.getBrokerLiveSnapshot({ providers: ['ibkr'] })
+    const current = hub.listPendingTradeApprovals()
+    expect(current).toHaveLength(1)
+    // Exercise the independent dispatch guard even when revocation has not run.
+    hub['verifiedTradableAccountsByProvider'].delete('ibkr')
+    await expect(approve(current[0])).rejects.toMatchObject({ code: 'APPROVAL_EXPIRED' })
+    expect(posts).toBe(0)
+    hub.dispose()
   })
 })

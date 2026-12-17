@@ -785,100 +785,95 @@ class AndroidIbkrLiveClient(
         val arr = parseJsonElement(raw, "secdef_search") as? JsonArray
             ?: throw BrokerApiException("CONID_NOT_FOUND", "Unable to resolve IBKR contract for $clean")
 
-        data class RawCandidate(
-            val conid: Long,
-            val symbol: String,
-            val searchCurrency: String,
-            val searchDescExchange: String,
-        )
+        data class ContractIdentity(
+            val symbol: String? = null,
+            val securityType: String? = null,
+            val currency: String? = null,
+            val primaryExchange: String? = null,
+        ) {
+            val complete: Boolean
+                get() = symbol != null && securityType != null && currency != null && primaryExchange != null
+        }
 
-        val candidates = mutableListOf<RawCandidate>()
-        for (el in arr) {
-            val obj = el as? JsonObject ?: continue
-            val sym = obj["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US) ?: continue
-            if (sym != clean) continue
-            val conid = obj["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: continue
-            if (conid <= 0L) continue
-            val sections = obj["sections"] as? JsonArray
-            val hasStkSection = sections?.mapNotNull { it as? JsonObject }?.any { sec ->
-                sec["secType"]?.jsonPrimitive?.contentOrNull.equals("STK", ignoreCase = true)
-            } == true
-            if (!hasStkSection) continue
-            // P0 #4: NEVER accept `sections[].exchange` (routing list like `SMART;NYSE`) as proof of US primary listing!
-            // Keep explicit search metadata ONLY to detect conflicts (e.g. non-USD currency or non-US description).
-            val searchCurrency = obj["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
-            val searchDescExchange = obj["description"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
-                .ifBlank { obj["companyHeader"]?.jsonPrimitive?.contentOrNull?.substringAfterLast("-")?.trim()?.uppercase(Locale.US).orEmpty() }
-            candidates += RawCandidate(
-                conid = conid,
-                symbol = clean,
-                searchCurrency = searchCurrency,
-                searchDescExchange = searchDescExchange,
+        val securityKeys = listOf("assetClass", "secType", "asset_class", "sec_type", "instrument_type", "instrumentType")
+        fun nonBlankValues(entry: JsonObject, keys: List<String>): List<String> = keys.mapNotNull { key ->
+            entry[key]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+        }
+
+        // Search and both detail responses must agree on every explicit alias. Missing values
+        // can be completed by later detail records, but routing exchanges do not verify a listing.
+        fun validatedIdentity(entry: JsonObject, previous: ContractIdentity = ContractIdentity()): ContractIdentity? {
+            val symbols = nonBlankValues(entry, listOf("symbol", "local_symbol", "localSymbol", "ticker"))
+            val types = nonBlankValues(entry, securityKeys)
+            val currencies = nonBlankValues(entry, listOf("currency", "currency_code", "currencyCode", "ccy"))
+            val exchanges = nonBlankValues(entry, listOf("listingExchange", "listing_exchange", "primaryExchange", "primary_exchange"))
+            if (symbols.any { it != clean } || types.any { it != "STK" } || currencies.any { it != "USD" }) return null
+            var primary = previous.primaryExchange
+            for (exchange in exchanges) {
+                val normalized = normalizeExactSingleUsPrimaryExchange(exchange) ?: return null
+                if (primary != null && primary != normalized) return null
+                primary = normalized
+            }
+            return ContractIdentity(
+                symbol = previous.symbol ?: symbols.firstOrNull(),
+                securityType = previous.securityType ?: types.firstOrNull(),
+                currency = previous.currency ?: currencies.firstOrNull(),
+                primaryExchange = primary,
             )
         }
 
-        if (candidates.isEmpty()) {
-            throw BrokerApiException("CONID_NOT_FOUND", "No exact STK contract found on IBKR for $clean")
-        }
+        fun contractId(entry: JsonObject): Long? = nonBlankValues(entry, listOf("conid", "con_id", "conId"))
+            .distinct().singleOrNull()?.toLongOrNull()?.takeIf { it > 0L }
 
-        val distinct = candidates.distinctBy { it.conid }
-        val verifiedUs = mutableListOf<ResolvedIbkrContract>()
+        data class RawCandidate(
+            val conid: Long,
+            val searchIdentity: ContractIdentity,
+            val searchDescExchange: String,
+        )
 
-        for (cand in distinct) {
-            // Immediately reject explicit non-USD search candidates before detail fetch
-            if (cand.searchCurrency.isNotBlank() && cand.searchCurrency != "USD") {
+        val candidates = linkedMapOf<Long, RawCandidate>()
+        val rejected = mutableSetOf<Long>()
+        for (el in arr) {
+            val obj = el as? JsonObject ?: continue
+            val conid = contractId(obj) ?: continue
+            val previous = candidates[conid]
+            val identity = validatedIdentity(obj, previous?.searchIdentity ?: ContractIdentity())
+            if (identity == null) {
+                rejected += conid
                 continue
             }
+            if (identity.symbol != clean) continue
+            val sections = obj["sections"] as? JsonArray
+            val stocks = sections.orEmpty().filterIsInstance<JsonObject>().filter {
+                "STK" in nonBlankValues(it, securityKeys)
+            }
+            if (stocks.isEmpty()) continue
+            if (stocks.any { validatedIdentity(it, identity) == null }) {
+                rejected += conid
+                continue
+            }
+            val description = obj["description"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+                .ifBlank { obj["companyHeader"]?.jsonPrimitive?.contentOrNull?.substringAfterLast("-")?.trim()?.uppercase(Locale.US).orEmpty() }
+            candidates[conid] = RawCandidate(conid, identity, description.ifBlank { previous?.searchDescExchange.orEmpty() })
+        }
 
-            // P0 #4 & P1 #2: ALWAYS require EXPLICIT primary-listing metadata (`listingExchange` / `listing_exchange`
-            // / `primaryExchange` / `primary_exchange`) — NEVER accept generic `exchange` or `validExchanges`!
-            // If primary `/iserver/contract/{conid}/info` supplies ANY explicit conflicting value (non-US primary listing,
-            // non-USD currency, non-STK secType, or mismatched symbol) -> IMMEDIATELY REJECT (secondary `/secdef/info`
-            // may ONLY fill genuinely missing/blank fields and MUST NEVER overwrite an explicit primary value!).
-            fun firstNonBlankLong(entry: JsonObject, keys: List<String>): Long? {
-                for (k in keys) {
-                    val v = entry[k]?.jsonPrimitive?.contentOrNull?.trim()
-                    if (!v.isNullOrEmpty()) {
-                        v.toLongOrNull()?.let { return it }
-                    }
+        val verifiedUs = mutableListOf<ResolvedIbkrContract>()
+        for (cand in candidates.values) {
+            if (cand.conid in rejected) continue
+            // Always require explicit primary-listing metadata in a matching detail response.
+            fun readDetails(rawJson: String?, initial: ContractIdentity = ContractIdentity()): ContractIdentity? {
+                if (rawJson.isNullOrBlank()) return initial
+                val root = runCatching { parseJsonElement(rawJson, "contract_info") }.getOrNull() ?: return initial
+                val entries = if (root is JsonArray) root.filterIsInstance<JsonObject>() else listOfNotNull(root as? JsonObject)
+                var identity = initial
+                for (entry in entries) {
+                    if (contractId(entry) != cand.conid) continue
+                    identity = validatedIdentity(entry, identity) ?: return null
+                    val searchExchange = cand.searchIdentity.primaryExchange
+                    if (searchExchange != null && identity.primaryExchange != null && searchExchange != identity.primaryExchange) return null
                 }
-                return null
+                return identity
             }
-
-            fun findEntryByConid(rawJson: String?): JsonObject? {
-                if (rawJson.isNullOrBlank()) return null
-                val root = runCatching { parseJsonElement(rawJson, "contract_info") }.getOrNull() ?: return null
-                val list: List<JsonObject> = when (root) {
-                    is JsonArray -> root.mapNotNull { it as? JsonObject }
-                    is JsonObject -> listOf(root)
-                    else -> emptyList()
-                }
-                return list.firstOrNull { entry ->
-                    firstNonBlankLong(entry, listOf("conid", "con_id", "conId")) == cand.conid
-                }
-            }
-
-            // P1 #5: Inspect ALL supplied non-blank identity aliases on EVERY record!
-            // If ANY two supplied aliases conflict (e.g. `instrument_type: "STK"` AND `secType: "OPT"`),
-            // immediately reject the candidate!
-            fun allNonBlankUpper(entry: JsonObject?, keys: List<String>): List<String> {
-                if (entry == null) return emptyList()
-                return keys.mapNotNull { k ->
-                    entry[k]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
-                }.distinct()
-            }
-
-            fun allNonBlankRaw(entry: JsonObject?, keys: List<String>): List<String> {
-                if (entry == null) return emptyList()
-                return keys.mapNotNull { k ->
-                    entry[k]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                }.distinct()
-            }
-
-            val symKeys = listOf("symbol", "local_symbol", "ticker")
-            val secTypeKeys = listOf("assetClass", "secType", "asset_class", "sec_type", "instrument_type", "instrumentType")
-            val curKeys = listOf("currency")
-            val exchKeys = listOf("listingExchange", "listing_exchange", "primaryExchange", "primary_exchange")
 
             val primaryInfoRaw = runCatching {
                 executeIbkrRequest(
@@ -891,28 +886,8 @@ class AndroidIbkrLiveClient(
                 if (err is BrokerApiException && err.errorCode == "SESSION_ENDPOINT_CHANGED") throw err
                 null
             }
-            val primaryEntry = findEntryByConid(primaryInfoRaw)
-
-            // Reject immediately on ANY conflicting or non-US/non-STK/non-USD alias in primary detail response!
-            val pSyms = allNonBlankUpper(primaryEntry, symKeys)
-            val pSecs = allNonBlankUpper(primaryEntry, secTypeKeys)
-            val pCurs = allNonBlankUpper(primaryEntry, curKeys)
-            val pExchs = allNonBlankRaw(primaryEntry, exchKeys)
-
-            if (pSyms.any { it != clean }) continue
-            if (pSecs.any { it != "STK" }) continue
-            if (pCurs.any { it != "USD" }) continue
-            if (pExchs.any { normalizeExactSingleUsPrimaryExchange(it) == null }) continue
-            val pNormExchs = pExchs.mapNotNull { normalizeExactSingleUsPrimaryExchange(it) }.distinct()
-            if (pNormExchs.size > 1) continue
-
-            var resolvedSym = pSyms.firstOrNull()
-            var resolvedSecType = pSecs.firstOrNull()
-            var resolvedCur = pCurs.firstOrNull()
-            var resolvedPrimaryExchRaw = pNormExchs.firstOrNull()
-
-            // Secondary `/iserver/secdef/info` may ONLY fill genuinely missing/blank fields!
-            if (resolvedSym == null || resolvedSecType == null || resolvedCur == null || resolvedPrimaryExchRaw == null) {
+            var detail = readDetails(primaryInfoRaw) ?: continue
+            if (!detail.complete) {
                 val secdefInfoRaw = runCatching {
                     executeIbkrRequest(
                         "/iserver/secdef/info?conid=${cand.conid}&sectype=STK",
@@ -924,37 +899,10 @@ class AndroidIbkrLiveClient(
                     if (err is BrokerApiException && err.errorCode == "SESSION_ENDPOINT_CHANGED") throw err
                     null
                 }
-                val secdefEntry = findEntryByConid(secdefInfoRaw)
-                if (secdefEntry != null) {
-                    val sSyms = allNonBlankUpper(secdefEntry, symKeys)
-                    val sSecs = allNonBlankUpper(secdefEntry, secTypeKeys)
-                    val sCurs = allNonBlankUpper(secdefEntry, curKeys)
-                    val sExchs = allNonBlankRaw(secdefEntry, exchKeys)
-                    // Reject immediately if ANY alias on secdef conflicts with itself, with US STK USD, or with primary!
-                    if (sSyms.any { it != clean }) continue
-                    if (sSecs.any { it != "STK" }) continue
-                    if (sCurs.any { it != "USD" }) continue
-                    if (sExchs.any { normalizeExactSingleUsPrimaryExchange(it) == null }) continue
-                    val sNormExchs = sExchs.mapNotNull { normalizeExactSingleUsPrimaryExchange(it) }.distinct()
-                    if (sNormExchs.size > 1) continue
-                    val sSym = sSyms.firstOrNull()
-                    val sSec = sSecs.firstOrNull()
-                    val sCur = sCurs.firstOrNull()
-                    val sExch = sNormExchs.firstOrNull()
-                    if (resolvedSym != null && sSym != null && resolvedSym != sSym) continue
-                    if (resolvedSecType != null && sSec != null && resolvedSecType != sSec) continue
-                    if (resolvedCur != null && sCur != null && resolvedCur != sCur) continue
-                    if (resolvedPrimaryExchRaw != null && sExch != null && !resolvedPrimaryExchRaw.equals(sExch, ignoreCase = true)) continue
-
-                    if (resolvedSym == null) resolvedSym = sSym
-                    if (resolvedSecType == null) resolvedSecType = sSec
-                    if (resolvedCur == null) resolvedCur = sCur
-                    if (resolvedPrimaryExchRaw == null) resolvedPrimaryExchRaw = sExch
-                }
+                detail = readDetails(secdefInfoRaw, detail) ?: continue
             }
-
-            if (resolvedSym != clean || resolvedSecType != "STK" || resolvedCur != "USD") continue
-            val verifiedPrimaryExch = normalizeExactSingleUsPrimaryExchange(resolvedPrimaryExchRaw) ?: continue
+            if (!detail.complete) continue
+            val verifiedPrimaryExch = detail.primaryExchange ?: continue
 
             // Reject if search metadata explicitly named a conflicting non-US exchange (e.g., LSE/TSX/SEHK)
             if (cand.searchDescExchange.isNotBlank() &&

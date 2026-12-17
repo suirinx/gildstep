@@ -20,6 +20,7 @@ import {
   fromScaledQty
 } from '../../../shared/engine/money'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
+import { brokerAliasWireKey } from '../../../shared/engine/brokerSyncReconciler'
 import type { SyncOutboxWriter } from './SyncContracts'
 
 const registeredSyncOutboxWritersByEngine = new WeakMap<SqliteEngine, SyncOutboxWriter>()
@@ -538,7 +539,7 @@ export function emitSyncedWritePlan(params: {
             'SELECT alias_key FROM broker_sync_id_aliases WHERE event_id = ? ORDER BY alias_key ASC',
             ev.id
           )
-          .map((r) => r.alias_key.trim())
+          .map((r) => brokerAliasWireKey(r.alias_key.trim()))
           .filter((a) => a.length > 0)
         if (storedAliases.length > 0) {
           payload.brokerAliases = storedAliases

@@ -102,6 +102,47 @@ class GildstepLedgerDbHelper(
         super.onOpen(db)
         if (!db.isReadOnly) {
             ensureDcaPlansSchemaCompatible(db)
+            ensureBrokerAliases(db)
+        }
+    }
+
+    // Keep the original v1 table and wire aliases. Only the local lookup key is event-typed.
+    private fun ensureBrokerAliases(db: SQLiteDatabase) {
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS broker_id_aliases (
+                    institution_code TEXT NOT NULL,
+                    external_account_ref TEXT NOT NULL,
+                    alias_key TEXT NOT NULL,
+                    event_id TEXT NOT NULL,
+                    PRIMARY KEY (institution_code, external_account_ref, alias_key)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_broker_alias_owner ON broker_id_aliases(event_id)")
+            db.execSQL(
+                """
+                CREATE TRIGGER IF NOT EXISTS delete_broker_aliases AFTER DELETE ON ledger_events
+                BEGIN
+                    DELETE FROM broker_id_aliases WHERE event_id = OLD.id;
+                END
+                """.trimIndent(),
+            )
+            db.execSQL("DELETE FROM broker_id_aliases WHERE event_id NOT IN (SELECT id FROM ledger_events)")
+            db.execSQL(
+                """
+                INSERT OR IGNORE INTO broker_id_aliases(institution_code, external_account_ref, alias_key, event_id)
+                SELECT a.institution_code, a.external_account_ref, e.event_type || '|' || a.alias_key, a.event_id
+                FROM broker_id_aliases a JOIN ledger_events e ON e.id = a.event_id
+                WHERE instr(a.alias_key, '|') = 0 OR instr(a.alias_key, ':') BETWEEN 1 AND instr(a.alias_key, '|') - 1
+                """.trimIndent(),
+            )
+            db.execSQL("DELETE FROM broker_id_aliases WHERE instr(alias_key, '|') = 0 OR instr(alias_key, ':') BETWEEN 1 AND instr(alias_key, '|') - 1")
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 

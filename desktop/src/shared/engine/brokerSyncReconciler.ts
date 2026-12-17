@@ -50,6 +50,8 @@ export interface ReconcileBrokerSnapshotInput {
   existingActiveExternalIds?: ReadonlySet<string>
   /** Namespaced alias key (`exec:`, `trade:`, `tx:`, `act:`, `raw:`) -> existing active event + economic key. */
   existingAuthoritativeAliasMap?: ReadonlyMap<string, ExistingBrokerAliasTarget>
+  /** A reversal releases ownership, while the original event still links its compatible IDs. */
+  reversedAliases?: ReadonlyMap<string, ReversedBrokerAliases>
   /** Fingerprints of existing ledger rows WITHOUT an authoritative same-channel external_tx_id (e.g., manual/unlinked entries). */
   existingUnlinkedFingerprints?: ReadonlySet<string>
   localPositions: ReadonlyArray<ReconcileBrokerLocalPosition>
@@ -98,6 +100,10 @@ export function buildBrokerEconomicCompatibilityKey(
   const gross = Math.abs(Number.isFinite(tx.grossAmountMinor) ? tx.grossAmountMinor : 0)
   const fee = Math.abs(Number.isFinite(tx.feeMinor) ? tx.feeMinor : 0)
   const tax = Math.abs(Number.isFinite(tx.taxMinor) ? tx.taxMinor : 0)
+  // A standalone fee may encode its charge as gross cash or as an explicit fee.
+  if (tx.eventType === 'FEE') {
+    return `FEE|${sym}|${tx.currency}|${qty}|0|${fee || tax ? fee : gross}|${tax}`
+  }
   return `${tx.eventType}|${sym}|${tx.currency}|${qty}|${gross}|${fee}|${tax}`
 }
 
@@ -144,6 +150,110 @@ export function collectTransactionAuthoritativeIds(
     }
   }
   return Array.from(out)
+}
+
+// A broker may report the execution and a separate fee against the same ID.
+// Only the local ownership key is typed. Peers continue to receive the original alias.
+export function brokerAliasStorageKey(eventType: string, alias: string): string {
+  return eventType === 'FEE' ? `FEE|${alias}` : alias
+}
+
+export function brokerAliasWireKey(key: string): string {
+  return key.startsWith('FEE|') ? key.slice(4) : key
+}
+
+export interface ReversedBrokerAliases {
+  econKey: string
+  aliases: string[]
+}
+
+interface BrokerAliasComponent {
+  aliases: string[]
+  econKey: string
+  owner: ExistingBrokerAliasTarget | null
+  conflict: boolean
+}
+
+/**
+ * Resolve a single provider/account batch before classifying any row. Economics are
+ * evidence of a conflict, never a reason to disconnect two rows sharing an ID.
+ * Every member references the same component, including unselected bridge rows.
+ */
+export function resolveBrokerAliasComponents(
+  transactions: readonly BrokerParsedTransaction[],
+  active: ReadonlyMap<string, ExistingBrokerAliasTarget>,
+  reversed?: ReadonlyMap<string, ReversedBrokerAliases>
+): BrokerAliasComponent[] {
+  const parents = transactions.map((_, index) => index)
+  const root = (index: number): number => {
+    while (parents[index] !== index) {
+      parents[index] = parents[parents[index]]
+      index = parents[index]
+    }
+    return index
+  }
+  const firstByKey = new Map<string, number>()
+  const firstByOwner = new Map<string, number>()
+  const connect = (seen: Map<string, number>, key: string, index: number): void => {
+    const first = seen.get(key)
+    if (first === undefined) seen.set(key, index)
+    else parents[root(index)] = root(first)
+  }
+
+  const expandedReversed = new Set<ReversedBrokerAliases>()
+  const rows = transactions.map((tx, index) => {
+    const econKey = buildBrokerEconomicCompatibilityKey(tx)
+    const keys = new Set<string>()
+    for (const alias of collectTransactionNamespacedAuthoritativeKeys(tx)) {
+      const key = brokerAliasStorageKey(tx.eventType, alias)
+      keys.add(key)
+      const prior = reversed?.get(key)
+      if (prior?.econKey === econKey && !expandedReversed.has(prior)) {
+        expandedReversed.add(prior)
+        for (const priorKey of prior.aliases) keys.add(priorKey)
+      }
+    }
+    const owners = new Set<ExistingBrokerAliasTarget>()
+    const linkOwner = (key: string): void => {
+      const owner = active.get(key)
+      if (!owner) return
+      owners.add(owner)
+      connect(firstByOwner, owner.eventId, index)
+    }
+    for (const key of keys) {
+      connect(firstByKey, key, index)
+      linkOwner(key)
+    }
+    // Legacy bare IDs may identify an owner but never create a new bare alias.
+    if (keys.size) linkOwner(brokerAliasStorageKey(tx.eventType, `raw:${tx.externalId.trim()}`))
+    return { econKey, keys, owners }
+  })
+
+  const components = new Map<number, BrokerAliasComponent>()
+  const result = rows.map(({ econKey, keys, owners }, index) => {
+    const id = root(index)
+    let component = components.get(id)
+    if (!component) {
+      component = { aliases: [], econKey, owner: null, conflict: false }
+      components.set(id, component)
+    }
+    if (component.econKey !== econKey) component.conflict = true
+    for (const key of keys) {
+      if (firstByKey.get(key) === index) component.aliases.push(brokerAliasWireKey(key))
+    }
+    for (const owner of owners) {
+      if (
+        (owner.econKey !== null && owner.econKey !== econKey) ||
+        (component.owner && component.owner.eventId !== owner.eventId)
+      ) {
+        component.conflict = true
+      }
+      component.owner = owner
+    }
+    return component
+  })
+  for (const component of components.values()) component.aliases.sort()
+  return result
 }
 
 interface AggregatedPosition {
@@ -195,45 +305,19 @@ export function reconcileBrokerSnapshotPure(
     localCashByCurrency
   } = input
 
-  // 1. Transaction deduplication:
-  //    - Uses NAMESPACED authoritative keys (`exec:`, `trade:`, `tx:`, `act:`, `raw:`) so `tx:`
-  //      never collides with `trade:` and shared `actionID` never collapses dividend + withholding.
-  //    - Requires compatible economic content before accepting a secondary-ID match (contradictions
-  //      are NOT silently discarded).
-  //    - Performs transitive alias expansion across matched rows within the same batch.
-  //    - Non-authoritative synthetic transactions fall back to economic fingerprint deduplication.
-  const seenAuthoritativeEntries = new Map<
-    string,
-    { econKey: string | null; primaryRawId: string; fromPersisted: boolean }
-  >()
-  const persistedAliasKeys = new Set<string>()
-  const primaryIdsWithNamespacedAliases = new Set<string>()
-  if (existingAuthoritativeAliasMap) {
-    for (const [aliasKey, target] of existingAuthoritativeAliasMap.entries()) {
-      seenAuthoritativeEntries.set(aliasKey, {
-        econKey: target.econKey,
-        primaryRawId: target.primaryExternalTxId,
-        fromPersisted: true
-      })
-      persistedAliasKeys.add(aliasKey)
-      if (!aliasKey.startsWith('raw:') && target.primaryExternalTxId) {
-        primaryIdsWithNamespacedAliases.add(target.primaryExternalTxId)
-      }
-    }
+  const active = new Map(existingAuthoritativeAliasMap)
+  const namespacedPrimaryIds = new Set<string>()
+  for (const [key, owner] of active) {
+    if (!brokerAliasWireKey(key).startsWith('raw:')) namespacedPrimaryIds.add(owner.primaryExternalTxId)
   }
   for (const rawId of existingActiveExternalIds ?? []) {
-    const trimmed = rawId.trim()
-    if (!trimmed || isSyntheticBrokerExternalId(trimmed)) continue
-    if (primaryIdsWithNamespacedAliases.has(trimmed)) continue
-    if (!seenAuthoritativeEntries.has(`raw:${trimmed}`)) {
-      seenAuthoritativeEntries.set(`raw:${trimmed}`, {
-        econKey: null,
-        primaryRawId: trimmed,
-        fromPersisted: true
-      })
-      persistedAliasKeys.add(`raw:${trimmed}`)
-    }
+    const id = rawId.trim()
+    if (isSyntheticBrokerExternalId(id) || namespacedPrimaryIds.has(id)) continue
+    const key = `raw:${id}`
+    if (!active.has(key)) active.set(key, { eventId: key, primaryExternalTxId: id, econKey: null })
   }
+  const components = resolveBrokerAliasComponents(snapshot.transactions, active, input.reversedAliases)
+  const seenComponents = new Set<BrokerAliasComponent>()
   const seenUnlinkedFingerprints = new Set<string>(
     existingUnlinkedFingerprints ?? existingFingerprints
   )
@@ -262,48 +346,10 @@ export function reconcileBrokerSnapshotPure(
       taxMinor: Math.abs(Number.isFinite(tx.taxMinor) ? tx.taxMinor : 0)
     })
 
-    const namespacedKeys = collectTransactionNamespacedAuthoritativeKeys(tx)
-    const isAuthId = namespacedKeys.length > 0
-    const econKey = buildBrokerEconomicCompatibilityKey(tx)
+    const component = components[index]
+    const isAuthId = component.aliases.length > 0
     const primaryRawId = tx.externalId.trim()
-
-    let matchedAuthEntry: { econKey: string | null; primaryRawId: string; fromPersisted: boolean } | null =
-      null
-    let conflictingAuthEntry: {
-      econKey: string | null
-      primaryRawId: string
-      fromPersisted: boolean
-    } | null = null
-    if (isAuthId) {
-      // 1. Check namespaced authoritative keys (`exec:`, `trade:`, `tx:`, `act:`) FIRST.
-      //    Distinguish compatible duplicate vs existing authoritative ID with contradictory economics!
-      for (const nsKey of namespacedKeys) {
-        const hit = seenAuthoritativeEntries.get(nsKey)
-        if (!hit) continue
-        if (hit.econKey === null || hit.econKey === econKey) {
-          matchedAuthEntry = hit
-          break
-        } else if (!conflictingAuthEntry) {
-          conflictingAuthEntry = hit
-        }
-      }
-      // 2. Legacy fallback ONLY for pre-existing un-namespaced `raw:` entries (never populated when
-      //    explicit namespaced keys are present on stored/seen rows).
-      if (!matchedAuthEntry && !conflictingAuthEntry) {
-        const directRaw = seenAuthoritativeEntries.get(`raw:${primaryRawId}`)
-        if (directRaw) {
-          if (directRaw.econKey === null || directRaw.econKey === econKey) {
-            matchedAuthEntry = directRaw
-          } else {
-            conflictingAuthEntry = directRaw
-          }
-        }
-      }
-    }
-
-    // [P0 #4] Authoritative ID exists with contradictory economics (e.g. missing optional commission/tax):
-    // NEVER classify as new (which would double-book!) — quarantine as conflict / reconcile_required!
-    if (isAuthId && !matchedAuthEntry && conflictingAuthEntry) {
+    if (component.conflict) {
       conflictTransactionsCount += 1
       duplicateTransactionsCount += 1
       extraWarnings.push(
@@ -322,7 +368,8 @@ export function reconcileBrokerSnapshotPure(
     }
 
     const isDuplicate = isAuthId
-      ? matchedAuthEntry !== null ||
+      ? component.owner !== null ||
+        seenComponents.has(component) ||
         seenUnlinkedFingerprints.has(tx.contentFingerprint) ||
         seenUnlinkedFingerprints.has(accountBoundFingerprint)
       : seenAllFingerprints.has(tx.contentFingerprint) ||
@@ -330,24 +377,12 @@ export function reconcileBrokerSnapshotPure(
 
     if (isDuplicate) {
       duplicateTransactionsCount += 1
-      // Transitive intra-batch alias expansion when an incoming duplicate reveals new authoritative keys!
-      // Store ONLY `namespacedKeys` (never pollute with `raw:` when explicit namespaces exist).
-      if (isAuthId && matchedAuthEntry) {
-        const expandedEntry = {
-          econKey: matchedAuthEntry.econKey ?? econKey,
-          primaryRawId: matchedAuthEntry.primaryRawId,
-          fromPersisted: matchedAuthEntry.fromPersisted
-        }
-        for (const nsKey of namespacedKeys) {
-          if (!seenAuthoritativeEntries.has(nsKey)) {
-            seenAuthoritativeEntries.set(nsKey, expandedEntry)
-          }
-          if (expandedEntry.fromPersisted && !persistedAliasKeys.has(nsKey)) {
-            persistedAliasKeys.add(nsKey)
-            newAliasCount += 1
-          }
-        }
+      if (component.owner && !seenComponents.has(component)) {
+        newAliasCount += component.aliases.filter(
+          (key) => !active.has(brokerAliasStorageKey(tx.eventType, key))
+        ).length
       }
+      if (isAuthId) seenComponents.add(component)
       transactions.push({
         index,
         tx,
@@ -360,10 +395,7 @@ export function reconcileBrokerSnapshotPure(
     } else {
       newTransactionsCount += 1
       if (isAuthId) {
-        const entry = { econKey, primaryRawId, fromPersisted: false }
-        for (const nsKey of namespacedKeys) {
-          seenAuthoritativeEntries.set(nsKey, entry)
-        }
+        seenComponents.add(component)
       } else {
         seenUnlinkedFingerprints.add(tx.contentFingerprint)
         seenUnlinkedFingerprints.add(accountBoundFingerprint)

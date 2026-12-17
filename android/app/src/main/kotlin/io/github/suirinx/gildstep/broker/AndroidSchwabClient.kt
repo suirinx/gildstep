@@ -874,13 +874,15 @@ class AndroidSchwabClient(
         val hasOrderedQuantityConflict: Boolean = false,
         val hasInvalidLeg: Boolean = false,
         val hasDuplicateOrMissingActivityId: Boolean = false,
+        val brokerReportedFilled: Boolean = true,
     ) {
         val isFullyAuthoritative: Boolean
-            get() = legs.isNotEmpty() &&
+            get() = brokerReportedFilled && legs.isNotEmpty() &&
                 !hasOrderedQuantityConflict &&
                 !hasInvalidLeg &&
                 !hasDuplicateOrMissingActivityId &&
-                legs.all { it.authoritative }
+                legs.all { it.authoritative && it.executionId.isNotBlank() } &&
+                legs.map { it.executionId.trim() }.distinct().size == legs.size
     }
 
     /**
@@ -901,40 +903,39 @@ class AndroidSchwabClient(
         }
         val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
         if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) {
-            return@withContext SchwabOrderExecutionReport(emptyList())
+            return@withContext SchwabOrderExecutionReport(emptyList(), brokerReportedFilled = false)
         }
         val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders/${orderId.trim()}"
         val res = executeAuthedRequest(url = url, method = "GET")
         val row = parseJsonElement(res.body, "order_detail") as? JsonObject
-            ?: return@withContext SchwabOrderExecutionReport(emptyList())
+            ?: return@withContext SchwabOrderExecutionReport(emptyList(), brokerReportedFilled = false)
         val status = row.stringOrNull("status")?.trim()?.uppercase(Locale.US).orEmpty()
-        if (status != "FILLED") return@withContext SchwabOrderExecutionReport(emptyList())
         val legs = row.arrayOrNull("orderLegCollection")
-        val firstLeg = legs?.firstOrNull() as? JsonObject
-        val sym = firstLeg?.objectOrNull("instrument")?.stringOrNull("symbol")?.uppercase(Locale.US)
-            ?: return@withContext SchwabOrderExecutionReport(emptyList())
+        val firstLeg = legs?.singleOrNull() as? JsonObject
+        val topLevelQtyRaw = row.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
+        val legQtyRaw = firstLeg?.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
+        val legSumQty = BrokerParsingUtils.parseStrictOrderDecimal(legQtyRaw)
+        val topLevelQty = BrokerParsingUtils.parseStrictOrderDecimal(topLevelQtyRaw)
+        val hasOrderedQtyConflict = (topLevelQtyRaw != null && topLevelQty == null) ||
+            (legQtyRaw != null && legSumQty == null) ||
+            (topLevelQty != null && legSumQty != null && topLevelQty.compareTo(legSumQty) != 0)
+        val report = SchwabOrderExecutionReport(
+            legs = emptyList(),
+            orderedQuantityDecimal = topLevelQtyRaw ?: legQtyRaw,
+            topLevelOrderedQuantityDecimal = topLevelQtyRaw,
+            legOrderedQuantityDecimal = legQtyRaw,
+            hasOrderedQuantityConflict = hasOrderedQtyConflict,
+            brokerReportedFilled = status == "FILLED",
+        )
+        if (!report.brokerReportedFilled) return@withContext report
+        val sym = firstLeg?.objectOrNull("instrument")?.stringOrNull("symbol")?.trim()?.uppercase(Locale.US)
+            ?.takeIf { it.isNotBlank() } ?: return@withContext report.copy(hasInvalidLeg = true)
         val side = when (firstLeg.stringOrNull("instruction")?.trim()?.uppercase(Locale.US)) {
             "BUY" -> "BUY"
             "SELL" -> "SELL"
-            else -> return@withContext SchwabOrderExecutionReport(emptyList())
+            else -> return@withContext report.copy(hasInvalidLeg = true)
         }
-        val topLevelQtyRaw = row.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
-        val legQtys = legs?.mapNotNull { el ->
-            (el as? JsonObject)?.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
-                ?.let { BrokerParsingUtils.parseStrictOrderDecimal(it) }
-        }.orEmpty()
-        val legSumQty = if (legQtys.isNotEmpty()) legQtys.fold(java.math.BigDecimal.ZERO) { acc, v -> acc.add(v) } else null
-        val topLevelQty = BrokerParsingUtils.parseStrictOrderDecimal(topLevelQtyRaw)
-        val hasOrderedQtyConflict = topLevelQty != null && legSumQty != null && topLevelQty.compareTo(legSumQty) != 0
-        val orderedQtyDecimal = topLevelQtyRaw ?: legSumQty?.stripTrailingZeros()?.toPlainString()
-        val activities = row.arrayOrNull("orderActivityCollection")
-            ?: return@withContext SchwabOrderExecutionReport(
-                legs = emptyList(),
-                orderedQuantityDecimal = orderedQtyDecimal,
-                topLevelOrderedQuantityDecimal = topLevelQtyRaw,
-                legOrderedQuantityDecimal = legSumQty?.stripTrailingZeros()?.toPlainString(),
-                hasOrderedQuantityConflict = hasOrderedQtyConflict,
-            )
+        val activities = row.arrayOrNull("orderActivityCollection") ?: return@withContext report
 
         val rawParsedLegs = mutableListOf<BrokerExecutionFillItem>()
         val seenActivityIds = hashSetOf<String>()
@@ -996,6 +997,10 @@ class AndroidSchwabClient(
 
         // Order-wide integrity: if ANY activity had duplicate/missing ID or ANY leg was invalid,
         // demote ALL constituent legs so the order requires reconciliation and NEVER auto-books!
+        val reportedQty = topLevelQty ?: legSumQty
+        if (reportedQty != null && rawParsedLegs.sumOf { it.filledQuantityDecimal.toBigDecimal() }.compareTo(reportedQty) != 0) {
+            hasInvalidLeg = true
+        }
         val finalLegs = if (hasInvalidLeg || hasDuplicateOrMissingActivityId || hasOrderedQtyConflict) {
             rawParsedLegs.mapIndexed { idx, leg ->
                 leg.copy(
@@ -1006,12 +1011,8 @@ class AndroidSchwabClient(
         } else {
             rawParsedLegs
         }
-        SchwabOrderExecutionReport(
+        report.copy(
             legs = finalLegs,
-            orderedQuantityDecimal = orderedQtyDecimal,
-            topLevelOrderedQuantityDecimal = topLevelQtyRaw,
-            legOrderedQuantityDecimal = legSumQty?.stripTrailingZeros()?.toPlainString(),
-            hasOrderedQuantityConflict = hasOrderedQtyConflict,
             hasInvalidLeg = hasInvalidLeg,
             hasDuplicateOrMissingActivityId = hasDuplicateOrMissingActivityId,
         )

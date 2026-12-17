@@ -16,12 +16,30 @@ import io.github.suirinx.gildstep.sync.operations.stringField
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import java.time.Instant
 import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
+
+internal fun buildBrokerEconomicFingerprint(op: WireLedgerOperation): List<String> {
+    // Locally created account UUIDs can differ on two offline peers with the same broker mapping.
+    val account = op.payload.stringField("externalAccountRef")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        ?: op.payload.stringField("accountId").orEmpty().trim()
+    val instrument = (op.payload.stringField("instrumentIdentityKey")
+        ?: op.payload.stringField("instrumentId")
+        ?: op.payload.stringField("symbol")
+        ?: "").trim().uppercase()
+    fun decimal(field: String, alternate: String? = null): String {
+        val raw = (op.payload.stringField(field) ?: alternate?.let { op.payload.stringField(it) } ?: "0").trim()
+        return raw.toBigDecimalOrNull()?.stripTrailingZeros()?.toString() ?: raw
+    }
+    return listOf(
+        op.opType, account, instrument, op.businessDate,
+        decimal("quantity", "quantityDelta"), decimal("unitPrice"), decimal("grossAmount", "amount"),
+        decimal("fee"), decimal("tax"), op.payload.stringField("currency").orEmpty().trim().uppercase(),
+        op.payload.stringField("settleCashAutomatically") ?: "true",
+    )
+}
 
 data class ProjectedPositionBucket(
     val accountId: String,
@@ -53,6 +71,7 @@ data class MergeEvaluationState(
     val watchlistKeys: Set<String>,
     val nonEconomicFieldsByEntity: Map<String, Map<String, String>>,
     val duplicateAckOperationIds: Set<String> = emptySet(),
+    val brokerPostingGroups: List<BrokerPostingGroup> = emptyList(),
 ) {
     /**
      * Strictly the subset of applied operations that should be materialized into `ledger_events`
@@ -310,7 +329,7 @@ class MergeEngine(
         for (op in orderedOps) {
             if (op.operationId in suppressedOpIdsByResolution) continue
             if (op.opType == "REVERSAL") {
-                val target = op.payload.stringField("reversesEventId") ?: op.entityId
+                val target = op.reversalTarget()
                 reversedEntityIds += target
             }
         }
@@ -385,16 +404,36 @@ class MergeEngine(
                 "RECONCILIATION_LOCK_RELEASE" -> reconciliationLocks.remove(targetAcc)
             }
         }
-        val brokerOrders = linkedMapOf<String, WireLedgerOperation>()
-        val brokerAliasesIndex = linkedMapOf<String, WireLedgerOperation>()
-        val entityToSurvivingBrokerOp = linkedMapOf<String, WireLedgerOperation>()
         val duplicateAckOps = linkedSetOf<String>()
-
-        fun extractBrokerAliases(op: WireLedgerOperation): List<String> {
-            val arr = op.payload["brokerAliases"] as? JsonArray ?: return emptyList()
-            return arr.mapNotNull { el ->
-                runCatching { el.jsonPrimitive.content.trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
-            }.distinct()
+        val postings = brokerPostingGroups(orderedOps.filter { it.operationId !in suppressedOpIdsByResolution })
+        for (posting in postings) {
+            val ids = posting.operationIds
+            val first = opById.getValue(ids.first())
+            if (ids.size > 1) {
+                val fingerprint = buildBrokerEconomicFingerprint(first)
+                if (ids.drop(1).any { buildBrokerEconomicFingerprint(opById.getValue(it)) != fingerprint }) {
+                    val key = listOf(posting.institutionCode, posting.externalAccountRef, first.opType, first.entityId).joinToString("|")
+                    val cid = deterministicConflictId("broker_order_mismatch", "entity:$key", ids)
+                    if (cid !in resolvedConflictIds) {
+                        quarantinedBuckets += "entity:$key"
+                        quarantinedOps += ids
+                        conflicts[cid] = SyncConflictRecord(
+                            conflictId = cid,
+                            conflictKind = "broker_order_mismatch",
+                            bucketType = "entity",
+                            bucketKey = key,
+                            accountId = first.payload.stringField("accountId"),
+                            conflictingOpIdsJson = buildJsonArray { ids.forEach { add(JsonPrimitive(it)) } }.toString(),
+                            detailsJson = """{"reason":"Conflicting economic facts for the same broker execution"}""",
+                            status = "open",
+                            detectedAt = first.recordedAtUtc,
+                        )
+                        continue
+                    }
+                }
+                duplicateAckOps += ids.drop(1)
+            }
+            if (posting.reversed) reversedEntityIds += first.entityId
         }
 
         val positions = linkedMapOf<String, ProjectedPositionBucket>()
@@ -416,7 +455,6 @@ class MergeEngine(
             val accId = op.payload.stringField("accountId")
 
             // Case #1: Non-economic metadata edit -> LWW by (hlc, operationHash)
-            // Also index any synced `brokerAliases` discovered on skipped duplicates onto the target entity!
             if (op.opType == "EDIT_NON_ECONOMIC") {
                 val rankKey = "${op.hlc}|${op.operationHash}"
                 val map = nonEconWinners.getOrPut(op.entityId) { linkedMapOf() }
@@ -425,14 +463,6 @@ class MergeEngine(
                     val prev = map[field]
                     if (prev == null || rankKey > prev.first) {
                         map[field] = rankKey to v
-                    }
-                }
-                val instNorm = (op.payload.stringField("institutionCode") ?: "").trim().lowercase()
-                val extAccNorm = (op.payload.stringField("externalAccountRef") ?: "").trim().lowercase()
-                val targetBrokerOp = entityToSurvivingBrokerOp[op.entityId]
-                if (targetBrokerOp != null && instNorm.isNotEmpty()) {
-                    for (alias in extractBrokerAliases(op)) {
-                        brokerAliasesIndex.putIfAbsent("$instNorm|$extAccNorm|$alias", targetBrokerOp)
                     }
                 }
                 appliedOps += op.operationId
@@ -482,7 +512,7 @@ class MergeEngine(
             }
 
             // Skip economic effect if entity was reversed (Case #8)
-            if (op.entityId in reversedEntityIds) {
+            if (op.operationId in duplicateAckOps || op.entityId in reversedEntityIds) {
                 appliedOps += op.operationId
                 continue
             }
@@ -531,58 +561,6 @@ class MergeEngine(
                         detectedAt = op.recordedAtUtc,
                     )
                     continue
-                }
-            }
-
-            // Case #4 (P1 #15 + P0 #6): Canonical 3-tuple `(institutionCode|externalAccountRef|brokerOrderId)`
-            // PLUS shared namespaced `brokerAliases` (`exec:`, `trade:`, `tx:`, `act:`) + full economic fingerprint!
-            val brokerOrderId = op.payload.stringField("brokerOrderId")?.trim()
-            val opAliases = extractBrokerAliases(op)
-            if (!brokerOrderId.isNullOrBlank() || opAliases.isNotEmpty()) {
-                val instNorm = (op.payload.stringField("institutionCode") ?: "").trim().lowercase()
-                val extAccNorm = (op.payload.stringField("externalAccountRef") ?: "").trim().lowercase()
-                val compositeKey = if (!brokerOrderId.isNullOrBlank()) "$instNorm|$extAccNorm|$brokerOrderId" else null
-                val aliasKeys = opAliases.map { "$instNorm|$extAccNorm|$it" }
-                val curFingerprint = buildBrokerEconomicFingerprint(op)
-                val prevOrder = (compositeKey?.let { brokerOrders[it] })
-                    ?: aliasKeys.firstNotNullOfOrNull { brokerAliasesIndex[it] }
-                if (prevOrder != null && prevOrder.opType.equals(op.opType, ignoreCase = true)) {
-                    val prevFingerprint = buildBrokerEconomicFingerprint(prevOrder)
-                    val conflictKey = compositeKey ?: aliasKeys.first()
-                    if (prevFingerprint != curFingerprint) {
-                        val cid = deterministicConflictId("broker_order_mismatch", "entity:$conflictKey", listOf(prevOrder.operationId, op.operationId))
-                        if (cid !in resolvedConflictIds) {
-                            quarantinedBuckets += "entity:$conflictKey"
-                            quarantinedOps += op.operationId
-                            conflicts[cid] = SyncConflictRecord(
-                                conflictId = cid,
-                                conflictKind = "broker_order_mismatch",
-                                bucketType = "entity",
-                                bucketKey = conflictKey,
-                                accountId = accId,
-                                conflictingOpIdsJson = buildJsonArray {
-                                    add(JsonPrimitive(prevOrder.operationId))
-                                    add(JsonPrimitive(op.operationId))
-                                }.toString(),
-                                detailsJson = """{"reason":"Duplicate brokerOrderId with conflicting economic fingerprint"}""",
-                                status = "open",
-                                detectedAt = op.recordedAtUtc,
-                            )
-                            continue
-                        }
-                    } else {
-                        // P0 #6: Identical canonical economic facts -> acknowledge duplicate SEPARATELY
-                        // from the deterministic economic survivor AND propagate all newly observed aliases!
-                        if (compositeKey != null) brokerOrders.putIfAbsent(compositeKey, prevOrder)
-                        for (ak in aliasKeys) brokerAliasesIndex.putIfAbsent(ak, prevOrder)
-                        appliedOps += op.operationId
-                        duplicateAckOps += op.operationId
-                        continue
-                    }
-                } else if (prevOrder == null) {
-                    if (compositeKey != null) brokerOrders[compositeKey] = op
-                    for (ak in aliasKeys) brokerAliasesIndex[ak] = op
-                    if (op.entityId.isNotBlank()) entityToSurvivingBrokerOp[op.entityId] = op
                 }
             }
 
@@ -733,23 +711,8 @@ class MergeEngine(
             watchlistKeys = materializedWatchlist,
             nonEconomicFieldsByEntity = materializedNonEcon,
             duplicateAckOperationIds = duplicateAckOps,
+            brokerPostingGroups = postings.filter { it.operationIds.first() in appliedOps },
         )
-    }
-
-    private fun buildBrokerEconomicFingerprint(op: WireLedgerOperation): String {
-        val accId = (op.payload.stringField("accountId") ?: "").trim()
-        val instId = (op.payload.stringField("instrumentIdentityKey")
-            ?: op.payload.stringField("instrumentId")
-            ?: op.payload.stringField("symbol")
-            ?: "").trim().uppercase()
-        val bizDate = (op.businessDate.ifBlank { op.payload.stringField("businessDate").orEmpty() }).trim()
-        val qty = (op.payload.stringField("quantity") ?: "0").trim()
-        val px = (op.payload.stringField("unitPrice") ?: "0").trim()
-        val gross = (op.payload.stringField("grossAmount") ?: "0").trim()
-        val fee = (op.payload.stringField("fee") ?: "0").trim()
-        val tax = (op.payload.stringField("tax") ?: "0").trim()
-        val cur = (op.payload.stringField("currency") ?: "").trim().uppercase()
-        return listOf(op.opType.trim().uppercase(), accId, instId, bizDate, qty, px, gross, fee, tax, cur).joinToString("|")
     }
 
     private fun causallyFollows(later: WireLedgerOperation, earlier: WireLedgerOperation): Boolean {

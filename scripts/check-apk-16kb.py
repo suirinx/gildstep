@@ -84,7 +84,7 @@ def check_apk_zip(zf: zipfile.ZipFile, source_label: str, allow_no_so: bool = Fa
     if not so_entries:
         msg = f"[check-apk-16kb] {source_label}: 0 native .so libraries found."
         logs.append(msg)
-        return (True if allow_no_so else True, logs)
+        return (allow_no_so, logs)
 
     failures = 0
     checked_64 = 0

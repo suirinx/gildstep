@@ -105,6 +105,13 @@ class SyncStateRepository(
         onMutated()
     }
 
+    suspend fun countOpenConflicts(): Int = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM sync_conflicts WHERE status IN ('open', 'escalated')",
+            null,
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
     suspend fun listOpenConflicts(): List<SyncConflictRecord> = withContext(Dispatchers.IO) {
         val out = mutableListOf<SyncConflictRecord>()
         dbHelper.readableDatabase.rawQuery(
@@ -152,11 +159,18 @@ class SyncStateRepository(
             "SELECT 1 FROM sync_conflicts WHERE conflict_id = ? AND conflict_kind = 'broker_order_mismatch'",
             arrayOf(conflictId),
         ).use { it.moveToFirst() }
-        val choice = if (broker) {
-            val payload = Json.parseToJsonElement(decisionJson) as JsonObject
+        val parsedObj = runCatching { Json.parseToJsonElement(decisionJson) as? JsonObject }.getOrNull()
+        val rawChoice = (parsedObj?.stringField("choice") ?: parsedObj?.stringField("action"))?.trim()?.uppercase()
+        if (broker) {
+            val payload = parsedObj ?: throw IllegalArgumentException("BROKER_CONFLICT_INVALID_DECISION")
             check(!payload.keepsBoth()) { "BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN" }
-            (payload.stringField("choice") ?: payload.stringField("action"))?.uppercase()
-        } else null
+            if (rawChoice != "KEEP_LOCAL" && rawChoice != "KEEP_REMOTE") {
+                throw IllegalArgumentException("BROKER_CONFLICT_SINGLE_WINNER_REQUIRED")
+            }
+        } else if (!rawChoice.isNullOrEmpty() && rawChoice !in VALID_CONFLICT_CHOICES) {
+            throw IllegalArgumentException("INVALID_CONFLICT_CHOICE:$rawChoice")
+        }
+        val choice = if (broker) rawChoice else null
         if (choice == "KEEP_LOCAL" || choice == "KEEP_REMOTE") {
             // The application constructs its ledger repository lazily on the first ledger notification.
             if (dbHelper.projectBrokerResolutionInTx == null) onMutated()
@@ -189,6 +203,10 @@ class SyncStateRepository(
         }
         dbHelper.writableDatabase.update("sync_conflicts", cv, "conflict_id = ?", arrayOf(conflictId))
         onMutated()
+    }
+
+    companion object {
+        private val VALID_CONFLICT_CHOICES = setOf("KEEP_LOCAL", "KEEP_REMOTE", "KEEP_BOTH", "RECONCILE_SNAPSHOT")
     }
 
     suspend fun upsertTrustedDevice(device: TrustedDeviceRecord) = withContext(Dispatchers.IO) {

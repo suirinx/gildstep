@@ -618,8 +618,6 @@ export class IbkrClientPortalClient {
   private readonly activeControllers = new Set<AbortController>()
   // Verified US tradable equity contract cache — populated ONLY by full verified resolveContract()
   private readonly verifiedUsEquityContractCache = new Map<string, IbkrResolvedContract>()
-  // Informational portfolio position conid cache — NEVER read by resolveContract() or trading paths
-  private readonly positionConidCache = new Map<string, string>()
   private iserverAccountsInitialized = false
   private selectedTradingAccountId: string | null = null
   private accountSelectionChain: Promise<void> = Promise.resolve()
@@ -639,7 +637,6 @@ export class IbkrClientPortalClient {
   public configure(opts: { baseUrl?: string; allowSelfSignedLoopbackTls?: boolean }): void {
     this.gatewayGeneration += 1
     this.verifiedUsEquityContractCache.clear()
-    this.positionConidCache.clear()
     this.iserverAccountsInitialized = false
     this.selectedTradingAccountId = null
     if (opts.baseUrl !== undefined) {
@@ -1042,11 +1039,6 @@ export class IbkrClientPortalClient {
         const conid = row.conid !== undefined && row.conid !== null ? String(row.conid) : null
         const symbol = String(row.ticker ?? row.contractDesc ?? '').trim().toUpperCase()
         if (!symbol) continue
-
-        if (conid && (assetClassRaw === 'STK' || assetClassRaw === 'ETF')) {
-          // Record in informational position cache ONLY — NEVER pollute verifiedUsEquityContractCache!
-          this.positionConidCache.set(`${safeAcct}:${symbol}`, conid)
-        }
 
         const mvMinor = toMinor(mktValue, currency)
         const mvBaseMinor = convertMinorToBaseMinor(mvMinor, currency, baseCurrency, fxRatesToBase) ?? 0

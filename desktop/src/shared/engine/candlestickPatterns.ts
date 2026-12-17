@@ -3,7 +3,8 @@
 // verified positive volume for volume-based patterns.
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale } from '../i18n/locale'
+import type { AppLocale } from '../i18n/types'
 import { PRICE_SCALE } from './money'
 import {
   CANDLESTICK_PATTERN_IDS,

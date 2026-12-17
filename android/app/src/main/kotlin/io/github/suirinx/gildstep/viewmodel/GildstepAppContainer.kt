@@ -46,6 +46,8 @@ import io.github.suirinx.gildstep.security.DeviceLockManager
 import io.github.suirinx.gildstep.security.KeystoreResult
 import io.github.suirinx.gildstep.security.KeystoreVaultKeyWrapper
 import io.github.suirinx.gildstep.security.PinEnvelopeStorage
+import io.github.suirinx.gildstep.sync.NetworkPolicies
+import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.SyncCoordinator
 import io.github.suirinx.gildstep.sync.conflicts.ConflictResolver
 import io.github.suirinx.gildstep.sync.merge.MergeEngine
@@ -68,8 +70,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import okhttp3.OkHttpClient
 
 private class SharedPrefsPinStorage(
     private val prefs: SharedPreferences,
@@ -284,9 +288,14 @@ class GildstepAppContainer(
         )
     }
 
+    private val sharedMarketDataClient: OkHttpClient by lazy {
+        NetworkPolicies.buildClient(NetworkPolicyId.MARKET_DATA_POLICY, 6_000L, 6_000L)
+    }
+
     val marketQuoteService: MarketQuoteService by lazy {
         marketQuoteServiceOverride ?: MarketQuoteService(
             marketCacheDbHelper = marketCacheDbHelper,
+            sharedMarketDataClient = sharedMarketDataClient,
             onCacheUpdated = { notifyMarketUpdated() },
             getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
             getMarketDataSourcePreference = { preferencesRepo.preferences.value.marketDataSourcePreference },
@@ -416,7 +425,7 @@ class GildstepAppContainer(
                 refreshSingleInstrumentQuote(identity, baseCurrency)
             },
             getRefreshIntervalSec = { preferencesRepo.preferences.value.quoteRefreshIntervalSec },
-            isBlockedOrLocked = { recoveryGuard.isWriteBlocked || lockManager.isLocked },
+            isBlockedOrLocked = { !_bootReady.value || recoveryGuard.isWriteBlocked || lockManager.isLocked },
             getHeldMarkets = {
                 runCatching {
                     accountRepo.listAssets()
@@ -687,38 +696,41 @@ class GildstepAppContainer(
      * 4. Kick off non-blocking background quote refresh if vault is healthy & unlocked.
      */
     suspend fun boot(): VaultBootState {
-        // Round 6 §16.3: One-time targeted cleanup removing ONLY deprecated social token SharedPreferences
-        // (strictly NEVER touches any other settings, sync keys, or broker credentials!).
-        runCatching {
-            val legacySocialPrefs = appContext.getSharedPreferences("gildstep_social_tokens_enc_v1", Context.MODE_PRIVATE)
-            if (legacySocialPrefs.all.isNotEmpty()) {
-                legacySocialPrefs.edit().clear().apply()
+        val bootState = withContext(Dispatchers.IO) {
+            // Round 6 §16.3: One-time targeted cleanup removing ONLY deprecated social token SharedPreferences
+            // (strictly NEVER touches any other settings, sync keys, or broker credentials!).
+            runCatching {
+                val legacySocialPrefs = appContext.getSharedPreferences("gildstep_social_tokens_enc_v1", Context.MODE_PRIVATE)
+                if (legacySocialPrefs.all.isNotEmpty()) {
+                    legacySocialPrefs.edit().clear().apply()
+                }
+                appContext.deleteSharedPreferences("gildstep_social_tokens_enc_v1")
             }
-            appContext.deleteSharedPreferences("gildstep_social_tokens_enc_v1")
-        }
-        val bootState = recoveryGuard.inspectAtStartup()
-        when (bootState) {
-            is VaultBootState.HealthyExisting -> {
-                val prefs = preferencesRepo.load()
-                _privacyMasked.value = prefs.privacyDefaultMasked
-                lockManager.initialize(
-                    biometricLockEnabled = prefs.biometricLockEnabled,
-                    pinLockEnabled = prefs.pinLockEnabled,
-                )
-                refreshSafeWidgetStatus(bootState)
-            }
+            val inspected = recoveryGuard.inspectAtStartup()
+            when (inspected) {
+                is VaultBootState.HealthyExisting -> {
+                    val prefs = preferencesRepo.load()
+                    _privacyMasked.value = prefs.privacyDefaultMasked
+                    lockManager.initialize(
+                        biometricLockEnabled = prefs.biometricLockEnabled,
+                        pinLockEnabled = prefs.pinLockEnabled,
+                    )
+                    refreshSafeWidgetStatus(inspected)
+                }
 
-            is VaultBootState.CleanNeedsOnboarding -> {
-                _privacyMasked.value = false
-                lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
-                refreshSafeWidgetStatus(bootState)
-            }
+                is VaultBootState.CleanNeedsOnboarding -> {
+                    _privacyMasked.value = false
+                    lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
+                    refreshSafeWidgetStatus(inspected)
+                }
 
-            is VaultBootState.CorruptedReadOnly -> {
-                _privacyMasked.value = true
-                lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
-                refreshSafeWidgetStatus(bootState)
+                is VaultBootState.CorruptedReadOnly -> {
+                    _privacyMasked.value = true
+                    lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
+                    refreshSafeWidgetStatus(inspected)
+                }
             }
+            inspected
         }
         _bootReady.value = true
         if (bootState is VaultBootState.HealthyExisting && !lockManager.isLocked) {
@@ -742,22 +754,20 @@ class GildstepAppContainer(
     }
 
     private suspend fun refreshSafeWidgetStatus(bootState: VaultBootState) {
+        val pending = if (bootState is VaultBootState.HealthyExisting) {
+            runCatching { syncStateRepo.countPendingOutbox() }.getOrDefault(0)
+        } else {
+            0
+        }
         val mode = when {
             lockManager.isLocked -> VaultStateMode.LOCKED
             bootState is VaultBootState.CorruptedReadOnly -> VaultStateMode.CORRUPTED
             bootState is VaultBootState.CleanNeedsOnboarding -> VaultStateMode.EMPTY
-            else -> {
-                val pending = runCatching { syncStateRepo.countPendingOutbox() }.getOrDefault(0)
-                if (pending > 0) VaultStateMode.UNSYNCED else VaultStateMode.READY
-            }
+            pending > 0 -> VaultStateMode.UNSYNCED
+            else -> VaultStateMode.READY
         }
         val conflicts = if (bootState is VaultBootState.HealthyExisting) {
-            runCatching { syncStateRepo.listOpenConflicts().size }.getOrDefault(0)
-        } else {
-            0
-        }
-        val pending = if (bootState is VaultBootState.HealthyExisting) {
-            runCatching { syncStateRepo.countPendingOutbox() }.getOrDefault(0)
+            runCatching { syncStateRepo.countOpenConflicts() }.getOrDefault(0)
         } else {
             0
         }
@@ -780,11 +790,11 @@ class GildstepAppContainer(
 
         if (bootState is VaultBootState.HealthyExisting) {
             runCatching {
-                val accounts = accountRepo.listAccounts(includeArchived = false)
-                val assets = accountRepo.listAssets()
-                accountCount = accounts.size
-                holdingCount = assets.count { !it.archived && it.assetClass != "cash" }
                 if (allowShowAmounts || allowNotificationAmounts) {
+                    val accounts = accountRepo.listAccounts(includeArchived = false)
+                    val assets = accountRepo.listAssets()
+                    accountCount = accounts.size
+                    holdingCount = assets.count { !it.archived && it.assetClass != "cash" }
                     val instruments = accountRepo.listInstruments()
                     val summary = io.github.suirinx.gildstep.domain.ledger.LedgerEngine.computePortfolioSummary(
                         scope = io.github.suirinx.gildstep.model.PortfolioScope.INVESTMENT,
@@ -819,6 +829,9 @@ class GildstepAppContainer(
                     displayReturnText = summary.dailyReturnBps?.let {
                         io.github.suirinx.gildstep.domain.PrivacyFormatters.formatReturnBps(it)
                     }
+                } else {
+                    accountCount = accountRepo.countActiveAccounts()
+                    holdingCount = accountRepo.countActiveNonCashAssets()
                 }
             }
         }

@@ -501,11 +501,18 @@ export function OverviewView({
   const [attrLoadedScopeKey, setAttrLoadedScopeKey] = useState<string | null>(null)
   const lastAttrLoadKeyRef = useRef<string | null>(null)
   const activeAttrScopeKey = `${viewScope}:${groupScopeKey}`
+  const isEmptyLedger = accounts.length === 0 && positions.length === 0
 
   // Invariant: Immediately invalidate stale TWR curves when (viewScope, groupScopeKey, displayCurrency)
   // changes so switching groups never flashes the previous group's curve.
   useEffect(() => {
     let active = true
+    if (isEmptyLedger) {
+      setTwrState(null)
+      return () => {
+        active = false
+      }
+    }
     setTwrState((prev) => (prev && prev.key === activeTwrKey ? prev : null))
     void runEpochGuarded(
       (api) => api.getTwrSeries({ scope: viewScope, groupScopeKey }),
@@ -516,26 +523,27 @@ export function OverviewView({
     return () => {
       active = false
     }
-  }, [activeTwrKey, groupScopeKey, overview?.asOf, runEpochGuarded, snapshotRevision, viewScope])
+  }, [activeTwrKey, groupScopeKey, isEmptyLedger, overview?.asOf, runEpochGuarded, snapshotRevision, viewScope])
 
   useEffect(() => {
+    if (isEmptyLedger) return
     void loadBenchmarks()
-  }, [loadBenchmarks, locale])
+  }, [isEmptyLedger, loadBenchmarks, locale])
 
   useEffect(() => {
+    if (isEmptyLedger) return
     void loadAnalyticsSuite()
-  }, [groupScopeKey, loadAnalyticsSuite, locale, overview?.asOf, snapshotRevision, viewScope])
+  }, [groupScopeKey, isEmptyLedger, loadAnalyticsSuite, locale, overview?.asOf, snapshotRevision, viewScope])
 
   useEffect(() => {
     if (isSecurityBlocked(security)) return
-    if (accounts.length === 0 && positions.length === 0) return
+    if (isEmptyLedger) return
     void loadPortfolioXray({ scope: viewScope, groupScopeKey })
   }, [
-    accounts.length,
     groupScopeKey,
+    isEmptyLedger,
     ledgerGeneration,
     loadPortfolioXray,
-    positions.length,
     security,
     snapshotRevision,
     viewScope
@@ -544,7 +552,7 @@ export function OverviewView({
   // Automatically load annual attribution for Row 2 Right 32% when unlocked
   useEffect(() => {
     let active = true
-    if (isSecurityBlocked(security)) {
+    if (isSecurityBlocked(security) || isEmptyLedger) {
       lastAttrLoadKeyRef.current = null
       setAttrLoadedScopeKey(null)
       return () => {
@@ -575,6 +583,7 @@ export function OverviewView({
     annualAttributionReport,
     currentYear,
     groupScopeKey,
+    isEmptyLedger,
     ledgerGeneration,
     loadAnnualAttribution,
     locale,

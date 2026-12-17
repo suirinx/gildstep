@@ -373,13 +373,23 @@ class ImportOcrViewModel(
     }
 
     /**
-     * P0-07: Automatically ensures a target account exists (creating a clean default broker account
-     * when zero accounts exist so batch import is NEVER blocked by an empty account wall!).
+     * Fail-closed target account resolution:
+     * - If the user explicitly selected [targetAccountId] and that account is no longer active/valid,
+     *   REJECT submission and prompt re-selection instead of silently booking into a different account!
+     * - Auto-select / create a default broker account ONLY when no account was explicitly specified.
      */
-    private suspend fun ensureTargetAccountExists(targetAccountId: String): String {
+    internal suspend fun ensureTargetAccountExists(targetAccountId: String): String {
         val existing = container.accountRepo.listAccounts(includeArchived = false)
-        if (targetAccountId.isNotBlank() && existing.any { it.id == targetAccountId }) {
-            return targetAccountId
+        val cleanTarget = targetAccountId.trim()
+        if (cleanTarget.isNotEmpty()) {
+            if (existing.any { it.id == cleanTarget }) {
+                return cleanTarget
+            }
+            val isZh = container.preferencesRepo.preferences.value.locale == io.github.suirinx.gildstep.model.AppLocale.ZH_CN
+            throw IllegalStateException(
+                if (isZh) "所选目标账户已失效或被归档，请重新选择有效账户后再导入。"
+                else "Selected target account is no longer active. Please re-select a valid account before importing.",
+            )
         }
         existing.firstOrNull()?.let { return it.id }
         val prefs = container.preferencesRepo.preferences.value

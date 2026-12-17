@@ -595,13 +595,14 @@ export class OhlcvService {
       : input.instrumentType
     const warningKey = this.makeSyncWarningKey(market, canonical, adjMode, isIndex)
 
-    const existingBars = this.cacheDb.getBars({
+    const existingStats = this.cacheDb.getBarStats({
       market,
       symbol: canonical,
       adjMode,
       instrumentType: effectiveInstrumentType
     })
-    const existingLatest = existingBars.length > 0 ? existingBars[existingBars.length - 1].barDate : null
+    const existingCount = existingStats.count
+    const existingLatest = existingStats.latestBarDate
 
     // P1-16: Yahoo Finance does not provide backward-adjusted (hfq) daily series.
     // Never silently persist unadjusted prices labeled as `hfq`.
@@ -625,7 +626,7 @@ export class OhlcvService {
         market,
         adjMode,
         insertedOrUpdatedBars: 0,
-        totalBars: existingBars.length,
+        totalBars: existingCount,
         latestBarDate: existingLatest,
         source: 'yahoo_v8',
         sourceUsed: null,
@@ -643,7 +644,7 @@ export class OhlcvService {
         market,
         adjMode,
         insertedOrUpdatedBars: 0,
-        totalBars: existingBars.length,
+        totalBars: existingCount,
         latestBarDate: existingLatest,
         source: null,
         sourceUsed: null,
@@ -893,7 +894,7 @@ export class OhlcvService {
           market,
           adjMode,
           insertedOrUpdatedBars: 0,
-          totalBars: existingBars.length,
+          totalBars: existingCount,
           latestBarDate: existingLatest,
           source: lastAttemptedSource,
           sourceUsed: null,
@@ -919,21 +920,20 @@ export class OhlcvService {
         source: fetched.source,
         lastError: null
       })
-      const updatedBars = this.cacheDb.getBars({
+      const updatedStats = this.cacheDb.getBarStats({
         market,
         symbol: canonical,
         adjMode,
         instrumentType: effectiveInstrumentType
       })
-      const latestBarDate =
-        updatedBars.length > 0 ? updatedBars[updatedBars.length - 1].barDate : null
+      const latestBarDate = updatedStats.latestBarDate
 
       return {
         symbol: canonical,
         market,
         adjMode,
         insertedOrUpdatedBars: upserted,
-        totalBars: updatedBars.length,
+        totalBars: updatedStats.count,
         latestBarDate,
         source: fetched.source,
         sourceUsed: fetched.source,
@@ -962,7 +962,7 @@ export class OhlcvService {
         market,
         adjMode,
         insertedOrUpdatedBars: 0,
-        totalBars: existingBars.length,
+        totalBars: existingCount,
         latestBarDate: existingLatest,
         source: null,
         sourceUsed: null,
@@ -1039,12 +1039,12 @@ export class OhlcvService {
       entry: (typeof deduped)[number],
       errorMessage: string
     ): void => {
-      const existingCount = this.cacheDb.getBars({
+      const existingCount = this.cacheDb.getBarStats({
         market: entry.market,
         symbol: entry.canonical,
         adjMode,
         instrumentType: entry.isIndex ? 'index' : entry.instrumentType
-      }).length
+      }).count
       skippedCount += 1
       items.push({
         symbol: entry.canonical,

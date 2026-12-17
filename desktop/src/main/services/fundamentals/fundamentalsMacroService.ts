@@ -124,6 +124,8 @@ interface CapitalFlowCacheEntry {
   cachedAtMs: number
 }
 
+const CAPITAL_FLOW_CACHE_MAX_ENTRIES = 128
+
 interface MacroIndicatorRawItem {
   code: MacroRiskIndicatorCode
   symbol: string
@@ -876,6 +878,26 @@ export class FundamentalsMacroService {
     return { ...entry.snapshot }
   }
 
+  private setCapitalFlowCache(
+    cacheKey: string,
+    snapshot: CapitalFlowSnapshot,
+    nowMs: number
+  ): void {
+    this.capitalFlowCache.delete(cacheKey)
+    this.capitalFlowCache.set(cacheKey, { snapshot, cachedAtMs: nowMs })
+    if (this.capitalFlowCache.size <= CAPITAL_FLOW_CACHE_MAX_ENTRIES) return
+    for (const [key, entry] of this.capitalFlowCache.entries()) {
+      if (nowMs - entry.cachedAtMs >= FUNDAMENTALS_MACRO_TTL_MS) {
+        this.capitalFlowCache.delete(key)
+      }
+    }
+    while (this.capitalFlowCache.size > CAPITAL_FLOW_CACHE_MAX_ENTRIES) {
+      const oldestKey = this.capitalFlowCache.keys().next().value
+      if (oldestKey === undefined) break
+      this.capitalFlowCache.delete(oldestKey)
+    }
+  }
+
   public getCachedMacroRiskIndicators(
     locale: AppLocale = getAppLocale(),
     options?: { allowStale?: boolean; includeCrossAssetCommodities?: boolean }
@@ -1398,7 +1420,7 @@ export class FundamentalsMacroService {
         source: 'eastmoney_push2',
         fetchedAt
       }
-      this.capitalFlowCache.set(cacheKey, { snapshot: emptySnapshot, cachedAtMs: nowMs })
+      this.setCapitalFlowCache(cacheKey, emptySnapshot, nowMs)
       return { ...emptySnapshot }
     }
 
@@ -1436,7 +1458,7 @@ export class FundamentalsMacroService {
         source: 'eastmoney_push2',
         fetchedAt
       }
-      this.capitalFlowCache.set(cacheKey, { snapshot: emptySnapshot, cachedAtMs: nowMs })
+      this.setCapitalFlowCache(cacheKey, emptySnapshot, nowMs)
       return { ...emptySnapshot }
     }
 
@@ -1458,7 +1480,7 @@ export class FundamentalsMacroService {
       source: 'eastmoney_push2',
       fetchedAt
     }
-    this.capitalFlowCache.set(cacheKey, { snapshot: availableSnapshot, cachedAtMs: nowMs })
+    this.setCapitalFlowCache(cacheKey, availableSnapshot, nowMs)
     return { ...availableSnapshot }
   }
 

@@ -51,7 +51,10 @@ class PreferencesRepository(
         }
         val db = dbHelper.readableDatabase
         val map = mutableMapOf<String, String>()
-        db.rawQuery("SELECT key, value_json FROM local_preferences", null).use { c ->
+        db.rawQuery(
+            "SELECT key, value_json FROM local_preferences WHERE key IN (?, ?)",
+            arrayOf(KEY_USER_PREFERENCES, KEY_ONBOARDING_COMPLETED),
+        ).use { c ->
             while (c.moveToNext()) {
                 map[c.getString(0)] = c.getString(1)
             }

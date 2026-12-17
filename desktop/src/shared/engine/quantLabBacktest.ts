@@ -2,7 +2,8 @@
 // Extracted from quantLab.ts for modular maintainability (zero behavior change).
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale } from '../i18n/locale'
+import type { AppLocale } from '../i18n/types'
 import type {
   OhlcvBarRecord,
   QuantBacktestEquityPoint,
@@ -11,7 +12,7 @@ import type {
   QuantBacktestSensitivityCell,
   WalkForwardSplitSummary
 } from '../types/domain'
-import { detectSplitLikeDailyJumps } from './marketCalendar'
+import { detectSplitLikeDailyJumps } from './splitJumpDetector'
 import {
   MAX_EQUITY_CURVE_POINTS,
   TRADING_DAYS_PER_YEAR,

@@ -65,6 +65,9 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            ndk {
+                abiFilters += setOf("arm64-v8a", "armeabi-v7a")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -96,6 +99,10 @@ android {
         checkReleaseBuilds = false
     }
 
+    androidResources {
+        localeFilters += listOf("zh", "zh-rCN", "en")
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = false
@@ -103,6 +110,9 @@ android {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
             excludes += "/META-INF/versions/9/OSGI-INF/MANIFEST.MF"
+            excludes += "/org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties"
+            excludes += "/org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties"
+            excludes += "/org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties"
         }
     }
 

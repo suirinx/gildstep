@@ -271,6 +271,20 @@ class AccountRepository(
         }
     }
 
+    suspend fun countActiveAccounts(): Int = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM accounts WHERE archived = 0",
+            null,
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
+    suspend fun countActiveNonCashAssets(): Int = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT COUNT(*) FROM assets WHERE archived = 0 AND asset_class != 'cash'",
+            null,
+        ).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+    }
+
     suspend fun listAccounts(includeArchived: Boolean = true): List<AccountRecord> = withContext(Dispatchers.IO) {
         val db = dbHelper.readableDatabase
         val where = if (includeArchived) "" else "WHERE archived = 0"

@@ -202,6 +202,7 @@ fun GildstepApp(
 ) {
     val prefs by container.preferencesRepo.preferences.collectAsStateWithLifecycle()
     val bootState by container.recoveryGuard.bootState.collectAsStateWithLifecycle()
+    val bootReady by container.bootReady.collectAsStateWithLifecycle()
     val lockState by container.lockManager.state.collectAsStateWithLifecycle()
     val privacyMasked by container.privacyMasked.collectAsStateWithLifecycle()
     val pendingDeepLink by container.pendingDeepLinkPairingUri.collectAsStateWithLifecycle()
@@ -251,6 +252,19 @@ fun GildstepApp(
                 },
                 onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
             )
+            return@GildstepTheme
+        }
+
+        // Gate 2.5 (A4): Hold onboarding/main ViewModel creation until async boot() completes so 8 VMs aren't created prematurely!
+        if (!bootReady) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(colors.canvas),
+                contentAlignment = Alignment.Center,
+            ) {
+                GildstepBrandMark(size = 56.dp)
+            }
             return@GildstepTheme
         }
 

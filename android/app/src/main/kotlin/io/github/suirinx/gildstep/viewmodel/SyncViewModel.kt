@@ -316,8 +316,8 @@ class SyncViewModel(
                     ?: container.ledgerRepo.initializeFreshVaultIdentity()
                 val identity = container.getOrCreateLocalDeviceIdentity()
                 val keyManager = container.getOrInitializeVaultKeyManager(ledgerId)
-                val parsedChoice = runCatching { ConflictResolutionChoice.valueOf(choice) }
-                    .getOrDefault(ConflictResolutionChoice.KEEP_LOCAL)
+                val parsedChoice = runCatching { ConflictResolutionChoice.valueOf(choice.trim().uppercase()) }
+                    .getOrElse { throw IllegalArgumentException("INVALID_CONFLICT_CHOICE:$choice") }
                 container.createConflictResolver(ledgerId).resolveOneClick(
                     conflict = conflict,
                     choice = parsedChoice,

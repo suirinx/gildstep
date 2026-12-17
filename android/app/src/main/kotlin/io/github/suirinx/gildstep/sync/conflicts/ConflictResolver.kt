@@ -45,8 +45,13 @@ class ConflictResolver(
         localIdentity: DeviceIdentityKeys,
         suppressedOpId: String? = null,
     ): ConflictResolutionReceipt {
-        check(conflict.conflictKind != "broker_order_mismatch" || choice != ConflictResolutionChoice.KEEP_BOTH) {
-            "BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN"
+        if (conflict.conflictKind == "broker_order_mismatch") {
+            check(choice != ConflictResolutionChoice.KEEP_BOTH) {
+                "BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN"
+            }
+            check(choice == ConflictResolutionChoice.KEEP_LOCAL || choice == ConflictResolutionChoice.KEEP_REMOTE) {
+                "BROKER_CONFLICT_SINGLE_WINNER_REQUIRED"
+            }
         }
         val now = Instant.now().toString()
         val existingOps = operationStore.listAllOperations()

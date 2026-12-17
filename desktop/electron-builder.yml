@@ -32,6 +32,7 @@ win:
       arch:
         - x64
 nsis:
+  differentialPackage: false
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true

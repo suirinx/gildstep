@@ -8,7 +8,6 @@ import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import java.io.IOException
 import java.net.URLDecoder
 import java.net.URLEncoder
-import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -49,7 +48,6 @@ class WebDavTransport(
     val opaqueVaultId: String
     private val baseUrl: String
     private val authHeader: String
-    private val etagCache = ConcurrentHashMap<String, String>()
 
     init {
         val opts = validationOptions ?: PolicyValidationOptions(
@@ -110,7 +108,6 @@ class WebDavTransport(
                     val fileName = cleanHref.substringAfterLast('/')
                     if (!fileName.endsWith(".bin")) continue
                     val objectId = "${kind.folderName}/$fileName"
-                    if (!entry.etag.isNullOrBlank()) etagCache[objectId] = entry.etag
                     refs += RemoteObjectRef(
                         kind = kind,
                         objectId = objectId,
@@ -164,7 +161,6 @@ class WebDavTransport(
                     throw mapDavStatus(resp.code, "PUT $objectId failed")
                 }
                 val newEtag = resp.header("ETag")
-                if (!newEtag.isNullOrBlank()) etagCache[objectId] = newEtag
                 receipts += UploadReceipt(
                     objectId = objectId,
                     objectName = obj.objectName,
@@ -190,7 +186,6 @@ class WebDavTransport(
                 if (!resp.isSuccessful) throw mapDavStatus(resp.code, "GET ${ref.objectId} failed")
                 val bytes = resp.body?.bytes() ?: ByteArray(0)
                 val etag = resp.header("ETag") ?: ref.etag
-                if (!etag.isNullOrBlank()) etagCache[ref.objectId] = etag
                 results += DownloadedSyncObject(
                     ref = ref,
                     bytes = bytes,
@@ -212,7 +207,6 @@ class WebDavTransport(
                 .build()
             executeDav(req).use { resp ->
                 if (resp.isSuccessful || resp.code == 404) {
-                    etagCache.remove(ref.objectId)
                     deleted += 1
                 }
             }

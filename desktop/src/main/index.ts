@@ -362,8 +362,8 @@ function scanDueObligationReminders(
   if (!repos) return []
   const todayIso = getTodayIsoInTimezone(nowIso, 'Asia/Shanghai')
 
-  // Ensure current/next monthly instances exist before scanning
-  repos.obligations.ensureMonthlyInstances(todayIso)
+  // Ensure current/next monthly instances exist before scanning and reuse the returned list
+  const obligationInstances = repos.obligations.ensureMonthlyInstances(todayIso)
 
   const ccToggles = repos.settingsAlerts.getCreditCardToggleSettings()
 
@@ -372,7 +372,7 @@ function scanDueObligationReminders(
     cards: repos.obligations.listCards({ includeInactive: false }),
     statementsWithRemaining: repos.obligations.listStatementsWithRemaining({ asOfDate: todayIso }),
     recurringObligations: repos.obligations.listRecurringObligations({ includeInactive: false }),
-    obligationInstances: repos.obligations.listObligationInstances(),
+    obligationInstances,
     nowIso,
     creditCardFeatureEnabled: ccToggles.creditCardFeatureEnabled,
     creditCardRemindersEnabled: ccToggles.creditCardRemindersEnabled
@@ -832,7 +832,9 @@ if (isStep0Probe) {
       const preloadPath = path.join(__dirname, '../preload/index.js')
       const rendererHtmlPath = path.join(rendererDir, 'index.html')
 
-      const createWindowInstance = (): BrowserWindow =>
+      const createWindowInstance = (
+        initialTheme?: AppSettings['theme']
+      ): BrowserWindow =>
         createMainWindow({
           preloadPath,
           rendererHtmlPath,
@@ -840,7 +842,7 @@ if (isStep0Probe) {
           devOrigin,
           packagedRendererRoot: app.isPackaged ? rendererDir : null,
           iconPath,
-          theme: readCurrentSettings().theme,
+          theme: initialTheme ?? readCurrentSettings().theme,
           guard,
           isQuitting: () => isQuitting,
           shouldCloseToTray: () => shouldKeepRunningInTray(),
@@ -1114,7 +1116,7 @@ if (isStep0Probe) {
 
       // 9b. Create mainWin and assign BEFORE calling loadMainWindowContent so
       //     `SecurityGuard.getTrustedMainFrame()` always sees the bound mainWin immediately.
-      mainWin = createWindowInstance()
+      mainWin = createWindowInstance(initialSettings.theme)
       // Gently trim idle renderer & SQLite memory when minimized/hidden to Windows system tray
       mainWin.on('hide', () => {
         try {

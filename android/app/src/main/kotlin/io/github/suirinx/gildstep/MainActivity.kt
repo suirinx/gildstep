@@ -83,10 +83,13 @@ class MainActivity : AppCompatActivity() {
             val ledgerRevision by container.ledgerRevision.collectAsStateWithLifecycle()
             val marketRevision by container.marketRevision.collectAsStateWithLifecycle()
             val preferencesRevision by container.preferencesRevision.collectAsStateWithLifecycle()
+            val bootReady by container.bootReady.collectAsStateWithLifecycle()
 
             LaunchedEffect(Unit) {
                 container.boot()
-                io.github.suirinx.gildstep.worker.AlertBriefWorker.schedule(applicationContext)
+                withContext(Dispatchers.IO) {
+                    io.github.suirinx.gildstep.worker.AlertBriefWorker.schedule(applicationContext)
+                }
             }
 
             // Pro P11: Prompt Android 13+ POST_NOTIFICATIONS runtime permission when user enables Ongoing Live Valuation
@@ -103,8 +106,10 @@ class MainActivity : AppCompatActivity() {
                 )
             }
 
-            // C06 + T22 + P0-08 Privacy Canary: strictly await snapshot persistence (with privacyMasked & localeTag) BEFORE Glance redraw!
+            // C06 + T22 + P0-08 Privacy Canary + A4: skip premature Glance refresh before bootReady;
+            // strictly await snapshot persistence (with privacyMasked & localeTag) BEFORE Glance redraw!
             LaunchedEffect(
+                bootReady,
                 ledgerRevision,
                 marketRevision,
                 preferencesRevision,
@@ -115,6 +120,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.themeMode,
                 prefs.locale,
             ) {
+                if (!bootReady) return@LaunchedEffect
                 withContext(Dispatchers.IO) {
                     container.refreshSafeWidgetStatusSuspending()
                     try {

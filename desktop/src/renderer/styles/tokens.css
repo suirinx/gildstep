@@ -39,7 +39,7 @@
   src: url('../assets/fonts/ibm-plex-mono-latin-500-normal.woff2') format('woff2');
 }
 
-/* Semantic Design Tokens — 星阶 · Gildstep v1.0.0 (K2 Charcoal-Champagne & Warm Ivory) */
+/* Semantic Design Tokens — Gildstep v1.0.0 (K2 Charcoal-Champagne & Warm Ivory) */
 /* Signature K2 Dark (#121718 / #D6B872 / #75B89A) + Warm Ivory Light + Accent Presets + Orthogonal PnL */
 
 :root,
@@ -427,7 +427,7 @@
 /* Wave B — 5 Curated Wealth-Grade Theme Palettes (WCAG AA >= 4.5:1 Contrast) */
 /* ========================================================================== */
 
-/* 1. 松烟香槟 Pine Champagne (K2 Signature Dark Default) */
+/* 1. Pine Champagne (K2 Signature Dark Default) */
 :root[data-theme-palette='pine-champagne'] {
   color-scheme: dark;
   --bg-canvas: #121718;
@@ -456,7 +456,7 @@
   --status-ok: #75b89a;
 }
 
-/* 2. 宣纸雅白 Ivory Daylight (Warm Architectural Paper Light) */
+/* 2. Ivory Daylight (Warm Architectural Paper Light) */
 :root[data-theme-palette='ivory-daylight'] {
   color-scheme: light;
   --bg-canvas: #f5f2ea;
@@ -485,7 +485,7 @@
   --status-ok: #2c6b50;
 }
 
-/* 3. 雾灰青岚 Misty Slate (Calm Cool Mineral Light) */
+/* 3. Misty Slate (Calm Cool Mineral Light) */
 :root[data-theme-palette='mist-slate'] {
   color-scheme: light;
   --bg-canvas: #edf2f5;
@@ -514,7 +514,7 @@
   --status-ok: #226451;
 }
 
-/* 4. 茶墨温棕 Warm Espresso (Deep Walnut Study Dark) */
+/* 4. Warm Espresso (Deep Walnut Study Dark) */
 :root[data-theme-palette='warm-espresso'] {
   color-scheme: dark;
   --bg-canvas: #181412;
@@ -543,7 +543,7 @@
   --status-ok: #84bd98;
 }
 
-/* 5. 暮梅暗紫 Berry Plum (Velvet Dusk Dark) */
+/* 5. Berry Plum (Velvet Dusk Dark) */
 :root[data-theme-palette='berry-plum'] {
   color-scheme: dark;
   --bg-canvas: #16131c;

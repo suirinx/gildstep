@@ -163,33 +163,28 @@ export function resolveCompiledBacktestWorkerPath(explicitPath?: string): string
   return null
 }
 
-function normalizeBacktestInput(args: RunCostAwareBacktestInput): {
-  normalized: RunCostAwareBacktestInput
-  payload: QuantBacktestWorkerPayload
-} {
+function normalizeBacktestInput(args: RunCostAwareBacktestInput): RunCostAwareBacktestInput {
   const locale: AppLocale = args.locale ?? getAppLocale()
   const nowIso = args.nowIso ?? new Date().toISOString()
-  const seriesEntries = Array.from(args.seriesByKey.entries()).map(
-    ([key, bars]) => [key, Array.from(bars)] as const
-  )
-  const benchmarkBars = args.benchmarkBars ? Array.from(args.benchmarkBars) : null
-
   return {
-    normalized: {
-      request: args.request,
-      seriesByKey: args.seriesByKey,
-      benchmarkBars: args.benchmarkBars ?? null,
-      locale,
-      nowIso
-    },
-    payload: {
-      __tag: WORKER_PAYLOAD_TAG,
-      request: args.request,
-      seriesEntries,
-      benchmarkBars,
-      locale,
-      nowIso
-    }
+    request: args.request,
+    seriesByKey: args.seriesByKey,
+    benchmarkBars: args.benchmarkBars ?? null,
+    locale,
+    nowIso
+  }
+}
+
+function buildQuantBacktestWorkerPayload(
+  normalized: RunCostAwareBacktestInput
+): QuantBacktestWorkerPayload {
+  return {
+    __tag: WORKER_PAYLOAD_TAG,
+    request: normalized.request,
+    seriesEntries: Array.from(normalized.seriesByKey.entries()),
+    benchmarkBars: normalized.benchmarkBars ?? null,
+    locale: normalized.locale ?? getAppLocale(),
+    nowIso: normalized.nowIso ?? new Date().toISOString()
   }
 }
 
@@ -211,7 +206,7 @@ export function runCostAwareBacktestWithWorker(
   args: RunCostAwareBacktestInput,
   options?: RunCostAwareBacktestWorkerOptions
 ): Promise<QuantBacktestResult> {
-  const { normalized, payload } = normalizeBacktestInput(args)
+  const normalized = normalizeBacktestInput(args)
   const minBars =
     typeof options?.minBarsForWorker === 'number' &&
     Number.isFinite(options.minBarsForWorker) &&
@@ -230,6 +225,8 @@ export function runCostAwareBacktestWithWorker(
     options?.onExecutionMode?.('sync')
     return runSyncInMicrotask(normalized)
   }
+
+  const payload = buildQuantBacktestWorkerPayload(normalized)
 
   const timeoutMs =
     typeof options?.timeoutMs === 'number' &&
@@ -323,28 +320,17 @@ export function runCostAwareBacktestWithWorker(
   })
 }
 
-function normalizeCustomBacktestInput(args: CustomStrategyBacktestInput): {
-  normalized: CustomStrategyBacktestInput
-  payload: CustomStrategyBacktestWorkerPayload
-} {
+function normalizeCustomBacktestInput(
+  args: CustomStrategyBacktestInput
+): CustomStrategyBacktestInput {
   const locale: AppLocale = args.locale ?? getAppLocale()
   const nowIso = args.nowIso ?? new Date().toISOString()
-  const normalized: CustomStrategyBacktestInput = {
+  return {
     ...args,
-    bars: Array.from(args.bars),
-    benchmarkBars: args.benchmarkBars ? Array.from(args.benchmarkBars) : null,
-    pointInTimeFundamentals: args.pointInTimeFundamentals
-      ? Array.from(args.pointInTimeFundamentals)
-      : null,
+    benchmarkBars: args.benchmarkBars ?? null,
+    pointInTimeFundamentals: args.pointInTimeFundamentals ?? null,
     locale,
     nowIso
-  }
-  return {
-    normalized,
-    payload: {
-      __tag: CUSTOM_WORKER_PAYLOAD_TAG,
-      input: normalized
-    }
   }
 }
 
@@ -384,7 +370,7 @@ export function runCustomStrategyBacktestWithWorker(
   args: CustomStrategyBacktestInput,
   options?: RunCustomStrategyBacktestWorkerOptions
 ): Promise<CustomStrategyBacktestResult> {
-  const { normalized, payload } = normalizeCustomBacktestInput(args)
+  const normalized = normalizeCustomBacktestInput(args)
   const minBars =
     typeof options?.minBarsForWorker === 'number' &&
     Number.isFinite(options.minBarsForWorker) &&
@@ -402,6 +388,11 @@ export function runCustomStrategyBacktestWithWorker(
   if (!workerPath) {
     options?.onExecutionMode?.('inline')
     return runCustomInlineInMicrotask(normalized, false)
+  }
+
+  const payload: CustomStrategyBacktestWorkerPayload = {
+    __tag: CUSTOM_WORKER_PAYLOAD_TAG,
+    input: normalized
   }
 
   const timeoutMs =

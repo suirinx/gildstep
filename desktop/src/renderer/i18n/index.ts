@@ -39,8 +39,24 @@ function indexLabels(locale: AppLocale, demo: boolean) {
   return labels
 }
 
-const seedLabels = { en: indexLabels('en', true), 'zh-CN': indexLabels('zh-CN', true) }
-const messages = { en: indexLabels('en', false), 'zh-CN': indexLabels('zh-CN', false) }
+const seedLabelsCache: Partial<Record<AppLocale, Map<string, string>>> = {}
+const messagesCache: Partial<Record<AppLocale, Map<string, string>>> = {}
+
+function getSeedLabels(locale: AppLocale): Map<string, string> {
+  const existing = seedLabelsCache[locale]
+  if (existing) return existing
+  const built = indexLabels(locale, true)
+  seedLabelsCache[locale] = built
+  return built
+}
+
+function getMessageLabels(locale: AppLocale): Map<string, string> {
+  const existing = messagesCache[locale]
+  if (existing) return existing
+  const built = indexLabels(locale, false)
+  messagesCache[locale] = built
+  return built
+}
 
 const BUILTIN_GROUP_MAP = {
   en: new Map<string, string>([
@@ -62,7 +78,7 @@ export function ledgerTextFor(locale: AppLocale, demo: boolean): (text: string) 
   if (!demo) {
     return (text) => builtinGroups.get(text) ?? text
   }
-  const labels = seedLabels[locale]
+  const labels = getSeedLabels(locale)
   return (text) => {
     const builtIn = builtinGroups.get(text)
     if (builtIn !== undefined) return builtIn
@@ -86,7 +102,10 @@ export function useSystemText(): (text: string) => string {
   const { i18n } = useTranslation()
   const seedText = useLedgerText()
   const locale = i18n.language === 'en' ? 'en' : 'zh-CN'
-  return useMemo(() => (text: string) => messages[locale].get(text) ?? seedText(text), [locale, seedText])
+  return useMemo(() => {
+    const map = getMessageLabels(locale)
+    return (text: string) => map.get(text) ?? seedText(text)
+  }, [locale, seedText])
 }
 
 /**

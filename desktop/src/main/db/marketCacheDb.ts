@@ -497,6 +497,32 @@ export class MarketCacheDb {
     })
   }
 
+  public getBarStats(
+    input: Pick<GetMarketCacheBarsInput, 'market' | 'symbol' | 'adjMode' | 'instrumentType'>
+  ): { count: number; latestBarDate: string | null } {
+    this.assertOpen()
+    const storageSymbol = toStorageCacheSymbol(input.symbol, input.instrumentType)
+    if (storageSymbol.length === 0) return { count: 0, latestBarDate: null }
+
+    const adjMode = this.resolveEffectiveAdjMode(input.market, storageSymbol, input.adjMode)
+    if (!adjMode) return { count: 0, latestBarDate: null }
+
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt, MAX(bar_date) AS max_date
+         FROM ohlcv_bars
+         WHERE market = ? AND symbol = ? AND adj_mode = ?`
+      )
+      .get(input.market, storageSymbol, adjMode) as
+      | { cnt?: number; max_date?: string | null }
+      | undefined
+
+    return {
+      count: typeof row?.cnt === 'number' ? row.cnt : 0,
+      latestBarDate: typeof row?.max_date === 'string' ? row.max_date : null
+    }
+  }
+
   public getSyncMeta(
     market: Market,
     symbol: string,

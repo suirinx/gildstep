@@ -18,6 +18,8 @@ import io.github.suirinx.gildstep.market.providers.YahooProvider
 import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.model.QuoteHistoryRecord
 import io.github.suirinx.gildstep.model.UsMarketDataSource
+import io.github.suirinx.gildstep.sync.NetworkPolicies
+import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +31,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.OkHttpClient
 
 sealed interface FxResolutionResult {
     data class Available(val quote: UnifiedFxQuote) : FxResolutionResult
@@ -62,12 +65,13 @@ data class QuoteBatchRefreshReport(
  */
 class MarketQuoteService(
     private val marketCacheDbHelper: MarketCacheDbHelper?,
-    private val eastMoneyProvider: EastMoneyProvider = EastMoneyProvider(),
-    private val tencentProvider: TencentProvider = TencentProvider(),
-    private val yahooProvider: YahooProvider = YahooProvider(),
-    private val cnFundNavProvider: CnFundOfficialNavProvider = CnFundOfficialNavProvider(),
-    private val cryptoProvider: CryptoProvider = CryptoProvider(),
-    private val fxProvider: FxProvider = FxProvider(),
+    private val sharedMarketDataClient: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_DATA_POLICY, 6_000L, 6_000L),
+    private val eastMoneyProvider: EastMoneyProvider = EastMoneyProvider(client = sharedMarketDataClient),
+    private val tencentProvider: TencentProvider = TencentProvider(client = sharedMarketDataClient),
+    private val yahooProvider: YahooProvider = YahooProvider(client = sharedMarketDataClient),
+    private val cnFundNavProvider: CnFundOfficialNavProvider = CnFundOfficialNavProvider(client = sharedMarketDataClient),
+    private val cryptoProvider: CryptoProvider = CryptoProvider(client = sharedMarketDataClient),
+    private val fxProvider: FxProvider = FxProvider(client = sharedMarketDataClient),
     val circuitBreaker: CircuitBreaker = CircuitBreaker(),
     private val maxConcurrency: Int = 4,
     private val perRequestTimeoutMs: Long = 6_000L,

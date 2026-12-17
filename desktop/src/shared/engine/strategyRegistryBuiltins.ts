@@ -5,7 +5,8 @@
 // Zero Electron, DOM, SQLite, or Node-FS dependencies.
 
 import { z } from 'zod'
-import { getAppLocale, type AppLocale } from '../i18n'
+import { getAppLocale } from '../i18n/locale'
+import type { AppLocale } from '../i18n/types'
 import { detectConfirmedCandlestickPatternsPure } from './candlestickPatterns'
 import { PRICE_SCALE } from './money'
 import { computeTechnicalIndicators } from './technicalIndicators'

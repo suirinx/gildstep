@@ -165,6 +165,9 @@ class BrokerConnectViewModel(
     private var previewJob: Job? = null
     private var submitJob: Job? = null
     private var cancelOrderJob: Job? = null
+    private var ibkrRefreshJob: Job? = null
+    private var schwabRefreshJob: Job? = null
+    private var readableFeedJob: Job? = null
     private var marketDataJob: Job? = null
     private var probeJob: Job? = null
 
@@ -217,16 +220,32 @@ class BrokerConnectViewModel(
         submitJob = null
         cancelOrderJob?.cancel()
         cancelOrderJob = null
+        if (clearIbkrSessionData) {
+            ibkrRefreshJob?.cancel()
+            ibkrRefreshJob = null
+        }
+        if (clearSchwabSessionData) {
+            schwabRefreshJob?.cancel()
+            schwabRefreshJob = null
+        }
+        if (clearIbkrSessionData || clearSchwabSessionData) {
+            readableFeedJob?.cancel()
+            readableFeedJob = null
+        }
         probeJob?.cancel()
         probeJob = null
         _uiState.update { cur ->
             val clearDraftAcct = (clearIbkrSessionData && cur.orderDraft.provider == BrokerProviderId.IBKR_LIVE) ||
                 (clearSchwabSessionData && cur.orderDraft.provider == BrokerProviderId.SCHWAB)
+            val clearReceipt = (clearIbkrSessionData && cur.lastOrderReceipt?.provider == BrokerProviderId.IBKR_LIVE) ||
+                (clearSchwabSessionData && cur.lastOrderReceipt?.provider == BrokerProviderId.SCHWAB)
             cur.copy(
                 connectionSessionVersion = nextSession,
                 isPreviewBusy = false,
+                isLoadingReadableFeed = if (clearIbkrSessionData || clearSchwabSessionData) false else cur.isLoadingReadableFeed,
                 orderPreview = null,
                 pendingIbkrReply = null,
+                lastOrderReceipt = if (clearReceipt) null else cur.lastOrderReceipt,
                 probedGatewayCertSha256 = if (clearProbedCert) null else cur.probedGatewayCertSha256,
                 probedGatewayUrl = if (clearProbedCert) null else cur.probedGatewayUrl,
                 probedCertNeedsManualVerify = if (clearProbedCert) false else cur.probedCertNeedsManualVerify,
@@ -292,7 +311,10 @@ class BrokerConnectViewModel(
         symbol: String = _uiState.value.quoteQuerySymbol,
         moverIndex: String = "\$SPX",
     ) {
-        viewModelScope.launch {
+        val startedSession = connectionSessionVersion.get()
+        readableFeedJob?.cancel()
+        val job = viewModelScope.launch {
+            if (container.lockManager.isLocked) return@launch
             _uiState.update { it.copy(isLoadingReadableFeed = true) }
             try {
                 val scopes = _uiState.value.readableScopes
@@ -330,6 +352,8 @@ class BrokerConnectViewModel(
                             fetchedAtUtc = nowUtc,
                         )
                     }
+                    // P1 #4: Discard stale readable-feed response if session was revoked or app locked!
+                    if (startedSession != connectionSessionVersion.get() || container.lockManager.isLocked) return@launch
                     _uiState.update { it.copy(schwabReadableFeed = snap) }
                 } else if (provider == BrokerProviderId.IBKR_LIVE) {
                     val g = scopes.ibkrGateway
@@ -356,6 +380,8 @@ class BrokerConnectViewModel(
                             fetchedAtUtc = nowUtc,
                         )
                     }
+                    // P1 #4: Discard stale readable-feed response if session was revoked or app locked!
+                    if (startedSession != connectionSessionVersion.get() || container.lockManager.isLocked) return@launch
                     _uiState.update { cur ->
                         cur.copy(
                             ibkrReadableFeed = snap,
@@ -366,9 +392,13 @@ class BrokerConnectViewModel(
             } catch (ce: CancellationException) {
                 throw ce
             } finally {
-                _uiState.update { it.copy(isLoadingReadableFeed = false) }
+                if (startedSession == connectionSessionVersion.get()) {
+                    _uiState.update { it.copy(isLoadingReadableFeed = false) }
+                }
             }
         }
+        readableFeedJob = job
+        container.lockManager.registerSensitiveJob("broker_readable_feed_${provider.name}", job)
     }
 
     /** Cancels any in-flight gateway certificate probe when user edits Gateway URL (P2 #3). */
@@ -538,6 +568,8 @@ class BrokerConnectViewModel(
      * `lastOrderReceipt` with verified execution fills for end-to-end 1-tap booking!
      */
     private suspend fun performIbkrLiveRefreshInternal(preserveStatusCode: Boolean) {
+        val startedSession = connectionSessionVersion.get()
+        if (container.lockManager.isLocked) return
         val scopes = _uiState.value.readableScopes.ibkrGateway
         val quad = withContext(Dispatchers.IO) {
             val accounts = if (scopes.accountsAndBalances) {
@@ -568,6 +600,8 @@ class BrokerConnectViewModel(
             }
             Triple(accounts, orders, ordersWarning) to execs
         }
+        // P1 #4: NEVER publish stale IBKR refresh results after disconnect / config save / app lock!
+        if (startedSession != connectionSessionVersion.get() || container.lockManager.isLocked) return
         val (triple, execs) = quad
         val (accounts, orders, warning) = triple
         val truncatedWarning = if (accounts.any { it.positionsTruncated }) "IBKR_POSITIONS_TRUNCATED" else null
@@ -599,42 +633,99 @@ class BrokerConnectViewModel(
         }
     }
 
-    private fun enrichReceiptWithIbkrExecutions(
+    /**
+     * Strictly correlates IBKR executions against a submitted receipt (P1 #2):
+     * - Requires non-blank matching `orderId`, non-blank matching `accountId`, matching `symbol`,
+     *   matching `side`, and matching `conid` when `receipt.resolvedConid` is known.
+     * - Aggregates ALL distinct `executionId` rows for that order, computing total filled quantity
+     *   and volume-weighted average fill price (`HALF_EVEN`).
+     * - ONLY promotes status to `"FILLED"` when `totalFilledQty >= orderedQty` (within `0.0001` tolerance);
+     *   retains `"PARTIALLY_FILLED"` otherwise so partial fills are NEVER promoted to full-fill booking!
+     */
+    internal fun enrichReceiptWithIbkrExecutions(
         receipt: BrokerOrderReceipt?,
         execs: List<BrokerExecutionFillItem>,
     ): BrokerOrderReceipt? {
         if (receipt == null || receipt.provider != BrokerProviderId.IBKR_LIVE || receipt.isVerifiedFilledExecution) {
             return receipt
         }
-        val matched = execs.firstOrNull { ex ->
-            (ex.orderId == receipt.orderId || ex.executionId == receipt.orderId) &&
-                ex.symbol.equals(receipt.symbol, ignoreCase = true) &&
-                (ex.accountId.isBlank() || ex.accountId.equals(receipt.accountId, ignoreCase = true))
-        } ?: return receipt
+        val expectedOrderId = receipt.orderId.trim()
+        val expectedAccountId = receipt.accountId.trim()
+        if (expectedOrderId.isEmpty() || expectedAccountId.isEmpty()) return receipt
+        val expectedConid = receipt.resolvedConid?.takeIf { it > 0L }
+
+        val matched = execs
+            .filter { ex ->
+                ex.executionId.isNotBlank() &&
+                    ex.orderId.isNotBlank() &&
+                    ex.orderId == expectedOrderId &&
+                    ex.accountId.isNotBlank() &&
+                    ex.accountId.equals(expectedAccountId, ignoreCase = true) &&
+                    ex.symbol.equals(receipt.symbol, ignoreCase = true) &&
+                    ex.side.equals(receipt.side.name, ignoreCase = true) &&
+                    (expectedConid == null || (ex.conid != null && ex.conid == expectedConid))
+            }
+            .distinctBy { it.executionId }
+        if (matched.isEmpty()) return receipt
+
+        var totalQty = java.math.BigDecimal.ZERO
+        var weightedNotional = java.math.BigDecimal.ZERO
+        var totalFeeMinor = 0L
+        var latestDateIso = matched.first().fillDateIso
+        var latestEpochMs = matched.first().filledAtEpochMs
+        for (ex in matched) {
+            val q = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(ex.filledQuantityDecimal) ?: continue
+            val p = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(ex.avgFillPriceDecimal) ?: continue
+            totalQty = totalQty.add(q)
+            weightedNotional = weightedNotional.add(q.multiply(p))
+            totalFeeMinor += ex.feeMinor
+            if (ex.filledAtEpochMs >= latestEpochMs) {
+                latestEpochMs = ex.filledAtEpochMs
+                latestDateIso = ex.fillDateIso
+            }
+        }
+        if (totalQty.signum() <= 0) return receipt
+
+        val avgPx = weightedNotional.divide(totalQty, 4, java.math.RoundingMode.HALF_EVEN)
+        val orderedQty = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(receipt.quantityDecimal)
+        val tolerance = java.math.BigDecimal("0.0001")
+        val isFullyFilled = orderedQty != null &&
+            orderedQty.signum() > 0 &&
+            totalQty.compareTo(orderedQty.subtract(tolerance)) >= 0
+        val canonicalExecId = matched.singleOrNull()?.executionId ?: "ibkr-ord-$expectedOrderId"
+
         return receipt.copy(
-            status = "FILLED",
-            executionId = matched.executionId,
-            filledQuantityDecimal = matched.filledQuantityDecimal,
-            avgFillPriceDecimal = matched.avgFillPriceDecimal,
-            feeMinor = matched.feeMinor,
-            fillDateIso = matched.fillDateIso,
+            status = if (isFullyFilled) "FILLED" else "PARTIALLY_FILLED",
+            executionId = canonicalExecId,
+            filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
+            avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
+            feeMinor = totalFeeMinor,
+            fillDateIso = latestDateIso,
         )
     }
 
     fun refreshIbkrLiveAccountsAndOrders() {
-        viewModelScope.launch {
-            if (_uiState.value.isBusy) return@launch
+        val startedSession = connectionSessionVersion.get()
+        ibkrRefreshJob?.cancel()
+        val job = viewModelScope.launch {
+            if (_uiState.value.isBusy || container.lockManager.isLocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
             try {
                 performIbkrLiveRefreshInternal(preserveStatusCode = false)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
-                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+                if (startedSession == connectionSessionVersion.get() && !container.lockManager.isLocked) {
+                    _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+                }
             } finally {
-                _uiState.update { it.copy(isBusy = false) }
+                if (startedSession == connectionSessionVersion.get()) {
+                    _uiState.update { it.copy(isBusy = false) }
+                }
             }
         }
+        ibkrRefreshJob = job
+        container.lockManager.registerSensitiveJob("broker_ibkr_refresh", job)
     }
 
     fun disconnectIbkrLive() {
@@ -896,7 +987,7 @@ class BrokerConnectViewModel(
                 }
                 _uiState.update {
                     it.copy(
-                        lastOrderReceipt = if (nextReply == null) receipt else it.lastOrderReceipt,
+                        lastOrderReceipt = if (nextReply == null) receipt.copy(resolvedConid = preview.resolvedConid) else it.lastOrderReceipt,
                         pendingIbkrReply = nextReply,
                         orderPreview = null,
                         statusCode = when {
@@ -991,7 +1082,7 @@ class BrokerConnectViewModel(
                 }
                 _uiState.update {
                     it.copy(
-                        lastOrderReceipt = if (chainedReply == null) receipt else it.lastOrderReceipt,
+                        lastOrderReceipt = if (chainedReply == null) receipt.copy(resolvedConid = pending.resolvedConid) else it.lastOrderReceipt,
                         pendingIbkrReply = chainedReply,
                         statusCode = if (chainedReply != null) "IBKR_REPLY_REQUIRED" else "ORDER_SUBMITTED",
                     )
@@ -1020,6 +1111,7 @@ class BrokerConnectViewModel(
         privacyMasked: Boolean = false,
         expectedSymbol: String? = null,
         expectedConid: Long? = null,
+        expectedSide: String? = null,
         expectedSessionVersion: Long = connectionSessionVersion.get(),
         expectedEndpointFingerprint: String? = if (provider == BrokerProviderId.IBKR_LIVE) {
             container.androidIbkrLiveClient.currentEndpointFingerprint()
@@ -1070,6 +1162,7 @@ class BrokerConnectViewModel(
                                 orderId = orderId,
                                 expectedSymbol = expectedSymbol,
                                 expectedConid = expectedConid,
+                                expectedSide = expectedSide,
                                 expectedEndpointFingerprint = expectedEndpointFingerprint,
                             )
                             when (res.status) {
@@ -1422,6 +1515,8 @@ class BrokerConnectViewModel(
      * - Enriches `lastOrderReceipt` via `fetchOrderExecutionFill` when order is FILLED!
      */
     private suspend fun performSchwabRefreshInternal(preserveStatusCode: Boolean) {
+        val startedSession = connectionSessionVersion.get()
+        if (container.lockManager.isLocked) return
         val scopes = _uiState.value.readableScopes.schwab
         val res = withContext(Dispatchers.IO) {
             if (!scopes.accountsAndBalances) {
@@ -1509,6 +1604,8 @@ class BrokerConnectViewModel(
 
             QuadSyncResult(accounts, allOrders, allTxs, txState, warning, enrichedReceipt)
         }
+        // P1 #4: NEVER publish stale Schwab refresh results after disconnect / config save / app lock!
+        if (startedSession != connectionSessionVersion.get() || container.lockManager.isLocked) return
         _uiState.update { cur ->
             val validHashes = res.accounts.mapNotNull { it.accountHash.takeIf { h -> h.isNotBlank() } }.toSet()
             val cleanedDraft = if (cur.orderDraft.provider == BrokerProviderId.SCHWAB &&
@@ -1537,19 +1634,27 @@ class BrokerConnectViewModel(
     }
 
     fun refreshSchwabAccountsAndOrders() {
-        viewModelScope.launch {
-            if (_uiState.value.isBusy) return@launch
+        val startedSession = connectionSessionVersion.get()
+        schwabRefreshJob?.cancel()
+        val job = viewModelScope.launch {
+            if (_uiState.value.isBusy || container.lockManager.isLocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
             try {
                 performSchwabRefreshInternal(preserveStatusCode = false)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (err: Throwable) {
-                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+                if (startedSession == connectionSessionVersion.get() && !container.lockManager.isLocked) {
+                    _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+                }
             } finally {
-                _uiState.update { it.copy(isBusy = false) }
+                if (startedSession == connectionSessionVersion.get()) {
+                    _uiState.update { it.copy(isBusy = false) }
+                }
             }
         }
+        schwabRefreshJob = job
+        container.lockManager.registerSensitiveJob("broker_schwab_refresh", job)
     }
 
     private data class QuadSyncResult(
@@ -1970,6 +2075,7 @@ class BrokerConnectViewModel(
                     institutionCode = institutionCode,
                     externalAccountRef = extRef,
                     brokerOrderId = tx.externalId.trim().takeIf { it.isNotEmpty() },
+                    secondaryBrokerOrderIds = tx.secondaryExternalIds,
                 )
             }
         } else if (allowPositionSnapshot) {

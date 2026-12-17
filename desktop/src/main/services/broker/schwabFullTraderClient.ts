@@ -80,6 +80,8 @@ export interface SchwabTokenProvider {
     accountHash: string | null
   }>
   getSchwabAccountHash: () => string | null
+  /** Optional monotonic credential generation counter incremented on Schwab credential clear/rotation. */
+  getSchwabCredentialGeneration?: () => number
 }
 
 export interface SchwabFetchResponseLike {
@@ -108,6 +110,8 @@ export interface SchwabFullTraderClientOptions {
   nowProvider?: () => Date
   /** Optional final write-gate lock check evaluated immediately before every mutating HTTP request (incl. 401 retry). */
   getReadOnlyLock?: () => boolean
+  /** Optional connection session version check evaluated immediately before every mutating HTTP request (incl. 401 retry). */
+  getSessionVersion?: () => number
 }
 
 export interface SchwabOrderSubmissionReceipt {
@@ -238,24 +242,39 @@ function normalizeSchwabDuration(raw: string | undefined): BrokerLiveOrderTif {
   return 'DAY'
 }
 
+const SCHWAB_WORKING_STATUSES = new Set([
+  'WORKING',
+  'ACCEPTED',
+  'QUEUED',
+  'AWAITING_PARENT_ORDER',
+  'AWAITING_CONDITION',
+  'AWAITING_MANUAL_REVIEW',
+  'AWAITING_UR_OUT',
+  'AWAITING_RELEASE_TIME'
+])
+const SCHWAB_PENDING_SUBMIT_STATUSES = new Set([
+  'PENDING_ACTIVATION',
+  'PENDING_ACKNOWLEDGEMENT',
+  'PENDING_RECALL'
+])
+const SCHWAB_CANCELLED_STATUSES = new Set([
+  'CANCELED',
+  'CANCELLED',
+  'PENDING_CANCEL',
+  'REPLACED',
+  'PENDING_REPLACE'
+])
+const SCHWAB_REJECTED_STATUSES = new Set(['REJECTED', 'EXPIRED'])
+
 function normalizeSchwabOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
   const upper = (raw ?? '').trim().toUpperCase()
   if (!upper) return 'UNKNOWN'
-  if (upper.includes('CANCEL')) return 'CANCELLED'
-  if (upper.includes('REJECT') || upper === 'EXPIRED') return 'REJECTED'
+  if (SCHWAB_CANCELLED_STATUSES.has(upper)) return 'CANCELLED'
+  if (SCHWAB_REJECTED_STATUSES.has(upper)) return 'REJECTED'
   if (upper === 'FILLED') return 'FILLED'
-  if (upper.includes('PARTIAL')) return 'PARTIALLY_FILLED'
-  if (upper.includes('PENDING')) return 'PENDING_SUBMIT'
-  if (
-    upper === 'WORKING' ||
-    upper === 'ACCEPTED' ||
-    upper === 'QUEUED' ||
-    upper === 'AWAITING_PARENT_ORDER' ||
-    upper === 'AWAITING_CONDITION' ||
-    upper === 'AWAITING_MANUAL_REVIEW'
-  ) {
-    return 'WORKING'
-  }
+  if (upper === 'PARTIALLY_FILLED') return 'PARTIALLY_FILLED'
+  if (SCHWAB_PENDING_SUBMIT_STATUSES.has(upper)) return 'PENDING_SUBMIT'
+  if (SCHWAB_WORKING_STATUSES.has(upper)) return 'WORKING'
   return 'UNKNOWN'
 }
 
@@ -332,6 +351,7 @@ export class SchwabFullTraderClient {
   private readonly timeoutMs: number
   private readonly nowProvider: () => Date
   private readonly getReadOnlyLock?: () => boolean
+  private readonly getSessionVersion?: () => number
   private readonly activeControllers = new Set<AbortController>()
 
   constructor(options: SchwabFullTraderClientOptions) {
@@ -341,6 +361,7 @@ export class SchwabFullTraderClient {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_SCHWAB_TIMEOUT_MS
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.getReadOnlyLock = options.getReadOnlyLock
+    this.getSessionVersion = options.getSessionVersion
   }
 
   public abortAllInFlight(): void {
@@ -371,17 +392,45 @@ export class SchwabFullTraderClient {
       ? urlOrPath
       : `${SCHWAB_OFFICIAL_API_ORIGIN}${urlOrPath.startsWith('/') ? urlOrPath : `/${urlOrPath}`}`
     const validatedUrl = validateSchwabOfficialApiUrl(rawUrl)
+    const startCredGen = this.tokenProvider.getSchwabCredentialGeneration?.()
+    const startSessionVersion = this.getSessionVersion?.()
 
-    const tokenInfo = await this.tokenProvider.getValidSchwabAccessToken()
-    const bodyString = init.body !== undefined ? JSON.stringify(init.body) : undefined
-
-    const executeOnce = async (accessToken: string) => {
-      if (init.isMutation && this.getReadOnlyLock?.()) {
+    const assertMutationStillAuthorized = () => {
+      if (!init.isMutation) return
+      if (this.getReadOnlyLock?.()) {
         throw new SchwabFullTraderError(
           'ORDER_LIMIT_ZERO_LOCKED',
           'Broker read-only lock (Order Limit = 0) blocked mutating Charles Schwab request'
         )
       }
+      if (
+        startCredGen !== undefined &&
+        this.tokenProvider.getSchwabCredentialGeneration &&
+        this.tokenProvider.getSchwabCredentialGeneration() !== startCredGen
+      ) {
+        throw new SchwabFullTraderError(
+          'BROKER_NOT_CONFIGURED',
+          'Charles Schwab credentials changed or were cleared while mutating request was in flight'
+        )
+      }
+      if (
+        startSessionVersion !== undefined &&
+        this.getSessionVersion &&
+        this.getSessionVersion() !== startSessionVersion
+      ) {
+        throw new SchwabFullTraderError(
+          'BROKER_NOT_CONFIGURED',
+          'Broker session version changed while mutating Charles Schwab request was in flight'
+        )
+      }
+    }
+
+    assertMutationStillAuthorized()
+    const tokenInfo = await this.tokenProvider.getValidSchwabAccessToken()
+    const bodyString = init.body !== undefined ? JSON.stringify(init.body) : undefined
+
+    const executeOnce = async (accessToken: string) => {
+      assertMutationStillAuthorized()
       const controller = new AbortController()
       this.activeControllers.add(controller)
       const timer = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -446,7 +495,9 @@ export class SchwabFullTraderClient {
 
     let first = await executeOnce(tokenInfo.accessToken)
     if (first.status === 401) {
+      assertMutationStillAuthorized()
       const refreshed = await this.tokenProvider.getValidSchwabAccessToken({ forceRefresh: true })
+      assertMutationStillAuthorized()
       first = await executeOnce(refreshed.accessToken)
     }
     return first
@@ -455,6 +506,7 @@ export class SchwabFullTraderClient {
   public async getAccountsAndPositions(options?: {
     baseCurrency?: CurrencyCode
     fxRatesToBase?: Readonly<Record<string, number>>
+    includePositions?: boolean
   }): Promise<{
     accounts: BrokerLiveAccountSummary[]
     positions: BrokerLivePosition[]
@@ -484,7 +536,11 @@ export class SchwabFullTraderClient {
       // Non-fatal; fall back to accountHash from config or securitiesAccount record
     }
 
-    const res = await this.requestAuthedJson<unknown>('/trader/v1/accounts?fields=positions', {
+    const accountsPath =
+      options?.includePositions === false
+        ? '/trader/v1/accounts'
+        : '/trader/v1/accounts?fields=positions'
+    const res = await this.requestAuthedJson<unknown>(accountsPath, {
       method: 'GET'
     })
     if (!res.ok) {

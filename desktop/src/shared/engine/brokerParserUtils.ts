@@ -72,6 +72,10 @@ export interface BrokerNormalizedSnapshot {
   transactions: BrokerParsedTransaction[]
   cashBalances: BrokerParsedCashBalance[]
   warnings: string[]
+  /** Distinct broker-native account identifiers observed in this statement/snapshot (e.g., IBKR U-account or Schwab hashValue). */
+  brokerAccountIds?: string[]
+  /** Explicit flag indicating whether snapshot is complete and single-account eligible for cash calibration checkpoints. */
+  calibrationEligible?: boolean
 }
 
 // ---------------------------------------------------------------------------

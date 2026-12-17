@@ -60,6 +60,7 @@ class AndroidSchwabClient(
     baseUrl: String = DEFAULT_BASE_URL,
     private val policyOptions: PolicyValidationOptions = PolicyValidationOptions(),
     private val okHttpClient: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.BROKER_API_POLICY),
+    private val readableScopesProvider: () -> SchwabReadableScopes = { BrokerReadableScopesConfig.allReadable().schwab },
 ) {
     private val prefs: SharedPreferences =
         (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -647,12 +648,13 @@ class AndroidSchwabClient(
     }
 
     suspend fun fetchAccountsWithPositions(
-        scopes: SchwabReadableScopes = SchwabReadableScopes(),
+        scopes: SchwabReadableScopes? = null,
     ): List<BrokerAccountSnapshot> = withContext(Dispatchers.IO) {
-        if (!scopes.accountsAndBalances) {
+        val effectiveScopes = scopes ?: readableScopesProvider()
+        if (!effectiveScopes.accountsAndBalances) {
             throw BrokerApiException("DISABLED_BY_USER", "Schwab accounts & balances scope is disabled by user")
         }
-        val url = if (scopes.positions) {
+        val url = if (effectiveScopes.positions) {
             "$normalizedBaseUrl/trader/v1/accounts?fields=positions"
         } else {
             "$normalizedBaseUrl/trader/v1/accounts"
@@ -723,7 +725,7 @@ class AndroidSchwabClient(
                 currency,
             ) ?: (equityMinor - maintenanceReqMinor).coerceAtLeast(0L)
 
-            val positions = if (scopes.positions) {
+            val positions = if (effectiveScopes.positions) {
                 parseSchwabPositions(
                     rawPositions = secAcct.arrayOrNull("positions"),
                     accountCurrency = currency,
@@ -830,7 +832,7 @@ class AndroidSchwabClient(
             }
             val supportedSingleLegEquity = isSingleLeg &&
                 side in setOf("BUY", "SELL") &&
-                (assetType.isEmpty() || assetType in setOf("EQUITY", "ETF"))
+                assetType in setOf("EQUITY", "ETF")
             val orderType = row.stringOrNull("orderType")?.uppercase(Locale.US) ?: "UNKNOWN"
             val status = row.stringOrNull("status")?.uppercase(Locale.US) ?: "UNKNOWN"
             val quantityScaled = BrokerParsingUtils.parseQuantityScaled(
@@ -854,6 +856,7 @@ class AndroidSchwabClient(
                     limitPriceScaled = limitPriceScaled,
                     enteredTimeUtc = enteredTimeUtc,
                     accountId = safeHash,
+                    secType = if (!isSingleLeg) "MULTI_LEG" else assetType.ifBlank { "UNKNOWN" },
                     isSupportedSingleLegEquity = supportedSingleLegEquity,
                 ),
             )
@@ -1034,7 +1037,8 @@ class AndroidSchwabClient(
         scopes: SchwabReadableScopes? = null,
     ): Map<String, BrokerExtendedQuote> =
         withContext(Dispatchers.IO) {
-            if (scopes != null && !scopes.quotes) {
+            val effectiveScopes = scopes ?: readableScopesProvider()
+            if (!effectiveScopes.quotes) {
                 throw BrokerApiException("DISABLED_BY_USER", "Schwab quotes scope is disabled by user")
             }
             val cleaned = symbols.map { it.trim().uppercase(Locale.US) }
@@ -1192,7 +1196,8 @@ class AndroidSchwabClient(
         strikeCount: Int = 10,
         scopes: SchwabReadableScopes? = null,
     ): BrokerOptionChainSnapshot = withContext(Dispatchers.IO) {
-        if (scopes != null && !scopes.optionChains) {
+        val effectiveScopes = scopes ?: readableScopesProvider()
+        if (!effectiveScopes.optionChains) {
             throw BrokerApiException("DISABLED_BY_USER", "Schwab option chains scope is disabled by user")
         }
         val cleanSymbol = symbol.trim().uppercase(Locale.US)
@@ -1251,7 +1256,8 @@ class AndroidSchwabClient(
         interval: BrokerPriceHistoryInterval,
         scopes: SchwabReadableScopes? = null,
     ): BrokerPriceHistoryResponse = withContext(Dispatchers.IO) {
-        if (scopes != null && !scopes.priceHistory) {
+        val effectiveScopes = scopes ?: readableScopesProvider()
+        if (!effectiveScopes.priceHistory) {
             throw BrokerApiException("DISABLED_BY_USER", "Schwab price history scope is disabled by user")
         }
         val cleanSymbol = symbol.trim().uppercase(Locale.US)

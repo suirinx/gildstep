@@ -151,6 +151,7 @@ export interface BrokerParsedPosition {
   costPriceScaled: number | null
   marketPriceScaled: number | null
   marketValueMinor: number | null
+  brokerAccountId?: string | null
 }
 
 export interface BrokerParsedTransaction {
@@ -168,11 +169,13 @@ export interface BrokerParsedTransaction {
   taxMinor: number
   notes: string
   contentFingerprint: string
+  brokerAccountId?: string | null
 }
 
 export interface BrokerParsedCashBalance {
   currency: CurrencyCode
   balanceMinor: number
+  brokerAccountId?: string | null
 }
 
 export interface BrokerReconciliationPositionDiff {

@@ -425,6 +425,7 @@ fun BrokerConnectScreen(
                                 value = schwabClientId,
                                 onValueChange = { schwabClientId = it },
                                 label = { Text(if (isZh) "应用客户端编号" else "OAuth Client ID") },
+                                visualTransformation = sensitiveTransformation,
                                 singleLine = true,
                                 colors = gildstepFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
@@ -597,7 +598,11 @@ fun BrokerConnectScreen(
                                 orders = state.schwabWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
+                                canCancelOrder = { ord ->
+                                    !state.brokerReadOnlyLock &&
+                                        ord.accountId.isNotBlank() &&
+                                        ord.isSupportedSingleLegEquity
+                                },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
                                         pendingCancelOrder = PendingCancelDialogState(
@@ -693,6 +698,7 @@ fun BrokerConnectScreen(
                                     value = ibkrOAuthClientId,
                                     onValueChange = { ibkrOAuthClientId = it; isConfigDirty = true },
                                     label = { Text(if (isZh) "OAuth 2.0 Client ID" else "OAuth 2.0 Client ID") },
+                                    visualTransformation = sensitiveTransformation,
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
                                     modifier = Modifier.fillMaxWidth(),
@@ -702,6 +708,7 @@ fun BrokerConnectScreen(
                                     value = ibkrOAuthKeyId,
                                     onValueChange = { ibkrOAuthKeyId = it; isConfigDirty = true },
                                     label = { Text(if (isZh) "密钥编号 (Key ID / kid)" else "Key ID (kid)") },
+                                    visualTransformation = sensitiveTransformation,
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
                                     modifier = Modifier.fillMaxWidth(),
@@ -730,6 +737,7 @@ fun BrokerConnectScreen(
                                         }
                                     },
                                     label = { Text(if (isZh) "Gateway HTTPS 地址（如 https://192.168.1.10:5000）" else "Gateway HTTPS URL") },
+                                    visualTransformation = sensitiveTransformation,
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
                                     modifier = Modifier.fillMaxWidth(),
@@ -765,6 +773,7 @@ fun BrokerConnectScreen(
                                         value = ibkrPinnedCertSha256,
                                         onValueChange = { ibkrPinnedCertSha256 = it.trim(); isConfigDirty = true },
                                         label = { Text(if (isZh) "网关 TLS 证书 SHA-256 指纹（64 位十六进制）" else "Pinned Gateway SHA-256 Fingerprint (64 hex)") },
+                                        visualTransformation = sensitiveTransformation,
                                         singleLine = true,
                                         colors = gildstepFieldColors(),
                                         modifier = Modifier.fillMaxWidth(),
@@ -946,7 +955,13 @@ fun BrokerConnectScreen(
                                 orders = state.ibkrLiveWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
+                                canCancelOrder = { ord ->
+                                    !state.brokerReadOnlyLock &&
+                                        ord.accountId.isNotBlank() &&
+                                        ord.isSupportedSingleLegEquity &&
+                                        ord.secType == "STK" &&
+                                        (ord.conid ?: 0L) > 0L
+                                },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
                                         pendingCancelOrder = PendingCancelDialogState(
@@ -996,6 +1011,7 @@ fun BrokerConnectScreen(
                                 value = ibkrQueryId,
                                 onValueChange = { ibkrQueryId = it },
                                 label = { Text(if (isZh) "查询模板编号" else "Flex Query ID") },
+                                visualTransformation = sensitiveTransformation,
                                 singleLine = true,
                                 colors = gildstepFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
@@ -1601,7 +1617,11 @@ fun BrokerConnectScreen(
                                 orders = state.schwabWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
+                                canCancelOrder = { ord ->
+                                    !state.brokerReadOnlyLock &&
+                                        ord.accountId.isNotBlank() &&
+                                        ord.isSupportedSingleLegEquity
+                                },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
                                         pendingCancelOrder = PendingCancelDialogState(
@@ -1622,7 +1642,13 @@ fun BrokerConnectScreen(
                                 orders = state.ibkrLiveWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
+                                canCancelOrder = { ord ->
+                                    !state.brokerReadOnlyLock &&
+                                        ord.accountId.isNotBlank() &&
+                                        ord.isSupportedSingleLegEquity &&
+                                        ord.secType == "STK" &&
+                                        (ord.conid ?: 0L) > 0L
+                                },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
                                         pendingCancelOrder = PendingCancelDialogState(
@@ -1655,6 +1681,7 @@ fun BrokerConnectScreen(
                                     value = symbolInput,
                                     onValueChange = { symbolInput = it.uppercase(Locale.US) },
                                     label = { Text(if (isZh) "美股代码（如 NVDA / AAPL）" else "US Symbol (e.g. NVDA, AAPL)") },
+                                    visualTransformation = sensitiveTransformation,
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
                                     modifier = Modifier.weight(1f),
@@ -2008,7 +2035,7 @@ fun BrokerConnectScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (isZh) "券商：$providerLabel" else "Broker: $providerLabel", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
                     Text(if (isZh) "账户：$safeAcct" else "Account: $safeAcct", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
-                    Text("${ord.symbol} · ${ord.side} · ${ord.orderType} ($safeOrderId)", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    Text("${ord.symbol} · ${ord.secType} · ${ord.side} · ${ord.orderType} ($safeOrderId)", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                     Text(if (isZh) "剩余未成交数量：$safeRemaining" else "Remaining Qty: $safeRemaining", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                     if (privacyMasked) {
                         Text(
@@ -2030,6 +2057,7 @@ fun BrokerConnectScreen(
                             privacyMasked = privacyMasked,
                             expectedSymbol = ord.symbol,
                             expectedConid = ord.conid,
+                            expectedSide = ord.side,
                             expectedSessionVersion = cancelCtx.sessionVersion,
                         )
                     },
@@ -2126,12 +2154,19 @@ private fun WorkingOrdersSectionCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "${ord.symbol} · ${ord.side} · ${ord.orderType}",
+                        text = "${ord.symbol} · ${ord.secType} · ${ord.side} · ${ord.orderType}",
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (!ord.isSupportedSingleLegEquity) {
+                        Text(
+                            text = if (isZh) "非单腿美股委托（${ord.secType}），不支持应用内撤单" else "Unsupported non-single-leg equity (${ord.secType}); in-app cancel disabled",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.statusWarn,
+                        )
+                    }
                     Text(
                         text = PrivacyFormatters.formatQuantityScaled(ord.quantityScaled, privacyMasked),
                         style = GildstepType.tabularLabel,
@@ -2489,14 +2524,21 @@ private fun IbkrReadableScopesCard(
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
-        Text(if (isZh) "Gateway 实盘通道" else "Gateway Live Channel", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+        Text(if (isZh) "Gateway 实盘通道（8 项）" else "Gateway Live Channel (8)", style = MaterialTheme.typography.labelSmall, color = colors.accent)
         ReadableScopeToggleRow(if (isZh) "账户净值与购买力" else "Accounts & Balances", gatewayScopes.accountsAndBalances) { v -> onUpdateGateway { it.copy(accountsAndBalances = v) } }
         ReadableScopeToggleRow(if (isZh) "分页持仓" else "Positions", gatewayScopes.positions) { v -> onUpdateGateway { it.copy(positions = v) } }
         ReadableScopeToggleRow(if (isZh) "在途委托" else "Live Orders", gatewayScopes.orders) { v -> onUpdateGateway { it.copy(orders = v) } }
         ReadableScopeToggleRow(if (isZh) "7日已成交明细 (/iserver/account/trades)" else "7D Executions", gatewayScopes.executionsAndTrades) { v -> onUpdateGateway { it.copy(executionsAndTrades = v) } }
+        ReadableScopeToggleRow(if (isZh) "盘中实时报价 (/iserver/marketdata)" else "Live Quotes", gatewayScopes.quotes) { v -> onUpdateGateway { it.copy(quotes = v) } }
+        ReadableScopeToggleRow(if (isZh) "历史行情 K 线 (/iserver/marketdata/history)" else "Price History", gatewayScopes.priceHistory) { v -> onUpdateGateway { it.copy(priceHistory = v) } }
+        ReadableScopeToggleRow(if (isZh) "合约与交易所详情 (/iserver/contract/info)" else "Contract Info", gatewayScopes.contractInfo) { v -> onUpdateGateway { it.copy(contractInfo = v) } }
         ReadableScopeToggleRow(if (isZh) "官方 FYI 账户通知 (/fyi/notifications)" else "FYI Notifications", gatewayScopes.fyiNotifications) { v -> onUpdateGateway { it.copy(fyiNotifications = v) } }
         Spacer(modifier = Modifier.height(6.dp))
-        Text(if (isZh) "Flex 只读对账单段落" else "Flex Statement Sections", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+        Text(
+            text = if (isZh) "Flex 只读对账单段落（单次 XML 解析按项过滤；5 项全关时跳过网络请求）" else "Flex Statement Sections (filters parsed XML; all 5 off suppresses HTTP)",
+            style = MaterialTheme.typography.labelSmall,
+            color = colors.accent,
+        )
         ReadableScopeToggleRow(if (isZh) "持仓快照 (OpenPositions)" else "Open Positions", flexScopes.openPositions) { v -> onUpdateFlex { it.copy(openPositions = v) } }
         ReadableScopeToggleRow(if (isZh) "交易记录 (Trades)" else "Trades", flexScopes.trades) { v -> onUpdateFlex { it.copy(trades = v) } }
         ReadableScopeToggleRow(if (isZh) "现金与股息税费 (CashTransactions)" else "Cash Transactions", flexScopes.cashTransactions) { v -> onUpdateFlex { it.copy(cashTransactions = v) } }
@@ -2525,7 +2567,16 @@ private fun IbkrReadableScopesCard(
                 style = GildstepType.tabularLabel,
                 color = colors.inkSecondary,
             )
-            if (!privacyMasked && snap.fyiNotifications.isNotEmpty()) {
+            if (!privacyMasked) {
+                snap.executions.take(3).forEach { ex ->
+                    Text(
+                        text = "• ${ex.symbol} ${ex.side} ${ex.filledQuantityDecimal} @ ${ex.avgFillPriceDecimal}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
                 snap.fyiNotifications.take(3).forEach { n ->
                     Text(
                         text = "• ${n.title}",
@@ -2535,9 +2586,9 @@ private fun IbkrReadableScopesCard(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-            } else if (privacyMasked && (snap.executions.isNotEmpty() || snap.fyiNotifications.isNotEmpty())) {
+            } else if (snap.executions.isNotEmpty() || snap.fyiNotifications.isNotEmpty()) {
                 Text(
-                    text = if (isZh) "隐私脱敏模式已隐藏成交与通知明细" else "Execution & FYI details hidden in Privacy Mask mode",
+                    text = if (isZh) "隐私脱敏模式已隐藏成交代码、方向与通知明细" else "Execution symbol, side, and FYI details hidden in Privacy Mask mode",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.inkMuted,
                 )

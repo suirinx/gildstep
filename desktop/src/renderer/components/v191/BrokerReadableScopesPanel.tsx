@@ -14,7 +14,7 @@ import {
 import { formatNumber } from '@shared/i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
-import { MaskedValue } from '../common/MaskedValue'
+import { DEFAULT_MASKED_PLACEHOLDER, MaskedValue } from '../common/MaskedValue'
 
 const SCHWAB_SCOPE_KEYS: readonly (keyof SchwabReadableScopes)[] = [
   'accountsAndBalances',
@@ -62,7 +62,14 @@ function capabilityTone(status: BrokerReadableCapabilityStatus): BadgeTone {
   }
 }
 
-export function BrokerReadableScopesPanel() {
+export interface BrokerReadableScopesPanelProps {
+  /** Optional initial fundamentals symbol (useful in SSR/privacy regression tests) */
+  initialFundamentalSymbol?: string
+}
+
+export function BrokerReadableScopesPanel({
+  initialFundamentalSymbol = ''
+}: BrokerReadableScopesPanelProps) {
   const { t } = useTranslation('v1')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
@@ -75,7 +82,7 @@ export function BrokerReadableScopesPanel() {
   const [savingScope, setSavingScope] = useState(false)
   const [fetchingProvider, setFetchingProvider] = useState<BrokerLiveProviderId | null>(null)
   const [moverIndex, setMoverIndex] = useState<SchwabMoverIndex>('$SPX')
-  const [fundamentalSymbol, setFundamentalSymbol] = useState('')
+  const [fundamentalSymbol, setFundamentalSymbol] = useState(initialFundamentalSymbol)
 
   useEffect(() => {
     void getBrokerReadableScopes()
@@ -363,10 +370,12 @@ export function BrokerReadableScopesPanel() {
               ))}
             </select>
             <input
-              type="text"
-              value={fundamentalSymbol}
+              type={privacyBlur ? 'password' : 'text'}
+              data-testid="broker-scopes-fundamental-symbol-input"
+              disabled={privacyBlur}
+              value={privacyBlur ? '' : fundamentalSymbol}
               onChange={(e) => setFundamentalSymbol(e.target.value.toUpperCase())}
-              placeholder="AAPL"
+              placeholder={privacyBlur ? DEFAULT_MASKED_PLACEHOLDER : 'AAPL'}
               className="fv-input !h-7 !w-24 font-mono-num !text-[11.5px]"
             />
             <button
@@ -491,7 +500,9 @@ export function BrokerReadableScopesPanel() {
                 </div>
                 {schwabFeed.fundamentals.data ? (
                   <div className="space-y-1 font-mono-num">
-                    <div className="font-semibold">{schwabFeed.fundamentals.data.symbol}</div>
+                    <div className="font-semibold">
+                      <MaskedValue value={schwabFeed.fundamentals.data.symbol} />
+                    </div>
                     <div style={{ color: 'var(--ink-secondary)' }}>
                       P/E:{' '}
                       {schwabFeed.fundamentals.data.peRatio !== null
@@ -544,7 +555,7 @@ export function BrokerReadableScopesPanel() {
                         className="flex flex-wrap items-center justify-between gap-1.5"
                       >
                         <span>
-                          {ex.symbol} · {ex.side} ·{' '}
+                          <MaskedValue value={ex.symbol} /> · <MaskedValue value={ex.side} /> ·{' '}
                           <MaskedValue value={ex.accountId} />
                         </span>
                         <span>

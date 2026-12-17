@@ -639,6 +639,17 @@ describe('v1.4.0 Main-Process Compliant Multi-Broker Read-Only Sync Service', ()
         )
       }
 
+      if (url === 'https://api.schwabapi.com/trader/v1/accounts/accountNumbers') {
+        return makeResponse(
+          JSON.stringify([
+            {
+              accountNumber: '11223344',
+              hashValue: 'SCHWAB_HASH_XYZ'
+            }
+          ])
+        )
+      }
+
       if (url === 'https://api.schwabapi.com/trader/v1/accounts?fields=positions') {
         return makeResponse(
           JSON.stringify([
@@ -747,17 +758,20 @@ describe('v1.4.0 Main-Process Compliant Multi-Broker Read-Only Sync Service', ()
       ctx
     )
 
-    // Verify OAuth Basic Auth refresh + Bearer accounts + Bearer 60-day transactions
-    expect(calls).toHaveLength(3)
+    // Verify OAuth Basic Auth refresh + Bearer accountNumbers + Bearer accounts + Bearer 60-day transactions
+    expect(calls).toHaveLength(4)
     expect(calls[0].method).toBe('POST')
     expect(calls[0].authHeader).toBe(
       `Basic ${Buffer.from('schwab-cid:schwab-csec', 'utf-8').toString('base64')}`
     )
     expect(calls[0].body).toContain('grant_type=refresh_token')
     expect(calls[0].body).toContain('refresh_token=schwab-initial-refresh')
+    expect(calls[1].url).toBe('https://api.schwabapi.com/trader/v1/accounts/accountNumbers')
     expect(calls[1].authHeader).toBe('Bearer schwab-fresh-access-token')
+    expect(calls[2].url).toBe('https://api.schwabapi.com/trader/v1/accounts?fields=positions')
     expect(calls[2].authHeader).toBe('Bearer schwab-fresh-access-token')
-    const txQueryUrl = new URL(calls[2].url)
+    expect(calls[3].authHeader).toBe('Bearer schwab-fresh-access-token')
+    const txQueryUrl = new URL(calls[3].url)
     expect(txQueryUrl.searchParams.get('endDate')).toBe('2026-12-14T12:00:00.000Z')
     expect(txQueryUrl.searchParams.get('startDate')).toBe('2026-10-15T12:00:00.000Z')
 

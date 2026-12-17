@@ -452,14 +452,44 @@ class PreferencesRepository(
         merged.toSet()
     }
 
+    @Volatile
+    private var cachedBrokerReadableScopes: io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig? = null
+
+    /**
+     * Synchronous accessor for live persisted [BrokerReadableScopesConfig] used by broker client
+     * boundaries (`AndroidSchwabClient`, `marketQuoteService`, `publicMarketChartService`) so
+     * disabled readable scopes ALWAYS make zero HTTP calls even outside coroutine callers (P1 #6).
+     */
+    fun currentBrokerReadableScopesSync(): io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig {
+        cachedBrokerReadableScopes?.let { return it }
+        if (recoveryGuard.isWriteBlocked) return io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults()
+        val loaded = runCatching {
+            val raw = dbHelper.readableDatabase.rawQuery(
+                "SELECT value_json FROM local_preferences WHERE key = ?",
+                arrayOf(KEY_BROKER_READABLE_SCOPES),
+            ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+            if (raw.isNullOrBlank()) {
+                io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults()
+            } else {
+                json.decodeFromString(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.serializer(), raw)
+            }
+        }.getOrDefault(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults())
+        cachedBrokerReadableScopes = loaded
+        return loaded
+    }
+
     suspend fun loadBrokerReadableScopes(): io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig =
         withContext(Dispatchers.IO) {
             if (recoveryGuard.isWriteBlocked) return@withContext io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults()
             val raw = getKeyValue(KEY_BROKER_READABLE_SCOPES)
-                ?: return@withContext io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults()
-            runCatching {
+                ?: return@withContext io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults().also {
+                    cachedBrokerReadableScopes = it
+                }
+            val parsed = runCatching {
                 json.decodeFromString(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.serializer(), raw)
             }.getOrDefault(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults())
+            cachedBrokerReadableScopes = parsed
+            parsed
         }
 
     suspend fun saveBrokerReadableScopes(
@@ -470,6 +500,7 @@ class PreferencesRepository(
             KEY_BROKER_READABLE_SCOPES,
             json.encodeToString(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.serializer(), config),
         )
+        cachedBrokerReadableScopes = config
         bumpRevision()
         config
     }

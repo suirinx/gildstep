@@ -495,8 +495,22 @@ class AndroidIbkrLiveClient(
             val orderType = o["orderType"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
                 ?: o["origOrderType"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
                 ?: "UNKNOWN"
-            val status = o["status"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: "UNKNOWN"
+            val rawStatus = o["status"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val status = normalizeIbkrOrderStatus(rawStatus)
             val conid = o["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it > 0L }
+            val rawSecType = (o["secType"]?.jsonPrimitive?.contentOrNull
+                ?: o["sec_type"]?.jsonPrimitive?.contentOrNull
+                ?: o["assetClass"]?.jsonPrimitive?.contentOrNull
+                ?: o["instrumentType"]?.jsonPrimitive?.contentOrNull)
+                ?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+                ?: "UNKNOWN"
+            val rawConidex = o["conidex"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val isComboConidex = isCombinationConidex(rawConidex)
+            val isSupportedSingleLeg = side in setOf("BUY", "SELL") &&
+                rawSecType == "STK" &&
+                !isComboConidex &&
+                conid != null && conid > 0L &&
+                acctId.isNotBlank()
             val totalQty = BrokerParsingUtils.parseQuantityScaled(
                 o["totalSize"]?.jsonPrimitive?.contentOrNull
                     ?: o["remainingQuantity"]?.jsonPrimitive?.contentOrNull,
@@ -521,7 +535,8 @@ class AndroidIbkrLiveClient(
                 enteredTimeUtc = ts,
                 accountId = acctId,
                 conid = conid,
-                isSupportedSingleLegEquity = side in setOf("BUY", "SELL"),
+                secType = if (isComboConidex && rawSecType == "STK") "BAG" else rawSecType,
+                isSupportedSingleLegEquity = isSupportedSingleLeg,
             )
         }
         out
@@ -545,9 +560,12 @@ class AndroidIbkrLiveClient(
         for (el in arr) {
             val o = el as? JsonObject ?: continue
             val execId = o["execution_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val orderId = o["order_ref"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: o["order_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: execId
+            // P1 #2: Correlate strictly via verified broker `order_id` — NEVER prioritize user-defined `order_ref`!
+            val verifiedOrderId = o["order_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: o["orderId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: ""
+            val userOrderRef = o["order_ref"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+            val conid = o["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it > 0L }
             val acctId = o["account"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?: o["accountCode"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?: ""
@@ -574,7 +592,7 @@ class AndroidIbkrLiveClient(
             }
             out += BrokerExecutionFillItem(
                 executionId = execId,
-                orderId = orderId,
+                orderId = verifiedOrderId,
                 accountId = acctId,
                 symbol = symbol,
                 side = side,
@@ -583,6 +601,8 @@ class AndroidIbkrLiveClient(
                 feeMinor = commMinor,
                 fillDateIso = fillDateIso,
                 filledAtEpochMs = tradeEpochMs,
+                conid = conid,
+                orderRef = userOrderRef,
             )
         }
         out
@@ -657,8 +677,8 @@ class AndroidIbkrLiveClient(
         data class RawCandidate(
             val conid: Long,
             val symbol: String,
-            val exchange: String,
-            val currency: String,
+            val searchCurrency: String,
+            val searchDescExchange: String,
         )
 
         val candidates = mutableListOf<RawCandidate>()
@@ -669,15 +689,21 @@ class AndroidIbkrLiveClient(
             val conid = obj["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: continue
             if (conid <= 0L) continue
             val sections = obj["sections"] as? JsonArray
-            val stkSection = sections?.mapNotNull { it as? JsonObject }?.firstOrNull { sec ->
+            val hasStkSection = sections?.mapNotNull { it as? JsonObject }?.any { sec ->
                 sec["secType"]?.jsonPrimitive?.contentOrNull.equals("STK", ignoreCase = true)
-            } ?: continue
-            // Extract explicit exchange and currency ONLY — NEVER infer USD or SMART!
-            val exchange = stkSection["exchange"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+            } == true
+            if (!hasStkSection) continue
+            // P0 #4: NEVER accept `sections[].exchange` (routing list like `SMART;NYSE`) as proof of US primary listing!
+            // Keep explicit search metadata ONLY to detect conflicts (e.g. non-USD currency or non-US description).
+            val searchCurrency = obj["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+            val searchDescExchange = obj["description"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
                 .ifBlank { obj["companyHeader"]?.jsonPrimitive?.contentOrNull?.substringAfterLast("-")?.trim()?.uppercase(Locale.US).orEmpty() }
-                .ifBlank { obj["description"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty() }
-            val currency = obj["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
-            candidates += RawCandidate(conid = conid, symbol = clean, exchange = exchange, currency = currency)
+            candidates += RawCandidate(
+                conid = conid,
+                symbol = clean,
+                searchCurrency = searchCurrency,
+                searchDescExchange = searchDescExchange,
+            )
         }
 
         if (candidates.isEmpty()) {
@@ -688,71 +714,78 @@ class AndroidIbkrLiveClient(
         val verifiedUs = mutableListOf<ResolvedIbkrContract>()
 
         for (cand in distinct) {
-            var resolvedExchange = normalizeVerifiedUsPrimaryExchange(cand.exchange)
-            var resolvedCurrency = cand.currency.takeIf { it.isNotBlank() }
+            // Immediately reject explicit non-USD search candidates before detail fetch
+            if (cand.searchCurrency.isNotBlank() && cand.searchCurrency != "USD") {
+                continue
+            }
 
-            // P0 #4 Android: Query official `/iserver/contract/{conid}/info` (or `/iserver/secdef/info?conid=...&sectype=STK`),
-            // NEVER blindly take `[0]`, NEVER treat routable `validExchanges` as primary listing exchange,
-            // and strictly verify `conid`, `symbol`, `secType == "STK"`, primary listing exchange, and `USD`!
-            if (resolvedExchange == null || resolvedCurrency == null) {
-                val infoRaw = runCatching {
-                    executeIbkrRequest("/iserver/contract/${cand.conid}/info", method = "GET", isMutation = false)
-                }.getOrNull()?.takeIf { it.isNotBlank() }
-                    ?: runCatching {
-                        executeIbkrRequest(
-                            "/iserver/secdef/info?conid=${cand.conid}&sectype=STK",
-                            method = "GET",
-                            isMutation = false,
-                        )
-                    }.getOrNull()
-                if (!infoRaw.isNullOrBlank()) {
-                    val infoRoot = runCatching { parseJsonElement(infoRaw, "contract_info") }.getOrNull()
-                    val entries: List<JsonObject> = when (infoRoot) {
-                        is JsonArray -> infoRoot.mapNotNull { it as? JsonObject }
-                        is JsonObject -> listOf(infoRoot)
-                        else -> emptyList()
-                    }
-                    // Strictly match entry by conid AND symbol AND STK — NEVER borrow another contract's record!
-                    val matchedInfo = entries.firstOrNull { entry ->
-                        val entryConid = entry["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                            ?: entry["con_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                        val entrySym = entry["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                            ?: entry["local_symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                        val entrySecType = entry["secType"]?.jsonPrimitive?.contentOrNull
-                            ?: entry["instrument_type"]?.jsonPrimitive?.contentOrNull
-                            ?: entry["assetClass"]?.jsonPrimitive?.contentOrNull
-                            ?: entry["instrumentType"]?.jsonPrimitive?.contentOrNull
-                        entryConid == cand.conid &&
-                            (entrySym == null || entrySym == clean) &&
-                            (entrySecType == null || entrySecType.equals("STK", ignoreCase = true))
-                    }
-                    if (matchedInfo != null) {
-                        val infoPrimaryExch = matchedInfo["listingExchange"]?.jsonPrimitive?.contentOrNull
-                            ?: matchedInfo["listing_exchange"]?.jsonPrimitive?.contentOrNull
-                            ?: matchedInfo["exchange"]?.jsonPrimitive?.contentOrNull
-                        val infoCur = matchedInfo["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                        val verifiedInfoExch = normalizeVerifiedUsPrimaryExchange(infoPrimaryExch)
-                        // Reject on conflict between search and detail metadata!
-                        if (resolvedExchange != null && verifiedInfoExch != null && resolvedExchange != verifiedInfoExch) {
-                            continue
-                        }
-                        if (resolvedCurrency != null && !infoCur.isNullOrBlank() && resolvedCurrency != infoCur) {
-                            continue
-                        }
-                        if (resolvedExchange == null) resolvedExchange = verifiedInfoExch
-                        if (resolvedCurrency == null && !infoCur.isNullOrBlank()) resolvedCurrency = infoCur
-                    }
+            // P0 #4: ALWAYS require authoritative primary listing metadata from `/iserver/contract/{conid}/info`
+            // (fallback `/iserver/secdef/info?conid=...&sectype=STK`), NEVER `validExchanges` or search `sections[].exchange`!
+            val infoRaw = runCatching {
+                executeIbkrRequest("/iserver/contract/${cand.conid}/info", method = "GET", isMutation = false)
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: runCatching {
+                    executeIbkrRequest(
+                        "/iserver/secdef/info?conid=${cand.conid}&sectype=STK",
+                        method = "GET",
+                        isMutation = false,
+                    )
+                }.getOrNull()
+            if (infoRaw.isNullOrBlank()) continue
+
+            val infoRoot = runCatching { parseJsonElement(infoRaw, "contract_info") }.getOrNull() ?: continue
+            val entries: List<JsonObject> = when (infoRoot) {
+                is JsonArray -> infoRoot.mapNotNull { it as? JsonObject }
+                is JsonObject -> listOf(infoRoot)
+                else -> emptyList()
+            }
+            // Strictly match entry by conid AND exact symbol AND explicit STK — NEVER borrow another contract's record!
+            val matchedInfo = entries.firstOrNull { entry ->
+                val entryConid = entry["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                    ?: entry["con_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                val entrySym = entry["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                    ?: entry["local_symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                val entrySecType = entry["secType"]?.jsonPrimitive?.contentOrNull
+                    ?: entry["instrument_type"]?.jsonPrimitive?.contentOrNull
+                    ?: entry["assetClass"]?.jsonPrimitive?.contentOrNull
+                    ?: entry["instrumentType"]?.jsonPrimitive?.contentOrNull
+                entryConid == cand.conid &&
+                    entrySym == clean &&
+                    entrySecType != null &&
+                    entrySecType.equals("STK", ignoreCase = true)
+            } ?: continue
+
+            // Authoritative primary listing exchange ONLY (`listingExchange` / `listing_exchange` / `primaryExchange` / `primary_exchange`).
+            // Explicit non-US primary listing (e.g. `LSE`) or multi-token routing list (`SMART;NYSE`) -> IMMEDIATELY REJECT!
+            val rawPrimaryExch = matchedInfo["listingExchange"]?.jsonPrimitive?.contentOrNull
+                ?: matchedInfo["listing_exchange"]?.jsonPrimitive?.contentOrNull
+                ?: matchedInfo["primaryExchange"]?.jsonPrimitive?.contentOrNull
+                ?: matchedInfo["primary_exchange"]?.jsonPrimitive?.contentOrNull
+                ?: matchedInfo["exchange"]?.jsonPrimitive?.contentOrNull
+            val verifiedPrimaryExch = normalizeExactSingleUsPrimaryExchange(rawPrimaryExch) ?: continue
+
+            // Reject if search metadata explicitly named a conflicting non-US exchange (e.g., LSE/TSX/SEHK)
+            if (cand.searchDescExchange.isNotBlank() &&
+                cand.searchDescExchange != "SMART" &&
+                !cand.searchDescExchange.contains(" ") &&
+                !cand.searchDescExchange.contains(";") &&
+                !cand.searchDescExchange.contains(",")
+            ) {
+                val searchNorm = normalizeExactSingleUsPrimaryExchange(cand.searchDescExchange)
+                if (searchNorm == null || searchNorm != verifiedPrimaryExch) {
+                    continue
                 }
             }
 
-            if (resolvedExchange != null && resolvedCurrency == "USD") {
-                verifiedUs += ResolvedIbkrContract(
-                    conid = cand.conid,
-                    symbol = clean,
-                    exchange = resolvedExchange,
-                    currency = "USD",
-                )
-            }
+            val infoCur = matchedInfo["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+            if (infoCur != "USD") continue
+
+            verifiedUs += ResolvedIbkrContract(
+                conid = cand.conid,
+                symbol = clean,
+                exchange = verifiedPrimaryExch,
+                currency = "USD",
+            )
         }
 
         when {
@@ -956,6 +989,7 @@ class AndroidIbkrLiveClient(
         orderId: String,
         expectedSymbol: String? = null,
         expectedConid: Long? = null,
+        expectedSide: String? = null,
         expectedEndpointFingerprint: String? = null,
         verifyOrderOwnership: Boolean = true,
     ): BrokerOrderCancelResult {
@@ -975,12 +1009,19 @@ class AndroidIbkrLiveClient(
                 message = "Single-order cancellation requires a positive numeric order ID (reserved '-1' cancel-all is forbidden)",
             )
         }
+        // P0 #5: Require positive frozen conid BEFORE cancellation when ownership verification is enabled
+        // (NEVER skip conid verification when the original order lacked a positive conid!).
+        if (verifyOrderOwnership && (expectedConid == null || expectedConid <= 0L)) {
+            throw BrokerApiException(
+                errorCode = "ORDER_CONID_MISSING",
+                message = "Positive verified conid is required before cancelling IBKR order #${orderId.trim()}",
+            )
+        }
         return withContext(Dispatchers.IO) {
             val safeAcct = BrokerParsingUtils.assertSafePathSegment(cleanAcct, "accountId")
             val safeOrderId = orderId.trim()
 
-            // P0 #2 + P1 #7: FAIL CLOSED on order ownership verification!
-            // Query failure, empty list, missing order, blank/mismatched account, symbol/conid mismatch, or non-cancellable -> REJECT!
+            // P0 #2 + P0 #5 + P1 #7: FAIL CLOSED on order ownership & frozen single-leg equity identity!
             if (verifyOrderOwnership) {
                 val liveOrders = try {
                     fetchLiveOrders(targetAccountId = safeAcct)
@@ -1017,6 +1058,12 @@ class AndroidIbkrLiveClient(
                         message = "Order #$safeOrderId does not belong to IBKR account $safeAcct; cancel aborted",
                     )
                 }
+                if (target.secType != "STK" || !target.isSupportedSingleLegEquity) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_NOT_SUPPORTED_EQUITY",
+                        message = "Order #$safeOrderId (${target.secType}) is not a verified single-leg STK equity order; cancel aborted",
+                    )
+                }
                 if (!target.isCancellable) {
                     throw BrokerApiException(
                         errorCode = "ORDER_NOT_CANCELLABLE",
@@ -1029,10 +1076,16 @@ class AndroidIbkrLiveClient(
                         message = "Order #$safeOrderId symbol '${target.symbol}' does not match expected '$expectedSymbol'",
                     )
                 }
-                if (expectedConid != null && expectedConid > 0L && (target.conid == null || target.conid != expectedConid)) {
+                if (target.conid == null || target.conid <= 0L || target.conid != expectedConid) {
                     throw BrokerApiException(
                         errorCode = "ORDER_CONID_MISMATCH",
-                        message = "Order #$safeOrderId conid does not match expected conid $expectedConid",
+                        message = "Order #$safeOrderId conid '${target.conid}' does not match expected conid $expectedConid",
+                    )
+                }
+                if (!expectedSide.isNullOrBlank() && !target.side.equals(expectedSide.trim(), ignoreCase = true)) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_SIDE_MISMATCH",
+                        message = "Order #$safeOrderId side '${target.side}' does not match expected '$expectedSide'",
                     )
                 }
             }
@@ -1502,18 +1555,53 @@ class AndroidIbkrLiveClient(
             "ISLAND",
         )
 
-        internal fun normalizeVerifiedUsPrimaryExchange(raw: String?): String? {
+        internal fun normalizeExactSingleUsPrimaryExchange(raw: String?): String? {
             if (raw.isNullOrBlank()) return null
-            val tokens = raw.uppercase(Locale.US)
-                .split(',', ';', '/', '|')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-            for (tok in tokens) {
-                if (tok in VERIFIED_US_PRIMARY_EXCHANGES) {
-                    return if (tok == "ISLAND") "NASDAQ" else tok
-                }
+            val trimmed = raw.trim().uppercase(Locale.US)
+            // Reject routing lists / multi-exchange tokens immediately!
+            if (trimmed.contains(';') || trimmed.contains(',') || trimmed.contains('/') || trimmed.contains('|')) {
+                return null
             }
-            return null
+            if (trimmed == "SMART" || trimmed == "BEST" || trimmed == "DARK") return null
+            return when (trimmed) {
+                "ISLAND" -> "NASDAQ"
+                "NYSE ARCA", "NYSEARCA" -> "ARCA"
+                "NYSENAT" -> "NYSE"
+                in VERIFIED_US_PRIMARY_EXCHANGES -> trimmed
+                else -> null
+            }
+        }
+
+        internal fun isCombinationConidex(rawConidex: String): Boolean {
+            if (rawConidex.isBlank()) return false
+            val u = rawConidex.trim().uppercase(Locale.US)
+            return u.contains(";;;") ||
+                u.contains("@") ||
+                u.contains("/") ||
+                u.contains("BAG") ||
+                u.contains("OPT") ||
+                u.contains("FOP") ||
+                u.contains("FUT")
+        }
+
+        internal fun normalizeIbkrOrderStatus(rawStatus: String): String {
+            return when (rawStatus.trim().uppercase(Locale.US)) {
+                "SUBMITTED" -> "SUBMITTED"
+                "PRESUBMITTED", "PRE_SUBMITTED" -> "PRESUBMITTED"
+                "PENDINGSUBMIT", "PENDING_SUBMIT" -> "PENDING_SUBMIT"
+                "PENDINGCANCEL", "PENDING_CANCEL" -> "PENDING_CANCEL"
+                "FILLED" -> "FILLED"
+                "CANCELLED", "CANCELED" -> "CANCELLED"
+                "INACTIVE" -> "INACTIVE"
+                "WORKING" -> "WORKING"
+                "QUEUED" -> "QUEUED"
+                "ACCEPTED" -> "ACCEPTED"
+                else -> "UNKNOWN"
+            }
+        }
+
+        internal fun normalizeVerifiedUsPrimaryExchange(raw: String?): String? {
+            return normalizeExactSingleUsPrimaryExchange(raw)
         }
 
         internal data class ParsedIbkrMonetaryAmount(

@@ -37,6 +37,7 @@ import {
 import { BrokerLiveHubPanel } from '../../src/renderer/components/v191/BrokerLiveHubPanel'
 import { BrokerReadableScopesPanel } from '../../src/renderer/components/v191/BrokerReadableScopesPanel'
 import { BrokerTradeApprovalModal } from '../../src/renderer/components/v191/BrokerTradeApprovalModal'
+import { BrokerSyncSection } from '../../src/renderer/components/settings/BrokerSyncSection'
 import { formatMarketCap } from '../../src/renderer/components/dossier/dossierHelpers'
 import {
   DisclosuresDirectoryPanel,
@@ -1877,6 +1878,28 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
         estimatedTotalCostMinor: 145_500
       } as never,
       brokerReadableFeedByProvider: {
+        schwab: {
+          provider: 'schwab',
+          mode: 'real',
+          fetchedAt: '2026-12-17T08:00:00Z',
+          scopes: useAppStore.getState().brokerReadableScopes,
+          unsupportedCapabilities: [],
+          fundamentals: {
+            status: 'ok',
+            data: {
+              symbol: `FUND${PRIVACY_CANARY}`,
+              description: 'Test Equity',
+              assetType: 'EQUITY',
+              peRatio: 28.5,
+              eps: 6.1,
+              dividendYield: 0.5,
+              marketCap: 100_000_000,
+              beta: 1.1,
+              week52High: 250,
+              week52Low: 150
+            }
+          }
+        },
         ibkr: {
           provider: 'ibkr',
           mode: 'real',
@@ -1890,8 +1913,8 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
                 executionId: `ex-${PRIVACY_CANARY}`,
                 orderId: `ord-${PRIVACY_CANARY}`,
                 accountId: `U${PRIVACY_CANARY}`,
-                symbol: 'NVDA',
-                side: 'BUY',
+                symbol: `SYM${PRIVACY_CANARY}`,
+                side: `BUY_${PRIVACY_CANARY}` as never,
                 quantity: 8362517,
                 price: 140.5,
                 commission: 1.0,
@@ -1932,13 +1955,114 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(unsupportedOrderHtml).toContain('data-testid="broker-scopes-preset-reconcile"')
     expect(unsupportedOrderHtml).toContain('data-testid="broker-scopes-preset-default"')
 
-    // Privacy Canary zero-leak on IBKR FYI & Executions preview under privacyBlur = true
+    // Unblurred control check: populated fundamentals input & execution symbol/side render visibly before blur
+    const unblurredScopesHtml = renderWithI18n(
+      createElement(BrokerReadableScopesPanel, {
+        initialFundamentalSymbol: `FUND${PRIVACY_CANARY}`
+      })
+    )
+    expect(unblurredScopesHtml).toContain(`value="FUND${PRIVACY_CANARY}"`)
+    expect(unblurredScopesHtml).toContain(`SYM${PRIVACY_CANARY}`)
+    expect(unblurredScopesHtml).toContain(`BUY_${PRIVACY_CANARY}`)
+
+    // Privacy Canary zero-leak on IBKR Executions (symbol + side + account + qty/price), FYI, populated fundamentals input,
+    // BrokerLiveHubPanel working orders/inputs, and BrokerSyncSection config inputs under privacyBlur = true
     setStoreForSsr({
-      security: { ...useAppStore.getState().security, privacyBlur: true }
+      security: { ...useAppStore.getState().security, privacyBlur: true },
+      accounts: [
+        {
+          id: `acc-${PRIVACY_CANARY}`,
+          name: `Private Brokerage ${PRIVACY_CANARY}`,
+          type: 'brokerage',
+          institution: `Broker ${PRIVACY_CANARY}`,
+          defaultCurrency: 'USD',
+          isCashAccount: false,
+          archived: false,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z'
+        } as never
+      ],
+      brokerLiveConfig: {
+        mode: 'real' as const,
+        readOnlyLock: true,
+        ibkrFlexConfigured: true,
+        ibkrFlexQueryId: `Q${PRIVACY_CANARY}`,
+        ibkrGateway: {
+          enabled: true,
+          baseUrl: `https://127.0.0.1:5000/${PRIVACY_CANARY}`,
+          allowSelfSignedLoopbackTls: true,
+          defaultAccountId: `U${PRIVACY_CANARY}`,
+          lastConnectedAt: '2026-12-17T08:00:00Z',
+          lastTickleAt: null,
+          lastAuthState: 'authenticated' as const,
+          lastError: null
+        },
+        schwabConfigured: true,
+        schwabTokenExpiresAt: null,
+        schwabHasAccountHash: true,
+        planAEnforced: true,
+        approvalTtlSeconds: 90,
+        providers: []
+      },
+      brokerSyncStatus: {
+        safeStorageAvailable: true,
+        providers: [
+          {
+            provider: 'ibkr' as const,
+            configured: true,
+            hasTokenOrSecret: true,
+            targetAccountId: `acc-${PRIVACY_CANARY}`,
+            ibkrQueryId: `Q${PRIVACY_CANARY}`,
+            schwabAccountHash: null,
+            firstradeDropFolderPath: null,
+            lastSyncedAt: null,
+            lastSyncSummary: null
+          },
+          {
+            provider: 'schwab' as const,
+            configured: true,
+            hasTokenOrSecret: true,
+            targetAccountId: `acc-${PRIVACY_CANARY}`,
+            ibkrQueryId: null,
+            schwabAccountHash: `HASH_${PRIVACY_CANARY}`,
+            firstradeDropFolderPath: null,
+            lastSyncedAt: null,
+            lastSyncSummary: null
+          }
+        ]
+      } as never,
+      latestSchwabCallback: {
+        callbackUrl: `https://127.0.0.1:8182/callback?code=${PRIVACY_CANARY}`,
+        capturedAt: '2026-12-17T08:00:00Z',
+        captureSource: 'loopback_listener' as const
+      } as never
     })
-    const blurredScopesHtml = renderWithI18n(createElement(BrokerReadableScopesPanel))
+    const blurredScopesHtml = renderWithI18n(
+      createElement(BrokerReadableScopesPanel, {
+        initialFundamentalSymbol: `FUND${PRIVACY_CANARY}`
+      })
+    )
     expect(blurredScopesHtml).toContain('data-testid="broker-readable-preview-executions"')
     expect(blurredScopesHtml).toContain('data-testid="broker-readable-preview-fyi"')
+    expect(blurredScopesHtml).toContain('data-testid="broker-scopes-fundamental-symbol-input"')
+    expect(blurredScopesHtml).toContain('type="password"')
     expect(blurredScopesHtml).not.toContain(PRIVACY_CANARY)
+    expect(blurredScopesHtml).not.toContain('BUY_')
+
+    const blurredHubHtml = renderWithI18n(createElement(BrokerLiveHubPanel))
+    expect(blurredHubHtml).not.toContain(PRIVACY_CANARY)
+
+    const blurredIbkrSyncHtml = renderWithI18n(
+      createElement(BrokerSyncSection, { initialProvider: 'ibkr' })
+    )
+    expect(blurredIbkrSyncHtml).not.toContain(PRIVACY_CANARY)
+
+    const blurredSchwabSyncHtml = renderWithI18n(
+      createElement(BrokerSyncSection, {
+        initialProvider: 'schwab',
+        initialSchwabAuthUrl: `https://api.schwabapi.com/v1/oauth/authorize?client_id=${PRIVACY_CANARY}`
+      })
+    )
+    expect(blurredSchwabSyncHtml).not.toContain(PRIVACY_CANARY)
   })
 })

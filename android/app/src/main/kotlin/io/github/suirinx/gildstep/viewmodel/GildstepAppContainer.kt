@@ -262,6 +262,7 @@ class GildstepAppContainer(
             secretCipher = secretCipher,
             isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
             isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock },
+            readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().schwab },
         )
     }
 
@@ -289,11 +290,12 @@ class GildstepAppContainer(
             getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
             getMarketDataSourcePreference = { preferencesRepo.preferences.value.marketDataSourcePreference },
             schwabQuoteProvider = { identity ->
-                if (!schwabClient.isReadyForQuotes()) {
+                val schwabScopes = preferencesRepo.currentBrokerReadableScopesSync().schwab
+                if (!schwabScopes.quotes || !schwabClient.isReadyForQuotes()) {
                     null
                 } else {
                     val eq = runCatching {
-                        schwabClient.fetchExtendedQuotes(listOf(identity.standardSymbol))[identity.standardSymbol]
+                        schwabClient.fetchExtendedQuotes(listOf(identity.standardSymbol), schwabScopes)[identity.standardSymbol]
                     }.getOrNull()
                     eq?.let { q ->
                         UnifiedQuote(
@@ -323,7 +325,8 @@ class GildstepAppContainer(
             getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
             getMarketDataSourcePreference = { preferencesRepo.preferences.value.marketDataSourcePreference },
             schwabChartProvider = { sym, displayName, interval ->
-                if (!schwabClient.isReadyForQuotes()) {
+                val schwabScopes = preferencesRepo.currentBrokerReadableScopesSync().schwab
+                if (!schwabScopes.priceHistory || !schwabClient.isReadyForQuotes()) {
                     null
                 } else {
                     val brokerInterval = when (interval) {
@@ -334,9 +337,13 @@ class GildstepAppContainer(
                         PublicChartInterval.W1 -> BrokerPriceHistoryInterval.W1
                         PublicChartInterval.MO1 -> BrokerPriceHistoryInterval.MO1
                     }
-                    val hist = runCatching { schwabClient.fetchPriceHistory(sym, brokerInterval) }.getOrNull()
+                    val hist = runCatching { schwabClient.fetchPriceHistory(sym, brokerInterval, schwabScopes) }.getOrNull()
                         ?: return@PublicMarketChartService null
-                    val ext = runCatching { schwabClient.fetchExtendedQuotes(listOf(sym))[sym] }.getOrNull()
+                    val ext = if (schwabScopes.quotes) {
+                        runCatching { schwabClient.fetchExtendedQuotes(listOf(sym), schwabScopes)[sym] }.getOrNull()
+                    } else {
+                        null
+                    }
                     val bars = hist.bars.map { b ->
                         PublicKlineBar(
                             timestampMs = b.timestampEpochMs,
@@ -493,6 +500,7 @@ class GildstepAppContainer(
             onOperationsEvaluated = { allOps, eval ->
                 ledgerRepo.materializeEvaluatedOperationsSync(allOps, eval)
             },
+            onAfterCommit = { ledgerRepo.bumpRevisionAfterSyncCommit() },
         )
 
     fun createConflictResolver(ledgerId: String): ConflictResolver =

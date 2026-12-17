@@ -1044,13 +1044,14 @@ export function BrokerSyncSection({
               </span>
               <select
                 data-testid="broker-sync-target-account"
-                value={effectiveTargetAccountId}
+                disabled={privacyBlur}
+                value={privacyBlur ? '' : effectiveTargetAccountId}
                 onChange={(e) => setTargetAccountDraft(e.target.value)}
                 className="fv-select text-[12px]"
               >
                 <option value="">{t('brokerSync.selectAccountFirst')}</option>
                 {activeAccounts.map((account, idx) => (
-                  <option key={account.id} value={account.id}>
+                  <option key={privacyBlur ? `masked-${idx}` : account.id} value={privacyBlur ? String(idx) : account.id}>
                     {privacyBlur
                       ? `${DEFAULT_MASKED_PLACEHOLDER} · #${idx + 1} (${account.defaultCurrency})`
                       : `${ledgerText(account.name)}${
@@ -1117,9 +1118,9 @@ export function BrokerSyncSection({
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={!safeStorageAvailable}
+                    disabled={!safeStorageAvailable || privacyBlur}
                     data-testid="broker-ibkr-token-input"
-                    value={ibkrTokenDraft}
+                    value={privacyBlur ? '' : ibkrTokenDraft}
                     onChange={(e) => setIbkrTokenDraft(e.target.value)}
                     placeholder={secretPlaceholder}
                     className="fv-input font-mono-num text-[12px]"
@@ -1405,9 +1406,9 @@ export function BrokerSyncSection({
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={!safeStorageAvailable}
+                    disabled={!safeStorageAvailable || privacyBlur}
                     data-testid="broker-schwab-client-id-input"
-                    value={schwabClientIdDraft}
+                    value={privacyBlur ? '' : schwabClientIdDraft}
                     onChange={(e) => setSchwabClientIdDraft(e.target.value)}
                     placeholder={secretPlaceholder}
                     className="fv-input font-mono-num text-[12px]"
@@ -1422,9 +1423,9 @@ export function BrokerSyncSection({
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={!safeStorageAvailable}
+                    disabled={!safeStorageAvailable || privacyBlur}
                     data-testid="broker-schwab-client-secret-input"
-                    value={schwabClientSecretDraft}
+                    value={privacyBlur ? '' : schwabClientSecretDraft}
                     onChange={(e) => setSchwabClientSecretDraft(e.target.value)}
                     placeholder={secretPlaceholder}
                     className="fv-input font-mono-num text-[12px]"
@@ -1439,9 +1440,9 @@ export function BrokerSyncSection({
                     type="password"
                     autoComplete="off"
                     spellCheck={false}
-                    disabled={!safeStorageAvailable}
+                    disabled={!safeStorageAvailable || privacyBlur}
                     data-testid="broker-schwab-refresh-token-input"
-                    value={schwabRefreshTokenDraft}
+                    value={privacyBlur ? '' : schwabRefreshTokenDraft}
                     onChange={(e) => setSchwabRefreshTokenDraft(e.target.value)}
                     placeholder={secretPlaceholder}
                     className="fv-input font-mono-num text-[12px]"

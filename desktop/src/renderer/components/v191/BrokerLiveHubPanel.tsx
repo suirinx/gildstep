@@ -2715,7 +2715,7 @@ export function BrokerLiveHubPanel() {
                                 className="font-mono-num font-semibold"
                                 style={{ color: 'var(--ink-primary)' }}
                               >
-                                {order.symbol}
+                                <MaskedValue value={order.symbol} />
                               </div>
                               <div
                                 className="font-mono-num text-[10.5px]"
@@ -2730,7 +2730,7 @@ export function BrokerLiveHubPanel() {
                             <td className="px-2.5 py-2 whitespace-nowrap">
                               <div className="flex items-center gap-1">
                                 <Badge tone={order.side === 'BUY' ? 'ok' : 'danger'}>
-                                  {order.side}
+                                  <MaskedValue value={order.side} />
                                 </Badge>
                                 <span
                                   className="font-mono-num text-[11px]"
@@ -2774,7 +2774,13 @@ export function BrokerLiveHubPanel() {
                                 {order.side === 'UNKNOWN' ||
                                 order.status === 'UNKNOWN' ||
                                 order.supportedForSingleLegEquity === false ? (
-                                  <span data-testid={`broker-order-unsupported-${order.orderId}`}>
+                                  <span
+                                    data-testid={
+                                      privacyBlur
+                                        ? `broker-order-unsupported-masked-${orderIdx}`
+                                        : `broker-order-unsupported-${order.orderId}`
+                                    }
+                                  >
                                     <Badge tone="warn">{t('v1:r73.broker.orderUnsupportedBadge')}</Badge>
                                   </span>
                                 ) : null}
@@ -2933,11 +2939,12 @@ export function BrokerLiveHubPanel() {
                       {t('brokerLive.ticketSymbol', { defaultValue: 'Symbol' })}
                     </span>
                     <input
-                      type="text"
+                      type={privacyBlur ? 'password' : 'text'}
+                      disabled={privacyBlur}
                       data-testid="broker-ticket-symbol"
-                      value={ticketSymbol}
+                      value={privacyBlur ? '' : ticketSymbol}
                       onChange={(e) => setTicketSymbol(e.target.value.toUpperCase())}
-                      placeholder="AAPL"
+                      placeholder={privacyBlur ? DEFAULT_MASKED_PLACEHOLDER : 'AAPL'}
                       className="fv-input !h-8 font-mono-num !text-[12px]"
                     />
                   </label>
@@ -2948,15 +2955,20 @@ export function BrokerLiveHubPanel() {
                     </span>
                     <select
                       data-testid="broker-ticket-side"
-                      value={ticketSide}
+                      disabled={privacyBlur}
+                      value={privacyBlur ? '' : ticketSide}
                       onChange={(e) => setTicketSide(e.target.value as BrokerLiveOrderSide)}
                       className="fv-select !h-8 !text-[12px]"
                     >
-                      {BROKER_LIVE_ORDER_SIDES.map((s) => (
-                        <option key={s} value={s}>
-                          {s}
-                        </option>
-                      ))}
+                      {privacyBlur ? (
+                        <option value="">{DEFAULT_MASKED_PLACEHOLDER}</option>
+                      ) : (
+                        BROKER_LIVE_ORDER_SIDES.map((s) => (
+                          <option key={s} value={s}>
+                            {s}
+                          </option>
+                        ))
+                      )}
                     </select>
                   </label>
 
@@ -3292,11 +3304,12 @@ export function BrokerLiveHubPanel() {
                   ))}
                 </div>
                 <input
-                  type="text"
+                  type={privacyBlur ? 'password' : 'text'}
+                  disabled={privacyBlur}
                   data-testid="broker-md-symbol-input"
-                  value={marketDataSymbol}
+                  value={privacyBlur ? '' : marketDataSymbol}
                   onChange={(e) => setMarketDataSymbol(e.target.value.toUpperCase())}
-                  placeholder="NVDA"
+                  placeholder={privacyBlur ? DEFAULT_MASKED_PLACEHOLDER : 'NVDA'}
                   className="fv-input !h-7 w-24 font-mono-num !text-[12px]"
                 />
                 <button

@@ -105,6 +105,10 @@ export const IBKR_FLEX_DEFAULT_GET_STATEMENT_URL =
   'https://ndcdyn.interactivebrokers.com/AccountManagement/FlexWebService/GetStatement' as const
 export const SCHWAB_OAUTH_AUTHORIZE_URL = 'https://api.schwabapi.com/v1/oauth/authorize' as const
 export const SCHWAB_OAUTH_TOKEN_URL = 'https://api.schwabapi.com/v1/oauth/token' as const
+export const SCHWAB_TRADER_ACCOUNT_NUMBERS_URL =
+  'https://api.schwabapi.com/trader/v1/accounts/accountNumbers' as const
+export const SCHWAB_TRADER_ACCOUNTS_NO_POSITIONS_URL =
+  'https://api.schwabapi.com/trader/v1/accounts' as const
 export const SCHWAB_TRADER_ACCOUNTS_URL =
   'https://api.schwabapi.com/trader/v1/accounts?fields=positions' as const
 
@@ -328,6 +332,7 @@ interface BoundBrokerPreview {
   ledgerMutationRevision: number
   targetAccountId: string
   provider: BrokerSyncProviderId
+  brokerAccountId: string | null
   snapshot: BrokerNormalizedSnapshot
   preview: BrokerSyncPreviewWithOptions
   expiresAtMs: number
@@ -1214,6 +1219,7 @@ export class BrokerSyncService {
   private schwabOAuthSession: ActiveSchwabOAuthSession | null = null
   private firstradeWatcher: ActiveFirstradeWatcherState | null = null
   private lastFirstradeWatcherError: string | null = null
+  private schwabCredentialGeneration = 1
 
   constructor(options: BrokerSyncServiceOptions) {
     fs.mkdirSync(options.securityDir, { recursive: true })
@@ -1546,6 +1552,18 @@ export class BrokerSyncService {
 
     cfg.providers[provider] = current
     this.saveConfig(cfg)
+
+    if (
+      provider === 'schwab' &&
+      (input.clearSecrets === true ||
+        schwabClientId.length > 0 ||
+        schwabClientSecret.length > 0 ||
+        schwabRefreshToken.length > 0 ||
+        schwabAccessToken.length > 0 ||
+        input.schwabAccountHash !== undefined)
+    ) {
+      this.schwabCredentialGeneration += 1
+    }
 
     if (provider === 'firstrade' && input.firstradeDropFolderPath !== undefined) {
       const nextResolved = current.firstradeDropFolderPath
@@ -2558,6 +2576,7 @@ export class BrokerSyncService {
     clientSecret: string,
     refreshToken: string
   ): Promise<{ accessToken: string; expiresAt: string }> {
+    const startGen = this.schwabCredentialGeneration
     const basicAuth = Buffer.from(`${clientId}:${clientSecret}`, 'utf-8').toString('base64')
     const formBody = new URLSearchParams({
       grant_type: 'refresh_token',
@@ -2607,6 +2626,14 @@ export class BrokerSyncService {
         : 1800
     const expiresAt = new Date(this.nowProvider().getTime() + rawExpiresIn * 1000).toISOString()
 
+    // Reject persisting delayed tokens if Schwab credentials were cleared or replaced mid-refresh
+    if (this.schwabCredentialGeneration !== startGen) {
+      throw new BrokerSyncError(
+        'BROKER_NOT_CONFIGURED',
+        'Charles Schwab credentials were cleared or modified while token refresh was in flight; discarded stale tokens'
+      )
+    }
+
     // Persist rotated tokens encrypted via DPAPI safeStorage (fail closed if unavailable)
     const fullCfg = this.loadConfig()
     const schwabCfg = { ...fullCfg.providers.schwab }
@@ -2619,6 +2646,14 @@ export class BrokerSyncService {
     this.saveConfig(fullCfg)
 
     return { accessToken: newAccessToken, expiresAt }
+  }
+
+  /**
+   * Monotonic credential generation counter incremented whenever Schwab credentials or
+   * accountHash are cleared or updated. Used to fence delayed token refreshes and 401 retries.
+   */
+  public getSchwabCredentialGeneration(): number {
+    return this.schwabCredentialGeneration
   }
 
   /**
@@ -2727,76 +2762,140 @@ export class BrokerSyncService {
       refreshedThisCall = true
     }
 
-    let accountsRes = await this.performAllowedFetch(SCHWAB_TRADER_ACCOUNTS_URL, {
-      method: 'GET',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        Accept: 'application/json'
-      }
-    })
-
-    // If an un-expired/manual access token was rejected with 401 and refresh credentials exist, refresh once
-    if (accountsRes.status === 401 && !refreshedThisCall && canRefresh) {
-      const refreshed = await this.refreshSchwabAccessToken(
-        clientId!,
-        clientSecret!,
-        refreshToken!
-      )
-      accessToken = refreshed.accessToken
-      accountsRes = await this.performAllowedFetch(SCHWAB_TRADER_ACCOUNTS_URL, {
+    // Resolve accountNumber -> hashValue mapping FIRST when available
+    const numberToHash = new Map<string, string>()
+    const knownAccountHashes = new Set<string>()
+    try {
+      const numRes = await this.performAllowedFetch(SCHWAB_TRADER_ACCOUNT_NUMBERS_URL, {
         method: 'GET',
         headers: {
           Authorization: `Bearer ${accessToken}`,
           Accept: 'application/json'
         }
       })
-    }
-
-    if (!accountsRes.ok) {
-      throw new BrokerSyncError(
-        'BROKER_API_ERROR',
-        `Charles Schwab accounts fetch failed with HTTP ${accountsRes.status}`
-      )
-    }
-
-    let rawAccountsPayload: unknown
-    try {
-      rawAccountsPayload = JSON.parse(accountsRes.text)
-    } catch (err) {
-      throw new BrokerSyncError(
-        'BROKER_API_ERROR',
-        'Charles Schwab accounts endpoint returned invalid JSON',
-        err
-      )
-    }
-
-    const rawAccountsList = Array.isArray(rawAccountsPayload)
-      ? rawAccountsPayload
-      : rawAccountsPayload && typeof rawAccountsPayload === 'object'
-        ? [rawAccountsPayload]
-        : []
-
-    const accountObjects = rawAccountsList
-      .map(asRecord)
-      .filter((item): item is Record<string, unknown> => item !== null)
-
-    let accountHash = cfg.schwabAccountHash
-    if (!accountHash) {
-      for (const acct of accountObjects) {
-        const extracted = extractSchwabAccountHashFromRecord(acct)
-        if (extracted) {
-          accountHash = extracted
-          break
+      if (numRes.ok && numRes.text.trim().length > 0) {
+        const parsedNums = JSON.parse(numRes.text) as unknown
+        if (Array.isArray(parsedNums)) {
+          for (const item of parsedNums) {
+            const rec = asRecord(item)
+            const acctNum = typeof rec?.accountNumber === 'string' ? rec.accountNumber.trim() : ''
+            const hashVal = typeof rec?.hashValue === 'string' ? rec.hashValue.trim() : ''
+            if (acctNum && hashVal && SAFE_SCHWAB_HASH_PATTERN.test(hashVal)) {
+              numberToHash.set(acctNum, hashVal)
+              knownAccountHashes.add(hashVal)
+            }
+          }
         }
       }
+    } catch {
+      // Non-fatal if endpoint unavailable in mock/older payload; strict matching below still enforces exactness
     }
 
-    let filteredAccounts = accountObjects
-    if (accountHash && accountObjects.length > 1) {
-      const matched = accountObjects.filter((acct) => matchesSchwabAccountHash(acct, accountHash!))
-      if (matched.length > 0) {
-        filteredAccounts = matched
+    const resolveRecordHash = (acct: Record<string, unknown>): string | null => {
+      const direct = extractSchwabAccountHashFromRecord(acct)
+      if (direct) return direct
+      const sec = asRecord(acct.securitiesAccount)
+      const acctNum = typeof sec?.accountNumber === 'string' ? sec.accountNumber.trim() : ''
+      if (acctNum && numberToHash.has(acctNum)) {
+        return numberToHash.get(acctNum) ?? null
       }
+      return null
+    }
+
+    const configuredHash = cfg.schwabAccountHash?.trim() || null
+    let accountHash: string | null = configuredHash
+    let filteredAccounts: Record<string, unknown>[] = []
+    const needAccountsFetch = schwabScopes.accountsAndBalances || schwabScopes.positions
+
+    if (needAccountsFetch) {
+      const accountsUrl = schwabScopes.positions
+        ? SCHWAB_TRADER_ACCOUNTS_URL
+        : SCHWAB_TRADER_ACCOUNTS_NO_POSITIONS_URL
+
+      let accountsRes = await this.performAllowedFetch(accountsUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json'
+        }
+      })
+
+      // If an un-expired/manual access token was rejected with 401 and refresh credentials exist, refresh once
+      if (accountsRes.status === 401 && !refreshedThisCall && canRefresh) {
+        const refreshed = await this.refreshSchwabAccessToken(
+          clientId!,
+          clientSecret!,
+          refreshToken!
+        )
+        accessToken = refreshed.accessToken
+        accountsRes = await this.performAllowedFetch(accountsUrl, {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json'
+          }
+        })
+      }
+
+      if (!accountsRes.ok) {
+        throw new BrokerSyncError(
+          'BROKER_API_ERROR',
+          `Charles Schwab accounts fetch failed with HTTP ${accountsRes.status}`
+        )
+      }
+
+      let rawAccountsPayload: unknown
+      try {
+        rawAccountsPayload = JSON.parse(accountsRes.text)
+      } catch (err) {
+        throw new BrokerSyncError(
+          'BROKER_API_ERROR',
+          'Charles Schwab accounts endpoint returned invalid JSON',
+          err
+        )
+      }
+
+      const rawAccountsList = Array.isArray(rawAccountsPayload)
+        ? rawAccountsPayload
+        : rawAccountsPayload && typeof rawAccountsPayload === 'object'
+          ? [rawAccountsPayload]
+          : []
+
+      const accountObjects = rawAccountsList
+        .map(asRecord)
+        .filter((item): item is Record<string, unknown> => item !== null)
+
+      if (configuredHash) {
+        const matched = accountObjects.filter((acct) => {
+          const resolved = resolveRecordHash(acct)
+          if (resolved !== null) {
+            return resolved === configuredHash
+          }
+          return matchesSchwabAccountHash(acct, configuredHash)
+        })
+        if (matched.length !== 1) {
+          throw new BrokerSyncError(
+            'VALIDATION_ERROR',
+            `BROKER_ACCOUNT_UNMATCHED: Configured Charles Schwab account hash matched ${matched.length} of ${accountObjects.length} returned account(s); refusing to mix cross-account data`
+          )
+        }
+        filteredAccounts = matched
+        accountHash = resolveRecordHash(matched[0]) ?? configuredHash
+      } else {
+        if (accountObjects.length !== 1) {
+          throw new BrokerSyncError(
+            'VALIDATION_ERROR',
+            `BROKER_ACCOUNT_UNMATCHED: Charles Schwab returned ${accountObjects.length} account(s) with no configured account hash; configure an exact Schwab Account Hash before syncing`
+          )
+        }
+        filteredAccounts = accountObjects
+        accountHash = resolveRecordHash(accountObjects[0])
+      }
+    } else if (configuredHash && knownAccountHashes.size > 0 && !knownAccountHashes.has(configuredHash)) {
+      throw new BrokerSyncError(
+        'VALIDATION_ERROR',
+        'BROKER_ACCOUNT_UNMATCHED: Configured Charles Schwab account hash was not found in /trader/v1/accounts/accountNumbers'
+      )
     }
 
     const extraWarnings: string[] = []
@@ -2848,6 +2947,8 @@ export class BrokerSyncService {
           transactionsPayload = parsedTx
         }
       }
+    } else if (!schwabScopes.transactions) {
+      extraWarnings.push('Charles Schwab transactions scope disabled_by_user')
     } else {
       extraWarnings.push(
         'Schwab account hash is not configured; fetched positions and cash balances only (configure Account Hash to sync transactions)'
@@ -2861,6 +2962,36 @@ export class BrokerSyncService {
       }),
       'Charles Schwab Trader API'
     )
+
+    if (!schwabScopes.accountsAndBalances) {
+      snapshot.cashBalances = []
+      extraWarnings.push('Charles Schwab accountsAndBalances scope disabled_by_user')
+    }
+    if (!schwabScopes.positions) {
+      snapshot.positions = []
+      snapshot.optionPositions = []
+      extraWarnings.push('Charles Schwab positions scope disabled_by_user')
+    }
+
+    if (accountHash) {
+      snapshot.brokerAccountIds = [accountHash]
+      snapshot.transactions = snapshot.transactions.map((tx) => ({
+        ...tx,
+        brokerAccountId: tx.brokerAccountId || accountHash
+      }))
+      snapshot.positions = snapshot.positions.map((pos) => ({
+        ...pos,
+        brokerAccountId: pos.brokerAccountId || accountHash
+      }))
+      snapshot.cashBalances = snapshot.cashBalances.map((cb) => ({
+        ...cb,
+        brokerAccountId: cb.brokerAccountId || accountHash
+      }))
+    } else {
+      snapshot.brokerAccountIds = []
+    }
+    snapshot.calibrationEligible =
+      schwabScopes.accountsAndBalances && schwabScopes.positions && filteredAccounts.length === 1
 
     if (extraWarnings.length > 0) {
       snapshot.warnings.push(...extraWarnings)
@@ -3469,6 +3600,29 @@ export class BrokerSyncService {
       snapshot = await this.fetchSchwabApiSnapshot()
     }
 
+    // Reject ambiguous multi-account broker statements mapped onto a single local account
+    const distinctBrokerAccountIds = new Set<string>()
+    for (const id of snapshot.brokerAccountIds ?? []) {
+      const trimmed = id.trim()
+      if (trimmed) distinctBrokerAccountIds.add(trimmed)
+    }
+    for (const tx of snapshot.transactions) {
+      const trimmed = tx.brokerAccountId?.trim() ?? ''
+      if (trimmed) distinctBrokerAccountIds.add(trimmed)
+    }
+    for (const pos of snapshot.positions) {
+      const trimmed = pos.brokerAccountId?.trim() ?? ''
+      if (trimmed) distinctBrokerAccountIds.add(trimmed)
+    }
+    if (distinctBrokerAccountIds.size > 1) {
+      throw new BrokerSyncError(
+        'VALIDATION_ERROR',
+        `AMBIGUOUS_MULTI_ACCOUNT_STATEMENT: Broker statement contains ${distinctBrokerAccountIds.size} distinct broker accounts; split or filter to one account before importing into a single local account`
+      )
+    }
+    const resolvedBrokerAccountId =
+      distinctBrokerAccountIds.size === 1 ? Array.from(distinctBrokerAccountIds)[0] : null
+
     const now = this.nowProvider()
     const nowIso = now.toISOString()
     const nowMs = now.getTime()
@@ -3531,6 +3685,7 @@ export class BrokerSyncService {
       ledgerMutationRevision: ctx.ledgerMutationRevision,
       targetAccountId: targetAccount.id,
       provider,
+      brokerAccountId: resolvedBrokerAccountId,
       snapshot,
       preview,
       expiresAtMs: nowMs + BROKER_PREVIEW_TTL_MS
@@ -3658,15 +3813,18 @@ export class BrokerSyncService {
       const liveFingerprints = this.collectTargetAccountFingerprints(engine, targetAccountId)
 
       // Track existing (institution_code, external_account_ref, external_tx_id) including reversed rows
-      // so we never violate SQLite UNIQUE index `idx_ledger_events_external_idempotency`
+      // so we never violate SQLite UNIQUE index `idx_ledger_events_external_idempotency`.
+      // Check both canonical brokerAccountId and legacy local targetAccountId refs.
+      const canonicalExternalAccountRef = bound.brokerAccountId || targetAccountId
       const usedExternalTxIds = new Set<string>(
         engine
           .all<{ external_tx_id: string }>(
             `SELECT external_tx_id FROM ledger_events
              WHERE institution_code = ?
-               AND external_account_ref = ?
+               AND external_account_ref IN (?, ?)
                AND external_tx_id IS NOT NULL`,
             provider,
+            canonicalExternalAccountRef,
             targetAccountId
           )
           .map((r) => r.external_tx_id)
@@ -3677,7 +3835,7 @@ export class BrokerSyncService {
           .all<{ external_tx_id: string }>(
             `SELECT external_tx_id FROM ledger_events
              WHERE institution_code = ?
-               AND external_account_ref = ?
+               AND external_account_ref IN (?, ?)
                AND external_tx_id IS NOT NULL
                AND event_type != 'REVERSAL'
                AND id NOT IN (
@@ -3685,6 +3843,7 @@ export class BrokerSyncService {
                  WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
                )`,
             provider,
+            canonicalExternalAccountRef,
             targetAccountId
           )
           .map((r) => r.external_tx_id)
@@ -3760,10 +3919,13 @@ export class BrokerSyncService {
         const safeExternalTxId =
           tx.externalId && !usedExternalTxIds.has(tx.externalId) ? tx.externalId : null
 
+        const resolvedExternalAccountRef =
+          tx.brokerAccountId?.trim() || canonicalExternalAccountRef
+
         const meta = {
           source: 'csv' as const,
           institutionCode: provider,
-          externalAccountRef: targetAccountId,
+          externalAccountRef: resolvedExternalAccountRef,
           externalTxId: safeExternalTxId,
           contentFingerprintOverride: tx.contentFingerprint
         }
@@ -3807,7 +3969,7 @@ export class BrokerSyncService {
                WHERE id = ?`,
               'csv',
               provider,
-              targetAccountId,
+              resolvedExternalAccountRef,
               safeExternalTxId,
               tx.contentFingerprint,
               adj.event.id
@@ -3959,8 +4121,13 @@ export class BrokerSyncService {
       }
 
       // Optional cash calibration inside the SAME atomic SQLite transaction
+      // Prohibited whenever required scopes are disabled or snapshot is incomplete/cross-account.
       const calibratedCurrencies: CurrencyCode[] = []
-      if (input.applyCashCalibration === true && bound.snapshot.cashBalances.length > 0) {
+      if (
+        input.applyCashCalibration === true &&
+        bound.snapshot.calibrationEligible !== false &&
+        bound.snapshot.cashBalances.length > 0
+      ) {
         const postLocalCash = new Map<CurrencyCode, number>()
         for (const cb of repos.portfolio.listCashBalances()) {
           if (cb.accountId !== targetAccountId) continue

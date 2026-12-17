@@ -52,6 +52,73 @@ const IBKR_XML_TAGS = new Set<string>([
   'EquitySummaryInBase'
 ])
 
+const IBKR_FLEX_STATEMENT_TAG = new Set<string>(['FlexStatement'])
+
+interface FlexStatementSegment {
+  accountId: string | null
+  body: string
+}
+
+/**
+ * ReDoS-free linear extractor for `<FlexStatement ...>...</FlexStatement>` boundaries.
+ * Preserves each statement's `accountId` attribute so multi-account Flex XML files are
+ * isolated per statement and never silently conflated across accounts.
+ */
+function extractIbkrFlexStatementSegments(xmlText: string): FlexStatementSegment[] {
+  const lower = xmlText.toLowerCase()
+  const openToken = '<flexstatement'
+  const closeToken = '</flexstatement>'
+  const segments: FlexStatementSegment[] = []
+  let cursor = 0
+
+  while (cursor < xmlText.length) {
+    const startIdx = lower.indexOf(openToken, cursor)
+    if (startIdx < 0) break
+    const afterNameChar = lower[startIdx + openToken.length] ?? ''
+    if (
+      afterNameChar !== '' &&
+      afterNameChar !== '>' &&
+      afterNameChar !== '/' &&
+      !/\s/.test(afterNameChar)
+    ) {
+      cursor = startIdx + openToken.length
+      continue
+    }
+    const openEndIdx = xmlText.indexOf('>', startIdx + openToken.length)
+    if (openEndIdx < 0) break
+
+    const openTag = xmlText.slice(startIdx, openEndIdx + 1)
+    const parsedOpen = scanXmlElements(openTag, IBKR_FLEX_STATEMENT_TAG)
+    const stmtAccountId = (parsedOpen[0]?.attrs.accountId ?? '').trim() || null
+
+    if (openTag.endsWith('/>')) {
+      segments.push({ accountId: stmtAccountId, body: '' })
+      cursor = openEndIdx + 1
+      continue
+    }
+
+    const closeIdx = lower.indexOf(closeToken, openEndIdx + 1)
+    if (closeIdx < 0) {
+      segments.push({
+        accountId: stmtAccountId,
+        body: xmlText.slice(openEndIdx + 1)
+      })
+      break
+    }
+
+    segments.push({
+      accountId: stmtAccountId,
+      body: xmlText.slice(openEndIdx + 1, closeIdx)
+    })
+    cursor = closeIdx + closeToken.length
+  }
+
+  if (segments.length === 0) {
+    return [{ accountId: null, body: xmlText }]
+  }
+  return segments
+}
+
 export function parseIbkrFlexXml(
   xmlText: string,
   fileName?: string,
@@ -69,6 +136,7 @@ export function parseIbkrFlexXml(
   const transactions: BrokerParsedTransaction[] = []
   const rawCashBalances: BrokerParsedCashBalance[] = []
   const warnings: string[] = []
+  const brokerAccountIdSet = new Set<string>()
 
   if (text.length === 0) {
     warnings.push('Empty IBKR Flex XML input')
@@ -79,407 +147,441 @@ export function parseIbkrFlexXml(
       optionPositions: [],
       transactions,
       cashBalances: [],
-      warnings
+      warnings,
+      brokerAccountIds: []
     }
   }
 
-  const elements = scanXmlElements(text, IBKR_XML_TAGS)
-
   // Check if Flex Web Service returned an error envelope
-  for (const el of elements) {
+  const envelopeEls = scanXmlElements(text, new Set<string>(['FlexStatementResponse']))
+  for (const el of envelopeEls) {
     if (el.tagName === 'FlexStatementResponse' && (el.attrs.status ?? '').toLowerCase() === 'fail') {
       const errMsg = readXmlSimpleElementText(text, 'ErrorMessage')
       warnings.push(errMsg ? `IBKR Flex error: ${errMsg}` : 'IBKR Flex response reported failure status')
     }
   }
 
-  // Inspect OpenPosition levelOfDetail so SUMMARY + LOT never double-count
-  const openPosEls = allowOpenPositions ? elements.filter((e) => e.tagName === 'OpenPosition') : []
   if (!allowOpenPositions) {
     warnings.push('IBKR Flex OpenPosition section skipped (disabled_by_user)')
   }
-  const hasSummaryOpenPositions = openPosEls.some(
-    (e) => (e.attrs.levelOfDetail ?? '').trim().toUpperCase() === 'SUMMARY'
-  )
-
-  for (const el of openPosEls) {
-    const a = el.attrs
-    const lod = (a.levelOfDetail ?? '').trim().toUpperCase()
-    if (hasSummaryOpenPositions && lod === 'LOT') {
-      continue
-    }
-
-    const assetCat = (a.assetCategory ?? '').trim()
-    const rawSymbol = (a.symbol ?? '').trim()
-    if (isEquityOptionCategory(assetCat) || (assetCat.length === 0 && parseOccOptionSymbol(rawSymbol) !== null)) {
-      const rawCurrency = a.currency ?? ''
-      const currency = normalizeBrokerCurrency(rawCurrency, 'USD')
-      const signedContracts = parseSignedNumber(a.position ?? a.quantity)
-      const multiplier = parseSignedNumber(a.multiplier)
-      if (currency && signedContracts !== null && signedContracts !== 0 && rawSymbol.length > 0) {
-        const parsedOpt = buildNormalizedOptionPosition({
-          brokerSymbol: rawSymbol,
-          underlyingSymbol: a.underlyingSymbol,
-          putCall: a.putCall,
-          strikeRaw: a.strike,
-          expirationRaw: a.expiry,
-          signedContracts,
-          multiplier,
-          currency,
-          marketValueMinor: tryToMinorUnits(a.positionValue ?? a.markValue, currency),
-          markPriceScaled: tryToScaledPrice(a.markPrice ?? a.closePrice),
-          costBasisTotalMinor: tryToMinorUnits(a.costBasisMoney, currency),
-          avgCostPriceScaled: tryToScaledPrice(a.costBasisPrice ?? a.openPrice),
-          explicitUnrealizedPnlMinor: tryToMinorUnits(a.fifoPnlUnrealized, currency)
-        })
-        if (parsedOpt) {
-          rawOptionPositions.push(parsedOpt)
-          warnings.push(
-            `Parsed read-only US equity option position (${assetCat || 'OPT'}, excluded from spot ledger commit): ${rawSymbol}`
-          )
-          continue
-        }
-      }
-      warnings.push(`Skipped non-spot IBKR position (${assetCat || 'OPT'}): ${rawSymbol || 'unknown'}`)
-      continue
-    }
-    if (isUnsupportedDerivativeCategory(assetCat)) {
-      warnings.push(`Skipped non-spot IBKR position (${assetCat}): ${a.symbol || 'unknown'}`)
-      continue
-    }
-
-    const rawCurrency = a.currency ?? ''
-    const currency = normalizeBrokerCurrency(rawCurrency)
-    if (!currency) {
-      warnings.push(`Skipped IBKR position with unsupported currency "${rawCurrency}"`)
-      continue
-    }
-
-    if (rawSymbol.length === 0) continue
-
-    const market = inferBrokerMarket({
-      symbol: rawSymbol,
-      listingExchange: a.listingExchange,
-      exchange: a.exchange,
-      currency,
-      rawCurrency,
-      assetCategory: assetCat,
-      description: a.description
-    })
-    const symbol = normalizeBrokerSymbol(rawSymbol, market)
-    const quantityScaled = tryToScaledQty(a.position ?? a.quantity)
-    if (quantityScaled === null || quantityScaled === 0) {
-      continue
-    }
-
-    const costPriceScaled = tryToScaledPrice(a.costBasisPrice ?? a.openPrice)
-    const marketPriceScaled = tryToScaledPrice(a.markPrice ?? a.closePrice)
-    let marketValueMinor = tryToMinorUnits(a.positionValue ?? a.markValue, currency)
-    if (marketValueMinor === null && marketPriceScaled !== null) {
-      marketValueMinor = calcGrossMinor(Math.abs(quantityScaled), Math.abs(marketPriceScaled), currency)
-    }
-
-    positions.push({
-      symbol,
-      market,
-      name: (a.description ?? '').trim() || symbol,
-      currency,
-      quantityScaled,
-      costPriceScaled: costPriceScaled !== null ? Math.abs(costPriceScaled) : null,
-      marketPriceScaled: marketPriceScaled !== null ? Math.abs(marketPriceScaled) : null,
-      marketValueMinor
-    })
-  }
-
-  // Parse <Trade .../>
-  const tradeEls = allowTrades ? elements.filter((e) => e.tagName === 'Trade') : []
   if (!allowTrades) {
     warnings.push('IBKR Flex Trade section skipped (disabled_by_user)')
   }
-  let tradeSeq = 0
-  for (const el of tradeEls) {
-    tradeSeq += 1
-    const a = el.attrs
-    const lod = (a.levelOfDetail ?? '').trim().toUpperCase()
-    if (
-      lod === 'SYMBOL_SUMMARY' ||
-      lod === 'ASSET_SUMMARY' ||
-      lod === 'CLOSED_LOT' ||
-      lod === 'WASH_SALE' ||
-      lod === 'SUBTOTAL' ||
-      lod === 'TOTAL'
-    ) {
-      continue
-    }
-
-    const assetCat = (a.assetCategory ?? '').trim()
-    if (isUnsupportedDerivativeCategory(assetCat)) {
-      warnings.push(`Skipped non-spot IBKR trade (${assetCat}): ${a.symbol || 'unknown'}`)
-      continue
-    }
-
-    const eventDate = normalizeBrokerDate(a.tradeDate ?? a.dateTime ?? a.settleDateTarget)
-    if (!eventDate) {
-      warnings.push(`Skipped IBKR trade with invalid date: ${a.tradeDate ?? a.dateTime ?? ''}`)
-      continue
-    }
-
-    const rawCurrency = a.currency ?? ''
-    const currency = normalizeBrokerCurrency(rawCurrency)
-    if (!currency) {
-      warnings.push(`Skipped IBKR trade with unsupported currency "${rawCurrency}"`)
-      continue
-    }
-
-    const rawSymbol = (a.symbol ?? '').trim()
-    if (rawSymbol.length === 0) continue
-
-    const market = inferBrokerMarket({
-      symbol: rawSymbol,
-      listingExchange: a.listingExchange,
-      exchange: a.exchange,
-      currency,
-      rawCurrency,
-      assetCategory: assetCat,
-      description: a.description
-    })
-    const symbol = normalizeBrokerSymbol(rawSymbol, market)
-
-    const signedQty = tryToScaledQty(a.quantity)
-    if (signedQty === null || signedQty === 0) {
-      warnings.push(`Skipped IBKR trade with invalid quantity for ${symbol}`)
-      continue
-    }
-
-    const buySellUpper = (a.buySell ?? '').trim().toUpperCase()
-    let eventType: LedgerEventType
-    if (buySellUpper.startsWith('BUY') || buySellUpper === 'BOT') {
-      eventType = 'BUY'
-    } else if (buySellUpper.startsWith('SELL') || buySellUpper === 'SLD') {
-      eventType = 'SELL'
-    } else {
-      eventType = signedQty < 0 ? 'SELL' : 'BUY'
-    }
-
-    const quantityScaled = Math.abs(signedQty)
-    const rawPrice = tryToScaledPrice(a.tradePrice ?? a.price)
-    const unitPriceScaled = rawPrice !== null ? Math.abs(rawPrice) : 0
-
-    const rawComm = tryToMinorUnits(a.ibCommission ?? a.commission, currency)
-    const feeMinor = rawComm !== null ? Math.abs(rawComm) : 0
-    const rawTax = tryToMinorUnits(a.taxes, currency)
-    const taxMinor = rawTax !== null ? Math.abs(rawTax) : 0
-
-    const rawProceeds = tryToMinorUnits(a.proceeds, currency)
-    const rawNetCash = tryToMinorUnits(a.netCash, currency)
-    let grossAmountMinor: number
-    if (rawProceeds !== null) {
-      grossAmountMinor = Math.abs(rawProceeds)
-    } else if (quantityScaled > 0 && unitPriceScaled > 0) {
-      grossAmountMinor = calcGrossMinor(quantityScaled, unitPriceScaled, currency)
-    } else if (rawNetCash !== null) {
-      grossAmountMinor = Math.abs(rawNetCash)
-    } else {
-      grossAmountMinor = 0
-    }
-
-    const externalId =
-      (a.tradeID ?? a.ibExecID ?? a.ibOrderID ?? a.transactionID ?? '').trim() ||
-      `ibkr-trade-${eventDate}-${symbol}-${tradeSeq}`
-
-    const name = (a.description ?? '').trim() || symbol
-    const noteParts = [name, a.listingExchange || a.exchange || ''].filter((p) => p.length > 0)
-    const notes = noteParts.join(' · ')
-
-    const contentFingerprint = makeTxFingerprint('ibkr', {
-      eventDate,
-      eventType,
-      symbol,
-      quantityScaled,
-      unitPriceScaled,
-      grossAmountMinor,
-      currency,
-      feeMinor,
-      taxMinor
-    })
-
-    transactions.push({
-      externalId,
-      eventDate,
-      eventType,
-      symbol,
-      market,
-      name,
-      currency,
-      quantityScaled,
-      unitPriceScaled,
-      grossAmountMinor,
-      feeMinor,
-      taxMinor,
-      notes,
-      contentFingerprint
-    })
-  }
-
-  // Parse <CashTransaction .../>
-  const cashTxEls = allowCashTransactions
-    ? elements.filter((e) => e.tagName === 'CashTransaction')
-    : []
   if (!allowCashTransactions) {
     warnings.push('IBKR Flex CashTransaction section skipped (disabled_by_user)')
   }
-  const hasDetailCashTx = cashTxEls.some(
-    (e) => (e.attrs.levelOfDetail ?? '').trim().toUpperCase() === 'DETAIL'
-  )
-  let cashTxSeq = 0
-  for (const el of cashTxEls) {
-    cashTxSeq += 1
-    const a = el.attrs
-    const lod = (a.levelOfDetail ?? '').trim().toUpperCase()
-    if (hasDetailCashTx && lod === 'SUMMARY') continue
-    if (lod === 'TOTAL' || lod === 'SUBTOTAL') continue
-
-    const rawType = (a.type ?? '').trim()
-    const typeLower = rawType.toLowerCase()
-    if (typeLower.startsWith('total')) continue
-
-    const eventDate = normalizeBrokerDate(a.dateTime ?? a.reportDate ?? a.settleDate)
-    if (!eventDate) {
-      warnings.push(`Skipped IBKR cash transaction with invalid date: ${a.dateTime ?? a.reportDate ?? ''}`)
-      continue
-    }
-
-    const rawCurrency = a.currency ?? ''
-    if (rawCurrency.trim().toUpperCase() === 'BASE_SUMMARY') continue
-    const currency = normalizeBrokerCurrency(rawCurrency)
-    if (!currency) {
-      warnings.push(`Skipped IBKR cash transaction with unsupported currency "${rawCurrency}"`)
-      continue
-    }
-
-    const signedAmt = tryToMinorUnits(a.amount, currency)
-    if (signedAmt === null || signedAmt === 0) continue
-
-    const desc = (a.description ?? '').trim()
-    const rawSym = (a.symbol ?? '').trim() || extractLeadingTickerFromDescription(desc) || ''
-
-    let eventType: LedgerEventType | null = null
-    let grossAmountMinor = Math.abs(signedAmt)
-    let feeMinor = 0
-    let taxMinor = 0
-
-    if (typeLower.includes('withholding tax') || typeLower.includes('tax')) {
-      eventType = 'DIVIDEND_TAX_ADJUSTMENT'
-      grossAmountMinor = 0
-      taxMinor = Math.abs(signedAmt)
-    } else if (typeLower.includes('dividend') || typeLower.includes('payment in lieu')) {
-      eventType = 'DIVIDEND'
-    } else if (typeLower.includes('interest')) {
-      eventType = 'INTEREST'
-    } else if (
-      typeLower.includes('deposit') ||
-      typeLower.includes('withdrawal') ||
-      typeLower.includes('transfer')
-    ) {
-      eventType = signedAmt >= 0 ? 'DEPOSIT' : 'WITHDRAW'
-    } else if (typeLower.includes('fee') || typeLower.includes('commission')) {
-      eventType = 'FEE'
-      grossAmountMinor = 0
-      feeMinor = Math.abs(signedAmt)
-    } else {
-      warnings.push(`Skipped unrecognized IBKR cash transaction type "${rawType}"`)
-      continue
-    }
-
-    const market =
-      rawSym.length > 0
-        ? inferBrokerMarket({
-            symbol: rawSym,
-            listingExchange: a.listingExchange,
-            exchange: a.exchange,
-            currency,
-            rawCurrency,
-            description: desc
-          })
-        : null
-    const symbol = rawSym.length > 0 && market ? normalizeBrokerSymbol(rawSym, market) : null
-
-    const externalId =
-      (a.transactionID ?? a.actionID ?? '').trim() ||
-      `ibkr-cash-${eventDate}-${eventType}-${cashTxSeq}`
-
-    const contentFingerprint = makeTxFingerprint('ibkr', {
-      eventDate,
-      eventType,
-      symbol,
-      quantityScaled: null,
-      unitPriceScaled: null,
-      grossAmountMinor,
-      currency,
-      feeMinor,
-      taxMinor
-    })
-
-    transactions.push({
-      externalId,
-      eventDate,
-      eventType,
-      symbol,
-      market,
-      name: symbol ? desc || symbol : null,
-      currency,
-      quantityScaled: null,
-      unitPriceScaled: null,
-      grossAmountMinor,
-      feeMinor,
-      taxMinor,
-      notes: desc || rawType,
-      contentFingerprint
-    })
-  }
-
-  // Parse <CorporateAction .../> (when enabled)
-  const corpActionEls = allowCorporateActions
-    ? elements.filter((e) => e.tagName === 'CorporateAction')
-    : []
   if (!allowCorporateActions) {
     warnings.push('IBKR Flex CorporateAction section skipped (disabled_by_user)')
-  } else if (corpActionEls.length > 0) {
-    for (const el of corpActionEls) {
-      const a = el.attrs
-      const rawSymbol = (a.symbol ?? '').trim()
-      const eventDate = normalizeBrokerDate(a.reportDate ?? a.dateTime ?? a.actionDate)
-      const desc = (a.description ?? a.type ?? 'CorporateAction').trim()
-      if (rawSymbol && eventDate) {
-        warnings.push(`IBKR Flex CorporateAction observed (${eventDate} ${rawSymbol}): ${desc}`)
-      }
-    }
   }
-
-  // Parse <CashReportCurrency .../> and <EquitySummaryInBase .../>
-  const cashReportEls = allowAccountSummary
-    ? elements.filter((e) => e.tagName === 'CashReportCurrency')
-    : []
   if (!allowAccountSummary) {
     warnings.push('IBKR Flex account summary / CashReportCurrency skipped (disabled_by_user)')
   }
-  for (const el of cashReportEls) {
-    const a = el.attrs
-    const rawCur = (a.currency ?? '').trim()
-    if (rawCur.toUpperCase() === 'BASE_SUMMARY' || rawCur.length === 0) {
-      continue
+
+  const segments = extractIbkrFlexStatementSegments(text)
+  let tradeSeq = 0
+  let cashTxSeq = 0
+
+  for (const segment of segments) {
+    if (segment.accountId) {
+      brokerAccountIdSet.add(segment.accountId)
     }
-    const currency = normalizeBrokerCurrency(rawCur)
-    if (!currency) {
-      warnings.push(`Skipped IBKR cash report with unsupported currency "${rawCur}"`)
-      continue
+    const elements = scanXmlElements(segment.body, IBKR_XML_TAGS)
+    const resolveRowAccountId = (attrs: Record<string, string>): string | null => {
+      const id = (attrs.accountId ?? '').trim() || segment.accountId || null
+      if (id) brokerAccountIdSet.add(id)
+      return id
     }
-    const endingMinor = tryToMinorUnits(a.endingCash ?? a.endingSettledCash, currency)
-    if (endingMinor === null) continue
-    rawCashBalances.push({ currency, balanceMinor: endingMinor })
+
+    // Inspect OpenPosition levelOfDetail per FlexStatement so SUMMARY + LOT never double-count
+    const openPosEls = allowOpenPositions ? elements.filter((e) => e.tagName === 'OpenPosition') : []
+    const hasSummaryOpenPositions = openPosEls.some(
+      (e) => (e.attrs.levelOfDetail ?? '').trim().toUpperCase() === 'SUMMARY'
+    )
+
+    for (const el of openPosEls) {
+      const a = el.attrs
+      const rowAccountId = resolveRowAccountId(a)
+      const lod = (a.levelOfDetail ?? '').trim().toUpperCase()
+      if (hasSummaryOpenPositions && lod === 'LOT') {
+        continue
+      }
+
+      const assetCat = (a.assetCategory ?? '').trim()
+      const rawSymbol = (a.symbol ?? '').trim()
+      if (isEquityOptionCategory(assetCat) || (assetCat.length === 0 && parseOccOptionSymbol(rawSymbol) !== null)) {
+        const rawCurrency = a.currency ?? ''
+        const currency = normalizeBrokerCurrency(rawCurrency, 'USD')
+        const signedContracts = parseSignedNumber(a.position ?? a.quantity)
+        const multiplier = parseSignedNumber(a.multiplier)
+        if (currency && signedContracts !== null && signedContracts !== 0 && rawSymbol.length > 0) {
+          const parsedOpt = buildNormalizedOptionPosition({
+            brokerSymbol: rawSymbol,
+            underlyingSymbol: a.underlyingSymbol,
+            putCall: a.putCall,
+            strikeRaw: a.strike,
+            expirationRaw: a.expiry,
+            signedContracts,
+            multiplier,
+            currency,
+            marketValueMinor: tryToMinorUnits(a.positionValue ?? a.markValue, currency),
+            markPriceScaled: tryToScaledPrice(a.markPrice ?? a.closePrice),
+            costBasisTotalMinor: tryToMinorUnits(a.costBasisMoney, currency),
+            avgCostPriceScaled: tryToScaledPrice(a.costBasisPrice ?? a.openPrice),
+            explicitUnrealizedPnlMinor: tryToMinorUnits(a.fifoPnlUnrealized, currency)
+          })
+          if (parsedOpt) {
+            rawOptionPositions.push(parsedOpt)
+            warnings.push(
+              `Parsed read-only US equity option position (${assetCat || 'OPT'}, excluded from spot ledger commit): ${rawSymbol}`
+            )
+            continue
+          }
+        }
+        warnings.push(`Skipped non-spot IBKR position (${assetCat || 'OPT'}): ${rawSymbol || 'unknown'}`)
+        continue
+      }
+      if (isUnsupportedDerivativeCategory(assetCat)) {
+        warnings.push(`Skipped non-spot IBKR position (${assetCat}): ${a.symbol || 'unknown'}`)
+        continue
+      }
+
+      const rawCurrency = a.currency ?? ''
+      const currency = normalizeBrokerCurrency(rawCurrency)
+      if (!currency) {
+        warnings.push(`Skipped IBKR position with unsupported currency "${rawCurrency}"`)
+        continue
+      }
+
+      if (rawSymbol.length === 0) continue
+
+      const market = inferBrokerMarket({
+        symbol: rawSymbol,
+        listingExchange: a.listingExchange,
+        exchange: a.exchange,
+        currency,
+        rawCurrency,
+        assetCategory: assetCat,
+        description: a.description
+      })
+      const symbol = normalizeBrokerSymbol(rawSymbol, market)
+      const quantityScaled = tryToScaledQty(a.position ?? a.quantity)
+      if (quantityScaled === null || quantityScaled === 0) {
+        continue
+      }
+
+      const costPriceScaled = tryToScaledPrice(a.costBasisPrice ?? a.openPrice)
+      const marketPriceScaled = tryToScaledPrice(a.markPrice ?? a.closePrice)
+      let marketValueMinor = tryToMinorUnits(a.positionValue ?? a.markValue, currency)
+      if (marketValueMinor === null && marketPriceScaled !== null) {
+        marketValueMinor = calcGrossMinor(Math.abs(quantityScaled), Math.abs(marketPriceScaled), currency)
+      }
+
+      positions.push({
+        symbol,
+        market,
+        name: (a.description ?? '').trim() || symbol,
+        currency,
+        quantityScaled,
+        costPriceScaled: costPriceScaled !== null ? Math.abs(costPriceScaled) : null,
+        marketPriceScaled: marketPriceScaled !== null ? Math.abs(marketPriceScaled) : null,
+        marketValueMinor,
+        ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
+      })
+    }
+
+    // Parse <Trade .../>
+    const tradeEls = allowTrades ? elements.filter((e) => e.tagName === 'Trade') : []
+    for (const el of tradeEls) {
+      tradeSeq += 1
+      const a = el.attrs
+      const rowAccountId = resolveRowAccountId(a)
+      const lod = (a.levelOfDetail ?? '').trim().toUpperCase()
+      if (
+        lod === 'SYMBOL_SUMMARY' ||
+        lod === 'ASSET_SUMMARY' ||
+        lod === 'CLOSED_LOT' ||
+        lod === 'WASH_SALE' ||
+        lod === 'SUBTOTAL' ||
+        lod === 'TOTAL'
+      ) {
+        continue
+      }
+
+      const assetCat = (a.assetCategory ?? '').trim()
+      if (isUnsupportedDerivativeCategory(assetCat)) {
+        warnings.push(`Skipped non-spot IBKR trade (${assetCat}): ${a.symbol || 'unknown'}`)
+        continue
+      }
+
+      const eventDate = normalizeBrokerDate(a.tradeDate ?? a.dateTime ?? a.settleDateTarget)
+      if (!eventDate) {
+        warnings.push(`Skipped IBKR trade with invalid date: ${a.tradeDate ?? a.dateTime ?? ''}`)
+        continue
+      }
+
+      const rawCurrency = a.currency ?? ''
+      const currency = normalizeBrokerCurrency(rawCurrency)
+      if (!currency) {
+        warnings.push(`Skipped IBKR trade with unsupported currency "${rawCurrency}"`)
+        continue
+      }
+
+      const rawSymbol = (a.symbol ?? '').trim()
+      if (rawSymbol.length === 0) continue
+
+      const market = inferBrokerMarket({
+        symbol: rawSymbol,
+        listingExchange: a.listingExchange,
+        exchange: a.exchange,
+        currency,
+        rawCurrency,
+        assetCategory: assetCat,
+        description: a.description
+      })
+      const symbol = normalizeBrokerSymbol(rawSymbol, market)
+
+      const signedQty = tryToScaledQty(a.quantity)
+      if (signedQty === null || signedQty === 0) {
+        warnings.push(`Skipped IBKR trade with invalid quantity for ${symbol}`)
+        continue
+      }
+
+      const buySellUpper = (a.buySell ?? '').trim().toUpperCase()
+      let eventType: LedgerEventType
+      if (buySellUpper.startsWith('BUY') || buySellUpper === 'BOT') {
+        eventType = 'BUY'
+      } else if (buySellUpper.startsWith('SELL') || buySellUpper === 'SLD') {
+        eventType = 'SELL'
+      } else {
+        eventType = signedQty < 0 ? 'SELL' : 'BUY'
+      }
+
+      const quantityScaled = Math.abs(signedQty)
+      const rawPrice = tryToScaledPrice(a.tradePrice ?? a.price)
+      const unitPriceScaled = rawPrice !== null ? Math.abs(rawPrice) : 0
+
+      const rawComm = tryToMinorUnits(a.ibCommission ?? a.commission, currency)
+      const feeMinor = rawComm !== null ? Math.abs(rawComm) : 0
+      const rawTax = tryToMinorUnits(a.taxes, currency)
+      const taxMinor = rawTax !== null ? Math.abs(rawTax) : 0
+
+      const rawProceeds = tryToMinorUnits(a.proceeds, currency)
+      const rawNetCash = tryToMinorUnits(a.netCash, currency)
+      let grossAmountMinor: number
+      if (rawProceeds !== null) {
+        grossAmountMinor = Math.abs(rawProceeds)
+      } else if (quantityScaled > 0 && unitPriceScaled > 0) {
+        grossAmountMinor = calcGrossMinor(quantityScaled, unitPriceScaled, currency)
+      } else if (rawNetCash !== null) {
+        grossAmountMinor = Math.abs(rawNetCash)
+      } else {
+        grossAmountMinor = 0
+      }
+
+      // Prioritize `ibExecID` over `tradeID` for deterministic cross-platform parity
+      // with Android Flex (`ibExecID`) and Gateway execution sync (`execution_id`).
+      const externalId =
+        (a.ibExecID ?? a.tradeID ?? a.ibOrderID ?? a.transactionID ?? '').trim() ||
+        `ibkr-trade-${eventDate}-${symbol}-${tradeSeq}`
+
+      const name = (a.description ?? '').trim() || symbol
+      const noteParts = [name, a.listingExchange || a.exchange || ''].filter((p) => p.length > 0)
+      const notes = noteParts.join(' · ')
+
+      const contentFingerprint = makeTxFingerprint('ibkr', {
+        eventDate,
+        eventType,
+        symbol,
+        quantityScaled,
+        unitPriceScaled,
+        grossAmountMinor,
+        currency,
+        feeMinor,
+        taxMinor
+      })
+
+      transactions.push({
+        externalId,
+        eventDate,
+        eventType,
+        symbol,
+        market,
+        name,
+        currency,
+        quantityScaled,
+        unitPriceScaled,
+        grossAmountMinor,
+        feeMinor,
+        taxMinor,
+        notes,
+        contentFingerprint,
+        ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
+      })
+    }
+
+    // Parse <CashTransaction .../> per FlexStatement boundary
+    const cashTxEls = allowCashTransactions
+      ? elements.filter((e) => e.tagName === 'CashTransaction')
+      : []
+    const hasDetailCashTx = cashTxEls.some(
+      (e) => (e.attrs.levelOfDetail ?? '').trim().toUpperCase() === 'DETAIL'
+    )
+    for (const el of cashTxEls) {
+      cashTxSeq += 1
+      const a = el.attrs
+      const rowAccountId = resolveRowAccountId(a)
+      const lod = (a.levelOfDetail ?? '').trim().toUpperCase()
+      if (hasDetailCashTx && lod === 'SUMMARY') continue
+      if (lod === 'TOTAL' || lod === 'SUBTOTAL') continue
+
+      const rawType = (a.type ?? '').trim()
+      const typeLower = rawType.toLowerCase()
+      if (typeLower.startsWith('total')) continue
+
+      const eventDate = normalizeBrokerDate(a.dateTime ?? a.reportDate ?? a.settleDate)
+      if (!eventDate) {
+        warnings.push(`Skipped IBKR cash transaction with invalid date: ${a.dateTime ?? a.reportDate ?? ''}`)
+        continue
+      }
+
+      const rawCurrency = a.currency ?? ''
+      if (rawCurrency.trim().toUpperCase() === 'BASE_SUMMARY') continue
+      const currency = normalizeBrokerCurrency(rawCurrency)
+      if (!currency) {
+        warnings.push(`Skipped IBKR cash transaction with unsupported currency "${rawCurrency}"`)
+        continue
+      }
+
+      const signedAmt = tryToMinorUnits(a.amount, currency)
+      if (signedAmt === null || signedAmt === 0) continue
+
+      const desc = (a.description ?? '').trim()
+      const rawSym = (a.symbol ?? '').trim() || extractLeadingTickerFromDescription(desc) || ''
+
+      let eventType: LedgerEventType | null = null
+      let grossAmountMinor = Math.abs(signedAmt)
+      let feeMinor = 0
+      let taxMinor = 0
+
+      if (typeLower.includes('withholding tax') || typeLower.includes('tax')) {
+        eventType = 'DIVIDEND_TAX_ADJUSTMENT'
+        grossAmountMinor = 0
+        taxMinor = Math.abs(signedAmt)
+      } else if (typeLower.includes('dividend') || typeLower.includes('payment in lieu')) {
+        eventType = 'DIVIDEND'
+      } else if (typeLower.includes('interest')) {
+        eventType = 'INTEREST'
+      } else if (
+        typeLower.includes('deposit') ||
+        typeLower.includes('withdrawal') ||
+        typeLower.includes('transfer')
+      ) {
+        eventType = signedAmt >= 0 ? 'DEPOSIT' : 'WITHDRAW'
+      } else if (typeLower.includes('fee') || typeLower.includes('commission')) {
+        eventType = 'FEE'
+        grossAmountMinor = 0
+        feeMinor = Math.abs(signedAmt)
+      } else {
+        warnings.push(`Skipped unrecognized IBKR cash transaction type "${rawType}"`)
+        continue
+      }
+
+      const market =
+        rawSym.length > 0
+          ? inferBrokerMarket({
+              symbol: rawSym,
+              listingExchange: a.listingExchange,
+              exchange: a.exchange,
+              currency,
+              rawCurrency,
+              description: desc
+            })
+          : null
+      const symbol = rawSym.length > 0 && market ? normalizeBrokerSymbol(rawSym, market) : null
+
+      const externalId =
+        (a.transactionID ?? a.actionID ?? '').trim() ||
+        `ibkr-cash-${eventDate}-${eventType}-${cashTxSeq}`
+
+      const contentFingerprint = makeTxFingerprint('ibkr', {
+        eventDate,
+        eventType,
+        symbol,
+        quantityScaled: null,
+        unitPriceScaled: null,
+        grossAmountMinor,
+        currency,
+        feeMinor,
+        taxMinor
+      })
+
+      transactions.push({
+        externalId,
+        eventDate,
+        eventType,
+        symbol,
+        market,
+        name: symbol ? desc || symbol : null,
+        currency,
+        quantityScaled: null,
+        unitPriceScaled: null,
+        grossAmountMinor,
+        feeMinor,
+        taxMinor,
+        notes: desc || rawType,
+        contentFingerprint,
+        ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
+      })
+    }
+
+    // Parse <CorporateAction .../> (when enabled)
+    const corpActionEls = allowCorporateActions
+      ? elements.filter((e) => e.tagName === 'CorporateAction')
+      : []
+    if (corpActionEls.length > 0) {
+      for (const el of corpActionEls) {
+        const a = el.attrs
+        resolveRowAccountId(a)
+        const rawSymbol = (a.symbol ?? '').trim()
+        const eventDate = normalizeBrokerDate(a.reportDate ?? a.dateTime ?? a.actionDate)
+        const desc = (a.description ?? a.type ?? 'CorporateAction').trim()
+        if (rawSymbol && eventDate) {
+          warnings.push(`IBKR Flex CorporateAction observed (${eventDate} ${rawSymbol}): ${desc}`)
+        }
+      }
+    }
+
+    // Parse <CashReportCurrency .../> and <EquitySummaryInBase .../>
+    const cashReportEls = allowAccountSummary
+      ? elements.filter((e) => e.tagName === 'CashReportCurrency')
+      : []
+    for (const el of cashReportEls) {
+      const a = el.attrs
+      const rowAccountId = resolveRowAccountId(a)
+      const rawCur = (a.currency ?? '').trim()
+      if (rawCur.toUpperCase() === 'BASE_SUMMARY' || rawCur.length === 0) {
+        continue
+      }
+      const currency = normalizeBrokerCurrency(rawCur)
+      if (!currency) {
+        warnings.push(`Skipped IBKR cash report with unsupported currency "${rawCur}"`)
+        continue
+      }
+      const endingMinor = tryToMinorUnits(a.endingCash ?? a.endingSettledCash, currency)
+      if (endingMinor === null) continue
+      rawCashBalances.push({
+        currency,
+        balanceMinor: endingMinor,
+        ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
+      })
+    }
   }
 
+  const brokerAccountIds = Array.from(brokerAccountIdSet)
   const optionPositions = classifyOptionPositions(rawOptionPositions, positions)
+  const mergedCash = mergeCashBalances(rawCashBalances).map((cb) =>
+    brokerAccountIds.length === 1 ? { ...cb, brokerAccountId: brokerAccountIds[0] } : cb
+  )
 
   return {
     provider: 'ibkr',
@@ -487,8 +589,10 @@ export function parseIbkrFlexXml(
     positions,
     optionPositions,
     transactions,
-    cashBalances: mergeCashBalances(rawCashBalances),
-    warnings
+    cashBalances: mergedCash,
+    warnings,
+    brokerAccountIds,
+    calibrationEligible: allowAccountSummary && allowOpenPositions && brokerAccountIds.length <= 1
   }
 }
 

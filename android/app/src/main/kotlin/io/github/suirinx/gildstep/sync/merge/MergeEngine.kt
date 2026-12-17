@@ -51,7 +51,15 @@ data class MergeEvaluationState(
     val tagsByEntity: Map<String, Set<String>>,
     val watchlistKeys: Set<String>,
     val nonEconomicFieldsByEntity: Map<String, Map<String, String>>,
-)
+    val duplicateAckOperationIds: Set<String> = emptySet(),
+) {
+    /**
+     * Strictly the subset of applied operations that should be materialized into `ledger_events`
+     * (excludes acknowledged duplicate broker ops whose economic effect belongs to the deterministic survivor).
+     */
+    val materializableOperationIds: Set<String>
+        get() = appliedOperationIds - duplicateAckOperationIds
+}
 
 data class IngestMergeOutcome(
     val appliedOperationIds: List<String>,
@@ -59,6 +67,7 @@ data class IngestMergeOutcome(
     val quarantinedConflictIds: List<String>,
     val rejectedOperationIds: List<String>,
     val evaluation: MergeEvaluationState,
+    val duplicateAckOperationIds: List<String> = emptyList(),
 )
 
 /**
@@ -82,11 +91,14 @@ class MergeEngine(
     private val operationStore: OperationStore,
     private val ledgerId: String,
     private val onOperationsEvaluated: ((allOps: List<WireLedgerOperation>, evaluation: MergeEvaluationState) -> Unit)? = null,
+    private val onAfterCommit: (() -> Unit)? = null,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
     /**
-     * Validates, persists, evaluates, and updates 5-state cursors for a batch of incoming operations.
+     * Validates, persists, evaluates, materializes projection, and updates 5-state cursors
+     * inside ONE SINGLE ATOMIC SQLite transaction so operation statuses, cursors, and
+     * `ledger_events` can NEVER diverge on rollback (P0 #6).
      */
     fun ingestOperations(
         incoming: List<WireLedgerOperation>,
@@ -96,99 +108,105 @@ class MergeEngine(
         val rejectedIds = mutableListOf<String>()
         val tamperConflicts = mutableListOf<SyncConflictRecord>()
 
-        for (op in incoming) {
-            val existingHash = operationStore.getOperationHashById(op.operationId)
-            val validation = OperationValidator.validate(
-                op = op,
-                ctx = OperationValidationContext(
-                    expectedLedgerId = ledgerId,
-                    trustedDevices = trustedMap,
-                    existingSameIdHash = existingHash,
-                ),
-            )
-            when (validation) {
-                is OperationValidationResult.Valid -> {
-                    operationStore.insertOperationIfAbsent(op, applyStatus = "pending")
-                }
-                is OperationValidationResult.Rejected -> {
-                    rejectedIds += op.operationId
-                    val kind = validation.conflictKind
-                    if (kind != null) {
-                        val cid = deterministicConflictId(kind, "security:${op.operationId}", listOf(op.operationId))
-                        val conflict = SyncConflictRecord(
-                            conflictId = cid,
-                            conflictKind = kind,
-                            bucketType = if (kind == "unknown_op_type") "protocol" else "security",
-                            bucketKey = "${op.actorId}:${op.operationId}",
-                            entityType = op.entityType,
-                            entityId = op.entityId,
-                            conflictingOpIdsJson = buildJsonArray { add(JsonPrimitive(op.operationId)) }.toString(),
-                            detailsJson = buildJsonObject {
-                                put("code", JsonPrimitive(validation.code))
-                                put("reason", JsonPrimitive(validation.reason))
-                            }.toString(),
-                            status = "open",
-                            detectedAt = Instant.now().toString(),
-                        )
-                        operationStore.upsertConflict(conflict)
-                        tamperConflicts += conflict
+        val outcome = operationStore.runInTransaction {
+            for (op in incoming) {
+                val existingHash = operationStore.getOperationHashById(op.operationId)
+                val validation = OperationValidator.validate(
+                    op = op,
+                    ctx = OperationValidationContext(
+                        expectedLedgerId = ledgerId,
+                        trustedDevices = trustedMap,
+                        existingSameIdHash = existingHash,
+                    ),
+                )
+                when (validation) {
+                    is OperationValidationResult.Valid -> {
+                        operationStore.insertOperationIfAbsent(op, applyStatus = "pending")
+                    }
+                    is OperationValidationResult.Rejected -> {
+                        rejectedIds += op.operationId
+                        val kind = validation.conflictKind
+                        if (kind != null) {
+                            val cid = deterministicConflictId(kind, "security:${op.operationId}", listOf(op.operationId))
+                            val conflict = SyncConflictRecord(
+                                conflictId = cid,
+                                conflictKind = kind,
+                                bucketType = if (kind == "unknown_op_type") "protocol" else "security",
+                                bucketKey = "${op.actorId}:${op.operationId}",
+                                entityType = op.entityType,
+                                entityId = op.entityId,
+                                conflictingOpIdsJson = buildJsonArray { add(JsonPrimitive(op.operationId)) }.toString(),
+                                detailsJson = buildJsonObject {
+                                    put("code", JsonPrimitive(validation.code))
+                                    put("reason", JsonPrimitive(validation.reason))
+                                }.toString(),
+                                status = "open",
+                                detectedAt = Instant.now().toString(),
+                            )
+                            operationStore.upsertConflict(conflict)
+                            tamperConflicts += conflict
+                        }
                     }
                 }
             }
-        }
 
-        // Re-evaluate full log deterministically from scratch (order-independent!)
-        val allOps = operationStore.listAllOperations()
-        val eval = evaluateDeterministically(allOps, existingConflicts = tamperConflicts)
+            // Re-evaluate full log deterministically from scratch (order-independent!)
+            val allOps = operationStore.listAllOperations()
+            val eval = evaluateDeterministically(allOps, existingConflicts = tamperConflicts)
 
-        // Persist apply_status & new conflicts
-        for (op in allOps) {
-            val status = when (op.operationId) {
-                in eval.appliedOperationIds -> "applied"
-                in eval.quarantinedOperationIds -> "quarantined"
-                in eval.rejectedOperationIds -> "rejected"
-                else -> "pending"
+            // Persist apply_status & new conflicts
+            for (op in allOps) {
+                val status = when (op.operationId) {
+                    in eval.appliedOperationIds -> "applied"
+                    in eval.quarantinedOperationIds -> "quarantined"
+                    in eval.rejectedOperationIds -> "rejected"
+                    else -> "pending"
+                }
+                val conflictId = eval.conflicts.firstOrNull { op.operationId in it.conflictingOpIdsJson }?.conflictId
+                operationStore.updateOperationApplyStatus(op.operationId, status, conflictId)
             }
-            val conflictId = eval.conflicts.firstOrNull { op.operationId in it.conflictingOpIdsJson }?.conflictId
-            operationStore.updateOperationApplyStatus(op.operationId, status, conflictId)
-        }
-        for (c in eval.conflicts) {
-            operationStore.upsertConflict(c)
-        }
+            for (c in eval.conflicts) {
+                operationStore.upsertConflict(c)
+            }
 
-        // Update 5-state cursors strictly per (transportId, actorId, actorEpoch) without skipping gaps!
-        val actors = incoming.map { it.actorId to it.actorEpoch }.distinct()
-        val now = Instant.now().toString()
-        for ((actorId, actorEpoch) in actors) {
-            val metrics = operationStore.computeFiveStateCursorMetrics(actorId, actorEpoch)
-            val prev = operationStore.getCursor(transportId, actorId, actorEpoch)
-            operationStore.upsertCursor(
-                SyncCursorRecord(
-                    transportId = transportId,
-                    remoteActorId = actorId,
-                    remoteActorEpoch = actorEpoch,
-                    receivedSeq = maxOf(prev?.receivedSeq ?: 0L, metrics.receivedSeq),
-                    validatedSeq = maxOf(prev?.validatedSeq ?: 0L, metrics.validatedSeq),
-                    appliedSeq = metrics.appliedSeq,
-                    pendingCount = metrics.pendingCount,
-                    acknowledgedSeq = prev?.acknowledgedSeq ?: 0L,
-                    remoteChangeToken = prev?.remoteChangeToken,
-                    lastCheckpointId = prev?.lastCheckpointId,
-                    lastCheckpointAckedAt = prev?.lastCheckpointAckedAt,
-                    updatedAt = now,
-                ),
+            // Update 5-state cursors strictly per (transportId, actorId, actorEpoch) without skipping gaps!
+            val actors = incoming.map { it.actorId to it.actorEpoch }.distinct()
+            val now = Instant.now().toString()
+            for ((actorId, actorEpoch) in actors) {
+                val metrics = operationStore.computeFiveStateCursorMetrics(actorId, actorEpoch)
+                val prev = operationStore.getCursor(transportId, actorId, actorEpoch)
+                operationStore.upsertCursor(
+                    SyncCursorRecord(
+                        transportId = transportId,
+                        remoteActorId = actorId,
+                        remoteActorEpoch = actorEpoch,
+                        receivedSeq = maxOf(prev?.receivedSeq ?: 0L, metrics.receivedSeq),
+                        validatedSeq = maxOf(prev?.validatedSeq ?: 0L, metrics.validatedSeq),
+                        appliedSeq = metrics.appliedSeq,
+                        pendingCount = metrics.pendingCount,
+                        acknowledgedSeq = prev?.acknowledgedSeq ?: 0L,
+                        remoteChangeToken = prev?.remoteChangeToken,
+                        lastCheckpointId = prev?.lastCheckpointId,
+                        lastCheckpointAckedAt = prev?.lastCheckpointAckedAt,
+                        updatedAt = now,
+                    ),
+                )
+            }
+
+            // Materialize ledger projection INSIDE the exact same SQLite transaction!
+            onOperationsEvaluated?.invoke(allOps, eval)
+
+            IngestMergeOutcome(
+                appliedOperationIds = incoming.map { it.operationId }.filter { it in eval.appliedOperationIds },
+                pendingOperationIds = incoming.map { it.operationId }.filter { it in eval.pendingOperationIds },
+                quarantinedConflictIds = eval.conflicts.map { it.conflictId },
+                rejectedOperationIds = rejectedIds,
+                evaluation = eval,
+                duplicateAckOperationIds = incoming.map { it.operationId }.filter { it in eval.duplicateAckOperationIds },
             )
         }
-
-        onOperationsEvaluated?.invoke(allOps, eval)
-
-        return IngestMergeOutcome(
-            appliedOperationIds = incoming.map { it.operationId }.filter { it in eval.appliedOperationIds },
-            pendingOperationIds = incoming.map { it.operationId }.filter { it in eval.pendingOperationIds },
-            quarantinedConflictIds = eval.conflicts.map { it.conflictId },
-            rejectedOperationIds = rejectedIds,
-            evaluation = eval,
-        )
+        onAfterCommit?.invoke()
+        return outcome
     }
 
     /**
@@ -367,6 +385,7 @@ class MergeEngine(
             }
         }
         val brokerOrders = linkedMapOf<String, WireLedgerOperation>()
+        val duplicateAckOps = linkedSetOf<String>()
 
         val positions = linkedMapOf<String, ProjectedPositionBucket>()
         val baselinePositionsBeforeBucketOps = linkedMapOf<String, ProjectedPositionBucket>()
@@ -532,8 +551,11 @@ class MergeEngine(
                             continue
                         }
                     } else {
-                        // Identical canonical economic facts -> deterministic idempotent merge (skip double application!)
+                        // P0 #6: Identical canonical economic facts -> acknowledge duplicate SEPARATELY
+                        // from the deterministic economic survivor so LedgerRepository materializes ONLY
+                        // the winning survivor and NEVER triggers a SQLite UNIQUE rollback!
                         appliedOps += op.operationId
+                        duplicateAckOps += op.operationId
                         continue
                     }
                 } else {
@@ -687,6 +709,7 @@ class MergeEngine(
             tagsByEntity = materializedTags,
             watchlistKeys = materializedWatchlist,
             nonEconomicFieldsByEntity = materializedNonEcon,
+            duplicateAckOperationIds = duplicateAckOps,
         )
     }
 

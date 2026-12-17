@@ -87,6 +87,7 @@ data class RecordEconomicEventInput(
     val institutionCode: String? = null,
     val externalAccountRef: String? = null,
     val brokerOrderId: String? = null,
+    val secondaryBrokerOrderIds: List<String> = emptyList(),
     val note: String? = null,
     val batchId: String? = null,
     val batchSize: Int? = null,
@@ -243,13 +244,16 @@ class LedgerRepository(
         val committed: List<CommittedOperationReceipt>,
         val skippedActiveCount: Int = 0,
         val skippedReversedCount: Int = 0,
+        val skippedOverlapReconcileCount: Int = 0,
     )
 
     /**
-     * Atomically deduplicates by `(institution_code, external_account_ref, broker_order_id)` across
-     * ALL `materialized_status` values (including `'reversed'` / `'quarantined'` to align 100% with
-     * the real SQLite `UNIQUE` index on `ledger_events`), optionally resolves/creates mapped broker
-     * accounts INSIDE the SAME SQLite WAL transaction, and rolls back everything on any error (P1 #11/#12/#16).
+     * Atomically deduplicates by `(institution_code, external_account_ref, broker_order_id)` (plus
+     * secondary broker ID aliases like Flex `tradeID`/`ibOrderID`) across ALL `materialized_status`
+     * values, detects active cross-channel economic-fingerprint overlaps (e.g. live fill vs statement
+     * import under different broker IDs -> routes to reconciliation instead of double-posting!),
+     * resolves/creates mapped broker accounts INSIDE the SAME SQLite WAL transaction, and rolls back
+     * everything on any error (P1 #3 / #11 / #12 / #16).
      */
     suspend fun writeBrokerBatchWithAccountMappingInSingleTx(
         items: List<Pair<BrokerBatchAccountSpec?, RecordEconomicEventInput>>,
@@ -261,8 +265,10 @@ class LedgerRepository(
         val identity = resolveIdentity()
 
         val committed = mutableListOf<CommittedOperationReceipt>()
+        val insertedEventIdsThisBatch = hashSetOf<String>()
         var skippedActive = 0
         var skippedReversed = 0
+        var skippedOverlapReconcile = 0
         val resolvedAccountsInTx = hashMapOf<String, String>()
         db.beginTransaction()
         try {
@@ -279,15 +285,27 @@ class LedgerRepository(
                 val inst = rawInput.institutionCode?.trim().orEmpty()
                 val extAcct = rawInput.externalAccountRef?.trim().orEmpty()
                 val orderId = rawInput.brokerOrderId?.trim().orEmpty()
-                if (inst.isNotEmpty() && orderId.isNotEmpty()) {
-                    // P1 #16: Query WITHOUT `AND materialized_status = 'active'` so previously-reversed rows
-                    // are skipped cleanly instead of colliding with SQLite's UNIQUE index!
-                    val existingStatus = db.rawQuery(
-                        "SELECT materialized_status FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
-                        arrayOf(inst, extAcct, orderId),
-                    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                    if (existingStatus != null) {
-                        if (existingStatus.equals("reversed", ignoreCase = true)) {
+                val candidateIds = buildList {
+                    if (orderId.isNotEmpty()) add(orderId)
+                    for (alias in rawInput.secondaryBrokerOrderIds) {
+                        val cleanAlias = alias.trim()
+                        if (cleanAlias.isNotEmpty() && cleanAlias !in this) add(cleanAlias)
+                    }
+                }
+                if (inst.isNotEmpty() && candidateIds.isNotEmpty()) {
+                    var matchedStatus: String? = null
+                    for (cid in candidateIds) {
+                        val existingStatus = db.rawQuery(
+                            "SELECT materialized_status FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
+                            arrayOf(inst, extAcct, cid),
+                        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                        if (existingStatus != null) {
+                            matchedStatus = existingStatus
+                            break
+                        }
+                    }
+                    if (matchedStatus != null) {
+                        if (matchedStatus.equals("reversed", ignoreCase = true)) {
                             skippedReversed += 1
                         } else {
                             skippedActive += 1
@@ -310,7 +328,24 @@ class LedgerRepository(
                 } else {
                     rawInput.accountId
                 }
-                committed += writeOperationInTx(
+
+                // P1 #3: Detect active cross-channel economic-fingerprint overlap from the SAME broker
+                // (e.g. auto-booked live execution `orderId-legId` or `execution_id` vs later statement
+                // import `activityId` / `tradeID`) — skip/route to reconciliation instead of double-posting!
+                if (inst.isNotEmpty() && orderId.isNotEmpty() && hasActiveCrossChannelBrokerOverlapInTx(
+                        db = db,
+                        institutionCode = inst,
+                        externalAccountRef = extAcct,
+                        accountId = finalAccountId,
+                        input = rawInput,
+                        insertedEventIdsThisBatch = insertedEventIdsThisBatch,
+                    )
+                ) {
+                    skippedOverlapReconcile += 1
+                    continue
+                }
+
+                val receipt = writeOperationInTx(
                     db = db,
                     input = rawInput.copy(accountId = finalAccountId),
                     ledgerId = ledgerId,
@@ -320,6 +355,8 @@ class LedgerRepository(
                     keyEpoch = keyEpoch,
                     now = now,
                 )
+                insertedEventIdsThisBatch += receipt.eventId
+                committed += receipt
             }
             db.setTransactionSuccessful()
         } finally {
@@ -332,7 +369,104 @@ class LedgerRepository(
             committed = committed,
             skippedActiveCount = skippedActive,
             skippedReversedCount = skippedReversed,
+            skippedOverlapReconcileCount = skippedOverlapReconcile,
         )
+    }
+
+    private fun hasActiveCrossChannelBrokerOverlapInTx(
+        db: SQLiteDatabase,
+        institutionCode: String,
+        externalAccountRef: String,
+        accountId: String,
+        input: RecordEconomicEventInput,
+        insertedEventIdsThisBatch: Set<String>,
+    ): Boolean {
+        val cleanSym = input.symbol?.trim()?.uppercase().orEmpty()
+        val resolvedStdSym = if (cleanSym.isNotEmpty()) {
+            val mkt = input.market?.takeIf { it.isNotBlank() } ?: inferMarketFromSymbol(cleanSym)
+            InstrumentIdentityResolver.resolve(
+                symbol = cleanSym,
+                market = mkt,
+                assetType = input.assetType,
+                currencyOverride = input.currency,
+            ).standardSymbol.uppercase()
+        } else {
+            ""
+        }
+        val evType = mapToLedgerEventType(input.eventType.trim().uppercase())
+        val currency = input.currency.trim().uppercase()
+        val absQty = kotlin.math.abs(input.quantityScaled)
+        val absGross = kotlin.math.abs(input.grossAmountMinor)
+        if (cleanSym.isNotEmpty() && absQty > 0L) {
+            return db.rawQuery(
+                """
+                SELECT le.id
+                FROM ledger_events le
+                INNER JOIN position_entries pe ON pe.event_id = le.id
+                INNER JOIN instruments i ON i.id = pe.instrument_id
+                WHERE le.materialized_status = 'active'
+                  AND le.institution_code = ?
+                  AND COALESCE(le.external_account_ref, '') = ?
+                  AND le.event_type = ?
+                  AND le.business_date = ?
+                  AND pe.account_id = ?
+                  AND (UPPER(i.standard_symbol) = ? OR UPPER(i.standard_symbol) = ? OR UPPER(i.display_symbol) = ?)
+                  AND ABS(pe.quantity_delta_scaled) = CAST(? AS INTEGER)
+                  AND ABS(pe.gross_amount_minor) = CAST(? AS INTEGER)
+                  AND pe.currency = ?
+                """.trimIndent(),
+                arrayOf(
+                    institutionCode,
+                    externalAccountRef,
+                    evType,
+                    input.businessDate,
+                    accountId,
+                    cleanSym,
+                    resolvedStdSym,
+                    cleanSym,
+                    absQty.toString(),
+                    absGross.toString(),
+                    currency,
+                ),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(0) !in insertedEventIdsThisBatch) return@use true
+                }
+                false
+            }
+        }
+        if (absGross > 0L) {
+            return db.rawQuery(
+                """
+                SELECT le.id
+                FROM ledger_events le
+                INNER JOIN cash_entries ce ON ce.event_id = le.id
+                WHERE le.materialized_status = 'active'
+                  AND le.institution_code = ?
+                  AND COALESCE(le.external_account_ref, '') = ?
+                  AND le.event_type = ?
+                  AND le.business_date = ?
+                  AND ce.account_id = ?
+                  AND ABS(ce.amount_delta_minor) = CAST(? AS INTEGER)
+                  AND ce.currency = ?
+                """.trimIndent(),
+                arrayOf(
+                    institutionCode,
+                    externalAccountRef,
+                    evType,
+                    input.businessDate,
+                    accountId,
+                    absGross.toString(),
+                    currency,
+                ),
+            ).use { c ->
+                while (c.moveToNext()) {
+                    if (c.getString(0) !in insertedEventIdsThisBatch) return@use true
+                }
+                false
+            }
+        }
+        return false
     }
 
     suspend fun writeBrokerBatchIdempotentInSingleTx(
@@ -1409,15 +1543,16 @@ class LedgerRepository(
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
         val opById = allOps.associateBy { it.operationId }
+        val materializableIds = evaluation.materializableOperationIds
         val orderedApplied = buildList {
             val seen = linkedSetOf<String>()
             for (id in evaluation.orderedOperationIds) {
-                if (id in evaluation.appliedOperationIds && seen.add(id)) {
+                if (id in materializableIds && seen.add(id)) {
                     opById[id]?.let { add(it) }
                 }
             }
             for (op in allOps) {
-                if (op.operationId in evaluation.appliedOperationIds && seen.add(op.operationId)) {
+                if (op.operationId in materializableIds && seen.add(op.operationId)) {
                     add(op)
                 }
             }
@@ -1598,6 +1733,21 @@ class LedgerRepository(
                     feeMinor = feeMinor,
                     taxMinor = taxMinor,
                 )
+                val syncInstCode = op.payload.stringField("institutionCode")?.trim()?.takeIf { it.isNotEmpty() }
+                val syncExtAcctRef = op.payload.stringField("externalAccountRef")?.trim()?.takeIf { it.isNotEmpty() }
+                val syncBrokerOrderId = (op.payload.stringField("brokerOrderId") ?: op.payload.stringField("externalTxId"))
+                    ?.trim()?.takeIf { it.isNotEmpty() }
+                // P0 #6: Defensively skip if this broker tuple is already materialized in `ledger_events`
+                // (prevents UNIQUE constraint rollback on duplicate broker ops across devices!).
+                if (syncInstCode != null && syncBrokerOrderId != null) {
+                    val alreadyExists = db.rawQuery(
+                        "SELECT 1 FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
+                        arrayOf(syncInstCode, syncExtAcctRef.orEmpty(), syncBrokerOrderId),
+                    ).use { c -> c.moveToFirst() }
+                    if (alreadyExists) {
+                        continue
+                    }
+                }
                 val evtCv = ContentValues().apply {
                     put("id", eventId)
                     put("source_operation_id", op.operationId)
@@ -1609,9 +1759,9 @@ class LedgerRepository(
                     put("recorded_at_utc", op.recordedAtUtc)
                     put("batch_id", op.batchId)
                     put("source", "sync")
-                    put("institution_code", op.payload.stringField("institutionCode"))
-                    put("external_account_ref", op.payload.stringField("externalAccountRef"))
-                    put("broker_order_id", op.payload.stringField("brokerOrderId") ?: op.payload.stringField("externalTxId"))
+                    put("institution_code", syncInstCode)
+                    put("external_account_ref", syncExtAcctRef)
+                    put("broker_order_id", syncBrokerOrderId)
                     put("content_fingerprint", fingerprint)
                     put("note", note)
                     put("materialized_status", "active")
@@ -1730,9 +1880,13 @@ class LedgerRepository(
             db.endTransaction()
         }
 
-        if (mutated) {
+        if (mutated && !db.inTransaction()) {
             notifyChanged()
         }
+    }
+
+    internal fun bumpRevisionAfterSyncCommit() {
+        notifyChanged()
     }
 
     private fun upsertSyncedAccountInTx(

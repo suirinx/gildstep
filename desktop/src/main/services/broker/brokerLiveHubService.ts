@@ -750,7 +750,9 @@ export interface BrokerLiveHubServiceOptions {
   brokerSyncService: Pick<
     BrokerSyncService,
     'getStatus' | 'getValidSchwabAccessToken' | 'getSchwabAccountHash'
-  >
+  > & {
+    getSchwabCredentialGeneration?: () => number
+  }
   session?: ElectronSessionLike | null
   ibkrTransportImpl?: IbkrGatewayTransportFn
   schwabFetchImpl?: SchwabFetchFn
@@ -864,6 +866,7 @@ export class BrokerLiveHubService {
   private readonly configPath: string
   private readonly auditPath: string
   private readonly brokerSyncService: BrokerLiveHubServiceOptions['brokerSyncService']
+  private readonly ibkrTransportImpl?: IbkrGatewayTransportFn
   private readonly ibkrClient: IbkrClientPortalClient
   private readonly schwabClient: SchwabFullTraderClient
   private readonly approvalGate: BrokerTradeApprovalGate
@@ -891,6 +894,7 @@ export class BrokerLiveHubService {
     this.configPath = path.join(options.securityDir, BROKER_LIVE_CONFIG_FILENAME)
     this.auditPath = path.join(options.securityDir, BROKER_LIVE_AUDIT_FILENAME)
     this.brokerSyncService = options.brokerSyncService
+    this.ibkrTransportImpl = options.ibkrTransportImpl
     this.getActiveProfile = options.getActiveProfile ?? (() => 'real')
     this.getBaseCurrency = options.getBaseCurrency ?? (() => 'USD')
     this.getFxRatesToBase = options.getFxRatesToBase ?? (() => ({ USD: 1 }))
@@ -911,14 +915,17 @@ export class BrokerLiveHubService {
     const schwabTokenProvider: SchwabTokenProvider = {
       getValidSchwabAccessToken: (opts) =>
         this.brokerSyncService.getValidSchwabAccessToken(opts),
-      getSchwabAccountHash: () => this.brokerSyncService.getSchwabAccountHash()
+      getSchwabAccountHash: () => this.brokerSyncService.getSchwabAccountHash(),
+      getSchwabCredentialGeneration: () =>
+        this.brokerSyncService.getSchwabCredentialGeneration?.() ?? 0
     }
     this.schwabClient = new SchwabFullTraderClient({
       tokenProvider: schwabTokenProvider,
       session: options.session ?? null,
       fetchImpl: options.schwabFetchImpl,
       nowProvider: this.nowProvider,
-      getReadOnlyLock: () => this.getReadOnlyLock()
+      getReadOnlyLock: () => this.getReadOnlyLock(),
+      getSessionVersion: () => this.connectionSessionVersion
     })
 
     this.approvalGate = new BrokerTradeApprovalGate({
@@ -952,7 +959,8 @@ export class BrokerLiveHubService {
         configured: Boolean(schwab?.configured),
         expiresAt: schwab?.schwabTokenExpiresAt ?? null,
         hasHash: Boolean(schwab?.schwabAccountHash),
-        accountHash
+        accountHash,
+        credentialGeneration: this.brokerSyncService.getSchwabCredentialGeneration?.() ?? 0
       })
     } catch {
       return ''
@@ -961,7 +969,9 @@ export class BrokerLiveHubService {
 
   private getNormalizedEndpoint(provider: BrokerLiveProviderId): string {
     if (provider === 'schwab') return 'https://api.schwabapi.com'
-    return this.loadIbkrGatewayConfig().baseUrl.trim().replace(/\/+$/, '')
+    const cfg = this.loadIbkrGatewayConfig()
+    const baseUrl = cfg.baseUrl.trim().replace(/\/+$/, '')
+    return `${baseUrl}|selfSigned=${cfg.allowSelfSignedLoopbackTls ? '1' : '0'}`
   }
 
   private ensureSessionIntegrity(): void {
@@ -1787,9 +1797,11 @@ export class BrokerLiveHubService {
   }
 
   public async testIbkrGatewayConnection(overrideBaseUrl?: string): Promise<IbkrGatewayTestResult> {
+    let normalizedOverrideUrl: string | null = null
     if (overrideBaseUrl !== undefined) {
       try {
-        validateIbkrGatewayBaseUrl(overrideBaseUrl)
+        const validated = validateIbkrGatewayBaseUrl(overrideBaseUrl)
+        normalizedOverrideUrl = `${validated.protocol}//${validated.host}${validated.pathname.replace(/\/+$/, '')}`
       } catch (err) {
         if (err instanceof IbkrClientPortalError) {
           throw new BrokerLiveError(err.code, err.message, err)
@@ -1800,7 +1812,10 @@ export class BrokerLiveHubService {
 
     const mode = this.getActiveMode()
     const cfg = this.loadIbkrGatewayConfig()
-    const targetUrl = overrideBaseUrl?.trim() || cfg.baseUrl
+    const savedBaseUrl = cfg.baseUrl.trim().replace(/\/+$/, '')
+    const targetUrl = normalizedOverrideUrl ?? savedBaseUrl
+    const isAdHocOverrideProbe =
+      normalizedOverrideUrl !== null && normalizedOverrideUrl !== savedBaseUrl
 
     if (mode === 'demo') {
       const checkedAt = this.nowProvider().toISOString()
@@ -1822,16 +1837,20 @@ export class BrokerLiveHubService {
       }
     }
 
-    if (overrideBaseUrl) {
-      this.ibkrClient.configure({
-        baseUrl: targetUrl,
-        allowSelfSignedLoopbackTls: cfg.allowSelfSignedLoopbackTls
-      })
-    }
+    const startSessionVersion = this.connectionSessionVersion
+    const startTransportSnapshot = this.getNormalizedEndpoint('ibkr')
+
+    // ALWAYS use an isolated ephemeral client for connection probes — NEVER mutate shared trading `this.ibkrClient`!
+    const probeClient = new IbkrClientPortalClient({
+      baseUrl: targetUrl,
+      allowSelfSignedLoopbackTls: cfg.allowSelfSignedLoopbackTls,
+      transportImpl: this.ibkrTransportImpl,
+      nowProvider: this.nowProvider
+    })
 
     let result: IbkrGatewayTestResult
     try {
-      result = await this.ibkrClient.checkAuthStatus()
+      result = await probeClient.checkAuthStatus()
     } catch (err) {
       if (err instanceof IbkrClientPortalError) {
         throw new BrokerLiveError(err.code, err.message, err)
@@ -1839,26 +1858,36 @@ export class BrokerLiveHubService {
       throw err
     }
 
-    const updated: IbkrClientPortalConfig = {
-      ...cfg,
-      lastConnectedAt: result.authenticated ? result.checkedAt : cfg.lastConnectedAt,
-      lastAuthState: result.authenticated
-        ? 'authenticated'
-        : result.reachable
-          ? 'unauthenticated'
-          : 'error',
-      defaultAccountId:
-        cfg.defaultAccountId ?? (result.accounts.length > 0 ? result.accounts[0] : null),
-      lastError: result.authenticated ? null : result.message
+    // Reject persisting stale probe results if gateway config/session changed while probe was in flight,
+    // and never overwrite persisted gateway config when probing an unsaved ad-hoc overrideBaseUrl.
+    const probeIsStale =
+      this.connectionSessionVersion !== startSessionVersion ||
+      this.getNormalizedEndpoint('ibkr') !== startTransportSnapshot
+
+    let auditAccountId: string | null = cfg.defaultAccountId
+    if (!isAdHocOverrideProbe && !probeIsStale) {
+      const updated: IbkrClientPortalConfig = {
+        ...cfg,
+        lastConnectedAt: result.authenticated ? result.checkedAt : cfg.lastConnectedAt,
+        lastAuthState: result.authenticated
+          ? 'authenticated'
+          : result.reachable
+            ? 'unauthenticated'
+            : 'error',
+        defaultAccountId:
+          cfg.defaultAccountId ?? (result.accounts.length > 0 ? result.accounts[0] : null),
+        lastError: result.authenticated ? null : result.message
+      }
+      this.saveIbkrGatewayConfig(updated)
+      auditAccountId = updated.defaultAccountId
     }
-    this.saveIbkrGatewayConfig(updated)
 
     this.appendAudit({
       eventType: 'gateway_test',
       source: 'ui',
       mode: 'real',
       provider: 'ibkr',
-      accountId: updated.defaultAccountId,
+      accountId: auditAccountId,
       symbol: null,
       action: null,
       approvalId: null,
@@ -2396,6 +2425,11 @@ export class BrokerLiveHubService {
         (async () => {
           const statusEntry = providerStatuses.find((p) => p.provider === 'ibkr')
           try {
+            const ibkrScopes = this.getBrokerReadableScopes().ibkrGateway
+            if (!ibkrScopes.accountsAndBalances && !ibkrScopes.positions && !ibkrScopes.orders) {
+              warnings.push('IBKR Client Portal Gateway: disabled_by_user')
+              return
+            }
             const acctIds = await this.ibkrClient.listAccounts()
             const resolvedIds =
               acctIds.length > 0
@@ -2403,37 +2437,32 @@ export class BrokerLiveHubService {
                 : configSnap.ibkrGateway.defaultAccountId
                   ? [configSnap.ibkrGateway.defaultAccountId]
                   : []
-            const ibkrScopes = this.getBrokerReadableScopes().ibkrGateway
-            if (!ibkrScopes.accountsAndBalances && !ibkrScopes.positions && !ibkrScopes.orders) {
-              warnings.push('IBKR Client Portal Gateway: disabled_by_user')
+            for (const acctId of resolvedIds) {
+              const summary = ibkrScopes.accountsAndBalances
+                ? await this.ibkrClient.getAccountSummary(acctId)
+                : null
+              if (summary) {
+                accounts.push({
+                  ...summary,
+                  tradable: true,
+                  reasonCode: null
+                })
+              }
+              if (ibkrScopes.positions) {
+                const posRes = await this.ibkrClient.getLivePositions(acctId, {
+                  baseCurrency,
+                  fxRatesToBase: fxRates
+                })
+                positions.push(...posRes.positions)
+                optionPositions.push(...posRes.optionPositions)
+              }
+            }
+            this.verifiedTradableAccountsByProvider.set('ibkr', new Set(resolvedIds))
+            if (ibkrScopes.orders) {
+              const orders = await this.ibkrClient.getLiveOrders(resolvedIds[0])
+              workingOrders.push(...orders)
             } else {
-              for (const acctId of resolvedIds) {
-                const summary = ibkrScopes.accountsAndBalances
-                  ? await this.ibkrClient.getAccountSummary(acctId)
-                  : null
-                if (summary) {
-                  accounts.push({
-                    ...summary,
-                    tradable: true,
-                    reasonCode: null
-                  })
-                }
-                if (ibkrScopes.positions) {
-                  const posRes = await this.ibkrClient.getLivePositions(acctId, {
-                    baseCurrency,
-                    fxRatesToBase: fxRates
-                  })
-                  positions.push(...posRes.positions)
-                  optionPositions.push(...posRes.optionPositions)
-                }
-              }
-              this.verifiedTradableAccountsByProvider.set('ibkr', new Set(resolvedIds))
-              if (ibkrScopes.orders) {
-                const orders = await this.ibkrClient.getLiveOrders(resolvedIds[0])
-                workingOrders.push(...orders)
-              } else {
-                warnings.push('IBKR orders scope disabled_by_user')
-              }
+              warnings.push('IBKR orders scope disabled_by_user')
             }
             if (statusEntry) {
               statusEntry.connected = true
@@ -2465,7 +2494,8 @@ export class BrokerLiveHubService {
             } else {
               const res = await this.schwabClient.getAccountsAndPositions({
                 baseCurrency,
-                fxRatesToBase: fxRates
+                fxRatesToBase: fxRates,
+                includePositions: schwabScopes.positions
               })
               if (schwabScopes.accountsAndBalances) {
                 accounts.push(...res.accounts)
@@ -2759,6 +2789,20 @@ export class BrokerLiveHubService {
     }
 
     if (input.provider === 'ibkr') {
+      const ibkrScopes = this.getBrokerReadableScopes().ibkrGateway
+      if (!ibkrScopes.contractInfo || !ibkrScopes.quotes) {
+        return {
+          provider: 'ibkr',
+          underlyingSymbol: symbol,
+          underlyingPrice: null,
+          currency: 'USD',
+          fetchedAt: this.nowProvider().toISOString(),
+          expirations: [],
+          calls: [],
+          puts: [],
+          mode: 'real'
+        }
+      }
       try {
         return await this.ibkrClient.getOptionChain(input)
       } catch (err) {

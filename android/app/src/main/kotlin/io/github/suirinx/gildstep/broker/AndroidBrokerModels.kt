@@ -112,6 +112,7 @@ data class BrokerOrderReceipt(
     val feeMinor: Long = 0L,
     val fillDateIso: String? = null,
     val executionId: String? = null,
+    val resolvedConid: Long? = null,
 ) {
     /**
      * Strictly true ONLY for broker-verified filled executions with non-blank ID,
@@ -236,6 +237,7 @@ data class BrokerTransactionItem(
     val feeMinor: Long = 0L,
     val taxMinor: Long = 0L,
     val note: String? = null,
+    val secondaryExternalIds: List<String> = emptyList(),
 )
 
 @Serializable
@@ -251,6 +253,7 @@ data class BrokerWorkingOrderItem(
     val enteredTimeUtc: String = "",
     val accountId: String = "",
     val conid: Long? = null,
+    val secType: String = "UNKNOWN",
     val isSupportedSingleLegEquity: Boolean = true,
 ) {
     val isCancellable: Boolean
@@ -294,6 +297,8 @@ data class BrokerExecutionFillItem(
     val feeMinor: Long = 0L,
     val fillDateIso: String,
     val filledAtEpochMs: Long = 0L,
+    val conid: Long? = null,
+    val orderRef: String? = null,
 )
 
 @Serializable

@@ -118,6 +118,18 @@ class AndroidIbkrFlexClient(
         maxRetries: Int = 4,
         scopes: IbkrFlexReadableScopes = IbkrFlexReadableScopes(),
     ): IbkrFlexStatementResult = withContext(Dispatchers.IO) {
+        // P1 #6: Short-circuit BEFORE any network call when ALL 5 Flex sections are disabled!
+        if (!scopes.openPositions &&
+            !scopes.trades &&
+            !scopes.cashTransactions &&
+            !scopes.corporateActions &&
+            !scopes.accountSummary
+        ) {
+            throw BrokerApiException(
+                errorCode = "DISABLED_BY_USER",
+                message = "All IBKR Flex readable sections are disabled by user; skipping Flex network request",
+            )
+        }
         assertKeystoreUnlocked()
         val token = loadDecrypted(KEY_FLEX_TOKEN)
         val queryId = loadDecrypted(KEY_QUERY_ID)
@@ -538,11 +550,20 @@ class AndroidIbkrFlexClient(
                 else -> 0L
             }
 
-            val externalId = el.attrOrNull("tradeID")
-                ?: el.attrOrNull("ibExecID")
-                ?: el.attrOrNull("ibOrderID")
-                ?: el.attrOrNull("transactionID")
+            // P1 #3: Prioritize `ibExecID` FIRST (matching IBKR Gateway `/iserver/account/trades` `execution_id`)
+            // and preserve `tradeID` / `ibOrderID` / `transactionID` as secondary aliases for cross-channel dedupe!
+            val ibExecId = el.attrOrNull("ibExecID")?.trim()?.takeIf { it.isNotEmpty() }
+            val tradeId = el.attrOrNull("tradeID")?.trim()?.takeIf { it.isNotEmpty() }
+            val ibOrderId = el.attrOrNull("ibOrderID")?.trim()?.takeIf { it.isNotEmpty() }
+            val txId = el.attrOrNull("transactionID")?.trim()?.takeIf { it.isNotEmpty() }
+            val externalId = ibExecId
+                ?: tradeId
+                ?: ibOrderId
+                ?: txId
                 ?: "ibkr-trade-$businessDate-$symbol-${idx + 1}"
+            val secondaryIds = listOfNotNull(ibExecId, tradeId, ibOrderId, txId)
+                .distinct()
+                .filter { it != externalId }
             val market = BrokerParsingUtils.inferMarket(
                 symbol = symbol,
                 exchange = el.attrOrNull("listingExchange") ?: el.attrOrNull("exchange"),
@@ -567,6 +588,7 @@ class AndroidIbkrFlexClient(
                     feeMinor = feeMinor,
                     taxMinor = taxMinor,
                     note = description,
+                    secondaryExternalIds = secondaryIds,
                 ),
             )
         }

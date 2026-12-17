@@ -352,23 +352,28 @@ function extractIbkrReplyMessages(rawMsg: unknown): string[] {
   return []
 }
 
+const IBKR_WORKING_STATUSES = new Set(['SUBMITTED', 'WORKING', 'OPEN', 'ACTIVE'])
+const IBKR_PRESUBMITTED_STATUSES = new Set(['PRESUBMITTED', 'PRE_SUBMITTED'])
+const IBKR_PENDING_SUBMIT_STATUSES = new Set(['PENDINGSUBMIT', 'PENDING_SUBMIT'])
+const IBKR_PARTIAL_STATUSES = new Set(['PARTIALLYFILLED', 'PARTIALLY_FILLED'])
+const IBKR_CANCELLED_STATUSES = new Set([
+  'CANCELLED',
+  'CANCELED',
+  'PENDINGCANCEL',
+  'PENDING_CANCEL'
+])
+const IBKR_REJECTED_STATUSES = new Set(['REJECTED', 'INACTIVE'])
+
 function normalizeIbkrOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
   const upper = (raw ?? '').trim().toUpperCase()
   if (!upper) return 'UNKNOWN'
-  if (upper.includes('CANCEL')) return 'CANCELLED'
-  if (upper.includes('REJECT') || upper.includes('INACTIVE')) return 'REJECTED'
+  if (IBKR_CANCELLED_STATUSES.has(upper)) return 'CANCELLED'
+  if (IBKR_REJECTED_STATUSES.has(upper)) return 'REJECTED'
   if (upper === 'FILLED') return 'FILLED'
-  if (upper.includes('PARTIAL')) return 'PARTIALLY_FILLED'
-  if (upper.includes('PRESUBMIT')) return 'PRESUBMITTED'
-  if (upper.includes('PENDING')) return 'PENDING_SUBMIT'
-  if (
-    upper === 'SUBMITTED' ||
-    upper === 'WORKING' ||
-    upper === 'OPEN' ||
-    upper === 'ACTIVE'
-  ) {
-    return 'WORKING'
-  }
+  if (IBKR_PARTIAL_STATUSES.has(upper)) return 'PARTIALLY_FILLED'
+  if (IBKR_PRESUBMITTED_STATUSES.has(upper)) return 'PRESUBMITTED'
+  if (IBKR_PENDING_SUBMIT_STATUSES.has(upper)) return 'PENDING_SUBMIT'
+  if (IBKR_WORKING_STATUSES.has(upper)) return 'WORKING'
   return 'UNKNOWN'
 }
 
@@ -610,7 +615,10 @@ export class IbkrClientPortalClient {
   private readonly nowProvider: () => Date
   private readonly getReadOnlyLock?: () => boolean
   private readonly activeControllers = new Set<AbortController>()
-  private readonly contractCache = new Map<string, IbkrResolvedContract>()
+  // Verified US tradable equity contract cache — populated ONLY by full verified resolveContract()
+  private readonly verifiedUsEquityContractCache = new Map<string, IbkrResolvedContract>()
+  // Informational portfolio position conid cache — NEVER read by resolveContract() or trading paths
+  private readonly positionConidCache = new Map<string, string>()
   private iserverAccountsInitialized = false
   private selectedTradingAccountId: string | null = null
   private accountSelectionChain: Promise<void> = Promise.resolve()
@@ -631,7 +639,8 @@ export class IbkrClientPortalClient {
       const validated = validateIbkrGatewayBaseUrl(opts.baseUrl)
       const cleanBasePath = validated.pathname.replace(/\/+$/, '')
       this.baseUrl = `${validated.protocol}//${validated.host}${cleanBasePath}`
-      this.contractCache.clear()
+      this.verifiedUsEquityContractCache.clear()
+      this.positionConidCache.clear()
       this.iserverAccountsInitialized = false
       this.selectedTradingAccountId = null
     }
@@ -993,13 +1002,8 @@ export class IbkrClientPortalClient {
         if (!symbol) continue
 
         if (conid && (assetClassRaw === 'STK' || assetClassRaw === 'ETF')) {
-          this.contractCache.set(`${symbol}:STK`, {
-            conid,
-            symbol,
-            secType: 'STK',
-            exchange: typeof row.listingExchange === 'string' ? row.listingExchange.trim() || null : null,
-            currency
-          })
+          // Record in informational position cache ONLY — NEVER pollute verifiedUsEquityContractCache!
+          this.positionConidCache.set(`${safeAcct}:${symbol}`, conid)
         }
 
         const mvMinor = toMinor(mktValue, currency)
@@ -1182,9 +1186,21 @@ export class IbkrClientPortalClient {
       const rawConidStr =
         row.conid !== undefined && row.conid !== null ? String(row.conid).trim() : ''
       const conid = /^[1-9]\d*$/.test(rawConidStr) ? rawConidStr : null
+      const rawConidex =
+        row.conidex !== undefined && row.conidex !== null
+          ? String(row.conidex).trim().toUpperCase()
+          : ''
+      const hasComboOrDerivativeConidex =
+        rawConidex.length > 0 &&
+        (rawConidex.includes(';;;') ||
+          rawConidex.includes('@') ||
+          rawConidex.includes('/') ||
+          /\b(?:BAG|OPT|FOP|FUT)\b/.test(rawConidex))
       const secTypeRaw = String(row.secType ?? row.assetClass ?? '').trim().toUpperCase()
       const isSupportedEquity =
-        (side === 'BUY' || side === 'SELL') && (!secTypeRaw || secTypeRaw === 'STK')
+        (side === 'BUY' || side === 'SELL') &&
+        secTypeRaw === 'STK' &&
+        !hasComboOrDerivativeConidex
       const totalSize = toFiniteNumber(row.totalSize) ?? toFiniteNumber(row.remainingQuantity) ?? 0
       const filled = toFiniteNumber(row.filledQuantity) ?? 0
       const remaining =
@@ -1339,7 +1355,7 @@ export class IbkrClientPortalClient {
     const targetSecType = assetClass.trim().toUpperCase() || 'STK'
     if (!clean) return null
     const cacheKey = `${clean}:${targetSecType}`
-    const cached = this.contractCache.get(cacheKey)
+    const cached = this.verifiedUsEquityContractCache.get(cacheKey)
     if (cached) return cached
 
     const res = await this.requestJson<unknown>('/v1/api/iserver/secdef/search', {
@@ -1513,7 +1529,7 @@ export class IbkrClientPortalClient {
     if (verifiedMatches.length !== 1) return null
 
     const resolved = verifiedMatches[0]
-    this.contractCache.set(cacheKey, resolved)
+    this.verifiedUsEquityContractCache.set(cacheKey, resolved)
     return resolved
   }
 

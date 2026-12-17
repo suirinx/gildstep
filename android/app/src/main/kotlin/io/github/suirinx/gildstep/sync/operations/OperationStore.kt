@@ -68,6 +68,24 @@ class OperationStore(
         ignoreUnknownKeys = true
     }
 
+    /**
+     * Executes [block] inside a single atomic SQLite WAL transaction so operation status updates,
+     * conflict records, 5-state cursors, and materialized ledger projections commit or roll back
+     * together atomically (P0 #6).
+     */
+    fun <T> runInTransaction(block: () -> T): T {
+        recoveryGuard.ensureWritable()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        return try {
+            val result = block()
+            db.setTransactionSuccessful()
+            result
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun getOperationHashById(operationId: String): String? =
         dbHelper.readableDatabase.rawQuery(
             "SELECT operation_hash FROM ledger_operations WHERE operation_id = ?",

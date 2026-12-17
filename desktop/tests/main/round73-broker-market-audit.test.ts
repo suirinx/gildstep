@@ -1,5 +1,6 @@
 // Round 7.3 Security & Protocol Audit Remediation — Desktop Backend, Shared Engine & Release Hygiene Tests.
 
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -51,6 +52,11 @@ import {
   RealCalendarService
 } from '../../src/main/services/intel/realCalendarService'
 import { parseIbkrFlexXml } from '../../src/shared/engine/brokerParserIbkr'
+import { SqliteEngine } from '../../src/main/db/engine'
+import { initializeFreshDatabase } from '../../src/main/db/migrations'
+import { createRepositories } from '../../src/main/db/repositories'
+import { buildImmutableOperation } from '../../src/shared/engine/ledger'
+import { evaluateOperationLogState } from '../../src/main/services/sync/MergeEngine'
 import type { SafeStorageLike } from '../../src/main/services/ocr/ocrService'
 
 const tempDirs: string[] = []
@@ -884,6 +890,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         acct: 'U100',
         ticker: 'AAPL',
         conid: 265598,
+        secType: 'STK',
         side: 'SELL',
         orderType: 'LMT',
         timeInForce: 'DAY',
@@ -898,6 +905,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         acct: 'U100',
         ticker: 'AAPL',
         conid: 265598,
+        secType: 'STK',
         side: 'SELL',
         orderType: 'LMT',
         timeInForce: 'DAY',
@@ -1118,6 +1126,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
                   ticker: 'AAPL',
                   conid: 265598,
                   side: 'SELL',
+                  secType: 'STK',
                   orderType: 'LMT',
                   timeInForce: 'DAY',
                   totalSize: 10,
@@ -1929,7 +1938,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
             text: JSON.stringify({
               orders: [
                 { orderId: '7001', acct: 'U100', ticker: 'AAPL', status: 'Submitted' }, // missing side & conid
-                { orderId: '7002', acct: 'U100', ticker: 'AAPL', side: 'BUY', status: 'Submitted' } // missing conid
+                { orderId: '7002', acct: 'U100', ticker: 'AAPL', secType: 'STK', side: 'BUY', status: 'Submitted' } // missing conid
               ]
             })
           }
@@ -2247,5 +2256,868 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     expect(gatedFlex.transactions).toHaveLength(1) // Only Trade, CashTransaction skipped!
     expect(gatedFlex.cashBalances).toHaveLength(0)
     expect(gatedFlex.warnings.some((w) => w.includes('disabled_by_user'))).toBe(true)
+  })
+
+  it('Final Audit [P0 #1]: testIbkrGatewayConnection uses ephemeral probe client and never mutates shared trading transport', async () => {
+    const secDir = makeTempDir('gildstep-final-p0-1-')
+    const syncSvc = new BrokerSyncService({
+      securityDir: secDir,
+      safeStorage: makeMockSafeStorage()
+    })
+
+    const requestLog: Array<{ method: string; url: string }> = []
+    const hub = new BrokerLiveHubService({
+      securityDir: secDir,
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async (req) => {
+        requestLog.push({ method: req.method, url: req.url })
+        if (req.url.includes('/iserver/auth/status')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({ authenticated: true, connected: true, competing: false })
+          }
+        }
+        if (req.url.includes('/portfolio/accounts')) {
+          return { status: 200, ok: true, text: JSON.stringify([{ accountId: 'U5000', id: 'U5000' }]) }
+        }
+        if (req.url.includes('/secdef/search')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              { conid: 265598, symbol: 'AAPL', secType: 'STK', listingExchange: 'NASDAQ', currency: 'USD' }
+            ])
+          }
+        }
+        if (req.url.includes('/orders/whatif')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              amount: { amount: '2,000.00 USD', commission: '1.00 USD', total: '2,001.00 USD' }
+            })
+          }
+        }
+        if (req.url.endsWith('/iserver/account/U5000/orders') && req.method === 'POST') {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ id: 'reply-port-5000', message: ['Confirm price collar'] }])
+          }
+        }
+        if (req.url.includes('/iserver/reply/reply-port-5000') && req.method === 'POST') {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ order_id: '905000', order_status: 'Submitted' }])
+          }
+        }
+        return { status: 200, ok: true, text: '{}' }
+      }
+    })
+    hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+    hub.setReadOnlyLock({ readOnlyLock: false })
+
+    const approvals: BrokerPendingTradeApproval[] = []
+    hub.onTradeApprovalRequested((a) => approvals.push(a))
+
+    const reqRes = await hub.requestLiveTradeApproval({
+      provider: 'ibkr',
+      accountId: 'U5000',
+      action: 'BUY',
+      symbol: 'AAPL',
+      quantity: 10,
+      orderType: 'LMT',
+      limitPrice: 200
+    })
+    const step0 = await hub.resolveLiveTradeApproval({
+      approvalId: reqRes.approvalId,
+      nonce: approvals[0].nonce,
+      decision: 'approve',
+      humanConfirmedCheckbox: true
+    })
+    expect(step0.status).toBe('confirmation_required')
+    expect(step0.replyId).toBe('reply-port-5000')
+
+    // Probe a DIFFERENT port (5009) while reply-port-5000 is pending on port 5000!
+    const probeRes = await hub.testIbkrGatewayConnection('https://127.0.0.1:5009')
+    expect(probeRes.baseUrl).toBe('https://127.0.0.1:5009')
+    expect(hub.getBrokerLiveConfig().ibkrGateway.baseUrl).toBe('https://127.0.0.1:5000')
+
+    const pending = hub.listPendingIbkrReplies()
+    expect(pending).toHaveLength(1)
+    const replyReceipt = await hub.resolveIbkrOrderReply({
+      approvalId: pending[0].approvalId,
+      replyId: pending[0].replyId,
+      nonce: pending[0].nonce,
+      decision: 'confirm',
+      humanConfirmedCheckbox: true
+    })
+    expect(replyReceipt.status).toBe('approved_executed')
+    expect(replyReceipt.brokerOrderId).toBe('905000')
+
+    const replyPosts = requestLog.filter((r) => r.url.includes('/iserver/reply/reply-port-5000'))
+    expect(replyPosts).toHaveLength(1)
+    expect(replyPosts[0].url).toContain('https://127.0.0.1:5000/v1/api/iserver/reply/reply-port-5000')
+    expect(
+      requestLog.filter((r) => r.url.includes(':5009') && r.url.includes('/iserver/reply/'))
+    ).toHaveLength(0)
+  })
+
+  it('Final Audit [P0 #2]: Schwab credential generation fences delayed OAuth refresh and blocks 401 retry mutation after clearSecrets', async () => {
+    const secDir = makeTempDir('gildstep-final-p0-2-')
+    let releaseRefresh!: () => void
+    const refreshGate = new Promise<void>((resolve) => {
+      releaseRefresh = resolve
+    })
+    let refreshEntered!: () => void
+    const refreshStarted = new Promise<void>((resolve) => {
+      refreshEntered = resolve
+    })
+
+    const syncSvc = new BrokerSyncService({
+      securityDir: secDir,
+      safeStorage: makeMockSafeStorage(),
+      fetchImpl: async (url) => {
+        if (url === 'https://api.schwabapi.com/v1/oauth/token') {
+          refreshEntered()
+          await refreshGate
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () =>
+              JSON.stringify({
+                access_token: 'delayed-fresh-token',
+                refresh_token: 'delayed-fresh-refresh',
+                expires_in: 1800
+              })
+          }
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '[]' }
+      }
+    })
+    syncSvc.updateConfig({
+      provider: 'schwab',
+      schwabClientId: 'cid-1',
+      schwabClientSecret: 'csec-1',
+      schwabRefreshToken: 'rtok-1',
+      schwabAccessToken: 'stale-tok-1',
+      schwabAccountHash: 'HASH_LIVE_1'
+    })
+
+    let orderPostCount = 0
+    const schwabClient = new SchwabFullTraderClient({
+      tokenProvider: {
+        getValidSchwabAccessToken: (opts) => syncSvc.getValidSchwabAccessToken(opts),
+        getSchwabAccountHash: () => syncSvc.getSchwabAccountHash(),
+        getSchwabCredentialGeneration: () => syncSvc.getSchwabCredentialGeneration()
+      },
+      fetchImpl: async (url, init) => {
+        if (url.includes('/orders') && init.method === 'POST') {
+          orderPostCount += 1
+          return {
+            ok: false,
+            status: 401,
+            headers: new Headers(),
+            text: async () => JSON.stringify({ message: 'token expired' })
+          }
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' }
+      }
+    })
+
+    const orderPromise = schwabClient.placeOrder('HASH_LIVE_1', {
+      provider: 'schwab',
+      accountId: 'HASH_LIVE_1',
+      action: 'BUY',
+      symbol: 'AAPL',
+      quantity: 2,
+      orderType: 'LMT',
+      limitPrice: 200
+    })
+
+    // Wait until the 401-triggered refresh HTTP call is in flight, then clear Schwab secrets!
+    await refreshStarted
+    syncSvc.updateConfig({ provider: 'schwab', clearSecrets: true })
+    releaseRefresh()
+
+    await expect(orderPromise).rejects.toThrow(/cleared|modified|not configured/i)
+    // Delayed refresh MUST NOT persist tokens and MUST NOT dispatch a retry order POST!
+    expect(orderPostCount).toBe(1)
+    const statusAfter = syncSvc.getStatus().providers.find((p) => p.provider === 'schwab')!
+    expect(statusAfter.configured).toBe(false)
+    expect(statusAfter.schwabTokenExpiresAt).toBeNull()
+    const rawCfg = fs.readFileSync(path.join(secDir, 'broker-sync-config.json'), 'utf-8')
+    expect(rawCfg).not.toContain('delayed-fresh-token')
+    expect(rawCfg).not.toContain('delayed-fresh-refresh')
+  })
+
+  it('Final Audit [P0 #3]: IBKR getLivePositions never pollutes verifiedUsEquityContractCache across multi-account same-ticker listings', async () => {
+    let secdefSearchCalls = 0
+    const ibkr = new IbkrClientPortalClient({
+      baseUrl: 'https://127.0.0.1:5000',
+      transportImpl: async (req) => {
+        if (req.url.includes('/portfolio/U1/positions/0')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              {
+                ticker: 'DUAL',
+                conid: 100,
+                assetClass: 'STK',
+                listingExchange: 'NYSE',
+                currency: 'USD',
+                position: 10,
+                mktPrice: 50,
+                mktValue: 500
+              }
+            ])
+          }
+        }
+        if (req.url.includes('/portfolio/U2/positions/0')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              {
+                ticker: 'DUAL',
+                conid: 200,
+                assetClass: 'STK',
+                listingExchange: 'LSE',
+                currency: 'GBP',
+                position: 20,
+                mktPrice: 40,
+                mktValue: 800
+              }
+            ])
+          }
+        }
+        if (req.url.includes('/iserver/secdef/search')) {
+          secdefSearchCalls += 1
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              {
+                conid: 100,
+                symbol: 'DUAL',
+                secType: 'STK',
+                listingExchange: 'NYSE',
+                currency: 'USD'
+              },
+              {
+                conid: 200,
+                symbol: 'DUAL',
+                secType: 'STK',
+                listingExchange: 'LSE',
+                currency: 'GBP'
+              }
+            ])
+          }
+        }
+        return { status: 200, ok: true, text: '[]' }
+      }
+    })
+
+    // Load positions from Account 1 (NYSE conid=100) and Account 2 (LSE conid=200)
+    await ibkr.getLivePositions('U1')
+    await ibkr.getLivePositions('U2')
+
+    // resolveContract MUST perform full US STK verification (NEVER reuse Account 2 LSE conid=200!)
+    const resolved = await ibkr.resolveContract('DUAL', 'STK')
+    expect(secdefSearchCalls).toBe(1)
+    expect(resolved).not.toBeNull()
+    expect(resolved?.conid).toBe('100')
+    expect(resolved?.exchange).toBe('NYSE')
+    expect(resolved?.currency).toBe('USD')
+  })
+
+  it('Final Audit [P0 #7]: Schwab sync resolves accountNumbers first, rejects unmatched 2-account hash, and prohibits calibration when scopes are disabled', async () => {
+    const dir = makeTempDir('gildstep-final-p0-7-')
+    const dbPath = path.join(dir, 'ledger.db')
+    const engine = new SqliteEngine(dbPath)
+    initializeFreshDatabase(engine, {
+      profile: 'real',
+      baseCurrency: 'USD',
+      nowIso: '2026-12-14T10:00:00.000Z'
+    })
+    const repos = createRepositories(engine)
+    const defaultGroup =
+      repos.portfolio.listGroups().find((g) => g.scope === 'investment') ??
+      repos.portfolio.listGroups()[0]
+    const acct = repos.portfolio.upsertAccount({
+      name: 'Schwab Main',
+      institution: 'Charles Schwab',
+      accountType: 'broker',
+      defaultCurrency: 'USD',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: defaultGroup.id
+    })
+
+    const fetchedUrls: string[] = []
+    const syncSvc = new BrokerSyncService({
+      securityDir: dir,
+      safeStorage: makeMockSafeStorage(),
+      fetchImpl: async (url) => {
+        fetchedUrls.push(url)
+        if (url === 'https://api.schwabapi.com/trader/v1/accounts/accountNumbers') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () =>
+              JSON.stringify([
+                { accountNumber: '100001', hashValue: 'HASH_ACC_1' },
+                { accountNumber: '200002', hashValue: 'HASH_ACC_2' }
+              ])
+          }
+        }
+        if (url.startsWith('https://api.schwabapi.com/trader/v1/accounts')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () =>
+              JSON.stringify([
+                {
+                  securitiesAccount: {
+                    accountNumber: '100001',
+                    currentBalances: { currency: 'USD', cashBalance: 100.0 },
+                    positions: []
+                  }
+                },
+                {
+                  securitiesAccount: {
+                    accountNumber: '200002',
+                    currentBalances: { currency: 'USD', cashBalance: 200.0 },
+                    positions: []
+                  }
+                }
+              ])
+          }
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '[]' }
+      }
+    })
+
+    const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: 1 }
+
+    // 1. Unmatched hash on 2-account ($100 + $200) payload MUST throw BROKER_ACCOUNT_UNMATCHED (NEVER $300!)
+    syncSvc.updateConfig({
+      provider: 'schwab',
+      schwabAccessToken: 'tok-valid',
+      schwabAccountHash: 'HASH_DOES_NOT_EXIST'
+    })
+    await expect(
+      syncSvc.fetchPreview(repos, engine, { provider: 'schwab', targetAccountId: acct.id }, ctx)
+    ).rejects.toThrow(/BROKER_ACCOUNT_UNMATCHED/i)
+
+    // 2. Valid hash HASH_ACC_1 with `positions: false` MUST omit `?fields=positions` AND prohibit cash calibration!
+    fs.writeFileSync(
+      path.join(dir, 'broker-live-config.json'),
+      JSON.stringify({
+        version: 1,
+        readableScopes: {
+          schwab: { accountsAndBalances: true, positions: false, transactions: false }
+        }
+      }),
+      'utf-8'
+    )
+    syncSvc.updateConfig({
+      provider: 'schwab',
+      schwabAccessToken: 'tok-valid',
+      schwabAccountHash: 'HASH_ACC_1'
+    })
+    fetchedUrls.length = 0
+    const partialPreview = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'schwab', targetAccountId: acct.id },
+      ctx
+    )
+    expect(fetchedUrls).toContain('https://api.schwabapi.com/trader/v1/accounts')
+    expect(fetchedUrls.some((u) => u.includes('fields=positions'))).toBe(false)
+    expect(partialPreview.cashDiffs[0].brokerBalanceMinor).toBe(10_000) // Strictly $100 (Account 1 only!)
+
+    const partialCommit = syncSvc.commitPreview(
+      repos,
+      engine,
+      {
+        previewToken: partialPreview.previewToken,
+        selectedTxIndices: [],
+        applyCashCalibration: true
+      },
+      ctx
+    )
+    expect(partialCommit.calibratedCurrencies).toEqual([])
+    expect(repos.portfolio.listCashBalances().filter((b) => b.accountId === acct.id)).toHaveLength(0)
+
+    // 3. Disabled `accountsAndBalances` MUST ALSO write 0 cash calibration checkpoints!
+    fs.writeFileSync(
+      path.join(dir, 'broker-live-config.json'),
+      JSON.stringify({
+        version: 1,
+        readableScopes: {
+          schwab: { accountsAndBalances: false, positions: true, transactions: false }
+        }
+      }),
+      'utf-8'
+    )
+    const noCashPreview = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'schwab', targetAccountId: acct.id },
+      ctx
+    )
+    expect(noCashPreview.cashDiffs).toHaveLength(0)
+    const noCashCommit = syncSvc.commitPreview(
+      repos,
+      engine,
+      {
+        previewToken: noCashPreview.previewToken,
+        selectedTxIndices: [],
+        applyCashCalibration: true
+      },
+      ctx
+    )
+    expect(noCashCommit.calibratedCurrencies).toEqual([])
+    engine.close()
+  })
+
+  it('Final Audit [P0 #8]: IBKR Flex statement boundaries, ibExecID priority, canonical externalAccountRef & cross-platform MergeEngine dedup', async () => {
+    const dir = makeTempDir('gildstep-final-p0-8-')
+    const engine = new SqliteEngine(path.join(dir, 'ledger.db'))
+    initializeFreshDatabase(engine, {
+      profile: 'real',
+      baseCurrency: 'USD',
+      nowIso: '2026-12-14T10:00:00.000Z'
+    })
+    const repos = createRepositories(engine)
+    const defaultGroup =
+      repos.portfolio.listGroups().find((g) => g.scope === 'investment') ??
+      repos.portfolio.listGroups()[0]
+    const acct = repos.portfolio.upsertAccount({
+      name: 'IBKR USD',
+      institution: 'Interactive Brokers',
+      accountType: 'broker',
+      defaultCurrency: 'USD',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: defaultGroup.id
+    })
+    const syncSvc = new BrokerSyncService({
+      securityDir: dir,
+      safeStorage: makeMockSafeStorage()
+    })
+    const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: 1 }
+
+    // 1. Two <FlexStatement> boundaries preserve per-statement accountId & reject ambiguous multi-account import
+    const multiAccountXml = `
+      <FlexQueryResponse>
+        <FlexStatement accountId="U111">
+          <Trades><Trade symbol="AAPL" assetCategory="STK" currency="USD" quantity="5" tradePrice="100" buySell="BUY" tradeDate="2026-12-10" ibExecID="EX-111" tradeID="TRD-111" /></Trades>
+        </FlexStatement>
+        <FlexStatement accountId="U222">
+          <Trades><Trade symbol="MSFT" assetCategory="STK" currency="USD" quantity="3" tradePrice="400" buySell="BUY" tradeDate="2026-12-10" ibExecID="EX-222" tradeID="TRD-222" /></Trades>
+        </FlexStatement>
+      </FlexQueryResponse>
+    `
+    const parsedMulti = parseIbkrFlexXml(multiAccountXml, 'multi.xml')
+    expect(parsedMulti.brokerAccountIds).toEqual(['U111', 'U222'])
+    expect(parsedMulti.transactions[0].brokerAccountId).toBe('U111')
+    expect(parsedMulti.transactions[0].externalId).toBe('EX-111')
+    expect(parsedMulti.transactions[1].brokerAccountId).toBe('U222')
+    expect(parsedMulti.transactions[1].externalId).toBe('EX-222')
+
+    await expect(
+      syncSvc.fetchPreview(
+        repos,
+        engine,
+        { provider: 'ibkr', targetAccountId: acct.id, rawContent: multiAccountXml, fileName: 'multi.xml' },
+        ctx
+      )
+    ).rejects.toThrow(/AMBIGUOUS_MULTI_ACCOUNT_STATEMENT/i)
+
+    // 2. Single-account Flex commit stores canonical broker accountId (`U777888`) & `ibExecID`, merging 1:1 with Android peer op!
+    const singleAccountXml = `
+      <FlexQueryResponse>
+        <FlexStatement accountId="U777888">
+          <Trades>
+            <Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
+                   quantity="10" tradePrice="100.00" proceeds="-1000.00" ibCommission="0"
+                   buySell="BUY" tradeDate="2026-12-10" ibExecID="EXEC-9901" tradeID="TRD-9901" />
+          </Trades>
+        </FlexStatement>
+      </FlexQueryResponse>
+    `
+    const preview = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: singleAccountXml, fileName: 'single.xml' },
+      ctx
+    )
+    const committed = syncSvc.commitPreview(
+      repos,
+      engine,
+      { previewToken: preview.previewToken, selectedTxIndices: [0], applyCashCalibration: false },
+      ctx
+    )
+    expect(committed.importedTxCount).toBe(1)
+
+    const committedRow = engine.get<{
+      id: string
+      institution_code: string | null
+      external_account_ref: string | null
+      external_tx_id: string | null
+    }>(
+      `SELECT id, institution_code, external_account_ref, external_tx_id
+       FROM ledger_events WHERE event_type = 'BUY' LIMIT 1`
+    )
+    expect(committedRow?.institution_code).toBe('ibkr')
+    expect(committedRow?.external_account_ref).toBe('U777888') // Canonical IBKR accountId, NOT local UUID!
+    expect(committedRow?.external_tx_id).toBe('EXEC-9901') // ibExecID prioritized over tradeID!
+
+    // Simulate cross-platform MergeEngine merge: Desktop op (from committedRow) + Android peer op for the SAME trade!
+    const sha256Hex = (input: string) => crypto.createHash('sha256').update(input, 'utf8').digest('hex')
+    const createAccountOp = buildImmutableOperation({
+      ledgerId: 'ledger-test-1',
+      operationId: 'op-acct-1',
+      actorId: 'desktop-dev-1',
+      actorEpoch: 1,
+      actorSequence: 1,
+      hlc: '2026-12-10T09:00:00.000Z-0001-desktop-dev-1',
+      businessDate: '2026-12-10',
+      opType: 'ACCOUNT_CREATE',
+      entityType: 'account',
+      entityId: acct.id,
+      recordedAtUtc: '2026-12-10T09:00:00.000Z',
+      previousHash: '',
+      sha256Hex,
+      payload: { accountId: acct.id, name: 'IBKR USD', currency: 'USD', defaultTrackingMode: 'ledger' }
+    })
+    const desktopTradeOp = buildImmutableOperation({
+      ledgerId: 'ledger-test-1',
+      operationId: 'op-desktop-buy-1',
+      actorId: 'desktop-dev-1',
+      actorEpoch: 1,
+      actorSequence: 2,
+      hlc: '2026-12-10T10:00:00.000Z-0001-desktop-dev-1',
+      businessDate: '2026-12-10',
+      opType: 'BUY',
+      entityType: 'ledger_event',
+      entityId: committedRow!.id,
+      recordedAtUtc: '2026-12-10T10:00:00.000Z',
+      previousHash: createAccountOp.operationHash,
+      sha256Hex,
+      payload: {
+        accountId: acct.id,
+        instrumentId: 'US:AAPL',
+        symbol: 'AAPL',
+        market: 'US',
+        currency: 'USD',
+        quantity: '10',
+        unitPrice: '100',
+        grossAmount: '1000.00',
+        fee: '0.00',
+        tax: '0.00',
+        institutionCode: committedRow!.institution_code,
+        externalAccountRef: committedRow!.external_account_ref,
+        externalTxId: committedRow!.external_tx_id,
+        brokerOrderId: committedRow!.external_tx_id
+      }
+    })
+    const androidTradeOp = buildImmutableOperation({
+      ledgerId: 'ledger-test-1',
+      operationId: 'op-android-buy-1',
+      actorId: 'android-dev-1',
+      actorEpoch: 1,
+      actorSequence: 1,
+      hlc: '2026-12-10T10:05:00.000Z-0001-android-dev-1',
+      businessDate: '2026-12-10',
+      opType: 'BUY',
+      entityType: 'ledger_event',
+      entityId: 'android-ev-1',
+      recordedAtUtc: '2026-12-10T10:05:00.000Z',
+      previousHash: '',
+      sha256Hex,
+      payload: {
+        accountId: acct.id,
+        instrumentId: 'US:AAPL',
+        symbol: 'AAPL',
+        market: 'US',
+        currency: 'USD',
+        quantity: '10',
+        unitPrice: '100',
+        grossAmount: '1000.00',
+        fee: '0.00',
+        tax: '0.00',
+        institutionCode: 'ibkr',
+        externalAccountRef: 'U777888',
+        externalTxId: 'EXEC-9901',
+        brokerOrderId: 'EXEC-9901'
+      }
+    })
+
+    const merged = evaluateOperationLogState([createAccountOp, desktopTradeOp, androidTradeOp])
+    expect(merged.conflicts).toHaveLength(0)
+    const aaplHolding = Array.from(merged.holdingsByBucket.values()).find(
+      (h) => h.accountId === acct.id && h.instrumentId === 'US:AAPL'
+    )
+    // Deterministic merge -> EXACTLY 10 shares & $1,000.00 (NEVER doubled to 20 shares / $2,000.00!)
+    expect(aaplHolding?.quantityScaled).toBe(10n * 100_000_000n)
+    expect(aaplHolding?.costBasisMinor).toBe(100_000n)
+    engine.close()
+  })
+
+  it('Final Audit [P1 #1]: exact secType/conidex/status allowlists reject combo orders, missing secType & PENDING_CUSTOM_UNKNOWN with zero DELETE calls', async () => {
+    const secDir = makeTempDir('gildstep-final-p1-1-')
+    const syncSvc = new BrokerSyncService({
+      securityDir: secDir,
+      safeStorage: makeMockSafeStorage()
+    })
+    syncSvc.updateConfig({
+      provider: 'schwab',
+      schwabAccessToken: 'tok-ok',
+      schwabAccountHash: 'HASH_S1'
+    })
+
+    let ibkrDeleteCalls = 0
+    let schwabDeleteCalls = 0
+    const hub = new BrokerLiveHubService({
+      securityDir: secDir,
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async (req) => {
+        if (req.method === 'DELETE') {
+          ibkrDeleteCalls += 1
+          return { status: 200, ok: true, text: '{}' }
+        }
+        if (req.url.includes('/portfolio/accounts')) {
+          return { status: 200, ok: true, text: JSON.stringify([{ accountId: 'U900', id: 'U900' }]) }
+        }
+        if (req.url.includes('/iserver/account/orders') && req.method === 'GET') {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              orders: [
+                {
+                  orderId: '9101',
+                  acct: 'U900',
+                  ticker: 'AAPL',
+                  conid: 265598,
+                  conidex: '265598;;;265598/1',
+                  secType: 'STK',
+                  side: 'BUY',
+                  status: 'Submitted'
+                },
+                {
+                  orderId: '9102',
+                  acct: 'U900',
+                  ticker: 'AAPL',
+                  conid: 265598,
+                  side: 'BUY',
+                  status: 'Submitted' // missing secType!
+                },
+                {
+                  orderId: '9103',
+                  acct: 'U900',
+                  ticker: 'AAPL',
+                  conid: 265598,
+                  secType: 'STK',
+                  side: 'BUY',
+                  status: 'PENDING_CUSTOM_UNKNOWN'
+                }
+              ]
+            })
+          }
+        }
+        return { status: 200, ok: true, text: '{}' }
+      },
+      schwabFetchImpl: async (url, init) => {
+        if (init.method === 'DELETE') {
+          schwabDeleteCalls += 1
+          return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' }
+        }
+        if (url.includes('/trader/v1/accounts/accountNumbers')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify([{ accountNumber: '7777', hashValue: 'HASH_S1' }])
+          }
+        }
+        if (url.includes('/trader/v1/accounts?fields=positions')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () =>
+              JSON.stringify([
+                {
+                  securitiesAccount: {
+                    accountNumber: '7777',
+                    currentBalances: { cashBalance: 1000, liquidationValue: 1000 },
+                    positions: []
+                  }
+                }
+              ])
+          }
+        }
+        if (url.includes('/trader/v1/accounts/HASH_S1/orders')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () =>
+              JSON.stringify([
+                {
+                  orderId: 8801,
+                  status: 'PENDING_CUSTOM_UNKNOWN',
+                  orderType: 'LIMIT',
+                  duration: 'DAY',
+                  quantity: 5,
+                  orderLegCollection: [
+                    { instruction: 'BUY', quantity: 5, instrument: { assetType: 'EQUITY', symbol: 'AAPL' } }
+                  ]
+                }
+              ])
+          }
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '[]' }
+      }
+    })
+    hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+    hub.setReadOnlyLock({ readOnlyLock: false })
+
+    // Verify all 3 IBKR orders are rejected BEFORE any approval/DELETE!
+    for (const orderId of ['9101', '9102', '9103']) {
+      await expect(
+        hub.requestLiveTradeApproval({
+          provider: 'ibkr',
+          accountId: 'U900',
+          action: 'CANCEL',
+          orderId,
+          symbol: 'AAPL'
+        })
+      ).rejects.toThrow(/unsupported|non-modifiable status/i)
+    }
+
+    // Verify Schwab PENDING_CUSTOM_UNKNOWN maps to UNKNOWN and rejects with 0 DELETE calls!
+    const schwabSnap = await hub.getBrokerLiveSnapshot({ providers: ['schwab'] })
+    expect(schwabSnap.workingOrders[0]?.status).toBe('UNKNOWN')
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'schwab',
+        accountId: 'HASH_S1',
+        action: 'CANCEL',
+        orderId: '8801',
+        symbol: 'AAPL'
+      })
+    ).rejects.toThrow(/non-modifiable status/i)
+
+    expect(ibkrDeleteCalls).toBe(0)
+    expect(schwabDeleteCalls).toBe(0)
+  })
+
+  it('Final Audit [P1 #5]: strict ZERO-HTTP scope gates for IBKR Gateway all-off, Schwab accounts-only, and IBKR option chains', async () => {
+    const secDir = makeTempDir('gildstep-final-p1-5-')
+    const syncSvc = new BrokerSyncService({
+      securityDir: secDir,
+      safeStorage: makeMockSafeStorage()
+    })
+    syncSvc.updateConfig({
+      provider: 'schwab',
+      schwabAccessToken: 'tok-live',
+      schwabAccountHash: 'HASH_SCOPE_1'
+    })
+
+    const ibkrCalls: string[] = []
+    const schwabCalls: string[] = []
+
+    const hub = new BrokerLiveHubService({
+      securityDir: secDir,
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async (req) => {
+        ibkrCalls.push(`${req.method} ${req.url}`)
+        return { status: 200, ok: true, text: '[]' }
+      },
+      schwabFetchImpl: async (url, init) => {
+        schwabCalls.push(`${init.method} ${url}`)
+        if (url.includes('/accounts/accountNumbers')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () => JSON.stringify([{ accountNumber: '1234', hashValue: 'HASH_SCOPE_1' }])
+          }
+        }
+        if (url.endsWith('/trader/v1/accounts')) {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            text: async () =>
+              JSON.stringify([
+                {
+                  securitiesAccount: {
+                    accountNumber: '1234',
+                    currentBalances: { cashBalance: 500, liquidationValue: 500 }
+                  }
+                }
+              ])
+          }
+        }
+        return { ok: true, status: 200, headers: new Headers(), text: async () => '{}' }
+      }
+    })
+    hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+
+    // 1. All IBKR Gateway snapshot scopes OFF + Schwab accounts-only (positions: false, orders: false)
+    hub.updateBrokerReadableScopes({
+      ibkrGateway: {
+        accountsAndBalances: false,
+        positions: false,
+        orders: false,
+        contractInfo: false,
+        quotes: true
+      },
+      schwab: {
+        accountsAndBalances: true,
+        positions: false,
+        orders: false
+      }
+    })
+
+    const snap = await hub.getBrokerLiveSnapshot({ providers: ['ibkr', 'schwab'] })
+    // IBKR Gateway made ZERO HTTP calls (zero /portfolio/accounts, zero /iserver/accounts!)
+    expect(ibkrCalls).toHaveLength(0)
+    expect(snap.warnings.some((w) => w.includes('IBKR Client Portal Gateway: disabled_by_user'))).toBe(true)
+
+    // Schwab called /trader/v1/accounts WITHOUT `?fields=positions`!
+    expect(schwabCalls.some((c) => c.endsWith('/trader/v1/accounts'))).toBe(true)
+    expect(schwabCalls.some((c) => c.includes('fields=positions'))).toBe(false)
+    expect(snap.accounts.some((a) => a.provider === 'schwab')).toBe(true)
+    expect(snap.positions).toHaveLength(0)
+
+    // 2. IBKR option chain requires BOTH contractInfo AND quotes (0 HTTP calls if either is false!)
+    const optNoContract = await hub.getBrokerOptionChain({ provider: 'ibkr', symbol: 'AAPL' })
+    expect(optNoContract.calls).toHaveLength(0)
+    expect(optNoContract.puts).toHaveLength(0)
+    expect(ibkrCalls).toHaveLength(0)
+
+    hub.updateBrokerReadableScopes({
+      ibkrGateway: { contractInfo: true, quotes: false }
+    })
+    const optNoQuotes = await hub.getBrokerOptionChain({ provider: 'ibkr', symbol: 'AAPL' })
+    expect(optNoQuotes.calls).toHaveLength(0)
+    expect(optNoQuotes.puts).toHaveLength(0)
+    expect(ibkrCalls).toHaveLength(0)
   })
 })

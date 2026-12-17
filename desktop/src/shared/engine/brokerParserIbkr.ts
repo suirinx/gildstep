@@ -390,17 +390,16 @@ export function parseIbkrFlexXml(
 
       // Strict cross-platform trade ID precedence matching Android 100%:
       // `firstNonBlank(ibExecID, tradeID, transactionID)` — NEVER use shared `ibOrderID` as unique trade ID!
-      const authoritativeTradeId = firstNonBlank(
-        a.ibExecID,
-        a.tradeID,
-        a.transactionID
-      )
+      const cleanExecId = (a.ibExecID ?? '').trim()
+      const cleanTradeId = (a.tradeID ?? '').trim()
+      const cleanTxId = (a.transactionID ?? '').trim()
+      const authoritativeTradeId = firstNonBlank(cleanExecId, cleanTradeId, cleanTxId)
+      const authoritativeIdKeys: string[] = []
+      if (cleanExecId) authoritativeIdKeys.push(`exec:${cleanExecId}`)
+      if (cleanTradeId) authoritativeIdKeys.push(`trade:${cleanTradeId}`)
+      if (cleanTxId) authoritativeIdKeys.push(`tx:${cleanTxId}`)
       const secondaryTradeIds = Array.from(
-        new Set(
-          [a.ibExecID, a.tradeID, a.transactionID]
-            .map((raw) => (typeof raw === 'string' ? raw.trim() : ''))
-            .filter((val) => val.length > 0 && val !== authoritativeTradeId)
-        )
+        new Set([cleanExecId, cleanTradeId, cleanTxId].filter((val) => val.length > 0 && val !== authoritativeTradeId))
       )
       const externalId =
         authoritativeTradeId || `ibkr-trade-${eventDate}-${symbol}-${tradeSeq}`
@@ -438,6 +437,7 @@ export function parseIbkrFlexXml(
         contentFingerprint,
         externalIdAuthoritative: authoritativeTradeId.length > 0,
         ...(secondaryTradeIds.length > 0 ? { secondaryExternalIds: secondaryTradeIds } : {}),
+        ...(authoritativeIdKeys.length > 0 ? { authoritativeIdKeys } : {}),
         ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
       })
     }
@@ -522,14 +522,11 @@ export function parseIbkrFlexXml(
           : null
       const symbol = rawSym.length > 0 && market ? normalizeBrokerSymbol(rawSym, market) : null
 
-      const authoritativeCashId = firstNonBlank(a.transactionID, a.actionID)
-      const secondaryCashIds = Array.from(
-        new Set(
-          [a.transactionID, a.actionID]
-            .map((raw) => (typeof raw === 'string' ? raw.trim() : ''))
-            .filter((val) => val.length > 0 && val !== authoritativeCashId)
-        )
-      )
+      // ONLY transactionID is a unique cash-transaction identifier; NEVER use shared `actionID`
+      // as a dedup alias because dividend + withholding tax share the same `actionID`!
+      const cleanCashTxId = (a.transactionID ?? '').trim()
+      const authoritativeCashId = firstNonBlank(cleanCashTxId)
+      const cashAuthKeys = cleanCashTxId ? [`tx:${cleanCashTxId}`] : []
       const externalId =
         authoritativeCashId || `ibkr-cash-${eventDate}-${eventType}-${cashTxSeq}`
 
@@ -561,7 +558,7 @@ export function parseIbkrFlexXml(
         notes: desc || rawType,
         contentFingerprint,
         externalIdAuthoritative: authoritativeCashId.length > 0,
-        ...(secondaryCashIds.length > 0 ? { secondaryExternalIds: secondaryCashIds } : {}),
+        ...(cashAuthKeys.length > 0 ? { authoritativeIdKeys: cashAuthKeys } : {}),
         ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
       })
     }
@@ -659,10 +656,26 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
     firstHeader === 'Open Positions'
 
   const allRows: string[][] = isMultiSection ? [headers, ...rows] : rows
+  const brokerAccountIdSet = new Set<string>()
+  let statementAccountId: string | null = null
   let txSeq = 0
+
+  const resolveCsvAccountId = (
+    cols: ReadonlyArray<string>,
+    payload: ReadonlyArray<string>
+  ): string | null => {
+    const raw = getCell(
+      payload,
+      findColumnIndex(cols, ['ClientAccountID', 'AccountId', 'Account ID', 'Account'])
+    ).trim()
+    const resolved = raw || statementAccountId || null
+    if (resolved) brokerAccountIdSet.add(resolved)
+    return resolved
+  }
 
   const parseTradeRow = (cols: ReadonlyArray<string>, payload: ReadonlyArray<string>): void => {
     txSeq += 1
+    const rowAccountId = resolveCsvAccountId(cols, payload)
     const assetCat = getCell(payload, findColumnIndex(cols, ['Asset Category', 'AssetClass']))
     if (isUnsupportedDerivativeCategory(assetCat)) {
       warnings.push(`Skipped non-spot IBKR CSV trade (${assetCat})`)
@@ -726,15 +739,16 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
         currency
       ) ?? 0
     )
-    const csvIbExecId = getCell(payload, findColumnIndex(cols, ['IBExecID']))
-    const csvTradeId = getCell(payload, findColumnIndex(cols, ['TradeID']))
-    const csvAuthId = firstNonBlank(csvIbExecId, csvTradeId)
+    const csvIbExecId = getCell(payload, findColumnIndex(cols, ['IBExecID'])).trim()
+    const csvTradeId = getCell(payload, findColumnIndex(cols, ['TradeID'])).trim()
+    const csvTxId = getCell(payload, findColumnIndex(cols, ['TransactionID'])).trim()
+    const csvAuthId = firstNonBlank(csvIbExecId, csvTradeId, csvTxId)
+    const csvAuthKeys: string[] = []
+    if (csvIbExecId) csvAuthKeys.push(`exec:${csvIbExecId}`)
+    if (csvTradeId) csvAuthKeys.push(`trade:${csvTradeId}`)
+    if (csvTxId) csvAuthKeys.push(`tx:${csvTxId}`)
     const csvSecondaryIds = Array.from(
-      new Set(
-        [csvIbExecId, csvTradeId]
-          .map((raw) => raw.trim())
-          .filter((val) => val.length > 0 && val !== csvAuthId)
-      )
+      new Set([csvIbExecId, csvTradeId, csvTxId].filter((val) => val.length > 0 && val !== csvAuthId))
     )
     const externalId = csvAuthId || `ibkr-csv-${eventDate}-${symbol}-${txSeq}`
 
@@ -748,6 +762,8 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
       currency,
       externalIdAuthoritative: csvAuthId.length > 0,
       ...(csvSecondaryIds.length > 0 ? { secondaryExternalIds: csvSecondaryIds } : {}),
+      ...(csvAuthKeys.length > 0 ? { authoritativeIdKeys: csvAuthKeys } : {}),
+      ...(rowAccountId ? { brokerAccountId: rowAccountId } : {}),
       quantityScaled,
       unitPriceScaled,
       grossAmountMinor,
@@ -782,7 +798,14 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
       if (!cols) continue
       const payload = row.slice(2)
 
-      if (section === 'Trades') {
+      if (section === 'Account Information') {
+        const fieldName = getCell(payload, findColumnIndex(cols, ['Field Name'])).trim().toLowerCase()
+        const fieldVal = getCell(payload, findColumnIndex(cols, ['Field Value'])).trim()
+        if ((fieldName === 'account' || fieldName === 'account id' || fieldName === 'clientaccountid') && fieldVal) {
+          statementAccountId = fieldVal
+          brokerAccountIdSet.add(fieldVal)
+        }
+      } else if (section === 'Trades') {
         const disc = getCell(payload, findColumnIndex(cols, ['DataDiscriminator']))
         if (disc && disc !== 'Order' && disc !== 'Trade') continue
         parseTradeRow(cols, payload)
@@ -862,6 +885,7 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
           getCell(payload, findColumnIndex(cols, ['Value', 'PositionValue'])),
           currency
         )
+        const posAccountId = resolveCsvAccountId(cols, payload)
         positions.push({
           symbol,
           market,
@@ -870,7 +894,8 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
           quantityScaled,
           costPriceScaled: costPriceScaled !== null ? Math.abs(costPriceScaled) : null,
           marketPriceScaled: marketPriceScaled !== null ? Math.abs(marketPriceScaled) : null,
-          marketValueMinor
+          marketValueMinor,
+          ...(posAccountId ? { brokerAccountId: posAccountId } : {})
         })
       } else if (section === 'Cash Report') {
         const curSummary = getCell(payload, findColumnIndex(cols, ['Currency Summary']))
@@ -881,7 +906,12 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
         if (!currency) continue
         const totalMinor = tryToMinorUnits(getCell(payload, findColumnIndex(cols, ['Total'])), currency)
         if (totalMinor === null) continue
-        rawCashBalances.push({ currency, balanceMinor: totalMinor })
+        const cashAccountId = resolveCsvAccountId(cols, payload)
+        rawCashBalances.push({
+          currency,
+          balanceMinor: totalMinor,
+          ...(cashAccountId ? { brokerAccountId: cashAccountId } : {})
+        })
       } else if (
         section === 'Dividends' ||
         section === 'Withholding Tax' ||
@@ -921,8 +951,13 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
         const grossAmountMinor = eventType === 'DIVIDEND_TAX_ADJUSTMENT' ? 0 : Math.abs(signedAmt)
         const taxMinor = eventType === 'DIVIDEND_TAX_ADJUSTMENT' ? Math.abs(signedAmt) : 0
 
+        const cashRowAccountId = resolveCsvAccountId(cols, payload)
+        const cashTxId = getCell(payload, findColumnIndex(cols, ['TransactionID'])).trim()
         transactions.push({
-          externalId: `ibkr-csv-${section.toLowerCase()}-${eventDate}-${txSeq}`,
+          externalId: cashTxId || `ibkr-csv-${section.toLowerCase()}-${eventDate}-${txSeq}`,
+          externalIdAuthoritative: cashTxId.length > 0,
+          ...(cashTxId ? { authoritativeIdKeys: [`tx:${cashTxId}`] } : {}),
+          ...(cashRowAccountId ? { brokerAccountId: cashRowAccountId } : {}),
           eventDate,
           eventType,
           symbol,
@@ -955,6 +990,7 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
     }
   }
 
+  const brokerAccountIds = Array.from(brokerAccountIdSet)
   const optionPositions = classifyOptionPositions(rawOptionPositions, positions)
 
   return {
@@ -963,7 +999,10 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
     positions,
     optionPositions,
     transactions,
-    cashBalances: mergeCashBalances(rawCashBalances),
-    warnings
+    cashBalances: mergeCashBalances(rawCashBalances).map((cb) =>
+      brokerAccountIds.length === 1 ? { ...cb, brokerAccountId: brokerAccountIds[0] } : cb
+    ),
+    warnings,
+    brokerAccountIds
   }
 }

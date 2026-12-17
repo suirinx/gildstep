@@ -2754,18 +2754,223 @@ export class MergeEngine implements IMergeEngine {
       'CALIBRATE_SHARES'
     ])
 
+    const resolveCanonicalEventId = (startId: string): string => {
+      let cur = startId
+      const visited = new Set<string>()
+      while (evaluated.duplicateEventIdToCanonical.has(cur) && !visited.has(cur)) {
+        visited.add(cur)
+        cur = evaluated.duplicateEventIdToCanonical.get(cur)!
+      }
+      return cur
+    }
+
+    const resolveCanonicalLedgerEventRow = (
+      rawTargetEventId: string
+    ): { id: string; event_type: string; event_date: string } | undefined => {
+      const canonicalTargetId = resolveCanonicalEventId(rawTargetEventId)
+      const direct =
+        this.engine.get<{ id: string; event_type: string; event_date: string }>(
+          'SELECT id, event_type, event_date FROM ledger_events WHERE id = ?',
+          rawTargetEventId
+        ) ??
+        (canonicalTargetId !== rawTargetEventId
+          ? this.engine.get<{ id: string; event_type: string; event_date: string }>(
+              'SELECT id, event_type, event_date FROM ledger_events WHERE id = ?',
+              canonicalTargetId
+            )
+          : undefined)
+      if (direct) return direct
+
+      const origOp = allOps.find(
+        (candidate) =>
+          ECONOMIC_OP_TYPES.has(candidate.opType) &&
+          (candidate.entityId === rawTargetEventId || candidate.entityId === canonicalTargetId)
+      )
+      if (!origOp) return undefined
+      const inst =
+        typeof origOp.payload.institutionCode === 'string'
+          ? origOp.payload.institutionCode.trim()
+          : ''
+      const extAcc =
+        typeof origOp.payload.externalAccountRef === 'string'
+          ? origOp.payload.externalAccountRef.trim()
+          : ''
+      const extTxRaw = origOp.payload.brokerOrderId ?? origOp.payload.externalTxId
+      const extTx = typeof extTxRaw === 'string' ? extTxRaw.trim() : ''
+      if (!inst || !extAcc || !extTx) return undefined
+      return this.engine.get<{ id: string; event_type: string; event_date: string }>(
+        `SELECT id, event_type, event_date FROM ledger_events
+         WHERE institution_code = ?
+           AND external_account_ref = ?
+           AND external_tx_id = ?
+           AND event_type != 'REVERSAL'
+         LIMIT 1`,
+        inst,
+        extAcc,
+        extTx
+      )
+    }
+
+    const applyEvaluatedTxStateToMaterializedRow = (
+      targetRow: { id: string; event_type: string; event_date: string },
+      txState: ProjectedTransactionState
+    ): void => {
+      const p = txState.payload
+      const currency = resolveCurrency(p.currency ?? txState.currency)
+      const nextDate = txState.businessDate || targetRow.event_date
+      const nextNote =
+        typeof p.note === 'string' ? p.note : typeof p.memo === 'string' ? p.memo : undefined
+
+      if (nextNote !== undefined) {
+        this.engine.run(
+          'UPDATE ledger_events SET event_date = ?, note = ? WHERE id = ?',
+          nextDate,
+          nextNote,
+          targetRow.id
+        )
+      } else {
+        this.engine.run(
+          'UPDATE ledger_events SET event_date = ? WHERE id = ?',
+          nextDate,
+          targetRow.id
+        )
+      }
+
+      const qtyBig = parseQtyScaled(p)
+      const absQtyScaled = toSafeNumber(qtyBig < 0n ? -qtyBig : qtyBig, 'sync.edit.qty')
+      const unitPriceScaled = toSafeNumber(parseUnitPriceScaled(p), 'sync.edit.unitPrice')
+      const rawGrossBig =
+        p.grossAmount !== undefined && p.grossAmount !== null
+          ? parseMinor(p, 'grossAmount', currency)
+          : parseMinor(p, 'amount', currency)
+      const computedGrossMinor =
+        rawGrossBig !== 0n
+          ? toSafeNumber(rawGrossBig < 0n ? -rawGrossBig : rawGrossBig, 'sync.edit.gross')
+          : absQtyScaled > 0 && unitPriceScaled > 0
+            ? calcGrossMinor(absQtyScaled, unitPriceScaled, currency)
+            : 0
+      const rawFeeBig = parseMinor(p, 'fee', currency)
+      const feeMinor = toSafeNumber(rawFeeBig < 0n ? -rawFeeBig : rawFeeBig, 'sync.edit.fee')
+      const rawTaxBig = parseMinor(p, 'tax', currency)
+      const taxMinor = toSafeNumber(rawTaxBig < 0n ? -rawTaxBig : rawTaxBig, 'sync.edit.tax')
+
+      const posRow = this.engine.get<{
+        id: string
+        tx_fx_rate_micros: number
+        quantity_delta_scaled: number
+      }>('SELECT id, tx_fx_rate_micros, quantity_delta_scaled FROM position_entries WHERE event_id = ? LIMIT 1', targetRow.id)
+      if (posRow) {
+        const fxRate = Number.isSafeInteger(posRow.tx_fx_rate_micros) && posRow.tx_fx_rate_micros > 0
+          ? posRow.tx_fx_rate_micros
+          : FX_SCALE
+        const signedQty =
+          txState.opType === 'SELL'
+            ? -absQtyScaled
+            : txState.opType === 'CALIBRATION' || txState.opType === 'CALIBRATE_SHARES'
+              ? toSafeNumber(qtyBig, 'sync.edit.calibQty')
+              : absQtyScaled
+        const baseAmountMinor =
+          currency === baseCurrency
+            ? computedGrossMinor
+            : convertMinorCurrency(computedGrossMinor, currency, baseCurrency, fxRate)
+        this.engine.run(
+          `UPDATE position_entries
+           SET quantity_delta_scaled = ?, unit_price_scaled = ?, gross_amount_minor = ?,
+               fee_minor = ?, tax_minor = ?, base_amount_minor = ?
+           WHERE id = ?`,
+          signedQty,
+          unitPriceScaled,
+          computedGrossMinor,
+          feeMinor,
+          taxMinor,
+          baseAmountMinor,
+          posRow.id
+        )
+      }
+
+      const cashRow = this.engine.get<{
+        id: string
+        tx_fx_rate_micros: number
+      }>('SELECT id, tx_fx_rate_micros FROM cash_entries WHERE event_id = ? LIMIT 1', targetRow.id)
+      if (cashRow) {
+        const fxRate = Number.isSafeInteger(cashRow.tx_fx_rate_micros) && cashRow.tx_fx_rate_micros > 0
+          ? cashRow.tx_fx_rate_micros
+          : FX_SCALE
+        let nextCashDelta = 0
+        if (txState.opType === 'BUY' || txState.opType === 'FUND_SUBSCRIBE_PENDING') {
+          nextCashDelta = -(computedGrossMinor + feeMinor + taxMinor)
+        } else if (txState.opType === 'SELL') {
+          nextCashDelta = computedGrossMinor - feeMinor - taxMinor
+        } else if (txState.opType === 'DEPOSIT' || txState.opType === 'DIVIDEND' || txState.opType === 'INTEREST') {
+          nextCashDelta = computedGrossMinor - feeMinor - taxMinor
+        } else if (txState.opType === 'WITHDRAW') {
+          nextCashDelta = -(computedGrossMinor + feeMinor + taxMinor)
+        } else if (txState.opType === 'FEE' || txState.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+          nextCashDelta = -(feeMinor + taxMinor > 0 ? feeMinor + taxMinor : computedGrossMinor)
+        }
+        if (nextCashDelta !== 0) {
+          const absCash = Math.abs(nextCashDelta)
+          const absBase =
+            currency === baseCurrency
+              ? absCash
+              : convertMinorCurrency(absCash, currency, baseCurrency, fxRate)
+          const signedBase = nextCashDelta < 0 ? -absBase : absBase
+          this.engine.run(
+            `UPDATE cash_entries
+             SET amount_delta_minor = ?, base_amount_minor = ?
+             WHERE id = ?`,
+            nextCashDelta,
+            signedBase,
+            cashRow.id
+          )
+        }
+      }
+    }
+
     for (const op of orderedEffective) {
       if (op.opType === 'EDIT_NON_ECONOMIC') {
-        const targetId = String(op.payload.targetEntityId ?? op.entityId)
-        const newNote =
-          typeof op.payload.note === 'string'
-            ? op.payload.note
-            : typeof op.payload.memo === 'string'
-              ? op.payload.memo
-              : null
-        if (newNote !== null) {
-          const res = this.engine.run('UPDATE ledger_events SET note = ? WHERE id = ?', newNote, targetId)
+        const rawTargetId = String(op.payload.targetEntityId ?? op.entityId)
+        const targetRow = resolveCanonicalLedgerEventRow(rawTargetId)
+        if (!targetRow) continue
+        const canonicalId = resolveCanonicalEventId(rawTargetId)
+        const txState =
+          evaluated.transactionsByEntity.get(canonicalId) ??
+          evaluated.transactionsByEntity.get(targetRow.id)
+        const effectiveNote =
+          typeof txState?.payload?.note === 'string'
+            ? txState.payload.note
+            : typeof txState?.payload?.memo === 'string'
+              ? txState.payload.memo
+              : typeof op.payload.note === 'string'
+                ? op.payload.note
+                : typeof op.payload.memo === 'string'
+                  ? op.payload.memo
+                  : null
+        if (effectiveNote !== null) {
+          const res = this.engine.run(
+            'UPDATE ledger_events SET note = ? WHERE id = ?',
+            effectiveNote,
+            targetRow.id
+          )
           if (Number(res.changes) > 0) materializedAny = true
+        }
+        continue
+      }
+
+      if (op.opType === 'EDIT_ECONOMIC') {
+        const rawTargetId = String(op.payload.targetEntityId ?? op.entityId)
+        const targetRow = resolveCanonicalLedgerEventRow(rawTargetId)
+        if (!targetRow) continue
+        const canonicalId = resolveCanonicalEventId(rawTargetId)
+        const txState =
+          evaluated.transactionsByEntity.get(canonicalId) ??
+          evaluated.transactionsByEntity.get(targetRow.id)
+        if (txState && !txState.reversed && !txState.quarantined) {
+          applyEvaluatedTxStateToMaterializedRow(targetRow, txState)
+          materializedAny = true
+          if (!earliestMaterializedDate || txState.businessDate < earliestMaterializedDate) {
+            earliestMaterializedDate = txState.businessDate
+          }
         }
         continue
       }
@@ -2786,63 +2991,7 @@ export class MergeEngine implements IMergeEngine {
             op.payload.targetEntityId ??
             op.entityId
         )
-        const resolveCanonicalEventId = (startId: string): string => {
-          let cur = startId
-          const visited = new Set<string>()
-          while (evaluated.duplicateEventIdToCanonical.has(cur) && !visited.has(cur)) {
-            visited.add(cur)
-            cur = evaluated.duplicateEventIdToCanonical.get(cur)!
-          }
-          return cur
-        }
-        const canonicalTargetId = resolveCanonicalEventId(rawTargetEventId)
-
-        // 1. Direct lookup, 2. Canonical duplicate-mapped lookup, 3. Surviving broker 3-tuple lookup
-        let targetRow =
-          this.engine.get<{ id: string; event_date: string }>(
-            'SELECT id, event_date FROM ledger_events WHERE id = ?',
-            rawTargetEventId
-          ) ??
-          (canonicalTargetId !== rawTargetEventId
-            ? this.engine.get<{ id: string; event_date: string }>(
-                'SELECT id, event_date FROM ledger_events WHERE id = ?',
-                canonicalTargetId
-              )
-            : undefined)
-
-        if (!targetRow) {
-          const origOp = allOps.find(
-            (candidate) =>
-              ECONOMIC_OP_TYPES.has(candidate.opType) &&
-              (candidate.entityId === rawTargetEventId || candidate.entityId === canonicalTargetId)
-          )
-          if (origOp) {
-            const inst =
-              typeof origOp.payload.institutionCode === 'string'
-                ? origOp.payload.institutionCode.trim()
-                : ''
-            const extAcc =
-              typeof origOp.payload.externalAccountRef === 'string'
-                ? origOp.payload.externalAccountRef.trim()
-                : ''
-            const extTxRaw = origOp.payload.brokerOrderId ?? origOp.payload.externalTxId
-            const extTx = typeof extTxRaw === 'string' ? extTxRaw.trim() : ''
-            if (inst && extAcc && extTx) {
-              targetRow = this.engine.get<{ id: string; event_date: string }>(
-                `SELECT id, event_date FROM ledger_events
-                 WHERE institution_code = ?
-                   AND external_account_ref = ?
-                   AND external_tx_id = ?
-                   AND event_type != 'REVERSAL'
-                 LIMIT 1`,
-                inst,
-                extAcc,
-                extTx
-              )
-            }
-          }
-        }
-
+        const targetRow = resolveCanonicalLedgerEventRow(rawTargetEventId)
         if (!targetRow) continue
         const alreadyRev = this.engine.get<{ id: string }>(
           `SELECT id FROM ledger_events WHERE event_type = 'REVERSAL' AND reverses_event_id = ? LIMIT 1`,
@@ -3287,6 +3436,45 @@ export class MergeEngine implements IMergeEngine {
       materializedAny = true
       if (!earliestMaterializedDate || op.businessDate < earliestMaterializedDate) {
         earliestMaterializedDate = op.businessDate
+      }
+    }
+
+    // Pass 4: Re-apply canonical effective EDIT_ECONOMIC / EDIT_NON_ECONOMIC state onto all
+    // materialized surviving rows so back-dated or out-of-order edits always converge 1:1 with evaluated state.
+    for (const op of orderedEffective) {
+      if (op.opType !== 'EDIT_ECONOMIC' && op.opType !== 'EDIT_NON_ECONOMIC') continue
+      const rawTargetId = String(op.payload.targetEntityId ?? op.entityId)
+      const targetRow = resolveCanonicalLedgerEventRow(rawTargetId)
+      if (!targetRow) continue
+      const canonicalId = resolveCanonicalEventId(rawTargetId)
+      const txState =
+        evaluated.transactionsByEntity.get(canonicalId) ??
+        evaluated.transactionsByEntity.get(targetRow.id)
+      if (op.opType === 'EDIT_ECONOMIC' && txState && !txState.reversed && !txState.quarantined) {
+        applyEvaluatedTxStateToMaterializedRow(targetRow, txState)
+        materializedAny = true
+        if (!earliestMaterializedDate || txState.businessDate < earliestMaterializedDate) {
+          earliestMaterializedDate = txState.businessDate
+        }
+      } else if (op.opType === 'EDIT_NON_ECONOMIC') {
+        const effectiveNote =
+          typeof txState?.payload?.note === 'string'
+            ? txState.payload.note
+            : typeof txState?.payload?.memo === 'string'
+              ? txState.payload.memo
+              : typeof op.payload.note === 'string'
+                ? op.payload.note
+                : typeof op.payload.memo === 'string'
+                  ? op.payload.memo
+                  : null
+        if (effectiveNote !== null) {
+          const res = this.engine.run(
+            'UPDATE ledger_events SET note = ? WHERE id = ?',
+            effectiveNote,
+            targetRow.id
+          )
+          if (Number(res.changes) > 0) materializedAny = true
+        }
       }
     }
 

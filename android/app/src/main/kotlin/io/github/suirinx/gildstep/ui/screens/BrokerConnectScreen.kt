@@ -1596,6 +1596,16 @@ fun BrokerConnectScreen(
                                     ) {
                                         Text(if (isZh) "同步已成交记录至账本" else "Auto-Book Verified Fill")
                                     }
+                                } else if (receipt.requiresReconciliation) {
+                                    Text(
+                                        text = if (isZh) {
+                                            "该成交缺少逐笔官方成交编号，已禁止自动与手动汇总记账；请通过券商流水导入核对实际分笔成交。"
+                                        } else {
+                                            "Execution lacks authoritative per-leg activity IDs; manual aggregate booking is blocked. Reconcile via broker statement import."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.statusWarn,
+                                    )
                                 } else {
                                     Text(
                                         text = if (isZh) {

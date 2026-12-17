@@ -1335,6 +1335,7 @@ class BrokerConnectViewModel(
                     institutionCode = institutionCode,
                     externalAccountRef = extRef,
                     brokerOrderId = exId,
+                    namespacedBrokerOrderIds = listOf(if (institutionCode == "schwab") "act:$exId" else "exec:$exId"),
                     brokerChannelKind = "live_fill",
                     externalIdAuthoritative = true,
                 )
@@ -1375,6 +1376,7 @@ class BrokerConnectViewModel(
                     institutionCode = institutionCode,
                     externalAccountRef = extRef,
                     brokerOrderId = execId,
+                    namespacedBrokerOrderIds = listOf(if (institutionCode == "schwab") "act:$execId" else "exec:$execId"),
                     brokerChannelKind = "live_fill",
                     externalIdAuthoritative = true,
                 ),
@@ -1398,6 +1400,76 @@ class BrokerConnectViewModel(
      * - Without a broker-verified `executionId`, marks as pending-reconcile (`brokerOrderId = null`)
      *   so multiple partial fills aren't collapsed and later broker sync reconciles cleanly!
      */
+    internal suspend fun recordManualFillToLedgerSync(
+        receipt: BrokerOrderReceipt,
+        manualQtyDecimal: String,
+        manualFillPriceDecimal: String,
+        fillDateIso: String = LocalDate.now().toString(),
+    ): Boolean = withContext(Dispatchers.IO) {
+        // P0 #9: Block aggregate manual fill booking whenever the order receipt requires statement
+        // reconciliation (e.g. Schwab multi-leg/missing activityId or synthetic aggregate ID) so manual
+        // booking + subsequent `/transactions` import can NEVER double-book shares!
+        val rawExecId = receipt.executionId?.trim().orEmpty()
+        if (receipt.requiresReconciliation ||
+            rawExecId.startsWith("schwab-agg:") ||
+            rawExecId.startsWith("ibkr-ord-")
+        ) {
+            throw BrokerApiException(
+                errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
+                message = "Aggregate execution requiring reconciliation cannot be booked manually; import broker transactions instead",
+            )
+        }
+        val qtyScaled = when (val r = MoneyMath.parseScaledQty(manualQtyDecimal)) {
+            is MoneyParseResult.Ok -> r.value
+            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual quantity")
+        }
+        val priceScaled = when (val r = MoneyMath.parseScaledPrice(manualFillPriceDecimal)) {
+            is MoneyParseResult.Ok -> r.value
+            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual fill price")
+        }
+        if (qtyScaled <= 0L || priceScaled <= 0L) {
+            throw BrokerApiException("INVALID_ORDER", "Manual quantity and fill price must be positive")
+        }
+        val extRef = receipt.accountId.trim().ifBlank { "manual" }
+        val instCode = if (receipt.provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
+        val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
+        val orderRef = receipt.orderId.trim().takeIf { it.isNotEmpty() }
+        val verifiedExecId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() }
+        val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
+            listOf(
+                LedgerRepository.BrokerBatchAccountSpec(
+                    institutionCode = instCode,
+                    externalAccountRef = extRef,
+                    preferredName = "",
+                    currency = "USD",
+                ) to RecordEconomicEventInput(
+                    accountId = "",
+                    eventType = receipt.side.name,
+                    businessDate = fillDateIso.takeIf { it.length == 10 } ?: LocalDate.now().toString(),
+                    currency = "USD",
+                    symbol = receipt.symbol,
+                    market = "US",
+                    assetName = UsStockNamePolicy.resolveCanonicalUsName(receipt.symbol, rawName = receipt.symbol),
+                    quantityScaled = qtyScaled,
+                    unitPriceScaled = priceScaled,
+                    grossAmountMinor = grossMinor,
+                    note = if (verifiedExecId != null) {
+                        "Manual fill entry (exec #$verifiedExecId)"
+                    } else {
+                        "[Pending Reconcile] Manual fill entry" + (orderRef?.let { " (ref #$it)" }.orEmpty())
+                    },
+                    source = "manual",
+                    institutionCode = instCode,
+                    externalAccountRef = extRef,
+                    brokerOrderId = verifiedExecId,
+                    brokerChannelKind = "manual_fill",
+                    externalIdAuthoritative = false,
+                ),
+            ),
+        )
+        commitRes.committed.isNotEmpty()
+    }
+
     fun recordManualFillToLedger(
         receipt: BrokerOrderReceipt,
         manualQtyDecimal: String,
@@ -1408,55 +1480,7 @@ class BrokerConnectViewModel(
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
             try {
-                val inserted = withContext(Dispatchers.IO) {
-                    val qtyScaled = when (val r = MoneyMath.parseScaledQty(manualQtyDecimal)) {
-                        is MoneyParseResult.Ok -> r.value
-                        is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual quantity")
-                    }
-                    val priceScaled = when (val r = MoneyMath.parseScaledPrice(manualFillPriceDecimal)) {
-                        is MoneyParseResult.Ok -> r.value
-                        is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual fill price")
-                    }
-                    if (qtyScaled <= 0L || priceScaled <= 0L) {
-                        throw BrokerApiException("INVALID_ORDER", "Manual quantity and fill price must be positive")
-                    }
-                    val extRef = receipt.accountId.trim().ifBlank { "manual" }
-                    val instCode = if (receipt.provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
-                    val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
-                    val orderRef = receipt.orderId.trim().takeIf { it.isNotEmpty() }
-                    val verifiedExecId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() }
-                    val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
-                        listOf(
-                            LedgerRepository.BrokerBatchAccountSpec(
-                                institutionCode = instCode,
-                                externalAccountRef = extRef,
-                                preferredName = "",
-                                currency = "USD",
-                            ) to RecordEconomicEventInput(
-                                accountId = "",
-                                eventType = receipt.side.name,
-                                businessDate = fillDateIso.takeIf { it.length == 10 } ?: LocalDate.now().toString(),
-                                currency = "USD",
-                                symbol = receipt.symbol,
-                                market = "US",
-                                assetName = UsStockNamePolicy.resolveCanonicalUsName(receipt.symbol, rawName = receipt.symbol),
-                                quantityScaled = qtyScaled,
-                                unitPriceScaled = priceScaled,
-                                grossAmountMinor = grossMinor,
-                                note = if (verifiedExecId != null) {
-                                    "Manual fill entry (exec #$verifiedExecId)"
-                                } else {
-                                    "[Pending Reconcile] Manual fill entry" + (orderRef?.let { " (ref #$it)" }.orEmpty())
-                                },
-                                source = "manual",
-                                institutionCode = instCode,
-                                externalAccountRef = extRef,
-                                brokerOrderId = verifiedExecId,
-                            ),
-                        ),
-                    )
-                    commitRes.committed.isNotEmpty()
-                }
+                val inserted = recordManualFillToLedgerSync(receipt, manualQtyDecimal, manualFillPriceDecimal, fillDateIso)
                 _uiState.update {
                     it.copy(
                         importedCount = if (inserted) 1 else 0,
@@ -1600,6 +1624,83 @@ class BrokerConnectViewModel(
      * - Honors [SchwabReadableScopes] toggles (disabled scopes make ZERO HTTP calls).
      * - Enriches `lastOrderReceipt` via `fetchOrderExecutionFill` when order is FILLED!
      */
+    internal fun enrichReceiptWithSchwabExecutionReport(
+        curReceipt: BrokerOrderReceipt,
+        report: io.github.suirinx.gildstep.broker.AndroidSchwabClient.SchwabOrderExecutionReport,
+    ): BrokerOrderReceipt {
+        if (report.legs.isEmpty() && !report.hasInvalidLeg) return curReceipt
+        var totalQty = java.math.BigDecimal.ZERO
+        var weightedNotional = java.math.BigDecimal.ZERO
+        for (l in report.legs) {
+            val q = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.filledQuantityDecimal)
+            val p = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.avgFillPriceDecimal)
+            if (q == null || q.signum() <= 0 || p == null || p.signum() <= 0) {
+                return curReceipt.copy(
+                    status = "RECONCILE_REQUIRED",
+                    executionId = "schwab-agg:${curReceipt.orderId}",
+                    verifiedExecutions = emptyList(),
+                    requiresReconciliation = true,
+                )
+            }
+            totalQty = totalQty.add(q)
+            weightedNotional = weightedNotional.add(q.multiply(p))
+        }
+        val avgPx = if (totalQty.signum() > 0) {
+            weightedNotional.divide(totalQty, 4, java.math.RoundingMode.HALF_EVEN)
+        } else {
+            java.math.BigDecimal.ZERO
+        }
+        val orderedQty = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(
+            report.orderedQuantityDecimal ?: curReceipt.quantityDecimal,
+        )
+        if (report.hasInvalidLeg || report.hasDuplicateOrMissingActivityId || !report.isFullyAuthoritative) {
+            return curReceipt.copy(
+                status = "RECONCILE_REQUIRED",
+                executionId = "schwab-agg:${curReceipt.orderId}",
+                filledQuantityDecimal = totalQty.takeIf { it.signum() > 0 }?.stripTrailingZeros()?.toPlainString(),
+                avgFillPriceDecimal = avgPx.takeIf { it.signum() > 0 }?.stripTrailingZeros()?.toPlainString(),
+                feeMinor = report.legs.sumOf { it.feeMinor },
+                fillDateIso = report.legs.lastOrNull()?.fillDateIso ?: curReceipt.fillDateIso,
+                verifiedExecutions = emptyList(),
+                requiresReconciliation = true,
+            )
+        }
+        if (orderedQty == null || totalQty.compareTo(orderedQty) < 0) {
+            return curReceipt.copy(
+                status = "PARTIALLY_FILLED",
+                executionId = null,
+                filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
+                avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
+                feeMinor = report.legs.sumOf { it.feeMinor },
+                fillDateIso = report.legs.last().fillDateIso,
+                verifiedExecutions = emptyList(),
+                requiresReconciliation = false,
+            )
+        }
+        if (totalQty.compareTo(orderedQty) > 0) {
+            return curReceipt.copy(
+                status = "RECONCILE_REQUIRED",
+                executionId = "schwab-agg:${curReceipt.orderId}",
+                filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
+                avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
+                feeMinor = report.legs.sumOf { it.feeMinor },
+                fillDateIso = report.legs.last().fillDateIso,
+                verifiedExecutions = emptyList(),
+                requiresReconciliation = true,
+            )
+        }
+        return curReceipt.copy(
+            status = "FILLED",
+            executionId = report.legs.singleOrNull()?.executionId ?: report.legs.first().executionId,
+            filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
+            avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
+            feeMinor = report.legs.sumOf { it.feeMinor },
+            fillDateIso = report.legs.last().fillDateIso,
+            verifiedExecutions = report.legs,
+            requiresReconciliation = false,
+        )
+    }
+
     private suspend fun performSchwabRefreshInternal(preserveStatusCode: Boolean) {
         val startedSession = connectionSessionVersion.get()
         if (container.lockManager.isLocked) return
@@ -1649,9 +1750,9 @@ class BrokerConnectViewModel(
                 }
             }
 
-            // P0 #8 + P1 #17: Enrich latest Schwab order receipt using constituent execution legs;
-            // if legs lack globally authoritative `activityId`s matching `/transactions`, mark
-            // `requiresReconciliation = true` to block direct auto-booking and prevent double-posting!
+            // P0 #8 + P1 #1: Enrich latest Schwab order receipt using full order execution report;
+            // require globally unique authoritative `activityId`s across ALL activities, ZERO invalid legs,
+            // and exact `BigDecimal` quantity completion against `orderedQuantity` before allowing `FILLED`!
             val curReceipt = _uiState.value.lastOrderReceipt
             val enrichedReceipt = if (scopes.orders &&
                 curReceipt != null &&
@@ -1660,34 +1761,11 @@ class BrokerConnectViewModel(
                 curReceipt.accountId.isNotBlank() &&
                 curReceipt.orderId.isNotBlank()
             ) {
-                val legs = runCatching {
-                    container.schwabClient.fetchOrderExecutionLegs(curReceipt.accountId, curReceipt.orderId, scopes)
-                }.getOrDefault(emptyList())
-                if (legs.isNotEmpty()) {
-                    var totalQty = java.math.BigDecimal.ZERO
-                    var weightedNotional = java.math.BigDecimal.ZERO
-                    for (l in legs) {
-                        val q = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.filledQuantityDecimal) ?: continue
-                        val p = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.avgFillPriceDecimal) ?: continue
-                        totalQty = totalQty.add(q)
-                        weightedNotional = weightedNotional.add(q.multiply(p))
-                    }
-                    val avgPx = if (totalQty.signum() > 0) {
-                        weightedNotional.divide(totalQty, 4, java.math.RoundingMode.HALF_EVEN)
-                    } else {
-                        java.math.BigDecimal.ZERO
-                    }
-                    val allAuthoritative = legs.all { it.authoritative }
-                    curReceipt.copy(
-                        status = "FILLED",
-                        executionId = if (allAuthoritative) legs.singleOrNull()?.executionId else "schwab-agg:${curReceipt.orderId}",
-                        filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
-                        avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
-                        feeMinor = legs.sumOf { it.feeMinor },
-                        fillDateIso = legs.last().fillDateIso,
-                        verifiedExecutions = if (allAuthoritative) legs else emptyList(),
-                        requiresReconciliation = !allAuthoritative,
-                    )
+                val report = runCatching {
+                    container.schwabClient.fetchOrderExecutionReport(curReceipt.accountId, curReceipt.orderId, scopes)
+                }.getOrNull()
+                if (report != null) {
+                    enrichReceiptWithSchwabExecutionReport(curReceipt, report)
                 } else {
                     curReceipt
                 }
@@ -2181,6 +2259,7 @@ class BrokerConnectViewModel(
                     externalAccountRef = extRef,
                     brokerOrderId = tx.externalId.trim().takeIf { it.isNotEmpty() },
                     secondaryBrokerOrderIds = tx.secondaryExternalIds,
+                    namespacedBrokerOrderIds = tx.namespacedExternalIds,
                     externalIdAuthoritative = tx.externalIdAuthoritative,
                 )
             }

@@ -2439,31 +2439,49 @@ export class BrokerLiveHubService {
       .filter((p) => targetProviders.has(p.provider))
       .map((p) => ({ ...p }))
 
+    const snapshotStartSession = this.connectionSessionVersion
+    const snapshotStartIbkrEndpoint = this.getNormalizedEndpoint('ibkr')
+    const snapshotStartSchwabFp = this.computeSchwabSessionFingerprint()
+
     const tasks: Array<Promise<void>> = []
 
     if (targetProviders.has('ibkr') && configSnap.ibkrGateway.enabled) {
       tasks.push(
         (async () => {
           const statusEntry = providerStatuses.find((p) => p.provider === 'ibkr')
+          const ibkrStartSession = this.connectionSessionVersion
+          const ibkrStartEndpoint = this.getNormalizedEndpoint('ibkr')
+          const isIbkrStale = (): boolean =>
+            this.connectionSessionVersion !== ibkrStartSession ||
+            this.getNormalizedEndpoint('ibkr') !== ibkrStartEndpoint ||
+            this.ibkrClient.getTransportSnapshot() !== ibkrStartEndpoint
           try {
             const ibkrScopes = this.getBrokerReadableScopes().ibkrGateway
             if (!ibkrScopes.accountsAndBalances && !ibkrScopes.positions && !ibkrScopes.orders) {
               warnings.push('IBKR Client Portal Gateway: disabled_by_user')
               return
             }
+            if (isIbkrStale()) return
             const acctIds = await this.ibkrClient.listAccounts()
+            if (isIbkrStale()) return
             const resolvedIds =
               acctIds.length > 0
                 ? acctIds
                 : configSnap.ibkrGateway.defaultAccountId
                   ? [configSnap.ibkrGateway.defaultAccountId]
                   : []
+            const localAccounts: BrokerLiveAccountSummary[] = []
+            const localPositions: BrokerLivePosition[] = []
+            const localOptionPositions: BrokerLiveOptionPosition[] = []
+            const localOrders: BrokerLiveWorkingOrder[] = []
             for (const acctId of resolvedIds) {
+              if (isIbkrStale()) return
               const summary = ibkrScopes.accountsAndBalances
                 ? await this.ibkrClient.getAccountSummary(acctId)
                 : null
+              if (isIbkrStale()) return
               if (summary) {
-                accounts.push({
+                localAccounts.push({
                   ...summary,
                   tradable: true,
                   reasonCode: null
@@ -2474,17 +2492,26 @@ export class BrokerLiveHubService {
                   baseCurrency,
                   fxRatesToBase: fxRates
                 })
-                positions.push(...posRes.positions)
-                optionPositions.push(...posRes.optionPositions)
+                if (isIbkrStale()) return
+                localPositions.push(...posRes.positions)
+                localOptionPositions.push(...posRes.optionPositions)
               }
             }
-            this.verifiedTradableAccountsByProvider.set('ibkr', new Set(resolvedIds))
+            if (isIbkrStale()) return
             if (ibkrScopes.orders) {
               const orders = await this.ibkrClient.getLiveOrders(resolvedIds[0])
-              workingOrders.push(...orders)
+              if (isIbkrStale()) return
+              localOrders.push(...orders)
             } else {
               warnings.push('IBKR orders scope disabled_by_user')
             }
+            // Final atomic session/endpoint check BEFORE publishing ANY cache or snapshot state!
+            if (isIbkrStale()) return
+            this.verifiedTradableAccountsByProvider.set('ibkr', new Set(resolvedIds))
+            accounts.push(...localAccounts)
+            positions.push(...localPositions)
+            optionPositions.push(...localOptionPositions)
+            workingOrders.push(...localOrders)
             if (statusEntry) {
               statusEntry.connected = true
               statusEntry.liveTradingCapable = true
@@ -2493,6 +2520,7 @@ export class BrokerLiveHubService {
               statusEntry.lastError = null
             }
           } catch (err) {
+            if (isIbkrStale()) return
             const msg = err instanceof Error ? err.message : String(err)
             warnings.push(`IBKR Client Portal Gateway: ${msg}`)
             if (statusEntry) {
@@ -2508,39 +2536,41 @@ export class BrokerLiveHubService {
       tasks.push(
         (async () => {
           const statusEntry = providerStatuses.find((p) => p.provider === 'schwab')
+          const schwabStartSession = this.connectionSessionVersion
+          const schwabStartEndpoint = this.getNormalizedEndpoint('schwab')
+          const schwabStartFp = this.computeSchwabSessionFingerprint()
+          const isSchwabStale = (): boolean =>
+            this.connectionSessionVersion !== schwabStartSession ||
+            this.getNormalizedEndpoint('schwab') !== schwabStartEndpoint ||
+            this.computeSchwabSessionFingerprint() !== schwabStartFp
           try {
             const schwabScopes = this.getBrokerReadableScopes().schwab
             if (!schwabScopes.accountsAndBalances && !schwabScopes.positions && !schwabScopes.orders) {
               warnings.push('Charles Schwab API: disabled_by_user')
             } else {
+              if (isSchwabStale()) return
               const res = await this.schwabClient.getAccountsAndPositions({
                 baseCurrency,
                 fxRatesToBase: fxRates,
                 includePositions: schwabScopes.positions
               })
-              if (schwabScopes.accountsAndBalances) {
-                accounts.push(...res.accounts)
-              }
-              if (schwabScopes.positions) {
-                positions.push(...res.positions)
-                optionPositions.push(...res.optionPositions)
-              }
-              this.verifiedTradableAccountsByProvider.set(
-                'schwab',
-                new Set(res.resolvedAccountHashes)
-              )
+              if (isSchwabStale()) return
+              const localOrders: BrokerLiveWorkingOrder[] = []
               if (schwabScopes.orders) {
                 // Fetch working orders strictly per verified account hash across ALL Schwab accounts (NEVER global fallback)
                 for (const acctHash of res.resolvedAccountHashes) {
+                  if (isSchwabStale()) return
                   try {
                     const orders = await this.schwabClient.getLiveOrders(acctHash)
+                    if (isSchwabStale()) return
                     for (const ord of orders) {
-                      workingOrders.push({
+                      localOrders.push({
                         ...ord,
                         accountId: acctHash
                       })
                     }
                   } catch (orderErr) {
+                    if (isSchwabStale()) return
                     warnings.push(
                       `Schwab orders fetch warning: ${orderErr instanceof Error ? orderErr.message : String(orderErr)}`
                     )
@@ -2549,6 +2579,20 @@ export class BrokerLiveHubService {
               } else {
                 warnings.push('Schwab orders scope disabled_by_user')
               }
+              // Final atomic session/fingerprint check BEFORE publishing verified Schwab hashes or snapshot data!
+              if (isSchwabStale()) return
+              this.verifiedTradableAccountsByProvider.set(
+                'schwab',
+                new Set(res.resolvedAccountHashes)
+              )
+              if (schwabScopes.accountsAndBalances) {
+                accounts.push(...res.accounts)
+              }
+              if (schwabScopes.positions) {
+                positions.push(...res.positions)
+                optionPositions.push(...res.optionPositions)
+              }
+              workingOrders.push(...localOrders)
               if (statusEntry) {
                 statusEntry.connected = true
                 statusEntry.liveTradingCapable = res.resolvedAccountHashes.length > 0
@@ -2558,6 +2602,7 @@ export class BrokerLiveHubService {
               }
             }
           } catch (err) {
+            if (isSchwabStale()) return
             const msg = err instanceof Error ? err.message : String(err)
             warnings.push(`Charles Schwab API: ${msg}`)
             if (statusEntry) {
@@ -2612,7 +2657,13 @@ export class BrokerLiveHubService {
       warnings
     }
 
-    this.lastCachedRealSnapshot = snapshot
+    const snapshotIsStale =
+      this.connectionSessionVersion !== snapshotStartSession ||
+      this.getNormalizedEndpoint('ibkr') !== snapshotStartIbkrEndpoint ||
+      this.computeSchwabSessionFingerprint() !== snapshotStartSchwabFp
+    if (!snapshotIsStale) {
+      this.lastCachedRealSnapshot = snapshot
+    }
     this.appendAudit({
       eventType: 'snapshot_fetched',
       source: 'system',
@@ -3208,7 +3259,8 @@ export class BrokerLiveHubService {
   public async previewBrokerOrderWhatIf(
     rawIntent: BrokerOrderIntentInput,
     source: BrokerTradeSource = 'ui',
-    preVerifiedOriginalOrder?: BrokerOriginalOrderSnapshot | null
+    preVerifiedOriginalOrder?: BrokerOriginalOrderSnapshot | null,
+    expectedSession?: { sessionVersion: number; normalizedEndpoint: string }
   ): Promise<BrokerOrderWhatIfPreview> {
     this.ensureSessionIntegrity()
     let intent: BrokerOrderIntentInput
@@ -3236,8 +3288,19 @@ export class BrokerLiveHubService {
     }
 
     const mode = this.getActiveMode()
-    const previewSessionVersion = this.connectionSessionVersion
-    const previewEndpoint = this.getNormalizedEndpoint(intent.provider)
+    const previewSessionVersion = expectedSession?.sessionVersion ?? this.connectionSessionVersion
+    const previewEndpoint = expectedSession?.normalizedEndpoint ?? this.getNormalizedEndpoint(intent.provider)
+    if (
+      mode === 'real' &&
+      (this.connectionSessionVersion !== previewSessionVersion ||
+        this.getNormalizedEndpoint(intent.provider) !== previewEndpoint ||
+        (intent.provider === 'ibkr' && this.ibkrClient.getTransportSnapshot() !== previewEndpoint))
+    ) {
+      throw new BrokerLiveError(
+        'BROKER_SESSION_CHANGED',
+        'Broker session or endpoint changed before What-If preview could run'
+      )
+    }
     if (mode === 'real') {
       this.assertTradeVerificationScopesEnabled(intent)
       await this.assertVerifiedTradableAccount(intent.provider, intent.accountId, {
@@ -3628,6 +3691,17 @@ export class BrokerLiveHubService {
     let originalOrder: BrokerOriginalOrderSnapshot | null = null
     if (intent.action === 'CANCEL' || intent.action === 'REPLACE') {
       originalOrder = await this.verifyWorkingOrderForMutation(intent, mode)
+      if (
+        mode === 'real' &&
+        (this.connectionSessionVersion !== sessionVersion ||
+          this.getNormalizedEndpoint(intent.provider) !== normalizedEndpoint ||
+          (intent.provider === 'ibkr' && this.ibkrClient.getTransportSnapshot() !== normalizedEndpoint))
+      ) {
+        throw new BrokerLiveError(
+          'BROKER_SESSION_CHANGED',
+          'Broker session or endpoint changed while verifying active working order'
+        )
+      }
       if (intent.action === 'REPLACE') {
         intent = {
           ...intent,
@@ -3649,7 +3723,10 @@ export class BrokerLiveHubService {
       }
     }
 
-    const preview = await this.previewBrokerOrderWhatIf(intent, source, originalOrder)
+    const preview = await this.previewBrokerOrderWhatIf(intent, source, originalOrder, {
+      sessionVersion,
+      normalizedEndpoint
+    })
 
     // Hard broker preview rejections MUST refuse to create an approvable ticket!
     if (preview.rejects && preview.rejects.length > 0) {

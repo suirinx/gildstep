@@ -88,6 +88,7 @@ data class RecordEconomicEventInput(
     val externalAccountRef: String? = null,
     val brokerOrderId: String? = null,
     val secondaryBrokerOrderIds: List<String> = emptyList(),
+    val namespacedBrokerOrderIds: List<String> = emptyList(),
     val brokerChannelKind: String = "statement", // "statement" | "live_fill" | "manual_fill"
     val externalIdAuthoritative: Boolean = true,
     val note: String? = null,
@@ -268,12 +269,14 @@ class LedgerRepository(
 
         val committed = mutableListOf<CommittedOperationReceipt>()
         val insertedEventIdsThisBatch = hashSetOf<String>()
+        val matchedOverlapEventIdsThisBatch = hashSetOf<String>()
         var skippedActive = 0
         var skippedReversed = 0
         var skippedOverlapReconcile = 0
         val resolvedAccountsInTx = hashMapOf<String, String>()
         db.beginTransaction()
         try {
+            ensureBrokerIdAliasesTableInTx(db)
             val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
             val keyManager = resolveKeyManager(ledgerId)
             val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
@@ -287,27 +290,41 @@ class LedgerRepository(
                 val inst = rawInput.institutionCode?.trim().orEmpty()
                 val extAcct = rawInput.externalAccountRef?.trim().orEmpty()
                 val orderId = rawInput.brokerOrderId?.trim().orEmpty()
-                val candidateIds = buildList {
-                    if (orderId.isNotEmpty()) add(orderId)
-                    for (alias in rawInput.secondaryBrokerOrderIds) {
-                        val cleanAlias = alias.trim()
-                        if (cleanAlias.isNotEmpty() && cleanAlias !in this) add(cleanAlias)
-                    }
+                val primaryIsAuthoritative = rawInput.externalIdAuthoritative &&
+                    orderId.isNotEmpty() &&
+                    !isSyntheticOrNonAuthoritativeBrokerId(orderId) &&
+                    rawInput.source != "manual" &&
+                    rawInput.brokerChannelKind != "manual_fill"
+
+                val authoritativeAliasKeys = if (primaryIsAuthoritative) {
+                    collectAuthoritativeAliasKeys(rawInput, orderId)
+                } else {
+                    emptyList()
                 }
-                if (inst.isNotEmpty() && candidateIds.isNotEmpty()) {
-                    var matchedStatus: String? = null
-                    for (cid in candidateIds) {
-                        val existingStatus = db.rawQuery(
-                            "SELECT materialized_status FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
-                            arrayOf(inst, extAcct, cid),
-                        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
-                        if (existingStatus != null) {
-                            matchedStatus = existingStatus
-                            break
-                        }
-                    }
-                    if (matchedStatus != null) {
-                        if (matchedStatus.equals("reversed", ignoreCase = true)) {
+
+                // P0 #5 & P0 #6: ONLY authoritative broker-issued IDs enter exact/alias deduplication!
+                // Non-authoritative / synthetic row-ordinal IDs are EXCLUDED from exact lookup and routed
+                // exclusively through signed economic-overlap reconciliation!
+                if (inst.isNotEmpty() && primaryIsAuthoritative && authoritativeAliasKeys.isNotEmpty()) {
+                    val matched = findExistingAuthoritativeEventInTx(
+                        db = db,
+                        institutionCode = inst,
+                        externalAccountRef = extAcct,
+                        primaryOrderId = orderId,
+                        aliasKeys = authoritativeAliasKeys,
+                        input = rawInput,
+                    )
+                    if (matched != null) {
+                        // P0 #5: Persist ANY newly observed authoritative aliases onto the matched event atomically
+                        // even when skipping the duplicate (ensures TRD-1 -> EX-1+TRD-1 -> EX-1 and reverse survive restarts)!
+                        persistBrokerAliasesInTx(
+                            db = db,
+                            institutionCode = inst,
+                            externalAccountRef = extAcct,
+                            aliasKeys = authoritativeAliasKeys,
+                            eventId = matched.first,
+                        )
+                        if (matched.second.equals("reversed", ignoreCase = true)) {
                             skippedReversed += 1
                         } else {
                             skippedActive += 1
@@ -331,25 +348,48 @@ class LedgerRepository(
                     rawInput.accountId
                 }
 
-                // P1 #3: Detect active cross-channel economic-fingerprint overlap from the SAME broker
-                // (e.g. auto-booked live execution `orderId-legId` or `execution_id` vs later statement
-                // import `activityId` / `tradeID`) — skip/route to reconciliation instead of double-posting!
-                if (inst.isNotEmpty() && orderId.isNotEmpty() && hasActiveCrossChannelBrokerOverlapInTx(
+                // P0 #6, P0 #7, P0 #8: Detect active cross-channel / synthetic economic-fingerprint overlap
+                // from the SAME broker (comparing signed cash effect incl. fee/tax for zero-gross rows).
+                if (inst.isNotEmpty() && hasActiveCrossChannelBrokerOverlapInTx(
                         db = db,
                         institutionCode = inst,
                         externalAccountRef = extAcct,
                         accountId = finalAccountId,
                         input = rawInput,
                         insertedEventIdsThisBatch = insertedEventIdsThisBatch,
+                        matchedOverlapEventIdsThisBatch = matchedOverlapEventIdsThisBatch,
                     )
                 ) {
                     skippedOverlapReconcile += 1
                     continue
                 }
 
+                // P0 #6 & P0 #5:
+                // - Persist `broker_order_id = NULL` for non-authoritative / synthetic rows so row-ordinal
+                //   identifiers NEVER pollute authoritative exact-ID lookups!
+                // - For authoritative rows, if bare `orderId` is already occupied in `ledger_events` by a
+                //   distinct-namespace event (e.g. `tx:9991` vs `trade:9991`), store the namespaced primary
+                //   key (`trade:9991`) in `broker_order_id` so SQLite's UNIQUE constraint never collides!
+                val persistedBrokerOrderId: String? = if (!primaryIsAuthoritative) {
+                    null
+                } else {
+                    val bareOccupied = inst.isNotEmpty() && db.rawQuery(
+                        "SELECT 1 FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
+                        arrayOf(inst, extAcct, orderId),
+                    ).use { it.moveToFirst() }
+                    if (bareOccupied) {
+                        authoritativeAliasKeys.firstOrNull()?.takeIf { it != orderId } ?: orderId
+                    } else {
+                        orderId
+                    }
+                }
+                val effectiveInput = rawInput.copy(
+                    accountId = finalAccountId,
+                    brokerOrderId = persistedBrokerOrderId,
+                )
                 val receipt = writeOperationInTx(
                     db = db,
-                    input = rawInput.copy(accountId = finalAccountId),
+                    input = effectiveInput,
                     ledgerId = ledgerId,
                     identity = identity,
                     keyManager = keyManager,
@@ -357,6 +397,15 @@ class LedgerRepository(
                     keyEpoch = keyEpoch,
                     now = now,
                 )
+                if (inst.isNotEmpty() && primaryIsAuthoritative && authoritativeAliasKeys.isNotEmpty()) {
+                    persistBrokerAliasesInTx(
+                        db = db,
+                        institutionCode = inst,
+                        externalAccountRef = extAcct,
+                        aliasKeys = authoritativeAliasKeys,
+                        eventId = receipt.eventId,
+                    )
+                }
                 insertedEventIdsThisBatch += receipt.eventId
                 committed += receipt
             }
@@ -375,6 +424,241 @@ class LedgerRepository(
         )
     }
 
+    private fun ensureBrokerIdAliasesTableInTx(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS broker_id_aliases (
+                institution_code TEXT NOT NULL,
+                external_account_ref TEXT NOT NULL,
+                alias_key TEXT NOT NULL,
+                event_id TEXT NOT NULL,
+                PRIMARY KEY (institution_code, external_account_ref, alias_key)
+            )
+            """.trimIndent(),
+        )
+    }
+
+    private fun collectAuthoritativeAliasKeys(
+        input: RecordEconomicEventInput,
+        primaryOrderId: String,
+    ): List<String> {
+        val out = linkedSetOf<String>()
+        if (input.namespacedBrokerOrderIds.isNotEmpty()) {
+            for (raw in input.namespacedBrokerOrderIds) {
+                val clean = raw.trim()
+                val valuePart = clean.substringAfter(':', clean)
+                if (clean.isNotEmpty() && valuePart.isNotEmpty() && !isSyntheticOrNonAuthoritativeBrokerId(valuePart)) {
+                    out += clean
+                }
+            }
+        } else {
+            val rawCandidates = buildList {
+                if (primaryOrderId.isNotEmpty()) add(primaryOrderId)
+                for (sec in input.secondaryBrokerOrderIds) {
+                    val s = sec.trim()
+                    if (s.isNotEmpty() && !isSyntheticOrNonAuthoritativeBrokerId(s)) add(s)
+                }
+            }
+            for (cid in rawCandidates) {
+                val hasKnownNs = KNOWN_ALIAS_NAMESPACES.any { cid.startsWith(it) }
+                out += if (hasKnownNs) cid else "id:$cid"
+            }
+        }
+        return out.toList()
+    }
+
+    private fun persistBrokerAliasesInTx(
+        db: SQLiteDatabase,
+        institutionCode: String,
+        externalAccountRef: String,
+        aliasKeys: List<String>,
+        eventId: String,
+    ) {
+        for (key in aliasKeys) {
+            val cv = ContentValues().apply {
+                put("institution_code", institutionCode)
+                put("external_account_ref", externalAccountRef)
+                put("alias_key", key)
+                put("event_id", eventId)
+            }
+            db.insertWithOnConflict("broker_id_aliases", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
+    private fun findExistingAuthoritativeEventInTx(
+        db: SQLiteDatabase,
+        institutionCode: String,
+        externalAccountRef: String,
+        primaryOrderId: String,
+        aliasKeys: List<String>,
+        input: RecordEconomicEventInput,
+    ): Pair<String, String>? {
+        val primaryKey = aliasKeys.firstOrNull()
+        // 1. Namespaced `broker_id_aliases` lookup (never collides `tx:` with `trade:`!)
+        for (key in aliasKeys) {
+            val hit = db.rawQuery(
+                """
+                SELECT le.id, le.materialized_status, le.broker_order_id
+                FROM broker_id_aliases bia
+                INNER JOIN ledger_events le ON le.id = bia.event_id
+                WHERE bia.institution_code = ?
+                  AND bia.external_account_ref = ?
+                  AND bia.alias_key = ?
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(institutionCode, externalAccountRef, key),
+            ).use { c ->
+                if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getString(2)) else null
+            }
+            if (hit != null) {
+                val isExactPrimaryMatch = key == primaryKey && hit.third == primaryOrderId
+                if (isExactPrimaryMatch || isEconomicallyCompatibleEventInTx(db, hit.first, input)) {
+                    return hit.first to hit.second
+                }
+            }
+        }
+
+        // 2. Fallback lookup on `ledger_events.broker_order_id` for rows written before `broker_id_aliases`
+        //    (or across live-fill vs statement when namespaces match or aren't contradicted).
+        val incomingNamespaceByRaw = linkedMapOf<String, String>()
+        for (k in aliasKeys) {
+            val idx = k.indexOf(':')
+            if (idx > 0) {
+                val ns = k.substring(0, idx)
+                val raw = k.substring(idx + 1)
+                if (ns != "id" && raw.isNotEmpty()) incomingNamespaceByRaw[raw] = ns
+            }
+        }
+        val rawCandidateIds = buildList {
+            if (primaryOrderId.isNotEmpty()) add(primaryOrderId)
+            for (sec in input.secondaryBrokerOrderIds) {
+                val s = sec.trim()
+                if (s.isNotEmpty() && !isSyntheticOrNonAuthoritativeBrokerId(s) && s !in this) add(s)
+            }
+        }
+        for (cid in rawCandidateIds) {
+            val hit = db.rawQuery(
+                """
+                SELECT id, materialized_status, broker_order_id
+                FROM ledger_events
+                WHERE institution_code = ?
+                  AND COALESCE(external_account_ref, '') = ?
+                  AND broker_order_id = ?
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(institutionCode, externalAccountRef, cid),
+            ).use { c ->
+                if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getString(2)) else null
+            } ?: continue
+
+            // Guard against cross-namespace collision (e.g., incoming `trade:123` vs existing `tx:123`!)
+            val incomingNs = incomingNamespaceByRaw[cid]
+            if (incomingNs != null && hasConflictingNamespaceForRawIdInTx(db, institutionCode, externalAccountRef, hit.first, cid, incomingNs)) {
+                continue
+            }
+            val isExactPrimaryMatch = cid == primaryOrderId
+            if (isExactPrimaryMatch || isEconomicallyCompatibleEventInTx(db, hit.first, input)) {
+                return hit.first to hit.second
+            }
+        }
+        return null
+    }
+
+    private fun hasConflictingNamespaceForRawIdInTx(
+        db: SQLiteDatabase,
+        institutionCode: String,
+        externalAccountRef: String,
+        eventId: String,
+        rawId: String,
+        incomingNamespace: String,
+    ): Boolean {
+        val existingAliases = db.rawQuery(
+            """
+            SELECT alias_key FROM broker_id_aliases
+            WHERE institution_code = ? AND external_account_ref = ? AND event_id = ?
+            """.trimIndent(),
+            arrayOf(institutionCode, externalAccountRef, eventId),
+        ).use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0)) }
+        }
+        val matchingValueNamespaces = existingAliases.mapNotNull { key ->
+            val idx = key.indexOf(':')
+            if (idx > 0 && key.substring(idx + 1) == rawId) key.substring(0, idx) else null
+        }.filter { it != "id" }
+        if (matchingValueNamespaces.isEmpty()) return false
+        return incomingNamespace !in matchingValueNamespaces
+    }
+
+    private fun isEconomicallyCompatibleEventInTx(
+        db: SQLiteDatabase,
+        existingEventId: String,
+        input: RecordEconomicEventInput,
+    ): Boolean {
+        val evType = mapToLedgerEventType(input.eventType.trim().uppercase())
+        val existingType = db.rawQuery(
+            "SELECT event_type FROM ledger_events WHERE id = ? LIMIT 1",
+            arrayOf(existingEventId),
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null } ?: return false
+        if (!existingType.equals(evType, ignoreCase = true)) return false
+
+        val currency = input.currency.trim().uppercase()
+        val cleanSym = input.symbol?.trim()?.uppercase().orEmpty()
+        val absQty = kotlin.math.abs(input.quantityScaled)
+        val absGross = kotlin.math.abs(input.grossAmountMinor)
+        if (cleanSym.isNotEmpty() && absQty > 0L) {
+            val mkt = input.market?.takeIf { it.isNotBlank() } ?: inferMarketFromSymbol(cleanSym)
+            val resolvedStdSym = InstrumentIdentityResolver.resolve(
+                symbol = cleanSym,
+                market = mkt,
+                assetType = input.assetType,
+                currencyOverride = input.currency,
+            ).standardSymbol.uppercase()
+            return db.rawQuery(
+                """
+                SELECT 1
+                FROM position_entries pe
+                INNER JOIN instruments i ON i.id = pe.instrument_id
+                WHERE pe.event_id = ?
+                  AND (UPPER(i.standard_symbol) = ? OR UPPER(i.standard_symbol) = ? OR UPPER(i.display_symbol) = ?)
+                  AND ABS(pe.quantity_delta_scaled) = CAST(? AS INTEGER)
+                  AND ABS(pe.gross_amount_minor) = CAST(? AS INTEGER)
+                  AND pe.currency = ?
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(
+                    existingEventId,
+                    cleanSym,
+                    resolvedStdSym,
+                    cleanSym,
+                    absQty.toString(),
+                    absGross.toString(),
+                    currency,
+                ),
+            ).use { it.moveToFirst() }
+        }
+        val expectedSignedCash = computeCashDeltaAndRole(
+            opType = input.eventType.trim().uppercase(),
+            grossMinor = input.grossAmountMinor,
+            feeMinor = input.feeMinor,
+            taxMinor = input.taxMinor,
+            settleCash = input.settleCashAutomatically,
+        )?.first
+        if (expectedSignedCash != null && expectedSignedCash != 0L) {
+            return db.rawQuery(
+                """
+                SELECT 1
+                FROM cash_entries ce
+                WHERE ce.event_id = ?
+                  AND ce.amount_delta_minor = CAST(? AS INTEGER)
+                  AND ce.currency = ?
+                LIMIT 1
+                """.trimIndent(),
+                arrayOf(existingEventId, expectedSignedCash.toString(), currency),
+            ).use { it.moveToFirst() }
+        }
+        return true
+    }
+
     private fun isSyntheticOrNonAuthoritativeBrokerId(rawId: String?): Boolean {
         val clean = rawId?.trim()?.lowercase().orEmpty()
         if (clean.isEmpty()) return true
@@ -388,8 +672,9 @@ class LedgerRepository(
         accountId: String,
         input: RecordEconomicEventInput,
         insertedEventIdsThisBatch: Set<String>,
+        matchedOverlapEventIdsThisBatch: MutableSet<String>,
     ): Boolean {
-        // P0 #2 & P0 #5 & P0 #7:
+        // P0 #2, P0 #6, P0 #7, P0 #8:
         // - When BOTH existing row AND incoming row carry authoritative broker-issued IDs (`E1` vs `E2`, `DEP-1` vs `DEP-2`),
         //   they are TWO DISTINCT VERIFIED EXECUTIONS / TRANSACTIONS -> NEVER suppress on economic similarity!
         // - Only trigger economic-overlap reconciliation when AT LEAST ONE side is non-authoritative / synthetic / manual!
@@ -404,12 +689,13 @@ class LedgerRepository(
             existingBrokerId: String?,
             existingNote: String?,
         ): Boolean {
-            if (eventId in insertedEventIdsThisBatch) return false
+            if (eventId in insertedEventIdsThisBatch || eventId in matchedOverlapEventIdsThisBatch) return false
             val existingIsAuthoritative = existingSource != "manual" &&
                 !isSyntheticOrNonAuthoritativeBrokerId(existingBrokerId) &&
                 !existingNote.orEmpty().startsWith("[Pending Reconcile]")
             // BOTH sides carry distinct authoritative broker IDs -> preserve BOTH distinct executions!
             if (incomingIsAuthoritative && existingIsAuthoritative) return false
+            matchedOverlapEventIdsThisBatch += eventId
             return true
         }
 
@@ -469,7 +755,16 @@ class LedgerRepository(
                 false
             }
         }
-        if (absGross > 0L) {
+        // P0 #7: Compare the ACTUAL signed cash delta (including `feeMinor` & `taxMinor` for zero-gross FEE /
+        // DIVIDEND_TAX_ADJUSTMENT rows!) so shifted unnumbered fee/withholding rows deduplicate cleanly!
+        val expectedSignedCashDelta = computeCashDeltaAndRole(
+            opType = input.eventType.trim().uppercase(),
+            grossMinor = input.grossAmountMinor,
+            feeMinor = input.feeMinor,
+            taxMinor = input.taxMinor,
+            settleCash = input.settleCashAutomatically,
+        )?.first
+        if (expectedSignedCashDelta != null && expectedSignedCashDelta != 0L) {
             return db.rawQuery(
                 """
                 SELECT le.id, le.source, le.broker_order_id, le.note
@@ -481,7 +776,7 @@ class LedgerRepository(
                   AND le.event_type = ?
                   AND le.business_date = ?
                   AND ce.account_id = ?
-                  AND ABS(ce.amount_delta_minor) = CAST(? AS INTEGER)
+                  AND ce.amount_delta_minor = CAST(? AS INTEGER)
                   AND ce.currency = ?
                 """.trimIndent(),
                 arrayOf(
@@ -490,7 +785,7 @@ class LedgerRepository(
                     evType,
                     input.businessDate,
                     accountId,
-                    absGross.toString(),
+                    expectedSignedCashDelta.toString(),
                     currency,
                 ),
             ).use { c ->
@@ -3707,11 +4002,13 @@ class LedgerRepository(
     }
 
     companion object {
+        private val KNOWN_ALIAS_NAMESPACES = listOf("exec:", "trade:", "tx:", "act:", "id:")
         private val SYNTHETIC_BROKER_ID_PREFIXES = listOf(
             "synthetic:",
             "manual-fill:",
             "schwab-agg:",
             "schwab-api-",
+            "schwab-tx-",
             "flex-cash-row-",
             "ibkr-cash-",
             "ibkr-trade-",

@@ -1425,22 +1425,28 @@ export class IbkrClientPortalClient {
       return null
     }
 
-    const findMatchingContractDetail = (
+    const firstNonBlankUpper = (...values: unknown[]): string => {
+      for (const raw of values) {
+        if (typeof raw === 'string') {
+          const trimmed = raw.trim().toUpperCase()
+          if (trimmed.length > 0) return trimmed
+        }
+      }
+      return ''
+    }
+
+    const findMatchingContractDetailByConid = (
       payload: unknown,
-      expectedConid: string,
-      expectedSymbol: string
+      expectedConid: string
     ): Record<string, unknown> | null => {
       const candidates = Array.isArray(payload) ? payload : payload ? [payload] : []
       for (const rawEntry of candidates) {
         const rec = asRecord(rawEntry)
         if (!rec) continue
         const recConid = String(rec.conid ?? rec.con_id ?? '').trim()
-        // NEVER blindly accept [0] if conid is missing or belongs to another contract!
+        // Match strictly by conid FIRST so conflicting symbol/secType/exchange/currency on the
+        // same conid are IMMEDIATELY caught and rejected (never treated as missing!)
         if (!recConid || recConid !== expectedConid) continue
-        const recSymbol = String(rec.symbol ?? rec.ticker ?? rec.local_symbol ?? '')
-          .trim()
-          .toUpperCase()
-        if (recSymbol && recSymbol !== expectedSymbol) continue
         return rec
       }
       return null
@@ -1502,11 +1508,26 @@ export class IbkrClientPortalClient {
       let detailRejectedByConflict = false
 
       const applyDetailRecord = (infoRec: Record<string, unknown>, isSecondary: boolean): void => {
-        const infoSecType = String(
-          infoRec.instrument_type ?? infoRec.secType ?? infoRec.asset_class ?? infoRec.assetClass ?? ''
+        // Validate supplied symbol on matching conid FIRST (immediately reject symbol conflicts!)
+        const infoSymbol = firstNonBlankUpper(
+          infoRec.symbol,
+          infoRec.ticker,
+          infoRec.local_symbol,
+          infoRec.localSymbol
         )
-          .trim()
-          .toUpperCase()
+        if (infoSymbol && infoSymbol !== clean) {
+          detailRejectedByConflict = true
+          return
+        }
+
+        // Skip leading blank strings so `assetClass: ""` NEVER hides `secType: "OPT"`!
+        const infoSecType = firstNonBlankUpper(
+          infoRec.instrument_type,
+          infoRec.secType,
+          infoRec.sec_type,
+          infoRec.asset_class,
+          infoRec.assetClass
+        )
         if (infoSecType) {
           // Immediately reject any explicit non-matching secType (e.g. OPT/FUT/BAG)
           if (infoSecType !== targetSecType) {
@@ -1569,8 +1590,7 @@ export class IbkrClientPortalClient {
           return
         }
 
-        const infoCurrencyRaw =
-          typeof infoRec.currency === 'string' ? infoRec.currency.trim().toUpperCase() : ''
+        const infoCurrencyRaw = firstNonBlankUpper(infoRec.currency)
         if (infoCurrencyRaw) {
           const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencyRaw)
           // Immediately reject any explicit non-USD currency (e.g. GBP) — secondary MUST NEVER override!
@@ -1604,7 +1624,7 @@ export class IbkrClientPortalClient {
           )
           assertSameGatewayGeneration()
           if (contractInfoRes.ok) {
-            contractInfoRec = findMatchingContractDetail(contractInfoRes.data, conid, clean)
+            contractInfoRec = findMatchingContractDetailByConid(contractInfoRes.data, conid)
           }
         } catch (err) {
           if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
@@ -1626,7 +1646,7 @@ export class IbkrClientPortalClient {
             })
             assertSameGatewayGeneration()
             if (infoRes.ok) {
-              const secdefInfoRec = findMatchingContractDetail(infoRes.data, conid, clean)
+              const secdefInfoRec = findMatchingContractDetailByConid(infoRes.data, conid)
               if (secdefInfoRec) {
                 applyDetailRecord(secdefInfoRec, true)
               }

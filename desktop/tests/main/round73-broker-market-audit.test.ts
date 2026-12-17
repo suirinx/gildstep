@@ -4715,4 +4715,605 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     expect(ibkrCalls).toHaveLength(0)
     engine.close()
   })
+
+  it('R4 Closure [P0 #1 & P1 #3]: delayed getBrokerLiveSnapshot never pollutes verified accounts across gateway switch, and REPLACE working-order switch blocks /whatif on new gateway', async () => {
+    // 1. [P0 #1] Delayed getBrokerLiveSnapshot on gateway A (5009 -> U5000) -> switch to B (5000 -> U4444 only)
+    const secDir = makeTempDir('gildstep-r4-p0-1-')
+    const syncSvc = new BrokerSyncService({ securityDir: secDir, safeStorage: makeMockSafeStorage() })
+    let releaseSnapA!: () => void
+    const snapAGate = new Promise<void>((resolve) => {
+      releaseSnapA = resolve
+    })
+    let snapAEntered!: () => void
+    const snapAStarted = new Promise<void>((resolve) => {
+      snapAEntered = resolve
+    })
+    const seenReqs: Array<{ method: string; url: string }> = []
+
+    const hub = new BrokerLiveHubService({
+      securityDir: secDir,
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async (req) => {
+        seenReqs.push({ method: req.method, url: req.url })
+        if (req.url.includes(':5009') && req.url.includes('/portfolio/accounts')) {
+          snapAEntered()
+          await snapAGate
+          return { status: 200, ok: true, text: JSON.stringify([{ accountId: 'U5000', id: 'U5000' }]) }
+        }
+        if (req.url.includes(':5000') && req.url.includes('/portfolio/accounts')) {
+          return { status: 200, ok: true, text: JSON.stringify([{ accountId: 'U4444', id: 'U4444' }]) }
+        }
+        return { status: 200, ok: true, text: '{}' }
+      }
+    })
+
+    hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5009' })
+    hub.setReadOnlyLock({ readOnlyLock: false })
+    const snapPromise = hub.getBrokerLiveSnapshot({ providers: ['ibkr'] })
+    await snapAStarted
+
+    // Switch to gateway B (5000, only U4444) while A's snapshot is pending, then release A
+    hub.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+    releaseSnapA()
+    await snapPromise
+
+    // U5000 MUST NOT be accepted on gateway B, and 0 /whatif requests may hit gateway B!
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'ibkr',
+        accountId: 'U5000',
+        action: 'BUY',
+        symbol: 'AAPL',
+        quantity: 10,
+        orderType: 'LMT',
+        limitPrice: 200
+      })
+    ).rejects.toThrow(/not in the current session's verified tradable IBKR accounts/i)
+    expect(seenReqs.filter((r) => r.url.includes(':5000') && r.url.includes('/whatif'))).toHaveLength(0)
+
+    // 2. [P1 #3] Hold REPLACE verifyWorkingOrderForMutation on gateway A (5009) -> switch to B (5000) -> 0 /whatif to B!
+    let releaseOrdersA!: () => void
+    const ordersAGate = new Promise<void>((resolve) => {
+      releaseOrdersA = resolve
+    })
+    let ordersAEntered!: () => void
+    const ordersAStarted = new Promise<void>((resolve) => {
+      ordersAEntered = resolve
+    })
+    const replaceReqs: Array<{ method: string; url: string }> = []
+    const hub2 = new BrokerLiveHubService({
+      securityDir: makeTempDir('gildstep-r4-p1-3-'),
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async (req) => {
+        replaceReqs.push({ method: req.method, url: req.url })
+        if (req.url.includes('/portfolio/accounts')) {
+          return { status: 200, ok: true, text: JSON.stringify([{ accountId: 'U5000', id: 'U5000' }]) }
+        }
+        if (req.url.includes(':5009') && req.url.includes('/iserver/account/orders') && req.method === 'GET') {
+          ordersAEntered()
+          await ordersAGate
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              orders: [
+                {
+                  orderId: '55001',
+                  acct: 'U5000',
+                  ticker: 'AAPL',
+                  conid: 265598,
+                  secType: 'STK',
+                  side: 'BUY',
+                  orderType: 'LMT',
+                  timeInForce: 'DAY',
+                  totalSize: 10,
+                  filledQuantity: 0,
+                  remainingQuantity: 10,
+                  price: 200,
+                  status: 'Submitted'
+                }
+              ]
+            })
+          }
+        }
+        return { status: 200, ok: true, text: '{}' }
+      }
+    })
+    hub2.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5009' })
+    hub2.setReadOnlyLock({ readOnlyLock: false })
+
+    const replacePromise = hub2.requestLiveTradeApproval({
+      provider: 'ibkr',
+      accountId: 'U5000',
+      action: 'REPLACE',
+      orderId: '55001',
+      symbol: 'AAPL',
+      quantity: 10,
+      orderType: 'LMT',
+      limitPrice: 205
+    })
+    await ordersAStarted
+    hub2.updateIbkrGatewayConfig({ enabled: true, baseUrl: 'https://127.0.0.1:5000' })
+    releaseOrdersA()
+
+    await expect(replacePromise).rejects.toThrow(/session or endpoint changed/i)
+    expect(replaceReqs.filter((r) => r.url.includes(':5000') && r.url.includes('/whatif'))).toHaveLength(0)
+  })
+
+  it('R4 Closure [P0 #2, P0 #3 & P0 #4]: namespaced aliases prevent actionID/tx-vs-trade collisions, persist transitive TRD-1 -> EX-1+TRD-1 -> EX-1, and preserve IBKR CSV AccountId across XML+CSV', async () => {
+    const dir = makeTempDir('gildstep-r4-p0-234-')
+    const engine = new SqliteEngine(path.join(dir, 'ledger.db'))
+    initializeFreshDatabase(engine, {
+      profile: 'real',
+      baseCurrency: 'USD',
+      nowIso: '2026-12-14T10:00:00.000Z'
+    })
+    const repos = createRepositories(engine)
+    const defaultGroup =
+      repos.portfolio.listGroups().find((g) => g.scope === 'investment') ??
+      repos.portfolio.listGroups()[0]
+    const acct = repos.portfolio.upsertAccount({
+      name: 'IBKR Unified',
+      institution: 'Interactive Brokers',
+      accountType: 'broker',
+      defaultCurrency: 'USD',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: defaultGroup.id
+    })
+    const syncSvc = new BrokerSyncService({ securityDir: dir, safeStorage: makeMockSafeStorage() })
+    const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: 1 }
+
+    // 1. [P0 #3a] $100 dividend (transactionID=D1, actionID=ACT-1) + -$30 withholding (transactionID=W1, actionID=ACT-1) -> net $70 cash!
+    const divAndTaxXml = `
+      <FlexQueryResponse>
+        <FlexStatement accountId="U700">
+          <CashTransactions>
+            <CashTransaction symbol="AAPL" currency="USD" amount="100.00" type="Dividends" dateTime="2026-12-10" transactionID="D1" actionID="ACT-1" description="AAPL CASH DIV" />
+            <CashTransaction symbol="AAPL" currency="USD" amount="-30.00" type="Withholding Tax" dateTime="2026-12-10" transactionID="W1" actionID="ACT-1" description="AAPL US TAX" />
+          </CashTransactions>
+        </FlexStatement>
+      </FlexQueryResponse>
+    `
+    const pDiv = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: divAndTaxXml, fileName: 'div.xml' },
+      ctx
+    )
+    expect(pDiv.newTransactionsCount).toBe(2)
+    expect(pDiv.duplicateTransactionsCount).toBe(0)
+    expect(
+      syncSvc.commitPreview(repos, engine, { previewToken: pDiv.previewToken, selectedTxIndices: [0, 1], applyCashCalibration: false }, ctx).importedTxCount
+    ).toBe(2)
+    const usdCashAfterDiv = repos.portfolio.listCashBalances().find((b) => b.accountId === acct.id && b.currency === 'USD')
+    expect(usdCashAfterDiv?.totalMinor).toBe(7_000) // Exact $70.00 ($100 - $30)!
+
+    // 2. [P0 #3b] Distinct executions where one's transactionID ("900") equals another's tradeID ("900") -> BOTH preserved!
+    const namespaceXml = `
+      <FlexQueryResponse>
+        <FlexStatement accountId="U700">
+          <Trades>
+            <Trade symbol="MSFT" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
+                   quantity="5" tradePrice="100.00" proceeds="-500.00" ibCommission="0"
+                   buySell="BUY" tradeDate="2026-12-10" tradeID="900" />
+            <Trade symbol="MSFT" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
+                   quantity="5" tradePrice="100.00" proceeds="-500.00" ibCommission="0"
+                   buySell="BUY" tradeDate="2026-12-10" transactionID="900" />
+          </Trades>
+        </FlexStatement>
+      </FlexQueryResponse>
+    `
+    const pNs = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: namespaceXml, fileName: 'ns.xml' },
+      { ...ctx, ledgerMutationRevision: 2 }
+    )
+    expect(pNs.newTransactionsCount).toBe(2)
+    expect(pNs.duplicateTransactionsCount).toBe(0)
+    expect(
+      syncSvc.commitPreview(
+        repos,
+        engine,
+        { previewToken: pNs.previewToken, selectedTxIndices: [0, 1], applyCashCalibration: false },
+        { ...ctx, ledgerMutationRevision: 2 }
+      ).importedTxCount
+    ).toBe(2)
+    const msftPosAfterNs = repos.portfolio
+      .listPositions()
+      .find((p) => p.accountId === acct.id && p.asset.symbol === 'MSFT')
+    expect(msftPosAfterNs?.quantityScaled).toBe(10 * 1e8)
+    // Re-previewing the exact same XML must now detect BOTH as duplicates via their separate `trade:900` & `tx:900` aliases!
+    const pNsRe = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: namespaceXml, fileName: 'ns-re.xml' },
+      { ...ctx, ledgerMutationRevision: 3 }
+    )
+    expect(pNsRe.newTransactionsCount).toBe(0)
+    expect(pNsRe.duplicateTransactionsCount).toBe(2)
+
+    // 3. [P0 #2] 3-step transitive alias import: TRD-1 -> EX-1+TRD-1 (skipped duplicate persists exec:EX-1!) -> EX-1 alone -> 10 AAPL shares!
+    const step1Xml = `
+      <FlexQueryResponse>
+        <FlexStatement accountId="U700">
+          <Trades>
+            <Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
+                   quantity="10" tradePrice="100.00" proceeds="-1000.00" ibCommission="0"
+                   buySell="BUY" tradeDate="2026-12-10" tradeID="TRD-1" />
+          </Trades>
+        </FlexStatement>
+      </FlexQueryResponse>
+    `
+    const pS1 = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: step1Xml, fileName: 's1.xml' },
+      { ...ctx, ledgerMutationRevision: 3 }
+    )
+    expect(syncSvc.commitPreview(repos, engine, { previewToken: pS1.previewToken, selectedTxIndices: [0], applyCashCalibration: false }, { ...ctx, ledgerMutationRevision: 3 }).importedTxCount).toBe(1)
+
+    const step2Xml = `
+      <FlexQueryResponse>
+        <FlexStatement accountId="U700">
+          <Trades>
+            <Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
+                   quantity="10" tradePrice="100.00" proceeds="-1000.00" ibCommission="0"
+                   buySell="BUY" tradeDate="2026-12-10" ibExecID="EX-1" tradeID="TRD-1" />
+          </Trades>
+        </FlexStatement>
+      </FlexQueryResponse>
+    `
+    const pS2 = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: step2Xml, fileName: 's2.xml' },
+      { ...ctx, ledgerMutationRevision: 4 }
+    )
+    expect(pS2.duplicateTransactionsCount).toBe(1)
+    // Commit even with 0 newly selected rows -> atomically persists discovered alias `exec:EX-1` onto TRD-1!
+    expect(syncSvc.commitPreview(repos, engine, { previewToken: pS2.previewToken, selectedTxIndices: [], applyCashCalibration: false }, { ...ctx, ledgerMutationRevision: 4 }).importedTxCount).toBe(0)
+
+    const freshSyncSvc = new BrokerSyncService({ securityDir: dir, safeStorage: makeMockSafeStorage() })
+    const step3Xml = `
+      <FlexQueryResponse>
+        <FlexStatement accountId="U700">
+          <Trades>
+            <Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
+                   quantity="10" tradePrice="100.00" proceeds="-1000.00" ibCommission="0"
+                   buySell="BUY" tradeDate="2026-12-10" ibExecID="EX-1" />
+          </Trades>
+        </FlexStatement>
+      </FlexQueryResponse>
+    `
+    const pS3 = await freshSyncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: step3Xml, fileName: 's3.xml' },
+      { ...ctx, ledgerMutationRevision: 5 }
+    )
+    expect(pS3.duplicateTransactionsCount).toBe(1)
+    expect(pS3.newTransactionsCount).toBe(0)
+
+    // 4. [P0 #4] IBKR CSV for U700 with TRD-1 into same local account -> preserves brokerAccountId="U700", matches canonical aliases -> stays 10 AAPL shares & $1,000 debit!
+    const ibkrCsv = [
+      'ClientAccountID,AssetClass,Currency,Date/Time,Symbol,Buy/Sell,Quantity,T. Price,Proceeds,IBCommission,TradeID',
+      'U700,STK,USD,2026-12-10,AAPL,BUY,10,100.00,-1000.00,0,TRD-1'
+    ].join('\n')
+    const pCsv = await freshSyncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'ibkr', targetAccountId: acct.id, rawContent: ibkrCsv, fileName: 'u700.csv' },
+      { ...ctx, ledgerMutationRevision: 6 }
+    )
+    expect(pCsv.transactions[0].tx.brokerAccountId).toBe('U700')
+    expect(pCsv.duplicateTransactionsCount).toBe(1)
+    expect(pCsv.newTransactionsCount).toBe(0)
+
+    const aaplPos = repos.portfolio.listPositions().find((p) => p.accountId === acct.id && p.asset.symbol === 'AAPL')
+    expect(aaplPos?.quantityScaled).toBe(10 * 100_000_000)
+    const aaplBuyGrossSum = engine.get<{ gross: number }>(
+      `SELECT SUM(pe.gross_amount_minor) AS gross
+       FROM position_entries pe
+       JOIN ledger_events le ON le.id = pe.event_id
+       JOIN assets a ON a.id = pe.asset_id
+       WHERE pe.account_id = ? AND a.symbol = 'AAPL' AND le.event_type = 'BUY'`,
+      acct.id
+    )
+    expect(aaplBuyGrossSum?.gross).toBe(100_000) // Strictly $1,000 BUY (NOT $2,000!)
+
+    // Multi-account IBKR CSV MUST reject with AMBIGUOUS_MULTI_ACCOUNT_STATEMENT!
+    const multiAcctCsv = [
+      'ClientAccountID,AssetClass,Currency,Date/Time,Symbol,Buy/Sell,Quantity,T. Price,Proceeds,IBCommission,TradeID',
+      'U700,STK,USD,2026-12-10,NVDA,BUY,5,100.00,-500.00,0,T-700',
+      'U800,STK,USD,2026-12-10,NVDA,BUY,5,100.00,-500.00,0,T-800'
+    ].join('\n')
+    await expect(
+      freshSyncSvc.fetchPreview(
+        repos,
+        engine,
+        { provider: 'ibkr', targetAccountId: acct.id, rawContent: multiAcctCsv, fileName: 'multi.csv' },
+        { ...ctx, ledgerMutationRevision: 7 }
+      )
+    ).rejects.toThrow(/AMBIGUOUS_MULTI_ACCOUNT_STATEMENT/i)
+    engine.close()
+  })
+
+  it('R4 Closure [P1 #2]: Desktop MergeEngine materializes EDIT_ECONOMIC (12 shares) & EDIT_NON_ECONOMIC (note) targeting a superseded duplicate broker op identically to evaluated state', () => {
+    const ledgerId = crypto.randomBytes(32).toString('hex')
+    const sharedKey = crypto.randomBytes(32)
+
+    const makeNode = (name: string, platform: 'windows' | 'android') => {
+      const engine = new SqliteEngine(':memory:')
+      initializeFreshDatabase(engine, { profile: 'real', baseCurrency: 'USD' })
+      engine.run(
+        `INSERT INTO app_meta (key, value_json, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+        META_KEYS.LEDGER_ID,
+        JSON.stringify(ledgerId),
+        '2026-12-10T09:00:00.000Z'
+      )
+      const bundle = createGildstepSyncEngine({
+        engine,
+        displayName: name,
+        platform,
+        initialMasterKey: sharedKey
+      })
+      return { engine, bundle }
+    }
+
+    const devA = makeNode('Desktop-A', 'windows')
+    const devB = makeNode('Android-B', 'android')
+    devA.bundle.deviceRegistry.registerTrustedDevice(
+      devB.bundle.deviceRegistry.getTrustedDevice(devB.bundle.identity.deviceId)!
+    )
+    devB.bundle.deviceRegistry.registerTrustedDevice(
+      devA.bundle.deviceRegistry.getTrustedDevice(devA.bundle.identity.deviceId)!
+    )
+
+    const acctId = 'acct-merge-edit-1'
+    devA.bundle.operationStore.createSignedLocalOperation({
+      ledgerId,
+      actorId: devA.bundle.identity.deviceId,
+      actorEpoch: devA.bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: devA.bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: devA.bundle.keyManager,
+      opType: 'ACCOUNT_CREATE',
+      entityType: 'account',
+      entityId: acctId,
+      businessDate: '2026-12-10',
+      payload: { accountId: acctId, name: 'IBKR Edit Sync', currency: 'USD', defaultTrackingMode: 'ledger' }
+    })
+
+    const sharedPayload = {
+      accountId: acctId,
+      instrumentId: 'US:AAPL',
+      symbol: 'AAPL',
+      market: 'US',
+      currency: 'USD',
+      quantity: '10',
+      unitPrice: '100',
+      grossAmount: '1000.00',
+      fee: '0.00',
+      tax: '0.00',
+      institutionCode: 'ibkr',
+      externalAccountRef: 'U901',
+      externalTxId: 'EXEC-88',
+      brokerOrderId: 'EXEC-88'
+    }
+    const opBuyA = devA.bundle.operationStore.createSignedLocalOperation({
+      ledgerId,
+      actorId: devA.bundle.identity.deviceId,
+      actorEpoch: devA.bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: devA.bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: devA.bundle.keyManager,
+      opType: 'BUY',
+      entityType: 'ledger_event',
+      entityId: 'evt-edit-A',
+      businessDate: '2026-12-10',
+      payload: sharedPayload
+    })
+    const opBuyB = devB.bundle.operationStore.createSignedLocalOperation({
+      ledgerId,
+      actorId: devB.bundle.identity.deviceId,
+      actorEpoch: devB.bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: devB.bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: devB.bundle.keyManager,
+      opType: 'BUY',
+      entityType: 'ledger_event',
+      entityId: 'evt-edit-B',
+      businessDate: '2026-12-10',
+      payload: sharedPayload
+    })
+
+    const [winnerOp, dupOp] = [opBuyA, opBuyB].sort((a, b) =>
+      a.operationHash.localeCompare(b.operationHash)
+    )
+    const editIssuer = dupOp.actorId === devA.bundle.identity.deviceId ? devA : devB
+    const opEditEcon = editIssuer.bundle.operationStore.createSignedLocalOperation({
+      ledgerId,
+      actorId: editIssuer.bundle.identity.deviceId,
+      actorEpoch: editIssuer.bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: editIssuer.bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: editIssuer.bundle.keyManager,
+      opType: 'EDIT_ECONOMIC',
+      entityType: 'ledger_event',
+      entityId: dupOp.entityId,
+      businessDate: '2026-12-10',
+      payload: {
+        targetEntityId: dupOp.entityId,
+        quantity: '12',
+        unitPrice: '100',
+        grossAmount: '1200.00'
+      }
+    })
+    const opEditNote = editIssuer.bundle.operationStore.createSignedLocalOperation({
+      ledgerId,
+      actorId: editIssuer.bundle.identity.deviceId,
+      actorEpoch: editIssuer.bundle.identity.actorEpoch,
+      ed25519PrivateKeyRaw: editIssuer.bundle.identity.keys.ed25519PrivateKeyRaw,
+      keyManager: editIssuer.bundle.keyManager,
+      opType: 'EDIT_NON_ECONOMIC',
+      entityType: 'ledger_event',
+      entityId: dupOp.entityId,
+      businessDate: '2026-12-10',
+      payload: {
+        targetEntityId: dupOp.entityId,
+        note: 'edited-via-superseded-dup'
+      }
+    })
+
+    const incomingForA = [
+      opBuyB,
+      ...(editIssuer === devB ? [opEditEcon, opEditNote] : [])
+    ]
+    devA.bundle.mergeEngine.ingestOperations(incomingForA, { transportId: 'lan' })
+    const state = devA.bundle.mergeEngine.rebuildStateAndPersist()
+
+    expect(state.conflicts).toHaveLength(0)
+    const evalHolding = Array.from(state.holdingsByBucket.values()).find(
+      (h) => h.accountId === acctId && h.instrumentId === 'US:AAPL'
+    )
+    expect(evalHolding?.quantityScaled).toBe(12n * 100_000_000n)
+
+    // Persisted Desktop SQLite state MUST match evaluated state 1:1 (12 shares + updated note)!
+    const sqlPos = devA.engine.get<{ qty: number; gross: number }>(
+      `SELECT SUM(quantity_delta_scaled) AS qty, SUM(gross_amount_minor) AS gross FROM position_entries WHERE account_id = ?`,
+      acctId
+    )
+    expect(sqlPos?.qty).toBe(12 * 100_000_000)
+    expect(sqlPos?.gross).toBe(120_000)
+    const sqlEv = devA.engine.get<{ note: string | null }>(
+      `SELECT note FROM ledger_events WHERE id = ?`,
+      winnerOp.entityId
+    )
+    expect(sqlEv?.note).toBe('edited-via-superseded-dup')
+
+    devA.engine.close()
+    devB.engine.close()
+  })
+
+  it('R4 Closure [P1 #5 & P1 #6]: IBKR matches primary contract/info by conid first (rejecting symbol/blank-alias OPT/LSE/GBP conflicts), and Schwab JSON file import rejects non-authoritative or conflicting cash fields', async () => {
+    // 1. [P1 #5] Primary /contract/777/info has same conid=777 with symbol="OTHER", assetClass="", secType="OPT", listingExchange="LSE", currency="GBP"
+    let secdefInfoCalls = 0
+    const ibkr = new IbkrClientPortalClient({
+      baseUrl: 'https://127.0.0.1:5000',
+      transportImpl: async (req) => {
+        if (req.url.includes('/secdef/search?symbol=CONFLICT')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ conid: 777, symbol: 'CONFLICT', sections: [{ secType: 'STK' }] }])
+          }
+        }
+        if (req.url.includes('/iserver/contract/777/info')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              conid: 777,
+              symbol: 'OTHER',
+              assetClass: '',
+              secType: 'OPT',
+              listingExchange: 'LSE',
+              currency: 'GBP'
+            })
+          }
+        }
+        if (req.url.includes('/iserver/secdef/info')) {
+          secdefInfoCalls += 1
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              {
+                conid: 777,
+                symbol: 'CONFLICT',
+                assetClass: 'STK',
+                listingExchange: 'NYSE',
+                currency: 'USD'
+              }
+            ])
+          }
+        }
+        return { status: 200, ok: true, text: '[]' }
+      }
+    })
+    expect(await ibkr.resolveContract('CONFLICT', 'STK')).toBeNull()
+    expect(secdefInfoCalls).toBe(0)
+
+    // 2. [P1 #6] Schwab JSON file imports: (a) cashAvailableForTrading=9999 only -> 0 calibration; (b) conflicting cashBalance=210 & totalCash=100 -> 0 calibration!
+    const dir = makeTempDir('gildstep-r4-p1-6-')
+    const engine = new SqliteEngine(path.join(dir, 'ledger.db'))
+    initializeFreshDatabase(engine, {
+      profile: 'real',
+      baseCurrency: 'USD',
+      nowIso: '2026-12-14T10:00:00.000Z'
+    })
+    const repos = createRepositories(engine)
+    const defaultGroup =
+      repos.portfolio.listGroups().find((g) => g.scope === 'investment') ??
+      repos.portfolio.listGroups()[0]
+    const acct = repos.portfolio.upsertAccount({
+      name: 'Schwab File Import',
+      institution: 'Charles Schwab',
+      accountType: 'broker',
+      defaultCurrency: 'USD',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: defaultGroup.id
+    })
+    const syncSvc = new BrokerSyncService({ securityDir: dir, safeStorage: makeMockSafeStorage() })
+    const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: 1 }
+
+    const availOnlyJson = JSON.stringify({
+      securitiesAccount: {
+        accountNumber: '1234',
+        currentBalances: { currency: 'USD', cashAvailableForTrading: 9999.0 },
+        positions: []
+      }
+    })
+    const pAvail = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'schwab', targetAccountId: acct.id, rawContent: availOnlyJson, fileName: 'avail.json' },
+      ctx
+    )
+    expect(pAvail.cashDiffs).toHaveLength(0)
+    const cAvail = syncSvc.commitPreview(
+      repos,
+      engine,
+      { previewToken: pAvail.previewToken, selectedTxIndices: [], applyCashCalibration: true },
+      ctx
+    )
+    expect(cAvail.calibratedCurrencies).toEqual([])
+    expect(repos.portfolio.listCashBalances().filter((b) => b.accountId === acct.id)).toHaveLength(0)
+
+    const conflictCashJson = JSON.stringify({
+      securitiesAccount: {
+        accountNumber: '1234',
+        currentBalances: { currency: 'USD', cashBalance: 210.0, totalCash: 100.0 },
+        positions: []
+      }
+    })
+    const pConflict = await syncSvc.fetchPreview(
+      repos,
+      engine,
+      { provider: 'schwab', targetAccountId: acct.id, rawContent: conflictCashJson, fileName: 'conflict.json' },
+      { ...ctx, ledgerMutationRevision: 2 }
+    )
+    expect(pConflict.cashDiffs).toHaveLength(0)
+    const cConflict = syncSvc.commitPreview(
+      repos,
+      engine,
+      { previewToken: pConflict.previewToken, selectedTxIndices: [], applyCashCalibration: true },
+      { ...ctx, ledgerMutationRevision: 2 }
+    )
+    expect(cConflict.calibratedCurrencies).toEqual([])
+    expect(repos.portfolio.listCashBalances().filter((b) => b.accountId === acct.id)).toHaveLength(0)
+    engine.close()
+  })
 })

@@ -103,6 +103,15 @@ class AndroidIbkrLiveClient(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val gatewayClientCache = ConcurrentHashMap<String, OkHttpClient>()
     private val gatewayConfigGeneration = java.util.concurrent.atomic.AtomicLong(1L)
+    private val configLock = Any()
+
+    internal var beforeWhatIfDispatchHookForTest: (() -> Unit)? = null
+
+    private data class IbkrTransportSnapshot(
+        val generation: Long,
+        val config: IbkrLiveConfig,
+        val endpointFingerprint: String,
+    )
 
     @Volatile
     private var cachedAccessToken: String? = null
@@ -110,7 +119,11 @@ class AndroidIbkrLiveClient(
     @Volatile
     private var cachedAccessTokenExpiresAtMs: Long = 0L
 
-    fun loadConfig(): IbkrLiveConfig {
+    fun loadConfig(): IbkrLiveConfig = synchronized(configLock) {
+        loadConfigLocked()
+    }
+
+    private fun loadConfigLocked(): IbkrLiveConfig {
         val mode = runCatching {
             IbkrLiveConnectionMode.valueOf(
                 prefs.getString(KEY_MODE, IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY.name).orEmpty(),
@@ -134,22 +147,41 @@ class AndroidIbkrLiveClient(
         )
     }
 
+    private fun buildEndpointFingerprint(cfg: IbkrLiveConfig): String = when (cfg.mode) {
+        IbkrLiveConnectionMode.OAUTH2_DIRECT -> "OAUTH2|${oauthBaseUrl.trim().trimEnd('/')}|${cfg.oauthClientId}"
+        IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY -> {
+            val gw = runCatching {
+                validateGatewayBaseUrl(cfg.gatewayBaseUrl, policyOptions.allowLoopbackForTest)
+            }.getOrDefault(cfg.gatewayBaseUrl.trim().trimEnd('/'))
+            "GW|$gw|${cfg.allowSelfSignedLanCert}|${normalizeSha256Hex(cfg.pinnedCertSha256).orEmpty()}"
+        }
+    }
+
+    private fun captureTransportSnapshot(): IbkrTransportSnapshot = synchronized(configLock) {
+        val gen = gatewayConfigGeneration.get()
+        val cfg = loadConfigLocked()
+        IbkrTransportSnapshot(
+            generation = gen,
+            config = cfg,
+            endpointFingerprint = buildEndpointFingerprint(cfg),
+        )
+    }
+
+    private fun assertTransportSnapshotCurrent(
+        snapshot: IbkrTransportSnapshot,
+        reason: String = "IBKR gateway configuration changed during request",
+    ) {
+        val currentGen = synchronized(configLock) { gatewayConfigGeneration.get() }
+        if (currentGen != snapshot.generation) {
+            throw BrokerApiException("SESSION_ENDPOINT_CHANGED", reason)
+        }
+    }
+
     /**
      * Normalized endpoint fingerprint bound into every frozen preview & pending reply
      * so switching gateway URL, TLS pin, or mode immediately invalidates old approvals (P0 #5).
      */
-    fun currentEndpointFingerprint(): String {
-        val cfg = loadConfig()
-        return when (cfg.mode) {
-            IbkrLiveConnectionMode.OAUTH2_DIRECT -> "OAUTH2|${oauthBaseUrl.trim().trimEnd('/')}|${cfg.oauthClientId}"
-            IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY -> {
-                val gw = runCatching {
-                    validateGatewayBaseUrl(cfg.gatewayBaseUrl, policyOptions.allowLoopbackForTest)
-                }.getOrDefault(cfg.gatewayBaseUrl.trim().trimEnd('/'))
-                "GW|$gw|${cfg.allowSelfSignedLanCert}|${normalizeSha256Hex(cfg.pinnedCertSha256).orEmpty()}"
-            }
-        }
-    }
+    fun currentEndpointFingerprint(): String = captureTransportSnapshot().endpointFingerprint
 
     fun hasPrivateKeyConfigured(): Boolean {
         if (isKeystoreLocked()) return false
@@ -196,27 +228,31 @@ class AndroidIbkrLiveClient(
             }
         }
 
-        prefs.edit()
-            .putString(KEY_MODE, config.mode.name)
-            .putString(KEY_GATEWAY_URL, normalizedGateway)
-            .putBoolean(KEY_ALLOW_SELF_SIGNED, config.allowSelfSignedLanCert)
-            .putString(KEY_PINNED_CERT_SHA256, normalizedPin)
-            .putBoolean(KEY_CONFIGURED, true)
-            .apply()
-        if (config.oauthClientId.isNotBlank()) saveEncrypted(KEY_OAUTH_CLIENT_ID, config.oauthClientId.trim())
-        if (config.oauthKeyId.isNotBlank()) saveEncrypted(KEY_OAUTH_KEY_ID, config.oauthKeyId.trim())
-        // P1 #4: Saving blank accountId MUST clear previously saved accountId cleanly!
-        if (config.accountId.isNotBlank()) {
-            saveEncrypted(KEY_ACCOUNT_ID, config.accountId.trim())
-        } else {
-            prefs.edit().remove(KEY_ACCOUNT_ID).apply()
+        // P1 #4: Publish preferences AND advance `gatewayConfigGeneration` atomically inside `configLock`
+        // so concurrent readers NEVER observe new preferences with an old generation!
+        synchronized(configLock) {
+            prefs.edit()
+                .putString(KEY_MODE, config.mode.name)
+                .putString(KEY_GATEWAY_URL, normalizedGateway)
+                .putBoolean(KEY_ALLOW_SELF_SIGNED, config.allowSelfSignedLanCert)
+                .putString(KEY_PINNED_CERT_SHA256, normalizedPin)
+                .putBoolean(KEY_CONFIGURED, true)
+                .commit()
+            if (config.oauthClientId.isNotBlank()) saveEncrypted(KEY_OAUTH_CLIENT_ID, config.oauthClientId.trim())
+            if (config.oauthKeyId.isNotBlank()) saveEncrypted(KEY_OAUTH_KEY_ID, config.oauthKeyId.trim())
+            // P1 #4: Saving blank accountId MUST clear previously saved accountId cleanly!
+            if (config.accountId.isNotBlank()) {
+                saveEncrypted(KEY_ACCOUNT_ID, config.accountId.trim())
+            } else {
+                prefs.edit().remove(KEY_ACCOUNT_ID).commit()
+            }
+            gatewayClientCache.clear()
+            cachedAccessToken = null
+            cachedAccessTokenExpiresAtMs = 0L
+            iserverAccountsInitialized = false
+            selectedIserverAccountId = null
+            gatewayConfigGeneration.incrementAndGet()
         }
-        gatewayClientCache.clear()
-        cachedAccessToken = null
-        cachedAccessTokenExpiresAtMs = 0L
-        iserverAccountsInitialized = false
-        selectedIserverAccountId = null
-        gatewayConfigGeneration.incrementAndGet()
     }
 
     @Volatile
@@ -228,13 +264,15 @@ class AndroidIbkrLiveClient(
     private val iserverAccountLock = Any()
 
     fun disconnect() {
-        gatewayConfigGeneration.incrementAndGet()
-        cachedAccessToken = null
-        cachedAccessTokenExpiresAtMs = 0L
-        iserverAccountsInitialized = false
-        selectedIserverAccountId = null
-        gatewayClientCache.clear()
-        prefs.edit().clear().apply()
+        synchronized(configLock) {
+            gatewayConfigGeneration.incrementAndGet()
+            cachedAccessToken = null
+            cachedAccessTokenExpiresAtMs = 0L
+            iserverAccountsInitialized = false
+            selectedIserverAccountId = null
+            gatewayClientCache.clear()
+            prefs.edit().clear().commit()
+        }
     }
 
     fun getConnectionStatus(): BrokerConnectionStatus {
@@ -670,18 +708,25 @@ class AndroidIbkrLiveClient(
     suspend fun resolveContract(
         symbol: String,
         scopes: IbkrGatewayReadableScopes? = null,
+    ): ResolvedIbkrContract = resolveContractWithTransport(symbol, scopes, pinnedTransport = null)
+
+    private suspend fun resolveContractWithTransport(
+        symbol: String,
+        scopes: IbkrGatewayReadableScopes? = null,
+        pinnedTransport: IbkrTransportSnapshot? = null,
     ): ResolvedIbkrContract = withContext(Dispatchers.IO) {
         val effectiveScopes = scopes ?: readableScopesProvider()
         if (!effectiveScopes.contractInfo) {
             throw BrokerApiException("DISABLED_BY_USER", "IBKR contract info scope is disabled by user")
         }
-        val startedGen = gatewayConfigGeneration.get()
+        val transport = pinnedTransport ?: captureTransportSnapshot()
         val clean = symbol.trim().uppercase(Locale.US)
         if (clean.isEmpty()) throw BrokerApiException("INVALID_SYMBOL", "Symbol must not be blank")
         val raw = executeIbkrRequest(
             "/iserver/secdef/search?symbol=${BrokerParsingUtils.urlEncode(clean)}",
             method = "GET",
             isMutation = false,
+            pinnedTransport = transport,
         )
         val arr = parseJsonElement(raw, "secdef_search") as? JsonArray
             ?: throw BrokerApiException("CONID_NOT_FOUND", "Unable to resolve IBKR contract for $clean")
@@ -751,32 +796,41 @@ class AndroidIbkrLiveClient(
                 }
             }
 
-            fun extractSym(entry: JsonObject?): String? =
-                (entry?.get("symbol")?.jsonPrimitive?.contentOrNull
-                    ?: entry?.get("local_symbol")?.jsonPrimitive?.contentOrNull)
-                    ?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
-
-            fun extractSecType(entry: JsonObject?): String? =
-                (entry?.get("secType")?.jsonPrimitive?.contentOrNull
-                    ?: entry?.get("instrument_type")?.jsonPrimitive?.contentOrNull
-                    ?: entry?.get("assetClass")?.jsonPrimitive?.contentOrNull
-                    ?: entry?.get("instrumentType")?.jsonPrimitive?.contentOrNull)
-                    ?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
-
-            fun extractCur(entry: JsonObject?): String? =
-                entry?.get("currency")?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
-
-            fun extractExplicitPrimaryListing(entry: JsonObject?): String? {
+            // P1 #5: Always scan ALL alias keys using `firstNonBlankField` so leading blank fields
+            // (e.g. `{"assetClass": "", "secType": "OPT"}`) NEVER hide explicit conflicting metadata!
+            fun firstNonBlankField(entry: JsonObject?, keys: List<String>): String? {
                 if (entry == null) return null
-                return listOf("listingExchange", "listing_exchange", "primaryExchange", "primary_exchange")
-                    .firstNotNullOfOrNull { key ->
-                        entry[key]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                    }
+                for (k in keys) {
+                    val v = entry[k]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (!v.isNullOrEmpty()) return v
+                }
+                return null
             }
 
+            fun extractSym(entry: JsonObject?): String? =
+                firstNonBlankField(entry, listOf("symbol", "local_symbol", "ticker"))?.uppercase(Locale.US)
+
+            fun extractSecType(entry: JsonObject?): String? =
+                firstNonBlankField(entry, listOf("assetClass", "secType", "asset_class", "sec_type", "instrument_type", "instrumentType"))
+                    ?.uppercase(Locale.US)
+
+            fun extractCur(entry: JsonObject?): String? =
+                firstNonBlankField(entry, listOf("currency"))?.uppercase(Locale.US)
+
+            fun extractExplicitPrimaryListing(entry: JsonObject?): String? =
+                firstNonBlankField(entry, listOf("listingExchange", "listing_exchange", "primaryExchange", "primary_exchange"))
+
             val primaryInfoRaw = runCatching {
-                executeIbkrRequest("/iserver/contract/${cand.conid}/info", method = "GET", isMutation = false)
-            }.getOrNull()
+                executeIbkrRequest(
+                    "/iserver/contract/${cand.conid}/info",
+                    method = "GET",
+                    isMutation = false,
+                    pinnedTransport = transport,
+                )
+            }.getOrElse { err ->
+                if (err is BrokerApiException && err.errorCode == "SESSION_ENDPOINT_CHANGED") throw err
+                null
+            }
             val primaryEntry = findEntryByConid(primaryInfoRaw)
 
             // Reject immediately on ANY explicit conflicting field in primary detail response!
@@ -800,8 +854,12 @@ class AndroidIbkrLiveClient(
                         "/iserver/secdef/info?conid=${cand.conid}&sectype=STK",
                         method = "GET",
                         isMutation = false,
+                        pinnedTransport = transport,
                     )
-                }.getOrNull()
+                }.getOrElse { err ->
+                    if (err is BrokerApiException && err.errorCode == "SESSION_ENDPOINT_CHANGED") throw err
+                    null
+                }
                 val secdefEntry = findEntryByConid(secdefInfoRaw)
                 if (secdefEntry != null) {
                     val sSym = extractSym(secdefEntry)
@@ -845,12 +903,10 @@ class AndroidIbkrLiveClient(
             )
         }
 
-        if (gatewayConfigGeneration.get() != startedGen) {
-            throw BrokerApiException(
-                "SESSION_ENDPOINT_CHANGED",
-                "IBKR gateway configuration changed while resolving contract for $clean",
-            )
-        }
+        assertTransportSnapshotCurrent(
+            transport,
+            "IBKR gateway configuration changed while resolving contract for $clean",
+        )
 
         when {
             verifiedUs.isEmpty() -> throw BrokerApiException(
@@ -883,10 +939,13 @@ class AndroidIbkrLiveClient(
         if (!effectiveScopes.contractInfo) {
             throw BrokerApiException("DISABLED_BY_USER", "IBKR contract info scope is disabled by user")
         }
-        val startedGatewayGen = gatewayConfigGeneration.get()
+        // P1 #4: Capture ONE immutable transport snapshot at entry and thread it through EVERY request
+        // (resolveContract, optional marketdata/snapshot prewarm, and /whatif POST) so concurrent `saveConfig`
+        // can NEVER retarget an in-flight preview to a newly saved endpoint!
+        val transport = captureTransportSnapshot()
         val safeAcct = BrokerParsingUtils.assertSafePathSegment(accountId, "accountId")
         val cleanSym = draft.symbol.trim().uppercase(Locale.US)
-        val contract = resolveContract(cleanSym, effectiveScopes)
+        val contract = resolveContractWithTransport(cleanSym, effectiveScopes, pinnedTransport = transport)
         val canonicalQty = BrokerParsingUtils.parseStrictOrderDecimal(draft.quantityDecimal)
             ?: throw BrokerApiException("INVALID_ORDER", "Order quantity must be a strict positive decimal (max 4dp)")
         val canonicalLimit = draft.limitPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }
@@ -910,22 +969,23 @@ class AndroidIbkrLiveClient(
 
         // P1 #6: Pre-warm IBKR market data snapshot ONLY when `quotes` scope is enabled (0 snapshot calls when OFF)!
         if (effectiveScopes.quotes) {
-            runCatching {
+            try {
                 executeIbkrRequest(
                     "/iserver/marketdata/snapshot?conids=${contract.conid}&fields=31",
                     method = "GET",
                     isMutation = false,
+                    pinnedTransport = transport,
                 )
+            } catch (e: BrokerApiException) {
+                if (e.errorCode == "SESSION_ENDPOINT_CHANGED") throw e
+            } catch (_: Throwable) {
+                // Non-fatal prewarm error
             }
         }
 
-        // P1 #1/#2: Re-verify gateway generation right AFTER optional prewarm & BEFORE dispatching `/whatif` POST!
-        if (gatewayConfigGeneration.get() != startedGatewayGen) {
-            throw BrokerApiException(
-                "SESSION_ENDPOINT_CHANGED",
-                "IBKR gateway configuration changed before what-if dispatch",
-            )
-        }
+        // P1 #1/#4: Re-verify gateway generation right AFTER optional prewarm & BEFORE dispatching `/whatif` POST!
+        assertTransportSnapshotCurrent(transport, "IBKR gateway configuration changed before what-if dispatch")
+        beforeWhatIfDispatchHookForTest?.invoke()
 
         val orderPayload = buildIbkrOrdersBody(safeAcct, contract.conid, canonicalDraft)
         val raw = executeIbkrRequest(
@@ -933,6 +993,7 @@ class AndroidIbkrLiveClient(
             method = "POST",
             jsonBody = orderPayload,
             isMutation = false,
+            pinnedTransport = transport,
         )
         val obj = parseJsonElement(raw, "whatif") as? JsonObject
             ?: throw BrokerApiException("PREVIEW_FAILED", "Empty what-if preview response")
@@ -967,7 +1028,7 @@ class AndroidIbkrLiveClient(
             parsedTotal?.value ?: if (orderAmountUsd != null) orderAmountUsd + (commissionUsd ?: 0.0) else null
         }
 
-        val cfg = loadConfig()
+        val cfg = transport.config
         val oauthBlocked = cfg.mode == IbkrLiveConnectionMode.OAUTH2_DIRECT && !allowUnverifiedOAuth2ForTest
         val amountUnparseable = orderAmountUsd == null || orderAmountUsd <= 0.0 || commMalformed || totalMalformed
         val warnings = buildList {
@@ -1008,7 +1069,7 @@ class AndroidIbkrLiveClient(
             resolvedCurrency = contract.currency,
             hasBlockingError = hasHardError,
             sessionVersion = sessionVersion,
-            endpointFingerprint = currentEndpointFingerprint(),
+            endpointFingerprint = transport.endpointFingerprint,
             expiresAtEpochMs = System.currentTimeMillis() + PREVIEW_TTL_MS,
         )
     }
@@ -1021,17 +1082,24 @@ class AndroidIbkrLiveClient(
     ): BrokerOrderReceipt {
         assertTradingUnlocked()
         assertLiveModeOrderSupported()
-        assertEndpointMatches(expectedEndpointFingerprint)
+        val transport = captureTransportSnapshot()
+        if (!expectedEndpointFingerprint.isNullOrBlank() && expectedEndpointFingerprint != transport.endpointFingerprint) {
+            throw BrokerApiException(
+                errorCode = "SESSION_ENDPOINT_CHANGED",
+                message = "IBKR gateway endpoint or session configuration changed since preview; preview again",
+            )
+        }
         return withContext(Dispatchers.IO) {
             val safeAcct = BrokerParsingUtils.assertSafePathSegment(accountId, "accountId")
             val cleanSym = draft.symbol.trim().uppercase(Locale.US)
-            val conid = frozenConid ?: resolveContract(cleanSym).conid
+            val conid = frozenConid ?: resolveContractWithTransport(cleanSym, pinnedTransport = transport).conid
             val orderPayload = buildIbkrOrdersBody(safeAcct, conid, draft)
             val raw = executeIbkrRequest(
                 "/iserver/account/${BrokerParsingUtils.urlEncode(safeAcct)}/orders",
                 method = "POST",
                 jsonBody = orderPayload,
                 isMutation = true,
+                pinnedTransport = transport,
             )
             parseIbkrOrderSubmissionReceipt(raw, safeAcct, draft)
         }
@@ -1045,7 +1113,13 @@ class AndroidIbkrLiveClient(
     ): BrokerOrderReceipt {
         assertTradingUnlocked()
         assertLiveModeOrderSupported()
-        assertEndpointMatches(expectedEndpointFingerprint)
+        val transport = captureTransportSnapshot()
+        if (!expectedEndpointFingerprint.isNullOrBlank() && expectedEndpointFingerprint != transport.endpointFingerprint) {
+            throw BrokerApiException(
+                errorCode = "SESSION_ENDPOINT_CHANGED",
+                message = "IBKR gateway endpoint or session configuration changed since preview; preview again",
+            )
+        }
         if (accountId.trim().isEmpty()) {
             throw BrokerApiException("INVALID_ACCOUNT_ID", "Explicit accountId is required to confirm IBKR reply")
         }
@@ -1056,6 +1130,7 @@ class AndroidIbkrLiveClient(
                 method = "POST",
                 jsonBody = """{"confirmed":true}""",
                 isMutation = true,
+                pinnedTransport = transport,
             )
             parseIbkrOrderSubmissionReceipt(
                 raw = raw,
@@ -1076,7 +1151,13 @@ class AndroidIbkrLiveClient(
     ): BrokerOrderCancelResult {
         assertTradingUnlocked()
         assertLiveModeOrderSupported()
-        assertEndpointMatches(expectedEndpointFingerprint)
+        val transport = captureTransportSnapshot()
+        if (!expectedEndpointFingerprint.isNullOrBlank() && expectedEndpointFingerprint != transport.endpointFingerprint) {
+            throw BrokerApiException(
+                errorCode = "SESSION_ENDPOINT_CHANGED",
+                message = "IBKR gateway endpoint or session configuration changed since preview; preview again",
+            )
+        }
         val cleanAcct = accountId.trim()
         if (cleanAcct.isEmpty()) {
             throw BrokerApiException(
@@ -1181,12 +1262,19 @@ class AndroidIbkrLiveClient(
             }
 
             assertTradingUnlocked()
-            assertEndpointMatches(expectedEndpointFingerprint)
+            assertTransportSnapshotCurrent(transport, "IBKR gateway configuration changed before cancel dispatch")
+            if (!expectedEndpointFingerprint.isNullOrBlank() && expectedEndpointFingerprint != transport.endpointFingerprint) {
+                throw BrokerApiException(
+                    errorCode = "SESSION_ENDPOINT_CHANGED",
+                    message = "IBKR gateway endpoint or session configuration changed since preview; preview again",
+                )
+            }
 
             val raw = executeIbkrRequest(
                 "/iserver/account/${BrokerParsingUtils.urlEncode(safeAcct)}/order/${BrokerParsingUtils.urlEncode(safeOrderId)}",
                 method = "DELETE",
                 isMutation = true,
+                pinnedTransport = transport,
             )
             val root = runCatching { parseJsonElement(raw, "cancel_order") }.getOrNull()
             val respObj = when (root) {
@@ -1417,9 +1505,14 @@ class AndroidIbkrLiveClient(
         method: String,
         jsonBody: String? = null,
         isMutation: Boolean = false,
+        pinnedTransport: IbkrTransportSnapshot? = null,
     ): String {
         assertKeystoreUnlocked()
-        val cfg = loadConfig()
+        val transport = pinnedTransport ?: captureTransportSnapshot()
+        if (pinnedTransport != null) {
+            assertTransportSnapshotCurrent(pinnedTransport)
+        }
+        val cfg = transport.config
         val (fullUrl, httpClient, authHeader) = when (cfg.mode) {
             IbkrLiveConnectionMode.OAUTH2_DIRECT -> {
                 val base = oauthBaseUrl.trim().trimEnd('/')
@@ -1462,6 +1555,10 @@ class AndroidIbkrLiveClient(
                     message = "IBKR OAuth 2.0 Direct order submission requires institutional SSO verification",
                 )
             }
+        }
+        // Final atomic generation check immediately before network dispatch!
+        if (pinnedTransport != null) {
+            assertTransportSnapshotCurrent(pinnedTransport)
         }
 
         return httpClient.newCall(reqBuilder.build()).execute().use { resp ->

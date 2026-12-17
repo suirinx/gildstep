@@ -246,6 +246,7 @@ data class BrokerTransactionItem(
     val taxMinor: Long = 0L,
     val note: String? = null,
     val secondaryExternalIds: List<String> = emptyList(),
+    val namespacedExternalIds: List<String> = emptyList(),
     val externalIdAuthoritative: Boolean = true,
 )
 

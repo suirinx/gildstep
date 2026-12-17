@@ -34,12 +34,20 @@ export interface ReconcileBrokerLocalPosition {
   quantityScaled: number
 }
 
+export interface ExistingBrokerAliasTarget {
+  eventId: string
+  primaryExternalTxId: string
+  econKey: string | null
+}
+
 export interface ReconcileBrokerSnapshotInput {
   snapshot: BrokerNormalizedSnapshot
   targetAccountId: string
   existingFingerprints: ReadonlySet<string>
   /** Active (non-reversed) same-channel broker external_tx_ids already persisted in ledger. */
   existingActiveExternalIds?: ReadonlySet<string>
+  /** Namespaced alias key (`exec:`, `trade:`, `tx:`, `act:`, `raw:`) -> existing active event + economic key. */
+  existingAuthoritativeAliasMap?: ReadonlyMap<string, ExistingBrokerAliasTarget>
   /** Fingerprints of existing ledger rows WITHOUT an authoritative same-channel external_tx_id (e.g., manual/unlinked entries). */
   existingUnlinkedFingerprints?: ReadonlySet<string>
   localPositions: ReadonlyArray<ReconcileBrokerLocalPosition>
@@ -75,6 +83,47 @@ export function hasAuthoritativeBrokerExternalId(
     return tx.externalIdAuthoritative
   }
   return !isSyntheticBrokerExternalId(trimmed)
+}
+
+export function buildBrokerEconomicCompatibilityKey(
+  tx: Pick<
+    BrokerParsedTransaction,
+    'eventType' | 'symbol' | 'currency' | 'quantityScaled' | 'grossAmountMinor' | 'feeMinor' | 'taxMinor'
+  >
+): string {
+  const sym = (tx.symbol ?? '').trim().toUpperCase()
+  const qty = Math.abs(Number.isFinite(tx.quantityScaled ?? 0) ? (tx.quantityScaled ?? 0) : 0)
+  const gross = Math.abs(Number.isFinite(tx.grossAmountMinor) ? tx.grossAmountMinor : 0)
+  const fee = Math.abs(Number.isFinite(tx.feeMinor) ? tx.feeMinor : 0)
+  const tax = Math.abs(Number.isFinite(tx.taxMinor) ? tx.taxMinor : 0)
+  return `${tx.eventType}|${sym}|${tx.currency}|${qty}|${gross}|${fee}|${tax}`
+}
+
+export function collectTransactionNamespacedAuthoritativeKeys(
+  tx: Pick<
+    BrokerParsedTransaction,
+    'externalId' | 'externalIdAuthoritative' | 'secondaryExternalIds' | 'authoritativeIdKeys'
+  >
+): string[] {
+  if (!hasAuthoritativeBrokerExternalId(tx)) return []
+  const out = new Set<string>()
+  if (Array.isArray(tx.authoritativeIdKeys) && tx.authoritativeIdKeys.length > 0) {
+    for (const rawKey of tx.authoritativeIdKeys) {
+      const trimmed = typeof rawKey === 'string' ? rawKey.trim() : ''
+      if (!trimmed) continue
+      const colonIdx = trimmed.indexOf(':')
+      const valuePart = colonIdx >= 0 ? trimmed.slice(colonIdx + 1).trim() : trimmed
+      if (valuePart && !isSyntheticBrokerExternalId(valuePart)) {
+        out.add(trimmed)
+      }
+    }
+    return Array.from(out)
+  }
+  const primary = tx.externalId.trim()
+  if (primary && !isSyntheticBrokerExternalId(primary)) {
+    out.add(`raw:${primary}`)
+  }
+  return Array.from(out)
 }
 
 export function collectTransactionAuthoritativeIds(
@@ -138,18 +187,40 @@ export function reconcileBrokerSnapshotPure(
     targetAccountId,
     existingFingerprints,
     existingActiveExternalIds,
+    existingAuthoritativeAliasMap,
     existingUnlinkedFingerprints,
     localPositions,
     localCashByCurrency
   } = input
 
   // 1. Transaction deduplication:
-  //    - Same-channel transactions carrying distinct authoritative broker execution/tx IDs
-  //      (e.g., ibExecID E1 vs E2 on the same date/price/qty) are NEVER collapsed against each other.
-  //    - Authoritative transactions dedup against `existingActiveExternalIds` + intra-batch authoritative IDs
-  //      + `existingUnlinkedFingerprints` (manual/unlinked entries lacking authoritative same-channel IDs).
-  //    - Non-authoritative transactions fall back to economic fingerprint deduplication.
-  const seenAuthoritativeIds = new Set<string>(existingActiveExternalIds ?? [])
+  //    - Uses NAMESPACED authoritative keys (`exec:`, `trade:`, `tx:`, `act:`, `raw:`) so `tx:`
+  //      never collides with `trade:` and shared `actionID` never collapses dividend + withholding.
+  //    - Requires compatible economic content before accepting a secondary-ID match (contradictions
+  //      are NOT silently discarded).
+  //    - Performs transitive alias expansion across matched rows within the same batch.
+  //    - Non-authoritative synthetic transactions fall back to economic fingerprint deduplication.
+  const seenAuthoritativeEntries = new Map<string, { econKey: string | null; primaryRawId: string }>()
+  const primaryIdsWithNamespacedAliases = new Set<string>()
+  if (existingAuthoritativeAliasMap) {
+    for (const [aliasKey, target] of existingAuthoritativeAliasMap.entries()) {
+      seenAuthoritativeEntries.set(aliasKey, {
+        econKey: target.econKey,
+        primaryRawId: target.primaryExternalTxId
+      })
+      if (!aliasKey.startsWith('raw:') && target.primaryExternalTxId) {
+        primaryIdsWithNamespacedAliases.add(target.primaryExternalTxId)
+      }
+    }
+  }
+  for (const rawId of existingActiveExternalIds ?? []) {
+    const trimmed = rawId.trim()
+    if (!trimmed || isSyntheticBrokerExternalId(trimmed)) continue
+    if (primaryIdsWithNamespacedAliases.has(trimmed)) continue
+    if (!seenAuthoritativeEntries.has(`raw:${trimmed}`)) {
+      seenAuthoritativeEntries.set(`raw:${trimmed}`, { econKey: null, primaryRawId: trimmed })
+    }
+  }
   const seenUnlinkedFingerprints = new Set<string>(
     existingUnlinkedFingerprints ?? existingFingerprints
   )
@@ -175,10 +246,35 @@ export function reconcileBrokerSnapshotPure(
       taxMinor: Math.abs(Number.isFinite(tx.taxMinor) ? tx.taxMinor : 0)
     })
 
-    const authIds = collectTransactionAuthoritativeIds(tx)
-    const isAuthId = authIds.length > 0
+    const namespacedKeys = collectTransactionNamespacedAuthoritativeKeys(tx)
+    const isAuthId = namespacedKeys.length > 0
+    const econKey = buildBrokerEconomicCompatibilityKey(tx)
+    const primaryRawId = tx.externalId.trim()
+
+    let matchedAuthEntry: { econKey: string | null; primaryRawId: string } | null = null
+    if (isAuthId) {
+      // 1. Check namespaced authoritative keys (`exec:`, `trade:`, `tx:`, `act:`) FIRST requiring
+      //    compatible economic content — prevents `tx:900` from colliding with `trade:900`!
+      for (const nsKey of namespacedKeys) {
+        const hit = seenAuthoritativeEntries.get(nsKey)
+        if (!hit) continue
+        if (hit.econKey === null || hit.econKey === econKey) {
+          matchedAuthEntry = hit
+          break
+        }
+      }
+      // 2. Legacy fallback ONLY for pre-existing un-namespaced `raw:` entries (never populated when
+      //    explicit namespaced keys are present on stored/seen rows).
+      if (!matchedAuthEntry) {
+        const directRaw = seenAuthoritativeEntries.get(`raw:${primaryRawId}`)
+        if (directRaw && (directRaw.econKey === null || directRaw.econKey === econKey)) {
+          matchedAuthEntry = directRaw
+        }
+      }
+    }
+
     const isDuplicate = isAuthId
-      ? authIds.some((id) => seenAuthoritativeIds.has(id)) ||
+      ? matchedAuthEntry !== null ||
         seenUnlinkedFingerprints.has(tx.contentFingerprint) ||
         seenUnlinkedFingerprints.has(accountBoundFingerprint)
       : seenAllFingerprints.has(tx.contentFingerprint) ||
@@ -186,6 +282,19 @@ export function reconcileBrokerSnapshotPure(
 
     if (isDuplicate) {
       duplicateTransactionsCount += 1
+      // Transitive intra-batch alias expansion when an incoming duplicate reveals new authoritative keys!
+      // Store ONLY `namespacedKeys` (never pollute with `raw:` when explicit namespaces exist).
+      if (isAuthId && matchedAuthEntry) {
+        const expandedEntry = {
+          econKey: matchedAuthEntry.econKey ?? econKey,
+          primaryRawId: matchedAuthEntry.primaryRawId
+        }
+        for (const nsKey of namespacedKeys) {
+          if (!seenAuthoritativeEntries.has(nsKey)) {
+            seenAuthoritativeEntries.set(nsKey, expandedEntry)
+          }
+        }
+      }
       transactions.push({
         index,
         tx,
@@ -196,8 +305,9 @@ export function reconcileBrokerSnapshotPure(
     } else {
       newTransactionsCount += 1
       if (isAuthId) {
-        for (const id of authIds) {
-          seenAuthoritativeIds.add(id)
+        const entry = { econKey, primaryRawId }
+        for (const nsKey of namespacedKeys) {
+          seenAuthoritativeEntries.set(nsKey, entry)
         }
       } else {
         seenUnlinkedFingerprints.add(tx.contentFingerprint)

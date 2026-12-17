@@ -245,23 +245,41 @@ function parseSchwabApiAccountObject(
   rawOptionPositions: BrokerNormalizedOptionPosition[],
   rawCashBalances: BrokerParsedCashBalance[],
   warnings: string[]
-): void {
+): { calibrationEligible: boolean } {
   const secAcct = asRecord(accountWrapper.securitiesAccount) ?? accountWrapper
+  const hasExplicitPositionsArray = Array.isArray(secAcct.positions)
 
-  // Extract cash balances from currentBalances / initialBalances
-  // Prioritize authoritative cash fields (`cashBalance` / `totalCash`) BEFORE trading/margin funds!
-  const balances = asRecord(secAcct.currentBalances) ?? asRecord(secAcct.initialBalances)
-  if (balances) {
-    const currency = normalizeBrokerCurrency(asString(balances.currency), 'USD') ?? 'USD'
-    const cashRaw =
-      balances.cashBalance ??
-      balances.totalCash ??
-      balances.cashAvailableForTrading ??
-      balances.availableFunds
-    const cashMinor = tryToMinorUnits(cashRaw, currency)
-    if (cashMinor !== null) {
-      rawCashBalances.push({ currency, balanceMinor: cashMinor })
+  // Centralized authoritative current-cash validation for BOTH API AND JSON file imports:
+  // Require explicit `currentBalances.cashBalance` or `currentBalances.totalCash` (NEVER falling
+  // back to `cashAvailableForTrading` / `buyingPower` / `availableFunds` or `initialBalances`!).
+  // Reject missing or conflicting `cashBalance` vs `totalCash` with `calibrationEligible = false`.
+  const curBalances = asRecord(secAcct.currentBalances)
+  let hasVerifiedAuthoritativeCurrentCash = false
+  if (curBalances) {
+    const currency = normalizeBrokerCurrency(asString(curBalances.currency), 'USD') ?? 'USD'
+    const cashBalanceMinor = tryToMinorUnits(curBalances.cashBalance, currency)
+    const totalCashMinor = tryToMinorUnits(curBalances.totalCash, currency)
+    const hasConflict =
+      cashBalanceMinor !== null &&
+      totalCashMinor !== null &&
+      Math.abs(cashBalanceMinor - totalCashMinor) > 1
+    if (hasConflict) {
+      warnings.push(
+        'Charles Schwab currentBalances reported conflicting cashBalance and totalCash; cash calibration disabled'
+      )
+    } else if (cashBalanceMinor !== null || totalCashMinor !== null) {
+      const authoritativeMinor = cashBalanceMinor ?? totalCashMinor!
+      rawCashBalances.push({ currency, balanceMinor: authoritativeMinor })
+      hasVerifiedAuthoritativeCurrentCash = true
+    } else {
+      warnings.push(
+        'Charles Schwab currentBalances missing authoritative cashBalance/totalCash; cash calibration disabled'
+      )
     }
+  } else if (asRecord(secAcct.initialBalances)) {
+    warnings.push(
+      'Charles Schwab account contains initialBalances only without currentBalances; cash calibration disabled'
+    )
   }
 
   // Extract positions
@@ -355,6 +373,10 @@ function parseSchwabApiAccountObject(
       marketPriceScaled: marketPriceScaled !== null ? Math.abs(marketPriceScaled) : null,
       marketValueMinor
     })
+  }
+
+  return {
+    calibrationEligible: hasExplicitPositionsArray && hasVerifiedAuthoritativeCurrentCash
   }
 }
 
@@ -504,7 +526,8 @@ function parseSchwabApiTransactionObject(
     taxMinor,
     notes: desc || apiType,
     contentFingerprint,
-    externalIdAuthoritative: rawActivityId.length > 0
+    externalIdAuthoritative: rawActivityId.length > 0,
+    ...(rawActivityId.length > 0 ? { authoritativeIdKeys: [`act:${rawActivityId}`] } : {})
   }
 }
 
@@ -560,12 +583,33 @@ function parseSchwabJson(rawText: string, sourceLabel: string): BrokerNormalized
     if (tx) transactions.push(tx)
   }
 
+  let parsedAccountCount = 0
+  let allAccountsCalibrationEligible = true
+  const ingestAccountObject = (acctObj: Record<string, unknown>): void => {
+    parsedAccountCount += 1
+    const res = parseSchwabApiAccountObject(
+      acctObj,
+      positions,
+      rawOptionPositions,
+      rawCashBalances,
+      warnings
+    )
+    if (!res.calibrationEligible) {
+      allAccountsCalibrationEligible = false
+    }
+  }
+
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
       const obj = asRecord(item)
       if (!obj) continue
-      if ('securitiesAccount' in obj || ('positions' in obj && 'currentBalances' in obj)) {
-        parseSchwabApiAccountObject(obj, positions, rawOptionPositions, rawCashBalances, warnings)
+      if (
+        'securitiesAccount' in obj ||
+        'currentBalances' in obj ||
+        'initialBalances' in obj ||
+        ('positions' in obj && !('transferItems' in obj))
+      ) {
+        ingestAccountObject(obj)
       } else {
         ingestTransactionEntry(obj)
       }
@@ -573,39 +617,26 @@ function parseSchwabJson(rawText: string, sourceLabel: string): BrokerNormalized
   } else {
     const root = asRecord(parsed)
     if (root) {
-      if ('securitiesAccount' in root || ('positions' in root && 'currentBalances' in root)) {
-        parseSchwabApiAccountObject(root, positions, rawOptionPositions, rawCashBalances, warnings)
+      if (
+        'securitiesAccount' in root ||
+        'currentBalances' in root ||
+        'initialBalances' in root ||
+        ('positions' in root && !('transferItems' in root))
+      ) {
+        ingestAccountObject(root)
       }
       if (asRecord(root.account)) {
-        parseSchwabApiAccountObject(
-          asRecord(root.account)!,
-          positions,
-          rawOptionPositions,
-          rawCashBalances,
-          warnings
-        )
+        ingestAccountObject(asRecord(root.account)!)
       }
       if (Array.isArray(root.accounts)) {
         for (const acct of root.accounts) {
           const acctObj = asRecord(acct)
           if (acctObj) {
-            parseSchwabApiAccountObject(
-              acctObj,
-              positions,
-              rawOptionPositions,
-              rawCashBalances,
-              warnings
-            )
+            ingestAccountObject(acctObj)
           }
         }
       } else if (asRecord(root.accounts)) {
-        parseSchwabApiAccountObject(
-          asRecord(root.accounts)!,
-          positions,
-          rawOptionPositions,
-          rawCashBalances,
-          warnings
-        )
+        ingestAccountObject(asRecord(root.accounts)!)
       }
       if (Array.isArray(root.transactions)) {
         for (const tx of root.transactions) ingestTransactionEntry(tx)
@@ -625,7 +656,8 @@ function parseSchwabJson(rawText: string, sourceLabel: string): BrokerNormalized
     optionPositions,
     transactions,
     cashBalances: mergeCashBalances(rawCashBalances),
-    warnings
+    warnings,
+    calibrationEligible: parsedAccountCount === 1 && allAccountsCalibrationEligible
   }
 }
 

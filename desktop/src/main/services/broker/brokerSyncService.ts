@@ -57,9 +57,11 @@ import {
   type BrokerNormalizedSnapshot
 } from '../../../shared/engine/brokerSyncParsers'
 import {
-  collectTransactionAuthoritativeIds,
+  buildBrokerEconomicCompatibilityKey,
+  collectTransactionNamespacedAuthoritativeKeys,
   hasAuthoritativeBrokerExternalId,
-  reconcileBrokerSnapshotPure
+  reconcileBrokerSnapshotPure,
+  type ExistingBrokerAliasTarget
 } from '../../../shared/engine/brokerSyncReconciler'
 import { resolveFxRateMicros } from '../../../shared/engine/accounting'
 import { buildContentFingerprint } from '../../../shared/engine/csv'
@@ -83,7 +85,6 @@ import {
 // ---------------------------------------------------------------------------
 
 export const BROKER_SYNC_CONFIG_FILENAME = 'broker-sync-config.json' as const
-export const BROKER_SYNC_ALIASES_FILENAME = 'broker-sync-aliases.json' as const
 export const BROKER_SYNC_CONFIG_VERSION = 1 as const
 export const BROKER_SYNC_SESSION_PARTITION = 'persist:broker-sync' as const
 
@@ -1209,7 +1210,6 @@ function matchesSchwabAccountHash(acct: Record<string, unknown>, targetHash: str
 
 export class BrokerSyncService {
   private readonly configPath: string
-  private readonly aliasesPath: string
   private readonly safeStorage: SafeStorageLike | null
   private readonly session: ElectronSessionLike | null
   private readonly fetchImpl: BrokerFetchFn | null
@@ -1230,7 +1230,6 @@ export class BrokerSyncService {
   constructor(options: BrokerSyncServiceOptions) {
     fs.mkdirSync(options.securityDir, { recursive: true })
     this.configPath = path.join(options.securityDir, BROKER_SYNC_CONFIG_FILENAME)
-    this.aliasesPath = path.join(options.securityDir, BROKER_SYNC_ALIASES_FILENAME)
     this.safeStorage = options.safeStorage ?? null
     this.session = options.session ?? null
     this.fetchImpl = options.fetchImpl ?? null
@@ -3071,7 +3070,9 @@ export class BrokerSyncService {
     const hasVerifiedCurrentCashBalance =
       (rawCashBalance !== null || rawTotalCash !== null) && !hasConflictingAuthoritativeCash
 
+    // Combine centralized parser validation with API scope & exact single-account checks
     snapshot.calibrationEligible =
+      snapshot.calibrationEligible === true &&
       schwabScopes.accountsAndBalances &&
       schwabScopes.positions &&
       filteredAccounts.length === 1 &&
@@ -3508,27 +3509,17 @@ export class BrokerSyncService {
     }
   }
 
-  private loadPersistedSecondaryAliases(): Record<string, Record<string, string[]>> {
-    try {
-      if (!fs.existsSync(this.aliasesPath)) return {}
-      const parsed = JSON.parse(fs.readFileSync(this.aliasesPath, 'utf-8')) as unknown
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-      return parsed as Record<string, Record<string, string[]>>
-    } catch {
-      return {}
-    }
-  }
-
-  private savePersistedSecondaryAliases(aliases: Record<string, Record<string, string[]>>): void {
-    try {
-      const dir = path.dirname(this.aliasesPath)
-      fs.mkdirSync(dir, { recursive: true })
-      const tmp = `${this.aliasesPath}.tmp`
-      fs.writeFileSync(tmp, JSON.stringify(aliases, null, 2), 'utf-8')
-      fs.renameSync(tmp, this.aliasesPath)
-    } catch {
-      // Non-fatal; primary external_tx_id in SQLite remains authoritative
-    }
+  private ensureBrokerIdAliasesTable(engine: SqliteEngine): void {
+    engine.run(
+      `CREATE TABLE IF NOT EXISTS broker_sync_id_aliases (
+         institution_code TEXT NOT NULL,
+         external_account_ref TEXT NOT NULL,
+         alias_key TEXT NOT NULL,
+         event_id TEXT NOT NULL,
+         econ_key TEXT NOT NULL,
+         PRIMARY KEY (institution_code, external_account_ref, alias_key)
+       )`
+    )
   }
 
   private collectTargetAccountDedupState(
@@ -3540,13 +3531,19 @@ export class BrokerSyncService {
     allFingerprints: Set<string>
     unlinkedFingerprints: Set<string>
     activeExternalTxIds: Set<string>
+    authoritativeAliasMap: Map<string, ExistingBrokerAliasTarget>
   } {
     const allFingerprints = new Set<string>()
     const unlinkedFingerprints = new Set<string>()
     const activeExternalTxIds = new Set<string>()
+    const authoritativeAliasMap = new Map<string, ExistingBrokerAliasTarget>()
 
-    const activeExtRows = engine.all<{ external_tx_id: string }>(
-      `SELECT external_tx_id FROM ledger_events
+    const activeExtRows = engine.all<{
+      id: string
+      event_type: LedgerEventType
+      external_tx_id: string
+    }>(
+      `SELECT id, event_type, external_tx_id FROM ledger_events
        WHERE institution_code = ?
          AND external_account_ref IN (?, ?)
          AND external_tx_id IS NOT NULL
@@ -3560,34 +3557,217 @@ export class BrokerSyncService {
       canonicalExternalAccountRef,
       targetAccountId
     )
-    const persistedAliases = this.loadPersistedSecondaryAliases()
-    const scopeKeys = [
-      `${provider}|${canonicalExternalAccountRef}`,
-      `${provider}|${targetAccountId}`
-    ]
-    for (const r of activeExtRows) {
-      const primaryId = r.external_tx_id.trim()
-      if (!hasAuthoritativeBrokerExternalId({ externalId: primaryId })) continue
-      activeExternalTxIds.add(primaryId)
-      for (const sk of scopeKeys) {
-        const secondaryList = persistedAliases[sk]?.[primaryId]
-        if (Array.isArray(secondaryList)) {
-          for (const sec of secondaryList) {
-            if (typeof sec === 'string' && sec.trim().length > 0) {
-              activeExternalTxIds.add(sec.trim())
-            }
-          }
+    const activeEventIds = new Set<string>()
+    const eventEconKeyById = new Map<string, string>()
+    const eventsWithNamespacedAliases = new Set<string>()
+    const loadedAliasRows: Array<{
+      alias_key: string
+      event_id: string
+      econ_key: string
+      external_tx_id: string | null
+    }> = []
+
+    // Pre-load atomically persisted namespaced authoritative aliases for active (non-reversed) events
+    // so events tracked by namespaced aliases (even if `external_tx_id` was NULL due to cross-namespace
+    // raw-ID collision) are recognized as same-channel authoritative and never polluted with `raw:`.
+    const hasAliasTable = engine.get<{ cnt: number }>(
+      `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name = 'broker_sync_id_aliases'`
+    )
+    if (hasAliasTable && Number(hasAliasTable.cnt) > 0) {
+      const aliasRows = engine.all<{
+        alias_key: string
+        event_id: string
+        econ_key: string
+        external_tx_id: string | null
+      }>(
+        `SELECT a.alias_key, a.event_id, a.econ_key, le.external_tx_id
+         FROM broker_sync_id_aliases a
+         JOIN ledger_events le ON le.id = a.event_id
+         WHERE a.institution_code = ?
+           AND a.external_account_ref IN (?, ?)
+           AND le.event_type != 'REVERSAL'
+           AND le.id NOT IN (
+             SELECT reverses_event_id FROM ledger_events
+             WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
+           )`,
+        provider,
+        canonicalExternalAccountRef,
+        targetAccountId
+      )
+      for (const ar of aliasRows) {
+        if (!ar.alias_key) continue
+        loadedAliasRows.push(ar)
+        if (!ar.alias_key.startsWith('raw:')) {
+          eventsWithNamespacedAliases.add(ar.event_id)
         }
       }
     }
 
+    // 2. Canonical account-bound fingerprints & economic compatibility keys from position entries
+    const posRows = engine.all<{
+      event_id: string
+      account_id: string
+      event_date: string
+      event_type: LedgerEventType
+      symbol: string
+      quantity_delta_scaled: number
+      unit_price_scaled: number
+      gross_amount_minor: number
+      fee_minor: number
+      tax_minor: number
+      currency: CurrencyCode
+      institution_code: string | null
+      external_tx_id: string | null
+    }>(
+      `SELECT pe.event_id, pe.account_id, le.event_date, le.event_type, a.symbol,
+              pe.quantity_delta_scaled, pe.unit_price_scaled, pe.gross_amount_minor,
+              pe.fee_minor, pe.tax_minor, pe.currency, le.institution_code, le.external_tx_id
+       FROM position_entries pe
+       JOIN ledger_events le ON le.id = pe.event_id
+       JOIN assets a ON a.id = pe.asset_id
+       WHERE pe.account_id = ?
+         AND le.event_type NOT IN ('REVERSAL', 'CONTRIBUTION', 'REDEMPTION')
+         AND le.id NOT IN (
+           SELECT reverses_event_id FROM ledger_events
+           WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
+         )`,
+      targetAccountId
+    )
+    for (const pr of posRows) {
+      eventEconKeyById.set(
+        pr.event_id,
+        buildBrokerEconomicCompatibilityKey({
+          eventType: pr.event_type,
+          symbol: pr.symbol,
+          currency: pr.currency,
+          quantityScaled: Math.abs(pr.quantity_delta_scaled),
+          grossAmountMinor: Math.abs(pr.gross_amount_minor),
+          feeMinor: Math.abs(pr.fee_minor),
+          taxMinor: Math.abs(pr.tax_minor)
+        })
+      )
+      const fp = buildContentFingerprint({
+        accountId: pr.account_id,
+        eventDate: pr.event_date,
+        eventType: pr.event_type,
+        symbol: pr.symbol,
+        quantityScaled: Math.abs(pr.quantity_delta_scaled),
+        unitPriceScaled: Math.abs(pr.unit_price_scaled),
+        grossAmountMinor: Math.abs(pr.gross_amount_minor),
+        currency: pr.currency,
+        feeMinor: Math.abs(pr.fee_minor),
+        taxMinor: Math.abs(pr.tax_minor)
+      })
+      allFingerprints.add(fp)
+      const isSameChannelAuth =
+        eventsWithNamespacedAliases.has(pr.event_id) ||
+        (pr.institution_code === provider &&
+          typeof pr.external_tx_id === 'string' &&
+          pr.external_tx_id.trim().length > 0 &&
+          hasAuthoritativeBrokerExternalId({ externalId: pr.external_tx_id }))
+      if (!isSameChannelAuth) {
+        unlinkedFingerprints.add(fp)
+      }
+    }
+
+    // 3. Canonical account-bound fingerprints & economic keys from standalone cash entries
+    const cashRows = engine.all<{
+      event_id: string
+      account_id: string
+      event_date: string
+      event_type: LedgerEventType
+      amount_delta_minor: number
+      currency: CurrencyCode
+      institution_code: string | null
+      external_tx_id: string | null
+    }>(
+      `SELECT ce.event_id, ce.account_id, le.event_date, le.event_type, ce.amount_delta_minor, ce.currency,
+              le.institution_code, le.external_tx_id
+       FROM cash_entries ce
+       JOIN ledger_events le ON le.id = ce.event_id
+       WHERE ce.account_id = ?
+         AND le.event_type IN ('DEPOSIT', 'WITHDRAW', 'INTEREST', 'FEE', 'DIVIDEND_TAX_ADJUSTMENT')
+         AND NOT EXISTS (SELECT 1 FROM position_entries pe WHERE pe.event_id = le.id)
+         AND le.id NOT IN (
+           SELECT reverses_event_id FROM ledger_events
+           WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
+         )`,
+      targetAccountId
+    )
+    for (const cr of cashRows) {
+      const absAmt = Math.abs(cr.amount_delta_minor)
+      const grossAmt =
+        cr.event_type === 'FEE' || cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? 0 : absAmt
+      const feeAmt = cr.event_type === 'FEE' ? absAmt : 0
+      const taxAmt = cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? absAmt : 0
+      eventEconKeyById.set(
+        cr.event_id,
+        buildBrokerEconomicCompatibilityKey({
+          eventType: cr.event_type,
+          symbol: null,
+          currency: cr.currency,
+          quantityScaled: null,
+          grossAmountMinor: grossAmt,
+          feeMinor: feeAmt,
+          taxMinor: taxAmt
+        })
+      )
+      const fp = buildContentFingerprint({
+        accountId: cr.account_id,
+        eventDate: cr.event_date,
+        eventType: cr.event_type,
+        symbol: '',
+        quantityScaled: 0,
+        unitPriceScaled: 0,
+        grossAmountMinor: grossAmt,
+        currency: cr.currency,
+        feeMinor: feeAmt,
+        taxMinor: taxAmt
+      })
+      allFingerprints.add(fp)
+      const isSameChannelAuth =
+        eventsWithNamespacedAliases.has(cr.event_id) ||
+        (cr.institution_code === provider &&
+          typeof cr.external_tx_id === 'string' &&
+          cr.external_tx_id.trim().length > 0 &&
+          hasAuthoritativeBrokerExternalId({ externalId: cr.external_tx_id }))
+      if (!isSameChannelAuth) {
+        unlinkedFingerprints.add(fp)
+      }
+    }
+
+    for (const r of activeExtRows) {
+      const primaryId = r.external_tx_id.trim()
+      if (!hasAuthoritativeBrokerExternalId({ externalId: primaryId })) continue
+      activeEventIds.add(r.id)
+      // Only add legacy `raw:` alias when the event does NOT already have explicit namespaced aliases
+      if (!eventsWithNamespacedAliases.has(r.id)) {
+        activeExternalTxIds.add(primaryId)
+        const econKey = eventEconKeyById.get(r.id) ?? null
+        authoritativeAliasMap.set(`raw:${primaryId}`, {
+          eventId: r.id,
+          primaryExternalTxId: primaryId,
+          econKey
+        })
+      }
+    }
+
+    for (const ar of loadedAliasRows) {
+      authoritativeAliasMap.set(ar.alias_key, {
+        eventId: ar.event_id,
+        primaryExternalTxId: ar.external_tx_id?.trim() ?? '',
+        econKey: ar.econ_key || eventEconKeyById.get(ar.event_id) || null
+      })
+    }
+
     // 1. Persisted ledger_events fingerprints associated with targetAccountId (non-reversed)
     const eventRows = engine.all<{
+      id: string
       content_fingerprint: string
       institution_code: string | null
       external_tx_id: string | null
     }>(
-      `SELECT DISTINCT le.content_fingerprint, le.institution_code, le.external_tx_id
+      `SELECT DISTINCT le.id, le.content_fingerprint, le.institution_code, le.external_tx_id
        FROM ledger_events le
        WHERE le.event_type != 'REVERSAL'
          AND le.content_fingerprint IS NOT NULL
@@ -3609,118 +3789,17 @@ export class BrokerSyncService {
     for (const row of eventRows) {
       allFingerprints.add(row.content_fingerprint)
       const isSameChannelAuth =
-        row.institution_code === provider &&
-        typeof row.external_tx_id === 'string' &&
-        row.external_tx_id.trim().length > 0 &&
-        hasAuthoritativeBrokerExternalId({ externalId: row.external_tx_id })
+        eventsWithNamespacedAliases.has(row.id) ||
+        (row.institution_code === provider &&
+          typeof row.external_tx_id === 'string' &&
+          row.external_tx_id.trim().length > 0 &&
+          hasAuthoritativeBrokerExternalId({ externalId: row.external_tx_id }))
       if (!isSameChannelAuth) {
         unlinkedFingerprints.add(row.content_fingerprint)
       }
     }
 
-    // 2. Canonical account-bound fingerprints reconstructed from existing non-reversed position entries
-    const posRows = engine.all<{
-      account_id: string
-      event_date: string
-      event_type: LedgerEventType
-      symbol: string
-      quantity_delta_scaled: number
-      unit_price_scaled: number
-      gross_amount_minor: number
-      fee_minor: number
-      tax_minor: number
-      currency: CurrencyCode
-      institution_code: string | null
-      external_tx_id: string | null
-    }>(
-      `SELECT pe.account_id, le.event_date, le.event_type, a.symbol,
-              pe.quantity_delta_scaled, pe.unit_price_scaled, pe.gross_amount_minor,
-              pe.fee_minor, pe.tax_minor, pe.currency, le.institution_code, le.external_tx_id
-       FROM position_entries pe
-       JOIN ledger_events le ON le.id = pe.event_id
-       JOIN assets a ON a.id = pe.asset_id
-       WHERE pe.account_id = ?
-         AND le.event_type NOT IN ('REVERSAL', 'CONTRIBUTION', 'REDEMPTION')
-         AND le.id NOT IN (
-           SELECT reverses_event_id FROM ledger_events
-           WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
-         )`,
-      targetAccountId
-    )
-    for (const pr of posRows) {
-      const fp = buildContentFingerprint({
-        accountId: pr.account_id,
-        eventDate: pr.event_date,
-        eventType: pr.event_type,
-        symbol: pr.symbol,
-        quantityScaled: Math.abs(pr.quantity_delta_scaled),
-        unitPriceScaled: Math.abs(pr.unit_price_scaled),
-        grossAmountMinor: Math.abs(pr.gross_amount_minor),
-        currency: pr.currency,
-        feeMinor: Math.abs(pr.fee_minor),
-        taxMinor: Math.abs(pr.tax_minor)
-      })
-      allFingerprints.add(fp)
-      const isSameChannelAuth =
-        pr.institution_code === provider &&
-        typeof pr.external_tx_id === 'string' &&
-        pr.external_tx_id.trim().length > 0 &&
-        hasAuthoritativeBrokerExternalId({ externalId: pr.external_tx_id })
-      if (!isSameChannelAuth) {
-        unlinkedFingerprints.add(fp)
-      }
-    }
-
-    // 3. Canonical account-bound fingerprints reconstructed from standalone cash entries
-    const cashRows = engine.all<{
-      account_id: string
-      event_date: string
-      event_type: LedgerEventType
-      amount_delta_minor: number
-      currency: CurrencyCode
-      institution_code: string | null
-      external_tx_id: string | null
-    }>(
-      `SELECT ce.account_id, le.event_date, le.event_type, ce.amount_delta_minor, ce.currency,
-              le.institution_code, le.external_tx_id
-       FROM cash_entries ce
-       JOIN ledger_events le ON le.id = ce.event_id
-       WHERE ce.account_id = ?
-         AND le.event_type IN ('DEPOSIT', 'WITHDRAW', 'INTEREST', 'FEE', 'DIVIDEND_TAX_ADJUSTMENT')
-         AND NOT EXISTS (SELECT 1 FROM position_entries pe WHERE pe.event_id = le.id)
-         AND le.id NOT IN (
-           SELECT reverses_event_id FROM ledger_events
-           WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
-         )`,
-      targetAccountId
-    )
-    for (const cr of cashRows) {
-      const absAmt = Math.abs(cr.amount_delta_minor)
-      const fp = buildContentFingerprint({
-        accountId: cr.account_id,
-        eventDate: cr.event_date,
-        eventType: cr.event_type,
-        symbol: '',
-        quantityScaled: 0,
-        unitPriceScaled: 0,
-        grossAmountMinor:
-          cr.event_type === 'FEE' || cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? 0 : absAmt,
-        currency: cr.currency,
-        feeMinor: cr.event_type === 'FEE' ? absAmt : 0,
-        taxMinor: cr.event_type === 'DIVIDEND_TAX_ADJUSTMENT' ? absAmt : 0
-      })
-      allFingerprints.add(fp)
-      const isSameChannelAuth =
-        cr.institution_code === provider &&
-        typeof cr.external_tx_id === 'string' &&
-        cr.external_tx_id.trim().length > 0 &&
-        hasAuthoritativeBrokerExternalId({ externalId: cr.external_tx_id })
-      if (!isSameChannelAuth) {
-        unlinkedFingerprints.add(fp)
-      }
-    }
-
-    return { allFingerprints, unlinkedFingerprints, activeExternalTxIds }
+    return { allFingerprints, unlinkedFingerprints, activeExternalTxIds, authoritativeAliasMap }
   }
 
   public async fetchPreview(
@@ -3845,6 +3924,7 @@ export class BrokerSyncService {
       targetAccountId: targetAccount.id,
       existingFingerprints: dedupState.allFingerprints,
       existingActiveExternalIds: dedupState.activeExternalTxIds,
+      existingAuthoritativeAliasMap: dedupState.authoritativeAliasMap,
       existingUnlinkedFingerprints: dedupState.unlinkedFingerprints,
       localPositions,
       localCashByCurrency,
@@ -4003,12 +4083,70 @@ export class BrokerSyncService {
 
       const baseCurrency = repos.portfolio.getSettings().baseCurrency
       const canonicalExternalAccountRef = bound.brokerAccountId || targetAccountId
+      this.ensureBrokerIdAliasesTable(engine)
       const liveDedupState = this.collectTargetAccountDedupState(
         engine,
         targetAccountId,
         provider,
         canonicalExternalAccountRef
       )
+
+      const persistAliasesInTx = (
+        externalAccountRef: string,
+        eventId: string,
+        primaryRawId: string,
+        namespacedKeys: readonly string[],
+        econKey: string
+      ): void => {
+        // Persist ONLY explicit namespaced keys when present (never pollute with `raw:` when
+        // explicit namespaces exist so `tx:900` never collides with `trade:900`!).
+        const allAliasKeys = new Set<string>(namespacedKeys)
+        if (
+          allAliasKeys.size === 0 &&
+          primaryRawId &&
+          hasAuthoritativeBrokerExternalId({ externalId: primaryRawId })
+        ) {
+          allAliasKeys.add(`raw:${primaryRawId}`)
+        }
+        for (const aliasKey of allAliasKeys) {
+          engine.run(
+            `INSERT OR IGNORE INTO broker_sync_id_aliases (
+               institution_code, external_account_ref, alias_key, event_id, econ_key
+             ) VALUES (?, ?, ?, ?, ?)`,
+            provider,
+            externalAccountRef,
+            aliasKey,
+            eventId,
+            econKey
+          )
+          if (!liveDedupState.authoritativeAliasMap.has(aliasKey)) {
+            liveDedupState.authoritativeAliasMap.set(aliasKey, {
+              eventId,
+              primaryExternalTxId: primaryRawId,
+              econKey
+            })
+          }
+        }
+      }
+
+      const findCompatibleExistingAliasTarget = (
+        tx: BrokerParsedTransaction,
+        namespacedKeys: readonly string[],
+        econKey: string
+      ): ExistingBrokerAliasTarget | null => {
+        for (const key of namespacedKeys) {
+          const hit = liveDedupState.authoritativeAliasMap.get(key)
+          if (hit && (hit.econKey === null || hit.econKey === econKey)) {
+            return hit
+          }
+        }
+        const primaryRawId = tx.externalId.trim()
+        const rawHit = liveDedupState.authoritativeAliasMap.get(`raw:${primaryRawId}`)
+        if (rawHit && (rawHit.econKey === null || rawHit.econKey === econKey)) {
+          return rawHit
+        }
+        return null
+      }
 
       // Track existing (institution_code, external_account_ref, external_tx_id) including reversed rows
       // so we never violate SQLite UNIQUE index `idx_ledger_events_external_idempotency`.
@@ -4027,7 +4165,25 @@ export class BrokerSyncService {
           .map((r) => r.external_tx_id)
       )
 
-      const activeExternalTxIds = liveDedupState.activeExternalTxIds
+      // Associate & persist newly discovered authoritative aliases on ALL duplicate rows in the
+      // preview atomically inside this SQLite transaction (so TRD-1 -> EX-1+TRD-1 -> EX-1 stays 10 shares!)
+      for (const previewItem of bound.preview.transactions) {
+        const tx = previewItem.tx
+        const nsKeys = collectTransactionNamespacedAuthoritativeKeys(tx)
+        if (nsKeys.length === 0) continue
+        const econKey = buildBrokerEconomicCompatibilityKey(tx)
+        const matchedTarget = findCompatibleExistingAliasTarget(tx, nsKeys, econKey)
+        if (matchedTarget) {
+          const refForAlias = tx.brokerAccountId?.trim() || canonicalExternalAccountRef
+          persistAliasesInTx(
+            refForAlias,
+            matchedTarget.eventId,
+            tx.externalId.trim(),
+            nsKeys,
+            matchedTarget.econKey ?? econKey
+          )
+        }
+      }
 
       // Map active ledger assets on targetAccountId by (identityKey, currency)
       const assetCache = new Map<string, string>()
@@ -4079,21 +4235,29 @@ export class BrokerSyncService {
       let importedTxCount = 0
       let latestImportedDate: string | null = null
 
-      const committedSecondaryAliases: Array<{
-        scopeKey: string
-        primaryId: string
-        secondaryIds: string[]
-      }> = []
-
       for (const item of selectedItems) {
         const tx = item.tx
-        const authIds = collectTransactionAuthoritativeIds(tx)
-        const isAuthId = authIds.length > 0
+        const namespacedKeys = collectTransactionNamespacedAuthoritativeKeys(tx)
+        const isAuthId = namespacedKeys.length > 0
+        const econKey = buildBrokerEconomicCompatibilityKey(tx)
+        const matchedExisting = isAuthId
+          ? findCompatibleExistingAliasTarget(tx, namespacedKeys, econKey)
+          : null
         const isLiveDup = isAuthId
-          ? authIds.some((id) => activeExternalTxIds.has(id)) ||
+          ? matchedExisting !== null ||
             liveDedupState.unlinkedFingerprints.has(tx.contentFingerprint)
           : liveDedupState.allFingerprints.has(tx.contentFingerprint)
         if (item.duplicate || isLiveDup) {
+          if (isAuthId && matchedExisting) {
+            const refForAlias = tx.brokerAccountId?.trim() || canonicalExternalAccountRef
+            persistAliasesInTx(
+              refForAlias,
+              matchedExisting.eventId,
+              tx.externalId.trim(),
+              namespacedKeys,
+              matchedExisting.econKey ?? econKey
+            )
+          }
           continue
         }
 
@@ -4303,18 +4467,39 @@ export class BrokerSyncService {
         if (!isAuthId) {
           liveDedupState.unlinkedFingerprints.add(tx.contentFingerprint)
         }
-        if (safeExternalTxId && tx.eventType !== 'DRIP') {
-          usedExternalTxIds.add(safeExternalTxId)
-          for (const id of authIds) {
-            activeExternalTxIds.add(id)
+        if (isAuthId && tx.eventType !== 'DRIP') {
+          if (safeExternalTxId) {
+            usedExternalTxIds.add(safeExternalTxId)
           }
-          const secondaryOnly = authIds.filter((id) => id !== safeExternalTxId)
-          if (secondaryOnly.length > 0) {
-            committedSecondaryAliases.push({
-              scopeKey: `${provider}|${resolvedExternalAccountRef}`,
-              primaryId: safeExternalTxId,
-              secondaryIds: secondaryOnly
-            })
+          const insertedRow = safeExternalTxId
+            ? engine.get<{ id: string }>(
+                `SELECT id FROM ledger_events
+                 WHERE institution_code = ?
+                   AND external_account_ref = ?
+                   AND external_tx_id = ?
+                 ORDER BY rowid DESC LIMIT 1`,
+                provider,
+                resolvedExternalAccountRef,
+                safeExternalTxId
+              )
+            : engine.get<{ id: string }>(
+                `SELECT id FROM ledger_events
+                 WHERE institution_code = ?
+                   AND external_account_ref = ?
+                   AND content_fingerprint = ?
+                 ORDER BY rowid DESC LIMIT 1`,
+                provider,
+                resolvedExternalAccountRef,
+                tx.contentFingerprint
+              )
+          if (insertedRow) {
+            persistAliasesInTx(
+              resolvedExternalAccountRef,
+              insertedRow.id,
+              safeExternalTxId ?? tx.externalId.trim(),
+              namespacedKeys,
+              econKey
+            )
           }
         }
         if (!latestImportedDate || tx.eventDate > latestImportedDate) {
@@ -4323,12 +4508,17 @@ export class BrokerSyncService {
         importedTxCount += 1
       }
 
-      // Optional cash calibration inside the SAME atomic SQLite transaction
-      // Prohibited whenever required scopes are disabled or snapshot is incomplete/cross-account.
+      // Optional cash calibration inside the SAME atomic SQLite transaction.
+      // Prohibited whenever required scopes are disabled, snapshot is incomplete/cross-account,
+      // OR (for Schwab) `calibrationEligible !== true` (explicit eligibility mandatory!).
       const calibratedCurrencies: CurrencyCode[] = []
+      const isCalibrationAllowed =
+        provider === 'schwab'
+          ? bound.snapshot.calibrationEligible === true
+          : bound.snapshot.calibrationEligible !== false
       if (
         input.applyCashCalibration === true &&
-        bound.snapshot.calibrationEligible !== false &&
+        isCalibrationAllowed &&
         bound.snapshot.cashBalances.length > 0
       ) {
         const postLocalCash = new Map<CurrencyCode, number>()
@@ -4360,22 +4550,9 @@ export class BrokerSyncService {
       return {
         importedTxCount,
         skippedCount: totalTxCount - importedTxCount,
-        calibratedCurrencies,
-        committedSecondaryAliases
+        calibratedCurrencies
       }
     }, 'IMMEDIATE')
-
-    // Persist secondary authoritative ID aliases ONLY after SQLite transaction committed cleanly
-    if (commitOutcome.committedSecondaryAliases.length > 0) {
-      const aliases = this.loadPersistedSecondaryAliases()
-      for (const entry of commitOutcome.committedSecondaryAliases) {
-        if (!aliases[entry.scopeKey]) aliases[entry.scopeKey] = {}
-        const existing = new Set(aliases[entry.scopeKey][entry.primaryId] ?? [])
-        for (const sec of entry.secondaryIds) existing.add(sec)
-        aliases[entry.scopeKey][entry.primaryId] = Array.from(existing)
-      }
-      this.savePersistedSecondaryAliases(aliases)
-    }
 
     // Persist sync status summary ONLY after SQLite transaction committed cleanly
     const cfg = this.loadConfig()

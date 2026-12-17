@@ -154,6 +154,7 @@ export interface BrokerParsedPosition {
   brokerAccountId?: string | null
   externalIdAuthoritative?: boolean
   secondaryExternalIds?: string[]
+  authoritativeIdKeys?: string[]
 }
 
 export interface BrokerParsedTransaction {
@@ -174,6 +175,7 @@ export interface BrokerParsedTransaction {
   brokerAccountId?: string | null
   externalIdAuthoritative?: boolean
   secondaryExternalIds?: string[]
+  authoritativeIdKeys?: string[]
 }
 
 export interface BrokerParsedCashBalance {
@@ -182,6 +184,7 @@ export interface BrokerParsedCashBalance {
   brokerAccountId?: string | null
   externalIdAuthoritative?: boolean
   secondaryExternalIds?: string[]
+  authoritativeIdKeys?: string[]
 }
 
 export interface BrokerReconciliationPositionDiff {

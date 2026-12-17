@@ -864,58 +864,104 @@ class AndroidSchwabClient(
         orders
     }
 
+    data class SchwabOrderExecutionReport(
+        val legs: List<BrokerExecutionFillItem>,
+        val orderedQuantityDecimal: String? = null,
+        val hasInvalidLeg: Boolean = false,
+        val hasDuplicateOrMissingActivityId: Boolean = false,
+    ) {
+        val isFullyAuthoritative: Boolean
+            get() = legs.isNotEmpty() &&
+                !hasInvalidLeg &&
+                !hasDuplicateOrMissingActivityId &&
+                legs.all { it.authoritative }
+    }
+
     /**
-     * Queries a single Schwab order (`GET /trader/v1/accounts/{hash}/orders/{orderId}`) and returns
-     * constituent execution legs preserving authoritative `activityId`s when uniquely available per leg,
-     * and explicitly marking order-scoped `orderId-legId` synthetic rows as `authoritative = false` so
-     * callers require explicit `/transactions` reconciliation instead of double-booking (P0 #8).
+     * Queries a single Schwab order (`GET /trader/v1/accounts/{hash}/orders/{orderId}`) and validates
+     * EVERY execution leg across ALL activities:
+     * - Requires globally unique authoritative `activityId` across the entire order (NEVER per-activity only).
+     * - NEVER silently skips invalid/non-positive quantity or price legs (`hasInvalidLeg = true`).
+     * - Demotes all legs to non-authoritative `schwab-agg:` whenever any leg is invalid or lacks a unique ID (P0 #8 & P1 #1).
      */
-    suspend fun fetchOrderExecutionLegs(
+    suspend fun fetchOrderExecutionReport(
         accountHash: String,
         orderId: String,
         scopes: SchwabReadableScopes? = null,
-    ): List<BrokerExecutionFillItem> = withContext(Dispatchers.IO) {
+    ): SchwabOrderExecutionReport = withContext(Dispatchers.IO) {
         val effectiveScopes = scopes ?: readableScopesProvider()
         if (!effectiveScopes.orders) {
             throw BrokerApiException("DISABLED_BY_USER", "Schwab orders scope is disabled by user")
         }
         val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
-        if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) return@withContext emptyList()
+        if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) {
+            return@withContext SchwabOrderExecutionReport(emptyList())
+        }
         val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders/${orderId.trim()}"
         val res = executeAuthedRequest(url = url, method = "GET")
-        val row = parseJsonElement(res.body, "order_detail") as? JsonObject ?: return@withContext emptyList()
+        val row = parseJsonElement(res.body, "order_detail") as? JsonObject
+            ?: return@withContext SchwabOrderExecutionReport(emptyList())
         val status = row.stringOrNull("status")?.trim()?.uppercase(Locale.US).orEmpty()
-        if (status != "FILLED") return@withContext emptyList()
+        if (status != "FILLED") return@withContext SchwabOrderExecutionReport(emptyList())
         val legs = row.arrayOrNull("orderLegCollection")
         val firstLeg = legs?.firstOrNull() as? JsonObject
         val sym = firstLeg?.objectOrNull("instrument")?.stringOrNull("symbol")?.uppercase(Locale.US)
-            ?: return@withContext emptyList()
+            ?: return@withContext SchwabOrderExecutionReport(emptyList())
         val side = when (firstLeg.stringOrNull("instruction")?.trim()?.uppercase(Locale.US)) {
             "BUY" -> "BUY"
             "SELL" -> "SELL"
-            else -> return@withContext emptyList()
+            else -> return@withContext SchwabOrderExecutionReport(emptyList())
         }
-        val activities = row.arrayOrNull("orderActivityCollection") ?: return@withContext emptyList()
-        val out = mutableListOf<BrokerExecutionFillItem>()
+        val orderedQtyDecimal = row.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: firstLeg.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
+        val activities = row.arrayOrNull("orderActivityCollection")
+            ?: return@withContext SchwabOrderExecutionReport(emptyList(), orderedQuantityDecimal = orderedQtyDecimal)
+
+        val rawParsedLegs = mutableListOf<BrokerExecutionFillItem>()
+        val seenActivityIds = hashSetOf<String>()
+        var hasInvalidLeg = false
+        var hasDuplicateOrMissingActivityId = false
         val cleanOrderId = orderId.trim()
         val fallbackDate = Instant.now().atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
+
         for (actEl in activities) {
             val act = actEl as? JsonObject ?: continue
             if (!act.stringOrNull("activityType").equals("EXECUTION", ignoreCase = true)) continue
             val actActivityId = act.numberStringOrNull("activityId")?.trim()?.takeIf { it.isNotEmpty() }
-            val execLegs = act.arrayOrNull("executionLegs") ?: continue
-            val validLegs = execLegs.mapNotNull { it as? JsonObject }
-            val hasUniqueActivityIdPerLeg = actActivityId != null && validLegs.size == 1
-            validLegs.forEachIndexed { legIdx, legObj ->
+            val execLegs = act.arrayOrNull("executionLegs")
+            if (execLegs == null || execLegs.isEmpty()) {
+                hasInvalidLeg = true
+                continue
+            }
+            val singleLegInActivity = execLegs.size == 1
+            val actIdUnique = if (actActivityId != null && singleLegInActivity) {
+                seenActivityIds.add(actActivityId)
+            } else {
+                false
+            }
+            if (!actIdUnique) {
+                hasDuplicateOrMissingActivityId = true
+            }
+            execLegs.forEachIndexed { legIdx, legEl ->
+                val legObj = legEl as? JsonObject
+                if (legObj == null) {
+                    hasInvalidLeg = true
+                    return@forEachIndexed
+                }
                 val legQty = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("quantity"))
-                    ?: return@forEachIndexed
                 val legPx = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("price"))
-                    ?: return@forEachIndexed
+                if (legQty == null || legQty.signum() <= 0 || legPx == null || legPx.signum() <= 0) {
+                    hasInvalidLeg = true
+                    return@forEachIndexed
+                }
                 val legDate = BrokerParsingUtils.normalizeBrokerDate(legObj.stringOrNull("time")) ?: fallbackDate
                 val legId = legObj.numberStringOrNull("legId")?.trim()?.takeIf { it.isNotEmpty() } ?: "${legIdx + 1}"
-                val isAuthoritative = hasUniqueActivityIdPerLeg
-                val execId = if (isAuthoritative) actActivityId!! else "schwab-agg:$cleanOrderId-$legId"
-                out += BrokerExecutionFillItem(
+                val execId = if (actIdUnique && actActivityId != null) {
+                    actActivityId
+                } else {
+                    "schwab-agg:$cleanOrderId-$legId"
+                }
+                rawParsedLegs += BrokerExecutionFillItem(
                     executionId = execId,
                     orderId = cleanOrderId,
                     accountId = safeHash,
@@ -924,12 +970,36 @@ class AndroidSchwabClient(
                     filledQuantityDecimal = legQty.stripTrailingZeros().toPlainString(),
                     avgFillPriceDecimal = legPx.stripTrailingZeros().toPlainString(),
                     fillDateIso = legDate,
-                    authoritative = isAuthoritative,
+                    authoritative = actIdUnique,
                 )
             }
         }
-        out
+
+        // Order-wide integrity: if ANY activity had duplicate/missing ID or ANY leg was invalid,
+        // demote ALL constituent legs so the order requires reconciliation and NEVER auto-books!
+        val finalLegs = if (hasInvalidLeg || hasDuplicateOrMissingActivityId) {
+            rawParsedLegs.mapIndexed { idx, leg ->
+                leg.copy(
+                    executionId = "schwab-agg:$cleanOrderId-${idx + 1}",
+                    authoritative = false,
+                )
+            }
+        } else {
+            rawParsedLegs
+        }
+        SchwabOrderExecutionReport(
+            legs = finalLegs,
+            orderedQuantityDecimal = orderedQtyDecimal,
+            hasInvalidLeg = hasInvalidLeg,
+            hasDuplicateOrMissingActivityId = hasDuplicateOrMissingActivityId,
+        )
     }
+
+    suspend fun fetchOrderExecutionLegs(
+        accountHash: String,
+        orderId: String,
+        scopes: SchwabReadableScopes? = null,
+    ): List<BrokerExecutionFillItem> = fetchOrderExecutionReport(accountHash, orderId, scopes).legs
 
     suspend fun fetchOrderExecutionFill(
         accountHash: String,
@@ -1639,8 +1709,8 @@ class AndroidSchwabClient(
             else -> apiType
         }
 
-        val externalId = txObj.numberStringOrNull("activityId")
-            ?: "schwab-tx-$businessDate-$eventType-$seq"
+        val activityId = txObj.numberStringOrNull("activityId")?.trim()?.takeIf { it.isNotEmpty() }
+        val externalId = activityId ?: "schwab-tx-$businessDate-$eventType-$seq"
         val accountId = txObj.stringOrNull("accountNumber") ?: fallbackAccountId
 
         return BrokerTransactionItem(
@@ -1660,6 +1730,8 @@ class AndroidSchwabClient(
             feeMinor = feeMinor,
             taxMinor = taxMinor,
             note = description.ifBlank { apiType },
+            namespacedExternalIds = if (activityId != null) listOf("act:$activityId") else emptyList(),
+            externalIdAuthoritative = activityId != null,
         )
     }
 

@@ -561,6 +561,11 @@ class AndroidIbkrFlexClient(
             val secondaryIds = listOfNotNull(ibExecId, tradeId, txId)
                 .distinct()
                 .filter { it != externalId }
+            val namespacedIds = buildList {
+                if (ibExecId != null) add("exec:$ibExecId")
+                if (tradeId != null) add("trade:$tradeId")
+                if (txId != null) add("tx:$txId")
+            }
             val market = BrokerParsingUtils.inferMarket(
                 symbol = symbol,
                 exchange = el.attrOrNull("listingExchange") ?: el.attrOrNull("exchange"),
@@ -586,6 +591,7 @@ class AndroidIbkrFlexClient(
                     taxMinor = taxMinor,
                     note = description,
                     secondaryExternalIds = secondaryIds,
+                    namespacedExternalIds = namespacedIds,
                     externalIdAuthoritative = authoritativeId != null,
                 ),
             )
@@ -670,16 +676,22 @@ class AndroidIbkrFlexClient(
                 else -> return@forEachIndexed
             }
 
-            // P0 #7: Explicitly distinguish broker-issued cash transaction IDs from row-ordinal synthetic IDs!
+            // P0 #5 & P0 #7: Explicitly distinguish transaction-level broker IDs (`transactionID`, `ibExecID`, `tradeID`)
+            // from shared corporate/dividend `actionID` (NEVER put shared `actionID` into dedup aliases because a
+            // $100 dividend and -$30 withholding share the same `actionID`!) and row-ordinal synthetic IDs!
             val cashTxId = el.attrOrNull("transactionID")?.trim()?.takeIf { it.isNotEmpty() }
-            val cashActionId = el.attrOrNull("actionID")?.trim()?.takeIf { it.isNotEmpty() }
             val cashExecId = el.attrOrNull("ibExecID")?.trim()?.takeIf { it.isNotEmpty() }
             val cashTradeId = el.attrOrNull("tradeID")?.trim()?.takeIf { it.isNotEmpty() }
-            val authoritativeCashId = cashTxId ?: cashActionId ?: cashExecId ?: cashTradeId
+            val authoritativeCashId = cashTxId ?: cashExecId ?: cashTradeId
             val externalId = authoritativeCashId ?: "synthetic:flex-cash:$businessDate:$eventType:${idx + 1}"
-            val secondaryCashIds = listOfNotNull(cashTxId, cashActionId, cashExecId, cashTradeId)
+            val secondaryCashIds = listOfNotNull(cashTxId, cashExecId, cashTradeId)
                 .distinct()
                 .filter { it != externalId }
+            val namespacedCashIds = buildList {
+                if (cashTxId != null) add("tx:$cashTxId")
+                if (cashExecId != null) add("exec:$cashExecId")
+                if (cashTradeId != null) add("trade:$cashTradeId")
+            }
 
             result.add(
                 BrokerTransactionItem(
@@ -700,6 +712,7 @@ class AndroidIbkrFlexClient(
                     taxMinor = taxMinor,
                     note = description.ifBlank { rawType },
                     secondaryExternalIds = secondaryCashIds,
+                    namespacedExternalIds = namespacedCashIds,
                     externalIdAuthoritative = authoritativeCashId != null,
                 ),
             )

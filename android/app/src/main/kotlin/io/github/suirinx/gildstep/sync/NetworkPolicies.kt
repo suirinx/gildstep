@@ -51,6 +51,7 @@ object NetworkPolicies {
 
     private val BROKER_API_ALLOWED_HOSTS = setOf(
         "api.schwabapi.com",
+        "api.ibkr.com",
         "ndcdyn.interactivebrokers.com",
         "gdcdyn.interactivebrokers.com",
     )

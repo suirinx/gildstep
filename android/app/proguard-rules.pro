@@ -94,7 +94,10 @@
 -keep class com.google.zxing.** { *; }
 -dontwarn com.google.zxing.**
 
-# ML Kit bundled zero-GMS offline Chinese text recognition
+# ML Kit bundled zero-GMS offline Chinese text recognition (explicit R8 keep rules!)
+-keep class com.google.mlkit.vision.text.** { *; }
+-keep class com.google.mlkit.vision.common.** { *; }
+-keep class com.google.mlkit.common.** { *; }
 -dontwarn com.google.mlkit.**
 -dontwarn com.google.android.gms.**
 

@@ -246,20 +246,15 @@ class SymbolSearchService(
             fun absorb(items: List<SymbolSearchResult>, preferAuthenticEnglishForUs: Boolean = false) {
                 for (rawItem in items) {
                     val item = normalizeOnlineResultNaming(rawItem)
-                    val existing = collected[item.identityKey]
+                    val dedupeKey = canonicalDedupeKey(item)
+                    val existing = collected[dedupeKey]
                     if (existing == null) {
-                        collected[item.identityKey] = item
+                        collected[dedupeKey] = item
                     } else {
-                        val preferNewUsName = preferAuthenticEnglishForUs &&
-                            UsStockNamePolicy.isUsMarket(item.market) &&
-                            item.name.isNotBlank() &&
-                            !UsStockNamePolicy.containsHan(item.name)
-                        collected[item.identityKey] = existing.copy(
-                            name = if (preferNewUsName) item.name else existing.name,
-                            nameEn = if (preferNewUsName) item.nameEn.ifBlank { item.name } else existing.nameEn.ifBlank { item.nameEn },
-                            lastPriceScaled = existing.lastPriceScaled ?: item.lastPriceScaled,
-                            pinyinFull = existing.pinyinFull.ifEmpty { item.pinyinFull },
-                            pinyinInitials = existing.pinyinInitials.ifEmpty { item.pinyinInitials },
+                        collected[dedupeKey] = mergeTwoSearchResults(
+                            existing = existing,
+                            incoming = item,
+                            preferAuthenticEnglishForUs = preferAuthenticEnglishForUs,
                         )
                     }
                 }
@@ -279,8 +274,9 @@ class SymbolSearchService(
     }
 
     /**
-     * Merges local catalog/holding matches with online search results, deduplicating by `identityKey`
-     * while preserving local holding badges, pinyin, themes, and disclosed top holdings.
+     * Merges local catalog/holding matches with online search results, deduplicating by canonical
+     * `(market.uppercase(), symbol.uppercase())` so the same ticker (e.g. local `US:US:etf:QQQ`
+     * + online `US:US:stock:QQQ`) NEVER appears twice in Compose `LazyColumn` lists!
      */
     fun mergeLocalAndOnlineResults(
         localResults: List<SymbolSearchResult>,
@@ -289,33 +285,93 @@ class SymbolSearchService(
     ): List<SymbolSearchResult> {
         val merged = linkedMapOf<String, SymbolSearchResult>()
         for (local in localResults) {
-            merged[local.identityKey] = local
+            val key = canonicalDedupeKey(local)
+            val existing = merged[key]
+            merged[key] = if (existing == null) {
+                local
+            } else {
+                mergeTwoSearchResults(existing, local, preferAuthenticEnglishForUs = false)
+            }
         }
         for (rawOnline in onlineResults) {
             val online = normalizeOnlineResultNaming(rawOnline)
-            val existing = merged[online.identityKey]
-            if (existing == null) {
-                merged[online.identityKey] = online
+            val key = canonicalDedupeKey(online)
+            val existing = merged[key]
+            merged[key] = if (existing == null) {
+                online
             } else {
-                val keepAuthenticUs = if (UsStockNamePolicy.isUsMarket(existing.market)) {
-                    UsStockNamePolicy.resolveCanonicalUsName(
-                        symbol = existing.symbol,
-                        nameEn = existing.nameEn.ifBlank { online.nameEn },
-                        rawName = existing.name.takeIf { !UsStockNamePolicy.containsHan(it) } ?: online.name,
-                    )
-                } else {
-                    existing.name
-                }
-                merged[online.identityKey] = existing.copy(
-                    name = keepAuthenticUs,
-                    nameEn = existing.nameEn.ifBlank { online.nameEn },
-                    lastPriceScaled = existing.lastPriceScaled ?: online.lastPriceScaled,
-                    pinyinFull = existing.pinyinFull.ifEmpty { online.pinyinFull },
-                    pinyinInitials = existing.pinyinInitials.ifEmpty { online.pinyinInitials },
-                )
+                mergeTwoSearchResults(existing, online, preferAuthenticEnglishForUs = true)
             }
         }
         return merged.values.take(limit.coerceAtLeast(1))
+    }
+
+    internal fun canonicalDedupeKey(item: SymbolSearchResult): String =
+        "${item.market.trim().uppercase(Locale.ROOT)}:${item.symbol.trim().uppercase(Locale.ROOT)}"
+
+    private fun assetClassPriority(assetClass: String): Int = when (assetClass.trim().lowercase(Locale.ROOT)) {
+        "etf" -> 4
+        "mutual_fund", "fund" -> 3
+        "crypto", "gold" -> 2
+        else -> 1
+    }
+
+    private fun mergeTwoSearchResults(
+        existing: SymbolSearchResult,
+        incoming: SymbolSearchResult,
+        preferAuthenticEnglishForUs: Boolean,
+    ): SymbolSearchResult {
+        val preferIncomingBase = when {
+            incoming.isLocalHolding && !existing.isLocalHolding -> true
+            existing.isLocalHolding && !incoming.isLocalHolding -> false
+            assetClassPriority(incoming.assetClass) > assetClassPriority(existing.assetClass) -> true
+            else -> false
+        }
+        val primary = if (preferIncomingBase) incoming else existing
+        val secondary = if (preferIncomingBase) existing else incoming
+
+        val incomingNonHan = incoming.name.takeIf { it.isNotBlank() && !UsStockNamePolicy.containsHan(it) }
+        val primaryNonHan = primary.name.takeIf { it.isNotBlank() && !UsStockNamePolicy.containsHan(it) }
+        val incomingEnRich = incoming.nameEn.ifBlank { incomingNonHan.orEmpty() }
+            .takeIf { it.isNotBlank() && !UsStockNamePolicy.containsHan(it) }
+        val primaryEnRich = primary.nameEn.ifBlank { primaryNonHan.orEmpty() }
+            .takeIf { it.isNotBlank() && !UsStockNamePolicy.containsHan(it) }
+
+        val resolvedNameEn = when {
+            UsStockNamePolicy.isUsMarket(primary.market) && preferAuthenticEnglishForUs &&
+                incomingEnRich != null && !incomingEnRich.equals(primary.symbol, ignoreCase = true) -> incomingEnRich
+            UsStockNamePolicy.isUsMarket(primary.market) &&
+                primaryEnRich.equals(primary.symbol, ignoreCase = true) &&
+                incomingEnRich != null && !incomingEnRich.equals(primary.symbol, ignoreCase = true) -> incomingEnRich
+            else -> primary.nameEn.ifBlank { secondary.nameEn }
+        }
+        val resolvedName = if (UsStockNamePolicy.isUsMarket(primary.market)) {
+            val preferredRaw = if (preferAuthenticEnglishForUs && incomingNonHan != null) {
+                incomingNonHan
+            } else {
+                primaryNonHan ?: incomingNonHan ?: secondary.name
+            }
+            UsStockNamePolicy.resolveCanonicalUsName(
+                symbol = primary.symbol,
+                nameEn = resolvedNameEn,
+                rawName = preferredRaw,
+            )
+        } else {
+            primary.name.ifBlank { secondary.name }
+        }
+
+        return primary.copy(
+            name = resolvedName,
+            nameEn = if (UsStockNamePolicy.isUsMarket(primary.market)) resolvedNameEn.ifBlank { resolvedName } else resolvedNameEn,
+            isLocalHolding = existing.isLocalHolding || incoming.isLocalHolding,
+            isOnlineResult = primary.isOnlineResult && !existing.isLocalHolding && !incoming.isLocalHolding,
+            lastPriceScaled = primary.lastPriceScaled ?: secondary.lastPriceScaled,
+            pinyinFull = primary.pinyinFull.ifEmpty { secondary.pinyinFull },
+            pinyinInitials = primary.pinyinInitials.ifEmpty { secondary.pinyinInitials },
+            themes = (primary.themes + secondary.themes).distinct(),
+            topHoldingSymbols = (primary.topHoldingSymbols + secondary.topHoldingSymbols).distinct(),
+            searchAliases = (primary.searchAliases + secondary.searchAliases).distinct(),
+        )
     }
 
     private fun queryEastMoneySuggest(query: String): List<SymbolSearchResult> {
@@ -579,7 +635,9 @@ class SymbolSearchService(
     private fun buildLocalMergedCatalog(localAssets: List<AssetRecord>): List<SymbolSearchResult> {
         val byKey = linkedMapOf<String, SymbolSearchResult>()
         for (item in CURATED_CATALOG) {
-            byKey[item.identityKey] = item
+            val key = canonicalDedupeKey(item)
+            val existing = byKey[key]
+            byKey[key] = if (existing == null) item else mergeTwoSearchResults(existing, item, preferAuthenticEnglishForUs = false)
         }
         for (asset in localAssets) {
             if (asset.archived) continue
@@ -589,23 +647,29 @@ class SymbolSearchService(
                 assetType = inferAssetTypeFromClass(asset.assetClass),
                 currencyOverride = asset.currency,
             )
-            val existing = byKey[id.identityKey]
-            if (existing != null) {
-                byKey[id.identityKey] = existing.copy(isLocalHolding = true)
-            } else {
-                byKey[id.identityKey] = SymbolSearchResult(
-                    symbol = id.standardSymbol,
-                    name = asset.name,
-                    market = id.market,
-                    exchange = id.exchange,
-                    assetClass = asset.assetClass,
-                    currency = asset.currency,
-                    identityKey = id.identityKey,
-                    pinyinFull = asset.name.lowercase(Locale.ROOT).filter { it in 'a'..'z' },
-                    pinyinInitials = "",
-                    isLocalHolding = true,
-                    isOnlineResult = false,
+            val candidate = SymbolSearchResult(
+                symbol = id.standardSymbol,
+                name = asset.name,
+                market = id.market,
+                exchange = id.exchange,
+                assetClass = asset.assetClass,
+                currency = asset.currency,
+                identityKey = id.identityKey,
+                pinyinFull = asset.name.lowercase(Locale.ROOT).filter { it in 'a'..'z' },
+                pinyinInitials = "",
+                isLocalHolding = true,
+                isOnlineResult = false,
+            )
+            val key = canonicalDedupeKey(candidate)
+            val existing = byKey[key]
+            byKey[key] = if (existing != null) {
+                mergeTwoSearchResults(
+                    existing = existing.copy(isLocalHolding = true),
+                    incoming = candidate,
+                    preferAuthenticEnglishForUs = false,
                 )
+            } else {
+                candidate
             }
         }
         return byKey.values.toList()

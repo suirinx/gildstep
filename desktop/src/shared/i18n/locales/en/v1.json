@@ -1729,9 +1729,9 @@
     "calendar": {
       "tab48h": "48h Upcoming",
       "tabMacro": "Macro Schedule",
-      "tabTop50Earnings": "US Top 50 Earnings",
-      "top50Title": "US Top 50 Mega-Cap Next Earnings",
-      "top50Subtitle": "Official schedules & Zacks estimates only; unannounced dates are never fabricated",
+      "tabTop50Earnings": "US Top 50 (Next 7D)",
+      "top50Title": "US Top 50 Earnings (Next 7D)",
+      "top50Subtitle": "Strictly next 7 days from official schedules & public estimates; unannounced dates are never fabricated",
       "statusConfirmed": "Official",
       "statusEstimated": "Zacks Est.",
       "statusPending": "Pending",
@@ -2144,6 +2144,33 @@
       "settingsRemindersDesc": "When turned off, keeps all credit card management and bookkeeping intact while suppressing in-app banners and OS notifications.",
       "settingsFeatureSaved": "Credit card feature preference saved",
       "settingsRemindersSaved": "Credit card due-date reminder preference saved"
+    }
+  },
+  "r73": {
+    "calendar": {
+      "empty7dTitle": "No US Top 50 earnings scheduled in the next 7 days",
+      "empty7dNextHint": "Next upcoming Top 50 report: {{symbol}} ({{name}}) · {{date}}",
+      "windowBadge": "Window {{start}} to {{end}}"
+    },
+    "kline": {
+      "indKdj": "KDJ (9,3,3)",
+      "kdjOverbought": "Overbought",
+      "kdjOversold": "Oversold",
+      "kdjBullish": "Bullish",
+      "kdjBearish": "Bearish",
+      "kdjNeutral": "Neutral"
+    },
+    "broker": {
+      "headerLockTitleLocked": "Read-Only Safety Lock Active (Order Limit = 0)",
+      "headerLockTitleUnlocked": "Live Ordering Unlocked (Plan A 2-Step Approval Active)",
+      "headerLockGuidanceLocked": "Safety lock prevents accidental orders. Connect IBKR or Schwab, then unlock here to place live orders.",
+      "headerLockGuidanceUnlocked": "Submit orders in the ticket below (each order still requires preview and human approval). Re-lock anytime in 1 click.",
+      "headerUnlockBtn": "Unlock Live Trading",
+      "headerRelockBtn": "Instant Re-Lock",
+      "headerJumpTicketBtn": "Go to Order Ticket",
+      "unlockConfirmText": "Confirm unlocking Read-Only Safety Lock? Live orders can then be staged to connected IBKR / Schwab accounts (Plan A 2-step confirmation stays active).",
+      "unlockConfirmBtn": "Confirm Unlock",
+      "unlockCancelBtn": "Keep Locked"
     }
   }
 }

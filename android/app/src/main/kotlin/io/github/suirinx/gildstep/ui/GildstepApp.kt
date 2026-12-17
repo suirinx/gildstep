@@ -936,6 +936,10 @@ private fun GildstepMainNavigationShell(
                                     navController.popBackStack()
                                     openBookAt(BookSegment.LEDGER)
                                 },
+                                onTradeViaBroker = { sym ->
+                                    brokerConnectVmLazy.value.prefillOrderDraft(symbol = sym)
+                                    navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                                },
                             )
                         }
                     }

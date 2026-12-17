@@ -335,20 +335,20 @@ class Round7Wave1AndroidTest {
     fun threeModeTop30UsHeatmapAndTencentRealMarketCaps() {
         assertEquals(30, Round5MarketFeedService.TOP_30_US_HEATMAP_SYMBOLS.size)
 
-        // Parse real marketCapUsd from Tencent US batch response (field index 45 = USD billions!)
+        // Parse real marketCapUsd from Tencent US batch response (field index 45 = 亿 USD = 1e8 USD!)
         val colsNvda = MutableList(50) { "0" }.apply {
             this[2] = "NVDA.OQ"
             this[3] = "142.50"
             this[4] = "138.00"
             this[32] = "3.26"
-            this[45] = "3490.50" // $3.4905T
+            this[45] = "34905.00" // 34,905 亿 USD = $3.4905T
         }
         val colsAapl = MutableList(50) { "0" }.apply {
             this[2] = "AAPL.OQ"
             this[3] = "248.00"
             this[4] = "247.50"
             this[32] = "0.20"
-            this[45] = "3740.00" // $3.74T
+            this[45] = "37400.00" // 37,400 亿 USD = $3.74T
         }
         val feedSvc = Round5MarketFeedService(allowLoopbackForTest = true)
         val body = """v_usNVDA="${colsNvda.joinToString("~")}";""" + "\n" + """v_usAAPL="${colsAapl.joinToString("~")}";"""

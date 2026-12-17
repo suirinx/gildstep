@@ -2309,6 +2309,52 @@ export function KlineOverlayChart({
               </span>
             </div>
 
+            {/* 6. KDJ(9,3,3) */}
+            {(() => {
+              const latestPt = data && data.series.length > 0 ? data.series[data.series.length - 1] : null
+              const kVal = latestPt?.kdjK ?? null
+              const dVal = latestPt?.kdjD ?? null
+              const jVal = latestPt?.kdjJ ?? null
+              const hasKdj = kVal !== null && dVal !== null && jVal !== null
+              const kdjMeta: { tone: BadgeTone; labelKey: string } = !hasKdj
+                ? { tone: 'neutral', labelKey: 'v1:r73.kline.kdjNeutral' }
+                : jVal >= 80 || (kVal >= 80 && dVal >= 80)
+                  ? { tone: 'warn', labelKey: 'v1:r73.kline.kdjOverbought' }
+                  : jVal <= 20 || (kVal <= 20 && dVal <= 20)
+                    ? { tone: 'ok', labelKey: 'v1:r73.kline.kdjOversold' }
+                    : kVal > dVal
+                      ? { tone: 'accent', labelKey: 'v1:r73.kline.kdjBullish' }
+                      : kVal < dVal
+                        ? { tone: 'neutral', labelKey: 'v1:r73.kline.kdjBearish' }
+                        : { tone: 'neutral', labelKey: 'v1:r73.kline.kdjNeutral' }
+              return (
+                <div
+                  data-testid="kline-diag-kdj-card"
+                  className="flex flex-col gap-1 px-3.5 py-2.5"
+                  style={{ backgroundColor: 'var(--bg-surface)' }}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('v1:r73.kline.indKdj')}
+                    </span>
+                    {hasKdj ? (
+                      <span data-testid="kline-diag-kdj-status">
+                        <Badge tone={kdjMeta.tone}>{t(kdjMeta.labelKey)}</Badge>
+                      </span>
+                    ) : null}
+                  </div>
+                  <span
+                    className="font-mono text-[12px] font-semibold tabular-nums whitespace-nowrap"
+                    style={{ color: hasKdj ? 'var(--ink-primary)' : 'var(--ink-muted)' }}
+                  >
+                    {hasKdj
+                      ? `${formatNumber(locale, kVal, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} / ${formatNumber(locale, dVal, { minimumFractionDigits: 1, maximumFractionDigits: 1 })} / ${formatNumber(locale, jVal, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}`
+                      : '--'}
+                  </span>
+                </div>
+              )
+            })()}
+
             {/* 6. Volume Ratio (5D) */}
             <div
               className="flex flex-col gap-1 px-3.5 py-2.5"

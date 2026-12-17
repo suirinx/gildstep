@@ -276,7 +276,10 @@ class Round5MarketFeedService(
         if (symbols.isEmpty()) return emptyMap()
         val out = linkedMapOf<String, UsExtendedQuoteSnapshot>()
         for (chunk in symbols.chunked(30)) {
-            val q = chunk.joinToString(",") { sym -> "us${sym.trim().uppercase(Locale.US)}" }
+            val q = chunk.joinToString(",") { sym ->
+                val norm = sym.trim().uppercase(Locale.US).replace('-', '.')
+                "us$norm"
+            }
             val url = "${tencentQuoteBaseUrl.trimEnd('/')}/q=$q"
             NetworkPolicies.assertOutboundUrl(
                 policy = NetworkPolicyId.MARKET_QUOTE_POLICY,
@@ -317,7 +320,7 @@ class Round5MarketFeedService(
             val cols = rawPayload.split('~')
             if (cols.size < 33) continue
             val rawCode = cols[2].trim().uppercase(Locale.US)
-            val cleanSym = if (rawCode.startsWith("BRK.")) rawCode else rawCode.substringBefore('.')
+            val cleanSym = normalizeTencentUsSymbol(rawCode)
             if (cleanSym.isBlank()) continue
             val price = cols[3].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
             val prevClose = cols[4].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
@@ -327,9 +330,11 @@ class Round5MarketFeedService(
                 prevClose != null -> (((price - prevClose) / prevClose) * 10_000.0).roundToInt()
                 else -> null
             }
-            // Tencent US field 45 reports total market cap in billions of USD (e.g. "3450.12" -> $3.45T)
-            val rawCap = cols.getOrNull(45)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
-            val capUsd = rawCap?.let { v -> if (v < 1_000_000.0) v * 1_000_000_000.0 else v }
+            // Tencent US field 45 (total cap) & field 44 (float cap) are reported in 亿 USD (1e8 USD)!
+            // e.g. NVDA = "29587.20" -> $2.9587T; AAPL = "47457.75" -> $4.7458T.
+            val rawCapYi = cols.getOrNull(45)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+                ?: cols.getOrNull(44)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val capUsd = rawCapYi?.let { v -> if (v < 10_000_000.0) v * 100_000_000.0 else v }
             out[cleanSym] = UsExtendedQuoteSnapshot(
                 symbol = cleanSym,
                 regularPrice = price,
@@ -348,6 +353,18 @@ class Round5MarketFeedService(
             )
         }
         return out
+    }
+
+    internal fun normalizeTencentUsSymbol(rawCode: String): String {
+        val upper = rawCode.trim().uppercase(Locale.US)
+        if (upper.isEmpty()) return ""
+        // Handle BRK.B.N / BRK.B / BRK_B / BRK-B -> canonical "BRK.B"
+        val brkNorm = upper.replace('_', '.').replace('-', '.')
+        if (brkNorm.startsWith("BRK.")) {
+            val parts = brkNorm.split('.')
+            return if (parts.size >= 2 && parts[1].length == 1) "${parts[0]}.${parts[1]}" else "BRK.B"
+        }
+        return upper.substringBefore('.')
     }
 
     fun parseYahooExtendedChartMeta(

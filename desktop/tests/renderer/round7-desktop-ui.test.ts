@@ -21,9 +21,12 @@ import { SquarifiedHeatmapPanel } from '../../src/renderer/components/market/Squ
 import { FlashNews48hPanel } from '../../src/renderer/components/market/FlashNews48hPanel'
 import {
   MarketCalendarRelatedPanel,
+  filterTop50Next7Days,
   formatCleanCalendarClock,
   shouldAutoLoadTop50Earnings
 } from '../../src/renderer/components/wavec/MarketCalendarRelatedPanel'
+import { BrokerLiveHubPanel } from '../../src/renderer/components/v191/BrokerLiveHubPanel'
+import { formatMarketCap } from '../../src/renderer/components/dossier/dossierHelpers'
 import {
   DisclosuresDirectoryPanel,
   canonicalizePoliticianNameEn
@@ -734,6 +737,12 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     const enR72 = flatten((en as unknown as { r72: Record<string, unknown> }).r72, 'r72').sort()
     expect(zhR72).toEqual(enR72)
     expect(zhR72.length).toBeGreaterThanOrEqual(27)
+
+    // Round 7.3: 100% r73 key parity between zh-CN and en
+    const zhR73 = flatten((zh as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
+    const enR73 = flatten((en as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
+    expect(zhR73).toEqual(enR73)
+    expect(zhR73.length).toBeGreaterThanOrEqual(19)
   })
 
   it('Round 7.2: renders CreditCardModal manual notes, ObligationsView due-date banner/utilization/notes, OverviewView due-date strip, TransactionModal/AccountModal profile bridges, and enforces zero privacy-canary leak', () => {
@@ -1119,5 +1128,154 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(remindersOffSettings).toContain(
       'aria-checked="false" data-testid="settings-toggle-credit-card-reminders"'
     )
+  })
+
+  it('Round 7.3: enforces 7-day US Top-50 earnings filter + empty guidance, KlineOverlayChart KDJ(9,3,3) diagnostic card, BrokerLiveHubPanel header read-only lock bar, and accurate USD market cap formatting', () => {
+    // 1. filterTop50Next7Days pure logic
+    const sampleRows = [
+      {
+        symbol: 'OLD',
+        name: 'Past Co',
+        marketCapRank: 5,
+        nextEarningsDate: '2026-12-16',
+        dateStatus: 'confirmed' as const,
+        lastReportDate: null,
+        fiscalQuarter: 'Q3',
+        epsForecast: '1.00',
+        sourceUrl: 'https://finance.yahoo.com'
+      },
+      {
+        symbol: 'MSFT',
+        name: 'Microsoft Corp.',
+        marketCapRank: 2,
+        nextEarningsDate: '2026-12-20',
+        dateStatus: 'confirmed' as const,
+        lastReportDate: null,
+        fiscalQuarter: 'Q2',
+        epsForecast: '3.10',
+        sourceUrl: 'https://finance.yahoo.com'
+      },
+      {
+        symbol: 'AAPL',
+        name: 'Apple Inc.',
+        marketCapRank: 1,
+        nextEarningsDate: '2026-12-20',
+        dateStatus: 'estimated' as const,
+        lastReportDate: null,
+        fiscalQuarter: 'Q1',
+        epsForecast: '2.35',
+        sourceUrl: 'https://finance.yahoo.com'
+      },
+      {
+        symbol: 'NVDA',
+        name: 'NVIDIA Corp.',
+        marketCapRank: 3,
+        nextEarningsDate: '2027-01-15',
+        dateStatus: 'estimated' as const,
+        lastReportDate: null,
+        fiscalQuarter: 'Q4',
+        epsForecast: '0.85',
+        sourceUrl: 'https://finance.yahoo.com'
+      },
+      {
+        symbol: 'TBD',
+        name: 'Pending Co',
+        marketCapRank: 10,
+        nextEarningsDate: null,
+        dateStatus: 'pending_announcement' as const,
+        lastReportDate: null,
+        fiscalQuarter: null,
+        epsForecast: null,
+        sourceUrl: 'https://finance.yahoo.com'
+      }
+    ]
+    const filtered = filterTop50Next7Days(sampleRows, '2026-12-17')
+    expect(filtered.windowEndIso).toBe('2026-12-24')
+    expect(filtered.within7Days.map((r) => r.symbol)).toEqual(['AAPL', 'MSFT'])
+    expect(filtered.nextUpcoming?.symbol).toBe('NVDA')
+
+    // Empty 7-day state surfaces nextUpcoming hint cleanly
+    const todayIso = new Date().toISOString().slice(0, 10)
+    const futureDate = new Date(Date.parse(`${todayIso}T00:00:00Z`) + 20 * 86_400_000)
+      .toISOString()
+      .slice(0, 10)
+    const empty7dHtml = renderWithI18n(
+      createElement(MarketCalendarRelatedPanel, {
+        events: [],
+        directSymbols: [],
+        fundDisclosures: [],
+        initialCategory: 'top50',
+        initialTop50Earnings: {
+          fetchedAt: `${todayIso}T08:00:00Z`,
+          source: 'yahoo',
+          credibility: { dataQuality: 'CONFIRMED', source: 'yahoo', fetchedAt: `${todayIso}T08:00:00Z` },
+          rows: [
+            {
+              ...sampleRows[3],
+              nextEarningsDate: futureDate
+            }
+          ]
+        } as never
+      })
+    )
+    expect(empty7dHtml).toContain('data-testid="calendar-top50-empty-7d"')
+    expect(empty7dHtml).toContain('data-testid="calendar-top50-next-upcoming"')
+    expect(empty7dHtml).toContain('NVDA')
+    expect(empty7dHtml).toContain(futureDate)
+
+    // 2. KlineOverlayChart KDJ(9,3,3) diagnostic card + all 4 sub-chart buttons
+    const klineHtml = renderWithI18n(
+      createElement(KlineOverlayChart, {
+        data: makeKlineData(120),
+        loading: false,
+        syncing: false,
+        privacyBlur: false,
+        onSync: () => {}
+      })
+    )
+    expect(klineHtml).toContain('data-testid="kline-diag-kdj-card"')
+    expect(klineHtml).toContain('data-testid="kline-diag-kdj-status"')
+    expect(klineHtml).toContain('data-testid="kline-subchart-vol"')
+    expect(klineHtml).toContain('data-testid="kline-subchart-macd"')
+    expect(klineHtml).toContain('data-testid="kline-subchart-rsi"')
+    expect(klineHtml).toContain('data-testid="kline-subchart-kdj"')
+
+    // 3. BrokerLiveHubPanel header Read-Only Safety Lock quick-toggle (locked vs unlocked)
+    const baseBrokerConfig = {
+      ibkrFlexConfigured: false,
+      schwabConfigured: false,
+      readOnlyLock: true,
+      ibkrGateway: {
+        enabled: false,
+        host: '127.0.0.1',
+        port: 5000,
+        allowSelfSignedLocalhost: true,
+        lastAuthState: 'disconnected' as const,
+        lastCheckedAt: null,
+        lastError: null
+      }
+    }
+    setStoreForSsr({
+      brokerLiveConfig: baseBrokerConfig as never
+    })
+    const lockedHubHtml = renderWithI18n(createElement(BrokerLiveHubPanel))
+    expect(lockedHubHtml).toContain('data-testid="broker-header-readonly-lock-bar"')
+    expect(lockedHubHtml).toContain('data-testid="broker-header-unlock-btn"')
+    expect(lockedHubHtml).not.toContain('data-testid="broker-header-relock-btn"')
+
+    setStoreForSsr({
+      brokerLiveConfig: {
+        ...baseBrokerConfig,
+        readOnlyLock: false
+      } as never
+    })
+    const unlockedHubHtml = renderWithI18n(createElement(BrokerLiveHubPanel))
+    expect(unlockedHubHtml).toContain('data-testid="broker-header-readonly-lock-bar"')
+    expect(unlockedHubHtml).toContain('data-testid="broker-header-relock-btn"')
+    expect(unlockedHubHtml).toContain('data-testid="broker-header-jump-ticket-btn"')
+    expect(unlockedHubHtml).not.toContain('data-testid="broker-header-unlock-btn"')
+
+    // 4. Market cap formatting sanity (no 10x error)
+    expect(formatMarketCap('en', 2.96e12, 'USD')).toBe('USD 2.96T')
   })
 })

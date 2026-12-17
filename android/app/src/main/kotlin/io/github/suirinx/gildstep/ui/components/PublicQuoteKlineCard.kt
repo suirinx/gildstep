@@ -94,11 +94,15 @@ private enum class KlineLookbackWindow(
     ALL(null, "全部", "All"),
 }
 
-private enum class KlineSubChartMode(val label: String) {
-    VOL("VOL"),
-    MACD("MACD"),
-    RSI("RSI"),
-    KDJ("KDJ"),
+private enum class KlineSubChartMode(
+    val label: String,
+    val paramLabel: String,
+    val pillTestTag: String,
+) {
+    VOL("VOL", "VOL", "pill_kline_sub_vol"),
+    MACD("MACD", "MACD(12,26,9)", "pill_kline_sub_macd"),
+    RSI("RSI", "RSI(14)", "pill_kline_sub_rsi"),
+    KDJ("KDJ", "KDJ(9,3,3)", "pill_kline_sub_kdj"),
 }
 
 private enum class KlineDragMode(val labelZh: String, val labelEn: String) {
@@ -608,14 +612,36 @@ fun PublicQuoteKlineCard(
                 }
             }
 
-            // Sub-Chart Switcher (`VOL | MACD | RSI | KDJ`) + Pan Controls
+            // Sub-Chart Switcher (`VOL | MACD | RSI | KDJ` — full-width 4 equal columns, zero clipping!)
             if (!isOtcFund) {
                 Spacer(modifier = Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = if (isZh) "附图指标 · ${subChartMode.paramLabel}" else "Sub-Chart · ${subChartMode.paramLabel}",
+                        style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkSecondary,
+                    )
+                    Text(
+                        text = formatSubChartReadout(subChartMode, activeOrigIdx, activeBar, indicators, isZh),
+                        style = GildstepType.tabularLabel,
+                        color = colors.accent,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
                 SegmentedPillBar(
                     items = KlineSubChartMode.entries,
                     selectedItem = subChartMode,
                     onSelect = { subChartMode = it },
                     labelProvider = { it.label },
+                    itemTestTag = { it.pillTestTag },
+                    fillMaxWidth = true,
+                    equalWidth = true,
                     modifier = Modifier.testTag("pills_kline_subchart"),
                 )
             }

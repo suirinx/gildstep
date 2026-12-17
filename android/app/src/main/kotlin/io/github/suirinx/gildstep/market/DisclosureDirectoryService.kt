@@ -155,6 +155,10 @@ data class PtrPdfParseResult(
     val activeDisclosedTickers: List<String>,
     val isScannedPdf: Boolean,
     val rawExtractedPreview: String = "",
+    val ocrAttempted: Boolean = false,
+    val ocrEngineUsed: Boolean = false,
+    val ocrErrorDetail: String? = null,
+    val pagesScanned: Int = 0,
 )
 
 @Serializable
@@ -875,39 +879,28 @@ class DisclosureDirectoryService(
         fallbackDateIso: String,
     ): PtrPdfParseResult {
         val cleaned = extractedText.trim()
-        val tickerRegex = Regex("\\(([A-Z]{1,5}(?:\\.[A-Z])?)\\)")
-        val amountRegex = Regex("\\$[\\d,]+\\s*-\\s*\\$[\\d,]+|Over\\s+\\$[\\d,]+", RegexOption.IGNORE_CASE)
+        // Support `(NVDA)`, `[NVDA]`, spaced `( NVDA )`, and hyphen/dot class shares `(BRK.B)` / `(BRK-B)`
+        val tickerRegex = Regex("[\\(\\[]\\s*([A-Z]{1,5}(?:[.\\-][A-Z])?)\\s*[\\)\\]]")
+        val amountRegex = Regex("\\$[\\d,]+\\s*[-–—~]\\s*\\$[\\d,]+|Over\\s+\\$[\\d,]+", RegexOption.IGNORE_CASE)
         val dateRegex = Regex("(\\d{1,2}/\\d{1,2}/\\d{4}|\\d{4}-\\d{2}-\\d{2})")
         val txRegex = Regex("\\b(Purchase|Sale(?:\\s*\\((?:full|partial)\\))?|Exchange|P|S)\\b", RegexOption.IGNORE_CASE)
+        val bareTickerRegex = Regex("\\b([A-Z]{2,5}(?:\\.[A-Z])?)\\b")
 
         val trades = mutableListOf<PtrPoliticianTrade>()
         val activeTickers = linkedSetOf<String>()
+        val seenTradeKeys = linkedSetOf<String>()
+        val capturedAmountOffsets = mutableSetOf<Int>()
+        val capturedAmountEnds = mutableListOf<Int>()
 
-        // Group into logical lines/chunks around parenthesized tickers like `(NVDA)` or `(AAPL)`
         val normalized = cleaned.replace("\r\n", "\n")
-        val matches = tickerRegex.findAll(normalized).toList()
-        matches.forEachIndexed { idx, match ->
-            val ticker = match.groupValues[1].uppercase(Locale.US)
-            if (ticker in NON_TICKER_PAREN_TOKENS) return@forEachIndexed
-            val windowEnd = matches.getOrNull(idx + 1)?.range?.first ?: minOf(normalized.length, match.range.last + 220)
-            val windowStart = maxOf(0, match.range.first - 40)
-            val chunk = normalized.substring(windowStart, windowEnd)
 
-            val amount = amountRegex.find(chunk)?.value?.replace(Regex("\\s+"), " ")?.trim() ?: return@forEachIndexed
-            val rawTx = txRegex.find(chunk.substring((match.range.last - windowStart).coerceAtLeast(0)))?.groupValues?.getOrNull(1)
-                ?: txRegex.find(chunk)?.groupValues?.getOrNull(1)
-                ?: "Purchase"
-            val txType = when {
-                rawTx.startsWith("S", ignoreCase = true) -> "Sale"
-                rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
-                else -> "Purchase"
-            }
-            val dateRaw = dateRegex.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
-            val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else fallbackDateIso
-
+        fun recordTrade(tickerRaw: String, amount: String, txType: String, txDateIso: String) {
+            val ticker = tickerRaw.uppercase(Locale.US).replace('-', '.')
+            val dedupeKey = "$ticker|$txType|$txDateIso|$amount"
+            if (!seenTradeKeys.add(dedupeKey)) return
             activeTickers += ticker
             trades += PtrPoliticianTrade(
-                id = "house-ptr-$docId-$idx-$ticker",
+                id = "house-ptr-$docId-${trades.size}-$ticker",
                 personName = memberName,
                 chamber = "House",
                 districtOrState = stateDst.ifBlank { "US" },
@@ -920,6 +913,63 @@ class DisclosureDirectoryService(
             )
         }
 
+        // Pass 1: Parenthesized / bracketed tickers `(NVDA)` / `[NVDA]` / `( NVDA )`
+        // Pre-filter non-ticker markers like `[ST]`, `[OP]`, `(full)` BEFORE slicing windows so
+        // real PTR lines like `NVIDIA Corp (NVDA) [ST] Purchase $100,001 - $250,000` are never cut off at `[ST]`!
+        val matches = tickerRegex.findAll(normalized)
+            .filter { m ->
+                val tok = m.groupValues[1].uppercase(Locale.US).replace('-', '.')
+                tok !in NON_TICKER_PAREN_TOKENS
+            }
+            .toList()
+        matches.forEachIndexed { idx, match ->
+            val ticker = match.groupValues[1].uppercase(Locale.US).replace('-', '.')
+            val windowEnd = matches.getOrNull(idx + 1)?.range?.first ?: minOf(normalized.length, match.range.last + 260)
+            val afterStart = (match.range.last + 1).coerceAtMost(windowEnd)
+            val afterChunk = normalized.substring(afterStart, windowEnd)
+
+            val amountMatch = amountRegex.find(afterChunk) ?: return@forEachIndexed
+            capturedAmountOffsets += (afterStart + amountMatch.range.first)
+            capturedAmountEnds += (afterStart + amountMatch.range.last + 1)
+            val amount = amountMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
+            val rawTx = txRegex.find(afterChunk)?.groupValues?.getOrNull(1) ?: "Purchase"
+            val txType = when {
+                rawTx.startsWith("S", ignoreCase = true) -> "Sale"
+                rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
+                else -> "Purchase"
+            }
+            val dateRaw = dateRegex.find(afterChunk)?.groupValues?.getOrNull(1).orEmpty()
+            val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else fallbackDateIso
+
+            recordTrade(ticker, amount, txType, txDateIso)
+        }
+
+        // Pass 2: OCR fallback for bare uppercase tickers adjacent to dollar bands & Purchase/Sale
+        // (e.g. scanned table rows where OCR dropped parentheses around `NVDA` or `AAPL`)
+        for (amtMatch in amountRegex.findAll(normalized)) {
+            if (amtMatch.range.first in capturedAmountOffsets) continue
+            val prevBound = capturedAmountEnds.filter { it <= amtMatch.range.first }.maxOrNull() ?: 0
+            val winStart = maxOf(prevBound, amtMatch.range.first - 160)
+            val winEnd = minOf(normalized.length, amtMatch.range.last + 48)
+            val chunk = normalized.substring(winStart, winEnd)
+            val rawTx = txRegex.find(chunk)?.groupValues?.getOrNull(1) ?: continue
+            val txType = when {
+                rawTx.startsWith("S", ignoreCase = true) -> "Sale"
+                rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
+                else -> "Purchase"
+            }
+            val beforeAmount = normalized.substring(winStart, amtMatch.range.first)
+            val candidateTicker = bareTickerRegex.findAll(beforeAmount)
+                .map { it.groupValues[1].uppercase(Locale.US) }
+                .filter { tok -> tok !in NON_TICKER_PAREN_TOKENS && tok !in NON_TICKER_BARE_OCR_TOKENS }
+                .lastOrNull() ?: continue
+            val amount = amtMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
+            val dateRaw = dateRegex.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
+            val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else fallbackDateIso
+            capturedAmountEnds += (amtMatch.range.last + 1)
+            recordTrade(candidateTicker, amount, txType, txDateIso)
+        }
+
         val isScanned = cleaned.length < 40 || (trades.isEmpty() && !cleaned.contains("Transaction", ignoreCase = true) && !cleaned.contains("Asset", ignoreCase = true))
         return PtrPdfParseResult(
             docId = docId,
@@ -927,7 +977,7 @@ class DisclosureDirectoryService(
             trades = trades,
             activeDisclosedTickers = activeTickers.toList(),
             isScannedPdf = isScanned,
-            rawExtractedPreview = cleaned.take(600),
+            rawExtractedPreview = cleaned.take(1200),
         )
     }
 
@@ -1400,6 +1450,16 @@ class DisclosureDirectoryService(
 
         private val NON_TICKER_PAREN_TOKENS: Set<String> = setOf(
             "ST", "OP", "OT", "GS", "JT", "SP", "DC", "PDF", "PTR", "LLC", "INC", "CORP", "FULL", "PART",
+        )
+
+        private val NON_TICKER_BARE_OCR_TOKENS: Set<String> = setOf(
+            "OVER", "SALE", "STOCK", "CLASS", "USD", "DATE", "OWNER", "ASSET", "TYPE", "FILED",
+            "HOUSE", "CLERK", "NONE", "TOTAL", "BOND", "NOTE", "FUND", "TRUST", "LTD", "BANK",
+            "CALL", "PUT", "EXP", "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG",
+            "SEP", "OCT", "NOV", "DEC", "SHARES", "COMMON", "STATUS", "FILING", "REPORT",
+            "MEMBER", "OFFICE", "PERIOD", "ANNUAL", "SIGNED", "PAGE", "YES", "NO", "NA", "TBD",
+            "OCR", "ID", "TX", "US", "USA", "THE", "AND", "FOR", "WITH", "FROM", "THIS", "THAT",
+            "CAP", "GAIN", "DIV", "INT", "IRA", "EST", "NEW", "OLD", "BUY", "SELL",
         )
     }
 }

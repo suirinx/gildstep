@@ -15,7 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
@@ -548,7 +548,7 @@ fun MarketHomeScreen(
                         WatchlistSortMode.CHANGE_ASC -> proState.watchlistEntries.sortedBy { displayChangeBps(it.symbol) ?: Int.MAX_VALUE }
                     }
 
-                    items(sortedEntries, key = { it.symbol }) { entry ->
+                    itemsIndexed(sortedEntries, key = { idx, entry -> "${entry.market}_${entry.symbol}_$idx" }) { _, entry ->
                         val code = entry.symbol.uppercase()
                         val q = quotaByCode[code]
                         val isHeld = code in hubState.heldFundCodes
@@ -671,7 +671,7 @@ fun MarketHomeScreen(
                             )
                         }
                     }
-                    items(hubState.newsflashes, key = { it.id }) { news ->
+                    itemsIndexed(hubState.newsflashes, key = { idx, news -> "${news.id}_$idx" }) { _, news ->
                         val expanded = news.id in hubState.expandedOriginalNewsIds
                         SectionCard(contentPadding = PaddingValues(12.dp)) {
                             Row(
@@ -807,7 +807,10 @@ fun MarketHomeScreen(
                                 .heightIn(max = 260.dp),
                         ) {
                             LazyColumn {
-                                items(proState.watchlistSearchResults.take(10), key = { "${it.market}_${it.symbol}" }) { res ->
+                                val dedupedWatchResults = proState.watchlistSearchResults
+                                    .distinctBy { "${it.market.trim().uppercase()}_${it.symbol.trim().uppercase()}" }
+                                    .take(10)
+                                itemsIndexed(dedupedWatchResults, key = { idx, res -> "${res.market}_${res.symbol}_$idx" }) { _, res ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()

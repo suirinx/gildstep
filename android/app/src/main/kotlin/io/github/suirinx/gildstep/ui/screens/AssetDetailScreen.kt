@@ -118,6 +118,7 @@ fun AssetDetailScreen(
     onEditHoldingPosition: ((sharesScaled: Long, avgCostScaled: Long, accountId: String, customName: String) -> Unit)? = null,
     onDeleteHoldingPosition: ((purgeAll: Boolean) -> Unit)? = null,
     onClickRelatedLedgerItem: ((ActivityPageItem) -> Unit)? = null,
+    onTradeViaBroker: ((symbol: String) -> Unit)? = null,
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -377,6 +378,24 @@ fun AssetDetailScreen(
                             ) {
                                 Text(if (isZh) "删除持仓" else "Delete", maxLines = 1)
                             }
+                        }
+                    }
+                    if (onTradeViaBroker != null &&
+                        holding.market !in setOf("CASH_FI", "NON_STANDARD", "CN_OTC_FUND") &&
+                        holding.symbol.isNotBlank()
+                    ) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        OutlinedButton(
+                            onClick = { onTradeViaBroker(holding.symbol) },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 44.dp)
+                                .testTag("btn_asset_detail_trade_broker"),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Text(if (isZh) "券商交易 (${holding.symbol})" else "Trade via Broker (${holding.symbol})", maxLines = 1)
                         }
                     }
                 }

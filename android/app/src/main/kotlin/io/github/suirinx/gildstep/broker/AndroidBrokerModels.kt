@@ -19,7 +19,86 @@ import kotlinx.serialization.Serializable
 enum class BrokerProviderId {
     SCHWAB,
     IBKR_FLEX,
+    IBKR_LIVE,
 }
+
+@Serializable
+enum class BrokerOrderSide {
+    BUY,
+    SELL,
+}
+
+@Serializable
+enum class BrokerOrderType {
+    MARKET,
+    LIMIT,
+    STOP,
+    STOP_LIMIT,
+}
+
+@Serializable
+enum class BrokerOrderTif {
+    DAY,
+    GTC,
+}
+
+@Serializable
+data class BrokerOrderDraft(
+    val provider: BrokerProviderId = BrokerProviderId.SCHWAB,
+    val accountId: String = "",
+    val symbol: String = "",
+    val side: BrokerOrderSide = BrokerOrderSide.BUY,
+    val orderType: BrokerOrderType = BrokerOrderType.LIMIT,
+    val quantityDecimal: String = "",
+    val limitPriceDecimal: String? = null,
+    val stopPriceDecimal: String? = null,
+    val tif: BrokerOrderTif = BrokerOrderTif.DAY,
+)
+
+@Serializable
+data class BrokerOrderPreviewResult(
+    val provider: BrokerProviderId,
+    val accountId: String,
+    val symbol: String,
+    val side: BrokerOrderSide,
+    val orderType: BrokerOrderType,
+    val quantityDecimal: String,
+    val estimatedTotalUsd: Double? = null,
+    val commissionEstimate: String? = null,
+    val warnings: List<String> = emptyList(),
+    val canSubmit: Boolean = true,
+)
+
+@Serializable
+data class BrokerOrderReceipt(
+    val provider: BrokerProviderId,
+    val accountId: String,
+    val orderId: String,
+    val status: String,
+    val symbol: String,
+    val side: BrokerOrderSide,
+    val orderType: BrokerOrderType,
+    val quantityDecimal: String,
+    val submittedAtUtc: String,
+    val replyId: String? = null,
+    val replyMessage: String? = null,
+)
+
+@Serializable
+enum class IbkrLiveConnectionMode {
+    OAUTH2_DIRECT,
+    CLIENT_PORTAL_GATEWAY,
+}
+
+@Serializable
+data class IbkrLiveConfig(
+    val mode: IbkrLiveConnectionMode = IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY,
+    val gatewayBaseUrl: String = "https://localhost:5000",
+    val allowSelfSignedLanCert: Boolean = false,
+    val oauthClientId: String = "",
+    val oauthKeyId: String = "",
+    val accountId: String = "",
+)
 
 @Serializable
 enum class BrokerPriceHistoryInterval(

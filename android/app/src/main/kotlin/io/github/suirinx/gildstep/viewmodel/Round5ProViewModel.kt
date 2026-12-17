@@ -50,9 +50,11 @@ import java.time.LocalDate
 import java.util.UUID
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -152,6 +154,8 @@ class Round5ProViewModel(
 
     private val _uiState = MutableStateFlow(Round5ProUiState())
     val uiState: StateFlow<Round5ProUiState> = _uiState.asStateFlow()
+
+    private var watchlistSearchJob: Job? = null
 
     init {
         loadPersistedLocalState()
@@ -570,24 +574,48 @@ class Round5ProViewModel(
 
     /**
      * 1-tap Offline ML Kit OCR extraction for scanned House Clerk PTR image PDFs (zero GMS, strictly on-device!):
-     * Downloads PDF to cache dir -> renders pages 1..3 via `PdfRenderer` -> runs lazy `OcrEngine.recognizeRawText` ->
-     * extracts tickers, Buy/Sell & disclosed dollar ranges!
+     * Downloads PDF to cache dir -> renders up to 5 pages via `PdfRenderer` -> runs lazy `OcrEngine.recognizeRawText`
+     * (combining with any embedded electronic PDF text) -> NEVER swallows exceptions silently -> persists extracted trades!
      */
     fun runOfflineOcrOnScannedPtrPdf(filing: HouseClerkFilingRef) {
         if (filing.docId in _uiState.value.ocrBusyDocIds) return
         if (container.lockManager.isLocked) return
         val job = viewModelScope.launch {
             _uiState.update { it.copy(ocrBusyDocIds = it.ocrBusyDocIds + filing.docId) }
-            val result = withContext(Dispatchers.IO) {
-                val pdfBytes = container.disclosureDirectoryService.downloadPtrPdfBytes(filing.pdfUrl)
-                    ?: return@withContext null
+            val result: PtrPdfParseResult = withContext(Dispatchers.IO) {
+                val pdfBytes = runCatching {
+                    container.disclosureDirectoryService.downloadPtrPdfBytes(filing.pdfUrl)
+                }.getOrNull()
+                if (pdfBytes == null || pdfBytes.isEmpty()) {
+                    return@withContext PtrPdfParseResult(
+                        docId = filing.docId,
+                        pdfUrl = filing.pdfUrl,
+                        trades = emptyList(),
+                        activeDisclosedTickers = emptyList(),
+                        isScannedPdf = true,
+                        rawExtractedPreview = "",
+                        ocrAttempted = true,
+                        ocrEngineUsed = false,
+                        ocrErrorDetail = "DOWNLOAD_FAILED",
+                        pagesScanned = 0,
+                    )
+                }
+
+                val electronicText = runCatching {
+                    container.disclosureDirectoryService.extractElectronicPdfText(pdfBytes)
+                }.getOrDefault("")
+
                 val tmpFile = File(container.appContext.cacheDir, "ptr_${filing.docId}.pdf")
+                val ocrCombined = StringBuilder()
+                var pagesScanned = 0
+                var ocrEngineUsed = false
+                var errorDetail: String? = null
+
                 try {
                     tmpFile.writeBytes(pdfBytes)
-                    val ocrCombined = StringBuilder()
                     ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                         PdfRenderer(pfd).use { renderer ->
-                            val maxPages = minOf(renderer.pageCount, 3)
+                            val maxPages = minOf(renderer.pageCount, 5)
                             for (pageIdx in 0 until maxPages) {
                                 renderer.openPage(pageIdx).use { page ->
                                     val w = (page.width * 2).coerceIn(600, 1800)
@@ -597,9 +625,17 @@ class Round5ProViewModel(
                                         val canvas = Canvas(bmp)
                                         canvas.drawColor(AndroidColor.WHITE)
                                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                        val rec = container.ocrEngine.recognizeRawText(bmp)
-                                        if (rec.fullText.isNotBlank()) {
-                                            ocrCombined.append(rec.fullText).append('\n')
+                                        pagesScanned += 1
+                                        try {
+                                            ocrEngineUsed = true
+                                            val rec = container.ocrEngine.recognizeRawText(bmp)
+                                            if (rec.fullText.isNotBlank()) {
+                                                ocrCombined.append(rec.fullText).append('\n')
+                                            }
+                                        } catch (ocrErr: Throwable) {
+                                            if (errorDetail == null) {
+                                                errorDetail = "OCR_ENGINE_ERROR: ${ocrErr.message ?: ocrErr.javaClass.simpleName}"
+                                            }
                                         }
                                     } finally {
                                         bmp.recycle()
@@ -608,36 +644,64 @@ class Round5ProViewModel(
                             }
                         }
                     }
-                    val parsed = container.disclosureDirectoryService.parsePtrExtractedText(
-                        extractedText = ocrCombined.toString(),
-                        docId = filing.docId,
-                        pdfUrl = filing.pdfUrl,
-                        memberName = filing.memberName,
-                        stateDst = filing.stateDst,
-                        fallbackDateIso = filing.filingDateIso,
-                    )
-                    parsed.copy(isScannedPdf = parsed.trades.isEmpty() && parsed.rawExtractedPreview.isBlank())
-                } catch (_: Throwable) {
-                    null
+                } catch (renderErr: Throwable) {
+                    if (errorDetail == null) {
+                        errorDetail = "PDF_RENDER_FAILED: ${renderErr.message ?: renderErr.javaClass.simpleName}"
+                    }
                 } finally {
                     runCatching { tmpFile.delete() }
                 }
+
+                val combinedText = buildString {
+                    if (ocrCombined.isNotBlank()) append(ocrCombined.toString().trim())
+                    if (electronicText.isNotBlank()) {
+                        if (isNotEmpty()) append("\n\n")
+                        append(electronicText.trim())
+                    }
+                }
+
+                val parsed = container.disclosureDirectoryService.parsePtrExtractedText(
+                    extractedText = combinedText,
+                    docId = filing.docId,
+                    pdfUrl = filing.pdfUrl,
+                    memberName = filing.memberName,
+                    stateDst = filing.stateDst,
+                    fallbackDateIso = filing.filingDateIso,
+                )
+                val finalError = if (combinedText.isNotBlank()) null else errorDetail
+                parsed.copy(
+                    isScannedPdf = parsed.trades.isEmpty() && combinedText.isBlank(),
+                    rawExtractedPreview = combinedText.take(1200),
+                    ocrAttempted = true,
+                    ocrEngineUsed = ocrEngineUsed,
+                    ocrErrorDetail = finalError,
+                    pagesScanned = pagesScanned,
+                )
             }
 
+            var mergedForPersist: List<PtrPoliticianTrade>? = null
             _uiState.update { cur ->
                 val nextBusy = cur.ocrBusyDocIds - filing.docId
-                if (result != null) {
-                    val mergedPtr = (result.trades + cur.ptrTrades)
-                        .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
-                    cur.copy(
-                        ocrBusyDocIds = nextBusy,
-                        parsedPtrByDocId = cur.parsedPtrByDocId + (filing.docId to result),
-                        ptrTrades = mergedPtr,
-                        statusMessage = if (result.trades.isNotEmpty()) "PTR_OCR_OK:${result.trades.size}" else "PTR_OCR_TEXT_ONLY",
-                    )
-                } else {
-                    cur.copy(ocrBusyDocIds = nextBusy, statusMessage = "PTR_OCR_FAILED")
+                val mergedPtr = (result.trades + cur.ptrTrades)
+                    .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
+                if (result.trades.isNotEmpty()) {
+                    mergedForPersist = mergedPtr
                 }
+                val statusTag = when {
+                    result.trades.isNotEmpty() -> "PTR_OCR_OK:${result.trades.size}"
+                    result.ocrErrorDetail != null -> "PTR_OCR_FAILED:${result.ocrErrorDetail}"
+                    result.rawExtractedPreview.isNotBlank() -> "PTR_OCR_TEXT_ONLY"
+                    else -> "PTR_OCR_EMPTY"
+                }
+                cur.copy(
+                    ocrBusyDocIds = nextBusy,
+                    parsedPtrByDocId = cur.parsedPtrByDocId + (filing.docId to result),
+                    ptrTrades = mergedPtr,
+                    statusMessage = statusTag,
+                )
+            }
+            mergedForPersist?.let { toSave ->
+                runCatching { container.preferencesRepo.saveImportedPtrTrades(toSave) }
             }
         }
         container.lockManager.registerSensitiveJob("ptr_ocr_${filing.docId}", job)
@@ -740,6 +804,7 @@ class Round5ProViewModel(
 
     // ---- Batch 6 & Addendum A1: Empty-Default Watchlist + Type-to-Match Live Stock & Fund Search ----
     fun onWatchlistSearchQueryChanged(query: String) {
+        watchlistSearchJob?.cancel()
         val trimmed = query.trim()
         _uiState.update {
             it.copy(
@@ -749,7 +814,7 @@ class Round5ProViewModel(
             )
         }
         if (trimmed.isEmpty()) return
-        viewModelScope.launch {
+        watchlistSearchJob = viewModelScope.launch {
             val localAssets = runCatching { container.accountRepo.listAssets() }.getOrDefault(emptyList())
             val local = withContext(Dispatchers.Default) {
                 container.symbolSearchService.searchLocal(trimmed, localAssets, limit = 15)
@@ -758,6 +823,7 @@ class Round5ProViewModel(
                 if (cur.watchlistSearchQuery.trim() == trimmed) cur.copy(watchlistSearchResults = local) else cur
             }
             if (allowOnline() && trimmed.length >= 1) {
+                delay(200L)
                 val online = runCatching {
                     container.symbolSearchService.searchOnline(trimmed, allowOnline = true, limit = 15)
                 }.getOrDefault(emptyList())

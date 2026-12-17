@@ -421,6 +421,7 @@ export function BrokerLiveHubPanel() {
   const [ticketStopPriceStr, setTicketStopPriceStr] = useState<string>('')
   const [ticketTif, setTicketTif] = useState<BrokerLiveOrderTif>('DAY')
   const [togglingReadOnlyLock, setTogglingReadOnlyLock] = useState(false)
+  const [unlockConfirmOpen, setUnlockConfirmOpen] = useState(false)
   const [marketDataProvider, setMarketDataProvider] = useState<BrokerLiveProviderId>('schwab')
   const [marketDataSymbol, setMarketDataSymbol] = useState<string>('NVDA')
   const [klineInterval, setKlineInterval] = useState<BrokerPriceHistoryInterval>('1d')
@@ -433,12 +434,24 @@ export function BrokerLiveHubPanel() {
     brokerLiveQuotes[`${marketDataProvider}:${marketDataSymbol.trim().toUpperCase()}`] ?? null
 
   const handleToggleReadOnlyLock = async (nextLocked: boolean) => {
-    const bridge = window.gildstepMarket
-    if (!bridge || typeof bridge.setBrokerReadOnlyLock !== 'function') return
+    const marketBridge = window.gildstepMarket
+    const folioBridge = window.folioApi as
+      | (Window['folioApi'] & {
+          setBrokerLiveReadOnlyLock?: (input: { readOnlyLock: boolean }) => Promise<{ ok: boolean }>
+        })
+      | undefined
+    const invoker =
+      typeof marketBridge?.setBrokerReadOnlyLock === 'function'
+        ? marketBridge.setBrokerReadOnlyLock
+        : typeof folioBridge?.setBrokerLiveReadOnlyLock === 'function'
+          ? folioBridge.setBrokerLiveReadOnlyLock
+          : null
+    if (!invoker) return
     setTogglingReadOnlyLock(true)
     try {
-      const res = await bridge.setBrokerReadOnlyLock({ readOnlyLock: nextLocked })
+      const res = await invoker({ readOnlyLock: nextLocked })
       if (res && res.ok) {
+        setUnlockConfirmOpen(false)
         await getBrokerLiveConfig()
         pushToast({
           tone: nextLocked ? 'ok' : 'warn',
@@ -1088,6 +1101,121 @@ export function BrokerLiveHubPanel() {
               <span>{t('brokerLive.setupBtn', { defaultValue: 'Broker Setup' })}</span>
             </button>
           </div>
+        </div>
+
+        {/* Round 7.3: Prominent Header Read-Only Safety Lock (Order Limit = 0) Quick-Toggle */}
+        <div
+          data-testid="broker-header-readonly-lock-bar"
+          className="flex flex-col gap-2 border-b px-4 py-2.5 text-[12px]"
+          style={{
+            borderColor: 'var(--border-hairline)',
+            backgroundColor: isOrderReadOnlyLocked
+              ? 'var(--status-ok-soft, var(--bg-subtle))'
+              : 'var(--status-warn-soft, var(--bg-subtle))'
+          }}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-start gap-2">
+              {isOrderReadOnlyLocked ? (
+                <ShieldCheck
+                  size={15}
+                  strokeWidth={1.9}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: 'var(--status-ok)' }}
+                />
+              ) : (
+                <ShieldAlert
+                  size={15}
+                  strokeWidth={1.9}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: 'var(--status-warn)' }}
+                />
+              )}
+              <div className="min-w-0">
+                <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {isOrderReadOnlyLocked
+                    ? t('v1:r73.broker.headerLockTitleLocked')
+                    : t('v1:r73.broker.headerLockTitleUnlocked')}
+                </div>
+                <div className="text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
+                  {isOrderReadOnlyLocked
+                    ? t('v1:r73.broker.headerLockGuidanceLocked')
+                    : t('v1:r73.broker.headerLockGuidanceUnlocked')}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+              {!isOrderReadOnlyLocked ? (
+                <button
+                  type="button"
+                  data-testid="broker-header-jump-ticket-btn"
+                  onClick={() => orderTicketRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' })}
+                  className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  <Send size={12} strokeWidth={1.85} />
+                  <span>{t('v1:r73.broker.headerJumpTicketBtn')}</span>
+                </button>
+              ) : null}
+
+              {isOrderReadOnlyLocked ? (
+                <button
+                  type="button"
+                  data-testid="broker-header-unlock-btn"
+                  disabled={togglingReadOnlyLock}
+                  onClick={() => setUnlockConfirmOpen((prev) => !prev)}
+                  className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  <ShieldAlert size={12} strokeWidth={1.85} />
+                  <span>{t('v1:r73.broker.headerUnlockBtn')}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="broker-header-relock-btn"
+                  disabled={togglingReadOnlyLock}
+                  onClick={() => void handleToggleReadOnlyLock(true)}
+                  className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+                >
+                  <ShieldCheck size={12} strokeWidth={1.85} />
+                  <span>{t('v1:r73.broker.headerRelockBtn')}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {isOrderReadOnlyLocked && unlockConfirmOpen ? (
+            <div
+              data-testid="broker-header-unlock-confirm-panel"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--bg-surface)',
+                borderColor: 'var(--status-warn-border, var(--border-strong))',
+                color: 'var(--ink-primary)'
+              }}
+            >
+              <span>{t('v1:r73.broker.unlockConfirmText')}</span>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="broker-header-cancel-unlock-btn"
+                  onClick={() => setUnlockConfirmOpen(false)}
+                  className="fv-btn !h-6 !px-2 !text-[11px]"
+                >
+                  {t('v1:r73.broker.unlockCancelBtn')}
+                </button>
+                <button
+                  type="button"
+                  data-testid="broker-header-confirm-unlock-btn"
+                  disabled={togglingReadOnlyLock}
+                  onClick={() => void handleToggleReadOnlyLock(false)}
+                  className="fv-btn fv-btn-primary !h-6 !px-2.5 !text-[11px]"
+                >
+                  {t('v1:r73.broker.unlockConfirmBtn')}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
 
         {brokerLiveError ? (

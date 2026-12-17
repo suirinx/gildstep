@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -51,6 +51,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -225,7 +226,7 @@ fun DisclosuresDirectoryScreen(
                         styleOk && qOk
                     }
 
-                    items(filtered, key = { it.cik }) { inst ->
+                    itemsIndexed(filtered, key = { idx, inst -> "${inst.cik}_$idx" }) { _, inst ->
                         val isSub = inst.cik in state.disclosureSubscriptions
                         Surface(
                             shape = RoundedCornerShape(14.dp),
@@ -313,7 +314,7 @@ fun DisclosuresDirectoryScreen(
                             grp.companyName.lowercase().contains(f4Needle) ||
                             grp.roleTitle.lowercase().contains(f4Needle)
                     }
-                    items(filteredForm4, key = { it.personId }) { grp ->
+                    itemsIndexed(filteredForm4, key = { idx, grp -> "${grp.personId}_$idx" }) { _, grp ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.card,
@@ -437,7 +438,7 @@ fun DisclosuresDirectoryScreen(
                     }.take(60)
 
                     if (filteredHouse.isNotEmpty()) {
-                        items(filteredHouse, key = { it.memberKey }) { member: HouseMemberPtrDirectoryItem ->
+                        itemsIndexed(filteredHouse, key = { idx, m -> "${m.memberKey}_$idx" }) { _, member: HouseMemberPtrDirectoryItem ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = colors.card,
@@ -504,7 +505,7 @@ fun DisclosuresDirectoryScreen(
                             }
                         }
                     } else if (byPerson.isNotEmpty()) {
-                        items(byPerson.entries.toList(), key = { "imported-${it.key}" }) { (person, trades) ->
+                        itemsIndexed(byPerson.entries.toList(), key = { idx, e -> "imported-${e.key}-$idx" }) { _, (person, trades) ->
                             val first = trades.first()
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -635,7 +636,7 @@ fun DisclosuresDirectoryScreen(
                     val visibleHoldings = detail.holdings.filter {
                         holdingActionFilter == "ALL" || it.actionTag == holdingActionFilter
                     }
-                    items(visibleHoldings, key = { "${it.cusip}-${it.actionTag}" }) { line ->
+                    itemsIndexed(visibleHoldings, key = { idx, line -> "${line.cusip}-${line.actionTag}-$idx" }) { _, line ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = colors.elevated,
@@ -777,7 +778,7 @@ fun DisclosuresDirectoryScreen(
                         )
                     }
                 } else {
-                    items(grp.trades, key = { it.id }) { tr ->
+                    itemsIndexed(grp.trades, key = { idx, tr -> "${tr.id}_$idx" }) { _, tr ->
                         val isBuyLike = tr.actionCode.uppercase() in setOf("P", "A", "M")
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -894,9 +895,10 @@ fun DisclosuresDirectoryScreen(
                     }
                 }
 
-                items(member.filings, key = { it.docId }) { filing ->
+                itemsIndexed(member.filings, key = { idx, f -> "${f.docId}_$idx" }) { _, filing ->
                     val parsed = state.parsedPtrByDocId[filing.docId]
                     val isOcrBusy = filing.docId in state.ocrBusyDocIds
+                    var expandOcrPreview by remember(filing.docId) { mutableStateOf(false) }
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = colors.elevated,
@@ -926,6 +928,16 @@ fun DisclosuresDirectoryScreen(
                                         color = colors.statusOk,
                                         backgroundColor = colors.statusOkSoft,
                                     )
+                                    parsed.ocrErrorDetail != null -> StatusPill(
+                                        text = if (isZh) "OCR 失败" else "OCR Failed",
+                                        color = colors.statusDanger,
+                                        backgroundColor = colors.statusDangerSoft,
+                                    )
+                                    parsed.ocrAttempted && parsed.rawExtractedPreview.isNotBlank() -> StatusPill(
+                                        text = if (isZh) "已识别原文" else "Text Recognized",
+                                        color = colors.accent,
+                                        backgroundColor = colors.accentSoft,
+                                    )
                                     parsed.isScannedPdf -> StatusPill(
                                         text = if (isZh) "扫描件原件" else "Scanned PDF",
                                         color = colors.statusWarn,
@@ -937,6 +949,14 @@ fun DisclosuresDirectoryScreen(
                                         backgroundColor = colors.card,
                                     )
                                 }
+                            }
+
+                            if (isOcrBusy) {
+                                Text(
+                                    text = if (isZh) "正在离线渲染 PDF 页面并执行本地 OCR 识别（最多 5 页）…" else "Rendering PDF & running offline OCR (up to 5 pages)…",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.accent,
+                                )
                             }
 
                             if (parsed != null && parsed.trades.isNotEmpty()) {
@@ -961,6 +981,71 @@ fun DisclosuresDirectoryScreen(
                                 }
                             }
 
+                            // Transparent OCR feedback when failed or 0 structured trades matched
+                            if (parsed?.ocrErrorDetail != null) {
+                                val errMsg = when {
+                                    parsed.ocrErrorDetail.startsWith("DOWNLOAD_FAILED") ->
+                                        if (isZh) "下载官方 PDF 失败，请检查网络连接后重试或点击「查看官方 PDF」。" else "Failed to download official PDF. Check network and retry or open PDF directly."
+                                    parsed.ocrErrorDetail.startsWith("PDF_RENDER_FAILED") ->
+                                        if (isZh) "PDF 页面渲染失败（${parsed.ocrErrorDetail}），建议直接查看官方原件。" else "PDF rendering failed (${parsed.ocrErrorDetail}). Open official PDF directly."
+                                    else ->
+                                        if (isZh) "本地 OCR 引擎异常（${parsed.ocrErrorDetail}），可重试或直接查看官方 PDF。" else "Offline OCR error (${parsed.ocrErrorDetail}). Retry or open official PDF."
+                                }
+                                Text(
+                                    text = errMsg,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.statusDanger,
+                                )
+                            } else if (parsed != null && parsed.ocrAttempted && parsed.trades.isEmpty()) {
+                                Text(
+                                    text = if (parsed.rawExtractedPreview.isNotBlank()) {
+                                        if (isZh) {
+                                            "已扫描 ${parsed.pagesScanned} 页并识别出原文，但未匹配到标准股票代码与金额区间（可能为手写体、市政债或非上市资产），可展开下方原文核对。"
+                                        } else {
+                                            "Scanned ${parsed.pagesScanned} page(s) and extracted text, but no standard stock ticker & dollar band matched (handwritten or non-equity filing). Expand preview below."
+                                        }
+                                    } else {
+                                        if (isZh) {
+                                            "已扫描 ${parsed.pagesScanned} 页但未识别出可读文字，请点击「查看官方 PDF」查阅原件。"
+                                        } else {
+                                            "Scanned ${parsed.pagesScanned} page(s) with no readable text detected. Tap Open PDF to inspect."
+                                        }
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
+
+                            if (parsed != null && parsed.rawExtractedPreview.isNotBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = colors.card,
+                                    border = BorderStroke(1.dp, colors.border),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { expandOcrPreview = !expandOcrPreview },
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = if (expandOcrPreview) {
+                                                if (isZh) "收起离线 OCR 原文预览" else "Hide Offline OCR Text Preview"
+                                            } else {
+                                                if (isZh) "展开离线 OCR 原文预览 (${parsed.rawExtractedPreview.length} 字)" else "Expand Offline OCR Text Preview (${parsed.rawExtractedPreview.length} chars)"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.accent,
+                                        )
+                                        if (expandOcrPreview) {
+                                            Text(
+                                                text = parsed.rawExtractedPreview,
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.inkSecondary,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { openUrl(filing.pdfUrl) },
@@ -969,7 +1054,7 @@ fun DisclosuresDirectoryScreen(
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(15.dp))
                                     Text(if (isZh) " 查看官方 PDF" else " Open PDF", maxLines = 1)
                                 }
-                                if (parsed?.isScannedPdf == true || parsed == null) {
+                                if (parsed == null || parsed.isScannedPdf || parsed.ocrErrorDetail != null || parsed.trades.isEmpty()) {
                                     OutlinedButton(
                                         onClick = { viewModel.runOfflineOcrOnScannedPtrPdf(filing) },
                                         enabled = !isOcrBusy,
@@ -980,7 +1065,14 @@ fun DisclosuresDirectoryScreen(
                                         } else {
                                             Icon(Icons.Rounded.DocumentScanner, null, modifier = Modifier.size(15.dp))
                                         }
-                                        Text(if (isZh) " 离线 OCR 提取" else " Offline OCR", maxLines = 1)
+                                        Text(
+                                            text = if (parsed?.ocrAttempted == true) {
+                                                if (isZh) " 重试 OCR" else " Retry OCR"
+                                            } else {
+                                                if (isZh) " 离线 OCR 提取" else " Offline OCR"
+                                            },
+                                            maxLines = 1,
+                                        )
                                     }
                                 }
                             }
@@ -1024,7 +1116,7 @@ fun DisclosuresDirectoryScreen(
                             color = colors.inkMuted,
                         )
                     }
-                    items(personTrades, key = { it.id }) { tr ->
+                    itemsIndexed(personTrades, key = { idx, tr -> "${tr.id}_$idx" }) { _, tr ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = colors.elevated,

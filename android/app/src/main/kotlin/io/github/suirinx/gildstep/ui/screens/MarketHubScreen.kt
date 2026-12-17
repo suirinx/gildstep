@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -85,9 +86,11 @@ import io.github.suirinx.gildstep.domain.analytics.MarketCalendarEvent
 import io.github.suirinx.gildstep.domain.analytics.MarketCalendarEventKind
 import io.github.suirinx.gildstep.domain.analytics.MarketHolidayStatus
 import io.github.suirinx.gildstep.domain.analytics.MarketRadarAnalytics
+import io.github.suirinx.gildstep.domain.analytics.MatchedCalendarEvent
 import io.github.suirinx.gildstep.domain.analytics.OfficialNavStatus
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
+import io.github.suirinx.gildstep.market.MarketRadarService
 import io.github.suirinx.gildstep.market.QdiiCategory
 import io.github.suirinx.gildstep.market.QdiiQuotaStatus
 import io.github.suirinx.gildstep.market.SymbolSearchService
@@ -636,7 +639,7 @@ fun MarketHubScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                items(state.quickChartTargets, key = { "${it.market}_${it.symbol}" }) { target ->
+                                itemsIndexed(state.quickChartTargets, key = { idx, target -> "${target.market}_${target.symbol}_$idx" }) { _, target ->
                                     val selected = target.symbol.equals(state.chartSymbol, ignoreCase = true)
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
@@ -1619,13 +1622,22 @@ fun MarketHubScreen(
                                     when (f) {
                                         CalendarCategoryFilter.RECENT_48H -> if (isZh) "48h 近期" else "Next 48h"
                                         CalendarCategoryFilter.MACRO_EVENTS -> if (isZh) "宏观日程" else "Macro"
-                                        CalendarCategoryFilter.TOP_50_EARNINGS -> if (isZh) "美股 Top 50 财报" else "US Top 50"
+                                        CalendarCategoryFilter.TOP_50_EARNINGS -> if (isZh) "近 7 日 Top 50 财报" else "US Top 50 (7D)"
                                         else -> ""
                                     }
                                 },
                                 modifier = Modifier.testTag("pills_calendar_subtabs"),
                             )
                             Spacer(modifier = Modifier.height(10.dp))
+
+                            if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS) {
+                                Text(
+                                    text = if (isZh) "近 7 日美股 Top 50 财报排期" else "US Top 50 Earnings — Next 7 Days",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.accent,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
 
                             if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && state.isLoadingTop50Earnings) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
@@ -1635,14 +1647,14 @@ fun MarketHubScreen(
                             val todayDate = LocalDate.now()
                             val todayIso = todayDate.toString()
                             val cutoff48hIso = todayDate.plusDays(2).toString()
+                            val top50Base = if (state.onlyRelevantCalendar) {
+                                state.top50EarningsEvents.filter { it.isRelevantToMe }
+                            } else {
+                                state.top50EarningsEvents
+                            }
+                            val top50Window = filterTop50Next7Days(top50Base, todayDate)
                             val filteredCal = when (activeTab) {
-                                CalendarCategoryFilter.TOP_50_EARNINGS -> {
-                                    if (state.onlyRelevantCalendar) {
-                                        state.top50EarningsEvents.filter { it.isRelevantToMe }
-                                    } else {
-                                        state.top50EarningsEvents
-                                    }
-                                }
+                                CalendarCategoryFilter.TOP_50_EARNINGS -> top50Window.within7Days
                                 CalendarCategoryFilter.MACRO_EVENTS -> {
                                     state.calendarEvents.filter { matched ->
                                         matched.event.kind == MarketCalendarEventKind.MACRO ||
@@ -1660,21 +1672,37 @@ fun MarketHubScreen(
 
                             if (filteredCal.isEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS) {
-                                            if (isZh) "暂未加载美股 Top 50 财报排期，点击下方按钮立即拉取。" else "US Top 50 earnings schedule not loaded yet."
-                                        } else {
+                                    val emptyText = when {
+                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && state.top50EarningsEvents.isEmpty() ->
+                                            if (isZh) "暂未加载近 7 日美股 Top 50 财报排期，点击下方按钮立即拉取。" else "US Top 50 (7D) earnings schedule not loaded yet."
+                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS ->
+                                            if (isZh) "未来 7 天内暂无美股 Top 50 公司发布财报。" else "No US Top 50 companies scheduled to report within the next 7 days."
+                                        else ->
                                             if (isZh) "当前筛选条件下暂无近期财经与财报日历事件。" else "No calendar events matching current filters."
-                                        },
+                                    }
+                                    Text(
+                                        text = emptyText,
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.inkMuted,
                                     )
                                     if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS) {
+                                        top50Window.nextUpcoming?.let { nextMatch ->
+                                            val nextEv = nextMatch.event
+                                            Text(
+                                                text = if (isZh) {
+                                                    "下一家即将发布：${nextEv.titleZh} · ${nextEv.dateIso}（${nextEv.sourceLabel.ifBlank { nextEv.timeLabelZh }}）"
+                                                } else {
+                                                    "Next upcoming beyond 7D: ${nextEv.titleEn} · ${nextEv.dateIso} (${nextEv.timeLabelEn})"
+                                                },
+                                                style = GildstepType.tabularLabel,
+                                                color = colors.accent,
+                                            )
+                                        }
                                         OutlinedButton(
                                             onClick = { viewModel.refreshTop50Earnings() },
                                             enabled = !state.isLoadingTop50Earnings,
                                         ) {
-                                            Text(if (isZh) "刷新美股 Top 50 财报排期" else "Refresh US Top 50 Earnings")
+                                            Text(if (isZh) "刷新近 7 日美股 Top 50 财报" else "Refresh US Top 50 (7D)")
                                         }
                                     }
                                 }
@@ -2098,4 +2126,49 @@ private fun formatThousands(value: Long): String {
         i += 3
     }
     return sb.toString()
+}
+
+internal data class Top50EarningsWindow(
+    val within7Days: List<MatchedCalendarEvent>,
+    val nextUpcoming: MatchedCalendarEvent?,
+)
+
+private val ISO_DATE_10_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
+
+/**
+ * Round 7.3: Filters US Top-50 earnings events strictly to `todayIso <= dateIso <= today + 7 days`
+ * (valid 10-char ISO date, sorted ascending by date then Top-50 market-cap rank) and surfaces
+ * the nearest upcoming Top-50 company beyond 7 days for honest empty-state guidance.
+ */
+internal fun filterTop50Next7Days(
+    events: List<MatchedCalendarEvent>,
+    todayDate: LocalDate = LocalDate.now(),
+): Top50EarningsWindow {
+    val todayIso = todayDate.toString()
+    val cutoff7dIso = todayDate.plusDays(7).toString()
+    val rankIndex = MarketRadarService.TOP_50_US_EARNINGS_SYMBOLS
+        .withIndex()
+        .associate { (idx, sym) -> sym.uppercase() to idx }
+
+    fun rankOf(matched: MatchedCalendarEvent): Int =
+        rankIndex[matched.event.symbol?.trim()?.uppercase().orEmpty()] ?: Int.MAX_VALUE
+
+    val validDated = events.filter { m ->
+        val d = m.event.dateIso.trim()
+        d.length == 10 && ISO_DATE_10_REGEX.matches(d) && runCatching { LocalDate.parse(d) }.isSuccess
+    }
+
+    val within7Days = validDated
+        .filter { m -> m.event.dateIso in todayIso..cutoff7dIso }
+        .sortedWith(compareBy<MatchedCalendarEvent> { it.event.dateIso }.thenBy { rankOf(it) })
+
+    val nextUpcoming = validDated
+        .filter { m -> m.event.dateIso > cutoff7dIso }
+        .sortedWith(compareBy<MatchedCalendarEvent> { it.event.dateIso }.thenBy { rankOf(it) })
+        .firstOrNull()
+
+    return Top50EarningsWindow(
+        within7Days = within7Days,
+        nextUpcoming = nextUpcoming,
+    )
 }

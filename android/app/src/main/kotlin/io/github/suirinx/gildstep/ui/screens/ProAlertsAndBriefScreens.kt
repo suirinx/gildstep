@@ -18,7 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -208,7 +208,7 @@ fun ProAlertsAndBriefScreen(
                     }
 
                     // Always render all 7 core indices with ZERO prerequisite rules!
-                    items(core7Indices, key = { it.code }) { idx ->
+                    itemsIndexed(core7Indices, key = { idx, item -> "${item.code}_$idx" }) { _, idx ->
                         val rule = ruleBySymbol[idx.code.uppercase()]
                         val alertOn = rule?.enabled == true
                         val isTriggered = alertOn && rule?.state == ProAlertsAndBriefEngine.HysteresisState.TRIGGERED
@@ -387,7 +387,7 @@ fun ProAlertsAndBriefScreen(
                             }
                         }
                     } else {
-                        items(shown, key = { it.filingId }) { item ->
+                        itemsIndexed(shown, key = { idx, item -> "${item.filingId}_$idx" }) { _, item ->
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
                                 color = colors.card,
@@ -482,7 +482,7 @@ fun ProAlertsAndBriefScreen(
                             }
                         }
                     } else {
-                        items(state.dailyBriefs, key = { it.id }) { brief ->
+                        itemsIndexed(state.dailyBriefs, key = { idx, brief -> "${brief.id}_$idx" }) { _, brief ->
                             SectionCard(
                                 title = if (isZh) "${brief.dateIso} 持仓日报" else "${brief.dateIso} Daily Brief",
                                 borderColor = colors.accentBorder,

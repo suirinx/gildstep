@@ -219,6 +219,51 @@ export function shouldAutoLoadTop50Earnings(params: {
   return params.categoryFilter === 'top50' && !params.attempted && !params.hasData && !params.loading
 }
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+export interface Top50Next7DaysResult {
+  within7Days: UsTop50EarningsRowDto[]
+  nextUpcoming: UsTop50EarningsRowDto | null
+  windowEndIso: string
+}
+
+export function filterTop50Next7Days(
+  rows: readonly UsTop50EarningsRowDto[],
+  todayIso: string
+): Top50Next7DaysResult {
+  const safeToday = ISO_DATE_RE.test(todayIso) ? todayIso : new Date().toISOString().slice(0, 10)
+  const endMs = Date.parse(`${safeToday}T00:00:00Z`) + 7 * 86_400_000
+  const windowEndIso = Number.isFinite(endMs)
+    ? new Date(endMs).toISOString().slice(0, 10)
+    : safeToday
+
+  const cmp = (a: UsTop50EarningsRowDto, b: UsTop50EarningsRowDto): number => {
+    const da = a.nextEarningsDate ?? '9999-99-99'
+    const db = b.nextEarningsDate ?? '9999-99-99'
+    if (da !== db) return da.localeCompare(db)
+    return a.marketCapRank - b.marketCapRank
+  }
+
+  const validDated = rows.filter(
+    (r): r is UsTop50EarningsRowDto & { nextEarningsDate: string } =>
+      typeof r.nextEarningsDate === 'string' && ISO_DATE_RE.test(r.nextEarningsDate)
+  )
+
+  const within7Days = validDated
+    .filter((r) => r.nextEarningsDate >= safeToday && r.nextEarningsDate <= windowEndIso)
+    .sort(cmp)
+
+  const afterWindow = validDated
+    .filter((r) => r.nextEarningsDate > windowEndIso)
+    .sort(cmp)
+
+  return {
+    within7Days,
+    nextUpcoming: afterWindow[0] ?? null,
+    windowEndIso
+  }
+}
+
 export function MarketCalendarRelatedPanel({
   events,
   directSymbols,
@@ -246,6 +291,10 @@ export function MarketCalendarRelatedPanel({
   const [agentBrief, setAgentBrief] = useState<AgentGenerateTop50EarningsBriefResult | null>(null)
   const [briefLoading, setBriefLoading] = useState(false)
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
+  const top50Next7 = useMemo(
+    () => filterTop50Next7Days(top50Data?.rows ?? [], todayIso),
+    [top50Data, todayIso]
+  )
 
   const canUseAgentBrief = Boolean(
     agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.top50EarningsBrief
@@ -743,7 +792,7 @@ export function MarketCalendarRelatedPanel({
             <div className="py-6 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>
               {t('v1:truthP0.calendarLoading')}
             </div>
-          ) : top50Data && top50Data.rows.length > 0 ? (
+          ) : top50Data && top50Next7.within7Days.length > 0 ? (
             <div className="max-h-[420px] overflow-auto rounded-[8px] border" style={{ borderColor: 'var(--border-hairline)' }}>
               <table className="w-full border-collapse text-[11.5px]">
                 <thead>
@@ -758,7 +807,7 @@ export function MarketCalendarRelatedPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y font-mono tabular-nums" style={{ borderColor: 'var(--border-hairline)' }}>
-                  {top50Data.rows.map((row: UsTop50EarningsRowDto) => (
+                  {top50Next7.within7Days.map((row: UsTop50EarningsRowDto) => (
                     <tr key={row.symbol} data-testid={`top50-earnings-row-${row.symbol}`} className="fv-table-row">
                       <td className="px-2.5 py-1.5" style={{ color: 'var(--ink-muted)' }}>{row.marketCapRank}</td>
                       <td className="px-2.5 py-1.5 font-sans">
@@ -810,6 +859,49 @@ export function MarketCalendarRelatedPanel({
                   ))}
                 </tbody>
               </table>
+            </div>
+          ) : top50Data ? (
+            <div
+              data-testid="calendar-top50-empty-7d"
+              className="flex flex-col items-center gap-2 rounded-[8px] border px-4 py-6 text-center"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <Calendar size={18} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+              <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:r73.calendar.empty7dTitle')}
+              </div>
+              <Badge tone="neutral">
+                {t('v1:r73.calendar.windowBadge', {
+                  start: todayIso,
+                  end: top50Next7.windowEndIso
+                })}
+              </Badge>
+              {top50Next7.nextUpcoming ? (
+                <p
+                  data-testid="calendar-top50-next-upcoming"
+                  className="m-0 text-[12px]"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {t('v1:r73.calendar.empty7dNextHint', {
+                    symbol: top50Next7.nextUpcoming.symbol,
+                    name: top50Next7.nextUpcoming.name,
+                    date: top50Next7.nextUpcoming.nextEarningsDate ?? '—'
+                  })}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                data-testid="calendar-top50-empty-refresh-btn"
+                disabled={top50Loading}
+                onClick={handleRetryTop50}
+                className="fv-btn !h-7 px-3 text-[12px]"
+              >
+                <RefreshCw size={12.5} strokeWidth={1.85} />
+                <span>{t('v1:truthP0.calendarRetryBtn')}</span>
+              </button>
             </div>
           ) : (
             <div

@@ -3,6 +3,7 @@ package io.github.suirinx.gildstep.broker
 import android.content.Context
 import android.content.SharedPreferences
 import io.github.suirinx.gildstep.crypto.SecretCipher
+import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.NetworkPolicyViolationException
@@ -23,7 +24,12 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -288,6 +294,175 @@ class AndroidSchwabClient(
         } catch (_: BrokerApiException) {
             false
         }
+    }
+
+    /**
+     * Pure deterministic Schwab Trader API v1 equity order JSON builder.
+     * Supports `MARKET`, `LIMIT`, `STOP`, and `STOP_LIMIT` with `DAY` / `GTC` duration.
+     */
+    fun buildSchwabEquityOrderJson(draft: BrokerOrderDraft): String {
+        val cleanSym = draft.symbol.trim().uppercase(Locale.US)
+        if (cleanSym.isEmpty() || !cleanSym.all { it.isLetterOrDigit() || it == '.' || it == '-' }) {
+            throw BrokerApiException("INVALID_ORDER", "Order symbol is invalid")
+        }
+        val qty = BrokerParsingUtils.parseBigDecimal(draft.quantityDecimal)
+        if (qty == null || qty.signum() <= 0) {
+            throw BrokerApiException("INVALID_ORDER", "Order quantity must be positive")
+        }
+        val limitBd = draft.limitPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            BrokerParsingUtils.parseBigDecimal(it)
+                ?: throw BrokerApiException("INVALID_ORDER", "Limit price is invalid")
+        }
+        val stopBd = draft.stopPriceDecimal?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            BrokerParsingUtils.parseBigDecimal(it)
+                ?: throw BrokerApiException("INVALID_ORDER", "Stop price is invalid")
+        }
+
+        when (draft.orderType) {
+            BrokerOrderType.LIMIT -> {
+                if (limitBd == null || limitBd.signum() <= 0) {
+                    throw BrokerApiException("INVALID_ORDER", "Limit order requires a positive limit price")
+                }
+            }
+            BrokerOrderType.STOP -> {
+                if (stopBd == null || stopBd.signum() <= 0) {
+                    throw BrokerApiException("INVALID_ORDER", "Stop order requires a positive stop price")
+                }
+            }
+            BrokerOrderType.STOP_LIMIT -> {
+                if (limitBd == null || limitBd.signum() <= 0 || stopBd == null || stopBd.signum() <= 0) {
+                    throw BrokerApiException("INVALID_ORDER", "Stop-limit order requires positive stop and limit prices")
+                }
+            }
+            BrokerOrderType.MARKET -> Unit
+        }
+
+        val schwabDuration = when (draft.tif) {
+            BrokerOrderTif.DAY -> "DAY"
+            BrokerOrderTif.GTC -> "GOOD_TILL_CANCEL"
+        }
+        val payload = buildJsonObject {
+            put("orderType", draft.orderType.name)
+            put("session", "NORMAL")
+            put("duration", schwabDuration)
+            put("orderStrategyType", "SINGLE")
+            if (draft.orderType == BrokerOrderType.LIMIT || draft.orderType == BrokerOrderType.STOP_LIMIT) {
+                put("price", limitBd!!.stripTrailingZeros().toPlainString())
+            }
+            if (draft.orderType == BrokerOrderType.STOP || draft.orderType == BrokerOrderType.STOP_LIMIT) {
+                put("stopPrice", stopBd!!.stripTrailingZeros().toPlainString())
+            }
+            putJsonArray("orderLegCollection") {
+                addJsonObject {
+                    put("instruction", draft.side.name)
+                    put("quantity", qty.stripTrailingZeros().toPlainString().toDouble())
+                    putJsonObject("instrument") {
+                        put("symbol", cleanSym)
+                        put("assetType", "EQUITY")
+                    }
+                }
+            }
+        }
+        return json.encodeToString(JsonObject.serializer(), payload)
+    }
+
+    /**
+     * Validates a Schwab equity [draft] and estimates notional value using the explicit limit/stop
+     * price or a live Schwab quote lookup. Never submits an order.
+     */
+    suspend fun previewOrder(accountHash: String, draft: BrokerOrderDraft): BrokerOrderPreviewResult {
+        val warnings = mutableListOf<String>()
+        val cleanSym = draft.symbol.trim().uppercase(Locale.US)
+        val cleanQty = draft.quantityDecimal.trim()
+        val validationError = runCatching { buildSchwabEquityOrderJson(draft) }.exceptionOrNull()
+        if (validationError != null) {
+            warnings += (validationError.message ?: "Invalid order parameters")
+            return BrokerOrderPreviewResult(
+                provider = BrokerProviderId.SCHWAB,
+                accountId = accountHash,
+                symbol = cleanSym,
+                side = draft.side,
+                orderType = draft.orderType,
+                quantityDecimal = cleanQty,
+                estimatedTotalUsd = null,
+                commissionEstimate = "$0.00 (Schwab Online US Equity)",
+                warnings = warnings,
+                canSubmit = false,
+            )
+        }
+
+        val qtyDouble = BrokerParsingUtils.parseBigDecimal(cleanQty)?.toDouble() ?: 0.0
+        val refPrice: Double? = when (draft.orderType) {
+            BrokerOrderType.LIMIT, BrokerOrderType.STOP_LIMIT ->
+                BrokerParsingUtils.parseBigDecimal(draft.limitPriceDecimal)?.toDouble()
+            BrokerOrderType.STOP ->
+                BrokerParsingUtils.parseBigDecimal(draft.stopPriceDecimal)?.toDouble()
+            BrokerOrderType.MARKET -> {
+                val live = runCatching { fetchExtendedQuotes(listOf(cleanSym))[cleanSym] }.getOrNull()
+                val livePrice = live?.lastPriceScaled?.takeIf { it > 0L }?.let { it.toDouble() / MoneyMath.PRICE_SCALE.toDouble() }
+                if (livePrice == null) {
+                    warnings += "Market order execution price will be determined at fill time."
+                }
+                livePrice
+            }
+        }
+        if (draft.orderType == BrokerOrderType.MARKET) {
+            warnings += "Market orders execute at prevailing market price and may experience slippage."
+        }
+        if (isReadOnlyLocked()) {
+            warnings += "Read-only safety lock (Order Limit = 0) is currently ON."
+        }
+
+        return BrokerOrderPreviewResult(
+            provider = BrokerProviderId.SCHWAB,
+            accountId = accountHash,
+            symbol = cleanSym,
+            side = draft.side,
+            orderType = draft.orderType,
+            quantityDecimal = cleanQty,
+            estimatedTotalUsd = refPrice?.let { it * qtyDouble },
+            commissionEstimate = "$0.00 (Schwab Online US Equity)",
+            warnings = warnings,
+            canSubmit = !isReadOnlyLocked(),
+        )
+    }
+
+    suspend fun placeOrder(accountHash: String, draft: BrokerOrderDraft): BrokerOrderReceipt {
+        if (isReadOnlyLocked()) {
+            throw BrokerReadOnlyLockedException()
+        }
+        val orderJson = buildSchwabEquityOrderJson(draft)
+        val orderId = placeOrder(accountHash, orderJson)
+        return BrokerOrderReceipt(
+            provider = BrokerProviderId.SCHWAB,
+            accountId = accountHash,
+            orderId = orderId,
+            status = "SUBMITTED",
+            symbol = draft.symbol.trim().uppercase(Locale.US),
+            side = draft.side,
+            orderType = draft.orderType,
+            quantityDecimal = draft.quantityDecimal.trim(),
+            submittedAtUtc = Instant.now().toString(),
+        )
+    }
+
+    suspend fun replaceOrder(accountHash: String, orderId: String, draft: BrokerOrderDraft): BrokerOrderReceipt {
+        if (isReadOnlyLocked()) {
+            throw BrokerReadOnlyLockedException()
+        }
+        val orderJson = buildSchwabEquityOrderJson(draft)
+        val newOrderId = replaceOrder(accountHash, orderId, orderJson)
+        return BrokerOrderReceipt(
+            provider = BrokerProviderId.SCHWAB,
+            accountId = accountHash,
+            orderId = newOrderId,
+            status = "REPLACED",
+            symbol = draft.symbol.trim().uppercase(Locale.US),
+            side = draft.side,
+            orderType = draft.orderType,
+            quantityDecimal = draft.quantityDecimal.trim(),
+            submittedAtUtc = Instant.now().toString(),
+        )
     }
 
     suspend fun placeOrder(accountHash: String, orderJson: String): String {

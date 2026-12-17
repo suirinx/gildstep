@@ -20,7 +20,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBack
@@ -446,7 +446,7 @@ fun ImportAndOcrScreen(
                         color = colors.accent,
                     )
                 }
-                items(state.ocrCandidates, key = { "${it.rowIndex}-${it.symbol}-${it.rawLine}" }) { candidate ->
+                itemsIndexed(state.ocrCandidates, key = { idx, c -> "${c.rowIndex}-${c.symbol}-$idx" }) { _, candidate ->
                     val qtyDisplay = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (candidate.quantityText ?: "-")
                     val priceDisplay = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else (candidate.priceText ?: "-")
                     Surface(

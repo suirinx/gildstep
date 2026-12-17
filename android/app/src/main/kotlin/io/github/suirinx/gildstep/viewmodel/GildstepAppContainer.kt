@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
 import io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient
+import io.github.suirinx.gildstep.broker.AndroidIbkrLiveClient
 import io.github.suirinx.gildstep.broker.AndroidSchwabClient
 import io.github.suirinx.gildstep.broker.BrokerPriceHistoryInterval
 import io.github.suirinx.gildstep.crypto.AndroidKeystoreSecretCipher
@@ -269,6 +270,15 @@ class GildstepAppContainer(
             context = appContext,
             secretCipher = secretCipher,
             isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
+        )
+    }
+
+    val androidIbkrLiveClient: AndroidIbkrLiveClient by lazy {
+        AndroidIbkrLiveClient(
+            context = appContext,
+            secretCipher = secretCipher,
+            isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
+            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock },
         )
     }
 

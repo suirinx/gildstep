@@ -1,9 +1,11 @@
 package io.github.suirinx.gildstep.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -21,12 +23,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.OpenInBrowser
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Send
 import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -39,54 +50,71 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.broker.BrokerAccountSnapshot
-import io.github.suirinx.gildstep.broker.BrokerPriceHistoryBar
+import io.github.suirinx.gildstep.broker.BrokerExtendedQuote
+import io.github.suirinx.gildstep.broker.BrokerOrderReceipt
+import io.github.suirinx.gildstep.broker.BrokerOrderSide
+import io.github.suirinx.gildstep.broker.BrokerOrderTif
+import io.github.suirinx.gildstep.broker.BrokerOrderType
 import io.github.suirinx.gildstep.broker.BrokerPriceHistoryInterval
+import io.github.suirinx.gildstep.broker.BrokerPriceHistoryResponse
 import io.github.suirinx.gildstep.broker.BrokerProviderId
+import io.github.suirinx.gildstep.broker.BrokerWorkingOrderItem
+import io.github.suirinx.gildstep.broker.IbkrLiveConfig
+import io.github.suirinx.gildstep.broker.IbkrLiveConnectionMode
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.market.PublicChartInterval
+import io.github.suirinx.gildstep.market.PublicKlineBar
+import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.model.UsMarketDataSource
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
+import io.github.suirinx.gildstep.ui.components.PublicQuoteKlineCard
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedUsMarketDataSource
+import io.github.suirinx.gildstep.ui.sensitiveInputVisualTransformation
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectTab
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectViewModel
+import java.util.Locale
 
 /**
- * Native Android Broker Connect screen (T25 `1 + 2` Architecture):
- * - Charles Schwab Official OAuth 2.0 (Keystore-encrypted tokens, `Order Limit = 0` default read-only lock,
- *   live accounts/margin/working orders, extended+fundamental quotes, 1/5/15/30m & D/W/M K-lines, option chain Greeks)
- * - Interactive Brokers Official Flex Web Service (2-step SendRequest -> GetStatement with 1019 retry)
- * - Opt-in US Market Data Source selector (`Public Free Feeds` default vs `Schwab Official API`).
+ * Native Android Broker Connect & Live Trading Workbench (Round 7.3 Wave 2):
+ * - Charles Schwab 100% Standalone Mobile Direct OAuth 2.0 (live trading, orders, K-lines, option chains)
+ * - Interactive Brokers Dual-Mode Official Web API (OAuth 2.0 Direct + Local/LAN/Tailscale Client Portal Gateway)
+ *   + Official Flex Web Service read-only statements + IBKR Mobile handoff fallback
+ * - Dedicated `实盘下单` (`LIVE_TRADE`) tab with mandatory Preview + 2-Step Confirmation + IBKR `replyId` handling
+ * - Full-featured `PublicQuoteKlineCard` (`MA / BOLL / VOL / MACD / RSI / KDJ`) on broker price history!
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,6 +128,7 @@ fun BrokerConnectScreen(
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val isZh = isChineseLocale()
+    val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
 
     var schwabClientId by rememberSaveable { mutableStateOf("") }
     var schwabClientSecret by rememberSaveable { mutableStateOf("") }
@@ -108,7 +137,36 @@ fun BrokerConnectScreen(
     var ibkrQueryId by rememberSaveable { mutableStateOf("") }
     var symbolInput by rememberSaveable { mutableStateOf(state.quoteQuerySymbol) }
 
-    val typingSecret = schwabClientSecret.isNotEmpty() || ibkrFlexToken.isNotEmpty()
+    // IBKR Live Dual-Mode Config inputs
+    var ibkrLiveMode by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.mode) }
+    var ibkrGatewayUrl by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.gatewayBaseUrl) }
+    var ibkrAllowSelfSigned by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.allowSelfSignedLanCert) }
+    var ibkrOAuthClientId by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.oauthClientId) }
+    var ibkrOAuthKeyId by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.oauthKeyId) }
+    var ibkrOAuthPrivateKeyPem by rememberSaveable { mutableStateOf("") }
+    var ibkrLiveAccountIdInput by rememberSaveable { mutableStateOf(state.ibkrLiveConfig.accountId) }
+
+    LaunchedEffect(state.ibkrLiveConfig) {
+        if (ibkrGatewayUrl.isBlank()) ibkrGatewayUrl = state.ibkrLiveConfig.gatewayBaseUrl
+        if (ibkrOAuthClientId.isBlank() && state.ibkrLiveConfig.oauthClientId.isNotBlank()) {
+            ibkrOAuthClientId = state.ibkrLiveConfig.oauthClientId
+        }
+        if (ibkrOAuthKeyId.isBlank() && state.ibkrLiveConfig.oauthKeyId.isNotBlank()) {
+            ibkrOAuthKeyId = state.ibkrLiveConfig.oauthKeyId
+        }
+        if (ibkrLiveAccountIdInput.isBlank() && state.ibkrLiveConfig.accountId.isNotBlank()) {
+            ibkrLiveAccountIdInput = state.ibkrLiveConfig.accountId
+        }
+    }
+
+    // Confirmation Dialog States
+    var showUnlockConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var showSubmitConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingCancelOrder by remember { mutableStateOf<Triple<BrokerProviderId, String, BrokerWorkingOrderItem>?>(null) }
+    var bookingReceipt by remember { mutableStateOf<BrokerOrderReceipt?>(null) }
+    var bookingFillPriceText by rememberSaveable { mutableStateOf("") }
+
+    val typingSecret = schwabClientSecret.isNotEmpty() || ibkrFlexToken.isNotEmpty() || ibkrOAuthPrivateKeyPem.isNotEmpty()
     DisposableEffect(typingSecret) {
         onSensitiveScreenChanged(typingSecret)
         onDispose { onSensitiveScreenChanged(false) }
@@ -136,7 +194,7 @@ fun BrokerConnectScreen(
                         )
                     }
                 },
-                title = { Text(if (isZh) "券商官方连接" else "Broker Connections") },
+                title = { Text(if (isZh) "券商连接与实盘交易" else "Brokers & Live Trading") },
                 actions = {
                     IconButton(
                         onClick = { viewModel.refreshConnectionStatuses() },
@@ -165,47 +223,86 @@ fun BrokerConnectScreen(
                 }
             }
 
-            // Read-only Order Limit = 0 Safety Lock Banner
+            // Read-Only Order Limit = 0 Safety Lock Banner with 1-tap Unlock / Re-Lock
             item {
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = if (state.brokerReadOnlyLock) colors.statusOkSoft else colors.statusWarnSoft,
                     border = BorderStroke(
                         1.dp,
-                        if (state.brokerReadOnlyLock) colors.statusOk.copy(alpha = 0.4f) else colors.statusWarn.copy(alpha = 0.4f),
+                        if (state.brokerReadOnlyLock) colors.statusOk.copy(alpha = 0.45f) else colors.statusWarn.copy(alpha = 0.55f),
                     ),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Lock,
-                            contentDescription = null,
-                            tint = if (state.brokerReadOnlyLock) colors.statusOk else colors.statusWarn,
-                            modifier = Modifier.size(20.dp),
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = if (state.brokerReadOnlyLock) {
-                                    if (isZh) "只读安全锁已开启（下单限额 = 0）" else "Read-Only Safety Lock Active (Order Limit = 0)"
-                                } else {
-                                    if (isZh) "下单安全锁已解除（请在设置中随时重新锁定）" else "Order Lock Disabled (Re-lock anytime in Settings)"
-                                },
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.inkPrimary,
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Icon(
+                                imageVector = if (state.brokerReadOnlyLock) Icons.Rounded.Lock else Icons.Rounded.LockOpen,
+                                contentDescription = null,
+                                tint = if (state.brokerReadOnlyLock) colors.statusOk else colors.statusWarn,
+                                modifier = Modifier.size(20.dp),
                             )
-                            Text(
-                                text = if (isZh) {
-                                    "默认仅启用账户余额、持仓、期权链、K线与对账导入，绝不擅自提交真实交易指令。"
-                                } else {
-                                    "Read-only accounts, positions, option chains, K-lines, and statement imports remain enabled while order placement is blocked."
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.inkSecondary,
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = if (state.brokerReadOnlyLock) {
+                                        if (isZh) "只读安全锁已开启（下单限额 = 0）" else "Read-Only Safety Lock Active (Order Limit = 0)"
+                                    } else {
+                                        if (isZh) "实盘下单已解锁（请谨慎核对每笔委托）" else "Live Order Entry Unlocked (Review Every Order)"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkPrimary,
+                                )
+                                Text(
+                                    text = if (state.brokerReadOnlyLock) {
+                                        if (isZh) "默认拦截所有真实下单/撤单/改单指令，仅允许查账、行情与订单预演。"
+                                        else "All live order submit/replace/cancel calls are blocked; accounts, quotes, and previews remain enabled."
+                                    } else {
+                                        if (isZh) "所有实盘委托仍需先预演并经二次确认弹窗后才会发送至券商。"
+                                        else "Every live order still requires explicit preview and 2-step confirmation before submission."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
+                                )
+                            }
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                        ) {
+                            if (state.brokerReadOnlyLock) {
+                                OutlinedButton(
+                                    onClick = { showUnlockConfirmDialog = true },
+                                    modifier = Modifier
+                                        .heightIn(min = 42.dp)
+                                        .testTag("btn_broker_toggle_readonly_lock"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.statusWarn),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusWarn),
+                                ) {
+                                    Icon(Icons.Rounded.LockOpen, null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isZh) "解除只读锁（启用实盘）" else "Unlock Live Trading")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { viewModel.toggleReadOnlyLock(true) },
+                                    modifier = Modifier
+                                        .heightIn(min = 42.dp)
+                                        .testTag("btn_broker_toggle_readonly_lock"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.statusOk, contentColor = colors.onAccent),
+                                ) {
+                                    Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isZh) "一键重新锁定（只读）" else "Re-Lock Read-Only")
+                                }
+                            }
                         }
                     }
                 }
@@ -229,7 +326,7 @@ fun BrokerConnectScreen(
                 }
             }
 
-            // Provider Tab Selector
+            // 4-Tab Selector (`嘉信理财 | 盈透证券 | 实盘下单 | 行情·K线`)
             item {
                 SegmentedPillBar(
                     items = BrokerConnectTab.entries,
@@ -238,22 +335,28 @@ fun BrokerConnectScreen(
                     labelProvider = { tab ->
                         when (tab) {
                             BrokerConnectTab.SCHWAB -> if (isZh) "嘉信理财" else "Schwab"
-                            BrokerConnectTab.IBKR_FLEX -> if (isZh) "盈透证券" else "IBKR Flex"
-                            BrokerConnectTab.QUOTES_AND_OPTIONS -> if (isZh) "行情·K线·期权链" else "Quotes & Options"
+                            BrokerConnectTab.IBKR_FLEX -> if (isZh) "盈透证券" else "IBKR"
+                            BrokerConnectTab.LIVE_TRADE -> if (isZh) "实盘下单" else "Trade"
+                            BrokerConnectTab.QUOTES_AND_OPTIONS -> if (isZh) "行情·K线" else "Charts"
                         }
                     },
+                    equalWidth = true,
+                    modifier = Modifier.testTag("pills_broker_tabs"),
                 )
             }
 
             when (state.activeTab) {
+                // =============================================================
+                // TAB 1: SCHWAB (100% Standalone Mobile Direct)
+                // =============================================================
                 BrokerConnectTab.SCHWAB -> {
                     item {
                         SectionCard(
                             title = if (isZh) "嘉信理财官方授权连接" else "Charles Schwab Official OAuth 2.0",
                             subtitle = if (isZh) {
-                                "凭据与令牌均经硬件密钥库加密保存在本机，支持自动续期与实时行情切换。"
+                                "100% 手机独立直连 · 无需外部网关。凭据与令牌经硬件密钥库加密保存在本机。"
                             } else {
-                                "Credentials & OAuth tokens are encrypted via Android Keystore with automatic refresh."
+                                "100% Standalone Mobile Direct · No Gateway. Credentials encrypted via Android Keystore."
                             },
                             trailing = {
                                 StatusPill(
@@ -267,6 +370,12 @@ fun BrokerConnectScreen(
                                 )
                             },
                         ) {
+                            StatusPill(
+                                text = if (isZh) "100% 手机独立直连 · 无需外部网关" else "100% Standalone Mobile Direct · No Gateway",
+                                color = colors.sageAccent,
+                                backgroundColor = colors.statusOkSoft,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
                             OutlinedTextField(
                                 value = schwabClientId,
                                 onValueChange = { schwabClientId = it },
@@ -376,7 +485,7 @@ fun BrokerConnectScreen(
                                 ) {
                                     Icon(Icons.Rounded.Sync, null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isZh) "拉取账户与持仓" else "Fetch Accounts")
+                                    Text(if (isZh) "拉取账户与委托" else "Fetch Accounts")
                                 }
                                 if (state.schwabAccounts.isNotEmpty()) {
                                     OutlinedButton(
@@ -402,39 +511,285 @@ fun BrokerConnectScreen(
                     }
 
                     if (state.schwabWorkingOrders.isNotEmpty()) {
+                        val firstHash = state.schwabAccounts.firstOrNull()?.accountHash.orEmpty()
                         item {
-                            SectionCard(title = if (isZh) "在途委托（只读）" else "Working Orders (Read-Only)") {
-                                state.schwabWorkingOrders.forEachIndexed { idx, ord ->
-                                    if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text("${ord.symbol} · ${ord.side} · ${ord.orderType}", style = MaterialTheme.typography.titleSmall, color = colors.inkPrimary)
-                                            Text(
-                                                text = PrivacyFormatters.formatQuantityScaled(ord.quantityScaled, privacyMasked),
-                                                style = GildstepType.tabularLabel,
-                                                color = colors.inkMuted,
-                                            )
-                                        }
-                                        StatusPill(ord.status, colors.accent, colors.accentSoft)
-                                    }
-                                }
-                            }
+                            WorkingOrdersSectionCard(
+                                title = if (isZh) "嘉信在途委托" else "Schwab Working Orders",
+                                orders = state.schwabWorkingOrders,
+                                privacyMasked = privacyMasked,
+                                isZh = isZh,
+                                canCancel = !state.brokerReadOnlyLock && firstHash.isNotBlank(),
+                                onRequestCancel = { ord ->
+                                    pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, firstHash, ord)
+                                },
+                            )
                         }
                     }
                 }
 
+                // =============================================================
+                // TAB 2: IBKR (Dual-Mode Live Trading + Official Flex Statements)
+                // =============================================================
                 BrokerConnectTab.IBKR_FLEX -> {
+                    // Card 1: Dual-Mode Official IBKR Live Trading API
                     item {
                         SectionCard(
-                            title = if (isZh) "盈透证券官方对账单接口" else "Interactive Brokers Flex Web Service",
+                            title = if (isZh) "盈透实盘交易接口（双通道切换）" else "IBKR Live Trading API (Dual-Mode)",
                             subtitle = if (isZh) {
-                                "使用官方只读对账令牌自动拉取股票、期权、分红、利息与税费并安全导入本机账本。"
+                                "支持 OAuth 2.0 独立直连（零外物）与个人零售账户 Client Portal Gateway（局域网/Tailscale 严格防 SSRF）。"
                             } else {
-                                "Fetches official read-only statements (stocks, options, dividends, interest, fees) with automatic 1019 retry."
+                                "Supports OAuth 2.0 Direct (standalone) and Client Portal Gateway over validated local/LAN/Tailscale HTTPS."
+                            },
+                            borderColor = colors.accentBorder,
+                            trailing = {
+                                StatusPill(
+                                    text = if (state.ibkrLiveStatus.connected) {
+                                        if (isZh) "已配置" else "Ready"
+                                    } else {
+                                        if (isZh) "未配置" else "Not Set"
+                                    },
+                                    color = if (state.ibkrLiveStatus.connected) colors.statusOk else colors.inkMuted,
+                                    backgroundColor = if (state.ibkrLiveStatus.connected) colors.statusOkSoft else colors.elevated,
+                                )
+                            },
+                        ) {
+                            SegmentedPillBar(
+                                items = IbkrLiveConnectionMode.entries,
+                                selectedItem = ibkrLiveMode,
+                                onSelect = { ibkrLiveMode = it },
+                                labelProvider = { mode ->
+                                    when (mode) {
+                                        IbkrLiveConnectionMode.OAUTH2_DIRECT -> if (isZh) "OAuth 2.0 独立直连" else "OAuth 2.0 Direct"
+                                        IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY -> if (isZh) "Gateway 局域网/Tailscale" else "Client Portal Gateway"
+                                    }
+                                },
+                                equalWidth = true,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Text(
+                                text = when (ibkrLiveMode) {
+                                    IbkrLiveConnectionMode.OAUTH2_DIRECT -> if (isZh) {
+                                        "适用于已获批 IBKR OAuth 2.0 的机构/专业账户：手机直接走 HTTPS api.ibkr.com，RSA 私钥仅加密保存在本机 Keystore。"
+                                    } else {
+                                        "For OAuth 2.0-approved institutional/pro accounts: connects directly to https://api.ibkr.com with Keystore-encrypted RSA PKCS#8 private key."
+                                    }
+                                    IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY -> if (isZh) {
+                                        "适用于普通个人零售账户：连接您自建在电脑/NAS 的官方 Client Portal Gateway（仅放行 localhost、局域网 RFC1918 与 Tailscale，拦截公网防 SSRF）。"
+                                    } else {
+                                        "For personal retail accounts: connects to your own Client Portal Gateway on localhost, RFC1918 LAN, or Tailscale (public hosts strictly blocked)."
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkSecondary,
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            if (ibkrLiveMode == IbkrLiveConnectionMode.OAUTH2_DIRECT) {
+                                OutlinedTextField(
+                                    value = ibkrOAuthClientId,
+                                    onValueChange = { ibkrOAuthClientId = it },
+                                    label = { Text(if (isZh) "OAuth 2.0 Client ID" else "OAuth 2.0 Client ID") },
+                                    singleLine = true,
+                                    colors = gildstepFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = ibkrOAuthKeyId,
+                                    onValueChange = { ibkrOAuthKeyId = it },
+                                    label = { Text(if (isZh) "密钥编号 (Key ID / kid)" else "Key ID (kid)") },
+                                    singleLine = true,
+                                    colors = gildstepFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedTextField(
+                                    value = ibkrOAuthPrivateKeyPem,
+                                    onValueChange = { ibkrOAuthPrivateKeyPem = it },
+                                    label = { Text(if (isZh) "RSA PKCS#8 私钥 PEM（硬件加密保存）" else "RSA PKCS#8 Private Key PEM (Encrypted)") },
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    colors = gildstepFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = ibkrGatewayUrl,
+                                    onValueChange = { ibkrGatewayUrl = it },
+                                    label = { Text(if (isZh) "Gateway HTTPS 地址（如 https://192.168.1.10:5000）" else "Gateway HTTPS URL") },
+                                    singleLine = true,
+                                    colors = gildstepFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isZh) "信任局域网/Tailscale Gateway 自签名证书" else "Trust Self-Signed LAN/Tailscale Gateway Cert",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.inkPrimary,
+                                        )
+                                        Text(
+                                            text = if (isZh) "仅对该内网主机生效，绝不放行公网" else "Scoped strictly to the validated private host",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                    Switch(
+                                        checked = ibkrAllowSelfSigned,
+                                        onCheckedChange = { ibkrAllowSelfSigned = it },
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = ibkrLiveAccountIdInput,
+                                onValueChange = { ibkrLiveAccountIdInput = it.uppercase(Locale.US) },
+                                label = { Text(if (isZh) "IBKR 账户编号（可选，如 U1234567）" else "IBKR Account ID (Optional)") },
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Button(
+                                    onClick = {
+                                        viewModel.saveIbkrLiveConfig(
+                                            config = IbkrLiveConfig(
+                                                mode = ibkrLiveMode,
+                                                gatewayBaseUrl = ibkrGatewayUrl.trim(),
+                                                allowSelfSignedLanCert = ibkrAllowSelfSigned,
+                                                oauthClientId = ibkrOAuthClientId.trim(),
+                                                oauthKeyId = ibkrOAuthKeyId.trim(),
+                                                accountId = ibkrLiveAccountIdInput.trim(),
+                                            ),
+                                            privateKeyPem = ibkrOAuthPrivateKeyPem.takeIf { it.isNotBlank() },
+                                        )
+                                        ibkrOAuthPrivateKeyPem = ""
+                                    },
+                                    enabled = !state.isBusy,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 46.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                                ) {
+                                    Text(if (isZh) "保存配置" else "Save Config")
+                                }
+                                OutlinedButton(
+                                    onClick = { viewModel.testIbkrLiveConnection() },
+                                    enabled = !state.isBusy && state.ibkrLiveStatus.connected,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 46.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, colors.accentBorder),
+                                ) {
+                                    Text(if (isZh) "测试连接" else "Test Auth", color = colors.accent)
+                                }
+                            }
+                            if (state.ibkrLiveStatus.connected) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.refreshIbkrLiveAccountsAndOrders() },
+                                        enabled = !state.isBusy,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 44.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.dp, colors.accentBorder),
+                                    ) {
+                                        Text(if (isZh) "拉取实盘账户与委托" else "Fetch Live Data", color = colors.accent)
+                                    }
+                                    OutlinedButton(
+                                        onClick = { viewModel.disconnectIbkrLive() },
+                                        modifier = Modifier.heightIn(min = 44.dp),
+                                        shape = RoundedCornerShape(12.dp),
+                                    ) {
+                                        Text(if (isZh) "断开" else "Disconnect", color = colors.statusDanger)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            // IBKR Mobile Fallback Handoff Button
+                            OutlinedButton(
+                                onClick = {
+                                    val copySym = state.orderDraft.symbol.ifBlank { state.quoteQuerySymbol }.ifBlank { "NVDA" }
+                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                    cm?.setPrimaryClip(ClipData.newPlainText("ticker", copySym))
+                                    val launchIntent = context.packageManager.getLaunchIntentForPackage("at.interactivebrokers.ibmobile")
+                                    if (launchIntent != null) {
+                                        runCatching { context.startActivity(launchIntent) }
+                                    } else {
+                                        runCatching {
+                                            context.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse("https://www.interactivebrokers.com/portal")),
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                                    .testTag("btn_open_ibkr_mobile"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.borderStrong),
+                            ) {
+                                Icon(Icons.Rounded.PhoneAndroid, null, modifier = Modifier.size(16.dp), tint = colors.inkPrimary)
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isZh) "打开 IBKR Mobile（已复制代码）" else "Open IBKR Mobile (Copies Ticker)",
+                                    color = colors.inkPrimary,
+                                )
+                            }
+                        }
+                    }
+
+                    state.ibkrLiveAccounts.forEach { acc ->
+                        item {
+                            BrokerAccountSummaryCard(account = acc, privacyMasked = privacyMasked, isZh = isZh)
+                        }
+                    }
+
+                    if (state.ibkrLiveWorkingOrders.isNotEmpty()) {
+                        val ibkrAcct = state.ibkrLiveAccounts.firstOrNull()?.accountId ?: state.ibkrLiveConfig.accountId
+                        item {
+                            WorkingOrdersSectionCard(
+                                title = if (isZh) "盈透在途委托" else "IBKR Working Orders",
+                                orders = state.ibkrLiveWorkingOrders,
+                                privacyMasked = privacyMasked,
+                                isZh = isZh,
+                                canCancel = !state.brokerReadOnlyLock && ibkrAcct.isNotBlank(),
+                                onRequestCancel = { ord ->
+                                    pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ibkrAcct, ord)
+                                },
+                            )
+                        }
+                    }
+
+                    // Card 2: Official Flex Read-Only Statements (preserved 100% intact)
+                    item {
+                        SectionCard(
+                            title = if (isZh) "官方 Flex 只读对账单导入" else "Interactive Brokers Flex Web Service (Read-Only)",
+                            subtitle = if (isZh) {
+                                "无需网关：使用官方只读对账令牌自动拉取股票、期权、分红、利息与税费并安全导入本机账本。"
+                            } else {
+                                "Zero-gateway official read-only statements (stocks, options, dividends, interest, fees) with 1019 retry."
                             },
                             trailing = {
                                 StatusPill(
@@ -529,6 +884,380 @@ fun BrokerConnectScreen(
                     }
                 }
 
+                // =============================================================
+                // TAB 3: LIVE TRADE (`实盘下单`) — Preview + Mandatory 2-Step Confirm
+                // =============================================================
+                BrokerConnectTab.LIVE_TRADE -> {
+                    item {
+                        val draft = state.orderDraft
+                        val activeProvider = if (draft.provider == BrokerProviderId.IBKR_LIVE) {
+                            BrokerProviderId.IBKR_LIVE
+                        } else {
+                            BrokerProviderId.SCHWAB
+                        }
+                        val availableAccounts: List<Pair<String, String>> = when (activeProvider) {
+                            BrokerProviderId.SCHWAB -> state.schwabAccounts.map { it.accountHash to "${it.accountName} (${it.accountId})" }
+                            BrokerProviderId.IBKR_LIVE -> state.ibkrLiveAccounts.map { it.accountId to "${it.accountName} (${it.accountId})" }
+                            BrokerProviderId.IBKR_FLEX -> emptyList()
+                        }
+
+                        SectionCard(
+                            title = if (isZh) "美股实盘委托单" else "US Equity Live Order Ticket",
+                            subtitle = if (isZh) {
+                                "须先预演核对金额与提示，并经二次确认弹窗后才会发送至所选券商。"
+                            } else {
+                                "Preview order impact and confirm in the 2-step approval dialog before routing to broker."
+                            },
+                            borderColor = colors.accentBorder,
+                        ) {
+                            // Provider Selector (`嘉信理财 Schwab` | `盈透证券 IBKR`)
+                            SegmentedPillBar(
+                                items = listOf(BrokerProviderId.SCHWAB, BrokerProviderId.IBKR_LIVE),
+                                selectedItem = activeProvider,
+                                onSelect = { prov ->
+                                    val defaultAcct = when (prov) {
+                                        BrokerProviderId.SCHWAB -> state.schwabAccounts.firstOrNull()?.accountHash.orEmpty()
+                                        BrokerProviderId.IBKR_LIVE -> state.ibkrLiveAccounts.firstOrNull()?.accountId
+                                            ?: state.ibkrLiveConfig.accountId
+                                        BrokerProviderId.IBKR_FLEX -> ""
+                                    }
+                                    viewModel.updateOrderDraft { it.copy(provider = prov, accountId = defaultAcct) }
+                                },
+                                labelProvider = { p ->
+                                    if (p == BrokerProviderId.SCHWAB) {
+                                        if (isZh) "嘉信理财 Schwab" else "Schwab"
+                                    } else {
+                                        if (isZh) "盈透证券 IBKR" else "IBKR"
+                                    }
+                                },
+                                equalWidth = true,
+                            )
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            if (availableAccounts.isNotEmpty()) {
+                                Text(
+                                    text = if (isZh) "交易账户" else "Broker Account",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.inkMuted,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                SegmentedPillBar(
+                                    items = availableAccounts,
+                                    selectedItem = availableAccounts.firstOrNull { it.first == draft.accountId } ?: availableAccounts.first(),
+                                    onSelect = { pair -> viewModel.updateOrderDraft { it.copy(accountId = pair.first) } },
+                                    labelProvider = { it.second },
+                                )
+                            } else {
+                                OutlinedTextField(
+                                    value = draft.accountId,
+                                    onValueChange = { v -> viewModel.updateOrderDraft { it.copy(accountId = v) } },
+                                    label = {
+                                        Text(
+                                            if (activeProvider == BrokerProviderId.SCHWAB) {
+                                                if (isZh) "嘉信账户 Hash（连接后自动填充）" else "Schwab Account Hash"
+                                            } else {
+                                                if (isZh) "盈透账户编号（如 U1234567）" else "IBKR Account ID"
+                                            },
+                                        )
+                                    },
+                                    singleLine = true,
+                                    colors = gildstepFieldColors(),
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                OutlinedTextField(
+                                    value = draft.symbol,
+                                    onValueChange = { s -> viewModel.updateOrderDraft { it.copy(symbol = s.uppercase(Locale.US)) } },
+                                    label = { Text(if (isZh) "标的代码（如 NVDA / QQQ）" else "Symbol (e.g. NVDA, QQQ)") },
+                                    singleLine = true,
+                                    colors = gildstepFieldColors(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("input_live_order_symbol"),
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (draft.symbol.isNotBlank()) {
+                                            symbolInput = draft.symbol
+                                            viewModel.loadSchwabMarketData(draft.symbol, state.selectedInterval)
+                                        }
+                                    },
+                                    enabled = !state.isBusy && draft.symbol.isNotBlank(),
+                                    modifier = Modifier.heightIn(min = 52.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, colors.accentBorder),
+                                ) {
+                                    Icon(Icons.Rounded.Search, null, modifier = Modifier.size(18.dp), tint = colors.accent)
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(if (isZh) "查价" else "Quote", color = colors.accent)
+                                }
+                            }
+                            state.extendedQuote?.takeIf { it.symbol.equals(draft.symbol.trim(), ignoreCase = true) }?.let { q ->
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (isZh) {
+                                        "参考现价：$${formatIndexLevel2dp(q.lastPriceScaled)} · 买一 ${q.bidPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"} / 卖一 ${q.askPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"}"
+                                    } else {
+                                        "Last: $${formatIndexLevel2dp(q.lastPriceScaled)} · Bid ${q.bidPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"} / Ask ${q.askPriceScaled?.let { formatIndexLevel2dp(it) } ?: "--"}"
+                                    },
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.accent,
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            // Side (`买入 BUY` / `卖出 SELL`)
+                            SegmentedPillBar(
+                                items = BrokerOrderSide.entries,
+                                selectedItem = draft.side,
+                                onSelect = { s -> viewModel.updateOrderDraft { it.copy(side = s) } },
+                                labelProvider = { s ->
+                                    if (s == BrokerOrderSide.BUY) {
+                                        if (isZh) "买入 BUY" else "BUY"
+                                    } else {
+                                        if (isZh) "卖出 SELL" else "SELL"
+                                    }
+                                },
+                                equalWidth = true,
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            // Order Type (`市价 | 限价 | 止损 | 止损限价`)
+                            SegmentedPillBar(
+                                items = BrokerOrderType.entries,
+                                selectedItem = draft.orderType,
+                                onSelect = { ot -> viewModel.updateOrderDraft { it.copy(orderType = ot) } },
+                                labelProvider = { ot ->
+                                    when (ot) {
+                                        BrokerOrderType.MARKET -> if (isZh) "市价" else "MKT"
+                                        BrokerOrderType.LIMIT -> if (isZh) "限价" else "LMT"
+                                        BrokerOrderType.STOP -> if (isZh) "止损" else "STP"
+                                        BrokerOrderType.STOP_LIMIT -> if (isZh) "止损限价" else "STP-LMT"
+                                    }
+                                },
+                                equalWidth = true,
+                            )
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                OutlinedTextField(
+                                    value = draft.quantityDecimal,
+                                    onValueChange = { q -> viewModel.updateOrderDraft { it.copy(quantityDecimal = q) } },
+                                    label = { Text(if (isZh) "委托数量（股）" else "Quantity") },
+                                    visualTransformation = sensitiveTransformation,
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    colors = gildstepFieldColors(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("input_live_order_qty"),
+                                )
+                                if (draft.orderType == BrokerOrderType.LIMIT || draft.orderType == BrokerOrderType.STOP_LIMIT) {
+                                    OutlinedTextField(
+                                        value = draft.limitPriceDecimal.orEmpty(),
+                                        onValueChange = { p -> viewModel.updateOrderDraft { it.copy(limitPriceDecimal = p) } },
+                                        label = { Text(if (isZh) "限价 ($)" else "Limit ($)") },
+                                        visualTransformation = sensitiveTransformation,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        colors = gildstepFieldColors(),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("input_live_order_limit"),
+                                    )
+                                }
+                                if (draft.orderType == BrokerOrderType.STOP || draft.orderType == BrokerOrderType.STOP_LIMIT) {
+                                    OutlinedTextField(
+                                        value = draft.stopPriceDecimal.orEmpty(),
+                                        onValueChange = { p -> viewModel.updateOrderDraft { it.copy(stopPriceDecimal = p) } },
+                                        label = { Text(if (isZh) "止损价 ($)" else "Stop ($)") },
+                                        visualTransformation = sensitiveTransformation,
+                                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                        singleLine = true,
+                                        colors = gildstepFieldColors(),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("input_live_order_stop"),
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(8.dp))
+                            // TIF (`当日 DAY` | `撤销前有效 GTC`)
+                            SegmentedPillBar(
+                                items = BrokerOrderTif.entries,
+                                selectedItem = draft.tif,
+                                onSelect = { t -> viewModel.updateOrderDraft { it.copy(tif = t) } },
+                                labelProvider = { t ->
+                                    if (t == BrokerOrderTif.DAY) {
+                                        if (isZh) "当日有效 (DAY)" else "DAY"
+                                    } else {
+                                        if (isZh) "撤销前有效 (GTC)" else "GTC"
+                                    }
+                                },
+                                equalWidth = true,
+                            )
+
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Button(
+                                onClick = { viewModel.previewLiveOrder() },
+                                enabled = !state.isBusy && draft.symbol.isNotBlank() && draft.quantityDecimal.isNotBlank(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_broker_preview_order"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                            ) {
+                                Text(if (isZh) "预演订单（检查金额与风控提示）" else "Preview Order")
+                            }
+                        }
+                    }
+
+                    // Preview Card + Mandatory 2-Step Submit Trigger
+                    state.orderPreview?.let { preview ->
+                        item {
+                            SectionCard(
+                                title = if (isZh) "委托预演结果" else "Order Preview Summary",
+                                borderColor = if (preview.canSubmit) colors.statusOk else colors.statusWarn,
+                            ) {
+                                val notionalText = preview.estimatedTotalUsd?.let { v ->
+                                    if (privacyMasked) PrivacyFormatters.PRIVACY_MASK
+                                    else String.format(Locale.US, "$%,.2f", v)
+                                } ?: "--"
+                                Text(
+                                    text = "${preview.symbol} · ${preview.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else preview.quantityDecimal} (${preview.orderType.name})",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkPrimary,
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (isZh) "预估成交额：$notionalText" else "Estimated Notional: $notionalText",
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkSecondary,
+                                )
+                                preview.commissionEstimate?.let { comm ->
+                                    Text(
+                                        text = if (isZh) "预估佣金：$comm" else "Commission Estimate: $comm",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
+                                }
+                                if (preview.warnings.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    preview.warnings.forEach { warn ->
+                                        Text(
+                                            text = "• $warn",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.statusWarn,
+                                        )
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Button(
+                                    onClick = { showSubmitConfirmDialog = true },
+                                    enabled = preview.canSubmit && !state.brokerReadOnlyLock && !state.isBusy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("btn_broker_open_submit_confirm"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
+                                ) {
+                                    Icon(Icons.Rounded.Send, null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (state.brokerReadOnlyLock) {
+                                            if (isZh) "已锁定（请先解除顶部只读锁）" else "Locked (Unlock Read-Only First)"
+                                        } else {
+                                            if (isZh) "确认并提交委托" else "Review & Submit Live Order"
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Latest Submitted Order Receipt + 1-Tap Book to Local Ledger
+                    state.lastOrderReceipt?.let { receipt ->
+                        item {
+                            SectionCard(
+                                title = if (isZh) "最新委托回执" else "Latest Order Receipt",
+                                borderColor = colors.statusOk,
+                                trailing = {
+                                    StatusPill(receipt.status, colors.statusOk, colors.statusOkSoft)
+                                },
+                            ) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Icon(Icons.Rounded.CheckCircle, null, tint = colors.statusOk, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = "${receipt.symbol} · ${receipt.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.quantityDecimal} · #${receipt.orderId}",
+                                        style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.inkPrimary,
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = {
+                                        bookingFillPriceText = state.orderDraft.limitPriceDecimal.orEmpty()
+                                        bookingReceipt = receipt
+                                    },
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.accentBorder),
+                                ) {
+                                    Text(if (isZh) "同步记入本机账本" else "Record to Local Ledger", color = colors.accent)
+                                }
+                            }
+                        }
+                    }
+
+                    // Active Working Orders across Schwab & IBKR Live
+                    if (state.schwabWorkingOrders.isNotEmpty()) {
+                        val firstHash = state.schwabAccounts.firstOrNull()?.accountHash.orEmpty()
+                        item {
+                            WorkingOrdersSectionCard(
+                                title = if (isZh) "嘉信在途委托" else "Schwab Working Orders",
+                                orders = state.schwabWorkingOrders,
+                                privacyMasked = privacyMasked,
+                                isZh = isZh,
+                                canCancel = !state.brokerReadOnlyLock && firstHash.isNotBlank(),
+                                onRequestCancel = { ord ->
+                                    pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, firstHash, ord)
+                                },
+                            )
+                        }
+                    }
+                    if (state.ibkrLiveWorkingOrders.isNotEmpty()) {
+                        val ibkrAcct = state.ibkrLiveAccounts.firstOrNull()?.accountId ?: state.ibkrLiveConfig.accountId
+                        item {
+                            WorkingOrdersSectionCard(
+                                title = if (isZh) "盈透在途委托" else "IBKR Working Orders",
+                                orders = state.ibkrLiveWorkingOrders,
+                                privacyMasked = privacyMasked,
+                                isZh = isZh,
+                                canCancel = !state.brokerReadOnlyLock && ibkrAcct.isNotBlank(),
+                                onRequestCancel = { ord ->
+                                    pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ibkrAcct, ord)
+                                },
+                            )
+                        }
+                    }
+                }
+
+                // =============================================================
+                // TAB 4: QUOTES, FULL K-LINE (MA/BOLL/VOL/MACD/RSI/KDJ) & OPTIONS
+                // =============================================================
                 BrokerConnectTab.QUOTES_AND_OPTIONS -> {
                     item {
                         SectionCard(
@@ -541,7 +1270,7 @@ fun BrokerConnectScreen(
                             ) {
                                 OutlinedTextField(
                                     value = symbolInput,
-                                    onValueChange = { symbolInput = it.uppercase() },
+                                    onValueChange = { symbolInput = it.uppercase(Locale.US) },
                                     label = { Text(if (isZh) "美股代码（如 NVDA / AAPL）" else "US Symbol (e.g. NVDA, AAPL)") },
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
@@ -631,13 +1360,25 @@ fun BrokerConnectScreen(
                         }
                     }
 
+                    // Full Professional K-Line reusing `PublicQuoteKlineCard` (MA / BOLL / VOL / MACD / RSI / KDJ!)
                     state.priceHistory?.takeIf { it.bars.isNotEmpty() }?.let { hist ->
                         item {
-                            SectionCard(
-                                title = if (isZh) "历史走势 (${hist.interval.label} · ${hist.bars.size} 根)" else "Price History (${hist.interval.label} · ${hist.bars.size} bars)",
-                            ) {
-                                BrokerMiniKlineChart(bars = hist.bars, modifier = Modifier.fillMaxWidth().height(140.dp))
+                            val adaptedSnapshot = remember(hist, state.extendedQuote) {
+                                adaptBrokerHistoryToPublicSnapshot(hist, state.extendedQuote)
                             }
+                            PublicQuoteKlineCard(
+                                symbol = hist.symbol,
+                                displayName = state.extendedQuote?.assetName ?: hist.symbol,
+                                market = "US",
+                                currency = state.extendedQuote?.currency ?: "USD",
+                                interval = mapBrokerIntervalToPublic(hist.interval),
+                                snapshot = adaptedSnapshot,
+                                isLoading = state.isBusy,
+                                onSelectInterval = { pubInt ->
+                                    viewModel.loadSchwabMarketData(hist.symbol, mapPublicIntervalToBroker(pubInt))
+                                },
+                                onRefresh = { viewModel.loadSchwabMarketData(hist.symbol, hist.interval) },
+                            )
                         }
                     }
 
@@ -676,6 +1417,263 @@ fun BrokerConnectScreen(
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 1. Explicit Risk Warning Dialog before Unlocking Read-Only Safety Lock
+    if (showUnlockConfirmDialog) {
+        AlertDialog(
+            onDismissRequest = { showUnlockConfirmDialog = false },
+            containerColor = colors.card,
+            icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn) },
+            title = { Text(if (isZh) "确认解除只读安全锁？" else "Unlock Live Order Placement?", color = colors.inkPrimary) },
+            text = {
+                Text(
+                    text = if (isZh) {
+                        "解除只读锁后，确认的委托将直接发往您的真实券商账户，请谨慎核对每笔交易参数。您可随时在顶部一键重新锁定。"
+                    } else {
+                        "Once unlocked, confirmed orders will be routed directly to your live brokerage account. Review every order carefully. You can re-lock anytime with 1 tap."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUnlockConfirmDialog = false
+                        viewModel.toggleReadOnlyLock(false)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.statusWarn, contentColor = colors.onAccent),
+                    modifier = Modifier.testTag("btn_confirm_unlock_broker"),
+                ) {
+                    Text(if (isZh) "确认解除" else "Confirm Unlock")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUnlockConfirmDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    // 2. Mandatory 2-Step Live Order Submission Confirmation Dialog
+    if (showSubmitConfirmDialog) {
+        val draft = state.orderDraft
+        val providerLabel = if (draft.provider == BrokerProviderId.SCHWAB) {
+            if (isZh) "嘉信理财 Schwab" else "Charles Schwab"
+        } else {
+            if (isZh) "盈透证券 IBKR" else "Interactive Brokers"
+        }
+        val priceDetail = when (draft.orderType) {
+            BrokerOrderType.MARKET -> if (isZh) "市价成交" else "Market"
+            BrokerOrderType.LIMIT -> "$${draft.limitPriceDecimal.orEmpty()}"
+            BrokerOrderType.STOP -> "Stop $${draft.stopPriceDecimal.orEmpty()}"
+            BrokerOrderType.STOP_LIMIT -> "Stop $${draft.stopPriceDecimal.orEmpty()} / Lmt $${draft.limitPriceDecimal.orEmpty()}"
+        }
+        AlertDialog(
+            onDismissRequest = { showSubmitConfirmDialog = false },
+            containerColor = colors.card,
+            icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusDanger) },
+            title = { Text(if (isZh) "二次确认：提交真实券商委托" else "Confirm Live Broker Order", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(if (isZh) "券商：$providerLabel" else "Broker: $providerLabel", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text(if (isZh) "账户：${draft.accountId}" else "Account: ${draft.accountId}", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text(if (isZh) "标的：${draft.symbol}" else "Symbol: ${draft.symbol}", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text(if (isZh) "方向：${draft.side.name}" else "Side: ${draft.side.name}", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text(
+                        text = if (isZh) "数量：${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.quantityDecimal}" else "Qty: ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.quantityDecimal}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkPrimary,
+                    )
+                    Text(if (isZh) "类型：${draft.orderType.name} · 价格：$priceDetail · 时效：${draft.tif.name}" else "Type: ${draft.orderType.name} · Price: $priceDetail · TIF: ${draft.tif.name}", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSubmitConfirmDialog = false
+                        viewModel.submitLiveOrder()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
+                    modifier = Modifier.testTag("btn_confirm_submit_live_order"),
+                ) {
+                    Text(if (isZh) "确认发送委托" else "Submit Order")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSubmitConfirmDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    // 3. Follow-Up IBKR `replyId` Risk Prompt Confirmation Dialog
+    state.pendingIbkrReplyReceipt?.let { replyReceipt ->
+        val replyId = replyReceipt.replyId
+        if (!replyId.isNullOrBlank()) {
+            AlertDialog(
+                onDismissRequest = { viewModel.dismissPendingIbkrReply() },
+                containerColor = colors.card,
+                icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn) },
+                title = { Text(if (isZh) "盈透风控确认提示" else "IBKR Order Confirmation Prompt", color = colors.inkPrimary) },
+                text = {
+                    Text(
+                        text = replyReceipt.replyMessage ?: if (isZh) "盈透要求二次确认该笔委托，是否继续提交？" else "IBKR requires confirmation before routing this order.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { viewModel.confirmIbkrOrderReply(replyId) },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    ) {
+                        Text(if (isZh) "确认继续提交" else "Confirm & Route")
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { viewModel.dismissPendingIbkrReply() }) {
+                        Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                    }
+                },
+            )
+        }
+    }
+
+    // 4. Cancel Working Order Confirmation Dialog
+    pendingCancelOrder?.let { (provider, accountId, ord) ->
+        AlertDialog(
+            onDismissRequest = { pendingCancelOrder = null },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "确认撤销委托？" else "Cancel Working Order?", color = colors.inkPrimary) },
+            text = {
+                Text(
+                    text = "${ord.symbol} · ${ord.side} · ${ord.orderType} (#${ord.orderId})",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingCancelOrder = null
+                        viewModel.cancelLiveOrder(provider, accountId, ord.orderId)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "确认撤单" else "Cancel Order")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingCancelOrder = null }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    // 5. Optional 1-Tap Local Ledger Booking Dialog after Receipt
+    bookingReceipt?.let { receipt ->
+        AlertDialog(
+            onDismissRequest = { bookingReceipt = null },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "记入本机账本" else "Record to Local Ledger", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "${receipt.symbol} · ${receipt.side.name} ${receipt.quantityDecimal}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.inkPrimary,
+                    )
+                    OutlinedTextField(
+                        value = bookingFillPriceText,
+                        onValueChange = { bookingFillPriceText = it },
+                        label = { Text(if (isZh) "成交单价 (USD)" else "Fill Price (USD)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val r = receipt
+                        bookingReceipt = null
+                        viewModel.recordExecutedOrderToLedger(r, bookingFillPriceText)
+                    },
+                    enabled = bookingFillPriceText.isNotBlank(),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { bookingReceipt = null }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun WorkingOrdersSectionCard(
+    title: String,
+    orders: List<BrokerWorkingOrderItem>,
+    privacyMasked: Boolean,
+    isZh: Boolean,
+    canCancel: Boolean,
+    onRequestCancel: (BrokerWorkingOrderItem) -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    SectionCard(title = title) {
+        orders.forEachIndexed { idx, ord ->
+            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${ord.symbol} · ${ord.side} · ${ord.orderType}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.inkPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = PrivacyFormatters.formatQuantityScaled(ord.quantityScaled, privacyMasked),
+                        style = GildstepType.tabularLabel,
+                        color = colors.inkMuted,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusPill(ord.status, colors.accent, colors.accentSoft)
+                    if (canCancel) {
+                        OutlinedButton(
+                            onClick = { onRequestCancel(ord) },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
+                        ) {
+                            Icon(Icons.Rounded.Cancel, null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(if (isZh) "撤单" else "Cancel", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
@@ -775,36 +1773,74 @@ private fun BrokerAccountSummaryCard(
     }
 }
 
-@Composable
-private fun BrokerMiniKlineChart(
-    bars: List<BrokerPriceHistoryBar>,
-    modifier: Modifier = Modifier,
-) {
-    val colors = GildstepThemeTokens.colors
-    Canvas(modifier = modifier) {
-        if (bars.size < 2) return@Canvas
-        val minP = bars.minOf { it.lowScaled.coerceAtMost(it.closeScaled) }
-        val maxP = bars.maxOf { it.highScaled.coerceAtLeast(it.closeScaled) }
-        val span = (maxP - minP).coerceAtLeast(1L).toFloat()
-        val path = Path()
-        bars.forEachIndexed { i, bar ->
-            val x = size.width * i.toFloat() / (bars.size - 1).toFloat()
-            val y = size.height * (1f - (bar.closeScaled - minP).toFloat() / span)
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(
-            path = path,
-            color = colors.accent,
-            style = Stroke(width = 3.5f, cap = StrokeCap.Round),
+private fun adaptBrokerHistoryToPublicSnapshot(
+    hist: BrokerPriceHistoryResponse,
+    quote: BrokerExtendedQuote?,
+): PublicMarketChartSnapshot {
+    val publicBars = hist.bars.map { b ->
+        PublicKlineBar(
+            timestampMs = b.timestampEpochMs,
+            dateLabel = b.dateIso,
+            open = b.openScaled,
+            high = b.highScaled,
+            low = b.lowScaled,
+            close = b.closeScaled,
+            volume = b.volume,
         )
-        val last = bars.last()
-        val lastY = size.height * (1f - (last.closeScaled - minP).toFloat() / span)
-        drawCircle(color = colors.accent, radius = 6f, center = Offset(size.width, lastY))
     }
+    val lastBar = publicBars.lastOrNull()
+    val prevBar = if (publicBars.size >= 2) publicBars[publicBars.size - 2] else null
+    val lastPrice = quote?.lastPriceScaled ?: lastBar?.close ?: 0L
+    val prevClose = quote?.prevCloseScaled ?: prevBar?.close
+    val changeBps = if (prevClose != null && prevClose > 0L) {
+        (((lastPrice - prevClose).toDouble() / prevClose.toDouble()) * 10_000.0).toInt()
+    } else {
+        null
+    }
+    return PublicMarketChartSnapshot(
+        symbol = hist.symbol,
+        displayName = quote?.assetName ?: hist.symbol,
+        market = "US",
+        currency = quote?.currency ?: "USD",
+        interval = mapBrokerIntervalToPublic(hist.interval),
+        sourceId = "schwab",
+        isOfficialBroker = true,
+        lastPriceScaled = lastPrice,
+        prevCloseScaled = prevClose,
+        changeBps = changeBps,
+        openScaled = lastBar?.open,
+        highScaled = lastBar?.high,
+        lowScaled = lastBar?.low,
+        volume = quote?.volume ?: lastBar?.volume,
+        week52HighScaled = quote?.week52HighScaled,
+        week52LowScaled = quote?.week52LowScaled,
+        bars = publicBars,
+        fetchedAtUtc = hist.fetchedAtUtc,
+    )
+}
+
+private fun mapBrokerIntervalToPublic(interval: BrokerPriceHistoryInterval): PublicChartInterval = when (interval) {
+    BrokerPriceHistoryInterval.M1,
+    BrokerPriceHistoryInterval.M5,
+    -> PublicChartInterval.M5
+    BrokerPriceHistoryInterval.M15 -> PublicChartInterval.M15
+    BrokerPriceHistoryInterval.M30 -> PublicChartInterval.M30
+    BrokerPriceHistoryInterval.D1 -> PublicChartInterval.D1
+    BrokerPriceHistoryInterval.W1 -> PublicChartInterval.W1
+    BrokerPriceHistoryInterval.MO1 -> PublicChartInterval.MO1
+}
+
+private fun mapPublicIntervalToBroker(interval: PublicChartInterval): BrokerPriceHistoryInterval = when (interval) {
+    PublicChartInterval.M5 -> BrokerPriceHistoryInterval.M5
+    PublicChartInterval.M15 -> BrokerPriceHistoryInterval.M15
+    PublicChartInterval.M30 -> BrokerPriceHistoryInterval.M30
+    PublicChartInterval.D1 -> BrokerPriceHistoryInterval.D1
+    PublicChartInterval.W1 -> BrokerPriceHistoryInterval.W1
+    PublicChartInterval.MO1 -> BrokerPriceHistoryInterval.MO1
 }
 
 private fun formatGreekMillis(millis: Int?): String =
-    if (millis == null) "--" else String.format(java.util.Locale.US, "%.3f", millis / 1000.0)
+    if (millis == null) "--" else String.format(Locale.US, "%.3f", millis / 1000.0)
 
 private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh: Boolean): String = when (code) {
     "SCHWAB_AUTH_URL_READY" -> if (isZh) "已生成官方授权链接，请在浏览器完成登录后返回。" else "Authorization URL ready. Complete login in browser."
@@ -813,10 +1849,28 @@ private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh:
     "SCHWAB_SYNCED" -> if (isZh) "已拉取嘉信最新账户与委托信息。" else "Schwab accounts and orders refreshed."
     "IBKR_FLEX_LOADED" -> if (isZh) "已成功拉取盈透证券对账单。" else "IBKR Flex statement fetched successfully."
     "IBKR_DISCONNECTED" -> if (isZh) "已清除本机加密保存的盈透对账令牌。" else "IBKR Flex credentials cleared."
+    "IBKR_LIVE_CONFIG_SAVED" -> if (isZh) "已加密保存盈透实盘接口配置。" else "IBKR live trading configuration saved."
+    "IBKR_LIVE_AUTH_OK" -> if (isZh) "盈透实盘会话已就绪并完成保活。" else "IBKR live session authenticated."
+    "IBKR_AUTH_REQUIRED" -> if (isZh) "盈透会话未登录或已过期，请先完成登录授权。" else "IBKR session requires authentication."
+    "IBKR_LIVE_SYNCED" -> if (isZh) "已拉取盈透实盘账户与在途委托。" else "IBKR live accounts and orders refreshed."
+    "IBKR_LIVE_DISCONNECTED" -> if (isZh) "已断开并清除本机盈透实盘配置。" else "IBKR live config cleared."
+    "READ_ONLY_LOCK_ON" -> if (isZh) "已重新开启只读安全锁（下单限额 = 0）。" else "Read-only safety lock re-enabled."
+    "READ_ONLY_LOCK_OFF" -> if (isZh) "已解除只读安全锁，现在可预演并二次确认提交实盘委托。" else "Read-only safety lock disabled. Live order entry enabled."
+    "ORDER_PREVIEW_READY" -> if (isZh) "委托预演完成，请仔细核对后点击确认提交。" else "Order preview ready. Review carefully before submitting."
+    "ORDER_PREVIEW_BLOCKED" -> if (isZh) "预演存在风控或参数拦截，请先检查提示。" else "Order preview blocked; check warnings."
+    "ORDER_PREVIEW_REQUIRED" -> if (isZh) "请先点击「预演订单」再提交委托。" else "Preview the order before submitting."
+    "ORDER_SUBMITTED" -> if (isZh) "实盘委托已发送至券商。" else "Live order submitted to broker."
+    "ORDER_REPLACED" -> if (isZh) "实盘改单已发送至券商。" else "Order replacement submitted."
+    "ORDER_CANCELLED" -> if (isZh) "撤单指令已发送至券商。" else "Cancel request sent to broker."
+    "ORDER_BOOKED_TO_LEDGER" -> if (isZh) "已将该笔委托记录同步至本机账本。" else "Order recorded to local ledger."
+    "IBKR_REPLY_REQUIRED" -> if (isZh) "盈透返回风控确认提示，请在弹窗中核对。" else "IBKR returned a confirmation prompt."
+    "SSRF_BLOCKED" -> if (isZh) "安全策略已拦截：Gateway 仅允许 localhost / 局域网 / Tailscale HTTPS 地址。" else "Blocked by SSRF policy: Gateway requires localhost, LAN, or Tailscale HTTPS."
+    "INVALID_ORDER" -> if (isZh) "委托参数无效，请检查代码、数量与价格。" else "Invalid order parameters."
+    "MISSING_BROKER_ACCOUNT" -> if (isZh) "请先连接并拉取券商账户，或填写交易账户编号。" else "Select or enter a broker account first."
     "MARKET_DATA_LOADED" -> if (isZh) "已更新实时行情、K线与期权链。" else "Quotes, K-lines, and option chain updated."
     "QUOTE_SOURCE_UPDATED" -> if (isZh) "已更新美股行情数据源设置。" else "US market data source updated."
     "IMPORT_OK" -> if (isZh) "已安全导入 $importedCount 条券商记录至本机账本。" else "Imported $importedCount broker record(s) into local ledger."
-    "ORDER_LIMIT_ZERO_LOCKED" -> if (isZh) "已由只读安全锁拦截（下单限额 = 0）。" else "Blocked by Read-Only Lock (Order Limit = 0)."
+    "ORDER_LIMIT_ZERO_LOCKED", "READ_ONLY_LOCKED" -> if (isZh) "已由只读安全锁拦截（下单限额 = 0）。" else "Blocked by Read-Only Lock (Order Limit = 0)."
     "KEYSTORE_LOCKED" -> if (isZh) "硬件密钥库不可用，券商授权已锁定保护。" else "Hardware keystore unavailable; broker credentials locked."
     "MISSING_CREDENTIALS" -> if (isZh) "请先完整填写凭据信息。" else "Please enter required credentials first."
     else -> if (isZh) "券商连接请求未完成，请检查网络与授权后重试。" else "Broker request did not complete. Check credentials and retry."

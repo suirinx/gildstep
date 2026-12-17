@@ -1729,9 +1729,9 @@
     "calendar": {
       "tab48h": "48h 近期",
       "tabMacro": "宏观日程",
-      "tabTop50Earnings": "美股 Top 50 财报",
-      "top50Title": "美股 Top 50 巨头下次财报日历",
-      "top50Subtitle": "基于公开财报排期与历史公告，严禁编造未公告日期",
+      "tabTop50Earnings": "近 7 日美股 Top 50 财报",
+      "top50Title": "近 7 日美股 Top 50 巨头财报日历",
+      "top50Subtitle": "仅展示未来 7 天内已公告或公开预估的 Top 50 财报，严禁编造未公告日期",
       "statusConfirmed": "官方排期",
       "statusEstimated": "Zacks 预估",
       "statusPending": "待公告",
@@ -2144,6 +2144,33 @@
       "settingsRemindersDesc": "关闭后保留全部信用卡管理与记账功能，但停止展示应用内到期横幅及系统到期通知。",
       "settingsFeatureSaved": "信用卡功能显示偏好已保存",
       "settingsRemindersSaved": "信用卡还款日提醒设置已保存"
+    }
+  },
+  "r73": {
+    "calendar": {
+      "empty7dTitle": "未来 7 天内暂无美股 Top 50 公司发布财报",
+      "empty7dNextHint": "下一场最近财报：{{symbol}}（{{name}}）· {{date}}",
+      "windowBadge": "窗口 {{start}} ~ {{end}}"
+    },
+    "kline": {
+      "indKdj": "KDJ (9,3,3)",
+      "kdjOverbought": "超买区",
+      "kdjOversold": "超卖区",
+      "kdjBullish": "金叉偏多",
+      "kdjBearish": "死叉偏空",
+      "kdjNeutral": "中性区间"
+    },
+    "broker": {
+      "headerLockTitleLocked": "实盘只读安全锁已开启（下单限额 = 0）",
+      "headerLockTitleUnlocked": "实盘下单已解锁（仍受方案 A 双步人工确认保护）",
+      "headerLockGuidanceLocked": "默认安全锁防止误触下单；连接 IBKR 或 Schwab 后，点击右侧解锁即可进入下单票据。",
+      "headerLockGuidanceUnlocked": "可在下方实盘下单票据提交委托（每笔订单仍需预览与人工二次确认），用完建议一键重新上锁。",
+      "headerUnlockBtn": "解锁实盘下单",
+      "headerRelockBtn": "一键重新上锁",
+      "headerJumpTicketBtn": "前往下单票据",
+      "unlockConfirmText": "确认解除只读安全锁？解除后允许向已连接的 IBKR / Schwab 账户提交实盘委托（仍保留方案 A 二次确认弹窗）。",
+      "unlockConfirmBtn": "确认解锁",
+      "unlockCancelBtn": "保持锁定"
     }
   }
 }

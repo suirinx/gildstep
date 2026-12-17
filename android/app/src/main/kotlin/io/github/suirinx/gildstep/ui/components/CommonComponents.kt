@@ -444,9 +444,15 @@ fun <T> SegmentedPillBar(
     modifier: Modifier = Modifier,
     itemTestTag: ((T) -> String)? = null,
     fillMaxWidth: Boolean = true,
+    equalWidth: Boolean? = null,
 ) {
     val colors = GildstepThemeTokens.colors
-    val equalWidthMode = fillMaxWidth && items.size in 2..3
+    val equalWidthMode = equalWidth ?: (fillMaxWidth && items.size in 2..4)
+    val horizontalPad = when {
+        equalWidthMode && items.size >= 4 -> 6.dp
+        equalWidthMode -> 10.dp
+        else -> 14.dp
+    }
     Row(
         modifier = modifier
             .then(if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier)
@@ -470,7 +476,7 @@ fun <T> SegmentedPillBar(
                 )
                 .then(if (itemTestTag != null) Modifier.testTag(itemTestTag(item)) else Modifier)
                 .clickable(role = Role.Tab) { onSelect(item) }
-                .padding(horizontal = if (equalWidthMode) 10.dp else 14.dp, vertical = 9.dp)
+                .padding(horizontal = horizontalPad, vertical = 9.dp)
 
             Box(
                 modifier = pillModifier,

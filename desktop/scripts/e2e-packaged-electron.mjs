@@ -587,12 +587,13 @@ async function main() {
       `Unexpected default sidebar nav IDs: ${JSON.stringify(defaultNavIds)}`
     )
 
-    // K2 aesthetic defaults: dark theme, pine-champagne palette, comfortable density, expanded sidebar
+    // K2 aesthetic defaults: dark theme, pine-champagne palette, comfortable density, responsive sidebar
     const initialTokens = await win.evaluate(() => ({
       theme: document.documentElement.dataset.theme,
       themePalette: document.documentElement.dataset.themePalette,
       density: document.documentElement.dataset.density,
       accentPreset: document.documentElement.dataset.accentPreset,
+      innerWidth: window.innerWidth,
       sidebarCollapsed: document.querySelector('aside')?.getAttribute('data-collapsed')
     }))
     assertCondition(
@@ -607,9 +608,10 @@ async function main() {
       initialTokens.density === 'comfortable',
       `Expected default density 'comfortable', got '${String(initialTokens.density)}'`
     )
+    const expectedSidebarCollapsed = initialTokens.innerWidth < 1140 ? 'true' : 'false'
     assertCondition(
-      initialTokens.sidebarCollapsed === 'false',
-      `Expected default expanded sidebar (data-collapsed="false"), got '${String(initialTokens.sidebarCollapsed)}'`
+      initialTokens.sidebarCollapsed === expectedSidebarCollapsed,
+      `Expected responsive sidebar (data-collapsed="${expectedSidebarCollapsed}" for innerWidth=${String(initialTokens.innerWidth)}), got '${String(initialTokens.sidebarCollapsed)}'`
     )
     assertCondition(
       initialTokens.accentPreset === 'brass',

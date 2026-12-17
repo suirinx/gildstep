@@ -89,6 +89,7 @@ data class RecordEconomicEventInput(
     val brokerOrderId: String? = null,
     val secondaryBrokerOrderIds: List<String> = emptyList(),
     val brokerChannelKind: String = "statement", // "statement" | "live_fill" | "manual_fill"
+    val externalIdAuthoritative: Boolean = true,
     val note: String? = null,
     val batchId: String? = null,
     val batchSize: Int? = null,
@@ -374,6 +375,12 @@ class LedgerRepository(
         )
     }
 
+    private fun isSyntheticOrNonAuthoritativeBrokerId(rawId: String?): Boolean {
+        val clean = rawId?.trim()?.lowercase().orEmpty()
+        if (clean.isEmpty()) return true
+        return SYNTHETIC_BROKER_ID_PREFIXES.any { clean.startsWith(it) }
+    }
+
     private fun hasActiveCrossChannelBrokerOverlapInTx(
         db: SQLiteDatabase,
         institutionCode: String,
@@ -382,14 +389,28 @@ class LedgerRepository(
         input: RecordEconomicEventInput,
         insertedEventIdsThisBatch: Set<String>,
     ): Boolean {
-        // P0 #5: NEVER suppress distinct same-channel statement events carrying distinct authoritative IDs
-        // (e.g. DEP-1 vs DEP-2 imported across separate batches). Only trigger economic-overlap reconciliation
-        // when at least ONE side is a non-statement/cross-channel fill (live execution fill or manual/unlinked fill)!
-        val incomingIsCrossChannel = input.brokerChannelKind != "statement" || input.source == "manual"
-        val existingCrossChannelClause = if (incomingIsCrossChannel) {
-            ""
-        } else {
-            "AND (le.source = 'manual' OR le.broker_order_id IS NULL OR le.note LIKE 'Verified broker fill #%' OR le.note LIKE '[Pending Reconcile]%')"
+        // P0 #2 & P0 #5 & P0 #7:
+        // - When BOTH existing row AND incoming row carry authoritative broker-issued IDs (`E1` vs `E2`, `DEP-1` vs `DEP-2`),
+        //   they are TWO DISTINCT VERIFIED EXECUTIONS / TRANSACTIONS -> NEVER suppress on economic similarity!
+        // - Only trigger economic-overlap reconciliation when AT LEAST ONE side is non-authoritative / synthetic / manual!
+        val incomingIsAuthoritative = input.externalIdAuthoritative &&
+            !isSyntheticOrNonAuthoritativeBrokerId(input.brokerOrderId) &&
+            input.source != "manual" &&
+            input.brokerChannelKind != "manual_fill"
+
+        fun rowMatchesUnresolvedOverlap(
+            eventId: String,
+            existingSource: String?,
+            existingBrokerId: String?,
+            existingNote: String?,
+        ): Boolean {
+            if (eventId in insertedEventIdsThisBatch) return false
+            val existingIsAuthoritative = existingSource != "manual" &&
+                !isSyntheticOrNonAuthoritativeBrokerId(existingBrokerId) &&
+                !existingNote.orEmpty().startsWith("[Pending Reconcile]")
+            // BOTH sides carry distinct authoritative broker IDs -> preserve BOTH distinct executions!
+            if (incomingIsAuthoritative && existingIsAuthoritative) return false
+            return true
         }
 
         val cleanSym = input.symbol?.trim()?.uppercase().orEmpty()
@@ -411,7 +432,7 @@ class LedgerRepository(
         if (cleanSym.isNotEmpty() && absQty > 0L) {
             return db.rawQuery(
                 """
-                SELECT le.id
+                SELECT le.id, le.source, le.broker_order_id, le.note
                 FROM ledger_events le
                 INNER JOIN position_entries pe ON pe.event_id = le.id
                 INNER JOIN instruments i ON i.id = pe.instrument_id
@@ -425,7 +446,6 @@ class LedgerRepository(
                   AND ABS(pe.quantity_delta_scaled) = CAST(? AS INTEGER)
                   AND ABS(pe.gross_amount_minor) = CAST(? AS INTEGER)
                   AND pe.currency = ?
-                  $existingCrossChannelClause
                 """.trimIndent(),
                 arrayOf(
                     institutionCode,
@@ -442,7 +462,9 @@ class LedgerRepository(
                 ),
             ).use { c ->
                 while (c.moveToNext()) {
-                    if (c.getString(0) !in insertedEventIdsThisBatch) return@use true
+                    if (rowMatchesUnresolvedOverlap(c.getString(0), c.getString(1), c.getString(2), c.getString(3))) {
+                        return@use true
+                    }
                 }
                 false
             }
@@ -450,7 +472,7 @@ class LedgerRepository(
         if (absGross > 0L) {
             return db.rawQuery(
                 """
-                SELECT le.id
+                SELECT le.id, le.source, le.broker_order_id, le.note
                 FROM ledger_events le
                 INNER JOIN cash_entries ce ON ce.event_id = le.id
                 WHERE le.materialized_status = 'active'
@@ -461,7 +483,6 @@ class LedgerRepository(
                   AND ce.account_id = ?
                   AND ABS(ce.amount_delta_minor) = CAST(? AS INTEGER)
                   AND ce.currency = ?
-                  $existingCrossChannelClause
                 """.trimIndent(),
                 arrayOf(
                     institutionCode,
@@ -474,7 +495,9 @@ class LedgerRepository(
                 ),
             ).use { c ->
                 while (c.moveToNext()) {
-                    if (c.getString(0) !in insertedEventIdsThisBatch) return@use true
+                    if (rowMatchesUnresolvedOverlap(c.getString(0), c.getString(1), c.getString(2), c.getString(3))) {
+                        return@use true
+                    }
                 }
                 false
             }
@@ -3684,6 +3707,17 @@ class LedgerRepository(
     }
 
     companion object {
+        private val SYNTHETIC_BROKER_ID_PREFIXES = listOf(
+            "synthetic:",
+            "manual-fill:",
+            "schwab-agg:",
+            "schwab-api-",
+            "flex-cash-row-",
+            "ibkr-cash-",
+            "ibkr-trade-",
+            "ibkr-ord-",
+            "snap:",
+        )
         private val POSITION_OP_TYPES = setOf(
             "BUY", "SELL", "DIVIDEND", "INTEREST", "DRIP", "SPLIT", "CORPORATE_ACTION",
             "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT", "LEGACY_MATCHED",

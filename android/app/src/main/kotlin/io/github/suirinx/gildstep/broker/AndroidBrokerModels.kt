@@ -114,19 +114,24 @@ data class BrokerOrderReceipt(
     val executionId: String? = null,
     val resolvedConid: Long? = null,
     val verifiedExecutions: List<BrokerExecutionFillItem> = emptyList(),
+    val requiresReconciliation: Boolean = false,
 ) {
     /**
-     * Strictly true ONLY for broker-verified filled executions with non-blank ID (or constituent
-     * verified executions), verified positive filled quantity, and verified positive average fill price.
+     * Strictly true ONLY for broker-verified filled executions with authoritative execution identities
+     * (never synthetic aggregate fills requiring reconciliation), positive filled qty, and positive fill price.
      */
     val isVerifiedFilledExecution: Boolean
         get() {
+            if (requiresReconciliation) return false
             val st = status.trim().uppercase(Locale.US)
             if (st !in setOf("FILLED", "EXECUTED")) return false
-            val hasAuthId = (verifiedExecutions.isNotEmpty() && verifiedExecutions.all { it.executionId.isNotBlank() }) ||
-                executionId?.trim()?.takeIf { it.isNotEmpty() } != null ||
-                orderId.trim().isNotEmpty()
-            if (!hasAuthId) return false
+            val hasAuthExecs = verifiedExecutions.isNotEmpty() &&
+                verifiedExecutions.all { it.authoritative && it.executionId.isNotBlank() }
+            val cleanExecId = executionId?.trim()?.takeIf { it.isNotEmpty() }
+            val hasSingleAuthId = verifiedExecutions.isEmpty() &&
+                (cleanExecId != null || orderId.trim().isNotEmpty()) &&
+                (cleanExecId == null || (!cleanExecId.startsWith("ibkr-ord-") && !cleanExecId.startsWith("schwab-agg:")))
+            if (!hasAuthExecs && !hasSingleAuthId) return false
             val fq = BrokerParsingUtils.parseStrictOrderDecimal(filledQuantityDecimal) ?: return false
             val fp = BrokerParsingUtils.parseStrictOrderDecimal(avgFillPriceDecimal) ?: return false
             return fq.signum() > 0 && fp.signum() > 0
@@ -241,6 +246,7 @@ data class BrokerTransactionItem(
     val taxMinor: Long = 0L,
     val note: String? = null,
     val secondaryExternalIds: List<String> = emptyList(),
+    val externalIdAuthoritative: Boolean = true,
 )
 
 @Serializable
@@ -302,6 +308,7 @@ data class BrokerExecutionFillItem(
     val filledAtEpochMs: Long = 0L,
     val conid: Long? = null,
     val orderRef: String? = null,
+    val authoritative: Boolean = true,
 )
 
 @Serializable

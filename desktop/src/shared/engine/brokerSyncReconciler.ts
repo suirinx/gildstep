@@ -52,19 +52,47 @@ const SYNTHETIC_BROKER_EXTERNAL_ID_PREFIXES = [
   'ibkr-trade-',
   'ibkr-cash-',
   'ibkr-csv-',
+  'schwab-api-',
   'schwab-csv-',
   'schwab-tx-',
   'ft-csv-',
-  'ft-ofx-'
+  'ft-ofx-',
+  'synthetic:'
 ] as const
 
-export function hasAuthoritativeBrokerExternalId(tx: Pick<BrokerParsedTransaction, 'externalId' | 'externalIdAuthoritative'>): boolean {
+export function isSyntheticBrokerExternalId(rawId: string | null | undefined): boolean {
+  const trimmed = (rawId ?? '').trim()
+  if (trimmed.length === 0) return true
+  return SYNTHETIC_BROKER_EXTERNAL_ID_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
+}
+
+export function hasAuthoritativeBrokerExternalId(
+  tx: Pick<BrokerParsedTransaction, 'externalId' | 'externalIdAuthoritative'>
+): boolean {
   const trimmed = (tx.externalId ?? '').trim()
   if (trimmed.length === 0) return false
   if (typeof tx.externalIdAuthoritative === 'boolean') {
     return tx.externalIdAuthoritative
   }
-  return !SYNTHETIC_BROKER_EXTERNAL_ID_PREFIXES.some((prefix) => trimmed.startsWith(prefix))
+  return !isSyntheticBrokerExternalId(trimmed)
+}
+
+export function collectTransactionAuthoritativeIds(
+  tx: Pick<BrokerParsedTransaction, 'externalId' | 'externalIdAuthoritative' | 'secondaryExternalIds'>
+): string[] {
+  if (!hasAuthoritativeBrokerExternalId(tx)) return []
+  const out = new Set<string>()
+  const primary = tx.externalId.trim()
+  if (primary && !isSyntheticBrokerExternalId(primary)) {
+    out.add(primary)
+  }
+  for (const sec of tx.secondaryExternalIds ?? []) {
+    const trimmed = typeof sec === 'string' ? sec.trim() : ''
+    if (trimmed && !isSyntheticBrokerExternalId(trimmed)) {
+      out.add(trimmed)
+    }
+  }
+  return Array.from(out)
 }
 
 interface AggregatedPosition {
@@ -147,10 +175,10 @@ export function reconcileBrokerSnapshotPure(
       taxMinor: Math.abs(Number.isFinite(tx.taxMinor) ? tx.taxMinor : 0)
     })
 
-    const isAuthId = hasAuthoritativeBrokerExternalId(tx)
-    const normalizedExtId = tx.externalId.trim()
+    const authIds = collectTransactionAuthoritativeIds(tx)
+    const isAuthId = authIds.length > 0
     const isDuplicate = isAuthId
-      ? seenAuthoritativeIds.has(normalizedExtId) ||
+      ? authIds.some((id) => seenAuthoritativeIds.has(id)) ||
         seenUnlinkedFingerprints.has(tx.contentFingerprint) ||
         seenUnlinkedFingerprints.has(accountBoundFingerprint)
       : seenAllFingerprints.has(tx.contentFingerprint) ||
@@ -168,7 +196,9 @@ export function reconcileBrokerSnapshotPure(
     } else {
       newTransactionsCount += 1
       if (isAuthId) {
-        seenAuthoritativeIds.add(normalizedExtId)
+        for (const id of authIds) {
+          seenAuthoritativeIds.add(id)
+        }
       } else {
         seenUnlinkedFingerprints.add(tx.contentFingerprint)
         seenUnlinkedFingerprints.add(accountBoundFingerprint)

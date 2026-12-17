@@ -2041,6 +2041,8 @@ fun BrokerConnectScreen(
         val remainingScaled = (ord.quantityScaled - ord.filledQuantityScaled).coerceAtLeast(0L)
         val safeAcct = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else accountId
         val safeOrderId = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "#${ord.orderId}"
+        val safeCancelSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.symbol
+        val safeCancelSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.side
         val safeRemaining = PrivacyFormatters.formatQuantityScaled(remainingScaled, privacyMasked)
         AlertDialog(
             onDismissRequest = { pendingCancelOrder = null },
@@ -2050,7 +2052,7 @@ fun BrokerConnectScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(if (isZh) "券商：$providerLabel" else "Broker: $providerLabel", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
                     Text(if (isZh) "账户：$safeAcct" else "Account: $safeAcct", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
-                    Text("${ord.symbol} · ${ord.secType} · ${ord.side} · ${ord.orderType} ($safeOrderId)", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    Text("$safeCancelSymbol · ${ord.secType} · $safeCancelSide · ${ord.orderType} ($safeOrderId)", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                     Text(if (isZh) "剩余未成交数量：$safeRemaining" else "Remaining Qty: $safeRemaining", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
                     if (privacyMasked) {
                         Text(
@@ -2098,8 +2100,10 @@ fun BrokerConnectScreen(
             title = { Text(if (isZh) "手动补录实际成交" else "Manual Fill Entry", color = colors.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val safeManualSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.symbol
+                    val safeManualSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.side.name
                     Text(
-                        text = "${receipt.symbol} · ${receipt.side.name}",
+                        text = "$safeManualSymbol · $safeManualSide",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkPrimary,
                     )
@@ -2168,8 +2172,10 @@ private fun WorkingOrdersSectionCard(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val safeOrderSymbol = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.symbol
+                    val safeOrderSide = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else ord.side
                     Text(
-                        text = "${ord.symbol} · ${ord.secType} · ${ord.side} · ${ord.orderType}",
+                        text = "$safeOrderSymbol · ${ord.secType} · $safeOrderSide · ${ord.orderType}",
                         style = MaterialTheme.typography.titleSmall,
                         color = colors.inkPrimary,
                         maxLines = 1,

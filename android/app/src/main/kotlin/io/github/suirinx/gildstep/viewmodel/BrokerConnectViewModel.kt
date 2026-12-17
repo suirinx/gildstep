@@ -711,12 +711,12 @@ class BrokerConnectViewModel(
     }
 
     fun refreshIbkrLiveAccountsAndOrders() {
+        // P2 #1: Check busy guard BEFORE acquiring busyOwnerToken or cancelling active refresh owner!
+        if (_uiState.value.isBusy || container.lockManager.isLocked) return
         val startedSession = connectionSessionVersion.get()
         val myBusyToken = busyOwnerToken.incrementAndGet()
-        ibkrRefreshJob?.cancel()
+        _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
         val job = viewModelScope.launch {
-            if (_uiState.value.isBusy || container.lockManager.isLocked) return@launch
-            _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
             try {
                 performIbkrLiveRefreshInternal(preserveStatusCode = false)
             } catch (ce: CancellationException) {
@@ -726,8 +726,7 @@ class BrokerConnectViewModel(
                     _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
                 }
             } finally {
-                // P2 #1: Always release refresh-owned busy state unless a newer active request took ownership!
-                if (busyOwnerToken.get() == myBusyToken || startedSession != connectionSessionVersion.get()) {
+                if (busyOwnerToken.get() == myBusyToken) {
                     _uiState.update { it.copy(isBusy = false) }
                 }
             }
@@ -1272,7 +1271,20 @@ class BrokerConnectViewModel(
     internal suspend fun recordExecutedOrderToLedgerSync(
         receipt: BrokerOrderReceipt,
     ): Boolean = withContext(Dispatchers.IO) {
+        if (receipt.requiresReconciliation) {
+            throw BrokerApiException(
+                errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
+                message = "Order execution lacks authoritative per-leg activity IDs; reconcile via broker statement import",
+            )
+        }
         if (!receipt.isVerifiedFilledExecution) {
+            val rawExecId = receipt.executionId?.trim().orEmpty()
+            if (rawExecId.startsWith("ibkr-ord-") || rawExecId.startsWith("schwab-agg:")) {
+                throw BrokerApiException(
+                    errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
+                    message = "Aggregate fill lacks individual authoritative execution IDs; reconcile via statement import",
+                )
+            }
             throw BrokerApiException(
                 errorCode = "EXECUTION_NOT_FILLED",
                 message = "Only broker-verified FILLED executions with verified fill qty & avg fill price can auto-book",
@@ -1287,10 +1299,10 @@ class BrokerConnectViewModel(
             currency = "USD",
         )
         val batchItems = if (receipt.verifiedExecutions.isNotEmpty()) {
-            // P0 #3: Atomically persist EVERY individual constituent execution using its real authoritative executionId!
+            // P0 #3 & P0 #8: Atomically persist EVERY constituent execution using its real authoritative executionId!
             receipt.verifiedExecutions.map { ex ->
                 val exId = ex.executionId.trim()
-                if (exId.isEmpty() || exId.startsWith("ibkr-ord-")) {
+                if (!ex.authoritative || exId.isEmpty() || exId.startsWith("ibkr-ord-") || exId.startsWith("schwab-agg:")) {
                     throw BrokerApiException(
                         errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
                         message = "Constituent execution lacks authoritative broker executionId; reconcile via statement import",
@@ -1324,11 +1336,12 @@ class BrokerConnectViewModel(
                     externalAccountRef = extRef,
                     brokerOrderId = exId,
                     brokerChannelKind = "live_fill",
+                    externalIdAuthoritative = true,
                 )
             }
         } else {
             val execId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() } ?: receipt.orderId.trim()
-            if (execId.isEmpty() || execId.startsWith("ibkr-ord-")) {
+            if (execId.isEmpty() || execId.startsWith("ibkr-ord-") || execId.startsWith("schwab-agg:")) {
                 throw BrokerApiException(
                     errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
                     message = "Aggregate fill lacks individual execution IDs; reconcile via Flex/statement import",
@@ -1363,10 +1376,19 @@ class BrokerConnectViewModel(
                     externalAccountRef = extRef,
                     brokerOrderId = execId,
                     brokerChannelKind = "live_fill",
+                    externalIdAuthoritative = true,
                 ),
             )
         }
         val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(batchItems)
+        // P0 #2: NEVER report blanket full success if ANY constituent fill was skipped due to unresolved overlap!
+        if (commitRes.skippedOverlapReconcileCount > 0) {
+            _uiState.update { it.copy(skippedOverlapReconcileCount = commitRes.skippedOverlapReconcileCount) }
+            throw BrokerApiException(
+                errorCode = "IMPORT_OVERLAP_RECONCILE_REQUIRED",
+                message = "${commitRes.skippedOverlapReconcileCount} fill(s) overlapped existing ledger entries and require manual reconciliation",
+            )
+        }
         commitRes.committed.isNotEmpty()
     }
 
@@ -1627,7 +1649,9 @@ class BrokerConnectViewModel(
                 }
             }
 
-            // P1 #17: Enrich latest Schwab order receipt with verified execution fill if FILLED
+            // P0 #8 + P1 #17: Enrich latest Schwab order receipt using constituent execution legs;
+            // if legs lack globally authoritative `activityId`s matching `/transactions`, mark
+            // `requiresReconciliation = true` to block direct auto-booking and prevent double-posting!
             val curReceipt = _uiState.value.lastOrderReceipt
             val enrichedReceipt = if (scopes.orders &&
                 curReceipt != null &&
@@ -1636,17 +1660,33 @@ class BrokerConnectViewModel(
                 curReceipt.accountId.isNotBlank() &&
                 curReceipt.orderId.isNotBlank()
             ) {
-                val fill = runCatching {
-                    container.schwabClient.fetchOrderExecutionFill(curReceipt.accountId, curReceipt.orderId, scopes)
-                }.getOrNull()
-                if (fill != null) {
+                val legs = runCatching {
+                    container.schwabClient.fetchOrderExecutionLegs(curReceipt.accountId, curReceipt.orderId, scopes)
+                }.getOrDefault(emptyList())
+                if (legs.isNotEmpty()) {
+                    var totalQty = java.math.BigDecimal.ZERO
+                    var weightedNotional = java.math.BigDecimal.ZERO
+                    for (l in legs) {
+                        val q = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.filledQuantityDecimal) ?: continue
+                        val p = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(l.avgFillPriceDecimal) ?: continue
+                        totalQty = totalQty.add(q)
+                        weightedNotional = weightedNotional.add(q.multiply(p))
+                    }
+                    val avgPx = if (totalQty.signum() > 0) {
+                        weightedNotional.divide(totalQty, 4, java.math.RoundingMode.HALF_EVEN)
+                    } else {
+                        java.math.BigDecimal.ZERO
+                    }
+                    val allAuthoritative = legs.all { it.authoritative }
                     curReceipt.copy(
                         status = "FILLED",
-                        executionId = fill.executionId,
-                        filledQuantityDecimal = fill.filledQuantityDecimal,
-                        avgFillPriceDecimal = fill.avgFillPriceDecimal,
-                        feeMinor = fill.feeMinor,
-                        fillDateIso = fill.fillDateIso,
+                        executionId = if (allAuthoritative) legs.singleOrNull()?.executionId else "schwab-agg:${curReceipt.orderId}",
+                        filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
+                        avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
+                        feeMinor = legs.sumOf { it.feeMinor },
+                        fillDateIso = legs.last().fillDateIso,
+                        verifiedExecutions = if (allAuthoritative) legs else emptyList(),
+                        requiresReconciliation = !allAuthoritative,
                     )
                 } else {
                     curReceipt
@@ -1698,12 +1738,12 @@ class BrokerConnectViewModel(
     }
 
     fun refreshSchwabAccountsAndOrders() {
+        // P2 #1: Check busy guard BEFORE acquiring busyOwnerToken or cancelling active refresh owner!
+        if (_uiState.value.isBusy || container.lockManager.isLocked) return
         val startedSession = connectionSessionVersion.get()
         val myBusyToken = busyOwnerToken.incrementAndGet()
-        schwabRefreshJob?.cancel()
+        _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
         val job = viewModelScope.launch {
-            if (_uiState.value.isBusy || container.lockManager.isLocked) return@launch
-            _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
             try {
                 performSchwabRefreshInternal(preserveStatusCode = false)
             } catch (ce: CancellationException) {
@@ -1713,8 +1753,7 @@ class BrokerConnectViewModel(
                     _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
                 }
             } finally {
-                // P2 #1: Always release refresh-owned busy state unless a newer active request took ownership!
-                if (busyOwnerToken.get() == myBusyToken || startedSession != connectionSessionVersion.get()) {
+                if (busyOwnerToken.get() == myBusyToken) {
                     _uiState.update { it.copy(isBusy = false) }
                 }
             }
@@ -2142,6 +2181,7 @@ class BrokerConnectViewModel(
                     externalAccountRef = extRef,
                     brokerOrderId = tx.externalId.trim().takeIf { it.isNotEmpty() },
                     secondaryBrokerOrderIds = tx.secondaryExternalIds,
+                    externalIdAuthoritative = tx.externalIdAuthoritative,
                 )
             }
         } else if (allowPositionSnapshot) {

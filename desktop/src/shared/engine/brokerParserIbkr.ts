@@ -388,13 +388,19 @@ export function parseIbkrFlexXml(
         grossAmountMinor = 0
       }
 
-      // Prioritize first non-blank authoritative ID: `ibExecID` > `tradeID` > `transactionID` > `ibOrderID`
-      // so explicitly empty/whitespace `ibExecID=""` falls back cleanly to `tradeID` (matching Android).
+      // Strict cross-platform trade ID precedence matching Android 100%:
+      // `firstNonBlank(ibExecID, tradeID, transactionID)` — NEVER use shared `ibOrderID` as unique trade ID!
       const authoritativeTradeId = firstNonBlank(
         a.ibExecID,
         a.tradeID,
-        a.transactionID,
-        a.ibOrderID
+        a.transactionID
+      )
+      const secondaryTradeIds = Array.from(
+        new Set(
+          [a.ibExecID, a.tradeID, a.transactionID]
+            .map((raw) => (typeof raw === 'string' ? raw.trim() : ''))
+            .filter((val) => val.length > 0 && val !== authoritativeTradeId)
+        )
       )
       const externalId =
         authoritativeTradeId || `ibkr-trade-${eventDate}-${symbol}-${tradeSeq}`
@@ -431,6 +437,7 @@ export function parseIbkrFlexXml(
         notes,
         contentFingerprint,
         externalIdAuthoritative: authoritativeTradeId.length > 0,
+        ...(secondaryTradeIds.length > 0 ? { secondaryExternalIds: secondaryTradeIds } : {}),
         ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
       })
     }
@@ -516,6 +523,13 @@ export function parseIbkrFlexXml(
       const symbol = rawSym.length > 0 && market ? normalizeBrokerSymbol(rawSym, market) : null
 
       const authoritativeCashId = firstNonBlank(a.transactionID, a.actionID)
+      const secondaryCashIds = Array.from(
+        new Set(
+          [a.transactionID, a.actionID]
+            .map((raw) => (typeof raw === 'string' ? raw.trim() : ''))
+            .filter((val) => val.length > 0 && val !== authoritativeCashId)
+        )
+      )
       const externalId =
         authoritativeCashId || `ibkr-cash-${eventDate}-${eventType}-${cashTxSeq}`
 
@@ -547,6 +561,7 @@ export function parseIbkrFlexXml(
         notes: desc || rawType,
         contentFingerprint,
         externalIdAuthoritative: authoritativeCashId.length > 0,
+        ...(secondaryCashIds.length > 0 ? { secondaryExternalIds: secondaryCashIds } : {}),
         ...(rowAccountId ? { brokerAccountId: rowAccountId } : {})
       })
     }
@@ -711,9 +726,17 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
         currency
       ) ?? 0
     )
-    const externalId =
-      getCell(payload, findColumnIndex(cols, ['TradeID', 'IBExecID', 'OrderID'])) ||
-      `ibkr-csv-${eventDate}-${symbol}-${txSeq}`
+    const csvIbExecId = getCell(payload, findColumnIndex(cols, ['IBExecID']))
+    const csvTradeId = getCell(payload, findColumnIndex(cols, ['TradeID']))
+    const csvAuthId = firstNonBlank(csvIbExecId, csvTradeId)
+    const csvSecondaryIds = Array.from(
+      new Set(
+        [csvIbExecId, csvTradeId]
+          .map((raw) => raw.trim())
+          .filter((val) => val.length > 0 && val !== csvAuthId)
+      )
+    )
+    const externalId = csvAuthId || `ibkr-csv-${eventDate}-${symbol}-${txSeq}`
 
     transactions.push({
       externalId,
@@ -723,6 +746,8 @@ export function parseIbkrCsv(rawText: string, fileName?: string): BrokerNormaliz
       market,
       name: desc || symbol,
       currency,
+      externalIdAuthoritative: csvAuthId.length > 0,
+      ...(csvSecondaryIds.length > 0 ? { secondaryExternalIds: csvSecondaryIds } : {}),
       quantityScaled,
       unitPriceScaled,
       grossAmountMinor,

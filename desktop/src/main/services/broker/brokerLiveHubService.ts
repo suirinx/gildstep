@@ -2925,7 +2925,8 @@ export class BrokerLiveHubService {
       }
     }
 
-    if (!scopes.ibkrGateway.priceHistory) {
+    const isNumericConid = /^\d+$/.test(symbol)
+    if (!scopes.ibkrGateway.priceHistory || (!isNumericConid && !scopes.ibkrGateway.contractInfo)) {
       return {
         provider: 'ibkr',
         symbol,
@@ -2991,7 +2992,8 @@ export class BrokerLiveHubService {
 
   private async assertVerifiedTradableAccount(
     provider: BrokerLiveProviderId,
-    accountId: string
+    accountId: string,
+    expectedSession?: { sessionVersion: number; normalizedEndpoint: string }
   ): Promise<string> {
     const trimmed = accountId.trim()
     if (!trimmed || trimmed.startsWith('unverified:')) {
@@ -3004,11 +3006,30 @@ export class BrokerLiveHubService {
       return trimmed
     }
 
+    const startedSessionVersion = expectedSession?.sessionVersion ?? this.connectionSessionVersion
+    const startedEndpoint = expectedSession?.normalizedEndpoint ?? this.getNormalizedEndpoint(provider)
+
+    const assertAccountLookupSessionUnchanged = () => {
+      if (
+        this.connectionSessionVersion !== startedSessionVersion ||
+        this.getNormalizedEndpoint(provider) !== startedEndpoint ||
+        (provider === 'ibkr' && this.ibkrClient.getTransportSnapshot() !== startedEndpoint)
+      ) {
+        throw new BrokerLiveError(
+          'BROKER_SESSION_CHANGED',
+          `Broker session or endpoint changed while verifying tradable ${provider.toUpperCase()} accounts`
+        )
+      }
+    }
+
+    assertAccountLookupSessionUnchanged()
+
     let verifiedSet = this.verifiedTradableAccountsByProvider.get(provider)
     if (!verifiedSet || verifiedSet.size === 0) {
       try {
         if (provider === 'ibkr') {
           const acctIds = await this.ibkrClient.listAccounts()
+          assertAccountLookupSessionUnchanged()
           verifiedSet = new Set(acctIds.map((id) => id.trim()).filter(Boolean))
           this.verifiedTradableAccountsByProvider.set('ibkr', verifiedSet)
         } else {
@@ -3019,6 +3040,7 @@ export class BrokerLiveHubService {
             fxRatesToBase: fxRates,
             includePositions: this.getBrokerReadableScopes().schwab.positions
           })
+          assertAccountLookupSessionUnchanged()
           verifiedSet = new Set(
             res.accounts
               .filter((a) => a.tradable === true && typeof a.accountHash === 'string' && a.accountHash.length > 0)
@@ -3027,6 +3049,9 @@ export class BrokerLiveHubService {
           this.verifiedTradableAccountsByProvider.set('schwab', verifiedSet)
         }
       } catch (err) {
+        if (err instanceof BrokerLiveError) {
+          throw err
+        }
         if (err instanceof IbkrClientPortalError || err instanceof SchwabFullTraderError) {
           throw new BrokerLiveError(err.code, err.message, err)
         }
@@ -3036,6 +3061,8 @@ export class BrokerLiveHubService {
         )
       }
     }
+
+    assertAccountLookupSessionUnchanged()
 
     if (!verifiedSet || !verifiedSet.has(trimmed)) {
       throw new BrokerLiveError(
@@ -3209,9 +3236,14 @@ export class BrokerLiveHubService {
     }
 
     const mode = this.getActiveMode()
+    const previewSessionVersion = this.connectionSessionVersion
+    const previewEndpoint = this.getNormalizedEndpoint(intent.provider)
     if (mode === 'real') {
       this.assertTradeVerificationScopesEnabled(intent)
-      await this.assertVerifiedTradableAccount(intent.provider, intent.accountId)
+      await this.assertVerifiedTradableAccount(intent.provider, intent.accountId, {
+        sessionVersion: previewSessionVersion,
+        normalizedEndpoint: previewEndpoint
+      })
     }
 
     const cachedSnap = this.getCachedBrokerLiveSnapshot()
@@ -3388,9 +3420,21 @@ export class BrokerLiveHubService {
     } else {
       try {
         if (intent.provider === 'ibkr') {
-          const expectedIbkrEndpoint = this.getNormalizedEndpoint('ibkr')
-          this.assertIbkrTransportMatches(expectedIbkrEndpoint)
+          if (this.connectionSessionVersion !== previewSessionVersion) {
+            throw new BrokerLiveError(
+              'BROKER_SESSION_CHANGED',
+              'Broker session changed while preparing IBKR What-If preview'
+            )
+          }
+          this.assertIbkrTransportMatches(previewEndpoint)
           const resolvedContract = await this.ibkrClient.resolveContract(intent.symbol, 'STK')
+          if (this.connectionSessionVersion !== previewSessionVersion) {
+            throw new BrokerLiveError(
+              'BROKER_SESSION_CHANGED',
+              'Broker session changed while resolving IBKR contract'
+            )
+          }
+          this.assertIbkrTransportMatches(previewEndpoint)
           if (!resolvedContract) {
             throw new BrokerLiveError(
               'VALIDATION_ERROR',
@@ -3422,7 +3466,7 @@ export class BrokerLiveHubService {
             conid: resolvedContract.conid,
             currency: resolvedCurrency
           }
-          this.assertIbkrTransportMatches(expectedIbkrEndpoint)
+          this.assertIbkrTransportMatches(previewEndpoint)
           const rawPreview = await this.ibkrClient.previewOrder(
             frozenIntent.accountId,
             frozenIntent,
@@ -3568,14 +3612,17 @@ export class BrokerLiveHubService {
     this.assertOrderSubmissionUnlocked(intent, source)
     const mode = this.getActiveMode()
 
-    if (mode === 'real') {
-      this.assertTradeVerificationScopesEnabled(intent)
-      await this.assertVerifiedTradableAccount(intent.provider, intent.accountId)
-    }
-
-    // Bind approval strictly to current session version & normalized broker endpoint
+    // Freeze sessionVersion & normalized broker endpoint BEFORE the very first await!
     const sessionVersion = this.connectionSessionVersion
     const normalizedEndpoint = this.getNormalizedEndpoint(intent.provider)
+
+    if (mode === 'real') {
+      this.assertTradeVerificationScopesEnabled(intent)
+      await this.assertVerifiedTradableAccount(intent.provider, intent.accountId, {
+        sessionVersion,
+        normalizedEndpoint
+      })
+    }
 
     // Verify fresh working orders for CANCEL & REPLACE — NEVER allow empty/unverified cache!
     let originalOrder: BrokerOriginalOrderSnapshot | null = null
@@ -3626,10 +3673,13 @@ export class BrokerLiveHubService {
       )
     }
 
-    // Re-check session version did not change while async preview was in flight
+    // Re-check session version & actual transport did not change while async preview was in flight
     if (
       this.connectionSessionVersion !== sessionVersion ||
-      this.getNormalizedEndpoint(intent.provider) !== normalizedEndpoint
+      this.getNormalizedEndpoint(intent.provider) !== normalizedEndpoint ||
+      (mode === 'real' &&
+        intent.provider === 'ibkr' &&
+        this.ibkrClient.getTransportSnapshot() !== normalizedEndpoint)
     ) {
       throw new BrokerLiveError(
         'APPROVAL_EXPIRED',

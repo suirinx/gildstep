@@ -57,6 +57,7 @@ import {
   type BrokerNormalizedSnapshot
 } from '../../../shared/engine/brokerSyncParsers'
 import {
+  collectTransactionAuthoritativeIds,
   hasAuthoritativeBrokerExternalId,
   reconcileBrokerSnapshotPure
 } from '../../../shared/engine/brokerSyncReconciler'
@@ -82,6 +83,7 @@ import {
 // ---------------------------------------------------------------------------
 
 export const BROKER_SYNC_CONFIG_FILENAME = 'broker-sync-config.json' as const
+export const BROKER_SYNC_ALIASES_FILENAME = 'broker-sync-aliases.json' as const
 export const BROKER_SYNC_CONFIG_VERSION = 1 as const
 export const BROKER_SYNC_SESSION_PARTITION = 'persist:broker-sync' as const
 
@@ -1207,6 +1209,7 @@ function matchesSchwabAccountHash(acct: Record<string, unknown>, targetHash: str
 
 export class BrokerSyncService {
   private readonly configPath: string
+  private readonly aliasesPath: string
   private readonly safeStorage: SafeStorageLike | null
   private readonly session: ElectronSessionLike | null
   private readonly fetchImpl: BrokerFetchFn | null
@@ -1227,6 +1230,7 @@ export class BrokerSyncService {
   constructor(options: BrokerSyncServiceOptions) {
     fs.mkdirSync(options.securityDir, { recursive: true })
     this.configPath = path.join(options.securityDir, BROKER_SYNC_CONFIG_FILENAME)
+    this.aliasesPath = path.join(options.securityDir, BROKER_SYNC_ALIASES_FILENAME)
     this.safeStorage = options.safeStorage ?? null
     this.session = options.session ?? null
     this.fetchImpl = options.fetchImpl ?? null
@@ -3034,7 +3038,9 @@ export class BrokerSyncService {
     // (a) both accountsAndBalances && positions scopes enabled,
     // (b) exact 1 matched account,
     // (c) explicit `Array.isArray(secAcct.positions)` present,
-    // (d) verified `currentBalances` cash balance present (NEVER `initialBalances`-only!).
+    // (d) authoritative `currentBalances` cash field (`cashBalance` or `totalCash` ONLY —
+    //     NEVER `cashAvailableForTrading` / `buyingPower` / `availableFunds` or `initialBalances`!)
+    //     and NO conflict between `cashBalance` and `totalCash`.
     const matchedAcct = filteredAccounts.length === 1 ? filteredAccounts[0] : null
     const matchedSecAcct = matchedAcct
       ? (asRecord(matchedAcct.securitiesAccount) ?? matchedAcct)
@@ -3043,15 +3049,27 @@ export class BrokerSyncService {
       matchedSecAcct && Array.isArray(matchedSecAcct.positions)
     )
     const currentBalancesRec = asRecord(matchedSecAcct?.currentBalances)
-    const hasVerifiedCurrentCashBalance = Boolean(
-      currentBalancesRec &&
-        [
-          currentBalancesRec.cashBalance,
-          currentBalancesRec.totalCash,
-          currentBalancesRec.availableFunds,
-          currentBalancesRec.cashAvailableForTrading
-        ].some((val) => typeof val === 'number' && Number.isFinite(val))
-    )
+    const rawCashBalance =
+      typeof currentBalancesRec?.cashBalance === 'number' &&
+      Number.isFinite(currentBalancesRec.cashBalance)
+        ? currentBalancesRec.cashBalance
+        : null
+    const rawTotalCash =
+      typeof currentBalancesRec?.totalCash === 'number' &&
+      Number.isFinite(currentBalancesRec.totalCash)
+        ? currentBalancesRec.totalCash
+        : null
+    const hasConflictingAuthoritativeCash =
+      rawCashBalance !== null &&
+      rawTotalCash !== null &&
+      Math.abs(rawCashBalance - rawTotalCash) > 0.005
+    if (hasConflictingAuthoritativeCash) {
+      extraWarnings.push(
+        'Charles Schwab currentBalances reported conflicting cashBalance and totalCash; cash calibration disabled'
+      )
+    }
+    const hasVerifiedCurrentCashBalance =
+      (rawCashBalance !== null || rawTotalCash !== null) && !hasConflictingAuthoritativeCash
 
     snapshot.calibrationEligible =
       schwabScopes.accountsAndBalances &&
@@ -3490,6 +3508,29 @@ export class BrokerSyncService {
     }
   }
 
+  private loadPersistedSecondaryAliases(): Record<string, Record<string, string[]>> {
+    try {
+      if (!fs.existsSync(this.aliasesPath)) return {}
+      const parsed = JSON.parse(fs.readFileSync(this.aliasesPath, 'utf-8')) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      return parsed as Record<string, Record<string, string[]>>
+    } catch {
+      return {}
+    }
+  }
+
+  private savePersistedSecondaryAliases(aliases: Record<string, Record<string, string[]>>): void {
+    try {
+      const dir = path.dirname(this.aliasesPath)
+      fs.mkdirSync(dir, { recursive: true })
+      const tmp = `${this.aliasesPath}.tmp`
+      fs.writeFileSync(tmp, JSON.stringify(aliases, null, 2), 'utf-8')
+      fs.renameSync(tmp, this.aliasesPath)
+    } catch {
+      // Non-fatal; primary external_tx_id in SQLite remains authoritative
+    }
+  }
+
   private collectTargetAccountDedupState(
     engine: SqliteEngine,
     targetAccountId: string,
@@ -3519,8 +3560,25 @@ export class BrokerSyncService {
       canonicalExternalAccountRef,
       targetAccountId
     )
+    const persistedAliases = this.loadPersistedSecondaryAliases()
+    const scopeKeys = [
+      `${provider}|${canonicalExternalAccountRef}`,
+      `${provider}|${targetAccountId}`
+    ]
     for (const r of activeExtRows) {
-      activeExternalTxIds.add(r.external_tx_id.trim())
+      const primaryId = r.external_tx_id.trim()
+      if (!hasAuthoritativeBrokerExternalId({ externalId: primaryId })) continue
+      activeExternalTxIds.add(primaryId)
+      for (const sk of scopeKeys) {
+        const secondaryList = persistedAliases[sk]?.[primaryId]
+        if (Array.isArray(secondaryList)) {
+          for (const sec of secondaryList) {
+            if (typeof sec === 'string' && sec.trim().length > 0) {
+              activeExternalTxIds.add(sec.trim())
+            }
+          }
+        }
+      }
     }
 
     // 1. Persisted ledger_events fingerprints associated with targetAccountId (non-reversed)
@@ -4021,12 +4079,18 @@ export class BrokerSyncService {
       let importedTxCount = 0
       let latestImportedDate: string | null = null
 
+      const committedSecondaryAliases: Array<{
+        scopeKey: string
+        primaryId: string
+        secondaryIds: string[]
+      }> = []
+
       for (const item of selectedItems) {
         const tx = item.tx
-        const isAuthId = hasAuthoritativeBrokerExternalId(tx)
-        const normalizedExtId = tx.externalId.trim()
+        const authIds = collectTransactionAuthoritativeIds(tx)
+        const isAuthId = authIds.length > 0
         const isLiveDup = isAuthId
-          ? activeExternalTxIds.has(normalizedExtId) ||
+          ? authIds.some((id) => activeExternalTxIds.has(id)) ||
             liveDedupState.unlinkedFingerprints.has(tx.contentFingerprint)
           : liveDedupState.allFingerprints.has(tx.contentFingerprint)
         if (item.duplicate || isLiveDup) {
@@ -4040,8 +4104,10 @@ export class BrokerSyncService {
           tx.eventDate
         )
 
+        // Persist ONLY genuine authoritative broker IDs in `external_tx_id`; keep synthetic/ordinal IDs NULL
+        // so non-authoritative provenance is preserved across restarts and shifted ordinals never bypass dedup!
         const safeExternalTxId =
-          tx.externalId && !usedExternalTxIds.has(tx.externalId) ? tx.externalId : null
+          isAuthId && !usedExternalTxIds.has(tx.externalId.trim()) ? tx.externalId.trim() : null
 
         const resolvedExternalAccountRef =
           tx.brokerAccountId?.trim() || canonicalExternalAccountRef
@@ -4239,7 +4305,17 @@ export class BrokerSyncService {
         }
         if (safeExternalTxId && tx.eventType !== 'DRIP') {
           usedExternalTxIds.add(safeExternalTxId)
-          activeExternalTxIds.add(safeExternalTxId)
+          for (const id of authIds) {
+            activeExternalTxIds.add(id)
+          }
+          const secondaryOnly = authIds.filter((id) => id !== safeExternalTxId)
+          if (secondaryOnly.length > 0) {
+            committedSecondaryAliases.push({
+              scopeKey: `${provider}|${resolvedExternalAccountRef}`,
+              primaryId: safeExternalTxId,
+              secondaryIds: secondaryOnly
+            })
+          }
         }
         if (!latestImportedDate || tx.eventDate > latestImportedDate) {
           latestImportedDate = tx.eventDate
@@ -4284,9 +4360,22 @@ export class BrokerSyncService {
       return {
         importedTxCount,
         skippedCount: totalTxCount - importedTxCount,
-        calibratedCurrencies
+        calibratedCurrencies,
+        committedSecondaryAliases
       }
     }, 'IMMEDIATE')
+
+    // Persist secondary authoritative ID aliases ONLY after SQLite transaction committed cleanly
+    if (commitOutcome.committedSecondaryAliases.length > 0) {
+      const aliases = this.loadPersistedSecondaryAliases()
+      for (const entry of commitOutcome.committedSecondaryAliases) {
+        if (!aliases[entry.scopeKey]) aliases[entry.scopeKey] = {}
+        const existing = new Set(aliases[entry.scopeKey][entry.primaryId] ?? [])
+        for (const sec of entry.secondaryIds) existing.add(sec)
+        aliases[entry.scopeKey][entry.primaryId] = Array.from(existing)
+      }
+      this.savePersistedSecondaryAliases(aliases)
+    }
 
     // Persist sync status summary ONLY after SQLite transaction committed cleanly
     const cfg = this.loadConfig()

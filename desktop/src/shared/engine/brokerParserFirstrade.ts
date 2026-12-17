@@ -712,6 +712,7 @@ function parseFirstradeCsv(rawText: string, sourceLabel: string): BrokerNormaliz
 
       transactions.push({
         externalId,
+        externalIdAuthoritative: false,
         eventDate,
         eventType,
         symbol,

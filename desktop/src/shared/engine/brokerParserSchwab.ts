@@ -190,8 +190,9 @@ function buildSchwabTransactionFromFields(
     grossAmountMinor = Math.abs(signedAmountMinor ?? 0)
   }
 
+  const authoritativeId = fields.externalId?.trim() ?? ''
   const externalId =
-    fields.externalId?.trim() ||
+    authoritativeId ||
     `schwab-tx-${eventDate}-${eventType}-${symbol || 'CASH'}-${seq}`
 
   const desc = fields.description.trim()
@@ -223,7 +224,8 @@ function buildSchwabTransactionFromFields(
     feeMinor,
     taxMinor,
     notes,
-    contentFingerprint
+    contentFingerprint,
+    externalIdAuthoritative: authoritativeId.length > 0
   }
 }
 
@@ -247,13 +249,14 @@ function parseSchwabApiAccountObject(
   const secAcct = asRecord(accountWrapper.securitiesAccount) ?? accountWrapper
 
   // Extract cash balances from currentBalances / initialBalances
+  // Prioritize authoritative cash fields (`cashBalance` / `totalCash`) BEFORE trading/margin funds!
   const balances = asRecord(secAcct.currentBalances) ?? asRecord(secAcct.initialBalances)
   if (balances) {
     const currency = normalizeBrokerCurrency(asString(balances.currency), 'USD') ?? 'USD'
     const cashRaw =
       balances.cashBalance ??
-      balances.cashAvailableForTrading ??
       balances.totalCash ??
+      balances.cashAvailableForTrading ??
       balances.availableFunds
     const cashMinor = tryToMinorUnits(cashRaw, currency)
     if (cashMinor !== null) {
@@ -467,9 +470,12 @@ function parseSchwabApiTransactionObject(
     }
   }
 
+  const rawActivityId =
+    txObj.activityId !== undefined && txObj.activityId !== null
+      ? String(txObj.activityId).trim()
+      : ''
   const externalId =
-    (txObj.activityId !== undefined && txObj.activityId !== null ? String(txObj.activityId) : '') ||
-    `schwab-api-${eventDate}-${eventType}-${seq}`
+    rawActivityId || `schwab-api-${eventDate}-${eventType}-${seq}`
 
   const contentFingerprint = makeTxFingerprint('schwab', {
     eventDate,
@@ -497,7 +503,8 @@ function parseSchwabApiTransactionObject(
     feeMinor,
     taxMinor,
     notes: desc || apiType,
-    contentFingerprint
+    contentFingerprint,
+    externalIdAuthoritative: rawActivityId.length > 0
   }
 }
 

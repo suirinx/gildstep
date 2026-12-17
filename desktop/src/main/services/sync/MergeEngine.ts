@@ -145,6 +145,7 @@ export interface EvaluatedLedgerState {
   orderedOpIds: string[]
   effectiveOpIds: Set<string>
   supersededOpIds: Set<string>
+  duplicateEventIdToCanonical: Map<string, string>
   quarantinedOpIds: Set<string>
   quarantinedBuckets: Set<string>
   conflicts: SyncConflictRecord[]
@@ -755,6 +756,7 @@ export function evaluateOperationLogState(
   }
 
   // --- Step D: Broker Order Deduplication & Mismatch (Rules #3 & #4) ---
+  const duplicateEventIdToCanonical = new Map<string, string>()
   const opsByBrokerKey = new Map<string, ImmutableLedgerOperation[]>()
   for (const op of orderedOps) {
     if (!ECONOMIC_OP_TYPES.has(op.opType)) continue
@@ -771,8 +773,12 @@ export function evaluateOperationLogState(
     if (fingerprints.size === 1) {
       // Rule #3: Same broker order ID with identical economic content -> coalesce to single fact
       const sortedByHash = [...group].sort((a, b) => a.operationHash.localeCompare(b.operationHash))
+      const winner = sortedByHash[0]
       for (let i = 1; i < sortedByHash.length; i++) {
         supersededOpIds.add(sortedByHash[i].operationId)
+        if (sortedByHash[i].entityId && winner.entityId && sortedByHash[i].entityId !== winner.entityId) {
+          duplicateEventIdToCanonical.set(sortedByHash[i].entityId, winner.entityId)
+        }
       }
     } else {
       // Rule #4: Contradictory economic content for same brokerOrderId -> conflict!
@@ -806,13 +812,28 @@ export function evaluateOperationLogState(
       })
       if (res.resolved && res.decision) {
         const winners = new Set(res.decision.winningOpIds ?? [])
+        const winningOps = group.filter((o) => winners.has(o.operationId))
+        const singleWinnerEntityId = winningOps.length === 1 ? winningOps[0].entityId : null
         for (const o of group) {
           if (res.decision.action !== 'keep_both' && !winners.has(o.operationId)) {
             supersededOpIds.add(o.operationId)
+            if (singleWinnerEntityId && o.entityId && o.entityId !== singleWinnerEntityId) {
+              duplicateEventIdToCanonical.set(o.entityId, singleWinnerEntityId)
+            }
           }
         }
       }
     }
+  }
+
+  const resolveCanonicalEntityId = (rawId: string): string => {
+    let cur = rawId
+    const visited = new Set<string>()
+    while (duplicateEventIdToCanonical.has(cur) && !visited.has(cur)) {
+      visited.add(cur)
+      cur = duplicateEventIdToCanonical.get(cur)!
+    }
+    return cur
   }
 
   // --- Step E: Per-Entity Edits & Reversals (Rules #5, #6, #7, #8) ---
@@ -835,21 +856,23 @@ export function evaluateOperationLogState(
         baseEconomicOpByEntity.set(entityKey, op)
       }
     } else if (op.opType === 'EDIT_ECONOMIC') {
-      const targetId = String(op.payload.targetEntityId ?? op.entityId)
+      const targetId = resolveCanonicalEntityId(String(op.payload.targetEntityId ?? op.entityId))
       const list = economicEditsByEntity.get(targetId) ?? []
       list.push(op)
       economicEditsByEntity.set(targetId, list)
     } else if (op.opType === 'EDIT_NON_ECONOMIC') {
-      const targetId = String(op.payload.targetEntityId ?? op.entityId)
+      const targetId = resolveCanonicalEntityId(String(op.payload.targetEntityId ?? op.entityId))
       const list = nonEconomicEditsByEntity.get(targetId) ?? []
       list.push(op)
       nonEconomicEditsByEntity.set(targetId, list)
     } else if (op.opType === 'REVERSAL') {
-      const targetId = String(
-        op.payload.reversesEventId ??
-          op.payload.reversesEntityId ??
-          op.payload.targetEntityId ??
-          op.entityId
+      const targetId = resolveCanonicalEntityId(
+        String(
+          op.payload.reversesEventId ??
+            op.payload.reversesEntityId ??
+            op.payload.targetEntityId ??
+            op.entityId
+        )
       )
       const list = reversalsByEntity.get(targetId) ?? []
       list.push(op)
@@ -1441,6 +1464,7 @@ export function evaluateOperationLogState(
     orderedOpIds,
     effectiveOpIds,
     supersededOpIds,
+    duplicateEventIdToCanonical,
     quarantinedOpIds: new Set([...quarantinedOpIds, ...oversellQuarantinedOpIds]),
     quarantinedBuckets,
     conflicts,
@@ -2756,16 +2780,69 @@ export class MergeEngine implements IMergeEngine {
       if (existingBySource) continue
 
       if (op.opType === 'REVERSAL') {
-        const targetEventId = String(
+        const rawTargetEventId = String(
           op.payload.reversesEventId ??
             op.payload.reversesEntityId ??
             op.payload.targetEntityId ??
             op.entityId
         )
-        const targetRow = this.engine.get<{ id: string; event_date: string }>(
-          'SELECT id, event_date FROM ledger_events WHERE id = ?',
-          targetEventId
-        )
+        const resolveCanonicalEventId = (startId: string): string => {
+          let cur = startId
+          const visited = new Set<string>()
+          while (evaluated.duplicateEventIdToCanonical.has(cur) && !visited.has(cur)) {
+            visited.add(cur)
+            cur = evaluated.duplicateEventIdToCanonical.get(cur)!
+          }
+          return cur
+        }
+        const canonicalTargetId = resolveCanonicalEventId(rawTargetEventId)
+
+        // 1. Direct lookup, 2. Canonical duplicate-mapped lookup, 3. Surviving broker 3-tuple lookup
+        let targetRow =
+          this.engine.get<{ id: string; event_date: string }>(
+            'SELECT id, event_date FROM ledger_events WHERE id = ?',
+            rawTargetEventId
+          ) ??
+          (canonicalTargetId !== rawTargetEventId
+            ? this.engine.get<{ id: string; event_date: string }>(
+                'SELECT id, event_date FROM ledger_events WHERE id = ?',
+                canonicalTargetId
+              )
+            : undefined)
+
+        if (!targetRow) {
+          const origOp = allOps.find(
+            (candidate) =>
+              ECONOMIC_OP_TYPES.has(candidate.opType) &&
+              (candidate.entityId === rawTargetEventId || candidate.entityId === canonicalTargetId)
+          )
+          if (origOp) {
+            const inst =
+              typeof origOp.payload.institutionCode === 'string'
+                ? origOp.payload.institutionCode.trim()
+                : ''
+            const extAcc =
+              typeof origOp.payload.externalAccountRef === 'string'
+                ? origOp.payload.externalAccountRef.trim()
+                : ''
+            const extTxRaw = origOp.payload.brokerOrderId ?? origOp.payload.externalTxId
+            const extTx = typeof extTxRaw === 'string' ? extTxRaw.trim() : ''
+            if (inst && extAcc && extTx) {
+              targetRow = this.engine.get<{ id: string; event_date: string }>(
+                `SELECT id, event_date FROM ledger_events
+                 WHERE institution_code = ?
+                   AND external_account_ref = ?
+                   AND external_tx_id = ?
+                   AND event_type != 'REVERSAL'
+                 LIMIT 1`,
+                inst,
+                extAcc,
+                extTx
+              )
+            }
+          }
+        }
+
         if (!targetRow) continue
         const alreadyRev = this.engine.get<{ id: string }>(
           `SELECT id FROM ledger_events WHERE event_type = 'REVERSAL' AND reverses_event_id = ? LIMIT 1`,

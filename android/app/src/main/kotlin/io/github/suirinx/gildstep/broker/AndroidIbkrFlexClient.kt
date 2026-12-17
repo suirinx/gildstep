@@ -550,18 +550,15 @@ class AndroidIbkrFlexClient(
                 else -> 0L
             }
 
-            // P1 #3: Prioritize `ibExecID` FIRST (matching IBKR Gateway `/iserver/account/trades` `execution_id`)
-            // and preserve `tradeID` / `ibOrderID` / `transactionID` as secondary aliases for cross-channel dedupe!
+            // P0 #3: Match Desktop trade identifier precedence 100% identically:
+            // `firstNonBlank(ibExecID, tradeID, transactionID)` — NEVER pick shared `ibOrderID` as a unique trade ID!
+            // Retain only execution/transaction-level secondary aliases (`ibExecID`, `tradeID`, `transactionID`).
             val ibExecId = el.attrOrNull("ibExecID")?.trim()?.takeIf { it.isNotEmpty() }
             val tradeId = el.attrOrNull("tradeID")?.trim()?.takeIf { it.isNotEmpty() }
-            val ibOrderId = el.attrOrNull("ibOrderID")?.trim()?.takeIf { it.isNotEmpty() }
             val txId = el.attrOrNull("transactionID")?.trim()?.takeIf { it.isNotEmpty() }
-            val externalId = ibExecId
-                ?: tradeId
-                ?: ibOrderId
-                ?: txId
-                ?: "ibkr-trade-$businessDate-$symbol-${idx + 1}"
-            val secondaryIds = listOfNotNull(ibExecId, tradeId, ibOrderId, txId)
+            val authoritativeId = ibExecId ?: tradeId ?: txId
+            val externalId = authoritativeId ?: "synthetic:ibkr-trade:$businessDate:$symbol:${idx + 1}"
+            val secondaryIds = listOfNotNull(ibExecId, tradeId, txId)
                 .distinct()
                 .filter { it != externalId }
             val market = BrokerParsingUtils.inferMarket(
@@ -589,6 +586,7 @@ class AndroidIbkrFlexClient(
                     taxMinor = taxMinor,
                     note = description,
                     secondaryExternalIds = secondaryIds,
+                    externalIdAuthoritative = authoritativeId != null,
                 ),
             )
         }
@@ -672,9 +670,16 @@ class AndroidIbkrFlexClient(
                 else -> return@forEachIndexed
             }
 
-            val externalId = el.attrOrNull("transactionID")
-                ?: el.attrOrNull("actionID")
-                ?: "ibkr-cash-$businessDate-$eventType-${idx + 1}"
+            // P0 #7: Explicitly distinguish broker-issued cash transaction IDs from row-ordinal synthetic IDs!
+            val cashTxId = el.attrOrNull("transactionID")?.trim()?.takeIf { it.isNotEmpty() }
+            val cashActionId = el.attrOrNull("actionID")?.trim()?.takeIf { it.isNotEmpty() }
+            val cashExecId = el.attrOrNull("ibExecID")?.trim()?.takeIf { it.isNotEmpty() }
+            val cashTradeId = el.attrOrNull("tradeID")?.trim()?.takeIf { it.isNotEmpty() }
+            val authoritativeCashId = cashTxId ?: cashActionId ?: cashExecId ?: cashTradeId
+            val externalId = authoritativeCashId ?: "synthetic:flex-cash:$businessDate:$eventType:${idx + 1}"
+            val secondaryCashIds = listOfNotNull(cashTxId, cashActionId, cashExecId, cashTradeId)
+                .distinct()
+                .filter { it != externalId }
 
             result.add(
                 BrokerTransactionItem(
@@ -694,6 +699,8 @@ class AndroidIbkrFlexClient(
                     feeMinor = feeMinor,
                     taxMinor = taxMinor,
                     note = description.ifBlank { rawType },
+                    secondaryExternalIds = secondaryCashIds,
+                    externalIdAuthoritative = authoritativeCashId != null,
                 ),
             )
         }

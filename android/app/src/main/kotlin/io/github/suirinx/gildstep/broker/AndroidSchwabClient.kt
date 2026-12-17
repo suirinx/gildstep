@@ -865,65 +865,100 @@ class AndroidSchwabClient(
     }
 
     /**
-     * Queries a single Schwab order (`GET /trader/v1/accounts/{hash}/orders/{orderId}`) to extract
-     * verified execution legs (`orderActivityCollection[].executionLegs[]`) for end-to-end verified
-     * fill booking (P1 #17).
+     * Queries a single Schwab order (`GET /trader/v1/accounts/{hash}/orders/{orderId}`) and returns
+     * constituent execution legs preserving authoritative `activityId`s when uniquely available per leg,
+     * and explicitly marking order-scoped `orderId-legId` synthetic rows as `authoritative = false` so
+     * callers require explicit `/transactions` reconciliation instead of double-booking (P0 #8).
      */
-    suspend fun fetchOrderExecutionFill(
+    suspend fun fetchOrderExecutionLegs(
         accountHash: String,
         orderId: String,
-        scopes: SchwabReadableScopes = SchwabReadableScopes(),
-    ): BrokerExecutionFillItem? = withContext(Dispatchers.IO) {
-        if (!scopes.orders) {
+        scopes: SchwabReadableScopes? = null,
+    ): List<BrokerExecutionFillItem> = withContext(Dispatchers.IO) {
+        val effectiveScopes = scopes ?: readableScopesProvider()
+        if (!effectiveScopes.orders) {
             throw BrokerApiException("DISABLED_BY_USER", "Schwab orders scope is disabled by user")
         }
         val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
-        if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) return@withContext null
+        if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) return@withContext emptyList()
         val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders/${orderId.trim()}"
         val res = executeAuthedRequest(url = url, method = "GET")
-        val row = parseJsonElement(res.body, "order_detail") as? JsonObject ?: return@withContext null
+        val row = parseJsonElement(res.body, "order_detail") as? JsonObject ?: return@withContext emptyList()
         val status = row.stringOrNull("status")?.trim()?.uppercase(Locale.US).orEmpty()
-        if (status != "FILLED") return@withContext null
+        if (status != "FILLED") return@withContext emptyList()
         val legs = row.arrayOrNull("orderLegCollection")
         val firstLeg = legs?.firstOrNull() as? JsonObject
-        val sym = firstLeg?.objectOrNull("instrument")?.stringOrNull("symbol")?.uppercase(Locale.US) ?: return@withContext null
+        val sym = firstLeg?.objectOrNull("instrument")?.stringOrNull("symbol")?.uppercase(Locale.US)
+            ?: return@withContext emptyList()
         val side = when (firstLeg.stringOrNull("instruction")?.trim()?.uppercase(Locale.US)) {
             "BUY" -> "BUY"
             "SELL" -> "SELL"
-            else -> return@withContext null
+            else -> return@withContext emptyList()
         }
+        val activities = row.arrayOrNull("orderActivityCollection") ?: return@withContext emptyList()
+        val out = mutableListOf<BrokerExecutionFillItem>()
+        val cleanOrderId = orderId.trim()
+        val fallbackDate = Instant.now().atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
+        for (actEl in activities) {
+            val act = actEl as? JsonObject ?: continue
+            if (!act.stringOrNull("activityType").equals("EXECUTION", ignoreCase = true)) continue
+            val actActivityId = act.numberStringOrNull("activityId")?.trim()?.takeIf { it.isNotEmpty() }
+            val execLegs = act.arrayOrNull("executionLegs") ?: continue
+            val validLegs = execLegs.mapNotNull { it as? JsonObject }
+            val hasUniqueActivityIdPerLeg = actActivityId != null && validLegs.size == 1
+            validLegs.forEachIndexed { legIdx, legObj ->
+                val legQty = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("quantity"))
+                    ?: return@forEachIndexed
+                val legPx = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("price"))
+                    ?: return@forEachIndexed
+                val legDate = BrokerParsingUtils.normalizeBrokerDate(legObj.stringOrNull("time")) ?: fallbackDate
+                val legId = legObj.numberStringOrNull("legId")?.trim()?.takeIf { it.isNotEmpty() } ?: "${legIdx + 1}"
+                val isAuthoritative = hasUniqueActivityIdPerLeg
+                val execId = if (isAuthoritative) actActivityId!! else "schwab-agg:$cleanOrderId-$legId"
+                out += BrokerExecutionFillItem(
+                    executionId = execId,
+                    orderId = cleanOrderId,
+                    accountId = safeHash,
+                    symbol = sym,
+                    side = side,
+                    filledQuantityDecimal = legQty.stripTrailingZeros().toPlainString(),
+                    avgFillPriceDecimal = legPx.stripTrailingZeros().toPlainString(),
+                    fillDateIso = legDate,
+                    authoritative = isAuthoritative,
+                )
+            }
+        }
+        out
+    }
+
+    suspend fun fetchOrderExecutionFill(
+        accountHash: String,
+        orderId: String,
+        scopes: SchwabReadableScopes? = null,
+    ): BrokerExecutionFillItem? = withContext(Dispatchers.IO) {
+        val legs = fetchOrderExecutionLegs(accountHash, orderId, scopes)
+        if (legs.isEmpty()) return@withContext null
         var totalQty = java.math.BigDecimal.ZERO
         var weightedSum = java.math.BigDecimal.ZERO
-        var latestExecId: String? = null
-        var latestDateIso: String? = null
-        val activities = row.arrayOrNull("orderActivityCollection")
-        if (activities != null) {
-            for (actEl in activities) {
-                val act = actEl as? JsonObject ?: continue
-                if (!act.stringOrNull("activityType").equals("EXECUTION", ignoreCase = true)) continue
-                val execLegs = act.arrayOrNull("executionLegs") ?: continue
-                for (legEl in execLegs) {
-                    val legObj = legEl as? JsonObject ?: continue
-                    val legQty = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("quantity")) ?: continue
-                    val legPx = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("price")) ?: continue
-                    totalQty = totalQty.add(legQty)
-                    weightedSum = weightedSum.add(legQty.multiply(legPx))
-                    latestExecId = legObj.numberStringOrNull("legId") ?: act.numberStringOrNull("activityId") ?: latestExecId
-                    latestDateIso = BrokerParsingUtils.normalizeBrokerDate(legObj.stringOrNull("time")) ?: latestDateIso
-                }
-            }
+        for (l in legs) {
+            val q = BrokerParsingUtils.parseStrictOrderDecimal(l.filledQuantityDecimal) ?: continue
+            val p = BrokerParsingUtils.parseStrictOrderDecimal(l.avgFillPriceDecimal) ?: continue
+            totalQty = totalQty.add(q)
+            weightedSum = weightedSum.add(q.multiply(p))
         }
         if (totalQty.signum() <= 0) return@withContext null
         val avgPx = weightedSum.divide(totalQty, 4, java.math.RoundingMode.HALF_EVEN)
+        val singleAuth = legs.singleOrNull()?.takeIf { it.authoritative }
         BrokerExecutionFillItem(
-            executionId = latestExecId?.let { "${orderId.trim()}-$it" } ?: orderId.trim(),
+            executionId = singleAuth?.executionId ?: "schwab-agg:${orderId.trim()}",
             orderId = orderId.trim(),
-            accountId = safeHash,
-            symbol = sym,
-            side = side,
+            accountId = legs.first().accountId,
+            symbol = legs.first().symbol,
+            side = legs.first().side,
             filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
             avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
-            fillDateIso = latestDateIso ?: Instant.now().atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString(),
+            fillDateIso = legs.last().fillDateIso,
+            authoritative = singleAuth != null,
         )
     }
 

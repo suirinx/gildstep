@@ -1494,22 +1494,46 @@ export class IbkrClientPortalClient {
       // also consult /iserver/secdef/info?conid=...&sectype=STK.
       // NEVER accept generic `exchange` as proof of primary listing, and reject search/detail conflicts!
       let verifiedSecType = directSecType || (sectionSecTypes.includes(targetSecType) ? targetSecType : '')
+      let hasExplicitDetailSecType = false
+      let hasExplicitDetailPrimaryExchange = false
+      let hasExplicitDetailCurrency = false
       const searchPrimaryExchange = primaryExchange
       const searchCurrency = currency
       let detailRejectedByConflict = false
 
-      const applyDetailRecord = (infoRec: Record<string, unknown>): void => {
+      const applyDetailRecord = (infoRec: Record<string, unknown>, isSecondary: boolean): void => {
         const infoSecType = String(
           infoRec.instrument_type ?? infoRec.secType ?? infoRec.asset_class ?? infoRec.assetClass ?? ''
         )
           .trim()
           .toUpperCase()
         if (infoSecType) {
-          verifiedSecType = infoSecType
+          // Immediately reject any explicit non-matching secType (e.g. OPT/FUT/BAG)
+          if (infoSecType !== targetSecType) {
+            detailRejectedByConflict = true
+            return
+          }
+          // Secondary detail MUST NOT overwrite an explicit primary value
+          if (isSecondary && hasExplicitDetailSecType && infoSecType !== verifiedSecType) {
+            detailRejectedByConflict = true
+            return
+          }
+          if (!isSecondary) {
+            hasExplicitDetailSecType = true
+            verifiedSecType = infoSecType
+          } else if (!hasExplicitDetailSecType) {
+            verifiedSecType = infoSecType
+          }
         }
+
         const infoPrimaryExchange = extractExplicitPrimaryExchange(infoRec)
         const infoGenericExchange = extractGenericExchange(infoRec)
         if (infoPrimaryExchange) {
+          // Immediately reject any explicit non-US primary listing exchange (e.g. LSE) — secondary MUST NEVER override!
+          if (infoPrimaryExchange !== 'SMART' && !US_PRIMARY_EXCHANGES.has(infoPrimaryExchange)) {
+            detailRejectedByConflict = true
+            return
+          }
           if (
             searchPrimaryExchange &&
             searchPrimaryExchange !== 'SMART' &&
@@ -1518,7 +1542,24 @@ export class IbkrClientPortalClient {
             detailRejectedByConflict = true
             return
           }
-          primaryExchange = infoPrimaryExchange
+          if (
+            isSecondary &&
+            hasExplicitDetailPrimaryExchange &&
+            primaryExchange &&
+            primaryExchange !== 'SMART' &&
+            infoPrimaryExchange !== primaryExchange
+          ) {
+            detailRejectedByConflict = true
+            return
+          }
+          if (!isSecondary) {
+            if (infoPrimaryExchange !== 'SMART') {
+              hasExplicitDetailPrimaryExchange = true
+            }
+            primaryExchange = infoPrimaryExchange
+          } else if (!primaryExchange || primaryExchange === 'SMART') {
+            primaryExchange = infoPrimaryExchange
+          }
         } else if (
           infoGenericExchange &&
           infoGenericExchange !== 'SMART' &&
@@ -1527,15 +1568,30 @@ export class IbkrClientPortalClient {
           detailRejectedByConflict = true
           return
         }
+
         const infoCurrencyRaw =
           typeof infoRec.currency === 'string' ? infoRec.currency.trim().toUpperCase() : ''
         if (infoCurrencyRaw) {
           const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencyRaw)
-          if (searchCurrency && parsedDetailCurrency && parsedDetailCurrency !== searchCurrency) {
+          // Immediately reject any explicit non-USD currency (e.g. GBP) — secondary MUST NEVER override!
+          if (parsedDetailCurrency !== 'USD') {
             detailRejectedByConflict = true
             return
           }
-          currency = parsedDetailCurrency
+          if (searchCurrency && parsedDetailCurrency !== searchCurrency) {
+            detailRejectedByConflict = true
+            return
+          }
+          if (isSecondary && hasExplicitDetailCurrency && currency && parsedDetailCurrency !== currency) {
+            detailRejectedByConflict = true
+            return
+          }
+          if (!isSecondary) {
+            hasExplicitDetailCurrency = true
+            currency = parsedDetailCurrency
+          } else if (!currency) {
+            currency = parsedDetailCurrency
+          }
         }
       }
 
@@ -1557,11 +1613,11 @@ export class IbkrClientPortalClient {
           // Fall through to secdef/info
         }
         if (contractInfoRec) {
-          applyDetailRecord(contractInfoRec)
+          applyDetailRecord(contractInfoRec, false)
         }
         if (detailRejectedByConflict) continue
 
-        // If /contract/{conid}/info omitted explicit primary listing or currency, try /secdef/info
+        // Only consult /secdef/info to fill genuinely missing/blank fields (NEVER to overwrite explicit primary conflicts!)
         if (!primaryExchange || primaryExchange === 'SMART' || !currency) {
           try {
             const infoRes = await this.requestJson<unknown>('/v1/api/iserver/secdef/info', {
@@ -1572,7 +1628,7 @@ export class IbkrClientPortalClient {
             if (infoRes.ok) {
               const secdefInfoRec = findMatchingContractDetail(infoRes.data, conid, clean)
               if (secdefInfoRec) {
-                applyDetailRecord(secdefInfoRec)
+                applyDetailRecord(secdefInfoRec, true)
               }
             }
           } catch (err) {
@@ -2048,12 +2104,24 @@ export class IbkrClientPortalClient {
     intent: BrokerOrderIntentInput,
     options?: { skipMarketDataPrewarm?: boolean }
   ): Promise<BrokerOrderWhatIfPreview> {
+    const startedGen = this.gatewayGeneration
+    const startedTransport = this.getTransportSnapshot()
+    const assertPreviewGatewayUnchanged = () => {
+      if (this.gatewayGeneration !== startedGen || this.getTransportSnapshot() !== startedTransport) {
+        throw new IbkrClientPortalError(
+          'BROKER_SESSION_CHANGED',
+          'IBKR Client Portal Gateway configuration changed while What-If preview was in flight'
+        )
+      }
+    }
+
     const safeAcct = assertSafePathSegment(accountId, 'accountId')
     const symbol = intent.symbol.trim().toUpperCase()
     const resolvedContract =
       intent.conid
         ? null
         : await this.resolveContract(symbol, 'STK')
+    assertPreviewGatewayUnchanged()
     const conid = intent.conid ?? resolvedContract?.conid ?? null
     if (!conid) {
       throw new IbkrClientPortalError(
@@ -2073,9 +2141,13 @@ export class IbkrClientPortalClient {
             fields: '31'
           }
         })
-      } catch {
+      } catch (err) {
+        if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
+          throw err
+        }
         // Non-fatal pre-warm; proceed to what-if endpoint which will report authoritative error if unavailable
       }
+      assertPreviewGatewayUnchanged()
     }
 
     const side: BrokerLiveOrderSide =
@@ -2107,6 +2179,7 @@ export class IbkrClientPortalClient {
       ]
     }
 
+    assertPreviewGatewayUnchanged()
     const res = await this.requestJson<Record<string, unknown>>(
       `/v1/api/iserver/account/${safeAcct}/orders/whatif`,
       {
@@ -2114,6 +2187,7 @@ export class IbkrClientPortalClient {
         body: orderBody
       }
     )
+    assertPreviewGatewayUnchanged()
     if (!res.ok) {
       throw new IbkrClientPortalError(
         'BROKER_API_ERROR',

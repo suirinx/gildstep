@@ -212,6 +212,8 @@ export interface BrokerReconciliationTxItem {
   duplicate: boolean
   selectedByDefault: boolean
   skipReason: string | null
+  status?: 'new' | 'duplicate' | 'conflict'
+  reconcileRequired?: boolean
 }
 
 export interface BrokerSyncPreviewResult {
@@ -223,6 +225,10 @@ export interface BrokerSyncPreviewResult {
   totalTransactionsParsed: number
   newTransactionsCount: number
   duplicateTransactionsCount: number
+  /** Count of newly discovered authoritative broker aliases on skipped duplicates awaiting persistence. */
+  newAliasCount?: number
+  /** Count of incoming rows sharing an authoritative broker ID with contradictory economics (quarantined). */
+  conflictTransactionsCount?: number
   transactions: BrokerReconciliationTxItem[]
   positionDiffs: BrokerReconciliationPositionDiff[]
   cashDiffs: BrokerReconciliationCashDiff[]

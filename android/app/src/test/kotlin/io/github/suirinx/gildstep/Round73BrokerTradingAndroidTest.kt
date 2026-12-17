@@ -3171,7 +3171,7 @@ class Round73BrokerTradingAndroidTest {
 
         // P0 #9: Block aggregate manual fill booking in BOTH UI & ViewModel when `requiresReconciliation == true`!
         val screenSrc = java.io.File("src/main/kotlin/io/github/suirinx/gildstep/ui/screens/BrokerConnectScreen.kt").readText()
-        assertTrue("UI must block Manual Fill Entry when receipt.requiresReconciliation is true", screenSrc.contains("else if (receipt.requiresReconciliation)"))
+        assertTrue("UI must block Manual Fill Entry when receipt.requiresReconciliation is true", screenSrc.contains("else if (receipt.requiresReconciliation"))
         val aggReceipt = BrokerOrderReceipt(
             provider = BrokerProviderId.SCHWAB,
             accountId = "HASH_MANBLOCK",
@@ -3414,6 +3414,419 @@ class Round73BrokerTradingAndroidTest {
             }
             assertEquals("0 requests allowed to newly saved Gateway B during stale preview dispatch", 0, serverBHits)
             assertEquals("0 /whatif POSTs allowed to Gateway A after generation change", 0, serverAWhatIfHits)
+        } finally {
+            serverB.shutdown()
+        }
+    }
+
+    @Test
+    fun r5SignoffSignedAliasSyncAndFeeBuyCompatibility(): Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString().take(6)
+        val devA = GildstepAppContainer(
+            appContext = context,
+            dbName = "r5A_$suffix.db",
+            cacheDbName = "r5Ac_$suffix.db",
+            secretCipher = cipher,
+        )
+        val devB = GildstepAppContainer(
+            appContext = context,
+            dbName = "r5B_$suffix.db",
+            cacheDbName = "r5Bc_$suffix.db",
+            secretCipher = cipher,
+        )
+        val dbA = devA.ledgerDbHelper.writableDatabase
+        val dbB = devB.ledgerDbHelper.writableDatabase
+        devA.preferencesRepo.load()
+        devB.preferencesRepo.load()
+
+        val flexClient = io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient(
+            context = context,
+            secretCipher = cipher,
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+        )
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        fun mapFlex(acct: String, xml: String) = flexClient.parseFlexQueryResponse(
+            dbf.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(xml))),
+            "REF-R5",
+        ).transactions.map { tx ->
+            io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", acct, "IBKR R5", "USD") to
+                io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                    accountId = "", eventType = tx.eventType, businessDate = tx.businessDate, currency = tx.currency,
+                    symbol = tx.symbol, market = "US", quantityScaled = tx.quantityScaled ?: 0L,
+                    unitPriceScaled = tx.unitPriceScaled ?: 0L, grossAmountMinor = tx.grossAmountMinor,
+                    feeMinor = tx.feeMinor, taxMinor = tx.taxMinor, source = "sync", institutionCode = "ibkr",
+                    externalAccountRef = acct, brokerOrderId = tx.externalId,
+                    secondaryBrokerOrderIds = tx.secondaryExternalIds,
+                    namespacedBrokerOrderIds = tx.namespacedExternalIds,
+                    externalIdAuthoritative = tx.externalIdAuthoritative,
+                )
+        }
+
+        // P0 #6 Android: Device A imports `EX-1 + TRD-1` -> emits signed op with camelCase `brokerAliases`!
+        val xmlExTrd = """
+            <FlexQueryResponse queryName="Sync1" type="AF"><FlexStatements count="1">
+              <FlexStatement accountId="U_SYNC_R5" fromDate="20260301" toDate="20260315">
+                <Trades><Trade ibExecID="EX-1" tradeID="TRD-1" symbol="AAPL" assetCategory="STK" buySell="BUY" quantity="10" tradePrice="100" proceeds="-1000" tradeDate="20260310" currency="USD"/></Trades>
+              </FlexStatement>
+            </FlexStatements></FlexQueryResponse>
+        """.trimIndent()
+        val resA = devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5", xmlExTrd))
+        assertEquals(1, resA.committed.size)
+
+        // Read Device A's signed operations + ledgerId and pair Device A as a trusted peer on Device B
+        val opsA = devA.operationStore.listAllOperations()
+        val ledgerIdA = opsA.first().ledgerId
+        assertTrue("Signed op payload MUST include camelCase brokerAliases", opsA.any { it.payload.toString().contains("\"brokerAliases\":[\"exec:EX-1\",\"trade:TRD-1\"]") })
+
+        // Copy Device A's trusted device record onto Device B so signature verification succeeds authentically
+        dbA.rawQuery(
+            "SELECT device_id, display_name, platform, ed25519_public_key_b64, x25519_public_key_b64, current_actor_epoch, min_key_epoch, max_key_epoch, status, paired_at FROM trusted_devices LIMIT 1",
+            emptyArray(),
+        ).use { c ->
+            assertTrue(c.moveToFirst())
+            devB.operationStore.registerTrustedDevice(
+                io.github.suirinx.gildstep.model.TrustedDeviceRecord(
+                    deviceId = c.getString(0), ledgerId = ledgerIdA, displayName = c.getString(1),
+                    platform = c.getString(2), ed25519PublicKeyB64 = c.getString(3), x25519PublicKeyB64 = c.getString(4),
+                    currentActorEpoch = c.getInt(5), minKeyEpoch = c.getInt(6), maxKeyEpoch = c.getInt(7),
+                    status = c.getString(8), pairedAt = c.getString(9),
+                ),
+            )
+        }
+        val engineB = devB.createMergeEngine(ledgerIdA)
+        engineB.ingestOperations(opsA, "lan_sync")
+
+        // Verify Device B rebuilt `broker_id_aliases` from synced `brokerAliases` AND importing `TRD-1` alone stays 10 shares!
+        val xmlTrdOnly = """
+            <FlexQueryResponse queryName="Sync2" type="AF"><FlexStatements count="1">
+              <FlexStatement accountId="U_SYNC_R5" fromDate="20260301" toDate="20260315">
+                <Trades><Trade tradeID="TRD-1" symbol="AAPL" assetCategory="STK" buySell="BUY" quantity="10" tradePrice="100" proceeds="-1000" tradeDate="20260310" currency="USD"/></Trades>
+              </FlexStatement>
+            </FlexStatements></FlexQueryResponse>
+        """.trimIndent()
+        val resB = devB.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5", xmlTrdOnly))
+        assertEquals("Device B importing TRD-1 alone after syncing EX-1+TRD-1 MUST deduplicate", 0, resB.committed.size)
+        assertEquals(1, resB.skippedActiveCount)
+        fun activeTotals(db: android.database.sqlite.SQLiteDatabase, extRef: String): Pair<Long, Long> = db.rawQuery(
+            "SELECT COALESCE(SUM(pe.quantity_delta_scaled), 0), COALESCE(SUM(pe.gross_amount_minor), 0) FROM position_entries pe INNER JOIN ledger_events le ON le.id = pe.event_id WHERE le.external_account_ref = ? AND le.materialized_status = 'active'",
+            arrayOf(extRef),
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) to c.getLong(1) else 0L to 0L }
+        assertEquals(1_000_000_000L to 100_000L, activeTotals(dbA, "U_SYNC_R5"))
+        assertEquals(1_000_000_000L to 100_000L, activeTotals(dbB, "U_SYNC_R5"))
+
+        // Also test skipped-duplicate alias discovery emitting signed EDIT_NON_ECONOMIC alias op (`TRD-9` -> `EX-9+TRD-9` -> sync to B -> `EX-9` alone!)
+        val xmlTrd9 = """
+            <FlexQueryResponse queryName="S9a" type="AF"><FlexStatements count="1">
+              <FlexStatement accountId="U_SYNC_R5B" fromDate="20260301" toDate="20260315">
+                <Trades><Trade tradeID="TRD-9" symbol="MSFT" assetCategory="STK" buySell="BUY" quantity="10" tradePrice="100" proceeds="-1000" tradeDate="20260310" currency="USD"/></Trades>
+              </FlexStatement>
+            </FlexStatements></FlexQueryResponse>
+        """.trimIndent()
+        val xmlExTrd9 = """
+            <FlexQueryResponse queryName="S9b" type="AF"><FlexStatements count="1">
+              <FlexStatement accountId="U_SYNC_R5B" fromDate="20260301" toDate="20260315">
+                <Trades><Trade ibExecID="EX-9" tradeID="TRD-9" symbol="MSFT" assetCategory="STK" buySell="BUY" quantity="10" tradePrice="100" proceeds="-1000" tradeDate="20260310" currency="USD"/></Trades>
+              </FlexStatement>
+            </FlexStatements></FlexQueryResponse>
+        """.trimIndent()
+        val xmlEx9Only = """
+            <FlexQueryResponse queryName="S9c" type="AF"><FlexStatements count="1">
+              <FlexStatement accountId="U_SYNC_R5B" fromDate="20260301" toDate="20260315">
+                <Trades><Trade ibExecID="EX-9" symbol="MSFT" assetCategory="STK" buySell="BUY" quantity="10" tradePrice="100" proceeds="-1000" tradeDate="20260310" currency="USD"/></Trades>
+              </FlexStatement>
+            </FlexStatements></FlexQueryResponse>
+        """.trimIndent()
+        assertEquals(1, devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5B", xmlTrd9)).committed.size)
+        val dupA = devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5B", xmlExTrd9))
+        assertEquals(0, dupA.committed.size)
+        assertEquals(1, dupA.skippedActiveCount)
+        val opsA2 = devA.operationStore.listAllOperations()
+        assertTrue("Skipped duplicate MUST emit signed EDIT_NON_ECONOMIC op carrying exec:EX-9", opsA2.any { it.opType == "EDIT_NON_ECONOMIC" && it.payload.toString().contains("exec:EX-9") })
+        engineB.ingestOperations(opsA2, "lan_sync")
+        val resB9 = devB.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5B", xmlEx9Only))
+        assertEquals("Device B importing EX-9 alone after syncing EDIT_NON_ECONOMIC alias op MUST deduplicate", 0, resB9.committed.size)
+        assertEquals(1, resB9.skippedActiveCount)
+        assertEquals(1_000_000_000L to 100_000L, activeTotals(dbB, "U_SYNC_R5B"))
+
+        // P0 #9 Android: Cash rows lacking `transactionID` MUST NOT inherit trade `ibExecID`/`tradeID`,
+        // AND BUY + separate FEE sharing `exec:EX-COMPAT-1` MUST BOTH persist, while contradictory BUY quarantines!
+        val xmlCashWithTradeRef = """
+            <FlexQueryResponse queryName="CashRef" type="AF"><FlexStatements count="1">
+              <FlexStatement accountId="U_FEE_REF" fromDate="20260301" toDate="20260315">
+                <Trades><Trade ibExecID="EX-FEE-1" tradeID="TRD-FEE-1" symbol="NVDA" assetCategory="STK" buySell="BUY" quantity="10" tradePrice="100" proceeds="-1000" tradeDate="20260310" currency="USD"/></Trades>
+                <CashTransactions><CashTransaction type="Other Fees" ibExecID="EX-FEE-1" tradeID="TRD-FEE-1" amount="-5" currency="USD" dateTime="20260310" description="Trade Fee"/></CashTransactions>
+              </FlexStatement>
+            </FlexStatements></FlexQueryResponse>
+        """.trimIndent()
+        val parsedFeeRef = flexClient.parseFlexQueryResponse(
+            dbf.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(xmlCashWithTradeRef))),
+            "REF-FR",
+        )
+        val feeTx = parsedFeeRef.transactions.first { it.eventType == "FEE" }
+        assertTrue(feeTx.externalId.startsWith("synthetic:flex-cash:"))
+        assertFalse("Cash row lacking transactionID MUST NOT be authoritative", feeTx.externalIdAuthoritative)
+        assertTrue(feeTx.namespacedExternalIds.isEmpty())
+
+        // Direct repository test: BUY + FEE both tagged `exec:EX-COMPAT-1` -> BOTH persist; contradictory BUY -> reconcileConflictCount=1!
+        val buyAndFeeRes = devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
+            listOf(
+                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_COMPAT", "Compat", "USD") to
+                    io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                        accountId = "", eventType = "BUY", businessDate = "2026-03-10", currency = "USD",
+                        symbol = "NVDA", market = "US", quantityScaled = 1_000_000_000L, unitPriceScaled = 100_000_000L,
+                        grossAmountMinor = 100_000L, source = "sync", institutionCode = "ibkr",
+                        externalAccountRef = "U_COMPAT", brokerOrderId = "EX-COMPAT-1",
+                        namespacedBrokerOrderIds = listOf("exec:EX-COMPAT-1"),
+                    ),
+                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_COMPAT", "Compat", "USD") to
+                    io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                        accountId = "", eventType = "FEE", businessDate = "2026-03-10", currency = "USD",
+                        grossAmountMinor = 0L, feeMinor = 500L, source = "sync", institutionCode = "ibkr",
+                        externalAccountRef = "U_COMPAT", brokerOrderId = "EX-COMPAT-1",
+                        namespacedBrokerOrderIds = listOf("exec:EX-COMPAT-1"),
+                    ),
+            ),
+        )
+        assertEquals("BUY and separate FEE referencing same exec ID MUST BOTH persist", 2, buyAndFeeRes.committed.size)
+        val conflictingBuyRes = devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
+            listOf(
+                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_COMPAT", "Compat", "USD") to
+                    io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                        accountId = "", eventType = "BUY", businessDate = "2026-03-10", currency = "USD",
+                        symbol = "NVDA", market = "US", quantityScaled = 1_000_000_000L, unitPriceScaled = 150_000_000L,
+                        grossAmountMinor = 150_000L, source = "sync", institutionCode = "ibkr",
+                        externalAccountRef = "U_COMPAT", brokerOrderId = "EX-COMPAT-1",
+                        namespacedBrokerOrderIds = listOf("exec:EX-COMPAT-1"),
+                    ),
+            ),
+        )
+        assertEquals("Contradictory BUY under same exec ID MUST NOT double-book", 0, conflictingBuyRes.committed.size)
+        assertEquals("Contradictory BUY MUST route to reconcileConflictCount", 1, conflictingBuyRes.reconcileConflictCount)
+    }
+
+    @Test
+    fun r5SignoffStaleManualDialogSchwabQtyAgreementAndIbkrGuards(): Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "r5f2_$suffix.db",
+            cacheDbName = "r5f2c_$suffix.db",
+            secretCipher = cipher,
+        )
+        val db = container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val vm = BrokerConnectViewModel(container)
+
+        // P0 #10: Stale Manual Fill Entry dialog opened before receipt becomes `requiresReconciliation = true` MUST reject with 0 rows booked!
+        val screenSrc = java.io.File("src/main/kotlin/io/github/suirinx/gildstep/ui/screens/BrokerConnectScreen.kt").readText().replace("\r\n", "\n")
+        assertTrue("Manual Fill Entry button must disable while busy", screenSrc.contains("bookingReceipt = receipt\n                                        },\n                                        enabled = !state.isBusy,"))
+        assertTrue("Open Manual Fill dialog must auto-dismiss on live receipt transition", screenSrc.contains("LaunchedEffect(state.lastOrderReceipt, state.connectionSessionVersion)"))
+
+        val initialSubmitted = BrokerOrderReceipt(
+            provider = BrokerProviderId.SCHWAB,
+            accountId = "H_STALE",
+            orderId = "90055",
+            status = "SUBMITTED",
+            symbol = "AAPL",
+            side = BrokerOrderSide.BUY,
+            orderType = BrokerOrderType.LIMIT,
+            quantityDecimal = "10",
+            submittedAtUtc = "2026-03-11T15:00:00Z",
+            requiresReconciliation = false,
+        )
+        vm.setLastOrderReceiptForTest(initialSubmitted)
+        // Simulate refresh updating live receipt to `requiresReconciliation = true` while dialog still holds `initialSubmitted`
+        vm.setLastOrderReceiptForTest(
+            initialSubmitted.copy(
+                status = "RECONCILE_REQUIRED",
+                executionId = "schwab-agg:90055",
+                requiresReconciliation = true,
+            ),
+        )
+        try {
+            vm.recordManualFillToLedgerSync(initialSubmitted, "10", "212", "2026-03-11")
+            fail("Expected RECONCILE_REQUIRED_AGGREGATE_FILL when saving stale manual dialog after live receipt requires reconciliation")
+        } catch (e: BrokerApiException) {
+            assertEquals("RECONCILE_REQUIRED_AGGREGATE_FILL", e.errorCode)
+        }
+        db.rawQuery("SELECT COUNT(*) FROM ledger_events WHERE external_account_ref = 'H_STALE'", emptyArray()).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("0 rows MUST be booked on stale manual dialog rejection", 0, c.getInt(0))
+        }
+
+        // P0 #10 + P1 #3: Schwab missing-Location placeOrder sets `requiresReconciliation = true`,
+        // AND conflicting top-level qty (6) vs submitted qty (10) with executed qty (6) -> `RECONCILE_REQUIRED` (NOT FILLED)!
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/v1/oauth/token" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"access_token":"tok_r5s","refresh_token":"ref_r5s","expires_in":1800}""")
+                    path == "/trader/v1/accounts/H_Q/orders" && request.method == "POST" -> MockResponse().setResponseCode(201)
+                    path == "/trader/v1/accounts/H_Q/orders/7010" -> MockResponse().setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "orderId": 7010, "status": "FILLED", "quantity": 6,
+                              "orderLegCollection": [{"instruction":"BUY","quantity":6,"instrument":{"symbol":"AAPL"}}],
+                              "orderActivityCollection": [
+                                {"activityType":"EXECUTION","activityId":801,"executionLegs":[{"legId":1,"quantity":6,"price":200.0,"time":"2026-03-11T15:00:00Z"}]}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    path == "/trader/v1/accounts/H_Q/orders/7011" -> MockResponse().setResponseCode(200)
+                        .setBody(
+                            """
+                            {
+                              "orderId": 7011, "status": "FILLED", "quantity": 6,
+                              "orderLegCollection": [{"instruction":"BUY","quantity":10,"instrument":{"symbol":"AAPL"}}],
+                              "orderActivityCollection": [
+                                {"activityType":"EXECUTION","activityId":802,"executionLegs":[{"legId":1,"quantity":6,"price":200.0,"time":"2026-03-11T15:00:00Z"}]}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val schwabR5 = AndroidSchwabClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            baseUrl = server.url("").toString().trimEnd('/'),
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            readableScopesProvider = { io.github.suirinx.gildstep.broker.SchwabReadableScopes(orders = true) },
+        )
+        schwabR5.saveClientCredentials("cid-r5s", "csec-r5s")
+        schwabR5.exchangeAuthorizationCode("code-r5s")
+        val unverifiedReceipt = schwabR5.placeOrder(
+            "H_Q",
+            BrokerOrderDraft(
+                provider = BrokerProviderId.SCHWAB, accountId = "H_Q", symbol = "AAPL",
+                side = BrokerOrderSide.BUY, orderType = BrokerOrderType.LIMIT, quantityDecimal = "10", limitPriceDecimal = "200",
+            ),
+        )
+        assertEquals("UNVERIFIED_RECONCILE_REQUIRED", unverifiedReceipt.status)
+        assertTrue("UNVERIFIED_RECONCILE_REQUIRED receipt MUST set requiresReconciliation = true", unverifiedReceipt.requiresReconciliation)
+
+        val report7010 = schwabR5.fetchOrderExecutionReport("H_Q", "7010")
+        val submitted10 = initialSubmitted.copy(accountId = "H_Q", orderId = "7010", quantityDecimal = "10")
+        val enriched7010 = vm.enrichReceiptWithSchwabExecutionReport(submitted10, report7010)
+        assertTrue("Top-level qty=6 vs submitted qty=10 MUST require reconciliation", enriched7010.requiresReconciliation)
+        assertEquals("RECONCILE_REQUIRED", enriched7010.status)
+        assertFalse(enriched7010.isVerifiedFilledExecution)
+
+        val report7011 = schwabR5.fetchOrderExecutionReport("H_Q", "7011")
+        assertTrue("Top-level qty=6 vs leg qty=10 MUST set hasOrderedQuantityConflict", report7011.hasOrderedQuantityConflict)
+        assertFalse(report7011.isFullyAuthoritative)
+
+        // P1 #4 & P1 #5 Android: blank `conid: ""` masking `con_id: 777`, conflicting `instrument_type: "STK"` + `secType: "OPT"`,
+        // and gateway switch during `GET /iserver/accounts` aborting `POST /iserver/account` & `GET /iserver/account/orders`!
+        val (_, privateKeyPem) = generateTestRsaKeyPairPem()
+        var postAccountHitsA = 0
+        var ordersHitsA = 0
+        var serverBHits = 0
+        val serverB = MockWebServer()
+        serverB.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                serverBHits++
+                return MockResponse().setResponseCode(200).setBody("""{"orders":[]}""")
+            }
+        }
+        serverB.start()
+        lateinit var ibkrR5: AndroidIbkrLiveClient
+        try {
+            val baseA = server.url("").toString().trimEnd('/')
+            val baseB = serverB.url("").toString().trimEnd('/')
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val path = request.path.orEmpty()
+                    return when {
+                        path == "/oauth2/api/v1/token" -> MockResponse().setResponseCode(200)
+                            .setBody("""{"access_token":"tok_r5i","expires_in":3600}""")
+                        path == "/v1/api/iserver/secdef/search?symbol=BLANKCONID" -> MockResponse().setResponseCode(200)
+                            .setBody("""[{"conid":"777","symbol":"BLANKCONID","currency":"USD","sections":[{"secType":"STK"}]}]""")
+                        path == "/v1/api/iserver/contract/777/info" -> MockResponse().setResponseCode(200)
+                            // Blank `conid: ""` precedes valid `con_id: 777` carrying conflicting OTHER/OPT/LSE/GBP!
+                            .setBody("""{"conid":"","con_id":777,"symbol":"OTHER","secType":"OPT","listingExchange":"LSE","currency":"GBP"}""")
+                        path.startsWith("/v1/api/iserver/secdef/info?conid=777") -> MockResponse().setResponseCode(200)
+                            .setBody("""[{"conid":777,"symbol":"BLANKCONID","secType":"STK","listingExchange":"NYSE","currency":"USD"}]""")
+                        path == "/v1/api/iserver/secdef/search?symbol=DUALALIAS" -> MockResponse().setResponseCode(200)
+                            .setBody("""[{"conid":"779","symbol":"DUALALIAS","currency":"USD","sections":[{"secType":"STK"}]}]""")
+                        path == "/v1/api/iserver/contract/779/info" -> MockResponse().setResponseCode(200)
+                            // Conflicting `instrument_type: "STK"` AND `secType: "OPT"` on the SAME record!
+                            .setBody("""{"conid":779,"symbol":"DUALALIAS","instrument_type":"STK","secType":"OPT","listingExchange":"NYSE","currency":"USD"}""")
+                        path == "/v1/api/iserver/accounts" -> {
+                            // Switch IBKR gateway to serverB DURING `GET /iserver/accounts`!
+                            ibkrR5.saveConfig(
+                                IbkrLiveConfig(
+                                    mode = IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY,
+                                    gatewayBaseUrl = baseB,
+                                    allowSelfSignedLanCert = false,
+                                    accountId = "U222222",
+                                ),
+                            )
+                            MockResponse().setResponseCode(200).setBody("""{"accounts":["U111111"]}""")
+                        }
+                        path == "/v1/api/iserver/account" -> {
+                            postAccountHitsA++
+                            MockResponse().setResponseCode(200).setBody("""{"set":true}""")
+                        }
+                        path == "/v1/api/iserver/account/orders" -> {
+                            ordersHitsA++
+                            MockResponse().setResponseCode(200).setBody("""{"orders":[]}""")
+                        }
+                        else -> MockResponse().setResponseCode(200).setBody("{}")
+                    }
+                }
+            }
+            ibkrR5 = AndroidIbkrLiveClient(
+                context = context,
+                secretCipher = cipher,
+                isReadOnlyLocked = { false },
+                oauthBaseUrl = "$baseA/v1/api",
+                oauthTokenUrl = "$baseA/oauth2/api/v1/token",
+                policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+                allowUnverifiedOAuth2ForTest = true,
+                readableScopesProvider = { io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes(contractInfo = true, orders = true) },
+            )
+            ibkrR5.saveConfig(
+                IbkrLiveConfig(
+                    mode = IbkrLiveConnectionMode.OAUTH2_DIRECT,
+                    oauthClientId = "cid-r5i",
+                    oauthKeyId = "kid-r5i",
+                    accountId = "U111111",
+                ),
+                privateKeyPem = privateKeyPem,
+            )
+
+            // Blank `conid: ""` MUST NOT mask `con_id: 777` carrying conflicting OTHER/OPT/LSE/GBP!
+            try {
+                ibkrR5.resolveContract("BLANKCONID")
+                fail("Expected CONID_NOT_FOUND when blank conid precedes con_id=777 with conflicts")
+            } catch (e: BrokerApiException) {
+                assertEquals("CONID_NOT_FOUND", e.errorCode)
+            }
+            // Conflicting `instrument_type: "STK"` AND `secType: "OPT"` MUST reject!
+            try {
+                ibkrR5.resolveContract("DUALALIAS")
+                fail("Expected CONID_NOT_FOUND when instrument_type=STK conflicts with secType=OPT")
+            } catch (e: BrokerApiException) {
+                assertEquals("CONID_NOT_FOUND", e.errorCode)
+            }
+
+            // Mid-`/iserver/accounts` gateway switch MUST abort with SESSION_ENDPOINT_CHANGED and 0 POST /account or GET /orders hits!
+            try {
+                ibkrR5.fetchLiveOrders(targetAccountId = "U111111")
+                fail("Expected SESSION_ENDPOINT_CHANGED when gateway switched during /iserver/accounts")
+            } catch (e: BrokerApiException) {
+                assertEquals("SESSION_ENDPOINT_CHANGED", e.errorCode)
+            }
+            assertEquals("0 POST /iserver/account calls allowed on Gateway A after switch", 0, postAccountHitsA)
+            assertEquals("0 GET /iserver/account/orders calls allowed on Gateway A after switch", 0, ordersHitsA)
+            assertEquals("0 requests allowed to newly saved Gateway B after switch", 0, serverBHits)
         } finally {
             serverB.shutdown()
         }

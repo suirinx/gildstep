@@ -1400,24 +1400,62 @@ class BrokerConnectViewModel(
      * - Without a broker-verified `executionId`, marks as pending-reconcile (`brokerOrderId = null`)
      *   so multiple partial fills aren't collapsed and later broker sync reconciles cleanly!
      */
+    internal fun setLastOrderReceiptForTest(receipt: BrokerOrderReceipt?) {
+        _uiState.update { it.copy(lastOrderReceipt = receipt) }
+    }
+
     internal suspend fun recordManualFillToLedgerSync(
         receipt: BrokerOrderReceipt,
         manualQtyDecimal: String,
         manualFillPriceDecimal: String,
         fillDateIso: String = LocalDate.now().toString(),
+        expectedSessionVersion: Long? = null,
     ): Boolean = withContext(Dispatchers.IO) {
-        // P0 #9: Block aggregate manual fill booking whenever the order receipt requires statement
-        // reconciliation (e.g. Schwab multi-leg/missing activityId or synthetic aggregate ID) so manual
-        // booking + subsequent `/transactions` import can NEVER double-book shares!
-        val rawExecId = receipt.executionId?.trim().orEmpty()
-        if (receipt.requiresReconciliation ||
-            rawExecId.startsWith("schwab-agg:") ||
-            rawExecId.startsWith("ibkr-ord-")
-        ) {
+        // P0 #9 & P0 #10: Always revalidate session, order identity, AND the LATEST live receipt in `_uiState`!
+        // Reject stale dialogs opened before the receipt transitioned to `requiresReconciliation = true`,
+        // `UNVERIFIED_RECONCILE_REQUIRED`, missing orderId, or another order/session!
+        if (expectedSessionVersion != null && expectedSessionVersion != connectionSessionVersion.get()) {
+            throw BrokerApiException(
+                errorCode = "STALE_RECEIPT_REJECTED",
+                message = "Broker session changed since manual fill dialog was opened",
+            )
+        }
+        fun isReceiptBlockedForManual(r: BrokerOrderReceipt): Boolean {
+            val exec = r.executionId?.trim().orEmpty()
+            val st = r.status.trim().uppercase()
+            return r.requiresReconciliation ||
+                r.orderId.trim().isEmpty() ||
+                st == "RECONCILE_REQUIRED" ||
+                st == "UNVERIFIED_RECONCILE_REQUIRED" ||
+                exec.startsWith("schwab-agg:") ||
+                exec.startsWith("ibkr-ord-")
+        }
+        if (isReceiptBlockedForManual(receipt)) {
             throw BrokerApiException(
                 errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
-                message = "Aggregate execution requiring reconciliation cannot be booked manually; import broker transactions instead",
+                message = "Aggregate or unverified execution requiring reconciliation cannot be booked manually; import broker transactions instead",
             )
+        }
+        val liveReceipt = _uiState.value.lastOrderReceipt
+        if (liveReceipt != null) {
+            if (liveReceipt.provider != receipt.provider || liveReceipt.orderId != receipt.orderId) {
+                throw BrokerApiException(
+                    errorCode = "STALE_RECEIPT_REJECTED",
+                    message = "Active order receipt changed since manual fill dialog was opened",
+                )
+            }
+            if (isReceiptBlockedForManual(liveReceipt)) {
+                throw BrokerApiException(
+                    errorCode = "RECONCILE_REQUIRED_AGGREGATE_FILL",
+                    message = "Order receipt transitioned to reconciliation-required; stale manual fill rejected",
+                )
+            }
+            if (liveReceipt.isVerifiedFilledExecution) {
+                throw BrokerApiException(
+                    errorCode = "STALE_RECEIPT_REJECTED",
+                    message = "Order is now broker-verified FILLED; use Auto-Book Verified Fill instead",
+                )
+            }
         }
         val qtyScaled = when (val r = MoneyMath.parseScaledQty(manualQtyDecimal)) {
             is MoneyParseResult.Ok -> r.value
@@ -1475,12 +1513,19 @@ class BrokerConnectViewModel(
         manualQtyDecimal: String,
         manualFillPriceDecimal: String,
         fillDateIso: String = LocalDate.now().toString(),
+        expectedSessionVersion: Long? = null,
     ) {
         viewModelScope.launch {
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
             try {
-                val inserted = recordManualFillToLedgerSync(receipt, manualQtyDecimal, manualFillPriceDecimal, fillDateIso)
+                val inserted = recordManualFillToLedgerSync(
+                    receipt = receipt,
+                    manualQtyDecimal = manualQtyDecimal,
+                    manualFillPriceDecimal = manualFillPriceDecimal,
+                    fillDateIso = fillDateIso,
+                    expectedSessionVersion = expectedSessionVersion,
+                )
                 _uiState.update {
                     it.copy(
                         importedCount = if (inserted) 1 else 0,
@@ -1650,10 +1695,18 @@ class BrokerConnectViewModel(
         } else {
             java.math.BigDecimal.ZERO
         }
-        val orderedQty = io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(
-            report.orderedQuantityDecimal ?: curReceipt.quantityDecimal,
+        // P1 #3: Require exact agreement across ALL explicitly supplied ordered quantities
+        // (top-level order.quantity, orderLegCollection leg quantity sum, AND submitted receipt.quantityDecimal)!
+        val explicitOrderedQtys = listOfNotNull(
+            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(report.topLevelOrderedQuantityDecimal),
+            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(report.legOrderedQuantityDecimal),
+            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(report.orderedQuantityDecimal),
+            io.github.suirinx.gildstep.broker.BrokerParsingUtils.parseStrictOrderDecimal(curReceipt.quantityDecimal),
         )
-        if (report.hasInvalidLeg || report.hasDuplicateOrMissingActivityId || !report.isFullyAuthoritative) {
+        val orderedQtyDisagrees = report.hasOrderedQuantityConflict ||
+            (explicitOrderedQtys.size >= 2 && explicitOrderedQtys.any { it.compareTo(explicitOrderedQtys.first()) != 0 })
+        val orderedQty = explicitOrderedQtys.firstOrNull()
+        if (orderedQtyDisagrees || report.hasInvalidLeg || report.hasDuplicateOrMissingActivityId || !report.isFullyAuthoritative) {
             return curReceipt.copy(
                 status = "RECONCILE_REQUIRED",
                 executionId = "schwab-agg:${curReceipt.orderId}",

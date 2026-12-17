@@ -676,22 +676,15 @@ class AndroidIbkrFlexClient(
                 else -> return@forEachIndexed
             }
 
-            // P0 #5 & P0 #7: Explicitly distinguish transaction-level broker IDs (`transactionID`, `ibExecID`, `tradeID`)
-            // from shared corporate/dividend `actionID` (NEVER put shared `actionID` into dedup aliases because a
-            // $100 dividend and -$30 withholding share the same `actionID`!) and row-ordinal synthetic IDs!
+            // P0 #5, P0 #7, P0 #9: Strictly separate cash-transaction identity from trade references!
+            // NEVER assign trade `ibExecID`/`tradeID` or shared `actionID` as the authoritative identity of a
+            // separate cash/fee/dividend row lacking `transactionID` — unnumbered cash rows stay non-authoritative
+            // `synthetic:flex-cash:...` so a separate fee referencing a trade execution is NEVER silently discarded!
             val cashTxId = el.attrOrNull("transactionID")?.trim()?.takeIf { it.isNotEmpty() }
-            val cashExecId = el.attrOrNull("ibExecID")?.trim()?.takeIf { it.isNotEmpty() }
-            val cashTradeId = el.attrOrNull("tradeID")?.trim()?.takeIf { it.isNotEmpty() }
-            val authoritativeCashId = cashTxId ?: cashExecId ?: cashTradeId
+            val authoritativeCashId = cashTxId
             val externalId = authoritativeCashId ?: "synthetic:flex-cash:$businessDate:$eventType:${idx + 1}"
-            val secondaryCashIds = listOfNotNull(cashTxId, cashExecId, cashTradeId)
-                .distinct()
-                .filter { it != externalId }
-            val namespacedCashIds = buildList {
-                if (cashTxId != null) add("tx:$cashTxId")
-                if (cashExecId != null) add("exec:$cashExecId")
-                if (cashTradeId != null) add("trade:$cashTradeId")
-            }
+            val secondaryCashIds = emptyList<String>()
+            val namespacedCashIds = if (cashTxId != null) listOf("tx:$cashTxId") else emptyList()
 
             result.add(
                 BrokerTransactionItem(

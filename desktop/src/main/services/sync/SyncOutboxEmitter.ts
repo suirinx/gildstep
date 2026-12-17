@@ -22,6 +22,179 @@ import {
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import type { SyncOutboxWriter } from './SyncContracts'
 
+const registeredSyncOutboxWritersByEngine = new WeakMap<SqliteEngine, SyncOutboxWriter>()
+const pendingBrokerSyncAliasesByEngine = new WeakMap<SqliteEngine, string[]>()
+
+export function registerSyncOutboxWriterForEngine(
+  engine: SqliteEngine,
+  writer: SyncOutboxWriter | null
+): void {
+  if (writer) {
+    registeredSyncOutboxWritersByEngine.set(engine, writer)
+  } else {
+    registeredSyncOutboxWritersByEngine.delete(engine)
+  }
+}
+
+export function resolveSyncOutboxWriter(
+  portfolioRepo: unknown,
+  engine: SqliteEngine
+): SyncOutboxWriter | null {
+  const fromRepo = (portfolioRepo as { syncOutboxWriter?: SyncOutboxWriter | null } | null)
+    ?.syncOutboxWriter
+  if (fromRepo) {
+    registeredSyncOutboxWritersByEngine.set(engine, fromRepo)
+    return fromRepo
+  }
+  return registeredSyncOutboxWritersByEngine.get(engine) ?? null
+}
+
+export function withPendingBrokerSyncAliases<T>(
+  engine: SqliteEngine,
+  aliases: readonly string[],
+  fn: () => T
+): T {
+  const cleaned = [...new Set(aliases.map((a) => a.trim()).filter((a) => a.length > 0))].sort()
+  const prev = pendingBrokerSyncAliasesByEngine.get(engine)
+  if (cleaned.length > 0) {
+    pendingBrokerSyncAliasesByEngine.set(engine, cleaned)
+  } else {
+    pendingBrokerSyncAliasesByEngine.delete(engine)
+  }
+  try {
+    return fn()
+  } finally {
+    if (prev) {
+      pendingBrokerSyncAliasesByEngine.set(engine, prev)
+    } else {
+      pendingBrokerSyncAliasesByEngine.delete(engine)
+    }
+  }
+}
+
+export function emitSyncedBrokerAliasesUpdateOp(params: {
+  writer: SyncOutboxWriter
+  businessDate: string
+  eventId: string
+  institutionCode: string
+  externalAccountRef: string
+  brokerAliases: readonly string[]
+}): void {
+  const cleaned = [
+    ...new Set(params.brokerAliases.map((a) => a.trim()).filter((a) => a.length > 0))
+  ].sort()
+  if (cleaned.length === 0) return
+  params.writer.emitOperation({
+    businessDate: params.businessDate,
+    opType: 'EDIT_NON_ECONOMIC',
+    entityType: 'ledger_event',
+    entityId: params.eventId,
+    payload: {
+      targetEntityId: params.eventId,
+      institutionCode: params.institutionCode,
+      externalAccountRef: params.externalAccountRef,
+      brokerAliases: cleaned
+    }
+  })
+}
+
+export function emitSyncedDividendTaxAdjustmentOp(params: {
+  writer: SyncOutboxWriter
+  engine: SqliteEngine
+  eventId: string
+  originalDividendEventId: string
+  eventDate: string
+  seqInDay: number
+  account: AccountRecord
+  asset: AssetRecord | null
+  taxAmountMinor: number
+  currency: AccountRecord['defaultCurrency']
+  txFxRateMicros: number
+  note: string | null
+  institutionCode?: string | null
+  externalAccountRef?: string | null
+  externalTxId?: string | null
+  brokerAliases?: readonly string[]
+}): void {
+  const {
+    writer,
+    engine,
+    eventId,
+    originalDividendEventId,
+    eventDate,
+    seqInDay,
+    account,
+    asset,
+    taxAmountMinor,
+    currency,
+    txFxRateMicros,
+    note,
+    institutionCode,
+    externalAccountRef,
+    externalTxId,
+    brokerAliases
+  } = params
+  registeredSyncOutboxWritersByEngine.set(engine, writer)
+  const absTaxMinor = Math.abs(taxAmountMinor)
+  const taxStr = fromMinorUnits(absTaxMinor, currency)
+  const payload: Record<string, unknown> = {
+    accountId: account.id,
+    accountName: account.name,
+    currency,
+    grossAmount: '0',
+    tax: taxStr,
+    amount: taxStr,
+    txFxRate: fromFxMicros(txFxRateMicros),
+    linkCashAccount: true,
+    settleCashAutomatically: true,
+    originalDividendEventId,
+    relatedEventId: originalDividendEventId,
+    note
+  }
+  if (asset) {
+    const norm = normalizeInstrumentIdentity({
+      symbol: asset.symbol,
+      market: asset.market,
+      currency: asset.currency
+    })
+    payload.assetId = asset.id
+    payload.instrumentId = asset.instrumentId ?? norm.identityKey
+    payload.instrumentIdentityKey = norm.identityKey
+    payload.symbol = asset.symbol
+    payload.market = asset.market
+    payload.assetName = asset.name
+    payload.assetClass = asset.assetClass
+  }
+  if (institutionCode) payload.institutionCode = institutionCode
+  if (externalAccountRef) payload.externalAccountRef = externalAccountRef
+  if (externalTxId) {
+    payload.externalTxId = externalTxId
+    payload.brokerOrderId = externalTxId
+  }
+  const cleanedAliases = [
+    ...new Set((brokerAliases ?? []).map((a) => a.trim()).filter((a) => a.length > 0))
+  ].sort()
+  if (cleanedAliases.length > 0) {
+    payload.brokerAliases = cleanedAliases
+  }
+
+  const op = writer.emitOperation({
+    businessDate: eventDate,
+    opType: 'DIVIDEND_TAX_ADJUSTMENT',
+    entityType: 'ledger_event',
+    entityId: eventId,
+    intradaySequence: seqInDay,
+    payload
+  })
+
+  engine.run(
+    `UPDATE ledger_events SET source_operation_id = ?, operation_hash = ? WHERE id = ?`,
+    op.operationId,
+    op.operationHash,
+    eventId
+  )
+}
+
 export function emitSyncedAccountOp(
   writer: SyncOutboxWriter,
   businessDate: string,
@@ -196,6 +369,9 @@ export function emitSyncedWritePlan(params: {
     asset = null
   } = params
 
+  registeredSyncOutboxWritersByEngine.set(engine, writer)
+  const pendingAliases = pendingBrokerSyncAliasesByEngine.get(engine) ?? []
+
   for (const ev of plan.events) {
     const posForEvent = plan.positionEntries.filter((p) => p.eventId === ev.id)
     const cashForEvent = plan.cashEntries.filter((c) => c.eventId === ev.id)
@@ -349,6 +525,25 @@ export function emitSyncedWritePlan(params: {
     if (ev.externalTxId) {
       payload.externalTxId = ev.externalTxId
       payload.brokerOrderId = ev.externalTxId
+    }
+    if (pendingAliases.length > 0) {
+      payload.brokerAliases = [...pendingAliases]
+    } else if (ev.institutionCode) {
+      const hasAliasTable = engine.get<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name = 'broker_sync_id_aliases'`
+      )
+      if (hasAliasTable && Number(hasAliasTable.cnt) > 0) {
+        const storedAliases = engine
+          .all<{ alias_key: string }>(
+            'SELECT alias_key FROM broker_sync_id_aliases WHERE event_id = ? ORDER BY alias_key ASC',
+            ev.id
+          )
+          .map((r) => r.alias_key.trim())
+          .filter((a) => a.length > 0)
+        if (storedAliases.length > 0) {
+          payload.brokerAliases = storedAliases
+        }
+      }
     }
 
     const op = writer.emitOperation({

@@ -548,6 +548,7 @@ class AndroidSchwabClient(
             orderType = draft.orderType,
             quantityDecimal = draft.quantityDecimal.trim(),
             submittedAtUtc = Instant.now().toString(),
+            requiresReconciliation = (verifiedOrderId == null),
         )
     }
 
@@ -576,6 +577,7 @@ class AndroidSchwabClient(
             orderType = draft.orderType,
             quantityDecimal = draft.quantityDecimal.trim(),
             submittedAtUtc = Instant.now().toString(),
+            requiresReconciliation = (verifiedOrderId == null),
         )
     }
 
@@ -867,11 +869,15 @@ class AndroidSchwabClient(
     data class SchwabOrderExecutionReport(
         val legs: List<BrokerExecutionFillItem>,
         val orderedQuantityDecimal: String? = null,
+        val topLevelOrderedQuantityDecimal: String? = null,
+        val legOrderedQuantityDecimal: String? = null,
+        val hasOrderedQuantityConflict: Boolean = false,
         val hasInvalidLeg: Boolean = false,
         val hasDuplicateOrMissingActivityId: Boolean = false,
     ) {
         val isFullyAuthoritative: Boolean
             get() = legs.isNotEmpty() &&
+                !hasOrderedQuantityConflict &&
                 !hasInvalidLeg &&
                 !hasDuplicateOrMissingActivityId &&
                 legs.all { it.authoritative }
@@ -912,10 +918,23 @@ class AndroidSchwabClient(
             "SELL" -> "SELL"
             else -> return@withContext SchwabOrderExecutionReport(emptyList())
         }
-        val orderedQtyDecimal = row.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
-            ?: firstLeg.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
+        val topLevelQtyRaw = row.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
+        val legQtys = legs?.mapNotNull { el ->
+            (el as? JsonObject)?.numberStringOrNull("quantity")?.trim()?.takeIf { it.isNotEmpty() }
+                ?.let { BrokerParsingUtils.parseStrictOrderDecimal(it) }
+        }.orEmpty()
+        val legSumQty = if (legQtys.isNotEmpty()) legQtys.fold(java.math.BigDecimal.ZERO) { acc, v -> acc.add(v) } else null
+        val topLevelQty = BrokerParsingUtils.parseStrictOrderDecimal(topLevelQtyRaw)
+        val hasOrderedQtyConflict = topLevelQty != null && legSumQty != null && topLevelQty.compareTo(legSumQty) != 0
+        val orderedQtyDecimal = topLevelQtyRaw ?: legSumQty?.stripTrailingZeros()?.toPlainString()
         val activities = row.arrayOrNull("orderActivityCollection")
-            ?: return@withContext SchwabOrderExecutionReport(emptyList(), orderedQuantityDecimal = orderedQtyDecimal)
+            ?: return@withContext SchwabOrderExecutionReport(
+                legs = emptyList(),
+                orderedQuantityDecimal = orderedQtyDecimal,
+                topLevelOrderedQuantityDecimal = topLevelQtyRaw,
+                legOrderedQuantityDecimal = legSumQty?.stripTrailingZeros()?.toPlainString(),
+                hasOrderedQuantityConflict = hasOrderedQtyConflict,
+            )
 
         val rawParsedLegs = mutableListOf<BrokerExecutionFillItem>()
         val seenActivityIds = hashSetOf<String>()
@@ -977,7 +996,7 @@ class AndroidSchwabClient(
 
         // Order-wide integrity: if ANY activity had duplicate/missing ID or ANY leg was invalid,
         // demote ALL constituent legs so the order requires reconciliation and NEVER auto-books!
-        val finalLegs = if (hasInvalidLeg || hasDuplicateOrMissingActivityId) {
+        val finalLegs = if (hasInvalidLeg || hasDuplicateOrMissingActivityId || hasOrderedQtyConflict) {
             rawParsedLegs.mapIndexed { idx, leg ->
                 leg.copy(
                     executionId = "schwab-agg:$cleanOrderId-${idx + 1}",
@@ -990,6 +1009,9 @@ class AndroidSchwabClient(
         SchwabOrderExecutionReport(
             legs = finalLegs,
             orderedQuantityDecimal = orderedQtyDecimal,
+            topLevelOrderedQuantityDecimal = topLevelQtyRaw,
+            legOrderedQuantityDecimal = legSumQty?.stripTrailingZeros()?.toPlainString(),
+            hasOrderedQuantityConflict = hasOrderedQtyConflict,
             hasInvalidLeg = hasInvalidLeg,
             hasDuplicateOrMissingActivityId = hasDuplicateOrMissingActivityId,
         )

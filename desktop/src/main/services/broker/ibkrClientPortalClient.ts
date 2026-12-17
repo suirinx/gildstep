@@ -679,6 +679,11 @@ export class IbkrClientPortalClient {
       body?: unknown
       query?: Record<string, string>
       isMutation?: boolean
+      pinnedTransport?: {
+        baseUrl: string
+        allowSelfSignedLoopbackTls: boolean
+        expectedGeneration: number
+      }
     }
   ): Promise<{ status: number; ok: boolean; data: T; rawText: string }> {
     if (init.isMutation && this.getReadOnlyLock?.()) {
@@ -688,7 +693,22 @@ export class IbkrClientPortalClient {
       )
     }
 
-    const validatedBase = validateIbkrGatewayBaseUrl(this.baseUrl)
+    if (
+      init.pinnedTransport &&
+      this.gatewayGeneration !== init.pinnedTransport.expectedGeneration
+    ) {
+      throw new IbkrClientPortalError(
+        'BROKER_SESSION_CHANGED',
+        'IBKR Client Portal gateway configuration changed before request dispatch'
+      )
+    }
+
+    const effectiveBaseUrl = init.pinnedTransport ? init.pinnedTransport.baseUrl : this.baseUrl
+    const effectiveAllowSelfSigned = init.pinnedTransport
+      ? init.pinnedTransport.allowSelfSignedLoopbackTls
+      : this.allowSelfSignedLoopbackTls
+
+    const validatedBase = validateIbkrGatewayBaseUrl(effectiveBaseUrl)
     const cleanBasePath = validatedBase.pathname.replace(/\/+$/, '')
     const normalizedPath = apiPath.startsWith('/') ? apiPath : `/${apiPath}`
     const fullUrl = new URL(
@@ -722,10 +742,20 @@ export class IbkrClientPortalClient {
           ...(bodyString !== undefined ? { 'Content-Type': 'application/json' } : {})
         },
         body: bodyString,
-        allowSelfSignedLoopbackTls: this.allowSelfSignedLoopbackTls,
+        allowSelfSignedLoopbackTls: effectiveAllowSelfSigned,
         timeoutMs: this.timeoutMs,
         signal: controller.signal
       })
+
+      if (
+        init.pinnedTransport &&
+        this.gatewayGeneration !== init.pinnedTransport.expectedGeneration
+      ) {
+        throw new IbkrClientPortalError(
+          'BROKER_SESSION_CHANGED',
+          'IBKR Client Portal gateway configuration changed while request was in flight'
+        )
+      }
 
       if (REDIRECT_STATUS_CODES.has(res.status)) {
         throw new IbkrClientPortalError(
@@ -1134,27 +1164,65 @@ export class IbkrClientPortalClient {
    * Per official IBKR Client Portal live-orders protocol:
    * initializes `/v1/api/iserver/accounts` and serially switches the active trading account
    * via `POST /v1/api/iserver/account` before querying account-scoped live orders.
+   * Binds the entire sequence to the captured `(gatewayGeneration, immutableTransport)` and
+   * revalidates before EVERY HTTP step so a mid-flight gateway switch never mutates the new gateway.
    */
-  public async ensureIserverAccountSelected(targetAccountId?: string): Promise<void> {
+  public async ensureIserverAccountSelected(
+    targetAccountId?: string,
+    pinnedTransport?: {
+      baseUrl: string
+      allowSelfSignedLoopbackTls: boolean
+      expectedGeneration: number
+    }
+  ): Promise<void> {
+    const transport = pinnedTransport ?? {
+      baseUrl: this.baseUrl,
+      allowSelfSignedLoopbackTls: this.allowSelfSignedLoopbackTls,
+      expectedGeneration: this.gatewayGeneration
+    }
+    const assertSameGen = (): void => {
+      if (this.gatewayGeneration !== transport.expectedGeneration) {
+        throw new IbkrClientPortalError(
+          'BROKER_SESSION_CHANGED',
+          'IBKR Client Portal gateway configuration changed during account selection'
+        )
+      }
+    }
     const run = async (): Promise<void> => {
+      assertSameGen()
       if (!this.iserverAccountsInitialized) {
         try {
-          await this.requestJson<unknown>('/v1/api/iserver/accounts', { method: 'GET' })
-        } catch {
+          await this.requestJson<unknown>('/v1/api/iserver/accounts', {
+            method: 'GET',
+            pinnedTransport: transport
+          })
+        } catch (err) {
+          if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
+            throw err
+          }
+          assertSameGen()
           // Non-fatal in minimal mock gateways; subsequent order call will enforce authoritative errors
         }
+        assertSameGen()
         this.iserverAccountsInitialized = true
       }
       if (targetAccountId && targetAccountId.trim()) {
+        assertSameGen()
         const safeAcct = assertSafePathSegment(targetAccountId, 'accountId')
         if (this.selectedTradingAccountId !== safeAcct) {
           try {
             await this.requestJson<unknown>('/v1/api/iserver/account', {
               method: 'POST',
-              body: { acctId: safeAcct }
+              body: { acctId: safeAcct },
+              pinnedTransport: transport
             })
+            assertSameGen()
             this.selectedTradingAccountId = safeAcct
-          } catch {
+          } catch (err) {
+            if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
+              throw err
+            }
+            assertSameGen()
             // Leave selectedTradingAccountId unset so next call retries selection
           }
         }
@@ -1166,9 +1234,21 @@ export class IbkrClientPortalClient {
   }
 
   public async getLiveOrders(targetAccountId?: string): Promise<BrokerLiveWorkingOrder[]> {
-    await this.ensureIserverAccountSelected(targetAccountId)
+    const transport = {
+      baseUrl: this.baseUrl,
+      allowSelfSignedLoopbackTls: this.allowSelfSignedLoopbackTls,
+      expectedGeneration: this.gatewayGeneration
+    }
+    await this.ensureIserverAccountSelected(targetAccountId, transport)
+    if (this.gatewayGeneration !== transport.expectedGeneration) {
+      throw new IbkrClientPortalError(
+        'BROKER_SESSION_CHANGED',
+        'IBKR Client Portal gateway configuration changed before querying live orders'
+      )
+    }
     const res = await this.requestJson<Record<string, unknown>>('/v1/api/iserver/account/orders', {
-      method: 'GET'
+      method: 'GET',
+      pinnedTransport: transport
     })
     if (!res.ok) {
       throw new IbkrClientPortalError(
@@ -1425,12 +1505,22 @@ export class IbkrClientPortalClient {
       return null
     }
 
-    const firstNonBlankUpper = (...values: unknown[]): string => {
+    const collectDistinctNonBlankUpper = (...values: unknown[]): string[] => {
+      const seen = new Set<string>()
       for (const raw of values) {
         if (typeof raw === 'string') {
           const trimmed = raw.trim().toUpperCase()
-          if (trimmed.length > 0) return trimmed
+          if (trimmed.length > 0) seen.add(trimmed)
         }
+      }
+      return Array.from(seen)
+    }
+
+    const firstNonBlankConid = (...values: unknown[]): string => {
+      for (const raw of values) {
+        if (raw === undefined || raw === null) continue
+        const trimmed = String(raw).trim()
+        if (trimmed.length > 0) return trimmed
       }
       return ''
     }
@@ -1443,7 +1533,8 @@ export class IbkrClientPortalClient {
       for (const rawEntry of candidates) {
         const rec = asRecord(rawEntry)
         if (!rec) continue
-        const recConid = String(rec.conid ?? rec.con_id ?? '').trim()
+        // Resolve non-blank conid across all aliases so blank `conid: ""` NEVER masks `con_id: 777`!
+        const recConid = firstNonBlankConid(rec.conid, rec.con_id, rec.conId)
         // Match strictly by conid FIRST so conflicting symbol/secType/exchange/currency on the
         // same conid are IMMEDIATELY caught and rejected (never treated as missing!)
         if (!recConid || recConid !== expectedConid) continue
@@ -1508,32 +1599,33 @@ export class IbkrClientPortalClient {
       let detailRejectedByConflict = false
 
       const applyDetailRecord = (infoRec: Record<string, unknown>, isSecondary: boolean): void => {
-        // Validate supplied symbol on matching conid FIRST (immediately reject symbol conflicts!)
-        const infoSymbol = firstNonBlankUpper(
+        // Validate ALL supplied non-blank symbol aliases on matching conid FIRST (immediately reject conflicts!)
+        const infoSymbols = collectDistinctNonBlankUpper(
           infoRec.symbol,
           infoRec.ticker,
           infoRec.local_symbol,
           infoRec.localSymbol
         )
-        if (infoSymbol && infoSymbol !== clean) {
+        if (infoSymbols.some((s) => s !== clean)) {
           detailRejectedByConflict = true
           return
         }
 
-        // Skip leading blank strings so `assetClass: ""` NEVER hides `secType: "OPT"`!
-        const infoSecType = firstNonBlankUpper(
+        // Validate ALL supplied non-blank security-type aliases — if `instrument_type: "STK"` AND
+        // `secType: "OPT"` both appear (or ANY alias != targetSecType), IMMEDIATELY reject!
+        const infoSecTypes = collectDistinctNonBlankUpper(
           infoRec.instrument_type,
           infoRec.secType,
           infoRec.sec_type,
           infoRec.asset_class,
           infoRec.assetClass
         )
-        if (infoSecType) {
-          // Immediately reject any explicit non-matching secType (e.g. OPT/FUT/BAG)
-          if (infoSecType !== targetSecType) {
+        if (infoSecTypes.length > 0) {
+          if (infoSecTypes.length > 1 || infoSecTypes[0] !== targetSecType) {
             detailRejectedByConflict = true
             return
           }
+          const infoSecType = infoSecTypes[0]
           // Secondary detail MUST NOT overwrite an explicit primary value
           if (isSecondary && hasExplicitDetailSecType && infoSecType !== verifiedSecType) {
             detailRejectedByConflict = true
@@ -1547,14 +1639,24 @@ export class IbkrClientPortalClient {
           }
         }
 
-        const infoPrimaryExchange = extractExplicitPrimaryExchange(infoRec)
+        // Validate ALL supplied non-blank primary-listing exchange aliases!
+        const infoPrimaryExchanges = collectDistinctNonBlankUpper(
+          infoRec.listingExchange,
+          infoRec.listing_exchange,
+          infoRec.primaryExchange,
+          infoRec.primary_exchange
+        )
+        const nonSmartPrimaryExchanges = infoPrimaryExchanges.filter((ex) => ex !== 'SMART')
+        if (
+          nonSmartPrimaryExchanges.length > 1 ||
+          nonSmartPrimaryExchanges.some((ex) => !US_PRIMARY_EXCHANGES.has(ex))
+        ) {
+          detailRejectedByConflict = true
+          return
+        }
+        const infoPrimaryExchange = nonSmartPrimaryExchanges[0] ?? infoPrimaryExchanges[0] ?? null
         const infoGenericExchange = extractGenericExchange(infoRec)
         if (infoPrimaryExchange) {
-          // Immediately reject any explicit non-US primary listing exchange (e.g. LSE) — secondary MUST NEVER override!
-          if (infoPrimaryExchange !== 'SMART' && !US_PRIMARY_EXCHANGES.has(infoPrimaryExchange)) {
-            detailRejectedByConflict = true
-            return
-          }
           if (
             searchPrimaryExchange &&
             searchPrimaryExchange !== 'SMART' &&
@@ -1590,9 +1692,18 @@ export class IbkrClientPortalClient {
           return
         }
 
-        const infoCurrencyRaw = firstNonBlankUpper(infoRec.currency)
-        if (infoCurrencyRaw) {
-          const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencyRaw)
+        // Validate ALL supplied non-blank currency aliases!
+        const infoCurrencies = collectDistinctNonBlankUpper(
+          infoRec.currency,
+          infoRec.currency_code,
+          infoRec.ccy
+        )
+        if (infoCurrencies.length > 0) {
+          if (infoCurrencies.length > 1) {
+            detailRejectedByConflict = true
+            return
+          }
+          const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencies[0])
           // Immediately reject any explicit non-USD currency (e.g. GBP) — secondary MUST NEVER override!
           if (parsedDetailCurrency !== 'USD') {
             detailRejectedByConflict = true

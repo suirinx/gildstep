@@ -47,6 +47,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -248,7 +249,14 @@ class LedgerRepository(
         val skippedActiveCount: Int = 0,
         val skippedReversedCount: Int = 0,
         val skippedOverlapReconcileCount: Int = 0,
+        val reconcileConflictCount: Int = 0,
     )
+
+    private sealed interface AuthoritativeMatchResult {
+        data object NoMatch : AuthoritativeMatchResult
+        data class ExactMatch(val eventId: String, val status: String) : AuthoritativeMatchResult
+        data class EconomicConflict(val eventId: String) : AuthoritativeMatchResult
+    }
 
     /**
      * Atomically deduplicates by `(institution_code, external_account_ref, broker_order_id)` (plus
@@ -273,6 +281,7 @@ class LedgerRepository(
         var skippedActive = 0
         var skippedReversed = 0
         var skippedOverlapReconcile = 0
+        var reconcileConflicts = 0
         val resolvedAccountsInTx = hashMapOf<String, String>()
         db.beginTransaction()
         try {
@@ -302,34 +311,58 @@ class LedgerRepository(
                     emptyList()
                 }
 
-                // P0 #5 & P0 #6: ONLY authoritative broker-issued IDs enter exact/alias deduplication!
-                // Non-authoritative / synthetic row-ordinal IDs are EXCLUDED from exact lookup and routed
-                // exclusively through signed economic-overlap reconciliation!
+                // P0 #5, P0 #6, P0 #9: ONLY authoritative broker-issued IDs enter exact/alias deduplication!
+                // Event-type & economic compatibility are ALWAYS verified before suppressing an alias match:
+                // - Different event types (e.g. BUY vs FEE sharing a reference) are NEVER collapsed!
+                // - Same event type + contradictory economics -> quarantined as `reconcileConflictCount`!
+                // - Same event type + compatible economics -> persist newly discovered aliases AND emit signed alias op!
                 if (inst.isNotEmpty() && primaryIsAuthoritative && authoritativeAliasKeys.isNotEmpty()) {
-                    val matched = findExistingAuthoritativeEventInTx(
-                        db = db,
-                        institutionCode = inst,
-                        externalAccountRef = extAcct,
-                        primaryOrderId = orderId,
-                        aliasKeys = authoritativeAliasKeys,
-                        input = rawInput,
-                    )
-                    if (matched != null) {
-                        // P0 #5: Persist ANY newly observed authoritative aliases onto the matched event atomically
-                        // even when skipping the duplicate (ensures TRD-1 -> EX-1+TRD-1 -> EX-1 and reverse survive restarts)!
-                        persistBrokerAliasesInTx(
+                    when (
+                        val match = findExistingAuthoritativeEventInTx(
                             db = db,
                             institutionCode = inst,
                             externalAccountRef = extAcct,
+                            primaryOrderId = orderId,
                             aliasKeys = authoritativeAliasKeys,
-                            eventId = matched.first,
+                            input = rawInput,
                         )
-                        if (matched.second.equals("reversed", ignoreCase = true)) {
-                            skippedReversed += 1
-                        } else {
-                            skippedActive += 1
+                    ) {
+                        is AuthoritativeMatchResult.ExactMatch -> {
+                            val newlyPersisted = persistBrokerAliasesInTx(
+                                db = db,
+                                institutionCode = inst,
+                                externalAccountRef = extAcct,
+                                aliasKeys = authoritativeAliasKeys,
+                                eventId = match.eventId,
+                            )
+                            if (newlyPersisted.isNotEmpty()) {
+                                emitSignedBrokerAliasUpdateInTx(
+                                    db = db,
+                                    ledgerId = ledgerId,
+                                    identity = identity,
+                                    keyManager = keyManager,
+                                    actorEpoch = actorEpoch,
+                                    keyEpoch = keyEpoch,
+                                    targetEventId = match.eventId,
+                                    businessDate = rawInput.businessDate,
+                                    institutionCode = inst,
+                                    externalAccountRef = extAcct,
+                                    brokerAliases = newlyPersisted,
+                                    now = now,
+                                )
+                            }
+                            if (match.status.equals("reversed", ignoreCase = true)) {
+                                skippedReversed += 1
+                            } else {
+                                skippedActive += 1
+                            }
+                            continue
                         }
-                        continue
+                        is AuthoritativeMatchResult.EconomicConflict -> {
+                            reconcileConflicts += 1
+                            continue
+                        }
+                        AuthoritativeMatchResult.NoMatch -> Unit
                     }
                 }
                 val finalAccountId = if (acctSpec != null) {
@@ -378,7 +411,13 @@ class LedgerRepository(
                         arrayOf(inst, extAcct, orderId),
                     ).use { it.moveToFirst() }
                     if (bareOccupied) {
-                        authoritativeAliasKeys.firstOrNull()?.takeIf { it != orderId } ?: orderId
+                        val nsCandidate = authoritativeAliasKeys.firstOrNull()?.takeIf { it != orderId }
+                        val evPrefix = mapToLedgerEventType(rawInput.eventType.trim().uppercase()).lowercase()
+                        val nsOccupied = nsCandidate == null || db.rawQuery(
+                            "SELECT 1 FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
+                            arrayOf(inst, extAcct, nsCandidate),
+                        ).use { it.moveToFirst() }
+                        if (!nsOccupied && nsCandidate != null) nsCandidate else "$evPrefix:$orderId"
                     } else {
                         orderId
                     }
@@ -421,6 +460,7 @@ class LedgerRepository(
             skippedActiveCount = skippedActive,
             skippedReversedCount = skippedReversed,
             skippedOverlapReconcileCount = skippedOverlapReconcile,
+            reconcileConflictCount = reconcileConflicts,
         )
     }
 
@@ -473,7 +513,8 @@ class LedgerRepository(
         externalAccountRef: String,
         aliasKeys: List<String>,
         eventId: String,
-    ) {
+    ): List<String> {
+        val newlyInserted = mutableListOf<String>()
         for (key in aliasKeys) {
             val cv = ContentValues().apply {
                 put("institution_code", institutionCode)
@@ -481,8 +522,56 @@ class LedgerRepository(
                 put("alias_key", key)
                 put("event_id", eventId)
             }
-            db.insertWithOnConflict("broker_id_aliases", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            val rowId = db.insertWithOnConflict("broker_id_aliases", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+            if (rowId != -1L) {
+                newlyInserted += key
+            }
         }
+        return newlyInserted
+    }
+
+    private fun emitSignedBrokerAliasUpdateInTx(
+        db: SQLiteDatabase,
+        ledgerId: String,
+        identity: DeviceIdentityKeys,
+        keyManager: VaultKeyManager,
+        actorEpoch: Int,
+        keyEpoch: Int,
+        targetEventId: String,
+        businessDate: String,
+        institutionCode: String,
+        externalAccountRef: String,
+        brokerAliases: List<String>,
+        now: String,
+    ) {
+        if (brokerAliases.isEmpty()) return
+        val opId = "op-alias-${UUID.randomUUID().toString().take(12)}"
+        val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
+        val nextSeq = prevSeq + 1L
+        val aliasesArray = kotlinx.serialization.json.buildJsonArray {
+            brokerAliases.distinct().sorted().forEach { add(JsonPrimitive(it)) }
+        }
+        val payloadObj = buildJsonObject {
+            put("brokerAliases", aliasesArray)
+            put("externalAccountRef", JsonPrimitive(externalAccountRef))
+            put("institutionCode", JsonPrimitive(institutionCode))
+        }
+        val signedOp = buildSignedWireOperation(
+            opId = opId,
+            ledgerId = ledgerId,
+            keyEpoch = keyEpoch,
+            identity = identity,
+            actorEpoch = actorEpoch,
+            actorSeq = nextSeq,
+            businessDate = businessDate,
+            opType = "EDIT_NON_ECONOMIC",
+            entityType = "ledger_event",
+            entityId = targetEventId,
+            payloadObj = payloadObj,
+            recordedAtUtc = now,
+            previousHash = prevHash,
+        )
+        insertWireOperationAndOutboxInTx(db, signedOp, keyManager, now)
     }
 
     private fun findExistingAuthoritativeEventInTx(
@@ -492,13 +581,28 @@ class LedgerRepository(
         primaryOrderId: String,
         aliasKeys: List<String>,
         input: RecordEconomicEventInput,
-    ): Pair<String, String>? {
-        val primaryKey = aliasKeys.firstOrNull()
+    ): AuthoritativeMatchResult {
+        val incomingEvType = mapToLedgerEventType(input.eventType.trim().uppercase())
+        var conflictEventId: String? = null
+
+        fun evaluateCandidate(eventId: String, status: String, existingEventType: String): AuthoritativeMatchResult? {
+            // P0 #9: NEVER collapse distinct event types (e.g. BUY vs separate FEE referencing the same execution)!
+            if (!existingEventType.equals(incomingEvType, ignoreCase = true)) {
+                return null
+            }
+            return if (isEconomicallyCompatibleEventInTx(db, eventId, input)) {
+                AuthoritativeMatchResult.ExactMatch(eventId, status)
+            } else {
+                if (conflictEventId == null) conflictEventId = eventId
+                null
+            }
+        }
+
         // 1. Namespaced `broker_id_aliases` lookup (never collides `tx:` with `trade:`!)
         for (key in aliasKeys) {
             val hit = db.rawQuery(
                 """
-                SELECT le.id, le.materialized_status, le.broker_order_id
+                SELECT le.id, le.materialized_status, le.event_type
                 FROM broker_id_aliases bia
                 INNER JOIN ledger_events le ON le.id = bia.event_id
                 WHERE bia.institution_code = ?
@@ -511,15 +615,11 @@ class LedgerRepository(
                 if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getString(2)) else null
             }
             if (hit != null) {
-                val isExactPrimaryMatch = key == primaryKey && hit.third == primaryOrderId
-                if (isExactPrimaryMatch || isEconomicallyCompatibleEventInTx(db, hit.first, input)) {
-                    return hit.first to hit.second
-                }
+                evaluateCandidate(hit.first, hit.second, hit.third)?.let { return it }
             }
         }
 
         // 2. Fallback lookup on `ledger_events.broker_order_id` for rows written before `broker_id_aliases`
-        //    (or across live-fill vs statement when namespaces match or aren't contradicted).
         val incomingNamespaceByRaw = linkedMapOf<String, String>()
         for (k in aliasKeys) {
             val idx = k.indexOf(':')
@@ -539,7 +639,7 @@ class LedgerRepository(
         for (cid in rawCandidateIds) {
             val hit = db.rawQuery(
                 """
-                SELECT id, materialized_status, broker_order_id
+                SELECT id, materialized_status, event_type
                 FROM ledger_events
                 WHERE institution_code = ?
                   AND COALESCE(external_account_ref, '') = ?
@@ -551,17 +651,13 @@ class LedgerRepository(
                 if (c.moveToFirst()) Triple(c.getString(0), c.getString(1), c.getString(2)) else null
             } ?: continue
 
-            // Guard against cross-namespace collision (e.g., incoming `trade:123` vs existing `tx:123`!)
             val incomingNs = incomingNamespaceByRaw[cid]
             if (incomingNs != null && hasConflictingNamespaceForRawIdInTx(db, institutionCode, externalAccountRef, hit.first, cid, incomingNs)) {
                 continue
             }
-            val isExactPrimaryMatch = cid == primaryOrderId
-            if (isExactPrimaryMatch || isEconomicallyCompatibleEventInTx(db, hit.first, input)) {
-                return hit.first to hit.second
-            }
+            evaluateCandidate(hit.first, hit.second, hit.third)?.let { return it }
         }
-        return null
+        return conflictEventId?.let { AuthoritativeMatchResult.EconomicConflict(it) } ?: AuthoritativeMatchResult.NoMatch
     }
 
     private fun hasConflictingNamespaceForRawIdInTx(
@@ -1892,6 +1988,7 @@ class LedgerRepository(
         var mutated = false
         db.beginTransaction()
         try {
+            ensureBrokerIdAliasesTableInTx(db)
             accountRepo.ensureDefaultGroupsInTx(db, now)
 
             // Pass 1: Structural account ops (ACCOUNT_CREATE / ACCOUNT_UPDATE / ACCOUNT_ARCHIVE)
@@ -2077,15 +2174,53 @@ class LedgerRepository(
                 val syncExtAcctRef = op.payload.stringField("externalAccountRef")?.trim()?.takeIf { it.isNotEmpty() }
                 val syncBrokerOrderId = (op.payload.stringField("brokerOrderId") ?: op.payload.stringField("externalTxId"))
                     ?.trim()?.takeIf { it.isNotEmpty() }
-                // P0 #6 + P0 #7: Defensively skip if this broker tuple is already materialized in `ledger_events`
-                // AND record duplicate `op.entityId -> survivingEventId` mapping so subsequent REVERSAL ops targeting
-                // the duplicate event ID deterministically reverse the local surviving row!
-                if (syncInstCode != null && syncBrokerOrderId != null) {
-                    val survivingEventId = db.rawQuery(
-                        "SELECT id FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
-                        arrayOf(syncInstCode, syncExtAcctRef.orEmpty(), syncBrokerOrderId),
-                    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                val syncBrokerAliases = (op.payload["brokerAliases"] as? JsonArray)
+                    ?.mapNotNull { el -> runCatching { el.jsonPrimitive.content.trim() }.getOrNull()?.takeIf { it.isNotEmpty() } }
+                    ?.distinct()
+                    .orEmpty()
+                val syncEffectiveAliases = if (syncBrokerAliases.isNotEmpty()) {
+                    syncBrokerAliases
+                } else if (syncBrokerOrderId != null && !isSyntheticOrNonAuthoritativeBrokerId(syncBrokerOrderId)) {
+                    val hasNs = KNOWN_ALIAS_NAMESPACES.any { syncBrokerOrderId.startsWith(it) }
+                    listOf(if (hasNs) syncBrokerOrderId else "id:$syncBrokerOrderId")
+                } else {
+                    emptyList()
+                }
+                // P0 #6 + P0 #7: Defensively skip if this broker tuple OR any shared namespaced alias is already
+                // materialized in `ledger_events` / `broker_id_aliases`, persist newly received aliases onto the
+                // local surviving row, and record `op.entityId -> survivingEventId`!
+                if (syncInstCode != null && (syncBrokerOrderId != null || syncEffectiveAliases.isNotEmpty())) {
+                    var survivingEventId: String? = null
+                    for (aliasKey in syncEffectiveAliases) {
+                        survivingEventId = db.rawQuery(
+                            """
+                            SELECT le.id
+                            FROM broker_id_aliases bia
+                            INNER JOIN ledger_events le ON le.id = bia.event_id
+                            WHERE bia.institution_code = ? AND bia.external_account_ref = ? AND bia.alias_key = ?
+                              AND le.event_type = ?
+                            LIMIT 1
+                            """.trimIndent(),
+                            arrayOf(syncInstCode, syncExtAcctRef.orEmpty(), aliasKey, mapToLedgerEventType(opType)),
+                        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                        if (survivingEventId != null) break
+                    }
+                    if (survivingEventId == null && syncBrokerOrderId != null) {
+                        survivingEventId = db.rawQuery(
+                            "SELECT id FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? AND event_type = ? LIMIT 1",
+                            arrayOf(syncInstCode, syncExtAcctRef.orEmpty(), syncBrokerOrderId, mapToLedgerEventType(opType)),
+                        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    }
                     if (survivingEventId != null) {
+                        if (syncEffectiveAliases.isNotEmpty()) {
+                            persistBrokerAliasesInTx(
+                                db = db,
+                                institutionCode = syncInstCode,
+                                externalAccountRef = syncExtAcctRef.orEmpty(),
+                                aliasKeys = syncEffectiveAliases,
+                                eventId = survivingEventId,
+                            )
+                        }
                         if (op.entityId.isNotBlank()) {
                             duplicateEventIdToCanonical[op.entityId] = survivingEventId
                         }
@@ -2111,6 +2246,15 @@ class LedgerRepository(
                     put("materialized_status", "active")
                 }
                 db.insertOrThrow("ledger_events", null, evtCv)
+                if (syncInstCode != null && syncEffectiveAliases.isNotEmpty()) {
+                    persistBrokerAliasesInTx(
+                        db = db,
+                        institutionCode = syncInstCode,
+                        externalAccountRef = syncExtAcctRef.orEmpty(),
+                        aliasKeys = syncEffectiveAliases,
+                        eventId = eventId,
+                    )
+                }
 
                 val transferDir = (
                     op.payload.stringField("transferDirection")
@@ -2216,6 +2360,28 @@ class LedgerRepository(
                 val cv = ContentValues().apply { put("note", updatedNote) }
                 if (db.update("ledger_events", cv, "id = ?", arrayOf(entityId)) > 0) {
                     mutated = true
+                }
+            }
+            // P0 #6: Rebuild `broker_id_aliases` from signed `EDIT_NON_ECONOMIC` alias-update ops!
+            for (op in orderedApplied) {
+                if (!op.opType.equals("EDIT_NON_ECONOMIC", ignoreCase = true)) continue
+                val aliasList = (op.payload["brokerAliases"] as? JsonArray)
+                    ?.mapNotNull { el -> runCatching { el.jsonPrimitive.content.trim() }.getOrNull()?.takeIf { it.isNotEmpty() } }
+                    ?.distinct()
+                    .orEmpty()
+                if (aliasList.isEmpty()) continue
+                val inst = op.payload.stringField("institutionCode")?.trim().orEmpty()
+                val extAcct = op.payload.stringField("externalAccountRef")?.trim().orEmpty()
+                if (inst.isEmpty()) continue
+                val targetId = resolveCanonicalTargetEventIdInTx(
+                    db = db,
+                    rawTargetEventId = op.entityId,
+                    allOps = allOps,
+                    duplicateMap = duplicateEventIdToCanonical,
+                ) ?: op.entityId
+                if (targetId.isNotBlank() && eventIdExistsInTx(db, targetId)) {
+                    val inserted = persistBrokerAliasesInTx(db, inst, extAcct, aliasList, targetId)
+                    if (inserted.isNotEmpty()) mutated = true
                 }
             }
 
@@ -2505,6 +2671,17 @@ class LedgerRepository(
             opType
         }
 
+        val opBrokerAliases = if (
+            input.externalIdAuthoritative &&
+            !input.brokerOrderId.isNullOrBlank() &&
+            !isSyntheticOrNonAuthoritativeBrokerId(input.brokerOrderId) &&
+            input.source != "manual" &&
+            input.brokerChannelKind != "manual_fill"
+        ) {
+            collectAuthoritativeAliasKeys(input, input.brokerOrderId.trim())
+        } else {
+            emptyList()
+        }
         val payloadCanonical = buildCanonicalOpPayload(
             accountId = account.id,
             accountName = account.name,
@@ -2529,6 +2706,7 @@ class LedgerRepository(
             institutionCode = input.institutionCode,
             externalAccountRef = input.externalAccountRef,
             brokerOrderId = input.brokerOrderId,
+            brokerAliases = opBrokerAliases,
         )
         val payloadObj = json.parseToJsonElement(payloadCanonical).jsonObject
 
@@ -3944,6 +4122,7 @@ class LedgerRepository(
         institutionCode: String? = null,
         externalAccountRef: String? = null,
         brokerOrderId: String? = null,
+        brokerAliases: List<String> = emptyList(),
     ): String {
         val fields = linkedMapOf(
             "accountId" to escapeJson(accountId),
@@ -3980,6 +4159,10 @@ class LedgerRepository(
         }
         if (!brokerOrderId.isNullOrBlank()) {
             fields["brokerOrderId"] = escapeJson(brokerOrderId.trim())
+        }
+        val cleanAliases = brokerAliases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+        if (cleanAliases.isNotEmpty()) {
+            fields["brokerAliases"] = cleanAliases.joinToString(prefix = "[", postfix = "]") { escapeJson(it) }
         }
         return fields.entries.sortedBy { it.key }.joinToString(prefix = "{", postfix = "}") { (k, v) ->
             "\"$k\":$v"

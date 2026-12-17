@@ -19,6 +19,7 @@ import {
   toSafeNumber
 } from '../../../shared/engine/money'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
+import { buildBrokerEconomicCompatibilityKey } from '../../../shared/engine/brokerSyncReconciler'
 import { buildInstrumentCanonicalKey, normalizeInstrumentSymbol } from '../../../shared/engine/checkin'
 import { sortOperationsDeterministically } from '../../../shared/engine/ordering'
 import {
@@ -30,6 +31,7 @@ import {
   type AccountType,
   type AssetClass,
   type CurrencyCode,
+  type LedgerEventType,
   type Market,
   type PriceUnit
 } from '../../../shared/types/domain'
@@ -146,6 +148,14 @@ export interface EvaluatedLedgerState {
   effectiveOpIds: Set<string>
   supersededOpIds: Set<string>
   duplicateEventIdToCanonical: Map<string, string>
+  brokerAliasesByEntity: Map<
+    string,
+    {
+      institutionCode: string
+      externalAccountRef: string
+      aliases: string[]
+    }
+  >
   quarantinedOpIds: Set<string>
   quarantinedBuckets: Set<string>
   conflicts: SyncConflictRecord[]
@@ -257,19 +267,41 @@ function getBrokerOrderKey(op: ImmutableLedgerOperation): string | null {
   return `${inst}|${extAcc}|${brokerOrderId.trim()}`
 }
 
+function extractNormalizedBrokerAliasesFromPayload(payload: Record<string, unknown>): string[] {
+  const raw = payload.brokerAliases
+  if (!Array.isArray(raw)) return []
+  const out = new Set<string>()
+  for (const item of raw) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim()
+      if (trimmed.length > 0) out.add(trimmed)
+    }
+  }
+  return Array.from(out).sort()
+}
+
 function canonicalEconomicFingerprint(op: ImmutableLedgerOperation): string {
   const p = op.payload
+  const cur = parseOptionalCurrency(p)
+  const qtyBig = parseQtyScaled(p)
+  const rawGrossBig =
+    p.grossAmount !== undefined && p.grossAmount !== null
+      ? parseMinor(p, 'grossAmount', cur)
+      : parseMinor(p, 'amount', cur)
+  const feeBig = parseMinor(p, 'fee', cur)
+  const taxBig = parseMinor(p, 'tax', cur)
+  const unitPriceBig = parseUnitPriceScaled(p)
   return canonicalJsonStringify({
     opType: op.opType,
     accountId: getPayloadAccountId(op),
     instrumentId: getPayloadInstrumentId(op),
     businessDate: op.businessDate,
-    quantity: p.quantity ?? null,
-    unitPrice: p.unitPrice ?? null,
-    grossAmount: p.grossAmount ?? null,
-    fee: p.fee ?? '0',
-    tax: p.tax ?? '0',
-    currency: parseOptionalCurrency(p)
+    quantity: (qtyBig < 0n ? -qtyBig : qtyBig).toString(),
+    unitPrice: unitPriceBig.toString(),
+    grossAmount: (rawGrossBig < 0n ? -rawGrossBig : rawGrossBig).toString(),
+    fee: (feeBig < 0n ? -feeBig : feeBig).toString(),
+    tax: (taxBig < 0n ? -taxBig : taxBig).toString(),
+    currency: cur
   })
 }
 
@@ -755,23 +787,148 @@ export function evaluateOperationLogState(
     if (!removed) watchlistItems.add(itemKey)
   }
 
-  // --- Step D: Broker Order Deduplication & Mismatch (Rules #3 & #4) ---
+  // --- Step D: Broker Order & Namespaced Alias Deduplication & Mismatch (Rules #3 & #4) ---
   const duplicateEventIdToCanonical = new Map<string, string>()
-  const opsByBrokerKey = new Map<string, ImmutableLedgerOperation[]>()
+  const brokerAliasesByEntity = new Map<
+    string,
+    { institutionCode: string; externalAccountRef: string; aliases: string[] }
+  >()
+
+  // Pre-collect namespaced brokerAliases discovered via EDIT_NON_ECONOMIC ops per entityId
+  const extraAliasesByEntity = new Map<
+    string,
+    { institutionCode: string; externalAccountRef: string; aliases: Set<string> }
+  >()
   for (const op of orderedOps) {
-    if (!ECONOMIC_OP_TYPES.has(op.opType)) continue
-    const bk = getBrokerOrderKey(op)
-    if (!bk) continue
-    const list = opsByBrokerKey.get(bk) ?? []
-    list.push(op)
-    opsByBrokerKey.set(bk, list)
+    if (op.opType !== 'EDIT_NON_ECONOMIC') continue
+    const aliases = extractNormalizedBrokerAliasesFromPayload(op.payload)
+    if (aliases.length === 0) continue
+    const targetId = String(op.payload.targetEntityId ?? op.entityId)
+    const inst = typeof op.payload.institutionCode === 'string' ? op.payload.institutionCode.trim() : ''
+    const extAcc =
+      typeof op.payload.externalAccountRef === 'string' ? op.payload.externalAccountRef.trim() : ''
+    let entry = extraAliasesByEntity.get(targetId)
+    if (!entry) {
+      entry = { institutionCode: inst, externalAccountRef: extAcc, aliases: new Set<string>() }
+      extraAliasesByEntity.set(targetId, entry)
+    } else {
+      if (!entry.institutionCode && inst) entry.institutionCode = inst
+      if (!entry.externalAccountRef && extAcc) entry.externalAccountRef = extAcc
+    }
+    for (const a of aliases) entry.aliases.add(a)
   }
 
-  for (const [brokerKey, group] of opsByBrokerKey.entries()) {
-    if (group.length < 2) continue
+  // Build union-find connected components across economic ops sharing any namespaced broker alias
+  // (or legacy `brokerOrderKey` when explicit `brokerAliases` are absent)
+  const brokerEconOps: ImmutableLedgerOperation[] = []
+  const opBrokerKeys = new Map<string, string[]>()
+  const opRawAliases = new Map<
+    string,
+    { institutionCode: string; externalAccountRef: string; aliases: Set<string> }
+  >()
+
+  for (const op of orderedOps) {
+    if (!ECONOMIC_OP_TYPES.has(op.opType)) continue
+    const inst = typeof op.payload.institutionCode === 'string' ? op.payload.institutionCode.trim() : ''
+    const extAcc =
+      typeof op.payload.externalAccountRef === 'string' ? op.payload.externalAccountRef.trim() : ''
+    const directAliases = extractNormalizedBrokerAliasesFromPayload(op.payload)
+    const extra = extraAliasesByEntity.get(op.entityId)
+    const mergedAliases = new Set<string>(directAliases)
+    if (extra) {
+      for (const a of extra.aliases) mergedAliases.add(a)
+    }
+    const effectiveInst = inst || extra?.institutionCode || ''
+    const effectiveExtAcc = extAcc || extra?.externalAccountRef || ''
+
+    const keys = new Set<string>()
+    if (mergedAliases.size > 0) {
+      for (const alias of mergedAliases) {
+        keys.add(`${effectiveInst}|${effectiveExtAcc}|${alias}`)
+      }
+      opRawAliases.set(op.operationId, {
+        institutionCode: effectiveInst,
+        externalAccountRef: effectiveExtAcc,
+        aliases: mergedAliases
+      })
+    } else {
+      const legacyKey = getBrokerOrderKey(op)
+      if (legacyKey) keys.add(legacyKey)
+    }
+
+    if (keys.size > 0) {
+      brokerEconOps.push(op)
+      opBrokerKeys.set(op.operationId, Array.from(keys))
+    }
+  }
+
+  const ufParent = new Map<string, string>()
+  const ufFind = (id: string): string => {
+    let cur = id
+    while (ufParent.has(cur) && ufParent.get(cur)! !== cur) {
+      cur = ufParent.get(cur)!
+    }
+    return cur
+  }
+  const ufUnion = (a: string, b: string): void => {
+    const ra = ufFind(a)
+    const rb = ufFind(b)
+    if (ra !== rb) {
+      if (ra < rb) ufParent.set(rb, ra)
+      else ufParent.set(ra, rb)
+    }
+  }
+
+  const firstOpByBrokerKey = new Map<string, string>()
+  for (const op of brokerEconOps) {
+    ufParent.set(op.operationId, op.operationId)
+    for (const k of opBrokerKeys.get(op.operationId) ?? []) {
+      const existing = firstOpByBrokerKey.get(k)
+      if (existing) {
+        ufUnion(existing, op.operationId)
+      } else {
+        firstOpByBrokerKey.set(k, op.operationId)
+      }
+    }
+  }
+
+  const components = new Map<string, ImmutableLedgerOperation[]>()
+  for (const op of brokerEconOps) {
+    const root = ufFind(op.operationId)
+    const list = components.get(root) ?? []
+    list.push(op)
+    components.set(root, list)
+  }
+
+  for (const group of components.values()) {
+    const groupAliases = new Set<string>()
+    let groupInst = ''
+    let groupExtAcc = ''
+    for (const op of group) {
+      const meta = opRawAliases.get(op.operationId)
+      if (meta) {
+        if (!groupInst && meta.institutionCode) groupInst = meta.institutionCode
+        if (!groupExtAcc && meta.externalAccountRef) groupExtAcc = meta.externalAccountRef
+        for (const a of meta.aliases) groupAliases.add(a)
+      }
+    }
+
+    if (group.length < 2) {
+      const only = group[0]
+      if (groupAliases.size > 0 && groupInst && groupExtAcc && only.entityId) {
+        brokerAliasesByEntity.set(only.entityId, {
+          institutionCode: groupInst,
+          externalAccountRef: groupExtAcc,
+          aliases: Array.from(groupAliases).sort()
+        })
+      }
+      continue
+    }
+
     const fingerprints = new Set(group.map(canonicalEconomicFingerprint))
+    const primaryKey = (opBrokerKeys.get(group[0].operationId) ?? [''])[0]
     if (fingerprints.size === 1) {
-      // Rule #3: Same broker order ID with identical economic content -> coalesce to single fact
+      // Rule #3: Same broker order/alias with identical economic content -> coalesce to single fact
       const sortedByHash = [...group].sort((a, b) => a.operationHash.localeCompare(b.operationHash))
       const winner = sortedByHash[0]
       for (let i = 1; i < sortedByHash.length; i++) {
@@ -780,14 +937,21 @@ export function evaluateOperationLogState(
           duplicateEventIdToCanonical.set(sortedByHash[i].entityId, winner.entityId)
         }
       }
+      if (groupAliases.size > 0 && groupInst && groupExtAcc && winner.entityId) {
+        brokerAliasesByEntity.set(winner.entityId, {
+          institutionCode: groupInst,
+          externalAccountRef: groupExtAcc,
+          aliases: Array.from(groupAliases).sort()
+        })
+      }
     } else {
-      // Rule #4: Contradictory economic content for same brokerOrderId -> conflict!
+      // Rule #4: Contradictory economic content for same brokerOrderId / alias -> conflict!
       const first = group[0]
       const accId = getPayloadAccountId(first)
       const instId = getPayloadInstrumentId(first)
       const bucketType: ConflictBucketType = instId && accId ? 'position' : 'entity'
       const bucketKey =
-        instId && accId ? `position:${accId}:${instId}` : `entity:broker:${brokerKey}`
+        instId && accId ? `position:${accId}:${instId}` : `entity:broker:${primaryKey}`
       const res = registerConflict({
         conflictKind: 'broker_order_mismatch',
         bucketType,
@@ -800,7 +964,7 @@ export function evaluateOperationLogState(
         baselineOpId: null,
         conflictingOpIds: group.map((o) => o.operationId),
         details: {
-          brokerOrderKey: brokerKey,
+          brokerOrderKey: primaryKey,
           candidates: group.map((o) => ({
             operationId: o.operationId,
             quantity: o.payload.quantity,
@@ -1410,8 +1574,10 @@ export function evaluateOperationLogState(
       delta = -(gross < 0n ? -gross : gross)
     } else if (opType === 'DIVIDEND' || opType === 'INTEREST') {
       delta = (gross < 0n ? -gross : gross) - fee - tax
-    } else if (opType === 'FEE') {
-      delta = -(fee + tax > 0n ? fee + tax : gross < 0n ? -gross : gross)
+    } else if (opType === 'FEE' || opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+      if (linkCash) {
+        delta = -(fee + tax > 0n ? fee + tax : gross < 0n ? -gross : gross)
+      }
     } else if (opType === 'BUY' && linkCash) {
       delta = -((gross < 0n ? -gross : gross) + fee + tax)
     } else if (opType === 'SELL' && linkCash) {
@@ -1465,6 +1631,7 @@ export function evaluateOperationLogState(
     effectiveOpIds,
     supersededOpIds,
     duplicateEventIdToCanonical,
+    brokerAliasesByEntity,
     quarantinedOpIds: new Set([...quarantinedOpIds, ...oversellQuarantinedOpIds]),
     quarantinedBuckets,
     conflicts,
@@ -2811,6 +2978,108 @@ export class MergeEngine implements IMergeEngine {
       )
     }
 
+    const resolveTxFxForMaterialization = (
+      payload: Record<string, unknown>,
+      currency: CurrencyCode,
+      businessDate: string
+    ): { fxResolved: boolean; txFxRateMicros: number | null; storedTxFxRateMicros: number } => {
+      if (currency === baseCurrency) {
+        return { fxResolved: true, txFxRateMicros: FX_SCALE, storedTxFxRateMicros: FX_SCALE }
+      }
+      let txFxRateMicros: number | null = null
+      const rawRateStr =
+        typeof payload.txFxRate === 'string' && payload.txFxRate.trim().length > 0
+          ? payload.txFxRate.trim()
+          : typeof payload.fxRate === 'string' && payload.fxRate.trim().length > 0
+            ? payload.fxRate.trim()
+            : null
+      const rawRateNum =
+        typeof payload.txFxRateMicros === 'number' &&
+        Number.isSafeInteger(payload.txFxRateMicros) &&
+        payload.txFxRateMicros > 0
+          ? payload.txFxRateMicros
+          : typeof payload.fxRateMicros === 'number' &&
+              Number.isSafeInteger(payload.fxRateMicros) &&
+              payload.fxRateMicros > 0
+            ? payload.fxRateMicros
+            : null
+
+      if (rawRateStr !== null) {
+        try {
+          const parsedFx = toSafeNumber(
+            parseDecimalToScaledBigIntStrict(rawRateStr, 6, 'txFxRate'),
+            'sync.txFxRate'
+          )
+          if (parsedFx > 0) txFxRateMicros = parsedFx
+        } catch {
+          txFxRateMicros = null
+        }
+      } else if (rawRateNum !== null) {
+        txFxRateMicros = rawRateNum
+      }
+
+      if (txFxRateMicros === null) {
+        const directPair = `${currency}/${baseCurrency}`
+        const inversePair = `${baseCurrency}/${currency}`
+        // 1) Historical point-in-time FX strictly <= businessDate (anti-lookahead)
+        const histDirect = this.engine.get<{ rate_micros: number }>(
+          'SELECT rate_micros FROM fx_history WHERE pair = ? AND rate_date <= ? ORDER BY rate_date DESC LIMIT 1',
+          directPair,
+          businessDate
+        )
+        if (histDirect && Number.isSafeInteger(histDirect.rate_micros) && histDirect.rate_micros > 0) {
+          txFxRateMicros = histDirect.rate_micros
+        } else {
+          const histInv = this.engine.get<{ rate_micros: number }>(
+            'SELECT rate_micros FROM fx_history WHERE pair = ? AND rate_date <= ? ORDER BY rate_date DESC LIMIT 1',
+            inversePair,
+            businessDate
+          )
+          if (histInv && Number.isSafeInteger(histInv.rate_micros) && histInv.rate_micros > 0) {
+            txFxRateMicros = Math.max(1, Math.round((FX_SCALE * FX_SCALE) / histInv.rate_micros))
+          }
+        }
+        // 2) Live fx_rates cache ONLY when businessDate >= today OR rate quote_at <= businessDate
+        if (txFxRateMicros === null) {
+          const todayIso = nowIso.slice(0, 10)
+          const liveDirect = this.engine.get<{ eff_rate: number; quote_date: string }>(
+            `SELECT COALESCE(manual_override_micros, rate_micros) AS eff_rate, substr(quote_at, 1, 10) AS quote_date
+             FROM fx_rates WHERE pair = ? LIMIT 1`,
+            directPair
+          )
+          if (
+            liveDirect &&
+            Number.isSafeInteger(liveDirect.eff_rate) &&
+            liveDirect.eff_rate > 0 &&
+            (businessDate >= todayIso || liveDirect.quote_date <= businessDate)
+          ) {
+            txFxRateMicros = liveDirect.eff_rate
+          } else {
+            const liveInv = this.engine.get<{ eff_rate: number; quote_date: string }>(
+              `SELECT COALESCE(manual_override_micros, rate_micros) AS eff_rate, substr(quote_at, 1, 10) AS quote_date
+               FROM fx_rates WHERE pair = ? LIMIT 1`,
+              inversePair
+            )
+            if (
+              liveInv &&
+              Number.isSafeInteger(liveInv.eff_rate) &&
+              liveInv.eff_rate > 0 &&
+              (businessDate >= todayIso || liveInv.quote_date <= businessDate)
+            ) {
+              txFxRateMicros = Math.max(1, Math.round((FX_SCALE * FX_SCALE) / liveInv.eff_rate))
+            }
+          }
+        }
+      }
+
+      const fxResolved = txFxRateMicros !== null
+      return {
+        fxResolved,
+        txFxRateMicros,
+        storedTxFxRateMicros: txFxRateMicros ?? FX_SCALE
+      }
+    }
+
     const applyEvaluatedTxStateToMaterializedRow = (
       targetRow: { id: string; event_type: string; event_date: string },
       txState: ProjectedTransactionState
@@ -2854,75 +3123,172 @@ export class MergeEngine implements IMergeEngine {
       const rawTaxBig = parseMinor(p, 'tax', currency)
       const taxMinor = toSafeNumber(rawTaxBig < 0n ? -rawTaxBig : rawTaxBig, 'sync.edit.tax')
 
+      // Reuse exact initial-insertion FX resolution (zero 1:1 fallback on missing FX, honor edited FX!)
+      const { fxResolved, txFxRateMicros, storedTxFxRateMicros } = resolveTxFxForMaterialization(
+        p,
+        currency,
+        nextDate
+      )
+      const linkCash = p.linkCashAccount !== false && p.settleCashAutomatically !== false
+      const isPendingOrder = isPendingOtcConfirmationOp(txState.opType, p)
+
       const posRow = this.engine.get<{
         id: string
-        tx_fx_rate_micros: number
-        quantity_delta_scaled: number
-      }>('SELECT id, tx_fx_rate_micros, quantity_delta_scaled FROM position_entries WHERE event_id = ? LIMIT 1', targetRow.id)
+        account_id: string
+        group_id_snapshot: string
+        include_in_investment_snapshot: number
+      }>(
+        'SELECT id, account_id, group_id_snapshot, include_in_investment_snapshot FROM position_entries WHERE event_id = ? LIMIT 1',
+        targetRow.id
+      )
       if (posRow) {
-        const fxRate = Number.isSafeInteger(posRow.tx_fx_rate_micros) && posRow.tx_fx_rate_micros > 0
-          ? posRow.tx_fx_rate_micros
-          : FX_SCALE
-        const signedQty =
-          txState.opType === 'SELL'
+        const isPendingBuySubscribe =
+          isPendingOrder && (txState.opType === 'BUY' || txState.opType === 'FUND_SUBSCRIBE_PENDING')
+        const signedQty = isPendingBuySubscribe
+          ? 0
+          : txState.opType === 'SELL'
             ? -absQtyScaled
             : txState.opType === 'CALIBRATION' || txState.opType === 'CALIBRATE_SHARES'
               ? toSafeNumber(qtyBig, 'sync.edit.calibQty')
               : absQtyScaled
+        // Reuse exact initial-insertion BUY cost basis rule (`gross + fee + tax`)!
+        const totalOutlayMinor =
+          txState.opType === 'BUY' ||
+          txState.opType === 'OPENING_POSITION' ||
+          txState.opType === 'FUND_SUBSCRIBE_PENDING'
+            ? computedGrossMinor + feeMinor + taxMinor
+            : computedGrossMinor
         const baseAmountMinor =
           currency === baseCurrency
-            ? computedGrossMinor
-            : convertMinorCurrency(computedGrossMinor, currency, baseCurrency, fxRate)
+            ? totalOutlayMinor
+            : fxResolved && txFxRateMicros !== null
+              ? convertMinorCurrency(totalOutlayMinor, currency, baseCurrency, txFxRateMicros)
+              : 0
         this.engine.run(
           `UPDATE position_entries
            SET quantity_delta_scaled = ?, unit_price_scaled = ?, gross_amount_minor = ?,
-               fee_minor = ?, tax_minor = ?, base_amount_minor = ?
+               fee_minor = ?, tax_minor = ?, currency = ?, tx_fx_rate_micros = ?, base_amount_minor = ?,
+               cost_basis_override_minor = CASE
+                 WHEN ? IN ('OPENING_POSITION', 'LEGACY_MATCHED', 'TRANSFER_EXTERNAL') THEN ?
+                 ELSE cost_basis_override_minor
+               END
            WHERE id = ?`,
           signedQty,
           unitPriceScaled,
           computedGrossMinor,
           feeMinor,
           taxMinor,
+          currency,
+          storedTxFxRateMicros,
           baseAmountMinor,
+          txState.opType,
+          totalOutlayMinor,
           posRow.id
         )
       }
 
-      const cashRow = this.engine.get<{
-        id: string
-        tx_fx_rate_micros: number
-      }>('SELECT id, tx_fx_rate_micros FROM cash_entries WHERE event_id = ? LIMIT 1', targetRow.id)
-      if (cashRow) {
-        const fxRate = Number.isSafeInteger(cashRow.tx_fx_rate_micros) && cashRow.tx_fx_rate_micros > 0
-          ? cashRow.tx_fx_rate_micros
-          : FX_SCALE
-        let nextCashDelta = 0
-        if (txState.opType === 'BUY' || txState.opType === 'FUND_SUBSCRIBE_PENDING') {
-          nextCashDelta = -(computedGrossMinor + feeMinor + taxMinor)
-        } else if (txState.opType === 'SELL') {
+      // Derive materialized cash entry from complete effective transaction using exact settlement rules
+      let nextCashDelta = 0
+      let entryRole:
+        | 'trade_settlement'
+        | 'dividend'
+        | 'fee_tax'
+        | 'deposit_withdraw'
+        | 'internal_transfer'
+        | null = null
+      let cashSettlementStatus: 'settled' | 'unsettled' | 'frozen' = 'settled'
+
+      if (txState.opType === 'DEPOSIT') {
+        nextCashDelta = computedGrossMinor
+        entryRole = 'deposit_withdraw'
+      } else if (txState.opType === 'WITHDRAW') {
+        nextCashDelta = -computedGrossMinor
+        entryRole = 'deposit_withdraw'
+      } else if (txState.opType === 'DIVIDEND' || txState.opType === 'INTEREST') {
+        if (linkCash) {
           nextCashDelta = computedGrossMinor - feeMinor - taxMinor
-        } else if (txState.opType === 'DEPOSIT' || txState.opType === 'DIVIDEND' || txState.opType === 'INTEREST') {
-          nextCashDelta = computedGrossMinor - feeMinor - taxMinor
-        } else if (txState.opType === 'WITHDRAW') {
-          nextCashDelta = -(computedGrossMinor + feeMinor + taxMinor)
-        } else if (txState.opType === 'FEE' || txState.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
-          nextCashDelta = -(feeMinor + taxMinor > 0 ? feeMinor + taxMinor : computedGrossMinor)
+          entryRole = 'dividend'
         }
-        if (nextCashDelta !== 0) {
-          const absCash = Math.abs(nextCashDelta)
-          const absBase =
-            currency === baseCurrency
-              ? absCash
-              : convertMinorCurrency(absCash, currency, baseCurrency, fxRate)
-          const signedBase = nextCashDelta < 0 ? -absBase : absBase
+      } else if (txState.opType === 'FEE' || txState.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+        if (linkCash) {
+          nextCashDelta = -(feeMinor + taxMinor > 0 ? feeMinor + taxMinor : computedGrossMinor)
+          entryRole = 'fee_tax'
+        }
+      } else if ((txState.opType === 'BUY' || txState.opType === 'FUND_SUBSCRIBE_PENDING') && linkCash) {
+        nextCashDelta = -(computedGrossMinor + feeMinor + taxMinor)
+        entryRole = 'trade_settlement'
+        if (isPendingOrder) cashSettlementStatus = 'frozen'
+      } else if (txState.opType === 'SELL' && linkCash) {
+        if (!isPendingOrder) {
+          nextCashDelta = computedGrossMinor - feeMinor - taxMinor
+          entryRole = 'trade_settlement'
+        }
+      } else if (txState.opType === 'TRANSFER_INTERNAL') {
+        const rawDir = String(
+          p.transferDirection ??
+            p.direction ??
+            (p.leg === 'outgoing' ? 'out' : p.leg === 'incoming' ? 'in' : '')
+        ).toLowerCase()
+        nextCashDelta =
+          rawDir === 'out' || rawDir === 'outgoing' || rawGrossBig < 0n
+            ? -(computedGrossMinor + feeMinor)
+            : computedGrossMinor
+        entryRole = 'internal_transfer'
+      }
+
+      const cashRow = this.engine.get<{ id: string }>(
+        'SELECT id FROM cash_entries WHERE event_id = ? LIMIT 1',
+        targetRow.id
+      )
+      if (nextCashDelta === 0 || !entryRole) {
+        // Explicitly remove obsolete cash debit/credit when linkCashAccount/settleCashAutomatically=false or 0!
+        if (cashRow) {
+          this.engine.run('DELETE FROM cash_entries WHERE event_id = ?', targetRow.id)
+        }
+      } else {
+        const cashBaseMinor =
+          currency === baseCurrency
+            ? nextCashDelta
+            : fxResolved && txFxRateMicros !== null
+              ? convertMinorCurrency(nextCashDelta, currency, baseCurrency, txFxRateMicros)
+              : 0
+        if (cashRow) {
           this.engine.run(
             `UPDATE cash_entries
-             SET amount_delta_minor = ?, base_amount_minor = ?
+             SET currency = ?, amount_delta_minor = ?, tx_fx_rate_micros = ?, base_amount_minor = ?,
+                 settlement_status = ?, entry_role = ?
              WHERE id = ?`,
+            currency,
             nextCashDelta,
-            signedBase,
+            storedTxFxRateMicros,
+            cashBaseMinor,
+            cashSettlementStatus,
+            entryRole,
             cashRow.id
           )
+        } else {
+          const accIdForCash = txState.accountId ?? posRow?.account_id ?? null
+          if (accIdForCash) {
+            const accForCash = ensureAccount(accIdForCash, { defaultCurrency: currency }, false)
+            this.engine.run(
+              `INSERT OR IGNORE INTO cash_entries (
+                id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
+                currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
+                settlement_status, entry_role
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+              `cash-sync-edit-${targetRow.id.slice(0, 16)}`,
+              targetRow.id,
+              accForCash.id,
+              accForCash.groupId,
+              accForCash.includeInInvestment ? 1 : 0,
+              currency,
+              nextCashDelta,
+              storedTxFxRateMicros,
+              cashBaseMinor,
+              cashSettlementStatus,
+              entryRole
+            )
+          }
         }
       }
     }
@@ -3165,82 +3531,11 @@ export class MergeEngine implements IMergeEngine {
       )
 
       // Round 6 R6-20: Resolve transaction FX without silently fabricating 1:1 base-currency valuation!
-      let txFxRateMicros: number | null = currency === baseCurrency ? FX_SCALE : null
-      if (txFxRateMicros === null && typeof p.txFxRate === 'string' && p.txFxRate.trim().length > 0) {
-        try {
-          const parsedFx = toSafeNumber(
-            parseDecimalToScaledBigIntStrict(p.txFxRate.trim(), 6, 'txFxRate'),
-            'sync.txFxRate'
-          )
-          if (parsedFx > 0) txFxRateMicros = parsedFx
-        } catch {
-          txFxRateMicros = null
-        }
-      } else if (
-        txFxRateMicros === null &&
-        typeof p.txFxRateMicros === 'number' &&
-        Number.isSafeInteger(p.txFxRateMicros) &&
-        p.txFxRateMicros > 0
-      ) {
-        txFxRateMicros = p.txFxRateMicros
-      }
-
-      if (txFxRateMicros === null && currency !== baseCurrency) {
-        const directPair = `${currency}/${baseCurrency}`
-        const inversePair = `${baseCurrency}/${currency}`
-        // 1) Historical point-in-time FX strictly <= op.businessDate (anti-lookahead)
-        const histDirect = this.engine.get<{ rate_micros: number }>(
-          'SELECT rate_micros FROM fx_history WHERE pair = ? AND rate_date <= ? ORDER BY rate_date DESC LIMIT 1',
-          directPair,
-          op.businessDate
-        )
-        if (histDirect && Number.isSafeInteger(histDirect.rate_micros) && histDirect.rate_micros > 0) {
-          txFxRateMicros = histDirect.rate_micros
-        } else {
-          const histInv = this.engine.get<{ rate_micros: number }>(
-            'SELECT rate_micros FROM fx_history WHERE pair = ? AND rate_date <= ? ORDER BY rate_date DESC LIMIT 1',
-            inversePair,
-            op.businessDate
-          )
-          if (histInv && Number.isSafeInteger(histInv.rate_micros) && histInv.rate_micros > 0) {
-            txFxRateMicros = Math.max(1, Math.round((FX_SCALE * FX_SCALE) / histInv.rate_micros))
-          }
-        }
-        // 2) Live fx_rates cache ONLY when op.businessDate >= today OR rate quote_at <= op.businessDate
-        if (txFxRateMicros === null) {
-          const todayIso = nowIso.slice(0, 10)
-          const liveDirect = this.engine.get<{ eff_rate: number; quote_date: string }>(
-            `SELECT COALESCE(manual_override_micros, rate_micros) AS eff_rate, substr(quote_at, 1, 10) AS quote_date
-             FROM fx_rates WHERE pair = ? LIMIT 1`,
-            directPair
-          )
-          if (
-            liveDirect &&
-            Number.isSafeInteger(liveDirect.eff_rate) &&
-            liveDirect.eff_rate > 0 &&
-            (op.businessDate >= todayIso || liveDirect.quote_date <= op.businessDate)
-          ) {
-            txFxRateMicros = liveDirect.eff_rate
-          } else {
-            const liveInv = this.engine.get<{ eff_rate: number; quote_date: string }>(
-              `SELECT COALESCE(manual_override_micros, rate_micros) AS eff_rate, substr(quote_at, 1, 10) AS quote_date
-               FROM fx_rates WHERE pair = ? LIMIT 1`,
-              inversePair
-            )
-            if (
-              liveInv &&
-              Number.isSafeInteger(liveInv.eff_rate) &&
-              liveInv.eff_rate > 0 &&
-              (op.businessDate >= todayIso || liveInv.quote_date <= op.businessDate)
-            ) {
-              txFxRateMicros = Math.max(1, Math.round((FX_SCALE * FX_SCALE) / liveInv.eff_rate))
-            }
-          }
-        }
-      }
-
-      const fxResolved = currency === baseCurrency || txFxRateMicros !== null
-      const storedTxFxRateMicros = txFxRateMicros ?? FX_SCALE
+      const { fxResolved, txFxRateMicros, storedTxFxRateMicros } = resolveTxFxForMaterialization(
+        p,
+        currency,
+        op.businessDate
+      )
 
       const note =
         typeof p.note === 'string' ? p.note : typeof p.memo === 'string' ? p.memo : null
@@ -3378,7 +3673,7 @@ export class MergeEngine implements IMergeEngine {
           cashDeltaMinor = computedGrossMinor - feeMinor - taxMinor
           entryRole = 'dividend'
         }
-      } else if (op.opType === 'FEE') {
+      } else if (op.opType === 'FEE' || op.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
         if (linkCash) {
           cashDeltaMinor = -(feeMinor + taxMinor > 0 ? feeMinor + taxMinor : computedGrossMinor)
           entryRole = 'fee_tax'
@@ -3474,6 +3769,115 @@ export class MergeEngine implements IMergeEngine {
             targetRow.id
           )
           if (Number(res.changes) > 0) materializedAny = true
+        }
+      }
+    }
+
+    // Pass 4b: Prune local superseded duplicate broker rows so concurrent offline imports on two
+    // paired devices converge to ONE single canonical row in SQLite (10 shares, NOT 20!).
+    for (const [loserEntityId, rawWinnerId] of evaluated.duplicateEventIdToCanonical.entries()) {
+      const canonicalWinnerId = resolveCanonicalEventId(rawWinnerId)
+      if (!loserEntityId || loserEntityId === canonicalWinnerId) continue
+      const loserExists = this.engine.get<{ id: string; event_date: string }>(
+        'SELECT id, event_date FROM ledger_events WHERE id = ? LIMIT 1',
+        loserEntityId
+      )
+      const winnerExists = this.engine.get<{ id: string }>(
+        'SELECT id FROM ledger_events WHERE id = ? LIMIT 1',
+        canonicalWinnerId
+      )
+      if (loserExists && winnerExists) {
+        this.engine.run(
+          'UPDATE ledger_events SET reverses_event_id = ? WHERE reverses_event_id = ?',
+          canonicalWinnerId,
+          loserEntityId
+        )
+        const hasAliasTbl = this.engine.get<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name = 'broker_sync_id_aliases'`
+        )
+        if (hasAliasTbl && Number(hasAliasTbl.cnt) > 0) {
+          this.engine.run(
+            'UPDATE broker_sync_id_aliases SET event_id = ? WHERE event_id = ?',
+            canonicalWinnerId,
+            loserEntityId
+          )
+        }
+        this.engine.run('DELETE FROM cash_entries WHERE event_id = ?', loserEntityId)
+        this.engine.run('DELETE FROM position_entries WHERE event_id = ?', loserEntityId)
+        this.engine.run('DELETE FROM ledger_events WHERE id = ?', loserEntityId)
+        materializedAny = true
+        if (!earliestMaterializedDate || loserExists.event_date < earliestMaterializedDate) {
+          earliestMaterializedDate = loserExists.event_date
+        }
+      }
+    }
+
+    // Pass 4c: Rebuild local `broker_sync_id_aliases` from signed sync operations so receiving
+    // Desktop devices immediately know ALL namespaced aliases (`exec:`, `trade:`, `tx:`, `act:`).
+    if (evaluated.brokerAliasesByEntity.size > 0) {
+      this.engine.run(
+        `CREATE TABLE IF NOT EXISTS broker_sync_id_aliases (
+           institution_code TEXT NOT NULL,
+           external_account_ref TEXT NOT NULL,
+           alias_key TEXT NOT NULL,
+           event_id TEXT NOT NULL,
+           econ_key TEXT NOT NULL,
+           PRIMARY KEY (institution_code, external_account_ref, alias_key)
+         )`
+      )
+      for (const [rawEntityId, aliasMeta] of evaluated.brokerAliasesByEntity.entries()) {
+        const canonicalId = resolveCanonicalEventId(rawEntityId)
+        const txState =
+          evaluated.transactionsByEntity.get(canonicalId) ??
+          evaluated.transactionsByEntity.get(rawEntityId)
+        if (!txState || txState.reversed || txState.quarantined) continue
+        const targetRow = resolveCanonicalLedgerEventRow(canonicalId)
+        if (!targetRow) continue
+        const p = txState.payload
+        const cur = resolveCurrency(p.currency ?? txState.currency)
+        const qtyBig = parseQtyScaled(p)
+        const absQtyScaled = toSafeNumber(qtyBig < 0n ? -qtyBig : qtyBig, 'sync.alias.qty')
+        const rawGrossBig =
+          p.grossAmount !== undefined && p.grossAmount !== null
+            ? parseMinor(p, 'grossAmount', cur)
+            : parseMinor(p, 'amount', cur)
+        const computedGrossMinor =
+          rawGrossBig !== 0n
+            ? toSafeNumber(rawGrossBig < 0n ? -rawGrossBig : rawGrossBig, 'sync.alias.gross')
+            : 0
+        const feeMinor = toSafeNumber(
+          parseMinor(p, 'fee', cur) < 0n ? -parseMinor(p, 'fee', cur) : parseMinor(p, 'fee', cur),
+          'sync.alias.fee'
+        )
+        const taxMinor = toSafeNumber(
+          parseMinor(p, 'tax', cur) < 0n ? -parseMinor(p, 'tax', cur) : parseMinor(p, 'tax', cur),
+          'sync.alias.tax'
+        )
+        const sym =
+          typeof p.symbol === 'string' && p.symbol.trim().length > 0 ? p.symbol.trim().toUpperCase() : null
+        const econKey = buildBrokerEconomicCompatibilityKey({
+          eventType: txState.opType as LedgerEventType,
+          symbol: sym,
+          currency: cur,
+          quantityScaled: absQtyScaled > 0 ? absQtyScaled : null,
+          grossAmountMinor: computedGrossMinor,
+          feeMinor,
+          taxMinor
+        })
+        for (const aliasKey of aliasMeta.aliases) {
+          this.engine.run(
+            `INSERT INTO broker_sync_id_aliases (
+               institution_code, external_account_ref, alias_key, event_id, econ_key
+             ) VALUES (?, ?, ?, ?, ?)
+             ON CONFLICT(institution_code, external_account_ref, alias_key) DO UPDATE SET
+               event_id = excluded.event_id,
+               econ_key = excluded.econ_key`,
+            aliasMeta.institutionCode,
+            aliasMeta.externalAccountRef,
+            aliasKey,
+            targetRow.id,
+            econKey
+          )
         }
       }
     }

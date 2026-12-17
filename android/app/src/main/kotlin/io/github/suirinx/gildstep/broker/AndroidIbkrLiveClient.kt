@@ -473,26 +473,67 @@ class AndroidIbkrLiveClient(
 
     /**
      * Initializes `/iserver/accounts` and serially selects the target trading account via
-     * `POST /iserver/account` per official IBKR Client Portal live-orders / cancel-order protocol (P1 #7).
+     * `POST /iserver/account` per official IBKR Client Portal live-orders / cancel-order protocol (P1 #4 & P1 #7).
+     * Threads immutable [pinnedTransport] and revalidates generation before EVERY HTTP step!
      */
-    private fun ensureIserverTradingAccountSelected(targetAccountId: String?) {
+    private fun ensureIserverTradingAccountSelected(
+        targetAccountId: String?,
+        pinnedTransport: IbkrTransportSnapshot,
+    ) {
         synchronized(iserverAccountLock) {
+            assertTransportSnapshotCurrent(
+                pinnedTransport,
+                "IBKR gateway configuration changed before /iserver/accounts",
+            )
             if (!iserverAccountsInitialized) {
-                val initOk = runCatching {
-                    executeIbkrRequest("/iserver/accounts", method = "GET", isMutation = false)
+                val initOk = try {
+                    executeIbkrRequest(
+                        "/iserver/accounts",
+                        method = "GET",
+                        isMutation = false,
+                        pinnedTransport = pinnedTransport,
+                    )
                     true
-                }.getOrDefault(false)
+                } catch (e: BrokerApiException) {
+                    if (e.errorCode == "SESSION_ENDPOINT_CHANGED") throw e
+                    false
+                } catch (_: Throwable) {
+                    false
+                }
+                assertTransportSnapshotCurrent(
+                    pinnedTransport,
+                    "IBKR gateway configuration changed during /iserver/accounts",
+                )
                 if (initOk) {
                     iserverAccountsInitialized = true
                 }
             }
             val cleanTarget = targetAccountId?.trim()?.takeIf { it.isNotEmpty() }
             if (cleanTarget != null && selectedIserverAccountId != cleanTarget) {
+                assertTransportSnapshotCurrent(
+                    pinnedTransport,
+                    "IBKR gateway configuration changed before POST /iserver/account",
+                )
                 val body = buildJsonObject { put("acctId", cleanTarget) }.toString()
-                val switched = runCatching {
-                    executeIbkrRequest("/iserver/account", method = "POST", jsonBody = body, isMutation = false)
+                val switched = try {
+                    executeIbkrRequest(
+                        "/iserver/account",
+                        method = "POST",
+                        jsonBody = body,
+                        isMutation = false,
+                        pinnedTransport = pinnedTransport,
+                    )
                     true
-                }.getOrDefault(false)
+                } catch (e: BrokerApiException) {
+                    if (e.errorCode == "SESSION_ENDPOINT_CHANGED") throw e
+                    false
+                } catch (_: Throwable) {
+                    false
+                }
+                assertTransportSnapshotCurrent(
+                    pinnedTransport,
+                    "IBKR gateway configuration changed during POST /iserver/account",
+                )
                 if (switched) {
                     selectedIserverAccountId = cleanTarget
                 }
@@ -503,12 +544,25 @@ class AndroidIbkrLiveClient(
     suspend fun fetchLiveOrders(
         targetAccountId: String? = null,
         scopes: IbkrGatewayReadableScopes = IbkrGatewayReadableScopes(),
+    ): List<BrokerWorkingOrderItem> = fetchLiveOrdersWithTransport(targetAccountId, scopes, pinnedTransport = null)
+
+    private suspend fun fetchLiveOrdersWithTransport(
+        targetAccountId: String? = null,
+        scopes: IbkrGatewayReadableScopes = IbkrGatewayReadableScopes(),
+        pinnedTransport: IbkrTransportSnapshot? = null,
     ): List<BrokerWorkingOrderItem> = withContext(Dispatchers.IO) {
         if (!scopes.orders) {
             throw BrokerApiException("DISABLED_BY_USER", "IBKR orders scope is disabled by user")
         }
-        ensureIserverTradingAccountSelected(targetAccountId)
-        val raw = executeIbkrRequest("/iserver/account/orders", method = "GET", isMutation = false)
+        val transport = pinnedTransport ?: captureTransportSnapshot()
+        ensureIserverTradingAccountSelected(targetAccountId, transport)
+        assertTransportSnapshotCurrent(transport, "IBKR gateway configuration changed before /iserver/account/orders")
+        val raw = executeIbkrRequest(
+            "/iserver/account/orders",
+            method = "GET",
+            isMutation = false,
+            pinnedTransport = transport,
+        )
         val root = parseJsonElement(raw, "live_orders")
         val ordersArr = when (root) {
             is JsonObject -> root["orders"]?.jsonArray ?: JsonArray(emptyList())
@@ -781,6 +835,16 @@ class AndroidIbkrLiveClient(
             // If primary `/iserver/contract/{conid}/info` supplies ANY explicit conflicting value (non-US primary listing,
             // non-USD currency, non-STK secType, or mismatched symbol) -> IMMEDIATELY REJECT (secondary `/secdef/info`
             // may ONLY fill genuinely missing/blank fields and MUST NEVER overwrite an explicit primary value!).
+            fun firstNonBlankLong(entry: JsonObject, keys: List<String>): Long? {
+                for (k in keys) {
+                    val v = entry[k]?.jsonPrimitive?.contentOrNull?.trim()
+                    if (!v.isNullOrEmpty()) {
+                        v.toLongOrNull()?.let { return it }
+                    }
+                }
+                return null
+            }
+
             fun findEntryByConid(rawJson: String?): JsonObject? {
                 if (rawJson.isNullOrBlank()) return null
                 val root = runCatching { parseJsonElement(rawJson, "contract_info") }.getOrNull() ?: return null
@@ -790,35 +854,31 @@ class AndroidIbkrLiveClient(
                     else -> emptyList()
                 }
                 return list.firstOrNull { entry ->
-                    val entryConid = entry["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                        ?: entry["con_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
-                    entryConid == cand.conid
+                    firstNonBlankLong(entry, listOf("conid", "con_id", "conId")) == cand.conid
                 }
             }
 
-            // P1 #5: Always scan ALL alias keys using `firstNonBlankField` so leading blank fields
-            // (e.g. `{"assetClass": "", "secType": "OPT"}`) NEVER hide explicit conflicting metadata!
-            fun firstNonBlankField(entry: JsonObject?, keys: List<String>): String? {
-                if (entry == null) return null
-                for (k in keys) {
-                    val v = entry[k]?.jsonPrimitive?.contentOrNull?.trim()
-                    if (!v.isNullOrEmpty()) return v
-                }
-                return null
+            // P1 #5: Inspect ALL supplied non-blank identity aliases on EVERY record!
+            // If ANY two supplied aliases conflict (e.g. `instrument_type: "STK"` AND `secType: "OPT"`),
+            // immediately reject the candidate!
+            fun allNonBlankUpper(entry: JsonObject?, keys: List<String>): List<String> {
+                if (entry == null) return emptyList()
+                return keys.mapNotNull { k ->
+                    entry[k]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)?.takeIf { it.isNotEmpty() }
+                }.distinct()
             }
 
-            fun extractSym(entry: JsonObject?): String? =
-                firstNonBlankField(entry, listOf("symbol", "local_symbol", "ticker"))?.uppercase(Locale.US)
+            fun allNonBlankRaw(entry: JsonObject?, keys: List<String>): List<String> {
+                if (entry == null) return emptyList()
+                return keys.mapNotNull { k ->
+                    entry[k]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                }.distinct()
+            }
 
-            fun extractSecType(entry: JsonObject?): String? =
-                firstNonBlankField(entry, listOf("assetClass", "secType", "asset_class", "sec_type", "instrument_type", "instrumentType"))
-                    ?.uppercase(Locale.US)
-
-            fun extractCur(entry: JsonObject?): String? =
-                firstNonBlankField(entry, listOf("currency"))?.uppercase(Locale.US)
-
-            fun extractExplicitPrimaryListing(entry: JsonObject?): String? =
-                firstNonBlankField(entry, listOf("listingExchange", "listing_exchange", "primaryExchange", "primary_exchange"))
+            val symKeys = listOf("symbol", "local_symbol", "ticker")
+            val secTypeKeys = listOf("assetClass", "secType", "asset_class", "sec_type", "instrument_type", "instrumentType")
+            val curKeys = listOf("currency")
+            val exchKeys = listOf("listingExchange", "listing_exchange", "primaryExchange", "primary_exchange")
 
             val primaryInfoRaw = runCatching {
                 executeIbkrRequest(
@@ -833,19 +893,23 @@ class AndroidIbkrLiveClient(
             }
             val primaryEntry = findEntryByConid(primaryInfoRaw)
 
-            // Reject immediately on ANY explicit conflicting field in primary detail response!
-            var resolvedSym = extractSym(primaryEntry)
-            var resolvedSecType = extractSecType(primaryEntry)
-            var resolvedCur = extractCur(primaryEntry)
-            var resolvedPrimaryExchRaw = extractExplicitPrimaryListing(primaryEntry)
+            // Reject immediately on ANY conflicting or non-US/non-STK/non-USD alias in primary detail response!
+            val pSyms = allNonBlankUpper(primaryEntry, symKeys)
+            val pSecs = allNonBlankUpper(primaryEntry, secTypeKeys)
+            val pCurs = allNonBlankUpper(primaryEntry, curKeys)
+            val pExchs = allNonBlankRaw(primaryEntry, exchKeys)
 
-            if (resolvedSym != null && resolvedSym != clean) continue
-            if (resolvedSecType != null && resolvedSecType != "STK") continue
-            if (resolvedCur != null && resolvedCur != "USD") continue
-            if (resolvedPrimaryExchRaw != null && normalizeExactSingleUsPrimaryExchange(resolvedPrimaryExchRaw) == null) {
-                // Explicit non-US primary listing (e.g. LSE) or routing list -> IMMEDIATELY REJECT!
-                continue
-            }
+            if (pSyms.any { it != clean }) continue
+            if (pSecs.any { it != "STK" }) continue
+            if (pCurs.any { it != "USD" }) continue
+            if (pExchs.any { normalizeExactSingleUsPrimaryExchange(it) == null }) continue
+            val pNormExchs = pExchs.mapNotNull { normalizeExactSingleUsPrimaryExchange(it) }.distinct()
+            if (pNormExchs.size > 1) continue
+
+            var resolvedSym = pSyms.firstOrNull()
+            var resolvedSecType = pSecs.firstOrNull()
+            var resolvedCur = pCurs.firstOrNull()
+            var resolvedPrimaryExchRaw = pNormExchs.firstOrNull()
 
             // Secondary `/iserver/secdef/info` may ONLY fill genuinely missing/blank fields!
             if (resolvedSym == null || resolvedSecType == null || resolvedCur == null || resolvedPrimaryExchRaw == null) {
@@ -862,11 +926,21 @@ class AndroidIbkrLiveClient(
                 }
                 val secdefEntry = findEntryByConid(secdefInfoRaw)
                 if (secdefEntry != null) {
-                    val sSym = extractSym(secdefEntry)
-                    val sSec = extractSecType(secdefEntry)
-                    val sCur = extractCur(secdefEntry)
-                    val sExch = extractExplicitPrimaryListing(secdefEntry)
-                    // Reject on any cross-endpoint conflict!
+                    val sSyms = allNonBlankUpper(secdefEntry, symKeys)
+                    val sSecs = allNonBlankUpper(secdefEntry, secTypeKeys)
+                    val sCurs = allNonBlankUpper(secdefEntry, curKeys)
+                    val sExchs = allNonBlankRaw(secdefEntry, exchKeys)
+                    // Reject immediately if ANY alias on secdef conflicts with itself, with US STK USD, or with primary!
+                    if (sSyms.any { it != clean }) continue
+                    if (sSecs.any { it != "STK" }) continue
+                    if (sCurs.any { it != "USD" }) continue
+                    if (sExchs.any { normalizeExactSingleUsPrimaryExchange(it) == null }) continue
+                    val sNormExchs = sExchs.mapNotNull { normalizeExactSingleUsPrimaryExchange(it) }.distinct()
+                    if (sNormExchs.size > 1) continue
+                    val sSym = sSyms.firstOrNull()
+                    val sSec = sSecs.firstOrNull()
+                    val sCur = sCurs.firstOrNull()
+                    val sExch = sNormExchs.firstOrNull()
                     if (resolvedSym != null && sSym != null && resolvedSym != sSym) continue
                     if (resolvedSecType != null && sSec != null && resolvedSecType != sSec) continue
                     if (resolvedCur != null && sCur != null && resolvedCur != sCur) continue
@@ -1194,9 +1268,9 @@ class AndroidIbkrLiveClient(
                     )
                 }
                 val liveOrders = try {
-                    fetchLiveOrders(targetAccountId = safeAcct, scopes = effectiveScopes)
+                    fetchLiveOrdersWithTransport(targetAccountId = safeAcct, scopes = effectiveScopes, pinnedTransport = transport)
                 } catch (e: BrokerApiException) {
-                    if (e.errorCode == "DISABLED_BY_USER") throw e
+                    if (e.errorCode == "DISABLED_BY_USER" || e.errorCode == "SESSION_ENDPOINT_CHANGED") throw e
                     throw BrokerApiException(
                         errorCode = "ORDER_VERIFY_FAILED",
                         message = "Failed to verify live order ownership before cancelling #$safeOrderId: ${e.message}",

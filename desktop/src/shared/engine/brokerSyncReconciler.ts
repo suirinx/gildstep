@@ -25,6 +25,8 @@ export const BROKER_RECONCILIATION_QTY_TOLERANCE_SCALED = 100
 const QTY_TOLERANCE_BIGINT = BigInt(BROKER_RECONCILIATION_QTY_TOLERANCE_SCALED)
 
 export const DUPLICATE_TX_SKIP_REASON = 'Already imported in ledger'
+export const CONFLICT_TX_SKIP_REASON =
+  'RECONCILE_REQUIRED: Authoritative broker ID matches an existing transaction with conflicting economics'
 
 export interface ReconcileBrokerLocalPosition {
   symbol: string
@@ -200,14 +202,20 @@ export function reconcileBrokerSnapshotPure(
   //      are NOT silently discarded).
   //    - Performs transitive alias expansion across matched rows within the same batch.
   //    - Non-authoritative synthetic transactions fall back to economic fingerprint deduplication.
-  const seenAuthoritativeEntries = new Map<string, { econKey: string | null; primaryRawId: string }>()
+  const seenAuthoritativeEntries = new Map<
+    string,
+    { econKey: string | null; primaryRawId: string; fromPersisted: boolean }
+  >()
+  const persistedAliasKeys = new Set<string>()
   const primaryIdsWithNamespacedAliases = new Set<string>()
   if (existingAuthoritativeAliasMap) {
     for (const [aliasKey, target] of existingAuthoritativeAliasMap.entries()) {
       seenAuthoritativeEntries.set(aliasKey, {
         econKey: target.econKey,
-        primaryRawId: target.primaryExternalTxId
+        primaryRawId: target.primaryExternalTxId,
+        fromPersisted: true
       })
+      persistedAliasKeys.add(aliasKey)
       if (!aliasKey.startsWith('raw:') && target.primaryExternalTxId) {
         primaryIdsWithNamespacedAliases.add(target.primaryExternalTxId)
       }
@@ -218,7 +226,12 @@ export function reconcileBrokerSnapshotPure(
     if (!trimmed || isSyntheticBrokerExternalId(trimmed)) continue
     if (primaryIdsWithNamespacedAliases.has(trimmed)) continue
     if (!seenAuthoritativeEntries.has(`raw:${trimmed}`)) {
-      seenAuthoritativeEntries.set(`raw:${trimmed}`, { econKey: null, primaryRawId: trimmed })
+      seenAuthoritativeEntries.set(`raw:${trimmed}`, {
+        econKey: null,
+        primaryRawId: trimmed,
+        fromPersisted: true
+      })
+      persistedAliasKeys.add(`raw:${trimmed}`)
     }
   }
   const seenUnlinkedFingerprints = new Set<string>(
@@ -226,8 +239,11 @@ export function reconcileBrokerSnapshotPure(
   )
   const seenAllFingerprints = new Set<string>(existingFingerprints)
   const transactions: BrokerReconciliationTxItem[] = []
+  const extraWarnings: string[] = []
   let newTransactionsCount = 0
   let duplicateTransactionsCount = 0
+  let newAliasCount = 0
+  let conflictTransactionsCount = 0
 
   for (let index = 0; index < snapshot.transactions.length; index++) {
     const tx = snapshot.transactions[index]
@@ -251,26 +267,58 @@ export function reconcileBrokerSnapshotPure(
     const econKey = buildBrokerEconomicCompatibilityKey(tx)
     const primaryRawId = tx.externalId.trim()
 
-    let matchedAuthEntry: { econKey: string | null; primaryRawId: string } | null = null
+    let matchedAuthEntry: { econKey: string | null; primaryRawId: string; fromPersisted: boolean } | null =
+      null
+    let conflictingAuthEntry: {
+      econKey: string | null
+      primaryRawId: string
+      fromPersisted: boolean
+    } | null = null
     if (isAuthId) {
-      // 1. Check namespaced authoritative keys (`exec:`, `trade:`, `tx:`, `act:`) FIRST requiring
-      //    compatible economic content — prevents `tx:900` from colliding with `trade:900`!
+      // 1. Check namespaced authoritative keys (`exec:`, `trade:`, `tx:`, `act:`) FIRST.
+      //    Distinguish compatible duplicate vs existing authoritative ID with contradictory economics!
       for (const nsKey of namespacedKeys) {
         const hit = seenAuthoritativeEntries.get(nsKey)
         if (!hit) continue
         if (hit.econKey === null || hit.econKey === econKey) {
           matchedAuthEntry = hit
           break
+        } else if (!conflictingAuthEntry) {
+          conflictingAuthEntry = hit
         }
       }
       // 2. Legacy fallback ONLY for pre-existing un-namespaced `raw:` entries (never populated when
       //    explicit namespaced keys are present on stored/seen rows).
-      if (!matchedAuthEntry) {
+      if (!matchedAuthEntry && !conflictingAuthEntry) {
         const directRaw = seenAuthoritativeEntries.get(`raw:${primaryRawId}`)
-        if (directRaw && (directRaw.econKey === null || directRaw.econKey === econKey)) {
-          matchedAuthEntry = directRaw
+        if (directRaw) {
+          if (directRaw.econKey === null || directRaw.econKey === econKey) {
+            matchedAuthEntry = directRaw
+          } else {
+            conflictingAuthEntry = directRaw
+          }
         }
       }
+    }
+
+    // [P0 #4] Authoritative ID exists with contradictory economics (e.g. missing optional commission/tax):
+    // NEVER classify as new (which would double-book!) — quarantine as conflict / reconcile_required!
+    if (isAuthId && !matchedAuthEntry && conflictingAuthEntry) {
+      conflictTransactionsCount += 1
+      duplicateTransactionsCount += 1
+      extraWarnings.push(
+        `RECONCILE_REQUIRED: Transaction ${primaryRawId} (${tx.symbol ?? tx.eventType} ${tx.eventDate}) shares an authoritative broker ID with an existing ledger entry but has conflicting economic amounts; quarantined from automatic commit`
+      )
+      transactions.push({
+        index,
+        tx,
+        duplicate: true,
+        selectedByDefault: false,
+        skipReason: CONFLICT_TX_SKIP_REASON,
+        status: 'conflict',
+        reconcileRequired: true
+      })
+      continue
     }
 
     const isDuplicate = isAuthId
@@ -287,11 +335,16 @@ export function reconcileBrokerSnapshotPure(
       if (isAuthId && matchedAuthEntry) {
         const expandedEntry = {
           econKey: matchedAuthEntry.econKey ?? econKey,
-          primaryRawId: matchedAuthEntry.primaryRawId
+          primaryRawId: matchedAuthEntry.primaryRawId,
+          fromPersisted: matchedAuthEntry.fromPersisted
         }
         for (const nsKey of namespacedKeys) {
           if (!seenAuthoritativeEntries.has(nsKey)) {
             seenAuthoritativeEntries.set(nsKey, expandedEntry)
+          }
+          if (expandedEntry.fromPersisted && !persistedAliasKeys.has(nsKey)) {
+            persistedAliasKeys.add(nsKey)
+            newAliasCount += 1
           }
         }
       }
@@ -300,12 +353,14 @@ export function reconcileBrokerSnapshotPure(
         tx,
         duplicate: true,
         selectedByDefault: false,
-        skipReason: DUPLICATE_TX_SKIP_REASON
+        skipReason: DUPLICATE_TX_SKIP_REASON,
+        status: 'duplicate',
+        reconcileRequired: false
       })
     } else {
       newTransactionsCount += 1
       if (isAuthId) {
-        const entry = { econKey, primaryRawId }
+        const entry = { econKey, primaryRawId, fromPersisted: false }
         for (const nsKey of namespacedKeys) {
           seenAuthoritativeEntries.set(nsKey, entry)
         }
@@ -320,7 +375,9 @@ export function reconcileBrokerSnapshotPure(
         tx,
         duplicate: false,
         selectedByDefault: true,
-        skipReason: null
+        skipReason: null,
+        status: 'new',
+        reconcileRequired: false
       })
     }
   }
@@ -460,9 +517,11 @@ export function reconcileBrokerSnapshotPure(
     totalTransactionsParsed: snapshot.transactions.length,
     newTransactionsCount,
     duplicateTransactionsCount,
+    newAliasCount,
+    conflictTransactionsCount,
     transactions,
     positionDiffs,
     cashDiffs,
-    warnings: [...snapshot.warnings]
+    warnings: [...snapshot.warnings, ...extraWarnings]
   }
 }

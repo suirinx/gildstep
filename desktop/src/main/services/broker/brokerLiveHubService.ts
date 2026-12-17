@@ -2455,6 +2455,7 @@ export class BrokerLiveHubService {
             this.connectionSessionVersion !== ibkrStartSession ||
             this.getNormalizedEndpoint('ibkr') !== ibkrStartEndpoint ||
             this.ibkrClient.getTransportSnapshot() !== ibkrStartEndpoint
+          let ibkrAccountDiscoverySucceeded = false
           try {
             const ibkrScopes = this.getBrokerReadableScopes().ibkrGateway
             if (!ibkrScopes.accountsAndBalances && !ibkrScopes.positions && !ibkrScopes.orders) {
@@ -2464,9 +2465,15 @@ export class BrokerLiveHubService {
             if (isIbkrStale()) return
             const acctIds = await this.ibkrClient.listAccounts()
             if (isIbkrStale()) return
+            const verifiedIbkrIds = acctIds.map((id) => id.trim()).filter(Boolean)
+            // Publish authoritative verified tradable accounts IMMEDIATELY after account discovery,
+            // strictly independent of optional positions/orders fetches and NEVER promoting a saved
+            // defaultAccountId into verified membership when `/accounts` returns empty!
+            this.verifiedTradableAccountsByProvider.set('ibkr', new Set(verifiedIbkrIds))
+            ibkrAccountDiscoverySucceeded = true
             const resolvedIds =
-              acctIds.length > 0
-                ? acctIds
+              verifiedIbkrIds.length > 0
+                ? verifiedIbkrIds
                 : configSnap.ibkrGateway.defaultAccountId
                   ? [configSnap.ibkrGateway.defaultAccountId]
                   : []
@@ -2483,7 +2490,7 @@ export class BrokerLiveHubService {
               if (summary) {
                 localAccounts.push({
                   ...summary,
-                  tradable: true,
+                  tradable: verifiedIbkrIds.includes(acctId),
                   reasonCode: null
                 })
               }
@@ -2505,22 +2512,25 @@ export class BrokerLiveHubService {
             } else {
               warnings.push('IBKR orders scope disabled_by_user')
             }
-            // Final atomic session/endpoint check BEFORE publishing ANY cache or snapshot state!
+            // Final atomic session/endpoint check BEFORE publishing snapshot state!
             if (isIbkrStale()) return
-            this.verifiedTradableAccountsByProvider.set('ibkr', new Set(resolvedIds))
             accounts.push(...localAccounts)
             positions.push(...localPositions)
             optionPositions.push(...localOptionPositions)
             workingOrders.push(...localOrders)
             if (statusEntry) {
               statusEntry.connected = true
-              statusEntry.liveTradingCapable = true
-              statusEntry.accountCount = resolvedIds.length
+              statusEntry.liveTradingCapable = verifiedIbkrIds.length > 0
+              statusEntry.accountCount = verifiedIbkrIds.length
               statusEntry.lastSyncedAt = nowIso
               statusEntry.lastError = null
             }
           } catch (err) {
             if (isIbkrStale()) return
+            // If authoritative account discovery itself failed, invalidate any previously cached verified accounts!
+            if (!ibkrAccountDiscoverySucceeded) {
+              this.verifiedTradableAccountsByProvider.delete('ibkr')
+            }
             const msg = err instanceof Error ? err.message : String(err)
             warnings.push(`IBKR Client Portal Gateway: ${msg}`)
             if (statusEntry) {
@@ -2543,6 +2553,7 @@ export class BrokerLiveHubService {
             this.connectionSessionVersion !== schwabStartSession ||
             this.getNormalizedEndpoint('schwab') !== schwabStartEndpoint ||
             this.computeSchwabSessionFingerprint() !== schwabStartFp
+          let schwabAccountDiscoverySucceeded = false
           try {
             const schwabScopes = this.getBrokerReadableScopes().schwab
             if (!schwabScopes.accountsAndBalances && !schwabScopes.positions && !schwabScopes.orders) {
@@ -2555,6 +2566,13 @@ export class BrokerLiveHubService {
                 includePositions: schwabScopes.positions
               })
               if (isSchwabStale()) return
+              // Publish verified Schwab hashes IMMEDIATELY after authoritative account discovery,
+              // independent of optional orders fetch!
+              this.verifiedTradableAccountsByProvider.set(
+                'schwab',
+                new Set(res.resolvedAccountHashes)
+              )
+              schwabAccountDiscoverySucceeded = true
               const localOrders: BrokerLiveWorkingOrder[] = []
               if (schwabScopes.orders) {
                 // Fetch working orders strictly per verified account hash across ALL Schwab accounts (NEVER global fallback)
@@ -2579,12 +2597,8 @@ export class BrokerLiveHubService {
               } else {
                 warnings.push('Schwab orders scope disabled_by_user')
               }
-              // Final atomic session/fingerprint check BEFORE publishing verified Schwab hashes or snapshot data!
+              // Final atomic session/fingerprint check BEFORE publishing snapshot data!
               if (isSchwabStale()) return
-              this.verifiedTradableAccountsByProvider.set(
-                'schwab',
-                new Set(res.resolvedAccountHashes)
-              )
               if (schwabScopes.accountsAndBalances) {
                 accounts.push(...res.accounts)
               }
@@ -2603,6 +2617,9 @@ export class BrokerLiveHubService {
             }
           } catch (err) {
             if (isSchwabStale()) return
+            if (!schwabAccountDiscoverySucceeded) {
+              this.verifiedTradableAccountsByProvider.delete('schwab')
+            }
             const msg = err instanceof Error ? err.message : String(err)
             warnings.push(`Charles Schwab API: ${msg}`)
             if (statusEntry) {

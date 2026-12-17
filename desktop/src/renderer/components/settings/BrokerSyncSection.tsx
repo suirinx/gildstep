@@ -41,6 +41,65 @@ import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { DEFAULT_MASKED_PLACEHOLDER, MaskedValue } from '../common/MaskedValue'
 
+type BrokerPreviewWithAliasMeta = {
+  newAliasCount?: number
+  conflictTransactionsCount?: number
+}
+
+type BrokerTxItemWithConflictMeta = {
+  duplicate: boolean
+  selectedByDefault: boolean
+  skipReason: string | null
+  conflict?: boolean
+  status?: string
+}
+
+export function isBrokerPreviewTxConflict(item: BrokerTxItemWithConflictMeta): boolean {
+  if (item.conflict === true) return true
+  const status = typeof item.status === 'string' ? item.status.toLowerCase() : ''
+  return status === 'conflict' || status === 'reconcile_required'
+}
+
+export function getBrokerPreviewNewAliasCount(
+  preview: BrokerPreviewWithAliasMeta | null | undefined
+): number {
+  const raw = Number(preview?.newAliasCount ?? 0)
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 0
+}
+
+export function canCommitBrokerSyncPreview(params: {
+  hasPreview: boolean
+  committing: boolean
+  selectedTxCount: number
+  applyCashCalibration: boolean
+  hasCashMismatch: boolean
+  newAliasCount: number
+}): boolean {
+  return (
+    params.hasPreview &&
+    !params.committing &&
+    (params.selectedTxCount > 0 ||
+      (params.applyCashCalibration && params.hasCashMismatch) ||
+      params.newAliasCount > 0)
+  )
+}
+
+export function buildBrokerSyncCommitInput(params: {
+  previewToken: string
+  selectedTxIndices: Iterable<number>
+  applyCashCalibration: boolean
+}): {
+  previewToken: string
+  selectedTxIndices: number[]
+  applyCashCalibration: boolean
+} {
+  return {
+    previewToken: params.previewToken,
+    selectedTxIndices: Array.from(params.selectedTxIndices).sort((a, b) => a - b),
+    applyCashCalibration: params.applyCashCalibration
+  }
+}
+
 export interface BrokerSyncSectionProps {
   /** Optional initial active broker provider tab (useful in SSR tests) */
   initialProvider?: BrokerSyncProviderId
@@ -407,7 +466,12 @@ export function BrokerSyncSection({
     }
     return new Set(
       brokerSyncPreview.transactions
-        .filter((item) => !item.duplicate && item.selectedByDefault)
+        .filter(
+          (item) =>
+            !item.duplicate &&
+            !isBrokerPreviewTxConflict(item as BrokerTxItemWithConflictMeta) &&
+            item.selectedByDefault
+        )
         .map((item) => item.index)
     )
   }, [brokerSyncPreview, selectionOverrides])
@@ -415,10 +479,28 @@ export function BrokerSyncSection({
   const selectableTxIndices = useMemo(
     () =>
       (brokerSyncPreview?.transactions ?? [])
-        .filter((item) => !item.duplicate)
+        .filter(
+          (item) =>
+            !item.duplicate && !isBrokerPreviewTxConflict(item as BrokerTxItemWithConflictMeta)
+        )
         .map((item) => item.index),
     [brokerSyncPreview]
   )
+
+  const newAliasCount = getBrokerPreviewNewAliasCount(
+    brokerSyncPreview as BrokerPreviewWithAliasMeta | null
+  )
+
+  const conflictTransactionsCount = useMemo(() => {
+    if (!brokerSyncPreview) return 0
+    const explicit = Number(
+      (brokerSyncPreview as BrokerPreviewWithAliasMeta).conflictTransactionsCount ?? 0
+    )
+    const rows = brokerSyncPreview.transactions.filter((item) =>
+      isBrokerPreviewTxConflict(item as BrokerTxItemWithConflictMeta)
+    ).length
+    return Math.max(Number.isFinite(explicit) ? explicit : 0, rows)
+  }, [brokerSyncPreview])
 
   const allSelectableChecked =
     selectableTxIndices.length > 0 &&
@@ -791,11 +873,14 @@ export function BrokerSyncSection({
 
   const handleCommitPreview = async () => {
     if (!brokerSyncPreview) return
-    const res = await commitBrokerSyncPreview({
-      previewToken: brokerSyncPreview.previewToken,
-      selectedTxIndices: Array.from(selectedTxIndices).sort((a, b) => a - b),
-      applyCashCalibration
-    })
+    const commitAliasCount = newAliasCount
+    const res = await commitBrokerSyncPreview(
+      buildBrokerSyncCommitInput({
+        previewToken: brokerSyncPreview.previewToken,
+        selectedTxIndices,
+        applyCashCalibration
+      })
+    )
     if (!res) return
     if (!res.ok) {
       if (res.error !== 'LOCKED') {
@@ -811,10 +896,13 @@ export function BrokerSyncSection({
     setApplyCashCalibration(false)
     pushToast({
       tone: 'ok',
-      title: t('brokerSync.commitSuccess', {
-        imported: res.data.importedTxCount,
-        skipped: res.data.skippedCount
-      })
+      title:
+        res.data.importedTxCount === 0 && commitAliasCount > 0
+          ? t('brokerSync.commitAliasSuccess', { count: commitAliasCount })
+          : t('brokerSync.commitSuccess', {
+              imported: res.data.importedTxCount,
+              skipped: res.data.skippedCount
+            })
     })
   }
 
@@ -839,10 +927,14 @@ export function BrokerSyncSection({
     ? `${DEFAULT_MASKED_PLACEHOLDER} · ${t('sync.secure')}`
     : DEFAULT_MASKED_PLACEHOLDER
 
-  const canCommitPreview =
-    Boolean(brokerSyncPreview) &&
-    !committingBrokerSync &&
-    (selectedTxIndices.size > 0 || (applyCashCalibration && hasCashMismatch))
+  const canCommitPreview = canCommitBrokerSyncPreview({
+    hasPreview: Boolean(brokerSyncPreview),
+    committing: committingBrokerSync,
+    selectedTxCount: selectedTxIndices.size,
+    applyCashCalibration,
+    hasCashMismatch,
+    newAliasCount
+  })
 
   return (
     <section
@@ -1939,6 +2031,20 @@ export function BrokerSyncSection({
                       })}
                     </Badge>
                   </span>
+                  {newAliasCount > 0 ? (
+                    <span data-testid="broker-preview-new-alias-badge">
+                      <Badge tone="accent">
+                        {t('brokerSync.newAliasBadge', { count: newAliasCount })}
+                      </Badge>
+                    </span>
+                  ) : null}
+                  {conflictTransactionsCount > 0 ? (
+                    <span data-testid="broker-preview-conflict-badge">
+                      <Badge tone="danger">
+                        {t('brokerSync.conflictCountBadge', { count: conflictTransactionsCount })}
+                      </Badge>
+                    </span>
+                  ) : null}
                 </div>
 
                 <div
@@ -1968,6 +2074,30 @@ export function BrokerSyncSection({
                 <span>{t('brokerSync.cancelPreviewBtn')}</span>
               </button>
             </div>
+
+            {/* Quarantined Contradictory-Economics Conflict Banner */}
+            {conflictTransactionsCount > 0 ? (
+              <div
+                role="alert"
+                data-testid="broker-preview-conflict-notice"
+                className="flex items-start gap-2 rounded-[5px] border px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--status-danger-soft)',
+                  borderColor: 'var(--status-danger-border)',
+                  color: 'var(--ink-primary)'
+                }}
+              >
+                <AlertTriangle
+                  size={13.5}
+                  strokeWidth={1.9}
+                  className="mt-0.5 shrink-0"
+                  style={{ color: 'var(--status-danger)' }}
+                />
+                <span className="leading-relaxed">
+                  {t('brokerSync.conflictNotice', { count: conflictTransactionsCount })}
+                </span>
+              </div>
+            ) : null}
 
             {/* Parser & Reconciliation Warnings */}
             {brokerSyncPreview.warnings.length > 0 ? (
@@ -2046,12 +2176,16 @@ export function BrokerSyncSection({
                   <tbody className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
                     {brokerSyncPreview.transactions.map((item) => {
                       const isChecked = selectedTxIndices.has(item.index)
+                      const isConflict = isBrokerPreviewTxConflict(
+                        item as BrokerTxItemWithConflictMeta
+                      )
                       return (
                         <tr
                           key={`${item.index}-${item.tx.contentFingerprint}`}
                           data-testid={`broker-preview-tx-row-${item.index}`}
                           data-duplicate={item.duplicate ? 'true' : 'false'}
-                          style={{ opacity: item.duplicate ? 0.65 : 1 }}
+                          data-conflict={isConflict ? 'true' : 'false'}
+                          style={{ opacity: item.duplicate || isConflict ? 0.65 : 1 }}
                         >
                           <td className="px-2.5 py-2 text-center">
                             <input
@@ -2059,7 +2193,7 @@ export function BrokerSyncSection({
                               data-testid={`broker-preview-tx-checkbox-${item.index}`}
                               aria-label={`${item.tx.eventDate} ${item.tx.symbol ?? item.tx.currency}`}
                               checked={isChecked}
-                              disabled={item.duplicate || committingBrokerSync}
+                              disabled={item.duplicate || isConflict || committingBrokerSync}
                               onChange={() => handleToggleTx(item.index)}
                             />
                           </td>
@@ -2139,7 +2273,19 @@ export function BrokerSyncSection({
                             ) : null}
                           </td>
                           <td className="px-2.5 py-2 text-right whitespace-nowrap">
-                            {item.duplicate ? (
+                            {isConflict ? (
+                              <div className="flex flex-col items-end gap-0.5">
+                                <Badge tone="danger">{t('brokerSync.conflictBadge')}</Badge>
+                                {item.skipReason ? (
+                                  <span
+                                    className="text-[10.5px]"
+                                    style={{ color: 'var(--ink-muted)' }}
+                                  >
+                                    <MaskedValue value={systemText(item.skipReason)} />
+                                  </span>
+                                ) : null}
+                              </div>
+                            ) : item.duplicate ? (
                               <div className="flex flex-col items-end gap-0.5">
                                 <Badge tone="warn">{t('csvImport:tabs.duplicate')}</Badge>
                                 <span
@@ -2567,7 +2713,9 @@ export function BrokerSyncSection({
                       ? t('brokerSync.committing')
                       : selectedTxIndices.size > 0
                         ? `${t('brokerSync.commitSelectedBtn')} (${selectedTxIndices.size})`
-                        : t('brokerSync.commitSelectedBtn')}
+                        : newAliasCount > 0 && !(applyCashCalibration && hasCashMismatch)
+                          ? t('brokerSync.commitAliasesBtn', { count: newAliasCount })
+                          : t('brokerSync.commitSelectedBtn')}
                   </span>
                 </button>
               </div>

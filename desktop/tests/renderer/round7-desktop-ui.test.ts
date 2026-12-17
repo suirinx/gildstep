@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { I18nextProvider } from 'react-i18next'
 import fs from 'node:fs'
 import path from 'node:path'
 import { rendererI18n, setRendererLocale } from '../../src/renderer/i18n/instance'
-import { useAppStore } from '../../src/renderer/stores/useAppStore'
+import { createAppStore, useAppStore } from '../../src/renderer/stores/useAppStore'
 import {
   HealthCenterModal,
   matchesHealthChecklistItem
@@ -37,7 +37,11 @@ import {
 import { BrokerLiveHubPanel } from '../../src/renderer/components/v191/BrokerLiveHubPanel'
 import { BrokerReadableScopesPanel } from '../../src/renderer/components/v191/BrokerReadableScopesPanel'
 import { BrokerTradeApprovalModal } from '../../src/renderer/components/v191/BrokerTradeApprovalModal'
-import { BrokerSyncSection } from '../../src/renderer/components/settings/BrokerSyncSection'
+import {
+  BrokerSyncSection,
+  buildBrokerSyncCommitInput,
+  canCommitBrokerSyncPreview
+} from '../../src/renderer/components/settings/BrokerSyncSection'
 import { formatMarketCap } from '../../src/renderer/components/dossier/dossierHelpers'
 import {
   DisclosuresDirectoryPanel,
@@ -2064,5 +2068,186 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
       })
     )
     expect(blurredSchwabSyncHtml).not.toContain(PRIVACY_CANARY)
+  })
+
+  it('11. BrokerSyncSection enables alias-only commit on duplicate-only previews (matching cash, newAliasCount > 0) and quarantines conflict rows', async () => {
+    const duplicateAliasOnlyPreview = {
+      previewToken: 'preview-alias-only-1',
+      provider: 'ibkr' as const,
+      sourceLabel: 'IBKR Flex EX-1 + TRD-1.xml',
+      targetAccountId: 'acc-ibkr-main',
+      fetchedAt: '2026-12-18T03:00:00Z',
+      totalTransactionsParsed: 1,
+      newTransactionsCount: 0,
+      duplicateTransactionsCount: 1,
+      newAliasCount: 1,
+      transactions: [
+        {
+          index: 0,
+          duplicate: true,
+          selectedByDefault: false,
+          skipReason: 'Matched existing trade TRD-1; discovered alias exec:EX-1',
+          tx: {
+            eventDate: '2026-12-17',
+            eventType: 'BUY' as const,
+            symbol: 'NVDA',
+            market: 'US' as const,
+            name: 'NVIDIA Corp.',
+            currency: 'USD' as const,
+            quantityScaled: 10 * 1_000_000,
+            unitPriceScaled: 100 * PRICE_SCALE,
+            grossAmountMinor: 100_000,
+            feeMinor: 0,
+            taxMinor: 0,
+            externalTxId: 'EX-1',
+            notes: 'EX-1 + TRD-1',
+            contentFingerprint: 'fp-ex1-trd1'
+          }
+        }
+      ],
+      positionDiffs: [],
+      cashDiffs: [
+        {
+          currency: 'USD' as const,
+          brokerBalanceMinor: 500_000,
+          localBalanceMinor: 500_000,
+          deltaMinor: 0,
+          status: 'matched' as const
+        }
+      ],
+      warnings: []
+    }
+
+    setStoreForSsr({
+      security: { ...useAppStore.getState().security, privacyBlur: false },
+      accounts: [
+        {
+          id: 'acc-ibkr-main',
+          name: 'IBKR Main',
+          type: 'brokerage',
+          institution: 'Interactive Brokers',
+          defaultCurrency: 'USD',
+          isCashAccount: false,
+          archived: false,
+          createdAt: '2026-01-01T00:00:00Z',
+          updatedAt: '2026-01-01T00:00:00Z'
+        } as never
+      ],
+      brokerSyncPreview: duplicateAliasOnlyPreview as never
+    })
+
+    // zh-CN: commit button MUST be enabled when selectedTxIndices = [], cash matches, and newAliasCount = 1
+    setRendererLocale('zh-CN')
+    const zhAliasHtml = renderWithI18n(
+      createElement(BrokerSyncSection, { initialProvider: 'ibkr' })
+    )
+    expect(zhAliasHtml).toContain('data-testid="broker-preview-new-alias-badge"')
+    expect(zhAliasHtml).toContain('data-testid="broker-commit-selected-btn"')
+    expect(zhAliasHtml).not.toContain('data-testid="broker-commit-selected-btn" disabled')
+    expect(zhAliasHtml).toContain('确认更新 1 条券商成交别名')
+
+    // en: localized alias-only commit label + enabled button
+    setRendererLocale('en')
+    const enAliasHtml = renderWithI18n(
+      createElement(BrokerSyncSection, { initialProvider: 'ibkr' })
+    )
+    expect(enAliasHtml).toContain('data-testid="broker-preview-new-alias-badge"')
+    expect(enAliasHtml).not.toContain('data-testid="broker-commit-selected-btn" disabled')
+    expect(enAliasHtml).toContain('Confirm &amp; Save 1 Broker Alias(es)')
+
+    // Control: when newAliasCount === 0 on duplicate-only preview with matching cash, commit remains disabled
+    setStoreForSsr({
+      brokerSyncPreview: { ...duplicateAliasOnlyPreview, newAliasCount: 0 } as never
+    })
+    const zeroAliasHtml = renderWithI18n(
+      createElement(BrokerSyncSection, { initialProvider: 'ibkr' })
+    )
+    expect(zeroAliasHtml).toContain('data-testid="broker-commit-selected-btn" disabled=""')
+    expect(
+      canCommitBrokerSyncPreview({
+        hasPreview: true,
+        committing: false,
+        selectedTxCount: 0,
+        applyCashCalibration: false,
+        hasCashMismatch: false,
+        newAliasCount: 1
+      })
+    ).toBe(true)
+    expect(
+      canCommitBrokerSyncPreview({
+        hasPreview: true,
+        committing: false,
+        selectedTxCount: 0,
+        applyCashCalibration: false,
+        hasCashMismatch: false,
+        newAliasCount: 0
+      })
+    ).toBe(false)
+
+    // Verify alias-only commit dispatches commitBrokerSyncPreview with selectedTxIndices: []
+    const commitSpy = vi.fn(async () => ({
+      ok: true as const,
+      data: {
+        provider: 'ibkr' as const,
+        targetAccountId: 'acc-ibkr-main',
+        importedTxCount: 0,
+        skippedCount: 1,
+        calibratedCurrencies: [],
+        syncedAt: '2026-12-18T03:01:00Z'
+      }
+    }))
+    const testStore = createAppStore(
+      () =>
+        ({
+          commitBrokerSyncPreview: commitSpy,
+          getBrokerSyncStatus: vi.fn(async () => ({
+            ok: true as const,
+            data: { providers: [], safeStorageAvailable: true }
+          })),
+          getBrokerWatcherStatus: vi.fn(async () => ({
+            ok: true as const,
+            data: { schwabListener: null, firstradeWatcher: null }
+          })),
+          getBootstrap: vi.fn(async () => ({ ok: false as const, error: 'LOCKED' as const, message: '' }))
+        }) as never
+    )
+    testStore.setState({ brokerSyncPreview: duplicateAliasOnlyPreview as never })
+    const commitInput = buildBrokerSyncCommitInput({
+      previewToken: duplicateAliasOnlyPreview.previewToken,
+      selectedTxIndices: new Set<number>(),
+      applyCashCalibration: false
+    })
+    const res = await testStore.getState().commitBrokerSyncPreview(commitInput)
+    expect(res?.ok).toBe(true)
+    expect(commitSpy).toHaveBeenCalledTimes(1)
+    expect(commitSpy).toHaveBeenCalledWith({
+      previewToken: 'preview-alias-only-1',
+      selectedTxIndices: [],
+      applyCashCalibration: false
+    })
+
+    // Conflict quarantine banner & disabled checkbox for contradictory-economics rows
+    setStoreForSsr({
+      brokerSyncPreview: {
+        ...duplicateAliasOnlyPreview,
+        newAliasCount: 0,
+        transactions: [
+          {
+            ...duplicateAliasOnlyPreview.transactions[0],
+            duplicate: false,
+            status: 'reconcile_required',
+            skipReason: 'Authoritative ID EX-1 economics mismatch (commission missing)'
+          }
+        ]
+      } as never
+    })
+    const conflictHtml = renderWithI18n(
+      createElement(BrokerSyncSection, { initialProvider: 'ibkr' })
+    )
+    expect(conflictHtml).toContain('data-testid="broker-preview-conflict-notice"')
+    expect(conflictHtml).toContain('data-testid="broker-preview-conflict-badge"')
+    expect(conflictHtml).toContain('data-conflict="true"')
+    expect(conflictHtml).toContain('data-testid="broker-preview-tx-checkbox-0"')
+    expect(conflictHtml).toContain('disabled=""')
   })
 })

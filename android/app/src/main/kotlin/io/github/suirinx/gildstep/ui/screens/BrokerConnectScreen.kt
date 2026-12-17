@@ -1596,7 +1596,11 @@ fun BrokerConnectScreen(
                                     ) {
                                         Text(if (isZh) "同步已成交记录至账本" else "Auto-Book Verified Fill")
                                     }
-                                } else if (receipt.requiresReconciliation) {
+                                } else if (receipt.requiresReconciliation ||
+                                    receipt.status.equals("UNVERIFIED_RECONCILE_REQUIRED", ignoreCase = true) ||
+                                    receipt.status.equals("RECONCILE_REQUIRED", ignoreCase = true) ||
+                                    receipt.orderId.isBlank()
+                                ) {
                                     Text(
                                         text = if (isZh) {
                                             "该成交缺少逐笔官方成交编号，已禁止自动与手动汇总记账；请通过券商流水导入核对实际分笔成交。"
@@ -1623,6 +1627,7 @@ fun BrokerConnectScreen(
                                             bookingFillPriceText = ""
                                             bookingReceipt = receipt
                                         },
+                                        enabled = !state.isBusy,
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                                         shape = RoundedCornerShape(10.dp),
                                         border = BorderStroke(1.dp, colors.accentBorder),
@@ -2100,6 +2105,23 @@ fun BrokerConnectScreen(
                 }
             },
         )
+    }
+
+    // P0 #10: Auto-dismiss open Manual Fill Entry dialog if the live receipt transitions to
+    // `requiresReconciliation`, `UNVERIFIED_RECONCILE_REQUIRED`, verified `FILLED`, or changes `orderId`/session!
+    LaunchedEffect(state.lastOrderReceipt, state.connectionSessionVersion) {
+        val open = bookingReceipt ?: return@LaunchedEffect
+        val live = state.lastOrderReceipt
+        if (live == null ||
+            live.provider != open.provider ||
+            live.orderId != open.orderId ||
+            live.requiresReconciliation ||
+            live.isVerifiedFilledExecution ||
+            live.status.equals("UNVERIFIED_RECONCILE_REQUIRED", ignoreCase = true) ||
+            live.status.equals("RECONCILE_REQUIRED", ignoreCase = true)
+        ) {
+            bookingReceipt = null
+        }
     }
 
     // 5. Explicit Manual Fill Entry Dialog (P1 #9: user enters actual filled qty & price; booked as source="manual")

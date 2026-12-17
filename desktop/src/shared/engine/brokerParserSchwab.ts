@@ -262,7 +262,7 @@ function parseSchwabApiAccountObject(
     const hasConflict =
       cashBalanceMinor !== null &&
       totalCashMinor !== null &&
-      Math.abs(cashBalanceMinor - totalCashMinor) > 1
+      cashBalanceMinor !== totalCashMinor
     if (hasConflict) {
       warnings.push(
         'Charles Schwab currentBalances reported conflicting cashBalance and totalCash; cash calibration disabled'

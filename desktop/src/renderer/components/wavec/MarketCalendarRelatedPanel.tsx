@@ -1,6 +1,12 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Calendar, Download, Filter, RefreshCw, Sparkles } from 'lucide-react'
+import { AlertTriangle, Calendar, Download, ExternalLink, Filter, RefreshCw, Sparkles } from 'lucide-react'
+import type {
+  UsTop50EarningsResponseDto,
+  UsTop50EarningsRowDto
+} from '@shared/schemas/round5PreloadTypes'
+import type { AgentGenerateTop50EarningsBriefResult } from '@shared/types/domain'
+import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 
 export type MarketCalendarEventKind =
@@ -48,7 +54,7 @@ export interface FundDisclosureLite {
   holdings: ReadonlyArray<{ symbol: string; name?: string; weightBps: number }>
 }
 
-export type CalendarCategoryFilter = 'all' | 'macro' | 'earnings'
+export type CalendarCategoryFilter = 'all' | 'macro' | 'earnings' | 'top50'
 
 export interface MarketCalendarRelatedPanelProps {
   events: readonly MarketCalendarEventItem[]
@@ -60,10 +66,31 @@ export interface MarketCalendarRelatedPanelProps {
   ) => void
   initialRelatedOnly?: boolean
   initialCategory?: CalendarCategoryFilter
+  initialTop50Earnings?: UsTop50EarningsResponseDto | null
   loading?: boolean
   dataQuality?: CalendarDataQuality
   unavailableReason?: string | null
   onRetry?: () => void
+}
+
+/**
+ * Formats an event's clock time cleanly without ever leaking raw ISO `2027-01-27T19:00:00.000Z UTC` strings.
+ */
+export function formatCleanCalendarClock(event: MarketCalendarEventItem): string | null {
+  if (event.beijingTimeDisplay && !/T\d{2}:\d{2}:\d{2}\.\d{3}Z/.test(event.beijingTimeDisplay)) {
+    return event.beijingTimeDisplay
+  }
+  const raw = event.startTimeUtc
+  if (!raw) return null
+  if (/^\d{2}:\d{2}(?::\d{2})?$/.test(raw.trim())) {
+    return `${raw.trim().slice(0, 5)} UTC`
+  }
+  const ms = Date.parse(raw)
+  if (!Number.isFinite(ms)) return null
+  const d = new Date(ms)
+  const hh = String(d.getUTCHours()).padStart(2, '0')
+  const mm = String(d.getUTCMinutes()).padStart(2, '0')
+  return `${hh}:${mm} UTC`
 }
 
 /**
@@ -190,17 +217,79 @@ export function MarketCalendarRelatedPanel({
   onExportIcs,
   initialRelatedOnly = false,
   initialCategory = 'all',
+  initialTop50Earnings = null,
   loading = false,
   dataQuality,
   unavailableReason = null,
   onRetry
 }: MarketCalendarRelatedPanelProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
+  const agentFeatureConfig = useAppStore((s) => s.agentFeatureConfig)
   const [relatedOnly, setRelatedOnly] = useState(initialRelatedOnly)
   const [categoryFilter, setCategoryFilter] = useState<CalendarCategoryFilter>(initialCategory)
   const [todayOnly, setTodayOnly] = useState(false)
   const [showAllEarnings, setShowAllEarnings] = useState(false)
+  const [top50Data, setTop50Data] = useState<UsTop50EarningsResponseDto | null>(initialTop50Earnings)
+  const [top50Loading, setTop50Loading] = useState(false)
+  const [agentBrief, setAgentBrief] = useState<AgentGenerateTop50EarningsBriefResult | null>(null)
+  const [briefLoading, setBriefLoading] = useState(false)
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
+
+  const canUseAgentBrief = Boolean(
+    agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.top50EarningsBrief
+  )
+
+  const loadTop50 = useCallback(async (forceRefresh = false) => {
+    const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!r5?.fetchUsTop50Earnings) return
+    setTop50Loading(true)
+    try {
+      const res = await r5.fetchUsTop50Earnings({ forceRefresh })
+      if (res && res.ok && res.data) {
+        setTop50Data(res.data)
+      }
+    } catch {
+      // keep existing state
+    } finally {
+      setTop50Loading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (categoryFilter === 'top50' && !top50Data && !top50Loading) {
+      void loadTop50(false)
+    }
+  }, [categoryFilter, loadTop50, top50Data, top50Loading])
+
+  const handleGenerateAgentBrief = async () => {
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api?.generateTop50EarningsBrief || !top50Data?.rows.length) return
+    setBriefLoading(true)
+    try {
+      const res = await api.generateTop50EarningsBrief({
+        entries: top50Data.rows.map((r) => ({
+          symbol: r.symbol,
+          name: r.name,
+          marketCapRank: r.marketCapRank,
+          nextEarningsDate: r.nextEarningsDate,
+          dateStatus: r.dateStatus,
+          lastReportDate: r.lastReportDate,
+          fiscalQuarter: r.fiscalQuarter,
+          epsForecast: r.epsForecast
+        })),
+        focusTickers: directSymbols.slice(0, 12),
+        locale: isZh ? 'zh-CN' : 'en'
+      })
+      if (res && res.ok && res.data) {
+        setAgentBrief(res.data)
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setBriefLoading(false)
+    }
+  }
 
   const matchedEvents = useMemo(() => {
     const directSet = new Set(directSymbols.map(normalizeSymbol))
@@ -383,9 +472,9 @@ export function MarketCalendarRelatedPanel({
               >
                 {sessionText}
               </div>
-            ) : event.startTimeUtc ? (
+            ) : formatCleanCalendarClock(event) ? (
               <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-                {event.startTimeUtc} UTC
+                {formatCleanCalendarClock(event)}
               </div>
             ) : null}
           </div>
@@ -480,9 +569,10 @@ export function MarketCalendarRelatedPanel({
           <div className="fv-segmented" role="tablist">
             {(
               [
-                { id: 'all' as const, label: t('v1:calendarR4.tabAll') },
-                { id: 'macro' as const, label: t('v1:calendarR4.tabMacro') },
-                { id: 'earnings' as const, label: t('v1:calendarR4.tabEarnings') }
+                { id: 'all' as const, label: t('v1:r7.calendar.tab48h') },
+                { id: 'macro' as const, label: t('v1:r7.calendar.tabMacro') },
+                { id: 'earnings' as const, label: t('v1:calendarR4.tabEarnings') },
+                { id: 'top50' as const, label: t('v1:r7.calendar.tabTop50Earnings') }
               ] as const
             ).map((tab) => (
               <button
@@ -543,7 +633,161 @@ export function MarketCalendarRelatedPanel({
         </div>
       </div>
 
-      {loading ? (
+      {categoryFilter === 'top50' ? (
+        <div data-testid="calendar-top50-earnings-pane" className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:r7.calendar.top50Title')}
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:r7.calendar.top50Subtitle')}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              {canUseAgentBrief ? (
+                <button
+                  type="button"
+                  data-testid="calendar-top50-agent-brief-btn"
+                  disabled={briefLoading || !top50Data?.rows.length}
+                  onClick={() => void handleGenerateAgentBrief()}
+                  className="fv-btn !h-7 !px-2.5 !text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--accent-soft)',
+                    borderColor: 'var(--accent-border)',
+                    color: 'var(--accent)'
+                  }}
+                >
+                  <Sparkles size={12} />
+                  <span>
+                    {briefLoading ? t('v1:r7.calendar.agentBriefing') : t('v1:r7.calendar.agentBriefBtn')}
+                  </span>
+                </button>
+              ) : (
+                <Badge tone="neutral">{t('v1:r7.agentEnhancements.canEnhanceBadge')}</Badge>
+              )}
+              <button
+                type="button"
+                data-testid="calendar-top50-refresh-btn"
+                disabled={top50Loading}
+                onClick={() => void loadTop50(true)}
+                className="fv-icon-btn !h-7 !w-7"
+              >
+                <RefreshCw size={12} className={top50Loading ? 'animate-spin' : ''} />
+              </button>
+            </div>
+          </div>
+
+          {agentBrief ? (
+            <div
+              data-testid="calendar-top50-agent-brief-card"
+              className="flex flex-col gap-1.5 rounded-[8px] border p-3 text-[12px]"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                borderColor: 'var(--accent-border)',
+                color: 'var(--ink-primary)'
+              }}
+            >
+              <div className="font-semibold" style={{ color: 'var(--accent)' }}>
+                {t('v1:r7.calendar.agentBriefTitle')}
+              </div>
+              <div>{isZh ? agentBrief.headlineZh : agentBrief.headlineEn}</div>
+              {agentBrief.upcomingHighlights.length > 0 ? (
+                <ul className="m-0 list-disc pl-4 text-[11.5px]">
+                  {agentBrief.upcomingHighlights.slice(0, 8).map((hi) => (
+                    <li key={`${hi.symbol}-${hi.nextEarningsDate}`}>
+                      <strong className="font-mono">{hi.symbol}</strong> ({hi.nextEarningsDate}): {hi.note}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              {agentBrief.pendingWatchlist.length > 0 ? (
+                <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  {t('v1:r7.calendar.pendingWatchlistLabel')}: {agentBrief.pendingWatchlist.join(', ')}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          {top50Loading && !top50Data ? (
+            <div className="py-6 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+              {t('v1:truthP0.calendarLoading')}
+            </div>
+          ) : top50Data && top50Data.rows.length > 0 ? (
+            <div className="max-h-[420px] overflow-auto rounded-[8px] border" style={{ borderColor: 'var(--border-hairline)' }}>
+              <table className="w-full border-collapse text-[11.5px]">
+                <thead>
+                  <tr className="border-b text-left" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
+                    <th className="px-2.5 py-1.5 font-medium">{t('v1:r7.calendar.colRank')}</th>
+                    <th className="px-2.5 py-1.5 font-medium">{t('v1:r7.calendar.colCompany')}</th>
+                    <th className="px-2.5 py-1.5 font-medium">{t('v1:r7.calendar.colNextDate')}</th>
+                    <th className="px-2.5 py-1.5 font-medium">{t('v1:r7.calendar.colStatus')}</th>
+                    <th className="px-2.5 py-1.5 font-medium">{t('v1:r7.calendar.colQuarter')}</th>
+                    <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:r7.calendar.colEps')}</th>
+                    <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:r7.calendar.colLastReport')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y font-mono tabular-nums" style={{ borderColor: 'var(--border-hairline)' }}>
+                  {top50Data.rows.map((row: UsTop50EarningsRowDto) => (
+                    <tr key={row.symbol} data-testid={`top50-earnings-row-${row.symbol}`} className="fv-table-row">
+                      <td className="px-2.5 py-1.5" style={{ color: 'var(--ink-muted)' }}>{row.marketCapRank}</td>
+                      <td className="px-2.5 py-1.5 font-sans">
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>{row.symbol}</span>
+                          <span className="truncate" style={{ color: 'var(--ink-primary)' }}>{row.name}</span>
+                          {row.sourceUrl ? (
+                            <button
+                              type="button"
+                              onClick={() => void window.gildstepRound5?.openPublicUrl?.(row.sourceUrl)}
+                              style={{ color: 'var(--ink-muted)' }}
+                              aria-label={row.symbol}
+                            >
+                              <ExternalLink size={10.5} />
+                            </button>
+                          ) : null}
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-1.5" style={{ color: 'var(--ink-primary)' }}>
+                        {row.nextEarningsDate ?? '—'}
+                      </td>
+                      <td className="px-2.5 py-1.5 font-sans">
+                        <Badge
+                          tone={
+                            row.dateStatus === 'confirmed'
+                              ? 'ok'
+                              : row.dateStatus === 'estimated'
+                                ? 'warn'
+                                : 'neutral'
+                          }
+                        >
+                          {row.dateStatus === 'confirmed'
+                            ? t('v1:r7.calendar.statusConfirmed')
+                            : row.dateStatus === 'estimated'
+                              ? t('v1:r7.calendar.statusEstimated')
+                              : t('v1:r7.calendar.statusPending')}
+                        </Badge>
+                      </td>
+                      <td className="px-2.5 py-1.5" style={{ color: 'var(--ink-secondary)' }}>
+                        {row.fiscalQuarter ?? '—'}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right" style={{ color: 'var(--ink-primary)' }}>
+                        {row.epsForecast ?? '—'}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right" style={{ color: 'var(--ink-muted)' }}>
+                        {row.lastReportDate ?? '—'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div className="rounded-[8px] border border-dashed px-4 py-6 text-center text-[12px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
+              {t('v1:wavec.calendar.emptyAll')}
+            </div>
+          )}
+        </div>
+      ) : loading ? (
         <div
           data-testid="calendar-loading-state"
           className="rounded-[var(--radius-sm)] border px-4 py-6 text-center text-[12.5px]"

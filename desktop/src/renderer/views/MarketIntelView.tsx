@@ -44,6 +44,7 @@ import {
   type PublicKlineTarget
 } from '../components/wavec/PublicQuoteAndKlineWorkbench'
 import { MarketRadarPanel } from '../components/wavec/MarketRadarPanel'
+import { FlashNews48hPanel } from '../components/market/FlashNews48hPanel'
 import { useAppStore } from '../stores/useAppStore'
 
 export type IntelTab = 'decision' | 'kline' | 'radar' | 'breadth' | 'news' | 'quant' | 'kol'
@@ -741,6 +742,7 @@ export function MarketIntelView({ initialTab }: MarketIntelViewProps) {
       {/* TAB 3: News & Local Holding Association */}
       {activeTab === 'news' ? (
         <div className="space-y-4">
+          <FlashNews48hPanel />
           {/* Toolbar */}
           <div className="fv-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3">
             <div className="flex flex-wrap items-center gap-2">

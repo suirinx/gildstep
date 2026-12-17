@@ -2731,7 +2731,7 @@ export const getCrossAssetContextSchema = z
     forceRefresh: z.boolean().optional(),
     includeNewsflash: z.boolean().optional(),
     newsflashScope: z.enum(['all', 'cn', 'global']).optional(),
-    newsflashLimit: z.number().int().min(1).max(50).optional()
+    newsflashLimit: z.number().int().min(1).max(150).optional()
   })
   .strict()
   .optional()
@@ -3338,6 +3338,204 @@ export const saveManualFundDisclosureSchema = z
       )
       .min(1)
       .max(30)
+  })
+  .strict()
+
+// Round 7: Safe Maintenance Repo Schemas
+export const editHoldingPositionSchema = z
+  .object({
+    assetId: idSchema,
+    accountId: idSchema.optional(),
+    targetSharesScaled: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    avgCostScaled: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+    name: z.string().trim().min(1).max(160).optional(),
+    moveAccountId: idSchema.optional(),
+    note: z.string().trim().max(400).optional(),
+    asOfDate: isoDateSchema.optional()
+  })
+  .strict()
+
+export const deleteHoldingPositionSchema = z
+  .object({
+    assetId: idSchema,
+    mode: z.enum(['close_out', 'purge_all']),
+    closePriceScaled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER).optional(),
+    date: isoDateSchema.optional(),
+    note: z.string().trim().max(400).optional()
+  })
+  .strict()
+
+export const clearAllLedgerHistorySchema = z
+  .object({
+    keepAccounts: z.boolean(),
+    reason: z.string().trim().max(300).optional()
+  })
+  .strict()
+
+export const deleteAccountCascadeSchema = z
+  .object({
+    accountId: idSchema,
+    mode: z.enum(['archive', 'hard_delete'])
+  })
+  .strict()
+
+export const saveManualQuoteOverrideSchema = z
+  .object({
+    symbol: z.string().trim().min(1).max(32),
+    market: marketSchema.optional(),
+    priceScaled: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    currency: currencySchema,
+    asOfDate: isoDateSchema.optional(),
+    priceUnit: priceUnitSchema.optional()
+  })
+  .strict()
+
+export const recordCreditCardActivitySchema = z
+  .object({
+    accountId: idSchema,
+    kind: z.enum(['charge', 'repayment']),
+    amountMinor: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
+    currency: currencySchema,
+    fromCashAccountId: idSchema.optional(),
+    date: isoDateSchema,
+    note: z.string().trim().max(400).optional(),
+    statementId: idSchema.optional()
+  })
+  .strict()
+
+// Round 7: EXE Agent Feature Config & Opt-In Handlers Schemas
+export const agentFeatureToggleMapPartialSchema = z
+  .object({
+    newsDigestAndTranslate: z.boolean().optional(),
+    disclosuresSynthesis: z.boolean().optional(),
+    top50EarningsBrief: z.boolean().optional(),
+    nlBookkeepingAndStatementFallback: z.boolean().optional(),
+    rebalanceAndXrayCoach: z.boolean().optional(),
+    customStrategyDslGenerator: z.boolean().optional(),
+    dataHealthRootCauseDiagnosis: z.boolean().optional(),
+    morningBriefSynthesis: z.boolean().optional(),
+    dossierAndDecisionWorkbench: z.boolean().optional()
+  })
+  .strict()
+
+export const setAgentFeatureConfigSchema = z
+  .object({
+    enhancementsEnabled: z.boolean().optional(),
+    onboardingPrompted: z.boolean().optional(),
+    toggles: agentFeatureToggleMapPartialSchema.optional()
+  })
+  .strict()
+
+export const agentSummarizeFlashNews48hSchema = z
+  .object({
+    items: z
+      .array(
+        z
+          .object({
+            title: z.string().trim().min(1).max(300),
+            summary: z.string().trim().max(600).nullable().optional(),
+            publishedAt: z.string().trim().max(64).nullable().optional(),
+            source: z.string().trim().max(64).nullable().optional(),
+            tickers: z.array(z.string().trim().min(1).max(20)).max(20).optional()
+          })
+          .strict()
+      )
+      .max(120),
+    focusTickers: z.array(z.string().trim().min(1).max(20)).max(30).optional(),
+    locale: z.enum(['zh-CN', 'en']).optional()
+  })
+  .strict()
+
+export const agentAnalyzeDisclosureSchema = z
+  .object({
+    filingKind: z.enum(['13f', 'form4', 'congress_ptr', 'other']),
+    entityName: z.string().trim().min(1).max(160),
+    filingDate: z.string().trim().max(32).nullable().optional(),
+    tickers: z.array(z.string().trim().min(1).max(20)).max(30).optional(),
+    publicExcerptText: z.string().trim().min(1).max(12_000),
+    locale: z.enum(['zh-CN', 'en']).optional()
+  })
+  .strict()
+
+export const agentGenerateTop50EarningsBriefSchema = z
+  .object({
+    entries: z
+      .array(
+        z
+          .object({
+            symbol: z.string().trim().min(1).max(20),
+            name: z.string().trim().min(1).max(160),
+            marketCapRank: z.number().int().min(1).max(500).optional(),
+            nextEarningsDate: z.string().trim().max(32).nullable(),
+            dateStatus: z.enum(['confirmed', 'estimated', 'pending_announcement']),
+            lastReportDate: z.string().trim().max(32).nullable().optional(),
+            fiscalQuarter: z.string().trim().max(48).nullable().optional(),
+            epsForecast: z.string().trim().max(48).nullable().optional()
+          })
+          .strict()
+      )
+      .max(100),
+    focusTickers: z.array(z.string().trim().min(1).max(20)).max(30).optional(),
+    locale: z.enum(['zh-CN', 'en']).optional()
+  })
+  .strict()
+
+export const agentParseComplexBookkeepingSchema = z
+  .object({
+    rawText: z.string().trim().min(1).max(6000),
+    defaultCurrency: currencySchema.optional(),
+    defaultDate: isoDateSchema.optional()
+  })
+  .strict()
+
+export const agentCoachRebalancePlanSchema = z
+  .object({
+    privacyMode: z.literal('privacy_ratio_only').optional(),
+    driftThresholdBps: z.number().int().min(50).max(5000).optional(),
+    allocations: z
+      .array(
+        z
+          .object({
+            bucketKey: z.string().trim().min(1).max(80),
+            label: z.string().trim().min(1).max(120),
+            currentWeightBps: z.number().int().min(0).max(10_000),
+            targetWeightBps: z.number().int().min(0).max(10_000),
+            driftBps: z.number().int().min(-10_000).max(10_000)
+          })
+          .strict()
+      )
+      .min(1)
+      .max(40),
+    riskHighlights: z.array(z.string().trim().min(1).max(200)).max(12).optional(),
+    locale: z.enum(['zh-CN', 'en']).optional()
+  })
+  .strict()
+
+export const agentGenerateCustomStrategyDslSchema = z
+  .object({
+    prompt: z.string().trim().min(3).max(1500),
+    preferredCategory: z
+      .enum(['trend', 'mean_reversion', 'breakout', 'fundamental', 'portfolio'])
+      .optional(),
+    locale: z.enum(['zh-CN', 'en']).optional()
+  })
+  .strict()
+
+export const agentDiagnoseDataHealthSchema = z
+  .object({
+    issues: z
+      .array(
+        z
+          .object({
+            code: z.string().trim().min(1).max(64),
+            symbol: z.string().trim().max(32).nullable().optional(),
+            market: z.string().trim().max(32).nullable().optional(),
+            severity: z.enum(['error', 'warning', 'info'])
+          })
+          .strict()
+      )
+      .max(60),
+    locale: z.enum(['zh-CN', 'en']).optional()
   })
   .strict()
 

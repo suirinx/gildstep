@@ -21,6 +21,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload
 } from 'lucide-react'
@@ -296,6 +297,7 @@ export function QuantLabPanel({
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
   const watchlistItems = useAppStore((s) => s.watchlistItems)
   const settings = useAppStore((s) => s.settings)
+  const agentFeatureConfig = useAppStore((s) => s.agentFeatureConfig)
   const runningQuantScreener = useAppStore((s) => s.runningQuantScreener)
   const runningEtfRotation = useAppStore((s) => s.runningEtfRotation)
   const runningQuantBacktest = useAppStore((s) => s.runningQuantBacktest)
@@ -327,6 +329,36 @@ export function QuantLabPanel({
   const [importSubmitError, setImportSubmitError] = useState<string | null>(null)
   const [deletingStrategyId, setDeletingStrategyId] = useState<string | null>(null)
   const [exportingFormat, setExportingFormat] = useState<'json' | 'yaml' | null>(null)
+  const [dslPrompt, setDslPrompt] = useState('')
+  const [generatingDsl, setGeneratingDsl] = useState(false)
+  const [dslExplanation, setDslExplanation] = useState<string | null>(null)
+
+  const agentDslGeneratorEnabled =
+    agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.customStrategyDslGenerator
+
+  const handleGenerateCustomStrategyDsl = async () => {
+    const prompt = dslPrompt.trim()
+    if (!prompt || generatingDsl) return
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.generateCustomStrategyDsl !== 'function') return
+    setGeneratingDsl(true)
+    setDslExplanation(null)
+    try {
+      const res = await api.generateCustomStrategyDsl({
+        prompt,
+        locale: locale === 'en' ? 'en' : 'zh-CN'
+      })
+      if (res && res.ok) {
+        setImportRawText(JSON.stringify({ strategies: [res.data.strategy] }, null, 2))
+        setImportSubmitError(null)
+        setDslExplanation(locale === 'en' ? res.data.explanationEn : res.data.explanationZh)
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        pushToast({ tone: 'warn', title: res.message })
+      }
+    } finally {
+      setGeneratingDsl(false)
+    }
+  }
 
   useEffect(() => {
     void loadCustomStrategies()
@@ -2830,6 +2862,52 @@ export function QuantLabPanel({
                 )
               })}
             </div>
+
+            {/* Round 7 Opt-In Agent Natural-Language Strategy DSL Generator */}
+            {agentDslGeneratorEnabled ? (
+              <div
+                data-testid="quant-agent-dsl-panel"
+                className="flex flex-col gap-2 rounded-[6px] border p-3"
+                style={{
+                  borderColor: 'var(--accent-border)',
+                  backgroundColor: 'var(--accent-soft)'
+                }}
+              >
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold" style={{ color: 'var(--accent)' }}>
+                  <Sparkles size={13} strokeWidth={1.9} />
+                  <span>{t('v1:r7.agentEnhancements.dslGeneratorTitle')}</span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    data-testid="quant-agent-dsl-input"
+                    value={dslPrompt}
+                    onChange={(e) => setDslPrompt(e.target.value)}
+                    placeholder={t('v1:r7.agentEnhancements.dslGeneratorPlaceholder')}
+                    className="fv-input !h-8 min-w-[240px] flex-1 !text-[12px]"
+                  />
+                  <button
+                    type="button"
+                    data-testid="quant-agent-dsl-generate-btn"
+                    disabled={generatingDsl || !dslPrompt.trim()}
+                    onClick={() => void handleGenerateCustomStrategyDsl()}
+                    className="fv-btn fv-btn-primary !h-8 !px-3 !text-[12px]"
+                  >
+                    <Sparkles size={12.5} />
+                    <span>
+                      {generatingDsl
+                        ? t('v1:r7.agentEnhancements.dslGenerating')
+                        : t('v1:r7.agentEnhancements.dslGenerateBtn')}
+                    </span>
+                  </button>
+                </div>
+                {dslExplanation ? (
+                  <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                    {dslExplanation}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
 
             {/* JSON / YAML Import Area with Instant Validation */}
             <div

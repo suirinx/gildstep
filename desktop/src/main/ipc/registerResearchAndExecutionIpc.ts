@@ -1842,10 +1842,10 @@ export function registerResearchAndExecutionIpcHandlers(
       let marketNewsflash: MarketNewsflashItem[] | undefined
       if (parsed?.includeNewsflash === true) {
         const scope = parsed.newsflashScope ?? 'all'
-        const limit = parsed.newsflashLimit ?? 20
+        const limit = parsed.newsflashLimit ?? 80
         try {
           const cachedNews =
-            !forceRefresh ? symbolCatalystService.getCachedMarketNewsflash(scope) : null
+            !forceRefresh ? symbolCatalystService.getCachedMarketNewsflash(scope, 48) : null
           if (cachedNews && cachedNews.status !== 'source_failed') {
             marketNewsflash = cachedNews.items.slice(0, limit)
           } else {
@@ -1859,6 +1859,7 @@ export function registerResearchAndExecutionIpcHandlers(
               const liveNews = await symbolCatalystService.getMarketNewsflash({
                 scope,
                 limit,
+                windowHours: 48,
                 forceRefresh
               })
               marketNewsflash = liveNews.items.slice(0, limit)

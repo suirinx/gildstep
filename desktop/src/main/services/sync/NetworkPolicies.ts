@@ -99,6 +99,8 @@ export const MARKET_QUOTE_ALLOWED_HOSTS: ReadonlySet<string> = new Set<string>([
  */
 export const MARKET_INTEL_ALLOWED_HOSTS: ReadonlySet<string> = new Set<string>([
   'production.dataviz.cnn.io',
+  'api.alternative.me',
+  'zhibo.sina.com.cn',
   'gamma-api.polymarket.com',
   'clob.polymarket.com',
   'data.sec.gov',

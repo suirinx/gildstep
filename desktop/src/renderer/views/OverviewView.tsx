@@ -1560,113 +1560,6 @@ export function OverviewView({
 
   const useSimplePctAxis = isSimpleMode && chartMode === 'nav'
 
-  const valuationHeroCard = (
-    <section
-      data-testid="overview-valuation-hero-card"
-      className="fv-panel flex flex-col gap-3 px-4 py-3.5"
-    >
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              {t('v1:r5b23.overviewR5.valuationHeroTitle')}
-            </span>
-            <Badge tone={valuationCoverage.covered > 0 ? 'accent' : 'neutral'}>
-              {overnightQuotes?.quotes[0]
-                ? t(`v1:r5b45.session.${overnightQuotes.quotes[0].sessionState}`)
-                : valuationCoverage.covered > 0
-                  ? t('v1:r5b23.overviewR5.sessionLive')
-                  : t('v1:r5b23.overviewR5.sessionPending')}
-            </Badge>
-            <span className="text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-              {t('v1:r5b23.overviewR5.coverageLabel', {
-                covered: valuationCoverage.covered,
-                total: valuationCoverage.total
-              })}
-            </span>
-            <button
-              type="button"
-              data-testid="overview-valuation-privacy-toggle"
-              onClick={() => void togglePrivacyBlur()}
-              aria-label={privacyBlur ? t('shell:privacy.disable') : t('shell:privacy.enable')}
-              className="fv-icon-btn !h-6 !w-6"
-            >
-              {privacyBlur ? <EyeOff size={13} /> : <Eye size={13} />}
-            </button>
-          </div>
-          <p className="m-0 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-            {t('v1:r5b23.overviewR5.valuationHeroSubtitle')}
-          </p>
-        </div>
-
-        <button
-          type="button"
-          data-testid="overview-official-returns-card"
-          onClick={() => navigateToViewTab('returns', 'calendar')}
-          className="flex items-center gap-2 rounded-[8px] border px-3 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)'
-          }}
-        >
-          <div>
-            <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              {t('v1:r5b23.overviewR5.officialReturnsCta')}
-            </div>
-            <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
-              {t('v1:r5b23.overviewR5.officialReturnsHint')}
-            </div>
-          </div>
-          <ArrowRight size={14} style={{ color: 'var(--accent)' }} />
-        </button>
-      </div>
-
-      {/* Quick-Jump Pills */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            data-testid="overview-quick-composition"
-            onClick={() => navigateToViewTab('holdings', 'composition')}
-            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
-          >
-            <PieChart size={12.5} style={{ color: 'var(--accent)' }} />
-            <span>{t('v1:r5b23.overviewR5.quickComposition')}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="overview-quick-returns"
-            onClick={() => navigateToViewTab('returns', 'calendar')}
-            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
-          >
-            <TrendingUp size={12.5} style={{ color: 'var(--accent)' }} />
-            <span>{t('v1:r5b23.overviewR5.quickOfficialReturns')}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="overview-quick-find-fund"
-            onClick={() => openModal('find_fund', { initialTab: 'search' })}
-            className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
-          >
-            <Search size={12.5} />
-            <span>{t('v1:r5b23.overviewR5.quickFindFund')}</span>
-          </button>
-        </div>
-
-        <button
-          type="button"
-          data-testid="overview-customize-layout-btn"
-          onClick={() => openSettingsSection('appearance')}
-          className="fv-btn fv-btn-ghost !h-7 !px-2 !text-[11px]"
-          style={{ color: 'var(--ink-muted)' }}
-        >
-          <SlidersHorizontal size={12} />
-          <span>{t('v1:r5b23.overviewR5.customizeLayoutBtn')}</span>
-        </button>
-      </div>
-    </section>
-  )
-
   const qdiiEstimatesModule = (
     <section
       data-testid="overview-qdii-estimates-module"
@@ -1785,16 +1678,18 @@ export function OverviewView({
   )
 
   const heroModule = (
-    <div className="flex flex-col gap-2.5">
-      {valuationHeroCard}
-      {/* ROW 1 — Architectural Borderless Hero Strip (Clean 2-Part Header) */}
+    <section
+      data-testid="overview-valuation-hero-card"
+      className="fv-panel flex flex-col gap-3 px-4 py-3.5"
+    >
+      {/* Consolidated Single Hero Strip (Net Worth / Portfolio Value + Session Badge + Investable Cash) */}
       <header
         data-testid="overview-hero-strip"
-        className="grid grid-cols-1 gap-3 border-b pb-2.5 lg:grid-cols-12 lg:items-start"
+        className="grid grid-cols-1 gap-3 border-b pb-3 lg:grid-cols-12 lg:items-start"
         style={{ borderColor: 'var(--border-hairline)' }}
       >
-        {/* Left: Personal Net Worth / Portfolio Value + Inline Daily Change Pill + Quiet Secondary Metrics */}
-        <div className="flex flex-col gap-1 lg:col-span-8">
+        {/* Left: Personal Net Worth / Portfolio Value + Inline Daily Change Pill + Clickable Secondary Metrics */}
+        <div className="flex flex-col gap-1.5 lg:col-span-8">
           <div className="flex min-h-[20px] flex-wrap items-center gap-2">
             <span
               className="text-[12.5px] font-medium tracking-[0.01em]"
@@ -1803,7 +1698,39 @@ export function OverviewView({
               {viewScope === 'net_worth' ? t('common:personalNetWorth') : t('ov.portfolioValue')}
             </span>
             <Badge tone="neutral">{shownCurrency}</Badge>
+            <Badge tone={valuationCoverage.covered > 0 ? 'accent' : 'neutral'}>
+              {overnightQuotes?.quotes[0]
+                ? t(`v1:r5b45.session.${overnightQuotes.quotes[0].sessionState}`)
+                : valuationCoverage.covered > 0
+                  ? t('v1:r5b23.overviewR5.sessionLive')
+                  : t('v1:r5b23.overviewR5.sessionPending')}
+            </Badge>
+            <span className="text-[11px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+              {t('v1:r5b23.overviewR5.coverageLabel', {
+                covered: valuationCoverage.covered,
+                total: valuationCoverage.total
+              })}
+            </span>
             {displayFxMissing ? <Badge tone="warn">{t('ov.fxMissing')}</Badge> : null}
+            <button
+              type="button"
+              data-testid="overview-valuation-privacy-toggle"
+              onClick={() => void togglePrivacyBlur()}
+              aria-label={privacyBlur ? t('shell:privacy.disable') : t('shell:privacy.enable')}
+              className="fv-icon-btn !h-6 !w-6"
+            >
+              {privacyBlur ? <EyeOff size={13} /> : <Eye size={13} />}
+            </button>
+            <button
+              type="button"
+              data-testid="overview-hero-details-btn"
+              onClick={() => setActiveView('holdings')}
+              className="inline-flex items-center gap-0.5 rounded-[5px] px-1.5 py-0.5 text-[11.5px] font-medium whitespace-nowrap transition-colors hover:bg-[var(--bg-hover)]"
+              style={{ color: 'var(--accent)' }}
+            >
+              <span>{t('v1:r7.shell.heroViewDetails')}</span>
+              <ArrowRight size={12} strokeWidth={2} />
+            </button>
           </div>
 
           <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-1.5">
@@ -1893,37 +1820,80 @@ export function OverviewView({
             style={{ color: 'var(--ink-muted)' }}
           >
             {viewScope === 'net_worth' ? (
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-                <span>{t('common:personalTotalAssets')}</span>
-                <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                  <MaskedValue
-                    value={formatConvertedMoney(
-                      overview?.totalAssetsBaseMinor ?? 0,
-                      baseCurrency,
-                      requestedDisplayCurrency,
-                      displayFxMicros,
-                      { displayFxMissing }
-                    )}
-                  />
-                </span>
+              <span className="inline-flex flex-wrap items-center gap-1.5 whitespace-nowrap">
+                <button
+                  type="button"
+                  data-testid="overview-submetric-total-assets"
+                  onClick={() => navigateToViewTab('holdings', 'positions')}
+                  className="inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <span>{t('common:personalTotalAssets')}</span>
+                  <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
+                    <MaskedValue
+                      value={formatConvertedMoney(
+                        overview?.totalAssetsBaseMinor ?? 0,
+                        baseCurrency,
+                        requestedDisplayCurrency,
+                        displayFxMicros,
+                        { displayFxMissing }
+                      )}
+                    />
+                  </span>
+                </button>
                 <span aria-hidden="true" className="opacity-55">
                   ·
                 </span>
-                <span>{t('ov.liabilities')}</span>
-                <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
-                  <MaskedValue
-                    value={formatConvertedMoney(
-                      overview?.totalLiabilitiesBaseMinor ?? 0,
-                      baseCurrency,
-                      requestedDisplayCurrency,
-                      displayFxMicros,
-                      { displayFxMissing }
-                    )}
-                  />
+                <button
+                  type="button"
+                  data-testid="overview-submetric-liquid-cash"
+                  onClick={() => navigateToViewTab('holdings', 'accounts')}
+                  className="inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <span>{t('v1:r7.shell.heroLiquidCash')}</span>
+                  <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
+                    <MaskedValue
+                      value={formatConvertedMoney(
+                        Number.isSafeInteger(investableCashBreakdown.totalCashBaseMinor)
+                          ? investableCashBreakdown.totalCashBaseMinor
+                          : (overview?.cashAvailableBaseMinor ?? 0),
+                        baseCurrency,
+                        requestedDisplayCurrency,
+                        displayFxMicros,
+                        { displayFxMissing }
+                      )}
+                    />
+                  </span>
+                </button>
+                <span aria-hidden="true" className="opacity-55">
+                  ·
                 </span>
+                <button
+                  type="button"
+                  data-testid="overview-submetric-liabilities"
+                  onClick={() => navigateToViewTab('plan', 'obligations')}
+                  className="inline-flex items-center gap-1 rounded-[4px] px-1 py-0.5 transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <span>{t('ov.liabilities')}</span>
+                  <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
+                    <MaskedValue
+                      value={formatConvertedMoney(
+                        overview?.totalLiabilitiesBaseMinor ?? 0,
+                        baseCurrency,
+                        requestedDisplayCurrency,
+                        displayFxMicros,
+                        { displayFxMissing }
+                      )}
+                    />
+                  </span>
+                </button>
               </span>
             ) : (
-              <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+              <button
+                type="button"
+                data-testid="overview-submetric-deployable"
+                onClick={() => navigateToViewTab('holdings', 'accounts')}
+                className="inline-flex items-center gap-1.5 rounded-[4px] px-1 py-0.5 whitespace-nowrap transition-colors hover:bg-[var(--bg-hover)]"
+              >
                 <span>{t('ov.deployable')}</span>
                 <span className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
                   <MaskedValue
@@ -1936,7 +1906,7 @@ export function OverviewView({
                     )}
                   />
                 </span>
-              </span>
+              </button>
             )}
 
             <span aria-hidden="true" className="opacity-40">
@@ -2456,7 +2426,62 @@ export function OverviewView({
           ) : null}
         </div>
       </header>
-    </div>
+
+      {/* Consolidated Quick-Jump Action Bar inside the single Hero card */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="overview-quick-composition"
+            onClick={() => navigateToViewTab('holdings', 'composition')}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <PieChart size={12.5} style={{ color: 'var(--accent)' }} />
+            <span>{t('v1:r5b23.overviewR5.quickComposition')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="overview-quick-returns"
+            onClick={() => navigateToViewTab('returns', 'calendar')}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <TrendingUp size={12.5} style={{ color: 'var(--accent)' }} />
+            <span>{t('v1:r5b23.overviewR5.quickOfficialReturns')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid="overview-quick-find-fund"
+            onClick={() => openModal('find_fund', { initialTab: 'search' })}
+            className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <Search size={12.5} />
+            <span>{t('v1:r5b23.overviewR5.quickFindFund')}</span>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            data-testid="overview-official-returns-card"
+            onClick={() => navigateToViewTab('returns', 'calendar')}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <span>{t('v1:r5b23.overviewR5.officialReturnsCta')}</span>
+            <ArrowRight size={12} style={{ color: 'var(--accent)' }} />
+          </button>
+          <button
+            type="button"
+            data-testid="overview-customize-layout-btn"
+            onClick={() => openSettingsSection('appearance')}
+            className="fv-btn fv-btn-ghost !h-7 !px-2 !text-[11px]"
+            style={{ color: 'var(--ink-muted)' }}
+          >
+            <SlidersHorizontal size={12} />
+            <span>{t('v1:r5b23.overviewR5.customizeLayoutBtn')}</span>
+          </button>
+        </div>
+      </div>
+    </section>
   )
 
   const navChartModule = (

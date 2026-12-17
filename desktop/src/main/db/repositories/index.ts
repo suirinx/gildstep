@@ -33,6 +33,22 @@ export {
   type RepositoryWriteGate
 } from './settingsAlertsRepo'
 export { WealthPlannerRepository } from './wealthPlannerRepo'
+export {
+  PortfolioMaintenanceRepository,
+  type ClearAllLedgerHistoryInput,
+  type ClearAllLedgerHistoryResult,
+  type DeleteAccountCascadeInput,
+  type DeleteAccountCascadeResult,
+  type DeleteHoldingPositionInput,
+  type DeleteHoldingPositionResult,
+  type EditHoldingPositionInput,
+  type EditHoldingPositionResult,
+  type PortfolioMaintenanceRepoOptions,
+  type RecordCreditCardActivityInput,
+  type RecordCreditCardActivityResult,
+  type SaveManualQuoteOverrideInput,
+  type SaveManualQuoteOverrideResult
+} from './portfolioMaintenanceRepo'
 
 export interface DomainRepositories {
   portfolio: PortfolioRepository

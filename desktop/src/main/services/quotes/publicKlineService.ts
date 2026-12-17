@@ -9,6 +9,7 @@ import type {
   BrokerPriceHistoryResponse,
   CurrencyCode,
   Market,
+  MarketDataSourcePreference,
   UsMarketDataSource
 } from '../../../shared/types/domain'
 import { canonicalizeSymbol } from './adapters'
@@ -100,6 +101,7 @@ export interface PublicKlineResponse {
 export interface PublicKlineDeps {
   sessionClient: QuoteSessionClient
   usMarketDataSource?: UsMarketDataSource
+  marketDataSourcePreference?: MarketDataSourcePreference
   brokerPriceHistoryFetcher?: (input: {
     provider: 'schwab' | 'ibkr'
     symbol: string
@@ -115,6 +117,7 @@ interface IndexTargetSpec {
   currency: CurrencyCode
   eastmoneySecid: string | null
   yahooSymbol: string | null
+  tencentSymbol?: string | null
 }
 
 const KNOWN_INDEX_TARGETS: Readonly<Record<string, IndexTargetSpec>> = {
@@ -123,140 +126,240 @@ const KNOWN_INDEX_TARGETS: Readonly<Record<string, IndexTargetSpec>> = {
     market: 'CN_A',
     currency: 'CNY',
     eastmoneySecid: '1.000300',
-    yahooSymbol: '000300.SS'
+    yahooSymbol: '000300.SS',
+    tencentSymbol: 'sh000300'
   },
   '000300': {
     canonicalSymbol: '000300',
     market: 'CN_A',
     currency: 'CNY',
     eastmoneySecid: '1.000300',
-    yahooSymbol: '000300.SS'
+    yahooSymbol: '000300.SS',
+    tencentSymbol: 'sh000300'
+  },
+  '000300.SS': {
+    canonicalSymbol: '000300',
+    market: 'CN_A',
+    currency: 'CNY',
+    eastmoneySecid: '1.000300',
+    yahooSymbol: '000300.SS',
+    tencentSymbol: 'sh000300'
   },
   SSE: {
     canonicalSymbol: '000001',
     market: 'CN_A',
     currency: 'CNY',
     eastmoneySecid: '1.000001',
-    yahooSymbol: '000001.SS'
+    yahooSymbol: '000001.SS',
+    tencentSymbol: 'sh000001'
   },
   '000001': {
     canonicalSymbol: '000001',
     market: 'CN_A',
     currency: 'CNY',
     eastmoneySecid: '1.000001',
-    yahooSymbol: '000001.SS'
+    yahooSymbol: '000001.SS',
+    tencentSymbol: 'sh000001'
   },
   '399006': {
     canonicalSymbol: '399006',
     market: 'CN_A',
     currency: 'CNY',
     eastmoneySecid: '0.399006',
-    yahooSymbol: '399006.SZ'
+    yahooSymbol: '399006.SZ',
+    tencentSymbol: 'sz399006'
   },
   '000922': {
     canonicalSymbol: '000922',
     market: 'CN_A',
     currency: 'CNY',
     eastmoneySecid: '1.000922',
-    yahooSymbol: null
+    yahooSymbol: null,
+    tencentSymbol: 'sh000922'
   },
   SP500: {
     canonicalSymbol: '^GSPC',
     market: 'US',
     currency: 'USD',
     eastmoneySecid: '100.SPX',
-    yahooSymbol: '^GSPC'
+    yahooSymbol: '^GSPC',
+    tencentSymbol: 'usINX'
   },
   '^GSPC': {
     canonicalSymbol: '^GSPC',
     market: 'US',
     currency: 'USD',
     eastmoneySecid: '100.SPX',
-    yahooSymbol: '^GSPC'
+    yahooSymbol: '^GSPC',
+    tencentSymbol: 'usINX'
   },
   NDX100: {
     canonicalSymbol: '^NDX',
     market: 'US',
     currency: 'USD',
     eastmoneySecid: '100.NDX',
-    yahooSymbol: '^NDX'
+    yahooSymbol: '^NDX',
+    tencentSymbol: 'usNDX'
   },
   '^NDX': {
     canonicalSymbol: '^NDX',
     market: 'US',
     currency: 'USD',
     eastmoneySecid: '100.NDX',
-    yahooSymbol: '^NDX'
+    yahooSymbol: '^NDX',
+    tencentSymbol: 'usNDX'
+  },
+  '^IXIC': {
+    canonicalSymbol: '^IXIC',
+    market: 'US',
+    currency: 'USD',
+    eastmoneySecid: '100.IXIC',
+    yahooSymbol: '^IXIC',
+    tencentSymbol: 'usIXIC'
   },
   DJI: {
     canonicalSymbol: '^DJI',
     market: 'US',
     currency: 'USD',
     eastmoneySecid: '100.DJIA',
-    yahooSymbol: '^DJI'
+    yahooSymbol: '^DJI',
+    tencentSymbol: 'usDJI'
   },
   '^DJI': {
     canonicalSymbol: '^DJI',
     market: 'US',
     currency: 'USD',
     eastmoneySecid: '100.DJIA',
-    yahooSymbol: '^DJI'
+    yahooSymbol: '^DJI',
+    tencentSymbol: 'usDJI'
+  },
+  '^RUT': {
+    canonicalSymbol: '^RUT',
+    market: 'US',
+    currency: 'USD',
+    eastmoneySecid: null,
+    yahooSymbol: '^RUT',
+    tencentSymbol: null
+  },
+  '^SOX': {
+    canonicalSymbol: '^SOX',
+    market: 'US',
+    currency: 'USD',
+    eastmoneySecid: null,
+    yahooSymbol: '^SOX',
+    tencentSymbol: null
+  },
+  'NQ=F': {
+    canonicalSymbol: 'NQ=F',
+    market: 'US',
+    currency: 'USD',
+    eastmoneySecid: null,
+    yahooSymbol: 'NQ=F',
+    tencentSymbol: null
+  },
+  'ES=F': {
+    canonicalSymbol: 'ES=F',
+    market: 'US',
+    currency: 'USD',
+    eastmoneySecid: null,
+    yahooSymbol: 'ES=F',
+    tencentSymbol: null
+  },
+  'YM=F': {
+    canonicalSymbol: 'YM=F',
+    market: 'US',
+    currency: 'USD',
+    eastmoneySecid: null,
+    yahooSymbol: 'YM=F',
+    tencentSymbol: null
   },
   HSI: {
     canonicalSymbol: '^HSI',
     market: 'HK',
     currency: 'HKD',
     eastmoneySecid: '100.HSI',
-    yahooSymbol: '^HSI'
+    yahooSymbol: '^HSI',
+    tencentSymbol: 'hkHSI'
   },
   '^HSI': {
     canonicalSymbol: '^HSI',
     market: 'HK',
     currency: 'HKD',
     eastmoneySecid: '100.HSI',
-    yahooSymbol: '^HSI'
+    yahooSymbol: '^HSI',
+    tencentSymbol: 'hkHSI'
   },
   HSTECH: {
     canonicalSymbol: '^HSTECH',
     market: 'HK',
     currency: 'HKD',
     eastmoneySecid: '124.HSTECH',
-    yahooSymbol: '^HSTECH'
+    yahooSymbol: 'HSTECH.HK',
+    tencentSymbol: 'hkHSTECH'
   },
   '^HSTECH': {
     canonicalSymbol: '^HSTECH',
     market: 'HK',
     currency: 'HKD',
     eastmoneySecid: '124.HSTECH',
-    yahooSymbol: '^HSTECH'
+    yahooSymbol: 'HSTECH.HK',
+    tencentSymbol: 'hkHSTECH'
+  },
+  'HSTECH.HK': {
+    canonicalSymbol: '^HSTECH',
+    market: 'HK',
+    currency: 'HKD',
+    eastmoneySecid: '124.HSTECH',
+    yahooSymbol: 'HSTECH.HK',
+    tencentSymbol: 'hkHSTECH'
   },
   N225: {
     canonicalSymbol: '^N225',
     market: 'JP',
     currency: 'JPY',
     eastmoneySecid: '100.N225',
-    yahooSymbol: '^N225'
+    yahooSymbol: '^N225',
+    tencentSymbol: null
   },
   '^N225': {
     canonicalSymbol: '^N225',
     market: 'JP',
     currency: 'JPY',
     eastmoneySecid: '100.N225',
-    yahooSymbol: '^N225'
+    yahooSymbol: '^N225',
+    tencentSymbol: null
   },
   KOSPI: {
     canonicalSymbol: '^KS11',
     market: 'KR',
     currency: 'KRW',
     eastmoneySecid: '100.KS11',
-    yahooSymbol: '^KS11'
+    yahooSymbol: '^KS11',
+    tencentSymbol: null
   },
   '^KS11': {
     canonicalSymbol: '^KS11',
     market: 'KR',
     currency: 'KRW',
     eastmoneySecid: '100.KS11',
-    yahooSymbol: '^KS11'
+    yahooSymbol: '^KS11',
+    tencentSymbol: null
+  },
+  '^GDAXI': {
+    canonicalSymbol: '^GDAXI',
+    market: 'US',
+    currency: 'EUR',
+    eastmoneySecid: '100.GDAXI',
+    yahooSymbol: '^GDAXI',
+    tencentSymbol: null
+  },
+  '^FTSE': {
+    canonicalSymbol: '^FTSE',
+    market: 'US',
+    currency: 'GBP',
+    eastmoneySecid: '100.FTSE',
+    yahooSymbol: '^FTSE',
+    tencentSymbol: null
   }
 }
 
@@ -466,7 +569,7 @@ function resolveYahooIntervalAndRange(interval: PublicKlineInterval): {
     case '30m':
       return { yahooInterval: '30m', yahooRange: '1mo' }
     case '1d':
-      return { yahooInterval: '1d', yahooRange: '1y' }
+      return { yahooInterval: '1d', yahooRange: '2y' }
     case '1w':
       return { yahooInterval: '1wk', yahooRange: '5y' }
     case '1mo':
@@ -859,7 +962,7 @@ async function fetchEastMoneyBars(
     const url =
       `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}` +
       `&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61` +
-      `&klt=${klt}&fqt=1&end=20500101&lmt=${Math.max(10, Math.min(300, limit))}`
+      `&klt=${klt}&fqt=1&end=20500101&lmt=${Math.max(10, Math.min(500, limit))}`
     try {
       const res = await sessionClient.fetch(url, {
         headers: { Referer: 'https://quote.eastmoney.com/' },
@@ -923,6 +1026,143 @@ async function fetchYahooBars(
   return null
 }
 
+export interface TencentFqklinePayload {
+  code?: number
+  data?: Record<
+    string,
+    {
+      qfqday?: unknown[][]
+      day?: unknown[][]
+      qfqweek?: unknown[][]
+      week?: unknown[][]
+      qfqmonth?: unknown[][]
+      month?: unknown[][]
+    }
+  >
+}
+
+export function buildTencentKlineCandidates(symbol: string, market: Market): string[] {
+  const idx = resolveIndexTarget(symbol, market)
+  if (idx) {
+    return idx.tencentSymbol ? [idx.tencentSymbol] : []
+  }
+  const canonical = canonicalizeSymbol(symbol, market)
+  if (market === 'CN_A' || market === 'CN_ETF') {
+    const identity = normalizeInstrumentIdentity({ symbol, market })
+    if (/^\d{6}$/.test(canonical)) {
+      if (identity.exchange === 'SH') return [`sh${canonical}`]
+      if (identity.exchange === 'SZ') return [`sz${canonical}`]
+      if (identity.exchange === 'BJ') return [`bj${canonical}`]
+      return canonical.startsWith('6') || canonical.startsWith('5')
+        ? [`sh${canonical}`]
+        : [`sz${canonical}`]
+    }
+    return []
+  }
+  if (market === 'HK') {
+    if (/^\d{1,5}$/.test(canonical)) return [`hk${canonical.padStart(5, '0')}`]
+    return []
+  }
+  if (market === 'US') {
+    const clean = canonical.replace(/[^A-Z0-9._-]/g, '')
+    if (!clean || clean.includes('=')) return []
+    return [`us${clean}.OQ`, `us${clean}.N`, `us${clean}`]
+  }
+  return []
+}
+
+export function parseTencentPublicKlineResponse(
+  payload: TencentFqklinePayload | null | undefined,
+  interval: PublicKlineInterval,
+  limit = 360
+): { bars: PublicKlineBar[]; quoteSummary: PublicKlineQuoteSummary } {
+  const dataObj = payload?.data
+  if (!dataObj || typeof dataObj !== 'object') {
+    return { bars: [], quoteSummary: buildEmptyQuoteSummary() }
+  }
+  const firstKey = Object.keys(dataObj)[0]
+  if (!firstKey) {
+    return { bars: [], quoteSummary: buildEmptyQuoteSummary() }
+  }
+  const node = dataObj[firstKey]
+  const rawRows =
+    interval === '1w'
+      ? (node?.qfqweek ?? node?.week)
+      : interval === '1mo'
+        ? (node?.qfqmonth ?? node?.month)
+        : (node?.qfqday ?? node?.day)
+  if (!Array.isArray(rawRows) || rawRows.length === 0) {
+    return { bars: [], quoteSummary: buildEmptyQuoteSummary() }
+  }
+
+  // Tencent fqkline row order (live-verified): [date, open, close, high, low, volume]
+  const byDate = new Map<string, PublicKlineBar>()
+  for (const row of rawRows) {
+    if (!Array.isArray(row) || row.length < 5) continue
+    const dateStr = typeof row[0] === 'string' ? row[0].trim().slice(0, 10) : ''
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) continue
+    const open = safePositiveNumber(row[1])
+    const close = safePositiveNumber(row[2])
+    const rawHigh = safePositiveNumber(row[3])
+    const rawLow = safePositiveNumber(row[4])
+    if (open === null || close === null || rawHigh === null || rawLow === null) continue
+    const high = Math.max(rawHigh, open, close, rawLow)
+    const low = Math.min(rawLow, open, close, rawHigh)
+    const volume = row.length > 5 ? safeNonNegativeNumber(row[5]) : null
+    byDate.set(dateStr, {
+      timestamp: `${dateStr}T00:00:00.000Z`,
+      dateLabel: dateStr,
+      open,
+      high,
+      low,
+      close,
+      volume
+    })
+  }
+
+  const bars = Array.from(byDate.values())
+    .sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+    .slice(-Math.max(1, limit))
+
+  return {
+    bars,
+    quoteSummary: buildQuoteSummaryFromBars(bars)
+  }
+}
+
+async function fetchTencentKlineBars(
+  tencentSymbols: readonly string[],
+  interval: PublicKlineInterval,
+  limit: number,
+  sessionClient: QuoteSessionClient,
+  signal?: AbortSignal
+): Promise<{ bars: PublicKlineBar[]; quoteSummary: PublicKlineQuoteSummary } | null> {
+  if (interval === '5m' || interval === '15m' || interval === '30m') return null
+  const period = interval === '1w' ? 'week' : interval === '1mo' ? 'month' : 'day'
+  const count = Math.max(30, Math.min(500, limit))
+  for (const sym of tencentSymbols) {
+    const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${encodeURIComponent(sym)},${period},,,${count},qfq`
+    try {
+      const res = await sessionClient.fetch(url, {
+        headers: { Accept: 'application/json' },
+        signal
+      })
+      if (res.status < 200 || res.status >= 300) continue
+      const parsed = parseTencentPublicKlineResponse(
+        res.json<TencentFqklinePayload>(),
+        interval,
+        limit
+      )
+      if (parsed.bars.length > 0) {
+        return parsed
+      }
+    } catch {
+      // Try next Tencent candidate or fallback provider
+    }
+  }
+  return null
+}
+
 async function fetchOtcFundNavBars(
   symbol: string,
   interval: PublicKlineInterval,
@@ -932,7 +1172,7 @@ async function fetchOtcFundNavBars(
 ): Promise<{ bars: PublicKlineBar[]; quoteSummary: PublicKlineQuoteSummary } | null> {
   const code = canonicalizeSymbol(symbol, 'CN_OTC_FUND')
   if (!/^\d{6}$/.test(code)) return null
-  const pageSize = interval === '1mo' ? 360 : interval === '1w' ? 240 : Math.max(60, Math.min(240, limit))
+  const pageSize = interval === '1mo' ? 360 : interval === '1w' ? 360 : Math.max(60, Math.min(360, limit))
   const url = `https://api.fund.eastmoney.com/f10/lsjz?fundCode=${encodeURIComponent(code)}&pageIndex=1&pageSize=${pageSize}`
   try {
     const res = await sessionClient.fetch(url, {
@@ -970,7 +1210,8 @@ export async function fetchPublicKline(
   const interval: PublicKlineInterval = PUBLIC_KLINE_INTERVALS.includes(input.interval)
     ? input.interval
     : '1d'
-  const limit = Math.max(15, Math.min(240, Math.trunc(input.limit ?? 120)))
+  const limit = Math.max(15, Math.min(500, Math.trunc(input.limit ?? 360)))
+  const sourcePref: MarketDataSourcePreference = deps.marketDataSourcePreference ?? 'auto'
 
   // 1. Opt-in official broker US price history (ONLY when explicitly configured & non-index)
   const activeUsSource: UsMarketDataSource = deps.usMarketDataSource ?? 'public'
@@ -1048,86 +1289,73 @@ export async function fetchPublicKline(
     }
   }
 
-  // 3. CN A-Shares / CN ETF / SGE Gold / CN Indices -> EastMoney primary, Yahoo fallback
-  if (resolvedMarket === 'CN_A' || resolvedMarket === 'CN_ETF' || resolvedMarket === 'GOLD_CN') {
-    const emSecids = buildEastMoneySecidCandidates(input.symbol, resolvedMarket)
-    const em = await fetchEastMoneyBars(emSecids, interval, limit, deps.sessionClient, deps.signal)
-    if (em) {
-      return {
-        symbol: canonical,
-        market: resolvedMarket,
-        interval,
-        currency: 'CNY',
-        source: 'eastmoney_push2',
-        isOfficialBroker: false,
-        quoteSummary: em.quoteSummary,
-        bars: em.bars,
-        fetchedAt
-      }
-    }
-    const ySyms = buildYahooSymbolCandidates(input.symbol, resolvedMarket)
-    if (ySyms.length > 0) {
-      const yahoo = await fetchYahooBars(ySyms, interval, limit, deps.sessionClient, deps.signal)
-      if (yahoo) {
+  // 3. Multi-source ordered provider routing honoring `marketDataSourcePreference` ('auto' | 'tencent' | 'yahoo' | 'eastmoney')
+  const isCnMarket =
+    resolvedMarket === 'CN_A' || resolvedMarket === 'CN_ETF' || resolvedMarket === 'GOLD_CN'
+  const providerOrder: ReadonlyArray<'eastmoney' | 'tencent' | 'yahoo'> =
+    sourcePref === 'tencent'
+      ? isCnMarket
+        ? ['tencent', 'eastmoney', 'yahoo']
+        : ['tencent', 'yahoo', 'eastmoney']
+      : sourcePref === 'yahoo'
+        ? isCnMarket
+          ? ['yahoo', 'eastmoney', 'tencent']
+          : ['yahoo', 'tencent', 'eastmoney']
+        : sourcePref === 'eastmoney'
+          ? ['eastmoney', 'tencent', 'yahoo']
+          : isCnMarket
+            ? ['eastmoney', 'tencent', 'yahoo']
+            : ['yahoo', 'tencent', 'eastmoney']
+
+  const emSecids = buildEastMoneySecidCandidates(input.symbol, resolvedMarket)
+  const tcSyms = buildTencentKlineCandidates(input.symbol, resolvedMarket)
+  const ySyms = buildYahooSymbolCandidates(input.symbol, resolvedMarket)
+
+  for (const provider of providerOrder) {
+    if (provider === 'eastmoney' && emSecids.length > 0) {
+      const em = await fetchEastMoneyBars(emSecids, interval, limit, deps.sessionClient, deps.signal)
+      if (em && em.bars.length > 0) {
         return {
           symbol: canonical,
           market: resolvedMarket,
           interval,
-          currency: 'CNY',
+          currency: resolvedCurrency,
+          source: 'eastmoney_push2',
+          isOfficialBroker: false,
+          quoteSummary: em.quoteSummary,
+          bars: em.bars,
+          fetchedAt
+        }
+      }
+    } else if (provider === 'tencent' && tcSyms.length > 0) {
+      const tc = await fetchTencentKlineBars(tcSyms, interval, limit, deps.sessionClient, deps.signal)
+      if (tc && tc.bars.length > 0) {
+        return {
+          symbol: canonical,
+          market: resolvedMarket,
+          interval,
+          currency: resolvedCurrency,
+          source: 'tencent_fqkline',
+          isOfficialBroker: false,
+          quoteSummary: tc.quoteSummary,
+          bars: tc.bars,
+          fetchedAt
+        }
+      }
+    } else if (provider === 'yahoo' && ySyms.length > 0) {
+      const yahoo = await fetchYahooBars(ySyms, interval, limit, deps.sessionClient, deps.signal)
+      if (yahoo && yahoo.bars.length > 0) {
+        return {
+          symbol: canonical,
+          market: resolvedMarket,
+          interval,
+          currency: resolvedCurrency,
           source: yahoo.source,
           isOfficialBroker: false,
           quoteSummary: yahoo.quoteSummary,
           bars: yahoo.bars,
           fetchedAt
         }
-      }
-    }
-    return {
-      symbol: canonical,
-      market: resolvedMarket,
-      interval,
-      currency: 'CNY',
-      source: 'offline_unavailable',
-      isOfficialBroker: false,
-      quoteSummary: buildEmptyQuoteSummary(),
-      bars: [],
-      fetchedAt
-    }
-  }
-
-  // 4. US / HK / JP / KR / Intl Gold / Crypto / Global Indices -> Yahoo primary, EastMoney fallback
-  const ySyms = buildYahooSymbolCandidates(input.symbol, resolvedMarket)
-  if (ySyms.length > 0) {
-    const yahoo = await fetchYahooBars(ySyms, interval, limit, deps.sessionClient, deps.signal)
-    if (yahoo && yahoo.bars.length > 0) {
-      return {
-        symbol: canonical,
-        market: resolvedMarket,
-        interval,
-        currency: resolvedCurrency,
-        source: yahoo.source,
-        isOfficialBroker: false,
-        quoteSummary: yahoo.quoteSummary,
-        bars: yahoo.bars,
-        fetchedAt
-      }
-    }
-  }
-
-  const emFallbackSecids = buildEastMoneySecidCandidates(input.symbol, resolvedMarket)
-  if (emFallbackSecids.length > 0) {
-    const em = await fetchEastMoneyBars(emFallbackSecids, interval, limit, deps.sessionClient, deps.signal)
-    if (em) {
-      return {
-        symbol: canonical,
-        market: resolvedMarket,
-        interval,
-        currency: resolvedCurrency,
-        source: 'eastmoney_push2',
-        isOfficialBroker: false,
-        quoteSummary: em.quoteSummary,
-        bars: em.bars,
-        fetchedAt
       }
     }
   }

@@ -9,6 +9,10 @@ import type {
   ProxyMode
 } from './core'
 
+export const MARKET_DATA_SOURCE_PREFERENCES = ['auto', 'tencent', 'yahoo', 'eastmoney'] as const
+
+export type MarketDataSourcePreference = (typeof MARKET_DATA_SOURCE_PREFERENCES)[number]
+
 export const PRICE_OBSERVATION_TYPES = ['close', 'official_nav', 'spot', 'manual'] as const
 
 export type PriceObservationType = (typeof PRICE_OBSERVATION_TYPES)[number]
@@ -343,8 +347,15 @@ export interface TechnicalIndicatorSeriesPoint {
   ma5: number | null
   ma10: number | null
   ma20: number | null
+  ma30?: number | null
   ma60: number | null
+  ma120?: number | null
+  ma200?: number | null
+  ma250?: number | null
   rsi14: number | null
+  kdjK?: number | null
+  kdjD?: number | null
+  kdjJ?: number | null
   macdDif: number | null
   macdDea: number | null
   macdHist: number | null
@@ -364,13 +375,20 @@ export interface TechnicalIndicatorSnapshot {
   ma5: number | null
   ma10: number | null
   ma20: number | null
+  ma30?: number | null
   ma60: number | null
+  ma120?: number | null
+  ma200?: number | null
+  ma250?: number | null
   maAlignment: TechnicalMaAlignment
   biasMa5Pct: number | null
   biasMa20Pct: number | null
   overextendedAboveMa5: boolean
   rsi14: number | null
   rsiZone: 'oversold' | 'overbought' | 'neutral' | 'insufficient'
+  kdjK?: number | null
+  kdjD?: number | null
+  kdjJ?: number | null
   macdDif: number | null
   macdDea: number | null
   macdHist: number | null
@@ -916,7 +934,7 @@ export interface CatalystSentimentSummary {
 
 export type MarketNewsflashScope = 'all' | 'cn' | 'global'
 
-export type MarketNewsflashSourceId = 'eastmoney_724' | 'yahoo_market_rss'
+export type MarketNewsflashSourceId = 'sina_724' | 'eastmoney_724' | 'yahoo_market_rss'
 
 export interface MarketNewsflashItem extends TranslatedContentFields {
   id: string

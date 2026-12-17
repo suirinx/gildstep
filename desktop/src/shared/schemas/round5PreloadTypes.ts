@@ -8,7 +8,7 @@
 // - Safe allowlisted `OPEN_PUBLIC_URL` channel added (+1 channel -> 48 Round 5/6 channels, 396 total!)
 // - ZERO `IpcResult<unknown>` remaining — EVERY method returns a strict concrete typed interface!
 
-import type { CurrencyCode, Market } from '../types/domain'
+import type { CurrencyCode, Market, MarketDataSourcePreference } from '../types/domain'
 import type { IpcResult } from '../types/ipc'
 import type { DataCredibilityMetadata, DataQualityLevel } from '../engine/dataCredibility'
 import type {
@@ -69,6 +69,7 @@ export const ROUND5_IPC_CHANNELS = {
   DISCLOSURE_FETCH_FORM4_ACTIVITY: 'round5:disclosure:fetchForm4Activity',
   DISCLOSURE_FETCH_PTR_DIRECTORY: 'round5:disclosure:fetchPtrDirectory',
   DISCLOSURE_IMPORT_PTR_FILE: 'round5:disclosure:importPtrFile',
+  DISCLOSURE_FETCH_CONGRESS_MEMBER_DETAIL: 'round5:fetchCongressMemberDetail',
   DISCLOSURE_TOGGLE_SUBSCRIPTION: 'round5:disclosure:toggleSubscription',
   DISCLOSURE_LIST_SUBSCRIPTIONS: 'round5:disclosure:listSubscriptions',
   DISCLOSURE_LIST_INBOX: 'round5:disclosure:listInbox',
@@ -77,11 +78,16 @@ export const ROUND5_IPC_CHANNELS = {
 
   // Real Calendar
   CALENDAR_FETCH_WITH_RELEVANCE: 'round5:calendar:fetchWithRelevance',
+  CALENDAR_FETCH_US_TOP50_EARNINGS: 'round5:fetchUsTop50Earnings',
 
-  // Market Feeds (Categorized Indices, Overnight Quotes, CNN 1Y F&G, Monthly Matrix, MarketCap/AUM Heatmap)
+  // Market Feeds (Categorized Indices, Overnight Quotes, CNN 1Y F&G, 8-Dim Sentiment Cockpit, Monthly Matrix, Heatmap, Source Switcher)
+  MARKET_GET_SOURCE_PREF: 'round5:getMarketDataSourcePreference',
+  MARKET_SET_SOURCE_PREF: 'round5:setMarketDataSourcePreference',
+  MARKET_PROBE_SOURCES: 'round5:probeMarketDataSources',
   FEED_FETCH_CATEGORIZED_INDICES: 'round5:feed:fetchCategorizedIndices',
   FEED_FETCH_OVERNIGHT_QUOTES: 'round5:feed:fetchOvernightQuotes',
   FEED_FETCH_FEAR_GREED_TREND: 'round5:feed:fetchFearGreedTrend',
+  FEED_FETCH_US_SENTIMENT_COCKPIT: 'round5:fetchUsSentimentCockpit',
   FEED_FETCH_XNDX_MATRIX: 'round5:feed:fetchXndxMatrix',
   FEED_FETCH_HEATMAP_WITH_MARKET_CAP: 'round5:feed:fetchHeatmapWithMarketCap',
 
@@ -210,13 +216,95 @@ export interface XndxMatrixBundle {
   fetchedAt: string
 }
 
+export type MarketDataSourceProbeId =
+  | 'yahoo'
+  | 'tencent'
+  | 'eastmoney'
+  | 'sec_edgar'
+  | 'nasdaq'
+  | 'cnn'
+
+export interface MarketDataSourceProbeItem {
+  id: MarketDataSourceProbeId
+  nameZh: string
+  nameEn: string
+  endpointUrl: string
+  ok: boolean
+  httpStatus: number | null
+  latencyMs: number
+  errorMessage: string | null
+  checkedAt: string
+}
+
+export interface MarketDataSourceProbeResult {
+  preference: MarketDataSourcePreference
+  sources: MarketDataSourceProbeItem[]
+  checkedAt: string
+}
+
+export type UsSentimentDimensionId =
+  | 'cnn_fear_greed'
+  | 'vix'
+  | 'vix_term'
+  | 'skew'
+  | 'credit_risk'
+  | 'us10y'
+  | 'spx_ma200'
+  | 'crypto_fng'
+
+export type UsSentimentTone =
+  | 'extreme_fear'
+  | 'fear'
+  | 'neutral'
+  | 'greed'
+  | 'extreme_greed'
+  | 'calm'
+  | 'warning'
+  | 'danger'
+  | 'unavailable'
+
+export interface UsMarketSentimentHistoryPoint {
+  date: string
+  value: number
+}
+
+export interface UsMarketSentimentDimensionDto {
+  id: UsSentimentDimensionId
+  nameZh: string
+  nameEn: string
+  unit: string
+  currentValue: number | null
+  prevClose: number | null
+  changePct: number | null
+  percentile1Y: number | null
+  statusLabelZh: string
+  statusLabelEn: string
+  tone: UsSentimentTone
+  source: string
+  history: UsMarketSentimentHistoryPoint[]
+  subIndicators?: FearGreedSubIndicator[]
+  unavailableReasonZh: string | null
+  unavailableReasonEn: string | null
+  credibility: DataCredibilityMetadata
+}
+
+export interface UsMarketSentimentCockpitDto {
+  dimensions: UsMarketSentimentDimensionDto[]
+  availableCount: number
+  totalCount: number
+  fetchedAt: string
+  credibility: DataCredibilityMetadata
+}
+
 export type MarketIndexDirectoryCategory = 'us_broad' | 'us_sectors' | 'index_futures' | 'global'
+export type IndexMarketRegionTag = 'US' | 'CN' | 'HK' | 'JP' | 'EU' | 'UK'
 
 export interface CategorizedMarketIndexRow {
   symbol: string
   nameZh: string
   nameEn: string
   category: MarketIndexDirectoryCategory
+  market: IndexMarketRegionTag
   currency: CurrencyCode
   isReferenceFuturesOnly: boolean
   price: number | null
@@ -238,6 +326,8 @@ export interface CategorizedIndicesBundle {
   credibility: DataCredibilityMetadata
 }
 
+export type HeatmapAreaMode = 'change_abs' | 'market_cap' | 'my_holdings'
+
 export interface HeatmapInstrumentEnrichment {
   symbol: string
   name: string
@@ -254,6 +344,7 @@ export interface HeatmapInstrumentEnrichment {
 }
 
 export interface HeatmapWithMarketCapResult {
+  areaMode: HeatmapAreaMode
   items: HeatmapInstrumentEnrichment[]
   layout: GroupedSquarifiedTreemapResult<HeatmapInstrumentEnrichment>
   isEqualWeightFallback: boolean
@@ -463,12 +554,16 @@ export interface Form4ExecutiveActivityGroupDto {
   symbol: string
   role: string
   latestTradeDate: string
+  latestSharesOwnedFollowing: number | null
+  estimatedHoldingValueUsd: number | null
   tradeCount: number
   trades: ParsedForm4TradeDto[]
 }
 
 export interface Form4ExecutiveActivityResponseDto {
   companyCik: string
+  symbol?: string | null
+  matchedPersonName?: string | null
   groups: Form4ExecutiveActivityGroupDto[]
   credibility: DataCredibilityMetadata
 }
@@ -504,6 +599,82 @@ export interface PtrImportedFilingRecordDto {
 export interface PtrImportResponseDto {
   records: PtrImportedFilingRecordDto[]
   errors: string[]
+}
+
+export interface HousePtrExtractedTradeDto {
+  docId: string
+  filingDate: string
+  symbol: string | null
+  assetDescription: string
+  tradeType: 'purchase' | 'sale' | 'exchange' | 'unknown'
+  transactionDate: string | null
+  amountRangeUsd: string | null
+}
+
+export interface HousePtrFilingSummaryDto {
+  docId: string
+  year: number
+  filingType: string
+  filingDate: string
+  lastName: string
+  firstName: string
+  prefix: string
+  suffix: string
+  stateDistrict: string
+  pdfUrl: string
+  isScannedPdf: boolean | null
+  pdfParsed: boolean
+  parseNoteZh: string | null
+  parseNoteEn: string | null
+  extractedTrades: HousePtrExtractedTradeDto[]
+}
+
+export interface HousePtrDirectoryFilerDto {
+  filerKey: string
+  fullName: string
+  lastName: string
+  firstName: string
+  stateDistrict: string
+  filingCount: number
+  latestFilingDate: string
+}
+
+export interface CongressMemberDetailDto {
+  query: string
+  year: number
+  matchedMemberName: string | null
+  stateDistrict: string | null
+  filings: HousePtrFilingSummaryDto[]
+  extractedTrades: HousePtrExtractedTradeDto[]
+  activeDisclosedSymbols: string[]
+  scannedFilingCount: number
+  directoryMatches: HousePtrDirectoryFilerDto[]
+  fetchedAt: string
+  credibility: DataCredibilityMetadata
+}
+
+export type UsTop50EarningsDateStatus = 'confirmed' | 'estimated' | 'pending_announcement'
+
+export interface UsTop50EarningsRowDto {
+  symbol: string
+  name: string
+  marketCapRank: number
+  nextEarningsDate: string | null
+  dateStatus: UsTop50EarningsDateStatus
+  lastReportDate: string | null
+  fiscalQuarter: string | null
+  epsForecast: string | null
+  sourceUrl: string
+}
+
+export interface UsTop50EarningsResponseDto {
+  rows: UsTop50EarningsRowDto[]
+  confirmedCount: number
+  estimatedCount: number
+  pendingCount: number
+  fetchedAt: string
+  cachedUntil: string | null
+  credibility: DataCredibilityMetadata
 }
 
 export interface DisclosureWatchOutcomeDto {
@@ -768,9 +939,23 @@ export interface GildstepRound5Api {
     style?: InstitutionStyleGroupDto
   }) => Promise<IpcResult<{ institutions: Flagship13fInstitutionDto[] }>>
   fetchForm4Directory: () => Promise<IpcResult<{ executives: CuratedForm4ExecutiveDto[] }>>
-  fetchForm4Activity: (input: { companyCik: string; maxFilings?: number }) => Promise<IpcResult<Form4ExecutiveActivityResponseDto>>
+  fetchForm4Activity: (input: {
+    companyCik?: string
+    symbol?: string
+    personName?: string
+    maxFilings?: number
+    includeAllInsiders?: boolean
+  }) => Promise<IpcResult<Form4ExecutiveActivityResponseDto>>
   fetchPtrDirectory: () => Promise<IpcResult<{ politicians: CuratedPtrPoliticianDto[] }>>
   importPtrFile: (input: { rawJsonText: string }) => Promise<IpcResult<PtrImportResponseDto>>
+  fetchCongressMemberDetail: (input: {
+    query?: string
+    lastName?: string
+    firstName?: string
+    bioguideId?: string
+    year?: number
+    maxPdfs?: number
+  }) => Promise<IpcResult<CongressMemberDetailDto>>
   toggleDisclosureSubscription: (input: {
     entityKind: 'institution_13f' | 'congress_ptr' | 'insider_form4'
     entityId: string
@@ -813,11 +998,20 @@ export interface GildstepRound5Api {
     watchlistFundCodes?: string[]
     comparisonFundCodes?: string[]
   }) => Promise<IpcResult<CalendarWithRelevanceResponseDto>>
+  fetchUsTop50Earnings: (input?: {
+    forceRefresh?: boolean
+  }) => Promise<IpcResult<UsTop50EarningsResponseDto>>
 
-  // Market Feeds
+  // Market Feeds & Source Switcher
+  getMarketDataSourcePreference: () => Promise<IpcResult<{ preference: MarketDataSourcePreference }>>
+  setMarketDataSourcePreference: (input: {
+    preference: MarketDataSourcePreference
+  }) => Promise<IpcResult<{ preference: MarketDataSourcePreference }>>
+  probeMarketDataSources: () => Promise<IpcResult<MarketDataSourceProbeResult>>
   fetchCategorizedIndices: () => Promise<IpcResult<CategorizedIndicesBundle>>
   fetchOvernightQuotes: (input: { symbols: string[] }) => Promise<IpcResult<OvernightQuotesBundle>>
   fetchFearGreedTrend: (input?: { lookbackDays?: number }) => Promise<IpcResult<FearGreedTrendResult>>
+  fetchUsSentimentCockpit: () => Promise<IpcResult<UsMarketSentimentCockpitDto>>
   fetchXndxMatrix: (input?: {
     primarySymbol?: MonthlyMatrixBenchmarkSymbol
     window?: MonthlyMatrixWindow
@@ -826,6 +1020,8 @@ export interface GildstepRound5Api {
   fetchHeatmapWithMarketCap: (input?: {
     width?: number
     height?: number
+    areaMode?: HeatmapAreaMode
+    holdingWeightsBySymbol?: Record<string, number>
     symbols?: Array<{ symbol: string; name: string; groupId: string; groupLabel: string; instrumentKind: 'equity' | 'etf' }>
   }) => Promise<IpcResult<HeatmapWithMarketCapResult>>
 

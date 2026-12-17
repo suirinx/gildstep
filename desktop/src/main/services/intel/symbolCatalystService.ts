@@ -28,7 +28,8 @@ export const MAX_CATALYST_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MiB
 export const MAX_SEC_TICKERS_RESPONSE_BYTES = 8 * 1024 * 1024 // 8 MiB
 export const DEFAULT_CATALYST_MAX_CONCURRENCY = 3
 export const DEFAULT_CATALYST_LIMIT = 20
-export const DEFAULT_NEWSFLASH_LIMIT = 20
+export const DEFAULT_NEWSFLASH_LIMIT = 80
+export const DEFAULT_NEWSFLASH_WINDOW_HOURS = 48
 const MAX_CACHE_ENTRIES = 200
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
 
@@ -36,6 +37,7 @@ const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
  * Strict HTTPS host allowlist for zero-API-key symbol-targeted announcements, catalysts & public newsflash feeds.
  */
 export const ALLOWED_CATALYST_HOSTS: ReadonlySet<string> = new Set([
+  'zhibo.sina.com.cn',
   'np-anotice-stock.eastmoney.com',
   'np-listapi.eastmoney.com',
   'datacenter-web.eastmoney.com',
@@ -161,7 +163,7 @@ export interface CatalystSentimentSummary {
 
 export type MarketNewsflashScope = 'all' | 'cn' | 'global'
 
-export type MarketNewsflashSourceId = 'eastmoney_724' | 'yahoo_market_rss'
+export type MarketNewsflashSourceId = 'sina_724' | 'eastmoney_724' | 'yahoo_market_rss'
 
 export interface MarketNewsflashItem {
   id: string
@@ -179,6 +181,7 @@ export interface MarketNewsflashItem {
 export interface GetMarketNewsflashInput {
   scope?: MarketNewsflashScope
   limit?: number
+  windowHours?: number
   forceRefresh?: boolean
   signal?: AbortSignal
 }
@@ -935,9 +938,11 @@ export class SymbolCatalystService {
   }
 
   public getCachedMarketNewsflash(
-    scope: MarketNewsflashScope = 'all'
+    scope: MarketNewsflashScope = 'all',
+    windowHours: number = DEFAULT_NEWSFLASH_WINDOW_HOURS
   ): MarketNewsflashResponse | null {
-    const entry = this.newsflashCache.get(scope)
+    const cacheKey = `${scope}:${Math.max(1, Math.min(168, Math.trunc(windowHours)))}` as MarketNewsflashScope
+    const entry = this.newsflashCache.get(cacheKey) ?? this.newsflashCache.get(scope)
     if (!entry) return null
     if (this.nowProvider().getTime() - entry.cachedAtMs >= this.newsflashCacheTtlMs) {
       return null
@@ -1151,9 +1156,10 @@ export class SymbolCatalystService {
   }
 
   /**
-   * Optional zero-API-key public financial newsflash enrichment (EastMoney 7x24 public finance
-   * express + Yahoo Finance public market RSS) on the strict HTTPS allowlist with 10-minute TTL
-   * and strictly fail-open behavior so upstream 429/403 errors degrade gracefully without throwing.
+   * Zero-API-key 48h real public financial newsflash aggregator:
+   * pulls Sina 7x24 (`zhibo.sina.com.cn`, paginated up to 4 pages) + EastMoney 7x24 + Yahoo Finance RSS,
+   * strictly deduplicates across sources, and filters strictly to the requested rolling window (`windowHours: 48`,
+   * default `limit: 80`). Zero fake static timestamped fallback items!
    */
   public async getMarketNewsflash(
     input?: GetMarketNewsflashInput
@@ -1162,8 +1168,15 @@ export class SymbolCatalystService {
     const nowMs = now.getTime()
     const fetchedAt = now.toISOString()
     const scope: MarketNewsflashScope = input?.scope ?? 'all'
-    const limit = Math.max(1, Math.min(50, Math.trunc(input?.limit ?? DEFAULT_NEWSFLASH_LIMIT)))
-    const cached = this.newsflashCache.get(scope)
+    const limit = Math.max(1, Math.min(150, Math.trunc(input?.limit ?? DEFAULT_NEWSFLASH_LIMIT)))
+    const windowHours = Math.max(
+      1,
+      Math.min(168, Math.trunc(input?.windowHours ?? DEFAULT_NEWSFLASH_WINDOW_HOURS))
+    )
+    const minPublishedMs = nowMs - windowHours * 3600_000
+    const maxPublishedMs = nowMs + 15 * 60_000
+    const cacheKey = `${scope}:${windowHours}` as MarketNewsflashScope
+    const cached = this.newsflashCache.get(cacheKey)
 
     if (!input?.forceRefresh && cached && nowMs - cached.cachedAtMs < this.newsflashCacheTtlMs) {
       const cloned = cloneNewsflashResponse(cached.response)
@@ -1176,6 +1189,8 @@ export class SymbolCatalystService {
     const tasks: Array<Promise<NewsflashSourceOutcome>> = []
 
     if (scope === 'all' || scope === 'cn') {
+      sourcesTried.push('sina_724')
+      tasks.push(this.fetchSina724Newsflash(fetchedAt, minPublishedMs, input?.signal))
       sourcesTried.push('eastmoney_724')
       tasks.push(this.fetchEastMoney724Newsflash(fetchedAt, nowMs, input?.signal))
     }
@@ -1187,12 +1202,25 @@ export class SymbolCatalystService {
     const outcomes = await Promise.all(tasks)
 
     const dedupMap = new Map<string, MarketNewsflashItem>()
+    const seenNormalizedTitles = new Set<string>()
     for (const outcome of outcomes) {
       if (!outcome.ok) continue
       for (const item of outcome.items) {
+        const pubMs = Date.parse(item.publishedAt)
+        if (!Number.isFinite(pubMs) || pubMs < minPublishedMs || pubMs > maxPublishedMs) {
+          continue
+        }
+        const normTitle = item.title
+          .toLowerCase()
+          .replace(/[\s\p{P}\p{S}]+/gu, '')
+          .slice(0, 72)
+        if (normTitle.length >= 10 && seenNormalizedTitles.has(normTitle)) {
+          continue
+        }
         const key = `${item.source}::${item.url.toLowerCase()}::${item.title.toLowerCase()}`
         if (!dedupMap.has(key)) {
           dedupMap.set(key, item)
+          if (normTitle.length >= 10) seenNormalizedTitles.add(normTitle)
         }
       }
     }
@@ -1220,7 +1248,7 @@ export class SymbolCatalystService {
         degradedReason: failureSummary ? `Partial newsflash source failure (${failureSummary})` : null,
         fetchedAt
       }
-      this.newsflashCache.set(scope, { response: cloneNewsflashResponse(response), cachedAtMs: nowMs })
+      this.newsflashCache.set(cacheKey, { response: cloneNewsflashResponse(response), cachedAtMs: nowMs })
       const cloned = cloneNewsflashResponse(response)
       cloned.items = cloned.items.slice(0, limit)
       cloned.sentimentSummary = summarizeCatalystSentiment(cloned.items)
@@ -1237,7 +1265,7 @@ export class SymbolCatalystService {
         degradedReason: null,
         fetchedAt
       }
-      this.newsflashCache.set(scope, { response: cloneNewsflashResponse(response), cachedAtMs: nowMs })
+      this.newsflashCache.set(cacheKey, { response: cloneNewsflashResponse(response), cachedAtMs: nowMs })
       return cloneNewsflashResponse(response)
     }
 
@@ -2226,6 +2254,154 @@ export class SymbolCatalystService {
 
     return {
       sourceId: 'eastmoney_724',
+      ok: true,
+      items,
+      errorReason: null
+    }
+  }
+
+  private async fetchSina724Newsflash(
+    fetchedAt: string,
+    minPublishedMs: number,
+    signal?: AbortSignal
+  ): Promise<NewsflashSourceOutcome> {
+    const items: MarketNewsflashItem[] = []
+    let anyPageSucceeded = false
+    let firstError: string | null = null
+    const maxPages = 4
+    const pageSize = 25
+
+    for (let page = 1; page <= maxPages; page += 1) {
+      const url = `https://zhibo.sina.com.cn/api/zhibo/feed?zhibo_id=152&type=0&page=${page}&page_size=${pageSize}`
+      let res: NormalizedHttpResult
+      try {
+        res = await this.fetchGuarded(url, {
+          headers: {
+            Accept: 'application/json, text/plain, */*',
+            Referer: 'https://finance.sina.com.cn/7x24/'
+          },
+          signal
+        })
+      } catch (err) {
+        if (firstError === null) {
+          firstError = err instanceof Error ? err.message : 'Sina 7x24 fetch failed'
+        }
+        break
+      }
+
+      if (res.status < 200 || res.status >= 300) {
+        if (firstError === null) firstError = `HTTP ${res.status}`
+        break
+      }
+
+      let body: {
+        result?: {
+          status?: { code?: number; msg?: string }
+          data?: {
+            feed?: {
+              list?: Array<{
+                id?: number | string
+                create_time?: string
+                rich_text?: string
+                docurl?: string
+                is_focus?: number | boolean
+                tag?: Array<{ name?: string }>
+              }>
+            }
+          }
+        }
+      }
+      try {
+        body = res.json()
+      } catch {
+        if (firstError === null) firstError = 'Invalid JSON response from Sina 7x24 endpoint'
+        break
+      }
+
+      const rawList = body?.result?.data?.feed?.list
+      if (!Array.isArray(rawList)) {
+        if (firstError === null) firstError = 'Sina 7x24 payload missing feed.list array'
+        break
+      }
+
+      anyPageSucceeded = true
+      let hitOlderThanWindow = false
+
+      for (const row of rawList) {
+        if (!row || typeof row !== 'object') continue
+        const cleanText = stripHtmlToPlainText(row.rich_text ?? '', 420)
+        if (!cleanText) continue
+
+        // Extract bracketed headline `【...】` when present, otherwise use first 120 chars
+        const bracketMatch = cleanText.match(/^【([^】]{4,140})】(.*)$/)
+        const effectiveTitle = bracketMatch ? bracketMatch[1].trim() : cleanText.slice(0, 120)
+        const summaryCandidate = bracketMatch ? bracketMatch[2].trim() : cleanText
+        const summary =
+          summaryCandidate.length > 0 && summaryCandidate !== effectiveTitle
+            ? summaryCandidate.slice(0, 360)
+            : undefined
+
+        const publishedAt = parseShanghaiDateTimeToIso(row.create_time, fetchedAt)
+        const pubMs = Date.parse(publishedAt)
+        if (Number.isFinite(pubMs) && pubMs < minPublishedMs) {
+          hitOlderThanWindow = true
+          continue
+        }
+
+        const rawUrl =
+          typeof row.docurl === 'string' && row.docurl.trim().length > 0
+            ? row.docurl.trim().replace(/^http:\/\//i, 'https://')
+            : 'https://finance.sina.com.cn/7x24/'
+        const safeUrl = normalizeHttpsUrl(rawUrl) ?? 'https://finance.sina.com.cn/7x24/'
+        const category = classifyCatalystCategory({
+          title: effectiveTitle,
+          summary,
+          sourceKind: 'yahoo_rss'
+        })
+        const sentimentHint = classifyCatalystSentiment({
+          title: effectiveTitle,
+          summary,
+          category
+        })
+        const tags = Array.isArray(row.tag) ? row.tag.map((t) => String(t?.name ?? '')) : []
+        const important =
+          row.is_focus === 1 ||
+          row.is_focus === true ||
+          tags.some((t) => /焦点|重要|宏观|央行|美联储/i.test(t))
+
+        const idRaw = row.id !== undefined && row.id !== null ? String(row.id).trim() : ''
+        items.push({
+          id: idRaw
+            ? `sina-724-${idRaw}`
+            : `sina-724-${stableShortHash(`${publishedAt}::${effectiveTitle}`)}`,
+          title: effectiveTitle,
+          summary,
+          publishedAt,
+          source: 'sina_724',
+          region: 'cn',
+          url: safeUrl,
+          category,
+          sentimentHint,
+          ...(important ? { important: true } : {})
+        })
+      }
+
+      if (hitOlderThanWindow || rawList.length < pageSize) {
+        break
+      }
+    }
+
+    if (!anyPageSucceeded) {
+      return {
+        sourceId: 'sina_724',
+        ok: false,
+        items: [],
+        errorReason: firstError ?? 'Sina 7x24 request failed'
+      }
+    }
+
+    return {
+      sourceId: 'sina_724',
       ok: true,
       items,
       errorReason: null

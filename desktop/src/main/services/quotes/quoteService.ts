@@ -11,6 +11,7 @@ import {
   type FxRateRecord,
   type ImportFundDisclosureInput,
   type Market,
+  type MarketDataSourcePreference,
   type PriceObservationType,
   type PriceUnit,
   type QuoteCacheRecord,
@@ -217,6 +218,8 @@ export interface QuoteServiceOptions {
   usBrokerQuoteFetcher?: UsBrokerQuoteFetcherFn | null
   /** Optional resolver returning user's selected US market data source ('public' by default). */
   getUsMarketDataSource?: () => UsMarketDataSource
+  /** Optional resolver returning user's manual market data source preference ('auto' by default). */
+  getMarketDataSourcePreference?: () => MarketDataSourcePreference
 }
 
 export interface RefreshQuotesOptions {
@@ -342,7 +345,7 @@ const BUILTIN_BENCHMARK_PROVIDER_OVERRIDES: Readonly<
   'CN_A:000922': { eastmoneySecid: '1.000922', tencentCode: 'sh000922' },
   'CN_A:399006': { eastmoneySecid: '0.399006', tencentCode: 'sz399006' },
   'HK:^HSI': { eastmoneySecid: '100.HSI', tencentCode: 'hkHSI', yahooSymbol: '^HSI' },
-  'HK:^HSTECH': { eastmoneySecid: '124.HSTECH', tencentCode: 'hkHSTECH', yahooSymbol: '^HSTECH' },
+  'HK:^HSTECH': { eastmoneySecid: '124.HSTECH', tencentCode: 'hkHSTECH', yahooSymbol: 'HSTECH.HK' },
   'US:^GSPC': { yahooSymbol: '^GSPC' },
   'US:^NDX': { yahooSymbol: '^NDX' },
   'US:^DJI': { yahooSymbol: '^DJI' },
@@ -485,6 +488,7 @@ export class QuoteService {
   private readonly repository?: QuoteObservationPersistence
   private usBrokerQuoteFetcher: UsBrokerQuoteFetcherFn | null
   private getUsMarketDataSource: () => UsMarketDataSource
+  private getMarketDataSourcePreference: () => MarketDataSourcePreference
   private readonly telemetry = new Map<Market, MarketProviderTelemetry>()
   private readonly sourceGates = new Map<string, Promise<void>>()
 
@@ -509,6 +513,23 @@ export class QuoteService {
     this.repository = options.repository
     this.usBrokerQuoteFetcher = options.usBrokerQuoteFetcher ?? null
     this.getUsMarketDataSource = options.getUsMarketDataSource ?? (() => 'public')
+    this.getMarketDataSourcePreference = options.getMarketDataSourcePreference ?? (() => 'auto')
+  }
+
+  public setMarketDataSourcePreferenceProvider(fn: () => MarketDataSourcePreference): void {
+    this.getMarketDataSourcePreference = fn
+  }
+
+  private orderAdaptersByPreference(adapters: readonly QuoteAdapter[]): QuoteAdapter[] {
+    const pref = this.getMarketDataSourcePreference()
+    if (pref === 'auto' || adapters.length <= 1) return [...adapters]
+    const rank = (id: string): number => {
+      if (pref === 'tencent') return id.includes('tencent') ? 0 : 1
+      if (pref === 'yahoo') return id.includes('yahoo') ? 0 : 1
+      if (pref === 'eastmoney') return id.includes('eastmoney') ? 0 : 1
+      return 1
+    }
+    return [...adapters].sort((a, b) => rank(a.id) - rank(b.id))
   }
 
   public setUsBrokerQuoteIntegration(opts: {
@@ -852,8 +873,8 @@ export class QuoteService {
             }
           }
 
-          const matchingAdapters = this.adapters.filter((a) =>
-            a.supportedMarkets.includes(asset.market)
+          const matchingAdapters = this.orderAdaptersByPreference(
+            this.adapters.filter((a) => a.supportedMarkets.includes(asset.market))
           )
 
           if (matchingAdapters.length === 0) {
@@ -2251,7 +2272,9 @@ export class QuoteService {
       }
 
       const batchClient = this.createBatchScopedClient(input.signal)
-      const matchingAdapters = this.adapters.filter((a) => a.supportedMarkets.includes(market))
+      const matchingAdapters = this.orderAdaptersByPreference(
+        this.adapters.filter((a) => a.supportedMarkets.includes(market))
+      )
       for (const adapter of matchingAdapters) {
         if (input.signal?.aborted) break
         if (!this.circuitBreaker.canAttempt(adapter.id)) continue
@@ -2313,6 +2336,7 @@ export class QuoteService {
         {
           sessionClient: this.sessionClient,
           usMarketDataSource: 'public',
+          marketDataSourcePreference: this.getMarketDataSourcePreference(),
           signal: input.signal
         }
       )

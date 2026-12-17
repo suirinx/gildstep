@@ -6,15 +6,19 @@ import {
   RefreshCw,
   RotateCcw,
   ShieldCheck,
+  Sparkles,
   Stethoscope,
   Wrench
 } from 'lucide-react'
 import type {
+  AgentDiagnoseDataHealthResult,
   CurrencyCode,
   HealthCenterCategory,
   HealthCenterIssue,
-  HealthCenterSeverity
+  HealthCenterSeverity,
+  Market
 } from '@shared/types/domain'
+import { toScaledPrice } from '@shared/engine/money'
 import { formatMoney, useLedgerText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
@@ -117,6 +121,82 @@ export const HEALTH_CENTER_11_CHECKLIST_META = [
   { id: 'database_anomaly', key: 'v1:healthChecklist.database_anomaly' }
 ] as const
 
+export type HealthChecklistItemId = (typeof HEALTH_CENTER_11_CHECKLIST_META)[number]['id']
+
+/**
+ * Pure P0 matcher aligning all 11 Health Center checklist pills with exact backend
+ * issue ID prefixes (`prices:missing:`, `prices:stale:`, `fx:missing:`, `fx:stale:`,
+ * `transfers:unmatched:`, `accounts:negative_cash:`, `accounts:discrepancy:`,
+ * `accounts:archived_balance:`) plus legacy prefixes so real alerts never show green `ok`.
+ */
+export function matchesHealthChecklistItem(
+  checkId: HealthChecklistItemId,
+  issue: HealthCenterIssue
+): boolean {
+  if (issue.dismissed) return false
+  if (issue.params?.checkKind === checkId || issue.id.includes(checkId)) return true
+  switch (checkId) {
+    case 'missing_price':
+      return (
+        issue.id.startsWith('prices:missing:') ||
+        issue.id.startsWith('prices:stale:') ||
+        issue.id.startsWith('missing_price:') ||
+        issue.id.startsWith('stale_price:') ||
+        issue.titleKey === 'healthCenter.issue.missingPrice.title' ||
+        issue.titleKey === 'healthCenter.issue.stalePrice.title'
+      )
+    case 'stale_fx':
+      return (
+        issue.id.startsWith('fx:missing:') ||
+        issue.id.startsWith('fx:stale:') ||
+        issue.id.startsWith('missing_fx:') ||
+        issue.id.startsWith('stale_fx:') ||
+        issue.titleKey === 'healthCenter.issue.missingFx.title' ||
+        issue.titleKey === 'healthCenter.issue.staleFx.title'
+      )
+    case 'balance_mismatch':
+      return (
+        issue.id.startsWith('accounts:negative_cash:') ||
+        issue.id.startsWith('accounts:discrepancy:') ||
+        issue.id.startsWith('accounts:archived_balance:') ||
+        issue.id.startsWith('negative_cash:') ||
+        issue.id.startsWith('cash_discrepancy:') ||
+        issue.id.startsWith('archived_account_balance:')
+      )
+    case 'unpaired_transfer':
+      return (
+        issue.id.startsWith('transfers:unmatched:') ||
+        issue.id.startsWith('unmatched_transfer:')
+      )
+    case 'duplicate_import':
+      return (
+        issue.id.startsWith('import:duplicate:') ||
+        issue.titleKey === 'healthCenter.issue.duplicateImport.title'
+      )
+    case 'unconfirmed_corporate_action':
+      return (
+        issue.id.startsWith('corp:unconfirmed:') ||
+        issue.titleKey === 'healthCenter.issue.unconfirmedCorporateAction.title'
+      )
+    case 'pending_otc_fund_nav':
+      return (
+        issue.id.startsWith('fund:pending_nav:') ||
+        issue.titleKey === 'healthCenter.issue.pendingOtcFundNav.title'
+      )
+    case 'missing_cost_basis':
+      return (
+        issue.id.startsWith('cost:missing:') ||
+        issue.titleKey === 'healthCenter.issue.missingCostBasis.title'
+      )
+    case 'sync_conflicts':
+      return issue.id.startsWith('sync:conflicts')
+    case 'incomplete_backup':
+      return issue.id.startsWith('backup:')
+    case 'database_anomaly':
+      return issue.id.startsWith('db:anomaly')
+  }
+}
+
 function severityDotColor(severity: HealthCenterSeverity): string {
   if (severity === 'critical') return 'var(--status-danger)'
   if (severity === 'warn') return 'var(--status-warn)'
@@ -128,7 +208,7 @@ export function HealthCenterModal({
   onClose,
   initialTab = 'all'
 }: HealthCenterModalProps) {
-  const { t } = useTranslation('shell')
+  const { t, i18n } = useTranslation('shell')
   const ledgerText = useLedgerText()
   const activeModal = useAppStore((s) => s.activeModal)
   const closeModal = useAppStore((s) => s.closeModal)
@@ -137,19 +217,29 @@ export function HealthCenterModal({
   const loadingHealthCenter = useAppStore((s) => s.loadingHealthCenter)
   const refreshingQuotes = useAppStore((s) => s.refreshingQuotes)
   const loadHealthCenter = useAppStore((s) => s.loadHealthCenter)
+  const loadWorkbenchData = useAppStore((s) => s.loadWorkbenchData)
   const dismissHealthIssue = useAppStore((s) => s.dismissHealthIssue)
   const restoreHealthIssue = useAppStore((s) => s.restoreHealthIssue)
   const refreshQuotesNow = useAppStore((s) => s.refreshQuotesNow)
   const openModal = useAppStore((s) => s.openModal)
   const openDataDoctor = useAppStore((s) => s.openDataDoctor)
   const navigateToViewTab = useAppStore((s) => s.navigateToViewTab)
+  const pushToast = useAppStore((s) => s.pushToast)
+  const agentFeatureConfig = useAppStore((s) => s.agentFeatureConfig)
 
   const isOpen = openProp ?? activeModal === 'health_center'
   const handleClose = onClose ?? closeModal
 
   const [activeTab, setActiveTab] = useState<HealthCenterTabId>(initialTab)
   const [busyIssueId, setBusyIssueId] = useState<string | null>(null)
+  const [manualPriceInputs, setManualPriceInputs] = useState<Record<string, string>>({})
+  const [savingManualIssueId, setSavingManualIssueId] = useState<string | null>(null)
+  const [agentDiagnosing, setAgentDiagnosing] = useState(false)
+  const [agentDiagnosis, setAgentDiagnosis] = useState<AgentDiagnoseDataHealthResult | null>(null)
   const wasOpenRef = useRef(false)
+
+  const agentDiagnoseEnabled =
+    agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.dataHealthRootCauseDiagnosis
 
   useEffect(() => {
     const wasOpen = wasOpenRef.current
@@ -346,6 +436,76 @@ export function HealthCenterModal({
     }
   }
 
+  const handleSaveManualPrice = async (issue: HealthCenterIssue) => {
+    const rawStr = (manualPriceInputs[issue.id] ?? '').trim()
+    const symbol = typeof issue.params?.symbol === 'string' ? issue.params.symbol.trim() : ''
+    if (!symbol || !rawStr) return
+    let priceScaled: number
+    try {
+      priceScaled = toScaledPrice(rawStr)
+      if (!Number.isFinite(priceScaled) || priceScaled <= 0) throw new Error('invalid')
+    } catch {
+      pushToast({ tone: 'warn', title: t('v1:r7.health.manualPriceInvalid') })
+      return
+    }
+    const currency = (
+      typeof issue.params?.currency === 'string' ? issue.params.currency : 'CNY'
+    ) as CurrencyCode
+    const market = typeof issue.params?.market === 'string' ? (issue.params.market as Market) : undefined
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.setManualPriceBySymbol !== 'function') return
+
+    setSavingManualIssueId(issue.id)
+    try {
+      const res = await api.setManualPriceBySymbol({
+        symbol,
+        market,
+        priceScaled,
+        currency
+      })
+      if (res && res.ok) {
+        setManualPriceInputs((prev) => ({ ...prev, [issue.id]: '' }))
+        pushToast({ tone: 'ok', title: t('v1:r7.health.manualPriceSaved', { symbol }) })
+        await Promise.all([loadHealthCenter(), loadWorkbenchData()])
+      } else if (res && !res.ok) {
+        pushToast({ tone: 'danger', title: res.message })
+      }
+    } finally {
+      setSavingManualIssueId(null)
+    }
+  }
+
+  const handleRunAgentDiagnosis = async () => {
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.diagnoseDataHealth !== 'function' || agentDiagnosing) return
+    const active = allIssues.filter((i) => !i.dismissed)
+    if (active.length === 0) return
+    setAgentDiagnosing(true)
+    try {
+      const res = await api.diagnoseDataHealth({
+        issues: active.slice(0, 20).map((issue) => ({
+          code: issue.id,
+          symbol: typeof issue.params?.symbol === 'string' ? issue.params.symbol : null,
+          market: typeof issue.params?.market === 'string' ? issue.params.market : null,
+          severity:
+            issue.severity === 'critical'
+              ? 'error'
+              : issue.severity === 'warn'
+                ? 'warning'
+                : 'info'
+        })),
+        locale: i18n.language === 'en' ? 'en' : 'zh-CN'
+      })
+      if (res && res.ok) {
+        setAgentDiagnosis(res.data)
+      } else if (res && !res.ok) {
+        pushToast({ tone: 'warn', title: res.message })
+      }
+    } finally {
+      setAgentDiagnosing(false)
+    }
+  }
+
   return (
     <Dialog
       open={isOpen}
@@ -424,25 +584,78 @@ export function HealthCenterModal({
             ) : null}
           </div>
 
-          <button
-            type="button"
-            data-testid="health-center-refresh-btn"
-            disabled={loadingHealthCenter}
-            onClick={() => void loadHealthCenter()}
-            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
-          >
-            <RefreshCw
-              size={12}
-              strokeWidth={1.85}
-              className={loadingHealthCenter ? 'fv-spin' : ''}
-            />
-            <span>
-              {loadingHealthCenter
-                ? t('healthCenter.refreshingBtn', { defaultValue: 'Checking…' })
-                : t('healthCenter.refreshBtn', { defaultValue: 'Re-check' })}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {agentDiagnoseEnabled && (healthCenter?.totalActiveCount ?? 0) > 0 ? (
+              <button
+                type="button"
+                data-testid="health-center-agent-diagnose-btn"
+                disabled={agentDiagnosing}
+                onClick={() => void handleRunAgentDiagnosis()}
+                className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                style={{
+                  borderColor: 'var(--accent-border)',
+                  backgroundColor: 'var(--accent-soft)',
+                  color: 'var(--accent)'
+                }}
+              >
+                <Sparkles size={12} strokeWidth={1.85} />
+                <span>
+                  {agentDiagnosing
+                    ? t('v1:r7.health.agentDiagnosing')
+                    : t('v1:r7.health.agentDiagnoseBtn')}
+                </span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              data-testid="health-center-refresh-btn"
+              disabled={loadingHealthCenter}
+              onClick={() => void loadHealthCenter()}
+              className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+            >
+              <RefreshCw
+                size={12}
+                strokeWidth={1.85}
+                className={loadingHealthCenter ? 'fv-spin' : ''}
+              />
+              <span>
+                {loadingHealthCenter
+                  ? t('healthCenter.refreshingBtn', { defaultValue: 'Checking…' })
+                  : t('healthCenter.refreshBtn', { defaultValue: 'Re-check' })}
+              </span>
+            </button>
+          </div>
         </div>
+
+        {agentDiagnosis ? (
+          <div
+            data-testid="health-center-agent-diagnosis-card"
+            className="flex flex-col gap-2 rounded-[var(--radius-md)] border px-3.5 py-2.5 text-[12px]"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              borderColor: 'var(--accent-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                <Sparkles size={13} />
+                <span>{t('v1:r7.health.agentDiagnosisTitle')}</span>
+              </span>
+              <Badge tone="neutral">{agentDiagnosis.providerUsed}</Badge>
+            </div>
+            <p className="m-0 text-[12px] leading-relaxed">
+              {i18n.language === 'en' ? agentDiagnosis.summaryEn : agentDiagnosis.summaryZh}
+            </p>
+            {agentDiagnosis.remediationSteps.length > 0 ? (
+              <ul className="m-0 list-disc space-y-0.5 pl-4 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                {agentDiagnosis.remediationSteps.map((step, idx) => (
+                  <li key={idx}>{step}</li>
+                ))}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
 
         {/* 11-Item Everyday Health Checklist Overview */}
         <section
@@ -454,24 +667,8 @@ export function HealthCenterModal({
           }}
         >
           {HEALTH_CENTER_11_CHECKLIST_META.map((item) => {
-            const hasActiveMatch = allIssues.some(
-              (issue) =>
-                !issue.dismissed &&
-                (issue.params?.checkKind === item.id ||
-                  issue.id.includes(item.id) ||
-                  (item.id === 'missing_price' &&
-                    (issue.id.startsWith('missing_price:') || issue.id.startsWith('stale_price:'))) ||
-                  (item.id === 'stale_fx' &&
-                    (issue.id.startsWith('missing_fx:') || issue.id.startsWith('stale_fx:'))) ||
-                  (item.id === 'balance_mismatch' &&
-                    (issue.id.startsWith('negative_cash:') ||
-                      issue.id.startsWith('cash_discrepancy:') ||
-                      issue.id.startsWith('archived_account_balance:'))) ||
-                  (item.id === 'unpaired_transfer' &&
-                    issue.id.startsWith('unmatched_transfer:')) ||
-                  (item.id === 'sync_conflicts' && issue.id.startsWith('sync:conflicts')) ||
-                  (item.id === 'incomplete_backup' && issue.id.startsWith('backup:')) ||
-                  (item.id === 'database_anomaly' && issue.id.startsWith('db:anomaly')))
+            const hasActiveMatch = allIssues.some((issue) =>
+              matchesHealthChecklistItem(item.id, issue)
             )
             return (
               <div
@@ -616,6 +813,52 @@ export function HealthCenterModal({
                       >
                         {messageText}
                       </p>
+                      {!issue.dismissed &&
+                      typeof issue.params?.symbol === 'string' &&
+                      (issue.id.startsWith('prices:missing:') ||
+                        issue.id.startsWith('prices:stale:') ||
+                        issue.id.startsWith('missing_price:') ||
+                        issue.titleKey === 'healthCenter.issue.missingPrice.title') ? (
+                        <div
+                          data-testid={`health-manual-price-row-${issue.id}`}
+                          className="mt-1.5 flex flex-wrap items-center gap-1.5"
+                        >
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            data-testid={`health-manual-price-input-${issue.id}`}
+                            aria-label={t('v1:r7.health.manualPriceLabel')}
+                            value={manualPriceInputs[issue.id] ?? ''}
+                            onChange={(e) =>
+                              setManualPriceInputs((prev) => ({
+                                ...prev,
+                                [issue.id]: e.target.value
+                              }))
+                            }
+                            placeholder={t('v1:r7.health.manualPricePlaceholder', {
+                              currency:
+                                typeof issue.params?.currency === 'string'
+                                  ? issue.params.currency
+                                  : 'CNY'
+                            })}
+                            className="fv-input !h-7 !w-[148px] font-mono-num !text-[11.5px]"
+                          />
+                          <button
+                            type="button"
+                            data-testid={`health-manual-price-save-${issue.id}`}
+                            disabled={
+                              savingManualIssueId === issue.id ||
+                              !(manualPriceInputs[issue.id] ?? '').trim()
+                            }
+                            onClick={() => void handleSaveManualPrice(issue)}
+                            className="fv-btn !h-7 !px-2.5 !text-[11px]"
+                          >
+                            {savingManualIssueId === issue.id
+                              ? t('v1:r7.health.manualPriceSaving')
+                              : t('v1:r7.health.manualPriceSaveBtn')}
+                          </button>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
 

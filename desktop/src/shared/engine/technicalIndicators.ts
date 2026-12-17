@@ -233,6 +233,50 @@ function computeWilderAtrSeries(
   return result
 }
 
+function computeKdjSeries(
+  bars: readonly NormalizedBar[],
+  period = 9,
+  kSmooth = 3,
+  dSmooth = 3
+): {
+  k: Array<number | null>
+  d: Array<number | null>
+  j: Array<number | null>
+} {
+  const n = bars.length
+  const k = new Array<number | null>(n).fill(null)
+  const d = new Array<number | null>(n).fill(null)
+  const j = new Array<number | null>(n).fill(null)
+  if (n < period) return { k, d, j }
+
+  let prevK = 50
+  let prevD = 50
+  const kAlpha = 1 / kSmooth
+  const dAlpha = 1 / dSmooth
+
+  for (let i = period - 1; i < n; i += 1) {
+    let highest = bars[i].high
+    let lowest = bars[i].low
+    for (let idx = i - period + 1; idx <= i; idx += 1) {
+      if (bars[idx].high > highest) highest = bars[idx].high
+      if (bars[idx].low < lowest) lowest = bars[idx].low
+    }
+    const span = highest - lowest
+    const rsv = span > 0 ? ((bars[i].close - lowest) / span) * 100 : 50
+    const nextK = prevK * (1 - kAlpha) + rsv * kAlpha
+    const nextD = prevD * (1 - dAlpha) + nextK * dAlpha
+    const nextJ = 3 * nextK - 2 * nextD
+
+    k[i] = nextK
+    d[i] = nextD
+    j[i] = nextJ
+    prevK = nextK
+    prevD = nextD
+  }
+
+  return { k, d, j }
+}
+
 function computeVolumeRatio(bars: readonly NormalizedBar[], windowSize: number): number | null {
   if (bars.length === 0) return null
   const latestVol = bars[bars.length - 1].volume
@@ -366,13 +410,20 @@ export function computeTechnicalIndicators(
         ma5: null,
         ma10: null,
         ma20: null,
+        ma30: null,
         ma60: null,
+        ma120: null,
+        ma200: null,
+        ma250: null,
         maAlignment: 'insufficient',
         biasMa5Pct: null,
         biasMa20Pct: null,
         overextendedAboveMa5: false,
         rsi14: null,
         rsiZone: 'insufficient',
+        kdjK: null,
+        kdjD: null,
+        kdjJ: null,
         macdDif: null,
         macdDea: null,
         macdHist: null,
@@ -397,13 +448,18 @@ export function computeTechnicalIndicators(
 
   const closes = sorted.map((b) => b.close)
   const rsiSeries = computeWilderRsiSeries(closes, 14)
+  const kdjSeries = computeKdjSeries(sorted, 9, 3, 3)
   const macd = computeMacdSeries(closes, 12, 26, 9)
   const atrSeries = computeWilderAtrSeries(sorted, 14)
 
   const rawMa5: Array<number | null> = new Array(barCount).fill(null)
   const rawMa10: Array<number | null> = new Array(barCount).fill(null)
   const rawMa20: Array<number | null> = new Array(barCount).fill(null)
+  const rawMa30: Array<number | null> = new Array(barCount).fill(null)
   const rawMa60: Array<number | null> = new Array(barCount).fill(null)
+  const rawMa120: Array<number | null> = new Array(barCount).fill(null)
+  const rawMa200: Array<number | null> = new Array(barCount).fill(null)
+  const rawMa250: Array<number | null> = new Array(barCount).fill(null)
   const rawBoll: Array<{ upper: number; mid: number; lower: number } | null> = new Array(
     barCount
   ).fill(null)
@@ -415,13 +471,21 @@ export function computeTechnicalIndicators(
     const m5 = computeSma(closes, i, 5)
     const m10 = computeSma(closes, i, 10)
     const m20 = computeSma(closes, i, 20)
+    const m30 = computeSma(closes, i, 30)
     const m60 = computeSma(closes, i, 60)
+    const m120 = computeSma(closes, i, 120)
+    const m200 = computeSma(closes, i, 200)
+    const m250 = computeSma(closes, i, 250)
     const boll = computeBollinger(closes, i, 20, 2)
 
     rawMa5[i] = m5
     rawMa10[i] = m10
     rawMa20[i] = m20
+    rawMa30[i] = m30
     rawMa60[i] = m60
+    rawMa120[i] = m120
+    rawMa200[i] = m200
+    rawMa250[i] = m250
     rawBoll[i] = boll
 
     series[i] = {
@@ -434,8 +498,15 @@ export function computeTechnicalIndicators(
       ma5: m5 !== null ? roundPrice(m5) : null,
       ma10: m10 !== null ? roundPrice(m10) : null,
       ma20: m20 !== null ? roundPrice(m20) : null,
+      ma30: m30 !== null ? roundPrice(m30) : null,
       ma60: m60 !== null ? roundPrice(m60) : null,
+      ma120: m120 !== null ? roundPrice(m120) : null,
+      ma200: m200 !== null ? roundPrice(m200) : null,
+      ma250: m250 !== null ? roundPrice(m250) : null,
       rsi14: rsiSeries[i] !== null ? roundPct(rsiSeries[i]!) : null,
+      kdjK: kdjSeries.k[i] !== null ? roundPct(kdjSeries.k[i]!) : null,
+      kdjD: kdjSeries.d[i] !== null ? roundPct(kdjSeries.d[i]!) : null,
+      kdjJ: kdjSeries.j[i] !== null ? roundPct(kdjSeries.j[i]!) : null,
       macdDif: macd.dif[i] !== null ? roundPrice(macd.dif[i]!) : null,
       macdDea: macd.dea[i] !== null ? roundPrice(macd.dea[i]!) : null,
       macdHist: macd.hist[i] !== null ? roundPrice(macd.hist[i]!) : null,
@@ -527,13 +598,20 @@ export function computeTechnicalIndicators(
       ma5: lastPoint.ma5,
       ma10: lastPoint.ma10,
       ma20: lastPoint.ma20,
+      ma30: lastPoint.ma30,
       ma60: lastPoint.ma60,
+      ma120: lastPoint.ma120,
+      ma200: lastPoint.ma200,
+      ma250: lastPoint.ma250,
       maAlignment,
       biasMa5Pct,
       biasMa20Pct,
       overextendedAboveMa5,
       rsi14,
       rsiZone,
+      kdjK: lastPoint.kdjK,
+      kdjD: lastPoint.kdjD,
+      kdjJ: lastPoint.kdjJ,
       macdDif: lastPoint.macdDif,
       macdDea: lastPoint.macdDea,
       macdHist: lastPoint.macdHist,

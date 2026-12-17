@@ -3,8 +3,10 @@ import { useLedgerText, useSystemText } from '@renderer/i18n'
 import type { LocalePreference } from '@shared/i18n'
 import { useEffect, useRef, useState } from 'react'
 import {
+  AlertTriangle,
   AppWindow,
   Archive,
+  BookOpen,
   Bot,
   Check,
   CheckCircle2,
@@ -68,6 +70,10 @@ import { Dialog } from '../components/common/Dialog'
 import { MaskedValue } from '../components/common/MaskedValue'
 import { BrokerSyncSection } from '../components/settings/BrokerSyncSection'
 import { DataCapabilityCenterSection } from '../components/settings/DataCapabilityCenterSection'
+import { DataSourceSwitcherSection } from '../components/settings/DataSourceSwitcherSection'
+import { AgentFeatureSettingsSection } from '../components/settings/AgentFeatureSettingsSection'
+import { UserManualSection } from '../components/settings/UserManualSection'
+import { ClearAllLedgerModal } from '../components/modals/ClearAllLedgerModal'
 import { SyncCenterSection } from '../components/settings/SyncCenterSection'
 import { V5SettingsSections } from '../components/settings/V5SettingsSections'
 import { V7SettingsSections } from '../components/v7/V7SettingsSections'
@@ -87,7 +93,7 @@ import { UI_ZOOM_PCT_OPTIONS, useAppStore, type UiZoomPct } from '../stores/useA
 const GROUP_COLOR_SWATCHES = ['#D4B66A', '#86C09C', '#8EA6CF', '#B2A3D9', '#C88A78', '#A8A59B']
 const GITHUB_RELEASE_URL_PREFIX = 'https://github.com/suirinx/gildstep/releases'
 
-type SettingsGroupId = 'appearance' | 'ledger' | 'security' | 'sync' | 'agent' | 'data'
+type SettingsGroupId = 'appearance' | 'ledger' | 'security' | 'sync' | 'agent' | 'data' | 'manual'
 type SettingsWithTray = AppSettings & { minimizeToTray?: boolean }
 type SettingsPatchWithTray = Parameters<Window['folioApi']['updateSettings']>[0] & {
   minimizeToTray?: boolean
@@ -116,11 +122,13 @@ const SETTINGS_SECTION_GROUP_MAP: Record<string, SettingsGroupId> = {
   updates: 'agent',
   updater: 'agent',
   data: 'data',
+  data_sources: 'data',
   doctor: 'data',
   import_rules: 'data',
   proxy: 'data',
   backups: 'data',
-  backup_drill: 'data'
+  backup_drill: 'data',
+  manual: 'manual'
 }
 
 const SETTINGS_SECTION_ANCHOR_MAP: Record<string, string> = {
@@ -328,8 +336,15 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
 
   // General settings form state
   const [reserveDays, setReserveDays] = useState(String(settings?.obligationReserveWindowDays ?? 30))
-  const [refreshMinutes, setRefreshMinutes] = useState(String(settings?.quoteRefreshIntervalMinutes ?? 5))
   const [blurOnUnfocus, setBlurOnUnfocus] = useState(Boolean(settings?.privacyBlurOnUnfocus))
+  const [clearLedgerOpen, setClearLedgerOpen] = useState(false)
+  const [pendingDeleteConfirm, setPendingDeleteConfirm] = useState<
+    | { kind: 'group'; group: PortfolioGroupRecord }
+    | { kind: 'rule'; rule: ImportRuleRecord }
+    | null
+  >(null)
+  const [pendingDeleteStep, setPendingDeleteStep] = useState<1 | 2>(1)
+  const [executingDelete, setExecutingDelete] = useState(false)
   const [blurDefault, setBlurDefault] = useState(Boolean(settings?.privacyBlurDefault))
   const [minimizeToTray, setMinimizeToTray] = useState(
     Boolean((settings as SettingsWithTray | null)?.minimizeToTray)
@@ -395,7 +410,6 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   useEffect(() => {
     if (!settings) return
     setReserveDays(String(settings.obligationReserveWindowDays))
-    setRefreshMinutes(String(settings.quoteRefreshIntervalMinutes))
     setBlurOnUnfocus(settings.privacyBlurOnUnfocus)
     setBlurDefault(settings.privacyBlurDefault)
     setMinimizeToTray(Boolean((settings as SettingsWithTray).minimizeToTray))
@@ -1068,6 +1082,11 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
       id: 'data',
       label: t('nav.data', { defaultValue: 'Import, Proxy & Backups' }),
       icon: Database
+    },
+    {
+      id: 'manual',
+      label: t('v1:r7.manual.navLabel'),
+      icon: BookOpen
     }
   ]
 
@@ -1082,6 +1101,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   const showSync = showAll || activeGroup === 'sync'
   const showAgent = showAll || activeGroup === 'agent'
   const showData = showAll || activeGroup === 'data'
+  const showManual = showAll || activeGroup === 'manual'
 
   // Mount only the active Settings group in Electron DOM to shrink mounted nodes ~75%,
   // while keeping SSR static markup complete in headless Node unit tests.
@@ -1906,7 +1926,11 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                     type="button"
                     data-testid={`poll-interval-${sec}s`}
                     data-active={uiPreferences.quoteRefreshIntervalSec === sec ? 'true' : undefined}
-                    onClick={() => updateUiPreferences({ quoteRefreshIntervalSec: sec })}
+                    onClick={() => {
+                      updateUiPreferences({ quoteRefreshIntervalSec: sec })
+                      const syncedMins = Math.max(1, Math.round(sec / 60))
+                      void savePartialSettings({ quoteRefreshIntervalMinutes: syncedMins }, t('source.saved'))
+                    }}
                     className="fv-segmented-btn font-mono-num !h-7 !text-[11.5px]"
                   >
                     {t('v1:appearance.pollSeconds', { sec })}
@@ -2258,29 +2282,61 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2">
-              <label
-                htmlFor="settings-valuation-timezone"
-                className="text-[12px] font-medium"
-                style={{ color: 'var(--ink-secondary)' }}
-              >
-                {t('v1:settings.valuationTimezone')}
-              </label>
-              <select
-                id="settings-valuation-timezone"
-                data-testid="settings-valuation-timezone-select"
-                value={valuationTimezone}
-                onChange={(e) => handleValuationTimezoneChange(e.target.value)}
-                className="fv-select"
-              >
-                <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
-                <option value="Asia/Hong_Kong">Asia/Hong_Kong (UTC+8)</option>
-                <option value="Asia/Tokyo">Asia/Tokyo (UTC+9)</option>
-                <option value="America/New_York">America/New_York (ET)</option>
-                <option value="Europe/London">Europe/London (UK)</option>
-                <option value="UTC">UTC</option>
-              </select>
+            <div className="flex flex-col gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <label
+                  htmlFor="settings-valuation-timezone"
+                  className="text-[12px] font-medium"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {t('v1:r7.dataSource.displayTimezoneLabel')}
+                </label>
+                <select
+                  id="settings-valuation-timezone"
+                  data-testid="settings-valuation-timezone-select"
+                  value={valuationTimezone}
+                  onChange={(e) => handleValuationTimezoneChange(e.target.value)}
+                  className="fv-select"
+                >
+                  <option value="Asia/Shanghai">Asia/Shanghai (UTC+8)</option>
+                  <option value="Asia/Hong_Kong">Asia/Hong_Kong (UTC+8)</option>
+                  <option value="Asia/Tokyo">Asia/Tokyo (UTC+9)</option>
+                  <option value="America/New_York">America/New_York (ET)</option>
+                  <option value="Europe/London">Europe/London (UK)</option>
+                  <option value="UTC">UTC</option>
+                </select>
+              </div>
+              <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:r7.dataSource.displayTimezoneDesc')}
+              </span>
             </div>
+          </div>
+
+          <div
+            className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t pt-3"
+            style={{ borderColor: 'var(--border-hairline)' }}
+          >
+            <div>
+              <div className="text-[12.5px] font-semibold" style={{ color: 'var(--status-danger)' }}>
+                {t('v1:r7.ledger.dangerZoneTitle')}
+              </div>
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('v1:r7.ledger.dangerZoneDesc')}
+              </div>
+            </div>
+            <button
+              type="button"
+              data-testid="settings-clear-ledger-btn"
+              onClick={() => setClearLedgerOpen(true)}
+              className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+              style={{
+                borderColor: 'var(--status-danger-border)',
+                color: 'var(--status-danger)'
+              }}
+            >
+              <Trash2 size={12} strokeWidth={1.9} />
+              <span>{t('v1:r7.ledger.clearAllBtn')}</span>
+            </button>
           </div>
         </div>
       </section>
@@ -2555,7 +2611,11 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                   {!g.isDefault ? (
                     <button
                       type="button"
-                      onClick={() => void handleDeleteGroup(g)}
+                      data-testid={`settings-delete-group-btn-${g.id}`}
+                      onClick={() => {
+                        setPendingDeleteConfirm({ kind: 'group', group: g })
+                        setPendingDeleteStep(1)
+                      }}
                       className="fv-icon-btn !h-6 !w-6"
                       aria-label={t('groups.remove', { name: ledgerText(g.name) })}
                       title={t('groups.delete')}
@@ -3487,7 +3547,11 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                       </button>
                       <button
                         type="button"
-                        onClick={() => void handleDeleteRule(rule)}
+                        data-testid={`settings-delete-rule-btn-${rule.id}`}
+                        onClick={() => {
+                          setPendingDeleteConfirm({ kind: 'rule', rule })
+                          setPendingDeleteStep(1)
+                        }}
                         className="fv-icon-btn !h-6 !w-6"
                         aria-label={t('rule.remove', { name: ledgerText(rule.name) })}
                         title={t('rule.delete')}
@@ -3503,9 +3567,11 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
         </div>
       </section>
 
+      <DataSourceSwitcherSection />
+
       <DataCapabilityCenterSection sectionRef={doctorSectionRef} />
 
-      {/* 2. Quotes, Proxy & Data Sources Attribution */}
+      {/* 2. Quotes, Proxy & Data Sources Attribution (Quote refresh unified into Appearance poll-interval) */}
       <section className="fv-panel overflow-hidden">
         <div
           className="flex items-center gap-2 border-b px-4 py-3"
@@ -3518,35 +3584,15 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
         </div>
 
         <div className="space-y-4 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="text-[13px] font-medium" style={{ color: 'var(--ink-primary)' }}>
-                {t('source.frequency')}
-              </div>
-              <div className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                {t('source.refresh')}
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <select
-                aria-label={t('source.interval')}
-                value={refreshMinutes}
-                onChange={(e) => {
-                  setRefreshMinutes(e.target.value)
-                  const mins = Number.parseInt(e.target.value, 10)
-                  if (Number.isInteger(mins) && mins >= 1) {
-                    void savePartialSettings({ quoteRefreshIntervalMinutes: mins }, t('source.saved'))
-                  }
-                }}
-                className="fv-select"
-              >
-                <option value="5">{t('source.every', { minutes: 5 })}</option>
-                <option value="15">{t('source.every', { minutes: 15 })}</option>
-                <option value="30">{t('source.every', { minutes: 30 })}</option>
-                <option value="60">{t('source.every', { minutes: 60 })}</option>
-                <option value="1440">{t('source.daily')}</option>
-              </select>
-            </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+            <span>{t('v1:r7.dataSource.unifiedRefreshNote', { sec: uiPreferences.quoteRefreshIntervalSec })}</span>
+            <button
+              type="button"
+              onClick={() => handleSelectGroup('appearance')}
+              className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+            >
+              {t('v1:r7.dataSource.jumpToRefreshBtn')}
+            </button>
           </div>
 
           <div
@@ -3698,6 +3744,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             hidden={!showAgent}
             className={showAgent ? 'order-5 flex flex-col gap-4' : 'hidden'}
           >
+      <AgentFeatureSettingsSection />
       {uiExperienceMode === 'pro' ? (
         <div data-testid="developer-mcp-pro-panel" className="space-y-2">
           <div className="flex items-center justify-between px-1 text-[11.5px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
@@ -4006,8 +4053,124 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             <V7SettingsSections />
           </div>
           ) : null}
+
+          {/* Group 7: Searchable 6-Chapter Built-In User Manual */}
+          {showManual || isServerRender ? (
+          <div
+            data-testid="settings-group-manual"
+            hidden={!showManual}
+            className={showManual ? 'order-8 flex flex-col gap-4' : 'hidden'}
+          >
+            <UserManualSection />
+          </div>
+          ) : null}
         </div>
       </div>
+
+      {/* Round 7: Clear All Ledger History 2-Step Modal */}
+      <ClearAllLedgerModal
+        open={clearLedgerOpen}
+        onClose={() => setClearLedgerOpen(false)}
+      />
+
+      {/* Round 7: 2-Step Confirmation Modal for Deleting Portfolio Groups or Import Rules */}
+      <Dialog
+        open={Boolean(pendingDeleteConfirm)}
+        onClose={() => {
+          if (!executingDelete) {
+            setPendingDeleteConfirm(null)
+            setPendingDeleteStep(1)
+          }
+        }}
+        title={
+          pendingDeleteConfirm?.kind === 'group'
+            ? t('v1:r7.confirm.deleteGroupTitle', {
+                name: ledgerText(pendingDeleteConfirm.group.name)
+              })
+            : pendingDeleteConfirm?.kind === 'rule'
+              ? t('v1:r7.confirm.deleteRuleTitle', {
+                  name: ledgerText(pendingDeleteConfirm.rule.name)
+                })
+              : ''
+        }
+        description={t('v1:r7.confirm.destructiveTwoStepDesc')}
+        widthClass="max-w-[440px]"
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={executingDelete}
+              onClick={() => {
+                if (pendingDeleteStep === 2) setPendingDeleteStep(1)
+                else setPendingDeleteConfirm(null)
+              }}
+              className="fv-btn"
+            >
+              {pendingDeleteStep === 2 ? t('v1:r7.confirm.backBtn') : t('cancel')}
+            </button>
+            {pendingDeleteStep === 1 ? (
+              <button
+                type="button"
+                data-testid="settings-delete-next-step-btn"
+                onClick={() => setPendingDeleteStep(2)}
+                className="fv-btn fv-btn-primary"
+                style={{
+                  backgroundColor: 'var(--status-danger)',
+                  borderColor: 'var(--status-danger)',
+                  color: '#ffffff'
+                }}
+              >
+                {t('v1:r7.confirm.continueStep2')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="settings-delete-confirm-btn"
+                disabled={executingDelete}
+                onClick={async () => {
+                  if (!pendingDeleteConfirm || executingDelete) return
+                  setExecutingDelete(true)
+                  try {
+                    if (pendingDeleteConfirm.kind === 'group') {
+                      await handleDeleteGroup(pendingDeleteConfirm.group)
+                    } else {
+                      await handleDeleteRule(pendingDeleteConfirm.rule)
+                    }
+                    setPendingDeleteConfirm(null)
+                    setPendingDeleteStep(1)
+                  } finally {
+                    setExecutingDelete(false)
+                  }
+                }}
+                className="fv-btn fv-btn-primary"
+                style={{
+                  backgroundColor: 'var(--status-danger)',
+                  borderColor: 'var(--status-danger)',
+                  color: '#ffffff'
+                }}
+              >
+                <Trash2 size={12.5} />
+                <span>{t('v1:r7.confirm.confirmDeleteNowBtn')}</span>
+              </button>
+            )}
+          </>
+        }
+      >
+        <div data-testid="settings-delete-confirm-dialog" className="flex items-start gap-2 rounded-[8px] border p-3 text-[12px]"
+          style={{
+            backgroundColor: 'var(--status-danger-soft)',
+            borderColor: 'var(--status-danger-border)',
+            color: 'var(--ink-primary)'
+          }}
+        >
+          <AlertTriangle size={14} className="mt-0.5 shrink-0" style={{ color: 'var(--status-danger)' }} />
+          <span>
+            {pendingDeleteStep === 1
+              ? t('v1:r7.confirm.deleteStep1Notice')
+              : t('v1:r7.confirm.deleteStep2Notice')}
+          </span>
+        </div>
+      </Dialog>
 
       {/* Exported Markdown Report Preview Dialog (state purged automatically on lock via useAppStore) */}
       <Dialog

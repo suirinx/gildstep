@@ -1095,16 +1095,16 @@ describe('Round 6 Wave 1 Backend Regression Suite (R6-01 .. R6-29)', () => {
     ).toBeUndefined()
     expect(engine.get("SELECT key FROM local_preferences WHERE key = 'round5:ui_customization'")).toBeDefined()
 
-    // 5. Exact 396 unique IPC channels + ZERO social channels/hosts + ZERO IpcResult<unknown>
+    // 5. Exact 418 unique IPC channels (Round 6: 396 + Round 7: +22) + ZERO social channels/hosts + ZERO IpcResult<unknown>
     const allChannels = [
       ...Object.values(IPC_CHANNELS),
       ...Object.values(SYNC_V1_CHANNELS),
       ...Object.values(GILDSTEP_MARKET_CHANNELS),
       ...Object.values(ROUND5_IPC_CHANNELS)
     ]
-    expect(Object.values(ROUND5_IPC_CHANNELS)).toHaveLength(48)
-    expect(new Set(allChannels).size).toBe(396)
-    expect(allChannels.length).toBe(396)
+    expect(Object.values(ROUND5_IPC_CHANNELS)).toHaveLength(54)
+    expect(new Set(allChannels).size).toBe(418)
+    expect(allChannels.length).toBe(418)
     expect(allChannels.some((ch) => ch.includes(':social:'))).toBe(false)
     expect(isMarketIntelHostAllowed('apewisdom.io')).toBe(false)
     expect(isMarketQuoteHostAllowed('api.x.com')).toBe(false)

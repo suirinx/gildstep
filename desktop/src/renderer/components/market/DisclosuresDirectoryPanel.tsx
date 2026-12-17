@@ -9,6 +9,8 @@ import {
   Landmark,
   Plus,
   RefreshCw,
+  Search,
+  Sparkles,
   Upload,
   UserCheck,
   X
@@ -19,6 +21,7 @@ import {
   BASELINE_INSIDER_FORM4_DISCLOSURES
 } from '@shared/engine/marketIntelligencePack'
 import type {
+  CongressMemberDetailDto,
   CuratedForm4ExecutiveDto,
   CuratedPtrPoliticianDto,
   Flagship13fInstitutionDto,
@@ -28,6 +31,8 @@ import type {
   Sec13fHoldingChangeKindDto,
   Sec13fQuarterlyDiffDto
 } from '@shared/schemas/round5PreloadTypes'
+import type { AgentAnalyzeDisclosureResult } from '@shared/types/domain'
+import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 
 type DisclosuresTab = '13f' | 'form4' | 'ptr'
@@ -56,6 +61,43 @@ export interface DisclosuresDirectoryPanelProps {
   initialTab?: DisclosuresTab
   initialInstitutions?: readonly InstitutionDirectoryItem[]
   initial13fDetail?: Sec13fQuarterlyDiffDto | null
+  initialForm4Exec?: CuratedForm4ExecutiveDto | null
+  initialForm4Groups?: readonly Form4ExecutiveActivityGroupDto[]
+  initialPtrDirectory?: readonly CuratedPtrPoliticianDto[]
+  initialCongressDetail?: CongressMemberDetailDto | null
+}
+
+const ZH_TO_EN_POLITICIAN_MAP: ReadonlyMap<string, string> = new Map(
+  BASELINE_CONGRESS_DISCLOSURES.map((d) => [
+    d.representativeNameZh.trim().toLowerCase(),
+    d.representativeNameEn.trim()
+  ])
+)
+
+const EN_TO_ZH_POLITICIAN_MAP: ReadonlyMap<string, string> = new Map(
+  BASELINE_CONGRESS_DISCLOSURES.map((d) => [
+    d.representativeNameEn.trim().toLowerCase(),
+    d.representativeNameZh.trim()
+  ])
+)
+
+/**
+ * Canonicalizes a politician's name across ZH/EN sources so Chinese baseline rows
+ * NEVER duplicate English live House Clerk / curated directory rows.
+ */
+export function canonicalizePoliticianNameEn(rawName: string): string {
+  const trimmed = rawName.trim()
+  if (!trimmed) return ''
+  const lower = trimmed.toLowerCase()
+  return ZH_TO_EN_POLITICIAN_MAP.get(lower) ?? trimmed
+}
+
+function formatUsdCompact(usd: number | null | undefined): string {
+  if (usd === null || usd === undefined || !Number.isFinite(usd) || usd <= 0) return '—'
+  if (usd >= 1e9) return `$${(usd / 1e9).toFixed(2)}B`
+  if (usd >= 1e6) return `$${(usd / 1e6).toFixed(2)}M`
+  if (usd >= 1e3) return `$${(usd / 1e3).toFixed(1)}K`
+  return `$${usd.toFixed(0)}`
 }
 
 const STYLE_GROUPS: readonly InstitutionStyleGroupDto[] = [
@@ -104,10 +146,19 @@ function actionBadgeTone(kind: Sec13fHoldingChangeKindDto | string | undefined):
 export function DisclosuresDirectoryPanel({
   initialTab = '13f',
   initialInstitutions,
-  initial13fDetail = null
+  initial13fDetail = null,
+  initialForm4Exec = null,
+  initialForm4Groups,
+  initialPtrDirectory,
+  initialCongressDetail = null
 }: DisclosuresDirectoryPanelProps) {
   const { t, i18n } = useTranslation('v1')
   const isZh = i18n.language.toLowerCase().startsWith('zh')
+  const positions = useAppStore((s) => s.positions)
+  const agentFeatureConfig = useAppStore((s) => s.agentFeatureConfig)
+  const canUseAgentSynthesis = Boolean(
+    agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.disclosuresSynthesis
+  )
 
   const [activeTab, setActiveTab] = useState<DisclosuresTab>(initialTab)
   const [institutions, setInstitutions] = useState<InstitutionDirectoryItem[]>(() =>
@@ -128,13 +179,27 @@ export function DisclosuresDirectoryPanel({
 
   // Form 4 directory & live clickable detail
   const [form4Directory, setForm4Directory] = useState<CuratedForm4ExecutiveDto[]>([])
-  const [selectedForm4Exec, setSelectedForm4Exec] = useState<CuratedForm4ExecutiveDto | null>(null)
-  const [form4ActivityGroups, setForm4ActivityGroups] = useState<Form4ExecutiveActivityGroupDto[]>([])
+  const [selectedForm4Exec, setSelectedForm4Exec] = useState<CuratedForm4ExecutiveDto | null>(
+    initialForm4Exec
+  )
+  const [form4ActivityGroups, setForm4ActivityGroups] = useState<Form4ExecutiveActivityGroupDto[]>(
+    () => (initialForm4Groups ? [...initialForm4Groups] : [])
+  )
+  const [form4OnlyThisExec, setForm4OnlyThisExec] = useState(true)
   const [loadingForm4, setLoadingForm4] = useState(false)
 
-  // PTR directory, strict import & clickable detail
-  const [ptrDirectory, setPtrDirectory] = useState<CuratedPtrPoliticianDto[]>([])
+  // PTR directory, House Clerk 2026 live detail, strict import & Agent synthesis
+  const [ptrDirectory, setPtrDirectory] = useState<CuratedPtrPoliticianDto[]>(() =>
+    initialPtrDirectory ? [...initialPtrDirectory] : []
+  )
   const [selectedPtrPerson, setSelectedPtrPerson] = useState<string | null>(null)
+  const [ptrHouseSearch, setPtrHouseSearch] = useState('')
+  const [congressDetail, setCongressDetail] = useState<CongressMemberDetailDto | null>(
+    initialCongressDetail
+  )
+  const [loadingCongress, setLoadingCongress] = useState(false)
+  const [agentAnalysis, setAgentAnalysis] = useState<AgentAnalyzeDisclosureResult | null>(null)
+  const [analyzingDisclosure, setAnalyzingDisclosure] = useState(false)
   const [ptrImportOpen, setPtrImportOpen] = useState(false)
   const [ptrRawText, setPtrRawText] = useState('')
   const [ptrImportErrors, setPtrImportErrors] = useState<string[]>([])
@@ -142,7 +207,7 @@ export function DisclosuresDirectoryPanel({
     BASELINE_CONGRESS_DISCLOSURES.map((d) => ({
       id: d.id,
       politicianId: d.id,
-      personName: isZh ? d.representativeNameZh : d.representativeNameEn,
+      personName: d.representativeNameEn,
       chamber: 'House',
       party: 'D',
       stateDistrict: isZh ? d.chamberPartyZh : d.chamberPartyEn,
@@ -286,14 +351,25 @@ export function DisclosuresDirectoryPanel({
     return { newCount, incCount, decCount, exitCount, largestAdd, largestCut }
   }, [normalized13fRows])
 
-  const handleOpenForm4Executive = async (exec: CuratedForm4ExecutiveDto) => {
+  const handleOpenForm4Executive = async (
+    exec: CuratedForm4ExecutiveDto,
+    onlyThisOverride?: boolean
+  ) => {
+    const onlyThis = onlyThisOverride ?? form4OnlyThisExec
     setSelectedForm4Exec(exec)
     setForm4ActivityGroups([])
+    setAgentAnalysis(null)
     const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
     if (!bridge?.fetchForm4Activity) return
     setLoadingForm4(true)
     try {
-      const res = await bridge.fetchForm4Activity({ companyCik: exec.companyCik, maxFilings: 15 })
+      const res = await bridge.fetchForm4Activity({
+        companyCik: exec.companyCik || undefined,
+        symbol: exec.symbol,
+        personName: onlyThis ? exec.personName : undefined,
+        includeAllInsiders: !onlyThis,
+        maxFilings: 15
+      })
       if (res && res.ok && res.data && Array.isArray(res.data.groups)) {
         setForm4ActivityGroups(res.data.groups)
       }
@@ -301,6 +377,71 @@ export function DisclosuresDirectoryPanel({
       // Honest empty detail state
     } finally {
       setLoadingForm4(false)
+    }
+  }
+
+  const heldUsSymbols = useMemo(() => {
+    const seen = new Set<string>()
+    const out: Array<{ symbol: string; name: string }> = []
+    for (const p of positions) {
+      if (p.quantityScaled <= 0 || p.asset.market !== 'US') continue
+      const sym = p.asset.symbol.trim().toUpperCase()
+      if (!sym || seen.has(sym)) continue
+      seen.add(sym)
+      out.push({ symbol: sym, name: p.asset.name })
+    }
+    return out
+  }, [positions])
+
+  const loadCongressDetail = async (queryText: string) => {
+    const clean = queryText.trim()
+    if (!clean) return
+    const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!bridge?.fetchCongressMemberDetail) return
+    setLoadingCongress(true)
+    setAgentAnalysis(null)
+    try {
+      const tokens = clean.split(/\s+/)
+      const lastName = tokens.length >= 2 ? tokens[tokens.length - 1] : clean
+      const res = await bridge.fetchCongressMemberDetail({
+        query: clean,
+        lastName,
+        maxPdfs: 6
+      })
+      if (res && res.ok && res.data) {
+        setCongressDetail(res.data)
+      }
+    } catch {
+      // keep existing state
+    } finally {
+      setLoadingCongress(false)
+    }
+  }
+
+  const handleAnalyzeWithAgent = async (
+    filingKind: '13f' | 'form4' | 'congress_ptr',
+    entityName: string,
+    tickers: string[],
+    publicExcerptText: string
+  ) => {
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api?.analyzeDisclosureWithAgent) return
+    setAnalyzingDisclosure(true)
+    try {
+      const res = await api.analyzeDisclosureWithAgent({
+        filingKind,
+        entityName,
+        tickers: tickers.slice(0, 20),
+        publicExcerptText: publicExcerptText.slice(0, 4000),
+        locale: isZh ? 'zh-CN' : 'en'
+      })
+      if (res && res.ok && res.data) {
+        setAgentAnalysis(res.data)
+      }
+    } catch {
+      // ignore transient error
+    } finally {
+      setAnalyzingDisclosure(false)
     }
   }
 
@@ -330,16 +471,26 @@ export function DisclosuresDirectoryPanel({
     const map = new Map<
       string,
       {
-        person: string
+        canonicalKey: string
+        personEn: string
+        displayName: string
         chamber: string
         party: string
         officialUrl: string
         trades: PtrImportedFilingRecordDto[]
       }
     >()
+    const formatDisplayName = (enName: string): string => {
+      const zhName = EN_TO_ZH_POLITICIAN_MAP.get(enName.toLowerCase())
+      return isZh && zhName ? `${zhName} (${enName})` : enName
+    }
     for (const pol of ptrDirectory) {
-      map.set(pol.personName, {
-        person: pol.personName,
+      const enName = canonicalizePoliticianNameEn(pol.personName)
+      const key = enName.toLowerCase()
+      map.set(key, {
+        canonicalKey: key,
+        personEn: enName,
+        displayName: formatDisplayName(enName),
         chamber: pol.chamber,
         party: `${pol.party}-${pol.stateDistrict}`,
         officialUrl: pol.officialDisclosureUrl,
@@ -347,12 +498,16 @@ export function DisclosuresDirectoryPanel({
       })
     }
     for (const r of ptrRows) {
-      const cur = map.get(r.personName)
+      const enName = canonicalizePoliticianNameEn(r.personName)
+      const key = enName.toLowerCase()
+      const cur = map.get(key)
       if (cur) {
         cur.trades.push(r)
       } else {
-        map.set(r.personName, {
-          person: r.personName,
+        map.set(key, {
+          canonicalKey: key,
+          personEn: enName,
+          displayName: formatDisplayName(enName),
           chamber: r.chamber,
           party: r.stateDistrict || r.party,
           officialUrl: r.officialFilingUrl,
@@ -361,10 +516,13 @@ export function DisclosuresDirectoryPanel({
       }
     }
     return Array.from(map.values())
-  }, [ptrDirectory, ptrRows])
+  }, [isZh, ptrDirectory, ptrRows])
 
   const selectedPtrGroup = useMemo(
-    () => ptrGrouped.find((g) => g.person === selectedPtrPerson) ?? null,
+    () =>
+      ptrGrouped.find(
+        (g) => g.canonicalKey === selectedPtrPerson || g.personEn === selectedPtrPerson
+      ) ?? null,
     [ptrGrouped, selectedPtrPerson]
   )
 
@@ -867,47 +1025,88 @@ export function DisclosuresDirectoryPanel({
           </div>
         </div>
       ) : activeTab === 'form4' ? (
-        /* TAB 2: Form 4 Executives — Click ANY row to open full in-app SEC Form 4 detail */
+        /* TAB 2: Form 4 Executives — Click ANY row or Held US ticker to open live SEC Form 4 holdings & trades */
         <div data-testid="disclosures-form4-pane" className="grid grid-cols-1 gap-3 lg:grid-cols-12">
           <div className="flex flex-col gap-2 lg:col-span-5">
-            {form4ExecutivesList.map((exec) => {
-              const active = selectedForm4Exec?.id === exec.id
-              return (
-                <div
-                  key={exec.id}
-                  data-testid={`form4-exec-row-${exec.symbol}`}
-                  className="flex items-center justify-between gap-2 rounded-[8px] border p-2.5"
-                  style={{
-                    backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
-                    borderColor: active ? 'var(--accent-border)' : 'var(--border-hairline)'
-                  }}
-                >
-                  <button
-                    type="button"
-                    onClick={() => void handleOpenForm4Executive(exec)}
-                    className="min-w-0 flex-1 text-left"
-                  >
-                    <div className="truncate text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      {exec.personName} · {exec.symbol}
-                    </div>
-                    <div className="truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                      {isZh ? exec.roleZh : exec.roleEn} · {exec.companyName}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleSub('insider_form4', exec.id, exec.personName)}
-                    className={`fv-btn !h-6 !px-2 !text-[11px] ${
-                      subscribedIds.includes(exec.id) ? 'fv-btn-primary' : ''
-                    }`}
-                  >
-                    {subscribedIds.includes(exec.id)
-                      ? t('r5b45.disclosures.subscribedBtn')
-                      : t('r5b45.disclosures.subscribeBtn')}
-                  </button>
+            {heldUsSymbols.length > 0 ? (
+              <div
+                data-testid="form4-held-us-strip"
+                className="flex flex-col gap-1.5 rounded-[8px] border p-2.5"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="text-[10.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+                  {t('r7.disclosures.heldUsTickersTitle')}
                 </div>
-              )
-            })}
+                <div className="flex flex-wrap gap-1.5">
+                  {heldUsSymbols.map((h) => (
+                    <button
+                      key={h.symbol}
+                      type="button"
+                      data-testid={`form4-held-chip-${h.symbol}`}
+                      onClick={() =>
+                        void handleOpenForm4Executive(
+                          {
+                            id: `held-${h.symbol}`,
+                            personName: h.symbol,
+                            companyName: h.name,
+                            symbol: h.symbol,
+                            companyCik: '',
+                            roleZh: t('r7.disclosures.allCompanyInsiders'),
+                            roleEn: t('r7.disclosures.allCompanyInsiders'),
+                            secCompanyUrl: `https://www.sec.gov/edgar/browse/?CIK=${encodeURIComponent(h.symbol)}`
+                          },
+                          false
+                        )
+                      }
+                      className="fv-btn !h-6 !px-2 font-mono !text-[11px]"
+                    >
+                      {h.symbol}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ) : null}
+
+            <div className="flex max-h-[420px] flex-col gap-2 overflow-y-auto pr-1">
+              {form4ExecutivesList.map((exec) => {
+                const active = selectedForm4Exec?.id === exec.id
+                return (
+                  <div
+                    key={exec.id}
+                    data-testid={`form4-exec-row-${exec.symbol}`}
+                    className="flex items-center justify-between gap-2 rounded-[8px] border p-2.5"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                      borderColor: active ? 'var(--accent-border)' : 'var(--border-hairline)'
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenForm4Executive(exec)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="truncate text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        {exec.personName} · {exec.symbol}
+                      </div>
+                      <div className="truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {isZh ? exec.roleZh : exec.roleEn} · {exec.companyName}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleSub('insider_form4', exec.id, exec.personName)}
+                      className={`fv-btn !h-6 !px-2 !text-[11px] ${
+                        subscribedIds.includes(exec.id) ? 'fv-btn-primary' : ''
+                      }`}
+                    >
+                      {subscribedIds.includes(exec.id)
+                        ? t('r5b45.disclosures.subscribedBtn')
+                        : t('r5b45.disclosures.subscribeBtn')}
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
           </div>
 
           <div
@@ -917,7 +1116,7 @@ export function DisclosuresDirectoryPanel({
           >
             {selectedForm4Exec ? (
               <>
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
                       {selectedForm4Exec.personName} ({selectedForm4Exec.symbol})
@@ -926,7 +1125,33 @@ export function DisclosuresDirectoryPanel({
                       {isZh ? selectedForm4Exec.roleZh : selectedForm4Exec.roleEn} · {selectedForm4Exec.companyName}
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="fv-segmented">
+                      <button
+                        type="button"
+                        data-testid="form4-scope-exec"
+                        data-active={form4OnlyThisExec ? 'true' : undefined}
+                        onClick={() => {
+                          setForm4OnlyThisExec(true)
+                          void handleOpenForm4Executive(selectedForm4Exec, true)
+                        }}
+                        className="fv-segmented-btn !h-6 !px-2 !text-[10.5px]"
+                      >
+                        {t('r7.disclosures.onlyThisExec')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="form4-scope-all"
+                        data-active={!form4OnlyThisExec ? 'true' : undefined}
+                        onClick={() => {
+                          setForm4OnlyThisExec(false)
+                          void handleOpenForm4Executive(selectedForm4Exec, false)
+                        }}
+                        className="fv-segmented-btn !h-6 !px-2 !text-[10.5px]"
+                      >
+                        {t('r7.disclosures.allCompanyInsiders')}
+                      </button>
+                    </div>
                     <button
                       type="button"
                       data-testid="form4-open-sec-btn"
@@ -954,11 +1179,36 @@ export function DisclosuresDirectoryPanel({
                     {t('r6.disclosures.form4NoLiveFilings')}
                   </div>
                 ) : (
-                  <div className="flex max-h-[340px] flex-col gap-2 overflow-y-auto">
+                  <div className="flex max-h-[380px] flex-col gap-2 overflow-y-auto">
                     {form4ActivityGroups.map((grp) => (
-                      <div key={grp.personKey} className="flex flex-col gap-1 rounded-[6px] border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
-                        <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                          {grp.personName} · {grp.role}
+                      <div
+                        key={grp.personKey}
+                        data-testid={`form4-group-${grp.personKey}`}
+                        className="flex flex-col gap-1.5 rounded-[6px] border p-2.5"
+                        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                            {grp.personName} · {grp.role}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                            {grp.latestSharesOwnedFollowing !== null ? (
+                              <Badge tone="accent">
+                                <span data-testid={`form4-shares-owned-${grp.personKey}`}>
+                                  {t('r7.disclosures.currentSharesHeld')}:{' '}
+                                  {Math.round(grp.latestSharesOwnedFollowing).toLocaleString()}
+                                </span>
+                              </Badge>
+                            ) : null}
+                            {grp.estimatedHoldingValueUsd !== null && grp.estimatedHoldingValueUsd > 0 ? (
+                              <Badge tone="neutral">
+                                <span data-testid={`form4-est-val-${grp.personKey}`}>
+                                  {t('r7.disclosures.estimatedHoldingValue')}:{' '}
+                                  {formatUsdCompact(grp.estimatedHoldingValueUsd)}
+                                </span>
+                              </Badge>
+                            ) : null}
+                          </div>
                         </div>
                         {grp.trades.map((tr) => (
                           <div key={`${tr.accessionNo}-${tr.tradeDate}-${tr.shares}`} className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
@@ -990,21 +1240,46 @@ export function DisclosuresDirectoryPanel({
           </div>
         </div>
       ) : (
-        /* TAB 3: Congress PTR — Clickable person detail + Strict Import Validation */
+        /* TAB 3: Congress PTR — Live Official House Clerk 2026FD Index + Electronic PDF Parser + Deduped ZH/EN Politicians */
         <div data-testid="disclosures-ptr-pane" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
               {t('r5b45.disclosures.ptrComplianceNote')}
             </span>
-            <button
-              type="button"
-              data-testid="disclosures-import-ptr-btn"
-              onClick={() => setPtrImportOpen((v) => !v)}
-              className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
-            >
-              <Upload size={12} />
-              <span>{t('r5b45.disclosures.importPtrBtn')}</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <div className="flex items-center gap-1">
+                <input
+                  type="text"
+                  data-testid="ptr-house-search-input"
+                  value={ptrHouseSearch}
+                  onChange={(e) => setPtrHouseSearch(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') void loadCongressDetail(ptrHouseSearch)
+                  }}
+                  placeholder={t('r7.disclosures.searchHousePlaceholder')}
+                  className="fv-input !h-7 w-[220px] !text-[11.5px]"
+                />
+                <button
+                  type="button"
+                  data-testid="ptr-house-search-btn"
+                  disabled={loadingCongress || !ptrHouseSearch.trim()}
+                  onClick={() => void loadCongressDetail(ptrHouseSearch)}
+                  className="fv-btn !h-7 !px-2.5 !text-[11px]"
+                >
+                  <Search size={11.5} />
+                  <span>{t('r7.disclosures.searchHouseBtn')}</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                data-testid="disclosures-import-ptr-btn"
+                onClick={() => setPtrImportOpen((v) => !v)}
+                className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+              >
+                <Upload size={12} />
+                <span>{t('r5b45.disclosures.importPtrBtn')}</span>
+              </button>
+            </div>
           </div>
 
           {ptrImportOpen ? (
@@ -1044,11 +1319,11 @@ export function DisclosuresDirectoryPanel({
           <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
             <div className="flex flex-col gap-2 lg:col-span-5">
               {ptrGrouped.map((grp) => {
-                const active = selectedPtrGroup?.person === grp.person
+                const active = selectedPtrGroup?.canonicalKey === grp.canonicalKey
                 return (
                   <div
-                    key={grp.person}
-                    data-testid={`ptr-person-row-${grp.person}`}
+                    key={grp.canonicalKey}
+                    data-testid={`ptr-person-row-${grp.personEn}`}
                     className="flex items-center justify-between gap-2 rounded-[8px] border p-2.5"
                     style={{
                       backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
@@ -1057,11 +1332,14 @@ export function DisclosuresDirectoryPanel({
                   >
                     <button
                       type="button"
-                      onClick={() => setSelectedPtrPerson(grp.person)}
+                      onClick={() => {
+                        setSelectedPtrPerson(grp.canonicalKey)
+                        void loadCongressDetail(grp.personEn)
+                      }}
                       className="min-w-0 flex-1 text-left"
                     >
                       <div className="truncate text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                        {grp.person}
+                        {grp.displayName}
                       </div>
                       <div className="truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                         {grp.chamber} · {grp.party} · {grp.trades.length}
@@ -1069,12 +1347,12 @@ export function DisclosuresDirectoryPanel({
                     </button>
                     <button
                       type="button"
-                      onClick={() => void handleToggleSub('congress_ptr', grp.person, grp.person)}
+                      onClick={() => void handleToggleSub('congress_ptr', grp.personEn, grp.displayName)}
                       className={`fv-btn !h-6 !px-2 !text-[11px] ${
-                        subscribedIds.includes(grp.person) ? 'fv-btn-primary' : ''
+                        subscribedIds.includes(grp.personEn) ? 'fv-btn-primary' : ''
                       }`}
                     >
-                      {subscribedIds.includes(grp.person)
+                      {subscribedIds.includes(grp.personEn)
                         ? t('r5b45.disclosures.subscribedBtn')
                         : t('r5b45.disclosures.subscribeBtn')}
                     </button>
@@ -1088,32 +1366,169 @@ export function DisclosuresDirectoryPanel({
               className="flex flex-col gap-2.5 rounded-[8px] border p-3.5 lg:col-span-7"
               style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
             >
-              {selectedPtrGroup ? (
+              {selectedPtrGroup || congressDetail ? (
                 <>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                        {selectedPtrGroup.person}
+                        {selectedPtrGroup?.displayName ?? congressDetail?.matchedMemberName ?? congressDetail?.query}
                       </div>
                       <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                        {selectedPtrGroup.chamber} · {selectedPtrGroup.party}
+                        {selectedPtrGroup
+                          ? `${selectedPtrGroup.chamber} · ${selectedPtrGroup.party}`
+                          : congressDetail?.stateDistrict ?? ''}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      data-testid="ptr-open-official-btn"
-                      onClick={() => void openExternalPublicUrl(selectedPtrGroup.officialUrl)}
-                      className="fv-btn !h-7 !px-2.5 !text-[11px]"
-                    >
-                      <ExternalLink size={12} />
-                      <span>{t('r5b45.disclosures.secOfficialBtn')}</span>
-                    </button>
-                  </div>
-                  {selectedPtrGroup.trades.length === 0 ? (
-                    <div className="py-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-                      {t('r6.disclosures.ptrNoImportedRows')}
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {canUseAgentSynthesis ? (
+                        <button
+                          type="button"
+                          data-testid="ptr-agent-analyze-btn"
+                          disabled={analyzingDisclosure}
+                          onClick={() =>
+                            void handleAnalyzeWithAgent(
+                              'congress_ptr',
+                              selectedPtrGroup?.personEn ?? congressDetail?.matchedMemberName ?? 'Congress Member',
+                              congressDetail?.activeDisclosedSymbols ??
+                                (selectedPtrGroup?.trades.map((tr) => tr.symbol) ?? []),
+                              JSON.stringify({
+                                filings: congressDetail?.filings.slice(0, 5) ?? [],
+                                trades: congressDetail?.extractedTrades.slice(0, 10) ?? selectedPtrGroup?.trades ?? []
+                              })
+                            )
+                          }
+                          className="fv-btn !h-7 !px-2.5 !text-[11px]"
+                          style={{
+                            backgroundColor: 'var(--accent-soft)',
+                            borderColor: 'var(--accent-border)',
+                            color: 'var(--accent)'
+                          }}
+                        >
+                          <Sparkles size={11.5} />
+                          <span>
+                            {analyzingDisclosure
+                              ? t('r7.disclosures.agentAnalyzing')
+                              : t('r7.disclosures.agentAnalyzeBtn')}
+                          </span>
+                        </button>
+                      ) : (
+                        <Badge tone="neutral">{t('r7.agentEnhancements.canEnhanceBadge')}</Badge>
+                      )}
+                      {selectedPtrGroup?.officialUrl ? (
+                        <button
+                          type="button"
+                          data-testid="ptr-open-official-btn"
+                          onClick={() => void openExternalPublicUrl(selectedPtrGroup.officialUrl)}
+                          className="fv-btn !h-7 !px-2.5 !text-[11px]"
+                        >
+                          <ExternalLink size={12} />
+                          <span>{t('r5b45.disclosures.secOfficialBtn')}</span>
+                        </button>
+                      ) : null}
                     </div>
-                  ) : (
+                  </div>
+
+                  {agentAnalysis ? (
+                    <div
+                      data-testid="disclosure-agent-analysis-card"
+                      className="flex flex-col gap-1 rounded-[7px] border p-2.5 text-[11.5px]"
+                      style={{
+                        backgroundColor: 'var(--accent-soft)',
+                        borderColor: 'var(--accent-border)',
+                        color: 'var(--ink-primary)'
+                      }}
+                    >
+                      <div className="font-semibold" style={{ color: 'var(--accent)' }}>
+                        {t('r7.disclosures.agentAnalysisTitle')}
+                      </div>
+                      <div>{isZh ? agentAnalysis.summaryZh : agentAnalysis.summaryEn}</div>
+                    </div>
+                  ) : null}
+
+                  {loadingCongress ? (
+                    <div className="py-3 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('r6.search.searching')}
+                    </div>
+                  ) : null}
+
+                  {congressDetail ? (
+                    <div data-testid="ptr-live-house-detail" className="flex flex-col gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge tone="accent">
+                          {t('r7.disclosures.filingCountBadge', {
+                            count: String(congressDetail.filings.length)
+                          })}
+                        </Badge>
+                        {congressDetail.activeDisclosedSymbols.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                              {t('r7.disclosures.activeSymbolsTitle')}:
+                            </span>
+                            {congressDetail.activeDisclosedSymbols.slice(0, 12).map((sym) => (
+                              <Badge key={sym} tone="ok">{sym}</Badge>
+                            ))}
+                          </div>
+                        ) : null}
+                      </div>
+
+                      {congressDetail.extractedTrades.length > 0 ? (
+                        <div className="flex flex-col gap-1">
+                          <div className="text-[11px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+                            {t('r7.disclosures.extractedTradesTitle')}
+                          </div>
+                          {congressDetail.extractedTrades.map((tr, i) => (
+                            <div
+                              key={`${tr.docId}-${i}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[11.5px]"
+                              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                            >
+                              <span>
+                                <strong className="font-mono" style={{ color: 'var(--accent)' }}>
+                                  {tr.symbol ?? '—'}
+                                </strong>{' '}
+                                · {tr.assetDescription} · {tr.tradeType} · {tr.transactionDate ?? tr.filingDate}
+                              </span>
+                              {tr.amountRangeUsd ? <Badge tone="neutral">{tr.amountRangeUsd}</Badge> : null}
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+
+                      {congressDetail.filings.length > 0 ? (
+                        <div className="flex flex-col gap-1">
+                          {congressDetail.filings.slice(0, 8).map((f) => (
+                            <div
+                              key={f.docId}
+                              data-testid={`ptr-filing-${f.docId}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[11px]"
+                              style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-mono">{f.filingDate}</span>
+                                <span style={{ color: 'var(--ink-secondary)' }}>
+                                  {f.firstName} {f.lastName} ({f.stateDistrict})
+                                </span>
+                                {f.isScannedPdf ? (
+                                  <Badge tone="warn">{t('r7.disclosures.scannedPdfBadge')}</Badge>
+                                ) : null}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => void openExternalPublicUrl(f.pdfUrl)}
+                                className="inline-flex items-center gap-1 font-medium"
+                                style={{ color: 'var(--accent)' }}
+                              >
+                                <ExternalLink size={11} />
+                                <span>{t('r7.disclosures.openOfficialPdf')}</span>
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+
+                  {selectedPtrGroup && selectedPtrGroup.trades.length > 0 ? (
                     <div className="flex flex-col gap-1.5">
                       {selectedPtrGroup.trades.map((tr) => (
                         <div
@@ -1131,7 +1546,11 @@ export function DisclosuresDirectoryPanel({
                         </div>
                       ))}
                     </div>
-                  )}
+                  ) : !congressDetail ? (
+                    <div className="py-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('r6.disclosures.ptrNoImportedRows')}
+                    </div>
+                  ) : null}
                 </>
               ) : (
                 <div className="py-6 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>

@@ -49,6 +49,7 @@ import { HotConceptsPanel } from '../components/market/HotConceptsPanel'
 import { DisclosuresDirectoryPanel } from '../components/market/DisclosuresDirectoryPanel'
 import { PredictionMarketsPanel } from '../components/market/PredictionMarketsPanel'
 import { FearGreedTrendPanel } from '../components/market/FearGreedTrendPanel'
+import { FlashNews48hPanel } from '../components/market/FlashNews48hPanel'
 
 export type MarketHomeToolId =
   | 'monthly'
@@ -311,6 +312,8 @@ export function MarketHomeView({
   const pendingViewTab = useAppStore((s) => s.pendingViewTab)
   const consumePendingViewTab = useAppStore((s) => s.consumePendingViewTab)
   const setLiveIndexSnapshots = useAppStore((s) => s.setLiveIndexSnapshots)
+  const marketDataSourcePreference = useAppStore((s) => s.marketDataSourcePreference)
+  const openSettingsSection = useAppStore((s) => s.openSettingsSection)
 
   const [activeTool, setActiveTool] = useState<MarketHomeToolId | null>(() => {
     if (initialTool) return initialTool
@@ -738,7 +741,20 @@ export function MarketHomeView({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="market-home-source-switcher-pill"
+            onClick={() => openSettingsSection('data')}
+            className="fv-btn !h-8 !px-2.5 !text-[11.5px]"
+          >
+            <span>
+              {t('r7.indices.dataSourceBadge', {
+                source: marketDataSourcePreference.toUpperCase()
+              })}
+            </span>
+            <span style={{ color: 'var(--accent)' }}>· {t('r7.indices.switchSourceLink')}</span>
+          </button>
           {activeTool ? (
             <button
               type="button"
@@ -918,17 +934,31 @@ export function MarketHomeView({
                         changePct: r.changeBps !== null ? r.changeBps / 100 : null,
                         drawdownPct: r.drawdownFrom52wPeakBps !== null ? r.drawdownFrom52wPeakBps / 100 : null,
                         currency: r.currency,
-                        market: (r.currency === 'CNY' ? 'CN_A' : r.currency === 'HKD' ? 'HK' : r.currency === 'JPY' ? 'JP' : 'US') as Market,
+                        regionTag: r.market,
+                        market: (r.market === 'CN' ? 'CN_A' : r.market === 'HK' ? 'HK' : r.market === 'JP' ? 'JP' : 'US') as Market,
                         isFutures: r.isReferenceFuturesOnly
                       }))
                     : FALLBACK_DIRECTORY_INDICES.filter((d) => d.category === catKey).map((d) => {
                         const m = resolveIndexMetrics(d)
+                        const regionTag =
+                          d.symbol === '^GDAXI'
+                            ? 'EU'
+                            : d.symbol === '^FTSE'
+                              ? 'UK'
+                              : d.market === 'CN_A'
+                                ? 'CN'
+                                : d.market === 'HK'
+                                  ? 'HK'
+                                  : d.market === 'JP'
+                                    ? 'JP'
+                                    : 'US'
                         return {
                           symbol: d.symbol,
                           name: isZh ? t(d.nameKey) : d.nameEn,
                           changePct: m.changePct,
                           drawdownPct: m.drawdown52wPct,
                           currency: d.currency,
+                          regionTag,
                           market: d.market,
                           isFutures: Boolean(d.isReferenceFuturesOnly)
                         }
@@ -962,8 +992,17 @@ export function MarketHomeView({
                           }}
                         >
                           <div className="min-w-0">
-                            <div className="truncate font-medium" style={{ color: 'var(--ink-primary)' }}>
-                              {idxItem.name}
+                            <div className="flex items-center gap-1.5">
+                              <span className="truncate font-medium" style={{ color: 'var(--ink-primary)' }}>
+                                {idxItem.name}
+                              </span>
+                              {catKey === 'global' ? (
+                                <Badge tone="neutral">
+                                  {t(`r7.indices.region${idxItem.regionTag}`, {
+                                    defaultValue: idxItem.regionTag
+                                  })}
+                                </Badge>
+                              ) : null}
                             </div>
                             {idxItem.drawdownPct !== null ? (
                               <div className="font-mono text-[10px]" style={{ color: 'var(--ink-muted)' }}>
@@ -1116,7 +1155,10 @@ export function MarketHomeView({
             </section>
           </div>
 
-          {/* Section 4: Empty-by-Default Watchlist + Type-to-Match Stock/ETF/Fund Search */}
+          {/* Section 4: 48-Hour Real Financial Flash Wire */}
+          <FlashNews48hPanel compact />
+
+          {/* Section 5: Empty-by-Default Watchlist + Type-to-Match Stock/ETF/Fund Search */}
           <section data-testid="market-custom-watchlist" className="fv-panel flex flex-col gap-3 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">

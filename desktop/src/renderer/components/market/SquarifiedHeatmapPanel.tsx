@@ -4,6 +4,7 @@ import { Grid2x2, List, RefreshCw } from 'lucide-react'
 import { computeGroupedSquarifiedTreemap } from '@shared/engine/squarifiedTreemap'
 import { US_HEATMAP_CATALOG, EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
 import type {
+  HeatmapAreaMode,
   HeatmapInstrumentEnrichment,
   HeatmapWithMarketCapResult
 } from '@shared/schemas/round5PreloadTypes'
@@ -13,8 +14,28 @@ import { Badge } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
 import { formatMoney } from '../../i18n'
 
+const HEATMAP_MODE_STORAGE_KEY = 'gildstep.heatmap.areaMode.v1'
+
+function normalizeInitialHeatmapMode(
+  raw: 'hot_us' | HeatmapAreaMode | undefined
+): HeatmapAreaMode {
+  if (raw === 'market_cap' || raw === 'my_holdings' || raw === 'change_abs') return raw
+  if (raw === 'hot_us') return 'change_abs'
+  if (typeof window !== 'undefined') {
+    try {
+      const saved = window.localStorage.getItem(HEATMAP_MODE_STORAGE_KEY)
+      if (saved === 'change_abs' || saved === 'market_cap' || saved === 'my_holdings') {
+        return saved
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return 'change_abs'
+}
+
 export interface SquarifiedHeatmapPanelProps {
-  initialMode?: 'hot_us' | 'my_holdings'
+  initialMode?: 'hot_us' | HeatmapAreaMode
   initialViewMode?: 'treemap' | 'list'
   initialData?: HeatmapWithMarketCapResult | null
   positionsOverride?: readonly ComputedPosition[]
@@ -75,7 +96,7 @@ function formatChangeCompact(changeBps: number | null, compact: boolean): string
 }
 
 export function SquarifiedHeatmapPanel({
-  initialMode = 'hot_us',
+  initialMode,
   initialViewMode = 'treemap',
   initialData = null,
   positionsOverride,
@@ -94,17 +115,49 @@ export function SquarifiedHeatmapPanel({
   const privacyBlur = privacyBlurOverride ?? storePrivacyBlur
   const baseCurrency = settings?.baseCurrency ?? 'CNY'
 
-  const [mode, setMode] = useState<'hot_us' | 'my_holdings'>(initialMode)
+  const [areaMode, setAreaMode] = useState<HeatmapAreaMode>(() =>
+    normalizeInitialHeatmapMode(initialMode)
+  )
+  const mode: 'hot_us' | 'my_holdings' = areaMode === 'my_holdings' ? 'my_holdings' : 'hot_us'
   const [viewMode, setViewMode] = useState<'treemap' | 'list'>(initialViewMode)
   const [data, setData] = useState<HeatmapWithMarketCapResult | null>(initialData)
   const [loading, setLoading] = useState(false)
 
-  const loadHeatmap = useCallback(async () => {
+  const selectAreaMode = (next: HeatmapAreaMode) => {
+    setAreaMode(next)
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.setItem(HEATMAP_MODE_STORAGE_KEY, next)
+      } catch {
+        // ignore storage errors
+      }
+    }
+  }
+
+  const holdingWeightsBySymbol = useMemo(() => {
+    const map: Record<string, number> = {}
+    for (const pos of positions) {
+      if (pos.quantityScaled <= 0 || !pos.marketValueBaseMinor || pos.marketValueBaseMinor <= 0) {
+        continue
+      }
+      const sym = pos.asset.symbol.trim().toUpperCase()
+      map[sym] = (map[sym] ?? 0) + pos.marketValueBaseMinor
+    }
+    return map
+  }, [positions])
+
+  const loadHeatmap = useCallback(async (reqMode?: HeatmapAreaMode) => {
     const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
     if (!bridge || typeof bridge.fetchHeatmapWithMarketCap !== 'function') return
+    const targetMode = reqMode ?? areaMode
     setLoading(true)
     try {
-      const res = await bridge.fetchHeatmapWithMarketCap({ width: 920, height: 420 })
+      const res = await bridge.fetchHeatmapWithMarketCap({
+        width: 920,
+        height: 420,
+        areaMode: targetMode,
+        holdingWeightsBySymbol
+      })
       if (res && res.ok && res.data) {
         setData(res.data)
       }
@@ -113,22 +166,22 @@ export function SquarifiedHeatmapPanel({
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [areaMode, holdingWeightsBySymbol])
 
   useEffect(() => {
-    if (!data) {
-      void loadHeatmap()
+    if (!initialData) {
+      void loadHeatmap(areaMode)
     }
-  }, [data, loadHeatmap])
+  }, [areaMode, initialData, loadHeatmap])
 
   const hotItems: HeatmapInstrumentEnrichment[] = useMemo(() => {
     if (data?.items && data.items.length > 0) return data.items
-    return US_HEATMAP_CATALOG.slice(0, 20).map((item) => ({
+    return US_HEATMAP_CATALOG.slice(0, 30).map((item) => ({
       symbol: item.symbol,
       name: item.name,
       groupId: item.category,
       groupLabel: item.category,
-      instrumentKind: 'equity',
+      instrumentKind: item.isEtf ? 'etf' : 'equity',
       marketCapUsd: null,
       etfAumUsd: null,
       aumAsOfDate: null,
@@ -140,20 +193,25 @@ export function SquarifiedHeatmapPanel({
   }, [data])
 
   const hotTreemap = useMemo(() => {
-    if (data?.layout) return data.layout
+    if (data?.layout && data.areaMode === areaMode) return data.layout
     return computeGroupedSquarifiedTreemap<HeatmapInstrumentEnrichment>(
       hotItems.map((it) => ({
         id: it.symbol,
         label: it.name,
         groupId: it.groupId,
         groupLabel: it.groupLabel,
-        weight: it.marketCapUsd ?? it.etfAumUsd,
+        weight:
+          areaMode === 'change_abs'
+            ? it.changeBps !== null
+              ? Math.max(0.35, Math.abs(it.changeBps / 100))
+              : null
+            : it.marketCapUsd ?? it.etfAumUsd,
         changeBps: it.changeBps,
         meta: it
       })),
       { x: 0, y: 0, width: 920, height: 420 }
     )
-  }, [data, hotItems])
+  }, [areaMode, data, hotItems])
 
   const isEqualWeight =
     data?.isEqualWeightFallback === true ||
@@ -289,24 +347,39 @@ export function SquarifiedHeatmapPanel({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="fv-segmented">
+          <div className="fv-segmented" role="tablist">
             <button
               type="button"
-              data-testid="heatmap-tab-hot-us"
-              data-active={mode === 'hot_us' ? 'true' : 'false'}
-              onClick={() => setMode('hot_us')}
+              role="tab"
+              data-testid="heatmap-mode-change_abs"
+              data-active={areaMode === 'change_abs' ? 'true' : 'false'}
+              aria-selected={areaMode === 'change_abs'}
+              onClick={() => selectAreaMode('change_abs')}
               className="fv-segmented-btn !h-6 !px-2.5 !text-[11.5px]"
             >
-              {t('r5b45.heatmap.tabHotUs')}
+              {t('r7.heatmap.modeChangeAbs')}
             </button>
             <button
               type="button"
-              data-testid="heatmap-tab-my-holdings"
-              data-active={mode === 'my_holdings' ? 'true' : 'false'}
-              onClick={() => setMode('my_holdings')}
+              role="tab"
+              data-testid="heatmap-mode-market_cap"
+              data-active={areaMode === 'market_cap' ? 'true' : 'false'}
+              aria-selected={areaMode === 'market_cap'}
+              onClick={() => selectAreaMode('market_cap')}
               className="fv-segmented-btn !h-6 !px-2.5 !text-[11.5px]"
             >
-              {t('r5b45.heatmap.tabMyHoldings')}
+              {t('r7.heatmap.modeMarketCap')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              data-testid="heatmap-mode-my_holdings"
+              data-active={areaMode === 'my_holdings' ? 'true' : 'false'}
+              aria-selected={areaMode === 'my_holdings'}
+              onClick={() => selectAreaMode('my_holdings')}
+              className="fv-segmented-btn !h-6 !px-2.5 !text-[11.5px]"
+            >
+              {t('r7.heatmap.modeMyHoldings')}
             </button>
           </div>
 

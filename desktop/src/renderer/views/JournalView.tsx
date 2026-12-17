@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Search,
   Tag,
+  Trash2,
   TrendingDown,
   TrendingUp
 } from 'lucide-react'
@@ -29,6 +30,7 @@ import { EmptyState } from '../components/common/EmptyState'
 import { MaskedNumberInput } from '../components/common/MaskedNumberInput'
 import { MaskedValue } from '../components/common/MaskedValue'
 import { TradingBehaviorPanel } from '../components/journal/TradingBehaviorPanel'
+import { ClearAllLedgerModal } from '../components/modals/ClearAllLedgerModal'
 import { ActivitiesExplorerPanel } from '../components/v19/ActivitiesExplorerPanel'
 import { useAppStore } from '../stores/useAppStore'
 
@@ -68,6 +70,7 @@ export function JournalView({
 
   // Reflection editor modal state
   const [editorOpen, setEditorOpen] = useState(false)
+  const [clearModalOpen, setClearModalOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
   const [editEventId, setEditEventId] = useState('')
@@ -249,7 +252,17 @@ export function JournalView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            data-testid="journal-clear-all-btn"
+            onClick={() => setClearModalOpen(true)}
+            className="fv-btn"
+            style={{ color: 'var(--status-danger)' }}
+          >
+            <Trash2 size={13} strokeWidth={1.85} />
+            <span>{t('v1:r7.ledger.clearAllBtn')}</span>
+          </button>
           <button type="button" disabled={loading} onClick={() => void refreshData()} className="fv-btn">
             <RefreshCw size={13} strokeWidth={1.75} className={loading ? 'fv-spin' : ''} />
             <span>{t('refresh')}</span>
@@ -795,6 +808,13 @@ export function JournalView({
           </div>
         </form>
       </Dialog>
+
+      <ClearAllLedgerModal
+        open={clearModalOpen}
+        onClose={() => setClearModalOpen(false)}
+        onCleared={() => void refreshData()}
+        eventCountHint={events.length}
+      />
     </div>
   )
 }

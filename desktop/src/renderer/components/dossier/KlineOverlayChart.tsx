@@ -71,7 +71,29 @@ const MA_STYLES = [
   { key: 'ma5' as const, label: 'MA5', color: 'var(--chart-primary)' },
   { key: 'ma10' as const, label: 'MA10', color: 'var(--chart-series-2)' },
   { key: 'ma20' as const, label: 'MA20', color: 'var(--chart-series-3)' },
-  { key: 'ma60' as const, label: 'MA60', color: 'var(--chart-series-4)' }
+  { key: 'ma30' as const, label: 'MA30', color: '#A78BFA' },
+  { key: 'ma60' as const, label: 'MA60', color: 'var(--chart-series-4)' },
+  { key: 'ma200' as const, label: 'MA200', color: '#EC4899' },
+  { key: 'ma250' as const, label: 'MA250', color: '#10B981' }
+]
+
+type KlineOverlayMaKey = (typeof MA_STYLES)[number]['key']
+type KlineLookbackWindow = '30d' | '60d' | '200d' | '250d' | 'all'
+type KlineSubChartMode = 'vol' | 'macd' | 'rsi' | 'kdj'
+
+const KLINE_LOOKBACK_OPTIONS: readonly { id: KlineLookbackWindow; count: number | null; labelKey: string }[] = [
+  { id: '30d', count: 30, labelKey: 'v1:r7.kline.range30d' },
+  { id: '60d', count: 60, labelKey: 'v1:r7.kline.range60d' },
+  { id: '200d', count: 200, labelKey: 'v1:r7.kline.range200d' },
+  { id: '250d', count: 250, labelKey: 'v1:r7.kline.range250d' },
+  { id: 'all', count: null, labelKey: 'v1:r7.kline.rangeAll' }
+]
+
+const KLINE_SUBCHART_OPTIONS: readonly { id: KlineSubChartMode; labelKey: string }[] = [
+  { id: 'vol', labelKey: 'v1:r7.kline.subVol' },
+  { id: 'macd', labelKey: 'v1:r7.kline.subMacd' },
+  { id: 'rsi', labelKey: 'v1:r7.kline.subRsi' },
+  { id: 'kdj', labelKey: 'v1:r7.kline.subKdj' }
 ]
 
 function formatOhlcPrice(locale: AppLocale, price: number | null | undefined): string {
@@ -195,24 +217,43 @@ function pickPrimarySignal(
 
 function buildLinePath(
   points: readonly TechnicalIndicatorSeriesPoint[],
-  key: 'ma5' | 'ma10' | 'ma20' | 'ma60',
+  key: KlineOverlayMaKey | 'bollUpper' | 'bollMid' | 'bollLower' | 'macdDif' | 'macdDea' | 'rsi14' | 'kdjK' | 'kdjD' | 'kdjJ',
   indexToX: (idx: number) => number,
-  priceToY: (price: number) => number
+  valueToY: (val: number) => number
 ): string {
   let d = ''
   let drawing = false
   for (let i = 0; i < points.length; i++) {
     const val = points[i][key]
-    if (val === null || !Number.isFinite(val)) {
+    if (val === null || val === undefined || !Number.isFinite(val)) {
       drawing = false
       continue
     }
     const x = indexToX(i).toFixed(1)
-    const y = priceToY(val).toFixed(1)
+    const y = valueToY(val).toFixed(1)
     d += drawing ? ` L ${x} ${y}` : `M ${x} ${y}`
     drawing = true
   }
   return d
+}
+
+function buildBollBandPath(
+  points: readonly TechnicalIndicatorSeriesPoint[],
+  indexToX: (idx: number) => number,
+  priceToY: (val: number) => number
+): string {
+  const upperPts: string[] = []
+  const lowerPts: string[] = []
+  for (let i = 0; i < points.length; i++) {
+    const u = points[i].bollUpper
+    const l = points[i].bollLower
+    if (u === null || l === null || !Number.isFinite(u) || !Number.isFinite(l)) continue
+    const x = indexToX(i).toFixed(1)
+    upperPts.push(`${x},${priceToY(u).toFixed(1)}`)
+    lowerPts.push(`${x},${priceToY(l).toFixed(1)}`)
+  }
+  if (upperPts.length < 2) return ''
+  return `M ${upperPts.join(' L ')} L ${lowerPts.reverse().join(' L ')} Z`
 }
 
 interface AiReferenceLevel {
@@ -285,6 +326,17 @@ export function KlineOverlayChart({
       // ignore storage errors
     }
   }
+  const [extraMaMap, setExtraMaMap] = useState<Record<Exclude<KlineOverlayMaKey, 'ma5' | 'ma20'>, boolean>>({
+    ma10: true,
+    ma30: false,
+    ma60: true,
+    ma200: false,
+    ma250: false
+  })
+  const [showBoll, setShowBoll] = useState(false)
+  const [lookback, setLookback] = useState<KlineLookbackWindow>('all')
+  const [panOffset, setPanOffset] = useState(0)
+  const [subChartMode, setSubChartMode] = useState<KlineSubChartMode>('vol')
   const [showSignals, setShowSignals] = useState(true)
   const [showSniperLevels, setShowSniperLevels] = useState(defaultShowSniperLevels)
   const [showTrades, setShowTrades] = useState(true)
@@ -294,11 +346,21 @@ export function KlineOverlayChart({
   const defaultShowCyq = Boolean(chipData && chipData.barCount >= 5)
   const showCyq = cyqToggleOverride ?? defaultShowCyq
 
+  const rawSeries = data?.series ?? []
+  const lookbackCount = useMemo(() => {
+    const opt = KLINE_LOOKBACK_OPTIONS.find((o) => o.id === lookback)
+    return opt?.count ?? null
+  }, [lookback])
+
   const visibleSeries = useMemo(() => {
-    const raw = data?.series ?? []
-    if (raw.length <= 180) return raw
-    return raw.slice(raw.length - 180)
-  }, [data?.series])
+    if (rawSeries.length === 0) return rawSeries
+    if (lookbackCount === null || rawSeries.length <= lookbackCount) return rawSeries
+    const maxOffset = Math.max(0, rawSeries.length - lookbackCount)
+    const safeOffset = Math.max(0, Math.min(maxOffset, panOffset))
+    const end = rawSeries.length - safeOffset
+    const start = Math.max(0, end - lookbackCount)
+    return rawSeries.slice(start, end)
+  }, [rawSeries, lookbackCount, panOffset])
 
   const barDateToIndex = useMemo(() => {
     const map = new Map<string, number>()
@@ -457,7 +519,7 @@ export function KlineOverlayChart({
       ? MA_STYLES.filter((s) => {
           if (s.key === 'ma5') return showMa5
           if (s.key === 'ma20') return showMa20
-          return showMa5 || showMa20
+          return Boolean(extraMaMap[s.key])
         })
       : []
 
@@ -466,9 +528,17 @@ export function KlineOverlayChart({
       if (Number.isFinite(pt.high) && pt.high > rawMax) rawMax = pt.high
       for (const st of enabledMaKeys) {
         const mv = pt[st.key]
-        if (mv !== null && Number.isFinite(mv)) {
+        if (mv !== null && mv !== undefined && Number.isFinite(mv)) {
           if (mv < rawMin) rawMin = mv
           if (mv > rawMax) rawMax = mv
+        }
+      }
+      if (showBoll) {
+        if (pt.bollLower !== null && Number.isFinite(pt.bollLower) && pt.bollLower < rawMin) {
+          rawMin = pt.bollLower
+        }
+        if (pt.bollUpper !== null && Number.isFinite(pt.bollUpper) && pt.bollUpper > rawMax) {
+          rawMax = pt.bollUpper
         }
       }
       if (pt.volume !== null && Number.isFinite(pt.volume) && pt.volume > maxVol) {
@@ -554,6 +624,41 @@ export function KlineOverlayChart({
       }))
       .filter((p) => p.d.length > 0)
 
+    const bollPaths = showBoll
+      ? {
+          band: buildBollBandPath(visibleSeries, indexToX, priceToY),
+          upper: buildLinePath(visibleSeries, 'bollUpper', indexToX, priceToY),
+          mid: buildLinePath(visibleSeries, 'bollMid', indexToX, priceToY),
+          lower: buildLinePath(visibleSeries, 'bollLower', indexToX, priceToY)
+        }
+      : null
+
+    let macdAbsMax = 0
+    for (const pt of visibleSeries) {
+      for (const v of [pt.macdDif, pt.macdDea, pt.macdHist]) {
+        if (v !== null && Number.isFinite(v)) {
+          macdAbsMax = Math.max(macdAbsMax, Math.abs(v))
+        }
+      }
+    }
+    const safeMacdMax = macdAbsMax > 0 ? macdAbsMax * 1.12 : 1
+    const macdToY = (v: number) =>
+      VOL_TOP + ((safeMacdMax - v) / (safeMacdMax * 2)) * VOL_HEIGHT
+    const pctOscToY = (v: number) =>
+      VOL_TOP + ((100 - Math.max(-10, Math.min(110, v))) / 120) * VOL_HEIGHT
+
+    const subPaths = {
+      macdZeroY: macdToY(0),
+      macdToY,
+      macdDif: buildLinePath(visibleSeries, 'macdDif', indexToX, macdToY),
+      macdDea: buildLinePath(visibleSeries, 'macdDea', indexToX, macdToY),
+      rsi14: buildLinePath(visibleSeries, 'rsi14', indexToX, pctOscToY),
+      kdjK: buildLinePath(visibleSeries, 'kdjK', indexToX, pctOscToY),
+      kdjD: buildLinePath(visibleSeries, 'kdjD', indexToX, pctOscToY),
+      kdjJ: buildLinePath(visibleSeries, 'kdjJ', indexToX, pctOscToY),
+      pctOscToY
+    }
+
     const avgCostY =
       showAvgCostLine && avgCostPrice !== null ? clampedPriceToY(avgCostPrice) : null
 
@@ -618,6 +723,8 @@ export function KlineOverlayChart({
       gridTicks,
       xTicks,
       maPaths,
+      bollPaths,
+      subPaths,
       plottedAiLevels,
       plottedSniperLevels,
       avgCostY
@@ -627,6 +734,8 @@ export function KlineOverlayChart({
     showMa,
     showMa5,
     showMa20,
+    extraMaMap,
+    showBoll,
     showSignals,
     aiLevels,
     showAvgCostLine,
@@ -837,6 +946,47 @@ export function KlineOverlayChart({
               <span>MA20</span>
             </button>
 
+            {(['ma10', 'ma30', 'ma60', 'ma200', 'ma250'] as const).map((mk) => {
+              const style = MA_STYLES.find((m) => m.key === mk)!
+              const isOn = showMa && Boolean(extraMaMap[mk])
+              return (
+                <button
+                  key={mk}
+                  type="button"
+                  aria-pressed={isOn}
+                  data-testid={`kline-toggle-${mk}`}
+                  onClick={() => {
+                    const nextVal = !extraMaMap[mk]
+                    setExtraMaMap((prev) => ({ ...prev, [mk]: nextVal }))
+                    if (nextVal && !showMa) setShowMa(true)
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-[5px] border px-1.5 font-mono text-[10.5px] font-medium transition-colors"
+                  style={{
+                    backgroundColor: isOn ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                    borderColor: isOn ? 'var(--accent-border)' : 'var(--border-hairline)',
+                    color: isOn ? style.color : 'var(--ink-muted)'
+                  }}
+                >
+                  <span>{style.label}</span>
+                </button>
+              )
+            })}
+
+            <button
+              type="button"
+              aria-pressed={showBoll}
+              data-testid="kline-toggle-boll"
+              onClick={() => setShowBoll((v) => !v)}
+              className="inline-flex h-7 items-center gap-1 rounded-[5px] border px-2 font-mono text-[11px] font-medium transition-colors"
+              style={{
+                backgroundColor: showBoll ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                borderColor: showBoll ? 'var(--accent-border)' : 'var(--border-hairline)',
+                color: showBoll ? 'var(--accent)' : 'var(--ink-muted)'
+              }}
+            >
+              <span>{t('v1:r7.kline.boll')}</span>
+            </button>
+
             <button
               type="button"
               aria-pressed={showSignals}
@@ -922,6 +1072,86 @@ export function KlineOverlayChart({
               />
               <span>{syncing ? t('dossier.syncingKline') : t('dossier.syncKline')}</span>
             </button>
+          </div>
+        </div>
+
+        {/* Lookback Range (30D|60D|200D|250D|ALL), Pan Controls & Sub-Chart Switcher (VOL|MACD|RSI|KDJ) */}
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-1.5"
+          style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
+        >
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="fv-segmented" role="group">
+              {KLINE_LOOKBACK_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`kline-range-${opt.id}`}
+                  data-active={lookback === opt.id ? 'true' : undefined}
+                  aria-pressed={lookback === opt.id}
+                  onClick={() => {
+                    setLookback(opt.id)
+                    setPanOffset(0)
+                  }}
+                  className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
+                >
+                  {t(opt.labelKey)}
+                </button>
+              ))}
+            </div>
+            {rawSeries.length > 60 ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="kline-pan-left"
+                  title={t('v1:r7.kline.panLeft')}
+                  disabled={lookbackCount === null || rawSeries.length <= lookbackCount}
+                  onClick={() => {
+                    if (lookbackCount === null) return
+                    setPanOffset((prev) =>
+                      Math.min(
+                        Math.max(0, rawSeries.length - lookbackCount),
+                        prev + Math.max(5, Math.floor(lookbackCount / 4))
+                      )
+                    )
+                  }}
+                  className="fv-btn !h-6 !px-2 !text-[10.5px]"
+                >
+                  &lt;
+                </button>
+                <button
+                  type="button"
+                  data-testid="kline-pan-right"
+                  title={t('v1:r7.kline.panRight')}
+                  disabled={lookbackCount === null || panOffset === 0}
+                  onClick={() => {
+                    if (lookbackCount === null) return
+                    setPanOffset((prev) =>
+                      Math.max(0, prev - Math.max(5, Math.floor(lookbackCount / 4)))
+                    )
+                  }}
+                  className="fv-btn !h-6 !px-2 !text-[10.5px]"
+                >
+                  &gt;
+                </button>
+              </div>
+            ) : null}
+          </div>
+
+          <div className="fv-segmented" role="group">
+            {KLINE_SUBCHART_OPTIONS.map((sub) => (
+              <button
+                key={sub.id}
+                type="button"
+                data-testid={`kline-subchart-${sub.id}`}
+                data-active={subChartMode === sub.id ? 'true' : undefined}
+                aria-pressed={subChartMode === sub.id}
+                onClick={() => setSubChartMode(sub.id)}
+                className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
+              >
+                {t(sub.labelKey)}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -1034,17 +1264,45 @@ export function KlineOverlayChart({
                   </span>
                 </div>
 
-                {showMa && (showMa5 || showMa20) ? (
-                  <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 whitespace-nowrap">
-                    {MA_STYLES.filter((ma) =>
-                      ma.key === 'ma5' ? showMa5 : ma.key === 'ma20' ? showMa20 : true
-                    ).map((ma) => (
-                      <span key={ma.key} style={{ color: ma.color }}>
-                        {ma.label} {formatOhlcPrice(locale, activePoint[ma.key])}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 whitespace-nowrap">
+                  {showMa
+                    ? MA_STYLES.filter((ma) =>
+                        ma.key === 'ma5'
+                          ? showMa5
+                          : ma.key === 'ma20'
+                            ? showMa20
+                            : Boolean(extraMaMap[ma.key])
+                      ).map((ma) => (
+                        <span key={ma.key} style={{ color: ma.color }}>
+                          {ma.label} {formatOhlcPrice(locale, activePoint[ma.key])}
+                        </span>
+                      ))
+                    : null}
+                  {showBoll && activePoint.bollMid !== null ? (
+                    <span data-testid="kline-boll-readout" style={{ color: 'var(--accent)' }}>
+                      BOLL {formatOhlcPrice(locale, activePoint.bollUpper)} /{' '}
+                      {formatOhlcPrice(locale, activePoint.bollMid)} /{' '}
+                      {formatOhlcPrice(locale, activePoint.bollLower)}
+                    </span>
+                  ) : null}
+                  {subChartMode === 'macd' ? (
+                    <span data-testid="kline-macd-readout" style={{ color: 'var(--ink-secondary)' }}>
+                      DIF {formatSignedDecimal(locale, activePoint.macdDif)} · DEA{' '}
+                      {formatSignedDecimal(locale, activePoint.macdDea)} · HIST{' '}
+                      {formatSignedDecimal(locale, activePoint.macdHist)}
+                    </span>
+                  ) : subChartMode === 'rsi' ? (
+                    <span data-testid="kline-rsi-readout" style={{ color: 'var(--accent)' }}>
+                      RSI(14) {activePoint.rsi14 !== null ? activePoint.rsi14.toFixed(1) : '--'}
+                    </span>
+                  ) : subChartMode === 'kdj' ? (
+                    <span data-testid="kline-kdj-readout" style={{ color: 'var(--ink-secondary)' }}>
+                      K {activePoint.kdjK !== null && activePoint.kdjK !== undefined ? activePoint.kdjK.toFixed(1) : '--'} · D{' '}
+                      {activePoint.kdjD !== null && activePoint.kdjD !== undefined ? activePoint.kdjD.toFixed(1) : '--'} · J{' '}
+                      {activePoint.kdjJ !== null && activePoint.kdjJ !== undefined ? activePoint.kdjJ.toFixed(1) : '--'}
+                    </span>
+                  ) : null}
+                </div>
               </div>
             ) : null}
 
@@ -1108,28 +1366,122 @@ export function KlineOverlayChart({
                   />
                 ) : null}
 
-                {/* Volume Histogram Bars */}
-                <g data-kline-volume="true">
-                  {geometry.maxVol > 0
-                    ? visibleSeries.map((pt, idx) => {
-                        if (pt.volume === null || pt.volume <= 0) return null
-                        const cx = geometry.indexToX(idx)
-                        const barH = Math.max(1, (pt.volume / geometry.maxVol) * VOL_HEIGHT)
-                        const isUp = pt.close >= pt.open
-                        return (
-                          <rect
-                            key={`vol-${pt.barDate}`}
-                            x={cx - geometry.candleWidth / 2}
-                            y={VOL_BOTTOM - barH}
-                            width={geometry.candleWidth}
-                            height={barH}
-                            fill={isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'}
-                            fillOpacity={0.34}
-                          />
-                        )
-                      })
-                    : null}
-                </g>
+                {/* Sub-Chart Pane: VOL | MACD | RSI | KDJ */}
+                {subChartMode === 'vol' ? (
+                  <g data-kline-volume="true">
+                    {geometry.maxVol > 0
+                      ? visibleSeries.map((pt, idx) => {
+                          if (pt.volume === null || pt.volume <= 0) return null
+                          const cx = geometry.indexToX(idx)
+                          const barH = Math.max(1, (pt.volume / geometry.maxVol) * VOL_HEIGHT)
+                          const isUp = pt.close >= pt.open
+                          return (
+                            <rect
+                              key={`vol-${pt.barDate}`}
+                              x={cx - geometry.candleWidth / 2}
+                              y={VOL_BOTTOM - barH}
+                              width={geometry.candleWidth}
+                              height={barH}
+                              fill={isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'}
+                              fillOpacity={0.34}
+                            />
+                          )
+                        })
+                      : null}
+                  </g>
+                ) : subChartMode === 'macd' ? (
+                  <g data-testid="kline-subchart-svg-macd">
+                    <line
+                      x1={PAD_LEFT}
+                      x2={SVG_WIDTH - PAD_RIGHT}
+                      y1={geometry.subPaths.macdZeroY}
+                      y2={geometry.subPaths.macdZeroY}
+                      stroke="var(--border-hairline)"
+                      strokeDasharray="2 2"
+                    />
+                    {visibleSeries.map((pt, idx) => {
+                      if (pt.macdHist === null || !Number.isFinite(pt.macdHist)) return null
+                      const cx = geometry.indexToX(idx)
+                      const yVal = geometry.subPaths.macdToY(pt.macdHist)
+                      const y0 = geometry.subPaths.macdZeroY
+                      return (
+                        <rect
+                          key={`macd-h-${pt.barDate}`}
+                          x={cx - geometry.candleWidth / 2}
+                          y={Math.min(yVal, y0)}
+                          width={geometry.candleWidth}
+                          height={Math.max(1, Math.abs(yVal - y0))}
+                          fill={pt.macdHist >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'}
+                          fillOpacity={0.5}
+                        />
+                      )
+                    })}
+                    {geometry.subPaths.macdDif ? (
+                      <path d={geometry.subPaths.macdDif} fill="none" stroke="#D6B872" strokeWidth={1.25} />
+                    ) : null}
+                    {geometry.subPaths.macdDea ? (
+                      <path d={geometry.subPaths.macdDea} fill="none" stroke="#60A5FA" strokeWidth={1.25} />
+                    ) : null}
+                  </g>
+                ) : subChartMode === 'rsi' ? (
+                  <g data-testid="kline-subchart-svg-rsi">
+                    {[70, 30].map((lvl) => (
+                      <line
+                        key={`rsi-ref-${lvl}`}
+                        x1={PAD_LEFT}
+                        x2={SVG_WIDTH - PAD_RIGHT}
+                        y1={geometry.subPaths.pctOscToY(lvl)}
+                        y2={geometry.subPaths.pctOscToY(lvl)}
+                        stroke="var(--border-hairline)"
+                        strokeDasharray="3 3"
+                      />
+                    ))}
+                    {geometry.subPaths.rsi14 ? (
+                      <path d={geometry.subPaths.rsi14} fill="none" stroke="var(--accent)" strokeWidth={1.4} />
+                    ) : null}
+                  </g>
+                ) : (
+                  <g data-testid="kline-subchart-svg-kdj">
+                    {[80, 20].map((lvl) => (
+                      <line
+                        key={`kdj-ref-${lvl}`}
+                        x1={PAD_LEFT}
+                        x2={SVG_WIDTH - PAD_RIGHT}
+                        y1={geometry.subPaths.pctOscToY(lvl)}
+                        y2={geometry.subPaths.pctOscToY(lvl)}
+                        stroke="var(--border-hairline)"
+                        strokeDasharray="3 3"
+                      />
+                    ))}
+                    {geometry.subPaths.kdjK ? (
+                      <path d={geometry.subPaths.kdjK} fill="none" stroke="#D6B872" strokeWidth={1.25} />
+                    ) : null}
+                    {geometry.subPaths.kdjD ? (
+                      <path d={geometry.subPaths.kdjD} fill="none" stroke="#60A5FA" strokeWidth={1.25} />
+                    ) : null}
+                    {geometry.subPaths.kdjJ ? (
+                      <path d={geometry.subPaths.kdjJ} fill="none" stroke="#A78BFA" strokeWidth={1.25} />
+                    ) : null}
+                  </g>
+                )}
+
+                {/* Bollinger Bands Translucent Channel (BOLL 20,2) */}
+                {geometry.bollPaths ? (
+                  <g data-testid="kline-boll-group">
+                    {geometry.bollPaths.band ? (
+                      <path d={geometry.bollPaths.band} fill="var(--accent)" fillOpacity={0.08} stroke="none" />
+                    ) : null}
+                    {geometry.bollPaths.upper ? (
+                      <path d={geometry.bollPaths.upper} fill="none" stroke="var(--accent)" strokeOpacity={0.65} strokeWidth={1} strokeDasharray="3 2" />
+                    ) : null}
+                    {geometry.bollPaths.mid ? (
+                      <path d={geometry.bollPaths.mid} fill="none" stroke="var(--accent)" strokeWidth={1.1} />
+                    ) : null}
+                    {geometry.bollPaths.lower ? (
+                      <path d={geometry.bollPaths.lower} fill="none" stroke="var(--accent)" strokeOpacity={0.65} strokeWidth={1} strokeDasharray="3 2" />
+                    ) : null}
+                  </g>
+                ) : null}
 
                 {/* Candlesticks (Wick + Body) */}
                 <g data-kline-candles="true">

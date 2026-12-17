@@ -27,6 +27,7 @@ import { StatusBar } from './components/layout/StatusBar'
 import { TitleBar } from './components/layout/TitleBar'
 import { WorkspaceContextHeader } from './components/layout/WorkspaceContextHeader'
 import { BrokerTradeApprovalModal } from './components/v191/BrokerTradeApprovalModal'
+import { AgentEnhancementOnboardingModal } from './components/modals/AgentEnhancementOnboardingModal'
 import { OnboardingWizard } from './components/onboarding/OnboardingWizard'
 import {
   DEFAULT_UI_THEME_FALLBACK,
@@ -1364,6 +1365,7 @@ export default function App({ views, renderModals }: AppProps) {
       .catch(() => {
         // Keep localStorage UI preferences cleanly
       })
+    void useAppStore.getState().loadAgentFeatureConfig()
   }, [bootstrapped, security.isLocked])
 
   useEffect(() => {
@@ -1584,6 +1586,7 @@ export default function App({ views, renderModals }: AppProps) {
       <McpApprovalModal />
       <BrokerTradeApprovalModal />
       <OnboardingWizard />
+      <AgentEnhancementOnboardingModal />
 
       <ToastStack />
     </div>

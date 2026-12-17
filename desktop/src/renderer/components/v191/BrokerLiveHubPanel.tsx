@@ -3188,38 +3188,107 @@ export function BrokerLiveHubPanel() {
                 ) : null}
               </div>
 
-              {priceHistory && priceHistory.bars.length > 0 ? (
-                <div
-                  data-testid="broker-kline-summary"
-                  className="overflow-x-auto rounded-[6px] border"
-                  style={{ borderColor: 'var(--border-hairline)' }}
-                >
-                  <table className="w-full border-collapse text-left font-mono-num text-[11.5px] tabular-nums">
-                    <thead>
-                      <tr className="border-b" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
-                        <th className="px-2.5 py-1.5 font-medium">{t('v1:brokerData.colTime', { defaultValue: 'Time' })}</th>
-                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colOpen', { defaultValue: 'Open' })}</th>
-                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colHigh', { defaultValue: 'High' })}</th>
-                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colLow', { defaultValue: 'Low' })}</th>
-                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colClose', { defaultValue: 'Close' })}</th>
-                        <th className="px-2.5 py-1.5 text-right font-medium">{t('v1:brokerData.colVol', { defaultValue: 'Vol' })}</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {priceHistory.bars.slice(-6).reverse().map((bar) => (
-                        <tr key={bar.timestampMs} className="fv-table-row">
-                          <td className="px-2.5 py-1">{bar.time}</td>
-                          <td className="px-2.5 py-1 text-right">{bar.open.toFixed(2)}</td>
-                          <td className="px-2.5 py-1 text-right">{bar.high.toFixed(2)}</td>
-                          <td className="px-2.5 py-1 text-right">{bar.low.toFixed(2)}</td>
-                          <td className="px-2.5 py-1 text-right font-medium">{bar.close.toFixed(2)}</td>
-                          <td className="px-2.5 py-1 text-right">{Math.round(bar.volume).toLocaleString()}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : null}
+              {priceHistory && priceHistory.bars.length > 0 ? (() => {
+                const bars = priceHistory.bars.slice(-120)
+                const W = 780
+                const H = 220
+                const padL = 12
+                const padR = 62
+                const topP = 12
+                const botP = 158
+                const topV = 168
+                const botV = 206
+                const plotW = W - padL - padR
+                let minP = Infinity
+                let maxP = -Infinity
+                let maxV = 0
+                for (const b of bars) {
+                  if (b.low < minP) minP = b.low
+                  if (b.high > maxP) maxP = b.high
+                  if (b.volume > maxV) maxV = b.volume
+                }
+                const spread = maxP - minP
+                const pMin = Math.max(0, minP - (spread > 0 ? spread * 0.08 : 0.5))
+                const pMax = maxP + (spread > 0 ? spread * 0.08 : 0.5)
+                const step = plotW / Math.max(bars.length, 1)
+                const cw = Math.max(2, Math.min(10, step * 0.64))
+                const xAt = (i: number) => padL + step * (i + 0.5)
+                const yAt = (v: number) => topP + ((pMax - v) / Math.max(pMax - pMin, 1e-6)) * (botP - topP)
+                const latestBar = bars[bars.length - 1]
+                return (
+                  <div
+                    data-testid="broker-kline-summary"
+                    className="space-y-2 rounded-[8px] border p-3"
+                    style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-mono-num text-[11px] tabular-nums">
+                      <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        {t('v1:r7.kline.liveChartTitle')} · {latestBar.time}
+                      </span>
+                      <div className="flex flex-wrap items-center gap-2.5" style={{ color: 'var(--ink-secondary)' }}>
+                        <span>O {latestBar.open.toFixed(2)}</span>
+                        <span>H {latestBar.high.toFixed(2)}</span>
+                        <span>L {latestBar.low.toFixed(2)}</span>
+                        <span style={{ color: latestBar.close >= latestBar.open ? 'var(--pnl-up)' : 'var(--pnl-down)' }}>
+                          C {latestBar.close.toFixed(2)}
+                        </span>
+                        <span>V {Math.round(latestBar.volume).toLocaleString()}</span>
+                      </div>
+                    </div>
+                    <svg
+                      data-testid="broker-kline-svg"
+                      viewBox={`0 0 ${W} ${H}`}
+                      className="block h-[210px] w-full select-none"
+                    >
+                      {[0, 0.5, 1].map((frac) => {
+                        const y = topP + frac * (botP - topP)
+                        const val = pMax - frac * (pMax - pMin)
+                        return (
+                          <g key={`bg-${frac}`}>
+                            <line x1={padL} x2={W - padR} y1={y} y2={y} stroke="var(--border-hairline)" strokeDasharray="3 3" />
+                            <text x={W - padR + 6} y={y + 3.5} fontSize="10" fill="var(--ink-muted)" fontFamily="var(--font-mono)">
+                              {val.toFixed(2)}
+                            </text>
+                          </g>
+                        )
+                      })}
+                      {bars.map((bar, i) => {
+                        const x = xAt(i)
+                        const isUp = bar.close >= bar.open
+                        const col = isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                        const yH = yAt(bar.high)
+                        const yL = yAt(bar.low)
+                        const yO = yAt(bar.open)
+                        const yC = yAt(bar.close)
+                        const vh = maxV > 0 ? Math.max(1, (bar.volume / maxV) * (botV - topV)) : 0
+                        return (
+                          <g key={`bc-${bar.timestampMs}-${i}`}>
+                            <line x1={x} x2={x} y1={yH} y2={yL} stroke={col} strokeWidth={1.1} />
+                            <rect
+                              x={x - cw / 2}
+                              y={Math.min(yO, yC)}
+                              width={cw}
+                              height={Math.max(1.5, Math.abs(yC - yO))}
+                              fill={col}
+                              rx={0.6}
+                            />
+                            {vh > 0 ? (
+                              <rect
+                                x={x - cw / 2}
+                                y={botV - vh}
+                                width={cw}
+                                height={vh}
+                                fill={col}
+                                fillOpacity={0.42}
+                              />
+                            ) : null}
+                          </g>
+                        )
+                      })}
+                    </svg>
+                  </div>
+                )
+              })() : null}
 
               {/* Live Option Chain Preview (Both Schwab & IBKR) */}
               {brokerOptionChain ? (

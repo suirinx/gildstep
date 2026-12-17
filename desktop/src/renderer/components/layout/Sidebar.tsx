@@ -101,7 +101,6 @@ export function Sidebar() {
         ? t('theme.light')
         : t('theme.dark')
 
-  const monogramText = t('v1:nav.monogram')
   const settingsActive = activeView === 'settings'
   const settingsLabel = t('v1:nav.settings')
 
@@ -185,47 +184,9 @@ export function Sidebar() {
         transitionDuration: 'var(--duration-normal)'
       }}
     >
-      {/* Top: K2 Brand Monogram + 5 Everyday Core Nav Items (+ Collapsible Pro Mode Section) */}
-      <div className="flex flex-col gap-3 px-2 pt-3 pb-2">
-        <button
-          type="button"
-          onClick={() => setActiveView('overview')}
-          aria-label={t('v1:nav.brandFull')}
-          title={t('v1:nav.brandFull')}
-          className={`group flex items-center rounded-[8px] transition-colors ${
-            sidebarCollapsed ? 'justify-center py-0.5' : 'gap-2.5 px-1.5 py-1 hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <span
-            className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[8px] border text-[13px] font-semibold tracking-[-0.02em] transition-transform group-hover:scale-[1.03]"
-            style={{
-              backgroundColor: 'var(--accent-soft)',
-              borderColor: 'var(--accent-border)',
-              color: 'var(--accent)',
-              boxShadow: 'inset 0 0.5px 0 var(--surface-rim, rgba(255,255,255,0.12))'
-            }}
-          >
-            {monogramText}
-          </span>
-          {!sidebarCollapsed ? (
-            <span className="flex min-w-0 flex-col text-left">
-              <span
-                className="truncate text-[13px] font-semibold tracking-[-0.015em]"
-                style={{ color: 'var(--ink-primary)' }}
-              >
-                {t('v1:nav.brandShort')}
-              </span>
-              <span
-                className="truncate font-mono text-[10px] tracking-[0.04em]"
-                style={{ color: 'var(--ink-muted)' }}
-              >
-                {t('v1:nav.brandSub', { defaultValue: 'Gildstep' })}
-              </span>
-            </span>
-          ) : null}
-        </button>
-
-        <nav data-testid="sidebar-primary-nav" className="flex flex-col gap-1 pt-1">
+      {/* Top: 5 Everyday Core Nav Items (+ Market & Tools + Collapsible Pro Mode Section) */}
+      <div className="flex flex-col gap-3 px-2 pt-2.5 pb-2">
+        <nav data-testid="sidebar-primary-nav" className="flex flex-col gap-1">
           {EVERYDAY_PRIMARY_NAV_ITEMS.map(renderNavButton)}
         </nav>
 

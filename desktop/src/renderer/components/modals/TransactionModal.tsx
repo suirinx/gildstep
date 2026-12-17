@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, Clock, Layers, Plus, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
+import { AlertTriangle, BookOpen, ChevronDown, ChevronRight, Clock, CreditCard, Layers, Plus, RefreshCw, SlidersHorizontal, Sparkles } from 'lucide-react'
 import {
   CURRENCIES,
   UNLINKED_BACKFILL_EVENT_TYPES,
@@ -400,7 +400,7 @@ interface LiveQuoteHintState {
 export interface TransactionModalProps {
   open?: boolean
   onClose?: () => void
-  initialEntryMode?: 'manual' | 'ai_nl'
+  initialEntryMode?: 'manual' | 'ai_nl' | 'credit_card'
   initialMode?: UiTradeMode
 }
 
@@ -428,6 +428,9 @@ export function TransactionModal({
   const settings = useAppStore((s) => s.settings)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const loadWorkbenchData = useAppStore((s) => s.loadWorkbenchData)
+  const loadObligationsData = useAppStore((s) => s.loadObligationsData)
+  const statements = useAppStore((s) => s.statements)
+  const agentFeatureConfig = useAppStore((s) => s.agentFeatureConfig)
   const refreshQuotesNow = useAppStore((s) => s.refreshQuotesNow)
   const pushToast = useAppStore((s) => s.pushToast)
 
@@ -443,13 +446,34 @@ export function TransactionModal({
   }
   const baseCurrency = settings?.baseCurrency ?? 'CNY'
 
-  const [entryMode, setEntryMode] = useState<'manual' | 'ai_nl'>(initialEntryMode)
+  const [entryMode, setEntryMode] = useState<'manual' | 'ai_nl' | 'credit_card'>(initialEntryMode)
   const [nlInput, setNlInput] = useState('')
   const [nlParsing, setNlParsing] = useState(false)
+  const [nlAgentParsing, setNlAgentParsing] = useState(false)
   const [nlParseError, setNlParseError] = useState<string | null>(null)
   const [nlDrafts, setNlDrafts] = useState<ParsedNlActionDraft[]>([])
   const [nlWarnings, setNlWarnings] = useState<string[]>([])
   const [nlUnmatchedLines, setNlUnmatchedLines] = useState<string[]>([])
+
+  // Round 7: Credit Card Charge / Repayment bookkeeping state
+  const creditCardAccounts = useMemo(
+    () => accounts.filter((a) => a.accountType === 'credit_card' && !a.archived),
+    [accounts]
+  )
+  const [ccKind, setCcKind] = useState<'charge' | 'repayment'>('charge')
+  const [ccAccountId, setCcAccountId] = useState('')
+  const [ccFromCashAccountId, setCcFromCashAccountId] = useState('')
+  const [ccAmountStr, setCcAmountStr] = useState('')
+  const [ccCurrency, setCcCurrency] = useState<CurrencyCode>(baseCurrency)
+  const [ccDate, setCcDate] = useState(todayIso())
+  const [ccStatementId, setCcStatementId] = useState('')
+  const [ccNote, setCcNote] = useState('')
+  const [ccError, setCcError] = useState<string | null>(null)
+  const [ccSubmitting, setCcSubmitting] = useState(false)
+
+  const agentNlFallbackEnabled =
+    agentFeatureConfig.enhancementsEnabled &&
+    agentFeatureConfig.toggles.nlBookkeepingAndStatementFallback
 
   const [mode, setMode] = useState<UiTradeMode>(initialMode ?? 'BUY')
   const [eventDate, setEventDate] = useState(todayIso())
@@ -709,6 +733,15 @@ export function TransactionModal({
     setNlDrafts([])
     setNlWarnings([])
     setNlUnmatchedLines([])
+    setCcKind('charge')
+    setCcAccountId(creditCardAccounts[0]?.id ?? accounts[0]?.id ?? '')
+    setCcFromCashAccountId(liquidAccounts[0]?.id ?? accounts[0]?.id ?? '')
+    setCcAmountStr('')
+    setCcCurrency(creditCardAccounts[0]?.defaultCurrency ?? baseCurrency)
+    setCcDate(todayIso())
+    setCcStatementId('')
+    setCcNote('')
+    setCcError(null)
     const preAssetId =
       transactionPrefill?.assetId ??
       (typeof modalPayload?.assetId === 'string' ? modalPayload.assetId : '')
@@ -1141,6 +1174,15 @@ export function TransactionModal({
     setNlDrafts([])
     setNlWarnings([])
     setNlUnmatchedLines([])
+    setCcKind('charge')
+    setCcAccountId(creditCardAccounts[0]?.id ?? accounts[0]?.id ?? '')
+    setCcFromCashAccountId(liquidAccounts[0]?.id ?? accounts[0]?.id ?? '')
+    setCcAmountStr('')
+    setCcCurrency(creditCardAccounts[0]?.defaultCurrency ?? baseCurrency)
+    setCcDate(todayIso())
+    setCcStatementId('')
+    setCcNote('')
+    setCcError(null)
     setCreatingDefaultAccount(true)
     const targetGroupId =
       groups.find((g) => g.isDefault)?.id ?? groups[0]?.id ?? 'grp-default-invest'
@@ -1172,6 +1214,15 @@ export function TransactionModal({
     setNlDrafts([])
     setNlWarnings([])
     setNlUnmatchedLines([])
+    setCcKind('charge')
+    setCcAccountId(creditCardAccounts[0]?.id ?? accounts[0]?.id ?? '')
+    setCcFromCashAccountId(liquidAccounts[0]?.id ?? accounts[0]?.id ?? '')
+    setCcAmountStr('')
+    setCcCurrency(creditCardAccounts[0]?.defaultCurrency ?? baseCurrency)
+    setCcDate(todayIso())
+    setCcStatementId('')
+    setCcNote('')
+    setCcError(null)
         pushToast({
           tone: 'ok',
           title: t('trade.defaultAccountCreated', {
@@ -1750,6 +1801,103 @@ export function TransactionModal({
     }
   }
 
+  const handleAgentFallbackParse = async () => {
+    const trimmed = nlInput.trim()
+    if (!trimmed || nlAgentParsing) return
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.parseComplexBookkeepingFallback !== 'function') return
+    setNlParseError(null)
+    setNlAgentParsing(true)
+    try {
+      const res = await api.parseComplexBookkeepingFallback({
+        rawText: trimmed,
+        defaultCurrency: baseCurrency,
+        defaultDate: todayIso()
+      })
+      if (res && res.ok) {
+        const converted: ParsedNlActionDraft[] = res.data.drafts.map((row, idx) => ({
+          id: `agent-draft-${Date.now()}-${idx}`,
+          kind:
+            row.eventType === 'DEPOSIT'
+              ? 'cash_deposit'
+              : row.eventType === 'WITHDRAW'
+                ? 'cash_withdrawal'
+                : 'record_trade',
+          sourceText: row.note || trimmed,
+          confidence: row.confidence,
+          eventDate: row.eventDate,
+          side: row.eventType === 'SELL' ? 'SELL' : row.eventType === 'BUY' ? 'BUY' : null,
+          symbol: row.symbol,
+          quantity: row.quantity,
+          unitPrice: row.unitPrice,
+          amount: row.amount,
+          currency: row.currency,
+          note: row.note,
+          warnings: []
+        }))
+        setNlDrafts(converted)
+        setNlWarnings(res.data.warnings)
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        setNlParseError(res.message)
+      }
+    } finally {
+      setNlAgentParsing(false)
+    }
+  }
+
+  const handleSubmitCreditCard = async (e: FormEvent) => {
+    e.preventDefault()
+    if (ccSubmitting) return
+    setCcError(null)
+    const targetAccountId = ccAccountId || creditCardAccounts[0]?.id || accounts[0]?.id || ''
+    if (!targetAccountId) {
+      setCcError(t('v1:r7.creditCard.noAccountErr'))
+      return
+    }
+    let amountMinor: number
+    try {
+      amountMinor = toMinorUnits(ccAmountStr.trim(), ccCurrency)
+      if (!Number.isFinite(amountMinor) || amountMinor <= 0) throw new Error('amount')
+    } catch {
+      setCcError(t('v1:r7.creditCard.invalidAmountErr'))
+      return
+    }
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.recordCreditCardActivity !== 'function') {
+      setCcError(t('v1:r7.creditCard.bridgeUnavailable'))
+      return
+    }
+    setCcSubmitting(true)
+    try {
+      const res = await api.recordCreditCardActivity({
+        accountId: targetAccountId,
+        kind: ccKind,
+        amountMinor,
+        currency: ccCurrency,
+        fromCashAccountId:
+          ccKind === 'repayment' && ccFromCashAccountId ? ccFromCashAccountId : undefined,
+        date: ccDate || todayIso(),
+        note: ccNote.trim() || undefined,
+        statementId: ccStatementId || undefined
+      })
+      if (res && res.ok) {
+        pushToast({
+          tone: 'ok',
+          title:
+            ccKind === 'charge'
+              ? t('v1:r7.creditCard.chargeSaved')
+              : t('v1:r7.creditCard.repaymentSaved')
+        })
+        forceClose()
+        await Promise.all([loadWorkbenchData(), loadObligationsData()])
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        setCcError(res.message)
+      }
+    } finally {
+      setCcSubmitting(false)
+    }
+  }
+
   return (
     <>
     <Dialog
@@ -1771,6 +1919,20 @@ export function TransactionModal({
               className="fv-btn fv-btn-primary"
             >
               {submitting ? t('trade.submitting') : t('trade.submit')}
+            </button>
+          ) : entryMode === 'credit_card' ? (
+            <button
+              type="submit"
+              form="record-credit-card-form"
+              data-testid="credit-card-submit-btn"
+              disabled={ccSubmitting}
+              className="fv-btn fv-btn-primary"
+            >
+              {ccSubmitting
+                ? t('trade.submitting')
+                : ccKind === 'charge'
+                  ? t('v1:r7.creditCard.submitChargeBtn')
+                  : t('v1:r7.creditCard.submitRepaymentBtn')}
             </button>
           ) : null}
         </>
@@ -1804,6 +1966,18 @@ export function TransactionModal({
           >
             <Sparkles size={12} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
             <span>{t('trade.modeAiNlTab', { defaultValue: 'AI 1-Sentence Entry' })}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            data-testid="trade-mode-credit-card"
+            aria-selected={entryMode === 'credit_card'}
+            data-active={entryMode === 'credit_card' ? 'true' : 'false'}
+            onClick={() => setEntryMode('credit_card')}
+            className="fv-segmented-btn"
+          >
+            <CreditCard size={12} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
+            <span>{t('v1:r7.creditCard.tabLabel')}</span>
           </button>
         </div>
         {entryMode === 'ai_nl' ? (
@@ -1908,24 +2082,47 @@ export function TransactionModal({
                 </button>
               </div>
 
-              <button
-                type="button"
-                data-testid="trade-ai-nl-parse-btn"
-                disabled={nlParsing || !nlInput.trim()}
-                onClick={() => void handleParseNlActions()}
-                className="fv-btn fv-btn-primary !h-7 !px-3 !text-[11.5px]"
-              >
-                {nlParsing ? (
-                  <RefreshCw size={12} strokeWidth={2} className="fv-spin" />
-                ) : (
-                  <Sparkles size={12} strokeWidth={2} />
-                )}
-                <span>
-                  {nlParsing
-                    ? t('trade.aiNl.parsing', { defaultValue: 'Parsing…' })
-                    : t('trade.aiNl.parseBtn', { defaultValue: 'Smart Parse' })}
-                </span>
-              </button>
+              <div className="flex items-center gap-1.5">
+                {agentNlFallbackEnabled ? (
+                  <button
+                    type="button"
+                    data-testid="trade-ai-nl-agent-fallback-btn"
+                    disabled={nlAgentParsing || !nlInput.trim()}
+                    onClick={() => void handleAgentFallbackParse()}
+                    className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                    style={{
+                      borderColor: 'var(--accent-border)',
+                      backgroundColor: 'var(--accent-soft)',
+                      color: 'var(--accent)'
+                    }}
+                  >
+                    <Sparkles size={12} strokeWidth={2} />
+                    <span>
+                      {nlAgentParsing
+                        ? t('v1:r7.creditCard.agentParsing')
+                        : t('v1:r7.creditCard.agentFallbackBtn')}
+                    </span>
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  data-testid="trade-ai-nl-parse-btn"
+                  disabled={nlParsing || !nlInput.trim()}
+                  onClick={() => void handleParseNlActions()}
+                  className="fv-btn fv-btn-primary !h-7 !px-3 !text-[11.5px]"
+                >
+                  {nlParsing ? (
+                    <RefreshCw size={12} strokeWidth={2} className="fv-spin" />
+                  ) : (
+                    <Sparkles size={12} strokeWidth={2} />
+                  )}
+                  <span>
+                    {nlParsing
+                      ? t('trade.aiNl.parsing', { defaultValue: 'Parsing…' })
+                      : t('trade.aiNl.parseBtn', { defaultValue: 'Smart Parse' })}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1962,6 +2159,214 @@ export function TransactionModal({
             }}
           />
         </div>
+      ) : entryMode === 'credit_card' ? (
+        <form
+          id="record-credit-card-form"
+          data-testid="credit-card-activity-form"
+          onSubmit={(e) => void handleSubmitCreditCard(e)}
+          className="flex flex-col gap-3"
+        >
+          <div
+            role="radiogroup"
+            aria-label={t('v1:r7.creditCard.kindAria')}
+            className="grid grid-cols-2 gap-2"
+          >
+            {(
+              [
+                { id: 'charge', label: t('v1:r7.creditCard.kindCharge'), desc: t('v1:r7.creditCard.kindChargeDesc') },
+                { id: 'repayment', label: t('v1:r7.creditCard.kindRepayment'), desc: t('v1:r7.creditCard.kindRepaymentDesc') }
+              ] as const
+            ).map((opt) => {
+              const active = ccKind === opt.id
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  data-testid={`credit-card-kind-${opt.id}`}
+                  onClick={() => setCcKind(opt.id)}
+                  className="flex flex-col items-start gap-0.5 rounded-[8px] border px-3 py-2 text-left transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                    borderColor: active ? 'var(--accent)' : 'var(--border-hairline)'
+                  }}
+                >
+                  <span
+                    className="text-[12.5px] font-semibold"
+                    style={{ color: active ? 'var(--accent)' : 'var(--ink-primary)' }}
+                  >
+                    {opt.label}
+                  </span>
+                  <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    {opt.desc}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+
+          {ccError ? (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-[6px] border px-3 py-2 text-[12px]"
+              style={{
+                backgroundColor: 'var(--status-danger-soft)',
+                borderColor: 'var(--status-danger-border)',
+                color: 'var(--status-danger)'
+              }}
+            >
+              <AlertTriangle size={14} strokeWidth={1.85} className="mt-0.5 shrink-0" />
+              <span>{ccError}</span>
+            </div>
+          ) : null}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="cc-account-select"
+                className="text-[12px] font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {t('v1:r7.creditCard.cardAccountLabel')}
+              </label>
+              <select
+                id="cc-account-select"
+                data-testid="credit-card-account-select"
+                value={ccAccountId}
+                onChange={(e) => setCcAccountId(e.target.value)}
+                className="fv-select"
+              >
+                {(creditCardAccounts.length > 0 ? creditCardAccounts : accounts).map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {privacyBlur ? '••••••' : ledgerText(acc.name)} ({acc.defaultCurrency})
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="cc-date-input"
+                className="text-[12px] font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {t('trade.eventDate')}
+              </label>
+              <input
+                id="cc-date-input"
+                type="date"
+                max={todayIso()}
+                value={ccDate}
+                onChange={(e) => setCcDate(e.target.value)}
+                className="fv-input font-mono-num"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <MaskedNumberInput
+                label={t('v1:r7.creditCard.amountLabel')}
+                value={ccAmountStr}
+                onChange={setCcAmountStr}
+                prefix={ccCurrency}
+                placeholder="0.00"
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="cc-currency-select"
+                className="text-[12px] font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {t('trade.currency')}
+              </label>
+              <select
+                id="cc-currency-select"
+                value={ccCurrency}
+                onChange={(e) => setCcCurrency(e.target.value as CurrencyCode)}
+                className="fv-select"
+              >
+                {CURRENCIES.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {ccKind === 'repayment' ? (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="cc-from-cash-select"
+                className="text-[12px] font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {t('v1:r7.creditCard.fromCashLabel')}
+              </label>
+              <select
+                id="cc-from-cash-select"
+                data-testid="credit-card-from-cash-select"
+                value={ccFromCashAccountId}
+                onChange={(e) => setCcFromCashAccountId(e.target.value)}
+                className="fv-select"
+              >
+                <option value="">{t('v1:r7.creditCard.noLinkedCashOption')}</option>
+                {liquidAccounts.map((acc) => (
+                  <option key={acc.id} value={acc.id}>
+                    {privacyBlur ? '••••••' : ledgerText(acc.name)} ({acc.defaultCurrency})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          {statements.length > 0 ? (
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor="cc-statement-select"
+                className="text-[12px] font-medium"
+                style={{ color: 'var(--ink-secondary)' }}
+              >
+                {t('v1:r7.creditCard.statementLabel')}
+              </label>
+              <select
+                id="cc-statement-select"
+                value={ccStatementId}
+                onChange={(e) => setCcStatementId(e.target.value)}
+                className="fv-select"
+              >
+                <option value="">{t('v1:r7.creditCard.statementAutoOption')}</option>
+                {statements.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    {st.cycleKey} · {st.statementDate} ({st.status})
+                  </option>
+                ))}
+              </select>
+            </div>
+          ) : null}
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="cc-note-input"
+              className="text-[12px] font-medium"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              {t('trade.note')}
+            </label>
+            <input
+              id="cc-note-input"
+              type={privacyBlur ? 'password' : 'text'}
+              disabled={privacyBlur}
+              value={privacyBlur && ccNote ? '••••••' : ccNote}
+              onChange={(e) => setCcNote(e.target.value)}
+              placeholder={t('v1:r7.creditCard.notePlaceholder')}
+              className="fv-input"
+            />
+          </div>
+        </form>
       ) : (
       <form id="record-trade-form" noValidate onSubmit={handleSubmit} className="flex flex-col gap-3.5">
         {/* B09: Dirty-form close confirmation banner */}

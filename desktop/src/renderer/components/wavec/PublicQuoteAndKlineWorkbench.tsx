@@ -8,8 +8,9 @@ import {
   RefreshCw,
   TrendingUp
 } from 'lucide-react'
-import type { AssetRecord, CurrencyCode, Market } from '@shared/types/domain'
+import type { AssetRecord, CurrencyCode, Market, OhlcvBarRecord } from '@shared/types/domain'
 import { PRICE_SCALE } from '@shared/engine/money'
+import { computeTechnicalIndicators } from '@shared/engine/technicalIndicators'
 import { useLedgerText } from '@renderer/i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import type {
@@ -45,16 +46,43 @@ const INTERVAL_OPTIONS: readonly PublicKlineInterval[] = [
   '1mo'
 ] as const
 
+type PublicLookbackRange = '30d' | '60d' | '200d' | '250d' | 'all'
+type PublicSubChartMode = 'vol' | 'macd' | 'rsi' | 'kdj'
+type PublicExtraMaKey = 'ma10' | 'ma30' | 'ma60' | 'ma200' | 'ma250'
+
+const PUBLIC_EXTRA_MA_SPECS: readonly { key: PublicExtraMaKey; label: string; color: string }[] = [
+  { key: 'ma10', label: 'MA10', color: '#38BDF8' },
+  { key: 'ma30', label: 'MA30', color: '#A78BFA' },
+  { key: 'ma60', label: 'MA60', color: '#F59E0B' },
+  { key: 'ma200', label: 'MA200', color: '#EC4899' },
+  { key: 'ma250', label: 'MA250', color: '#10B981' }
+]
+
+const PUBLIC_LOOKBACK_OPTIONS: readonly { id: PublicLookbackRange; bars: number | null; labelKey: string }[] = [
+  { id: '30d', bars: 30, labelKey: 'v1:r7.kline.range30d' },
+  { id: '60d', bars: 60, labelKey: 'v1:r7.kline.range60d' },
+  { id: '200d', bars: 200, labelKey: 'v1:r7.kline.range200d' },
+  { id: '250d', bars: 250, labelKey: 'v1:r7.kline.range250d' },
+  { id: 'all', bars: null, labelKey: 'v1:r7.kline.rangeAll' }
+]
+
+const PUBLIC_SUBCHART_OPTIONS: readonly { id: PublicSubChartMode; labelKey: string }[] = [
+  { id: 'vol', labelKey: 'v1:r7.kline.subVol' },
+  { id: 'macd', labelKey: 'v1:r7.kline.subMacd' },
+  { id: 'rsi', labelKey: 'v1:r7.kline.subRsi' },
+  { id: 'kdj', labelKey: 'v1:r7.kline.subKdj' }
+]
+
 const INDEX_CODE_TO_TARGET_SPEC: Readonly<
   Record<
     string,
     { symbol: string; market: Market; currency: CurrencyCode }
   >
 > = {
-  CSI300: { symbol: '000300', market: 'CN_A', currency: 'CNY' },
-  SSE: { symbol: '000001', market: 'CN_A', currency: 'CNY' },
+  CSI300: { symbol: '000300.SS', market: 'CN_A', currency: 'CNY' },
+  SSE: { symbol: '000001.SS', market: 'CN_A', currency: 'CNY' },
   HSI: { symbol: '^HSI', market: 'HK', currency: 'HKD' },
-  HSTECH: { symbol: '^HSTECH', market: 'HK', currency: 'HKD' },
+  HSTECH: { symbol: 'HSTECH.HK', market: 'HK', currency: 'HKD' },
   SP500: { symbol: '^GSPC', market: 'US', currency: 'USD' },
   NDX100: { symbol: '^NDX', market: 'US', currency: 'USD' },
   N225: { symbol: '^N225', market: 'JP', currency: 'JPY' },
@@ -213,6 +241,18 @@ export function PublicQuoteAndKlineWorkbench({
     })
   }
 
+  const [extraMaOn, setExtraMaOn] = useState<Record<PublicExtraMaKey, boolean>>({
+    ma10: false,
+    ma30: false,
+    ma60: false,
+    ma200: false,
+    ma250: false
+  })
+  const [showBoll, setShowBoll] = useState(false)
+  const [lookbackRange, setLookbackRange] = useState<PublicLookbackRange>('all')
+  const [panOffset, setPanOffset] = useState(0)
+  const [subChartMode, setSubChartMode] = useState<PublicSubChartMode>('vol')
+
   // Sync external initialTarget updates (e.g. clicking K-line button on a holding row)
   useEffect(() => {
     if (!initialTarget) return
@@ -263,7 +303,7 @@ export function PublicQuoteAndKlineWorkbench({
           symbol: reqTarget.symbol,
           market: reqTarget.market,
           interval: reqInterval,
-          limit: 120,
+          limit: 360,
           currency: reqTarget.currency
         })
         if (seq !== fetchSeqRef.current) return
@@ -313,14 +353,58 @@ export function PublicQuoteAndKlineWorkbench({
     }
   }
 
-  // Compute MAs on full history before slicing display range so early visible bars carry accurate MAs!
+  // Compute ALL technical indicators (MA5..MA250, BOLL, MACD, RSI, KDJ) on full 360D+ history BEFORE lookback/pan slicing!
   const allBars = data?.bars ?? []
   const fullMa5 = useMemo(() => computeMaSeries(allBars, 5), [allBars])
   const fullMa20 = useMemo(() => computeMaSeries(allBars, 20), [allBars])
-  const sliceStart = allBars.length > 120 ? allBars.length - 120 : 0
-  const bars = useMemo(() => allBars.slice(sliceStart), [allBars, sliceStart])
-  const ma5 = useMemo(() => fullMa5.slice(sliceStart), [fullMa5, sliceStart])
-  const ma20 = useMemo(() => fullMa20.slice(sliceStart), [fullMa20, sliceStart])
+  const fullIndicatorSeries = useMemo(() => {
+    if (allBars.length === 0) return []
+    const ohlcv: OhlcvBarRecord[] = allBars.map((b, idx) => ({
+      market: target.market,
+      symbol: target.symbol,
+      adjMode: 'qfq',
+      barDate: b.timestamp || `${b.dateLabel}-${idx}`,
+      openScaled: Math.round(b.open * PRICE_SCALE),
+      highScaled: Math.round(b.high * PRICE_SCALE),
+      lowScaled: Math.round(b.low * PRICE_SCALE),
+      closeScaled: Math.round(b.close * PRICE_SCALE),
+      adjCloseScaled: null,
+      volume: b.volume,
+      turnoverMinor: null,
+      currency: target.currency,
+      source: data?.source ?? 'public',
+      fetchedAt: data?.fetchedAt ?? ''
+    }))
+    return computeTechnicalIndicators({
+      symbol: target.symbol,
+      market: target.market,
+      bars: ohlcv
+    }).series
+  }, [allBars, data?.fetchedAt, data?.source, target.currency, target.market, target.symbol])
+
+  const lookbackCount = useMemo(() => {
+    const opt = PUBLIC_LOOKBACK_OPTIONS.find((o) => o.id === lookbackRange)
+    return opt?.bars ?? null
+  }, [lookbackRange])
+
+  const sliceWindow = useMemo(() => {
+    if (lookbackCount === null || allBars.length <= lookbackCount) {
+      return { start: 0, end: allBars.length }
+    }
+    const maxOffset = Math.max(0, allBars.length - lookbackCount)
+    const safeOffset = Math.max(0, Math.min(maxOffset, panOffset))
+    const end = allBars.length - safeOffset
+    const start = Math.max(0, end - lookbackCount)
+    return { start, end }
+  }, [allBars.length, lookbackCount, panOffset])
+
+  const bars = useMemo(() => allBars.slice(sliceWindow.start, sliceWindow.end), [allBars, sliceWindow])
+  const ma5 = useMemo(() => fullMa5.slice(sliceWindow.start, sliceWindow.end), [fullMa5, sliceWindow])
+  const ma20 = useMemo(() => fullMa20.slice(sliceWindow.start, sliceWindow.end), [fullMa20, sliceWindow])
+  const indicatorSlice = useMemo(
+    () => fullIndicatorSeries.slice(sliceWindow.start, sliceWindow.end),
+    [fullIndicatorSeries, sliceWindow]
+  )
   const summary = data?.quoteSummary ?? null
   const displayCurrency = data?.currency ?? target.currency
   const changePct = summary?.changePct ?? null
@@ -353,6 +437,8 @@ export function PublicQuoteAndKlineWorkbench({
   const activeHoverBar = activeHoverIdx !== null ? bars[activeHoverIdx] : null
   const activeMa5Val = activeHoverIdx !== null ? ma5[activeHoverIdx] : null
   const activeMa20Val = activeHoverIdx !== null ? ma20[activeHoverIdx] : null
+  const activeIndicatorPt = activeHoverIdx !== null ? (indicatorSlice[activeHoverIdx] ?? null) : null
+  const isFuturesRef = /=(?:F)$/i.test(target.symbol.trim())
 
   // Chart geometry constants (crisp responsive SVG viewBox)
   const SVG_W = 880
@@ -384,6 +470,25 @@ export function PublicQuoteAndKlineWorkbench({
         if (m20 < minP) minP = m20
         if (m20 > maxP) maxP = m20
       }
+      const ind = indicatorSlice[i]
+      if (ind) {
+        for (const spec of PUBLIC_EXTRA_MA_SPECS) {
+          if (!extraMaOn[spec.key]) continue
+          const v = ind[spec.key]
+          if (v !== null && v !== undefined && Number.isFinite(v)) {
+            if (v < minP) minP = v
+            if (v > maxP) maxP = v
+          }
+        }
+        if (showBoll) {
+          if (ind.bollLower !== null && Number.isFinite(ind.bollLower) && ind.bollLower < minP) {
+            minP = ind.bollLower
+          }
+          if (ind.bollUpper !== null && Number.isFinite(ind.bollUpper) && ind.bollUpper > maxP) {
+            maxP = ind.bollUpper
+          }
+        }
+      }
       if (b.volume !== null && b.volume > maxVol) {
         maxVol = b.volume
       }
@@ -391,12 +496,21 @@ export function PublicQuoteAndKlineWorkbench({
     if (!Number.isFinite(minP) || !Number.isFinite(maxP)) return null
     const spread = maxP - minP
     const pad = spread > 0 ? spread * 0.08 : Math.max(maxP * 0.02, 0.01)
+    let macdAbsMax = 0
+    for (const ind of indicatorSlice) {
+      for (const v of [ind.macdDif, ind.macdDea, ind.macdHist]) {
+        if (v !== null && Number.isFinite(v)) {
+          macdAbsMax = Math.max(macdAbsMax, Math.abs(v))
+        }
+      }
+    }
     return {
       minP: Math.max(0, minP - pad),
       maxP: maxP + pad,
-      maxVol
+      maxVol,
+      macdMax: macdAbsMax > 0 ? macdAbsMax * 1.12 : 1
     }
-  }, [bars, ma20, ma5, showMa20, showMa5])
+  }, [bars, extraMaOn, indicatorSlice, ma20, ma5, showBoll, showMa20, showMa5])
 
   const xForIndex = (idx: number): number => {
     if (bars.length <= 1) return PAD_L + PLOT_W / 2
@@ -594,8 +708,11 @@ export function PublicQuoteAndKlineWorkbench({
                 className="rounded px-1.5 py-0.5 font-mono text-[11.5px] font-medium"
                 style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
               >
-                {target.symbol} · {target.market}
+                {target.symbol} · {t(`v1:r6.marketLabels.${target.market}`, { defaultValue: target.market })}
               </span>
+              {isFuturesRef ? (
+                <Badge tone="warn">{t('v1:r7.kline.futuresReferenceBadge')}</Badge>
+              ) : null}
             </div>
 
             <div className="flex items-baseline gap-2.5">
@@ -770,8 +887,75 @@ export function PublicQuoteAndKlineWorkbench({
             </div>
           </div>
 
-          {/* Independent Clickable MA5 / MA20 Toggle Pills & Hover Bar OHLCV */}
-          <div className="flex flex-wrap items-center gap-2.5 text-[11.5px] tabular-nums">
+          {/* Independent Clickable MA5..MA250, BOLL, Lookback & Sub-Chart Switcher */}
+          <div className="flex flex-wrap items-center gap-2 text-[11.5px] tabular-nums">
+            <div className="fv-segmented" role="group">
+              {PUBLIC_LOOKBACK_OPTIONS.map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  data-testid={`public-kline-range-${opt.id}`}
+                  data-active={lookbackRange === opt.id ? 'true' : undefined}
+                  aria-pressed={lookbackRange === opt.id}
+                  onClick={() => {
+                    setLookbackRange(opt.id)
+                    setPanOffset(0)
+                  }}
+                  className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
+                >
+                  {t(opt.labelKey)}
+                </button>
+              ))}
+            </div>
+            {lookbackCount !== null && allBars.length > lookbackCount ? (
+              <div className="inline-flex items-center gap-1">
+                <button
+                  type="button"
+                  data-testid="public-kline-pan-left"
+                  title={t('v1:r7.kline.panLeft')}
+                  onClick={() =>
+                    setPanOffset((prev) =>
+                      Math.min(
+                        Math.max(0, allBars.length - lookbackCount),
+                        prev + Math.max(5, Math.floor(lookbackCount / 4))
+                      )
+                    )
+                  }
+                  className="fv-btn !h-6 !px-1.5 !text-[10.5px]"
+                >
+                  &lt;
+                </button>
+                <button
+                  type="button"
+                  data-testid="public-kline-pan-right"
+                  title={t('v1:r7.kline.panRight')}
+                  disabled={panOffset === 0}
+                  onClick={() =>
+                    setPanOffset((prev) =>
+                      Math.max(0, prev - Math.max(5, Math.floor(lookbackCount / 4)))
+                    )
+                  }
+                  className="fv-btn !h-6 !px-1.5 !text-[10.5px]"
+                >
+                  &gt;
+                </button>
+              </div>
+            ) : null}
+            <div className="fv-segmented" role="group">
+              {PUBLIC_SUBCHART_OPTIONS.map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  data-testid={`public-kline-sub-${sub.id}`}
+                  data-active={subChartMode === sub.id ? 'true' : undefined}
+                  aria-pressed={subChartMode === sub.id}
+                  onClick={() => setSubChartMode(sub.id)}
+                  className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
+                >
+                  {t(sub.labelKey)}
+                </button>
+              ))}
+            </div>
             <button
               type="button"
               data-testid="public-kline-toggle-ma5"
@@ -808,6 +992,44 @@ export function PublicQuoteAndKlineWorkbench({
                 <span data-testid="public-kline-ma20-val">{formatNumberCompact(activeMa20Val)}</span>
               ) : null}
             </button>
+            {PUBLIC_EXTRA_MA_SPECS.map((spec) => {
+              const active = extraMaOn[spec.key]
+              const val = activeIndicatorPt?.[spec.key] ?? null
+              return (
+                <button
+                  key={spec.key}
+                  type="button"
+                  data-testid={`public-kline-toggle-${spec.key}`}
+                  aria-pressed={active}
+                  onClick={() =>
+                    setExtraMaOn((prev) => ({ ...prev, [spec.key]: !prev[spec.key] }))
+                  }
+                  className="inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10.5px] font-medium transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                    borderColor: active ? spec.color : 'var(--border-hairline)',
+                    color: active ? spec.color : 'var(--ink-muted)'
+                  }}
+                >
+                  <span>{spec.label}</span>
+                  {active && val !== null ? <span>{formatNumberCompact(val)}</span> : null}
+                </button>
+              )
+            })}
+            <button
+              type="button"
+              data-testid="public-kline-toggle-boll"
+              aria-pressed={showBoll}
+              onClick={() => setShowBoll((v) => !v)}
+              className="inline-flex h-6 items-center gap-1 rounded-full border px-2 font-mono text-[10.5px] font-medium transition-colors"
+              style={{
+                backgroundColor: showBoll ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                borderColor: showBoll ? 'var(--accent)' : 'var(--border-hairline)',
+                color: showBoll ? 'var(--accent)' : 'var(--ink-muted)'
+              }}
+            >
+              <span>{t('v1:r7.kline.boll')}</span>
+            </button>
             {activeHoverBar ? (
               <span
                 data-testid="public-kline-ohlcv-readout"
@@ -832,6 +1054,20 @@ export function PublicQuoteAndKlineWorkbench({
                 {activeHoverBar.volume !== null ? (
                   <span>
                     {t('publicKline.hoverVol')} {formatVolumeReadable(activeHoverBar.volume)}
+                  </span>
+                ) : null}
+                {subChartMode === 'macd' && activeIndicatorPt ? (
+                  <span>
+                    MACD {formatNumberCompact(activeIndicatorPt.macdDif, 3)} /{' '}
+                    {formatNumberCompact(activeIndicatorPt.macdDea, 3)}
+                  </span>
+                ) : subChartMode === 'rsi' && activeIndicatorPt ? (
+                  <span>RSI14 {formatNumberCompact(activeIndicatorPt.rsi14, 1)}</span>
+                ) : subChartMode === 'kdj' && activeIndicatorPt ? (
+                  <span>
+                    KDJ {formatNumberCompact(activeIndicatorPt.kdjK, 1)} /{' '}
+                    {formatNumberCompact(activeIndicatorPt.kdjD, 1)} /{' '}
+                    {formatNumberCompact(activeIndicatorPt.kdjJ, 1)}
                   </span>
                 ) : null}
               </span>
@@ -972,7 +1208,32 @@ export function PublicQuoteAndKlineWorkbench({
                 </>
               )}
 
-              {/* Independent MA5 & MA20 Overlays */}
+              {/* Independent MA5, MA20, MA10/30/60/200/250 & BOLL(20,2) Overlays */}
+              {showBoll && indicatorSlice.length > 1 ? (() => {
+                const upperPts = buildPolylinePoints(indicatorSlice.map((p) => p.bollUpper))
+                const midPts = buildPolylinePoints(indicatorSlice.map((p) => p.bollMid))
+                const lowerPts = buildPolylinePoints(indicatorSlice.map((p) => p.bollLower))
+                const bandUpper: string[] = []
+                const bandLower: string[] = []
+                for (let i = 0; i < indicatorSlice.length; i += 1) {
+                  const u = indicatorSlice[i].bollUpper
+                  const l = indicatorSlice[i].bollLower
+                  if (u !== null && l !== null && Number.isFinite(u) && Number.isFinite(l)) {
+                    const x = xForIndex(i).toFixed(1)
+                    bandUpper.push(`${x},${yForPrice(u).toFixed(1)}`)
+                    bandLower.push(`${x},${yForPrice(l).toFixed(1)}`)
+                  }
+                }
+                const polyD = bandUpper.length >= 2 ? `M ${bandUpper.join(' L ')} L ${bandLower.reverse().join(' L ')} Z` : ''
+                return (
+                  <g data-testid="public-kline-boll-group">
+                    {polyD ? <path d={polyD} fill="var(--accent)" fillOpacity={0.09} /> : null}
+                    {upperPts ? <polyline fill="none" stroke="var(--accent)" strokeOpacity={0.65} strokeWidth={1} strokeDasharray="3 2" points={upperPts} /> : null}
+                    {midPts ? <polyline fill="none" stroke="var(--accent)" strokeWidth={1.1} points={midPts} /> : null}
+                    {lowerPts ? <polyline fill="none" stroke="var(--accent)" strokeOpacity={0.65} strokeWidth={1} strokeDasharray="3 2" points={lowerPts} /> : null}
+                  </g>
+                )
+              })() : null}
               {showMa5 ? (
                 <polyline
                   data-testid="public-kline-ma5-line"
@@ -991,29 +1252,109 @@ export function PublicQuoteAndKlineWorkbench({
                   points={buildPolylinePoints(ma20)}
                 />
               ) : null}
+              {PUBLIC_EXTRA_MA_SPECS.map((spec) =>
+                extraMaOn[spec.key] ? (
+                  <polyline
+                    key={`pub-ma-${spec.key}`}
+                    data-testid={`public-kline-${spec.key}-line`}
+                    fill="none"
+                    stroke={spec.color}
+                    strokeWidth={1.2}
+                    points={buildPolylinePoints(indicatorSlice.map((p) => p[spec.key] ?? null))}
+                  />
+                ) : null
+              )}
 
-              {/* Bottom Volume Histogram */}
-              {chartStats.maxVol > 0
-                ? bars.map((bar, i) => {
-                    if (bar.volume === null || bar.volume <= 0) return null
-                    const x = xForIndex(i)
-                    const h = (bar.volume / chartStats.maxVol) * (VOL_BOTTOM - VOL_TOP)
-                    const isUp = bar.close >= bar.open
-                    const color = isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'
-                    return (
-                      <rect
-                        key={`v-${bar.timestamp}-${i}`}
-                        x={x - candleWidth / 2}
-                        y={VOL_BOTTOM - h}
-                        width={candleWidth}
-                        height={Math.max(1, h)}
-                        fill={color}
-                        opacity={0.48}
-                        rx={0.5}
-                      />
-                    )
-                  })
-                : null}
+              {/* Bottom Sub-Chart Pane: VOL | MACD | RSI | KDJ */}
+              {subChartMode === 'vol'
+                ? chartStats.maxVol > 0
+                  ? bars.map((bar, i) => {
+                      if (bar.volume === null || bar.volume <= 0) return null
+                      const x = xForIndex(i)
+                      const h = (bar.volume / chartStats.maxVol) * (VOL_BOTTOM - VOL_TOP)
+                      const isUp = bar.close >= bar.open
+                      const color = isUp ? 'var(--pnl-up)' : 'var(--pnl-down)'
+                      return (
+                        <rect
+                          key={`v-${bar.timestamp}-${i}`}
+                          x={x - candleWidth / 2}
+                          y={VOL_BOTTOM - h}
+                          width={candleWidth}
+                          height={Math.max(1, h)}
+                          fill={color}
+                          opacity={0.48}
+                          rx={0.5}
+                        />
+                      )
+                    })
+                  : null
+                : subChartMode === 'macd'
+                  ? (() => {
+                      const subH = VOL_BOTTOM - VOL_TOP
+                      const mToY = (v: number) =>
+                        VOL_TOP + ((chartStats.macdMax - v) / (chartStats.macdMax * 2)) * subH
+                      const y0 = mToY(0)
+                      const buildSubLine = (vals: Array<number | null>) =>
+                        vals
+                          .map((v, i) =>
+                            v !== null && Number.isFinite(v) ? `${xForIndex(i).toFixed(1)},${mToY(v).toFixed(1)}` : null
+                          )
+                          .filter(Boolean)
+                          .join(' ')
+                      return (
+                        <g data-testid="public-kline-sub-svg-macd">
+                          <line x1={PAD_L} x2={SVG_W - PAD_R} y1={y0} y2={y0} stroke="var(--border-hairline)" strokeDasharray="2 2" />
+                          {indicatorSlice.map((pt, i) => {
+                            if (pt.macdHist === null || !Number.isFinite(pt.macdHist)) return null
+                            const yv = mToY(pt.macdHist)
+                            return (
+                              <rect
+                                key={`pmacd-${i}`}
+                                x={xForIndex(i) - candleWidth / 2}
+                                y={Math.min(yv, y0)}
+                                width={candleWidth}
+                                height={Math.max(1, Math.abs(yv - y0))}
+                                fill={pt.macdHist >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)'}
+                                opacity={0.5}
+                              />
+                            )
+                          })}
+                          <polyline fill="none" stroke="#D6B872" strokeWidth={1.2} points={buildSubLine(indicatorSlice.map((p) => p.macdDif))} />
+                          <polyline fill="none" stroke="#60A5FA" strokeWidth={1.2} points={buildSubLine(indicatorSlice.map((p) => p.macdDea))} />
+                        </g>
+                      )
+                    })()
+                  : (() => {
+                      const subH = VOL_BOTTOM - VOL_TOP
+                      const oToY = (v: number) =>
+                        VOL_TOP + ((100 - Math.max(-10, Math.min(110, v))) / 120) * subH
+                      const buildOscLine = (vals: Array<number | null | undefined>) =>
+                        vals
+                          .map((v, i) =>
+                            v !== null && v !== undefined && Number.isFinite(v)
+                              ? `${xForIndex(i).toFixed(1)},${oToY(v).toFixed(1)}`
+                              : null
+                          )
+                          .filter(Boolean)
+                          .join(' ')
+                      return subChartMode === 'rsi' ? (
+                        <g data-testid="public-kline-sub-svg-rsi">
+                          {[70, 30].map((lvl) => (
+                            <line key={`prsi-${lvl}`} x1={PAD_L} x2={SVG_W - PAD_R} y1={oToY(lvl)} y2={oToY(lvl)} stroke="var(--border-hairline)" strokeDasharray="3 3" />
+                          ))}
+                          <polyline fill="none" stroke="var(--accent)" strokeWidth={1.35} points={buildOscLine(indicatorSlice.map((p) => p.rsi14))} />
+                        </g>
+                      ) : (
+                        <g data-testid="public-kline-sub-svg-kdj">
+                          {[80, 20].map((lvl) => (
+                            <line key={`pkdj-${lvl}`} x1={PAD_L} x2={SVG_W - PAD_R} y1={oToY(lvl)} y2={oToY(lvl)} stroke="var(--border-hairline)" strokeDasharray="3 3" />
+                          ))}
+                          <polyline fill="none" stroke="#D6B872" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjK))} />
+                          <polyline fill="none" stroke="#60A5FA" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjD))} />
+                          <polyline fill="none" stroke="#A78BFA" strokeWidth={1.2} points={buildOscLine(indicatorSlice.map((p) => p.kdjJ))} />
+                        </g>
+                      )
+                    })()}
 
               {/* Hover Crosshair */}
               {hoverIdx !== null && hoverIdx >= 0 && hoverIdx < bars.length ? (

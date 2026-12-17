@@ -12,8 +12,7 @@ import {
   ALL_GROUP_SCOPE_KEY,
   DISPLAY_CURRENCIES,
   type BenchmarkPulseItem,
-  type DisplayCurrencyCode,
-  type ViewScope
+  type DisplayCurrencyCode
 } from '@shared/types/domain'
 import { formatPercent, type AppLocale } from '@shared/i18n'
 import { useLedgerText, useSystemText } from '@renderer/i18n'
@@ -426,23 +425,46 @@ export function WorkspaceContextHeader() {
       {/* Right: Scope + Group Filter + Display Currency (+ Local AI button in Pro Mode) */}
       <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
         <div
-          className="flex h-8 items-center rounded-full border px-1.5"
+          className="flex h-8 items-center rounded-full border px-1"
           style={{
             backgroundColor: 'var(--bg-subtle)',
             borderColor: 'var(--border-hairline)'
           }}
         >
-          <select
+          <div
+            role="radiogroup"
             aria-label={t('scope.label')}
             data-testid="workspace-scope-select"
-            value={viewScope}
-            onChange={(e) => setViewScope(e.target.value as ViewScope)}
-            className="h-6 w-auto min-w-[116px] max-w-[164px] border-0 bg-transparent px-2 text-[12px] font-medium focus:outline-none"
-            style={{ color: 'var(--ink-primary)' }}
+            data-scope-control="segmented-pill"
+            className="grid grid-cols-2 items-center gap-0.5 rounded-full p-0.5"
           >
-            <option value="net_worth">{t('scope.netWorth')}</option>
-            <option value="investment">{t('scope.investment')}</option>
-          </select>
+            {(['investment', 'net_worth'] as const).map((scope) => {
+              const active = viewScope === scope
+              const label =
+                scope === 'investment'
+                  ? t('v1:r7.shell.scopeInvestment', { defaultValue: t('scope.investment') })
+                  : t('v1:r7.shell.scopeNetWorth', { defaultValue: t('scope.netWorth') })
+              return (
+                <button
+                  key={scope}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  data-testid={`workspace-scope-${scope}`}
+                  data-active={active ? 'true' : 'false'}
+                  onClick={() => setViewScope(scope)}
+                  className="h-6 rounded-full px-2.5 text-center text-[11.5px] font-medium whitespace-nowrap transition-colors"
+                  style={{
+                    backgroundColor: active ? 'var(--bg-surface)' : 'transparent',
+                    color: active ? 'var(--ink-primary)' : 'var(--ink-muted)',
+                    boxShadow: active ? '0 1px 2px rgba(0, 0, 0, 0.14)' : 'none'
+                  }}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
 
           {visibleGroups.length > 0 ? (
             <>

@@ -422,7 +422,24 @@ import type {
   ScanUnmatchedTransfersInput,
   ScanUnmatchedTransfersResult,
   SqliteMaintenanceResult,
-  TimeMachineHoldingsResult
+  TimeMachineHoldingsResult,
+  AgentAnalyzeDisclosureInput,
+  AgentAnalyzeDisclosureResult,
+  AgentCoachRebalancePlanInput,
+  AgentCoachRebalancePlanResult,
+  AgentDiagnoseDataHealthInput,
+  AgentDiagnoseDataHealthResult,
+  AgentFeatureEnhancementConfig,
+  AgentGenerateCustomStrategyDslInput,
+  AgentGenerateCustomStrategyDslResult,
+  AgentGenerateTop50EarningsBriefInput,
+  AgentGenerateTop50EarningsBriefResult,
+  AgentParseBookkeepingFallbackInput,
+  AgentParseBookkeepingFallbackResult,
+  AgentSummarizeFlashNews48hInput,
+  AgentSummarizeFlashNews48hResult,
+  PriceUnit,
+  UpdateAgentFeatureConfigInput
 } from './domain'
 
 // ---------------------------------------------------------------------------
@@ -876,6 +893,26 @@ export const IPC_CHANNELS = {
   DIAGNOSTICS_DISMISS_HEALTH_ISSUE: 'diagnostics:dismissHealthIssue',
   DIAGNOSTICS_RESTORE_HEALTH_ISSUE: 'diagnostics:restoreHealthIssue',
   PORTFOLIO_GET_HOLDINGS_AS_OF_DATE: 'portfolio:getHoldingsAsOfDate',
+
+  // Round 7: Safe Maintenance Repo Operations (6 channels)
+  PORTFOLIO_EDIT_HOLDING: 'portfolio:editHolding',
+  PORTFOLIO_DELETE_HOLDING: 'portfolio:deleteHolding',
+  PORTFOLIO_CLEAR_ALL_HISTORY: 'portfolio:clearAllHistory',
+  PORTFOLIO_DELETE_ACCOUNT_HARD: 'portfolio:deleteAccountHard',
+  QUOTES_SET_MANUAL_PRICE: 'quotes:setManualPrice',
+  OBLIGATIONS_RECORD_CARD_ACTIVITY: 'obligations:recordCardActivity',
+
+  // Round 7: EXE Agent Onboarding + 9 Granular Per-Feature Toggles & Opt-In Handlers (10 channels)
+  AGENT_GET_FEATURE_CONFIG: 'agent:getFeatureConfig',
+  AGENT_SET_FEATURE_CONFIG: 'agent:setFeatureConfig',
+  AGENT_MARK_ONBOARDING_PROMPTED: 'agent:markOnboardingPrompted',
+  AGENT_SUMMARIZE_FLASH_NEWS_48H: 'agent:summarizeFlashNews48h',
+  AGENT_ANALYZE_DISCLOSURE: 'agent:analyzeDisclosureWithAgent',
+  AGENT_GENERATE_TOP50_EARNINGS_BRIEF: 'agent:generateTop50EarningsBrief',
+  AGENT_PARSE_COMPLEX_BOOKKEEPING: 'agent:parseComplexBookkeepingFallback',
+  AGENT_COACH_REBALANCE_PLAN: 'agent:coachRebalancePlan',
+  AGENT_GENERATE_CUSTOM_STRATEGY_DSL: 'agent:generateCustomStrategyDsl',
+  AGENT_DIAGNOSE_DATA_HEALTH: 'agent:diagnoseDataHealth',
 
   // Window & OS Shell
   WINDOW_MINIMIZE: 'window:minimize',
@@ -2988,6 +3025,191 @@ export interface IpcContractMap {
     request: RedactedWebhookBriefInput
     response: RedactedWebhookSendResult
   }
+
+  // Round 7 Maintenance Operations
+  [IPC_CHANNELS.PORTFOLIO_EDIT_HOLDING]: {
+    request: EditHoldingPositionIpcInput
+    response: EditHoldingPositionIpcResult
+  }
+  [IPC_CHANNELS.PORTFOLIO_DELETE_HOLDING]: {
+    request: DeleteHoldingPositionIpcInput
+    response: DeleteHoldingPositionIpcResult
+  }
+  [IPC_CHANNELS.PORTFOLIO_CLEAR_ALL_HISTORY]: {
+    request: ClearAllLedgerHistoryIpcInput
+    response: ClearAllLedgerHistoryIpcResult
+  }
+  [IPC_CHANNELS.PORTFOLIO_DELETE_ACCOUNT_HARD]: {
+    request: DeleteAccountCascadeIpcInput
+    response: DeleteAccountCascadeIpcResult
+  }
+  [IPC_CHANNELS.QUOTES_SET_MANUAL_PRICE]: {
+    request: SaveManualQuoteOverrideIpcInput
+    response: SaveManualQuoteOverrideIpcResult
+  }
+  [IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY]: {
+    request: RecordCreditCardActivityIpcInput
+    response: RecordCreditCardActivityIpcResult
+  }
+
+  // Round 7 Opt-In Agent Feature Config & Handlers
+  [IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG]: {
+    request: void
+    response: AgentFeatureEnhancementConfig
+  }
+  [IPC_CHANNELS.AGENT_SET_FEATURE_CONFIG]: {
+    request: UpdateAgentFeatureConfigInput
+    response: AgentFeatureEnhancementConfig
+  }
+  [IPC_CHANNELS.AGENT_MARK_ONBOARDING_PROMPTED]: {
+    request: void
+    response: AgentFeatureEnhancementConfig
+  }
+  [IPC_CHANNELS.AGENT_SUMMARIZE_FLASH_NEWS_48H]: {
+    request: AgentSummarizeFlashNews48hInput
+    response: AgentSummarizeFlashNews48hResult
+  }
+  [IPC_CHANNELS.AGENT_ANALYZE_DISCLOSURE]: {
+    request: AgentAnalyzeDisclosureInput
+    response: AgentAnalyzeDisclosureResult
+  }
+  [IPC_CHANNELS.AGENT_GENERATE_TOP50_EARNINGS_BRIEF]: {
+    request: AgentGenerateTop50EarningsBriefInput
+    response: AgentGenerateTop50EarningsBriefResult
+  }
+  [IPC_CHANNELS.AGENT_PARSE_COMPLEX_BOOKKEEPING]: {
+    request: AgentParseBookkeepingFallbackInput
+    response: AgentParseBookkeepingFallbackResult
+  }
+  [IPC_CHANNELS.AGENT_COACH_REBALANCE_PLAN]: {
+    request: AgentCoachRebalancePlanInput
+    response: AgentCoachRebalancePlanResult
+  }
+  [IPC_CHANNELS.AGENT_GENERATE_CUSTOM_STRATEGY_DSL]: {
+    request: AgentGenerateCustomStrategyDslInput
+    response: AgentGenerateCustomStrategyDslResult
+  }
+  [IPC_CHANNELS.AGENT_DIAGNOSE_DATA_HEALTH]: {
+    request: AgentDiagnoseDataHealthInput
+    response: AgentDiagnoseDataHealthResult
+  }
+}
+
+export interface EditHoldingPositionIpcInput {
+  assetId: string
+  accountId?: string
+  targetSharesScaled?: number
+  avgCostScaled?: number
+  name?: string
+  moveAccountId?: string
+  note?: string
+  asOfDate?: string
+}
+
+export interface EditHoldingPositionIpcResult {
+  assetId: string
+  accountId: string
+  name: string
+  previousSharesScaled: number
+  targetSharesScaled: number
+  costBasisOverrideMinor: number | null
+  calibrationEventId: string | null
+  updatedAt: string
+}
+
+export interface DeleteHoldingPositionIpcInput {
+  assetId: string
+  mode: 'close_out' | 'purge_all'
+  closePriceScaled?: number
+  date?: string
+  note?: string
+}
+
+export interface DeleteHoldingPositionIpcResult {
+  assetId: string
+  mode: 'close_out' | 'purge_all'
+  closedEventId: string | null
+  deletedPositionEntries: number
+  deletedLedgerEvents: number
+  backupPath: string | null
+  completedAt: string
+}
+
+export interface ClearAllLedgerHistoryIpcInput {
+  keepAccounts: boolean
+  reason?: string
+}
+
+export interface ClearAllLedgerHistoryIpcResult {
+  keepAccounts: boolean
+  backupPath: string | null
+  deletedLedgerEvents: number
+  deletedPositionEntries: number
+  deletedCashEntries: number
+  deletedSnapshots: number
+  deletedAssets: number
+  deletedAccounts: number
+  clearedAt: string
+}
+
+export interface DeleteAccountCascadeIpcInput {
+  accountId: string
+  mode: 'archive' | 'hard_delete'
+}
+
+export interface DeleteAccountCascadeIpcResult {
+  accountId: string
+  mode: 'archive' | 'hard_delete'
+  backupPath: string | null
+  deletedAssets: number
+  deletedLedgerEvents: number
+  completedAt: string
+}
+
+export interface SaveManualQuoteOverrideIpcInput {
+  symbol: string
+  market?: Market
+  priceScaled: number
+  currency: CurrencyCode
+  asOfDate?: string
+  priceUnit?: PriceUnit
+}
+
+export interface SaveManualQuoteOverrideIpcResult {
+  symbol: string
+  market: Market
+  priceScaled: number
+  currency: CurrencyCode
+  asOfDate: string
+  updatedAssetIds: string[]
+  instrumentId: string
+  updatedAt: string
+}
+
+export interface RecordCreditCardActivityIpcInput {
+  accountId: string
+  kind: 'charge' | 'repayment'
+  amountMinor: number
+  currency: CurrencyCode
+  fromCashAccountId?: string
+  date: string
+  note?: string
+  statementId?: string
+}
+
+export interface RecordCreditCardActivityIpcResult {
+  ledgerEventId: string
+  cardId: string
+  statementId: string
+  kind: 'charge' | 'repayment'
+  amountMinor: number
+  currency: CurrencyCode
+  newChargesMinor: number
+  statementTotalMinor: number
+  paidAmountMinor: number
+  remainingDueMinor: number
+  statementStatus: 'open' | 'billed' | 'partial' | 'paid' | 'overdue'
+  recordedAt: string
 }
 
 export type IpcChannelMap = IpcContractMap
@@ -3701,6 +3923,54 @@ export interface FolioApi {
   getHoldingsAsOfDate: (
     input: GetHoldingsAsOfDateInput
   ) => Promise<IpcResult<TimeMachineHoldingsResult>>
+
+  // Round 7: Safe Maintenance Repo Operations
+  editHoldingPosition: (
+    input: EditHoldingPositionIpcInput
+  ) => Promise<IpcResult<EditHoldingPositionIpcResult>>
+  deleteHoldingPosition: (
+    input: DeleteHoldingPositionIpcInput
+  ) => Promise<IpcResult<DeleteHoldingPositionIpcResult>>
+  clearAllLedgerHistory: (
+    input: ClearAllLedgerHistoryIpcInput
+  ) => Promise<IpcResult<ClearAllLedgerHistoryIpcResult>>
+  deleteAccountHard: (
+    input: DeleteAccountCascadeIpcInput
+  ) => Promise<IpcResult<DeleteAccountCascadeIpcResult>>
+  setManualPriceBySymbol: (
+    input: SaveManualQuoteOverrideIpcInput
+  ) => Promise<IpcResult<SaveManualQuoteOverrideIpcResult>>
+  recordCreditCardActivity: (
+    input: RecordCreditCardActivityIpcInput
+  ) => Promise<IpcResult<RecordCreditCardActivityIpcResult>>
+
+  // Round 7: EXE Agent Onboarding + 9 Granular Per-Feature Toggles & Opt-In Handlers
+  getAgentFeatureConfig: () => Promise<IpcResult<AgentFeatureEnhancementConfig>>
+  setAgentFeatureConfig: (
+    input: UpdateAgentFeatureConfigInput
+  ) => Promise<IpcResult<AgentFeatureEnhancementConfig>>
+  markAgentOnboardingPrompted: () => Promise<IpcResult<AgentFeatureEnhancementConfig>>
+  summarizeFlashNews48h: (
+    input: AgentSummarizeFlashNews48hInput
+  ) => Promise<IpcResult<AgentSummarizeFlashNews48hResult>>
+  analyzeDisclosureWithAgent: (
+    input: AgentAnalyzeDisclosureInput
+  ) => Promise<IpcResult<AgentAnalyzeDisclosureResult>>
+  generateTop50EarningsBrief: (
+    input: AgentGenerateTop50EarningsBriefInput
+  ) => Promise<IpcResult<AgentGenerateTop50EarningsBriefResult>>
+  parseComplexBookkeepingFallback: (
+    input: AgentParseBookkeepingFallbackInput
+  ) => Promise<IpcResult<AgentParseBookkeepingFallbackResult>>
+  coachRebalancePlan: (
+    input: AgentCoachRebalancePlanInput
+  ) => Promise<IpcResult<AgentCoachRebalancePlanResult>>
+  generateCustomStrategyDsl: (
+    input: AgentGenerateCustomStrategyDslInput
+  ) => Promise<IpcResult<AgentGenerateCustomStrategyDslResult>>
+  diagnoseDataHealth: (
+    input: AgentDiagnoseDataHealthInput
+  ) => Promise<IpcResult<AgentDiagnoseDataHealthResult>>
 
   // Window & OS Shell
   minimizeWindow: () => Promise<IpcResult<void>>

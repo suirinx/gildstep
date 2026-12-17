@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
+import { AlertTriangle, Trash2 } from 'lucide-react'
 import {
   ACCOUNT_TYPES,
   CURRENCIES,
@@ -43,9 +44,16 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
   const [defaultTrackingMode, setDefaultTrackingMode] =
     useState<AccountTrackingMode>('transactions_full')
   const [savingAcc, setSavingAcc] = useState(false)
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
+  const [deleteMode, setDeleteMode] = useState<'archive' | 'hard_delete'>('archive')
+  const [deleteStep, setDeleteStep] = useState<1 | 2>(1)
+  const [deletingAccount, setDeletingAccount] = useState(false)
 
   useEffect(() => {
     if (!open) return
+    setConfirmDeleteOpen(false)
+    setDeleteStep(1)
+    setDeleteMode('archive')
     if (editingAccount) {
       setAccName(editingAccount.name)
       setAccInstitution(editingAccount.institution)
@@ -148,7 +156,43 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
     }
   }
 
+  const handleConfirmAccountDeleteOrArchive = async () => {
+    if (!editingAccount || deletingAccount) return
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    setDeletingAccount(true)
+    try {
+      if (api && typeof api.deleteAccountHard === 'function') {
+        const res = await api.deleteAccountHard({
+          accountId: editingAccount.id,
+          mode: deleteMode
+        })
+        if (res && res.ok) {
+          pushToast({
+            tone: 'ok',
+            title:
+              deleteMode === 'hard_delete'
+                ? t('v1:r7.confirm.accountHardDeleted')
+                : t('account.archived', { defaultValue: 'Account archived' })
+          })
+          setConfirmDeleteOpen(false)
+          setDeleteStep(1)
+          onClose()
+          await loadWorkbenchData()
+          onCreated?.()
+        } else if (res && !res.ok && res.error !== 'LOCKED') {
+          pushToast({ tone: 'danger', title: t('account.failed'), description: res.message })
+        }
+      } else if (deleteMode === 'archive') {
+        await handleToggleArchive()
+        setConfirmDeleteOpen(false)
+      }
+    } finally {
+      setDeletingAccount(false)
+    }
+  }
+
   return (
+    <>
     <Dialog
       open={open}
       onClose={onClose}
@@ -158,17 +202,35 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
       footer={
         <>
           {editingAccount ? (
-            <button
-              type="button"
-              data-testid="account-toggle-archive-btn"
-              disabled={savingAcc}
-              onClick={() => void handleToggleArchive()}
-              className="fv-btn mr-auto"
-            >
-              {editingAccount.archived
-                ? t('account.restoreBtn', { defaultValue: 'Restore Account' })
-                : t('account.archiveBtn', { defaultValue: 'Archive Account' })}
-            </button>
+            <div className="mr-auto flex items-center gap-1.5">
+              {editingAccount.archived ? (
+                <button
+                  type="button"
+                  data-testid="account-toggle-archive-btn"
+                  disabled={savingAcc}
+                  onClick={() => void handleToggleArchive()}
+                  className="fv-btn"
+                >
+                  {t('account.restoreBtn', { defaultValue: 'Restore Account' })}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="account-toggle-archive-btn"
+                  disabled={savingAcc}
+                  onClick={() => {
+                    setDeleteMode('archive')
+                    setDeleteStep(1)
+                    setConfirmDeleteOpen(true)
+                  }}
+                  className="fv-btn"
+                  style={{ color: 'var(--status-danger)' }}
+                >
+                  <Trash2 size={12.5} strokeWidth={1.85} />
+                  <span>{t('v1:r7.confirm.accountArchiveOrDeleteBtn')}</span>
+                </button>
+              )}
+            </div>
           ) : null}
           <button type="button" onClick={onClose} className="fv-btn">
             {t('cancel')}
@@ -324,5 +386,158 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
         </div>
       </form>
     </Dialog>
+
+    <Dialog
+      open={confirmDeleteOpen && Boolean(editingAccount)}
+      onClose={() => {
+        setConfirmDeleteOpen(false)
+        setDeleteStep(1)
+      }}
+      title={t('v1:r7.confirm.accountDeleteTitle', {
+        name: editingAccount ? (privacyBlur ? '••••••' : ledgerText(editingAccount.name)) : ''
+      })}
+      description={t('v1:r7.confirm.accountDeleteDesc')}
+      widthClass="max-w-[460px]"
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              if (deleteStep === 2) setDeleteStep(1)
+              else setConfirmDeleteOpen(false)
+            }}
+            className="fv-btn"
+          >
+            {deleteStep === 2 ? t('v1:r7.confirm.backBtn') : t('cancel')}
+          </button>
+          {deleteStep === 1 ? (
+            <button
+              type="button"
+              data-testid="account-delete-next-step-btn"
+              onClick={() => setDeleteStep(2)}
+              className="fv-btn fv-btn-primary"
+              style={
+                deleteMode === 'hard_delete'
+                  ? {
+                      backgroundColor: 'var(--status-danger)',
+                      borderColor: 'var(--status-danger)',
+                      color: '#ffffff'
+                    }
+                  : undefined
+              }
+            >
+              {t('v1:r7.confirm.continueStep2')}
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="account-delete-confirm-btn"
+              disabled={deletingAccount}
+              onClick={() => void handleConfirmAccountDeleteOrArchive()}
+              className="fv-btn fv-btn-primary"
+              style={
+                deleteMode === 'hard_delete'
+                  ? {
+                      backgroundColor: 'var(--status-danger)',
+                      borderColor: 'var(--status-danger)',
+                      color: '#ffffff'
+                    }
+                  : undefined
+              }
+            >
+              {deletingAccount
+                ? t('creating')
+                : deleteMode === 'hard_delete'
+                  ? t('v1:r7.confirm.accountConfirmHardDeleteBtn')
+                  : t('v1:r7.confirm.accountConfirmArchiveBtn')}
+            </button>
+          )}
+        </>
+      }
+    >
+      <div data-testid="account-delete-confirm-dialog" className="flex flex-col gap-2.5 text-[12px]">
+        {deleteStep === 1 ? (
+          <>
+            <label
+              className="flex cursor-pointer items-start gap-2 rounded-[8px] border p-2.5"
+              style={{
+                backgroundColor:
+                  deleteMode === 'archive' ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                borderColor:
+                  deleteMode === 'archive' ? 'var(--accent-border)' : 'var(--border-hairline)'
+              }}
+            >
+              <input
+                type="radio"
+                name="account-delete-mode"
+                data-testid="account-delete-mode-archive"
+                checked={deleteMode === 'archive'}
+                onChange={() => setDeleteMode('archive')}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                  {t('v1:r7.confirm.accountModeArchiveTitle')}
+                </div>
+                <div className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                  {t('v1:r7.confirm.accountModeArchiveDesc')}
+                </div>
+              </div>
+            </label>
+            <label
+              className="flex cursor-pointer items-start gap-2 rounded-[8px] border p-2.5"
+              style={{
+                backgroundColor:
+                  deleteMode === 'hard_delete' ? 'var(--status-danger-soft)' : 'var(--bg-subtle)',
+                borderColor:
+                  deleteMode === 'hard_delete'
+                    ? 'var(--status-danger-border)'
+                    : 'var(--border-hairline)'
+              }}
+            >
+              <input
+                type="radio"
+                name="account-delete-mode"
+                data-testid="account-delete-mode-hard_delete"
+                checked={deleteMode === 'hard_delete'}
+                onChange={() => setDeleteMode('hard_delete')}
+                className="mt-0.5"
+              />
+              <div>
+                <div className="font-semibold" style={{ color: 'var(--status-danger)' }}>
+                  {t('v1:r7.confirm.accountModeHardDeleteTitle')}
+                </div>
+                <div className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                  {t('v1:r7.confirm.accountModeHardDeleteDesc')}
+                </div>
+              </div>
+            </label>
+          </>
+        ) : (
+          <div
+            data-testid="account-delete-step2"
+            className="flex items-start gap-2 rounded-[8px] border p-3"
+            style={{
+              backgroundColor:
+                deleteMode === 'hard_delete'
+                  ? 'var(--status-danger-soft)'
+                  : 'var(--status-warn-soft)',
+              borderColor:
+                deleteMode === 'hard_delete'
+                  ? 'var(--status-danger-border)'
+                  : 'var(--status-warn-border)'
+            }}
+          >
+            <AlertTriangle size={14} className="mt-0.5 shrink-0" />
+            <span>
+              {deleteMode === 'hard_delete'
+                ? t('v1:r7.confirm.accountStep2HardDeleteWarn')
+                : t('v1:r7.confirm.accountStep2ArchiveWarn')}
+            </span>
+          </div>
+        )}
+      </div>
+    </Dialog>
+    </>
   )
 }

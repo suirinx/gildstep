@@ -6,6 +6,14 @@
 
 import type {
   AccountRecord,
+  AgentAnalyzeDisclosureResult,
+  AgentCoachRebalancePlanResult,
+  AgentDiagnoseDataHealthResult,
+  AgentFeatureEnhancementConfig,
+  AgentGenerateCustomStrategyDslResult,
+  AgentGenerateTop50EarningsBriefResult,
+  AgentParseBookkeepingFallbackResult,
+  AgentSummarizeFlashNews48hResult,
   AssetClass,
   AssetRecord,
   CurrencyCode,
@@ -23,11 +31,19 @@ import type {
 } from '../../shared/types/domain'
 import { IPC_CHANNELS } from '../../shared/types/ipc'
 import {
+  agentAnalyzeDisclosureSchema,
+  agentCoachRebalancePlanSchema,
+  agentDiagnoseDataHealthSchema,
+  agentGenerateCustomStrategyDslSchema,
+  agentGenerateTop50EarningsBriefSchema,
+  agentParseComplexBookkeepingSchema,
+  agentSummarizeFlashNews48hSchema,
   executeNlDraftActionsSchema,
   getSymbolThesisDriftSchema,
   listLocalOllamaModelsSchema,
   parseNlActionsSchema,
   sendRedactedBriefWebhookSchema,
+  setAgentFeatureConfigSchema,
   updateRedactedWebhookConfigSchema
 } from '../../shared/schemas/ipc'
 import { parseNaturalLanguageActions } from '../../shared/engine/nlActionParser'
@@ -38,8 +54,13 @@ import { createVerifiedBackup } from '../db/backup'
 import { getProfileAutoBackupDir, type FolioStoragePaths, type SqliteEngine } from '../db/engine'
 import type { DomainRepositories } from '../db/repositories'
 import { GuardIpcError, type GuardedIpcContext } from '../security/guard'
+import {
+  AgentFeatureDisabledError,
+  AgentFeatureEnhancementService
+} from '../services/agent/agentFeatureEnhancementService'
 import type { LocalAgentService } from '../services/agent/localAgentService'
 import type { RedactedWebhookService } from '../services/agent/redactedWebhookService'
+import type { RealtimeTranslationService } from '../services/intel/realtimeTranslationService'
 
 export interface AgentEvolutionIpcRegisterFn {
   <T>(
@@ -68,6 +89,7 @@ export interface RegisterAgentAndMcpIpcDeps {
   assertNotFutureActualDate: (isoDate: string, label: string) => void
   localAgentService: LocalAgentService
   redactedWebhookService: RedactedWebhookService
+  realtimeTranslationService?: RealtimeTranslationService | null
   nowProvider?: () => Date
   onSafeLog?: (event: string, code?: string) => void
 }
@@ -598,6 +620,127 @@ export function registerAgentAndMcpIpcHandlers(deps: RegisterAgentAndMcpIpcDeps)
       )
       onSafeLog?.('redacted_webhook_sent', res.sent ? 'ok' : (res.errorCode ?? 'failed'))
       return res
+    }
+  )
+
+  // -------------------------------------------------------------------------
+  // 5. Round 7: EXE Agent 1-Time Onboarding + 9 Granular Per-Feature Toggles
+  //    + Opt-In Agent Handlers + RealtimeTranslation `setAiTranslate` Wiring
+  // -------------------------------------------------------------------------
+
+  const getFeatureService = (): AgentFeatureEnhancementService => {
+    const engine = requireHealthyEngine()
+    return new AgentFeatureEnhancementService({
+      engine,
+      translationService: deps.realtimeTranslationService ?? null,
+      nowProvider,
+      ollamaConfigProvider: {
+        getOllamaSettings: () => {
+          const cfg = localAgentService.getConfig()
+          return {
+            baseUrl: cfg.ollamaBaseUrl,
+            model: cfg.ollamaModel ?? cfg.defaultModelOverride ?? null,
+            timeoutSeconds: cfg.timeoutSeconds
+          }
+        }
+      }
+    })
+  }
+
+  const runGatedFeature = async <T>(fn: (svc: AgentFeatureEnhancementService) => Promise<T>): Promise<T> => {
+    try {
+      return await fn(getFeatureService())
+    } catch (err) {
+      if (err instanceof AgentFeatureDisabledError) {
+        throw new GuardIpcError('VALIDATION_ERROR', `AGENT_FEATURE_DISABLED:${err.featureKey}`)
+      }
+      throw err
+    }
+  }
+
+  register(
+    IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG,
+    {},
+    (): AgentFeatureEnhancementConfig => getFeatureService().getFeatureConfig()
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_SET_FEATURE_CONFIG,
+    { mutatesDb: true },
+    (payload): AgentFeatureEnhancementConfig => {
+      const parsed = setAgentFeatureConfigSchema.parse(payload)
+      const updated = getFeatureService().setFeatureConfig(parsed)
+      onSafeLog?.('agent_feature_config_updated', updated.enhancementsEnabled ? 'enabled' : 'disabled')
+      return updated
+    }
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_MARK_ONBOARDING_PROMPTED,
+    { mutatesDb: true },
+    (): AgentFeatureEnhancementConfig => getFeatureService().markOnboardingPrompted()
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_SUMMARIZE_FLASH_NEWS_48H,
+    {},
+    async (payload): Promise<AgentSummarizeFlashNews48hResult> => {
+      const parsed = agentSummarizeFlashNews48hSchema.parse(payload)
+      return runGatedFeature((svc) => svc.summarizeFlashNews48h(parsed))
+    }
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_ANALYZE_DISCLOSURE,
+    {},
+    async (payload): Promise<AgentAnalyzeDisclosureResult> => {
+      const parsed = agentAnalyzeDisclosureSchema.parse(payload)
+      return runGatedFeature((svc) => svc.analyzeDisclosureWithAgent(parsed))
+    }
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_GENERATE_TOP50_EARNINGS_BRIEF,
+    {},
+    async (payload): Promise<AgentGenerateTop50EarningsBriefResult> => {
+      const parsed = agentGenerateTop50EarningsBriefSchema.parse(payload)
+      return runGatedFeature((svc) => svc.generateTop50EarningsBrief(parsed))
+    }
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_PARSE_COMPLEX_BOOKKEEPING,
+    {},
+    async (payload): Promise<AgentParseBookkeepingFallbackResult> => {
+      const parsed = agentParseComplexBookkeepingSchema.parse(payload)
+      return runGatedFeature((svc) => svc.parseComplexBookkeepingFallback(parsed))
+    }
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_COACH_REBALANCE_PLAN,
+    {},
+    async (payload): Promise<AgentCoachRebalancePlanResult> => {
+      const parsed = agentCoachRebalancePlanSchema.parse(payload)
+      return runGatedFeature((svc) => svc.coachRebalancePlan(parsed))
+    }
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_GENERATE_CUSTOM_STRATEGY_DSL,
+    {},
+    async (payload): Promise<AgentGenerateCustomStrategyDslResult> => {
+      const parsed = agentGenerateCustomStrategyDslSchema.parse(payload)
+      return runGatedFeature((svc) => svc.generateCustomStrategyDsl(parsed))
+    }
+  )
+
+  register(
+    IPC_CHANNELS.AGENT_DIAGNOSE_DATA_HEALTH,
+    {},
+    async (payload): Promise<AgentDiagnoseDataHealthResult> => {
+      const parsed = agentDiagnoseDataHealthSchema.parse(payload)
+      return runGatedFeature((svc) => svc.diagnoseDataHealth(parsed))
     }
   )
 }

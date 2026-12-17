@@ -12,7 +12,6 @@ import {
 } from 'lucide-react'
 import { resolveFxRateMicros } from '@shared/engine/accounting'
 import { FX_SCALE } from '@shared/engine/money'
-import type { ViewScope } from '@shared/types/domain'
 import { formatMoney } from '../i18n'
 import { useAppStore } from '../stores/useAppStore'
 import type { ViewSlotProps } from '../App'
@@ -52,6 +51,84 @@ export interface PlainAttributionWaterfall {
 
 export type ReturnsSubTabId = 'waterfall' | 'calendar' | 'annual' | 'heatmap' | 'market_calendar'
 
+const MARKET_SESSION_TIMEZONES: Readonly<Record<MarketSessionStatusItem['region'], string>> = {
+  CN: 'Asia/Shanghai',
+  HK: 'Asia/Hong_Kong',
+  US: 'America/New_York',
+  JP: 'Asia/Tokyo',
+  KR: 'Asia/Seoul'
+}
+
+export function computeLiveMarketSessionPhase(
+  region: MarketSessionStatusItem['region'],
+  now: Date = new Date()
+): MarketSessionStatusItem {
+  const timezone = MARKET_SESSION_TIMEZONES[region]
+  const localTimeLabel = now.toLocaleTimeString('en-GB', {
+    timeZone: timezone,
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  })
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: timezone,
+    weekday: 'short',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  }).formatToParts(now)
+  const weekday = parts.find((p) => p.type === 'weekday')?.value ?? 'Mon'
+  const hourRaw = Number(parts.find((p) => p.type === 'hour')?.value ?? '0')
+  const hour = hourRaw === 24 ? 0 : hourRaw
+  const minute = Number(parts.find((p) => p.type === 'minute')?.value ?? '0')
+  const mins = hour * 60 + minute
+
+  if (weekday === 'Sat' || weekday === 'Sun') {
+    return {
+      region,
+      phase: 'weekend',
+      localTimeLabel,
+      timezone,
+      isTradingOpen: false,
+      holidayNoteKey: null
+    }
+  }
+
+  let phase: MarketSessionStatusItem['phase'] = 'closed'
+  if (region === 'CN') {
+    if (mins >= 9 * 60 + 15 && mins < 9 * 60 + 30) phase = 'pre_market'
+    else if ((mins >= 9 * 60 + 30 && mins < 11 * 60 + 30) || (mins >= 13 * 60 && mins < 15 * 60))
+      phase = 'open'
+    else if (mins >= 11 * 60 + 30 && mins < 13 * 60) phase = 'lunch_break'
+  } else if (region === 'HK') {
+    if (mins >= 9 * 60 && mins < 9 * 60 + 30) phase = 'pre_market'
+    else if ((mins >= 9 * 60 + 30 && mins < 12 * 60) || (mins >= 13 * 60 && mins < 16 * 60))
+      phase = 'open'
+    else if (mins >= 12 * 60 && mins < 13 * 60) phase = 'lunch_break'
+  } else if (region === 'US') {
+    if (mins >= 4 * 60 && mins < 9 * 60 + 30) phase = 'pre_market'
+    else if (mins >= 9 * 60 + 30 && mins < 16 * 60) phase = 'open'
+    else if (mins >= 16 * 60 && mins < 20 * 60) phase = 'after_hours'
+  } else if (region === 'JP') {
+    if ((mins >= 9 * 60 && mins < 11 * 60 + 30) || (mins >= 12 * 60 + 30 && mins < 15 * 60 + 30))
+      phase = 'open'
+    else if (mins >= 11 * 60 + 30 && mins < 12 * 60 + 30) phase = 'lunch_break'
+  } else if (region === 'KR') {
+    if (mins >= 8 * 60 + 30 && mins < 9 * 60) phase = 'pre_market'
+    else if (mins >= 9 * 60 && mins < 15 * 60 + 30) phase = 'open'
+    else if (mins >= 15 * 60 + 30 && mins < 16 * 60) phase = 'after_hours'
+  }
+
+  return {
+    region,
+    phase,
+    localTimeLabel,
+    timezone,
+    isTradingOpen: phase === 'open',
+    holidayNoteKey: null
+  }
+}
+
 export function ReturnsView({
   viewScope,
   groupScopeKey,
@@ -59,7 +136,6 @@ export function ReturnsView({
   initialTab = 'waterfall'
 }: ViewSlotProps & { initialTab?: ReturnsSubTabId }) {
   const { t } = useTranslation('v1')
-  const setViewScope = useAppStore((s) => s.setViewScope)
   const setActiveView = useAppStore((s) => s.setActiveView)
   const pendingViewTab = useAppStore((s) => s.pendingViewTab)
   const consumePendingViewTab = useAppStore((s) => s.consumePendingViewTab)
@@ -133,9 +209,15 @@ export function ReturnsView({
     }
   }, [activeTab, globalMarketTrends, loadGlobalMarketTrends])
 
+  const locale = useAppStore((s) => s.localeState.resolvedLocale)
+
   const loadPublicCalendar = useCallback(async () => {
-    const bridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
-    if (!bridge || typeof bridge.fetchPublicMarketCalendar !== 'function') {
+    const r5Bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    const legacyBridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
+    if (
+      (!r5Bridge || typeof r5Bridge.fetchCalendarWithRelevance !== 'function') &&
+      (!legacyBridge || typeof legacyBridge.fetchPublicMarketCalendar !== 'function')
+    ) {
       setCalendarEvents([])
       setCalendarQuality('UNAVAILABLE')
       setCalendarReason('BRIDGE_UNAVAILABLE')
@@ -144,15 +226,65 @@ export function ReturnsView({
     }
     setCalendarLoading(true)
     try {
-      const res = await bridge.fetchPublicMarketCalendar({ daysAhead: 14 })
-      if (res && res.ok) {
-        setCalendarEvents(res.data.events)
-        setCalendarQuality(res.data.dataQuality)
-        setCalendarReason(res.data.unavailableReason)
-      } else {
-        setCalendarEvents([])
-        setCalendarQuality('UNAVAILABLE')
-        setCalendarReason(res && !res.ok ? res.message : 'FETCH_FAILED')
+      const fundCodes = positions
+        .filter((p) => p.asset.market === 'CN_OTC_FUND' || p.asset.assetClass === 'mutual_fund')
+        .map((p) => p.asset.symbol.trim().toUpperCase())
+      if (r5Bridge && typeof r5Bridge.fetchCalendarWithRelevance === 'function') {
+        const res = await r5Bridge.fetchCalendarWithRelevance({
+          watchlistFundCodes: fundCodes
+        })
+        if (res && res.ok) {
+          const isZh = locale !== 'en'
+          setCalendarEvents(
+            res.data.events.map((ev) => ({
+              id: ev.id,
+              title: isZh ? ev.titleZh : ev.titleEn,
+              date: ev.dateIso,
+              startTimeUtc: ev.startUtcIso ?? undefined,
+              endTimeUtc: ev.endUtcIso ?? undefined,
+              session: ev.session ?? null,
+              beijingTimeDisplay: ev.beijingTimeDisplay,
+              isIcsEligible: ev.isIcsEligible,
+              marketCapUsd: ev.marketCapUsd ?? null,
+              importance: ev.importance,
+              isHeldRelated: ev.isHeldRelated,
+              matchedHeldFundNames: ev.matchedHeldFundNames,
+              kind:
+                ev.kind === 'EARNINGS'
+                  ? 'earnings'
+                  : ev.kind === 'DIVIDEND'
+                    ? 'dividend'
+                    : ev.kind === 'HOLIDAY'
+                      ? 'holiday'
+                      : 'macro',
+              market: ev.market ?? undefined,
+              symbol: ev.symbol ?? undefined,
+              description: (isZh ? ev.descriptionZh : ev.descriptionEn) ?? undefined,
+              source: ev.credibility.source,
+              verified: ev.verificationState === 'confirmed' && ev.isIcsEligible,
+              dataQuality: ev.credibility.dataQuality
+            }))
+          )
+          setCalendarQuality(res.data.credibility.dataQuality)
+          setCalendarReason(
+            res.data.credibility.dataQuality === 'UNAVAILABLE'
+              ? res.data.credibility.unavailableReasonCode ?? null
+              : null
+          )
+          return
+        }
+      }
+      if (legacyBridge && typeof legacyBridge.fetchPublicMarketCalendar === 'function') {
+        const res = await legacyBridge.fetchPublicMarketCalendar({ daysAhead: 14 })
+        if (res && res.ok) {
+          setCalendarEvents(res.data.events)
+          setCalendarQuality(res.data.dataQuality)
+          setCalendarReason(res.data.unavailableReason)
+        } else {
+          setCalendarEvents([])
+          setCalendarQuality('UNAVAILABLE')
+          setCalendarReason(res && !res.ok ? res.message : 'FETCH_FAILED')
+        }
       }
     } catch {
       setCalendarEvents([])
@@ -162,7 +294,7 @@ export function ReturnsView({
       setCalendarLoading(false)
       setCalendarLoadedOnce(true)
     }
-  }, [])
+  }, [locale, positions])
 
   useEffect(() => {
     if (activeTab === 'market_calendar' && !calendarLoadedOnce && !calendarLoading) {
@@ -272,6 +404,27 @@ export function ReturnsView({
         typeof p.returnRatio === 'number' && Number.isFinite(p.returnRatio)
           ? Math.round(p.returnRatio * 10_000)
           : 0
+      let dailyChangeBps = 0
+      let lastCloseChangeBps = 0
+      if (Array.isArray(p.recentPriceSeries) && p.recentPriceSeries.length >= 2) {
+        const series = p.recentPriceSeries
+        const lastClose = series[series.length - 1]
+        const prevClose = series[series.length - 2]
+        if (Number.isFinite(lastClose) && Number.isFinite(prevClose) && prevClose > 0) {
+          lastCloseChangeBps = Math.round(((lastClose - prevClose) / prevClose) * 10_000)
+        }
+        const livePrice =
+          p.marketPriceScaled !== null && p.marketPriceScaled > 0
+            ? p.marketPriceScaled / 1_000_000
+            : lastClose
+        const refBase =
+          Math.abs(livePrice - lastClose) > 1e-6 && lastClose > 0 ? lastClose : prevClose
+        if (Number.isFinite(livePrice) && Number.isFinite(refBase) && refBase > 0) {
+          dailyChangeBps = Math.round(((livePrice - refBase) / refBase) * 10_000)
+        } else {
+          dailyChangeBps = lastCloseChangeBps
+        }
+      }
       return {
         symbol: p.asset.symbol,
         name: p.asset.name,
@@ -279,8 +432,8 @@ export function ReturnsView({
         marketValueMinor: val,
         currency: baseCurrency,
         weightBps,
-        dailyChangeBps: 0,
-        lastCloseChangeBps: 0,
+        dailyChangeBps,
+        lastCloseChangeBps,
         cumulativeReturnBps: cumBps
       }
     })
@@ -342,31 +495,8 @@ export function ReturnsView({
 
   const marketSessions = useMemo<MarketSessionStatusItem[]>(() => {
     const now = new Date()
-    const regions: Array<{ region: MarketSessionStatusItem['region']; tz: string }> = [
-      { region: 'CN', tz: 'Asia/Shanghai' },
-      { region: 'HK', tz: 'Asia/Hong_Kong' },
-      { region: 'US', tz: 'America/New_York' },
-      { region: 'JP', tz: 'Asia/Tokyo' },
-      { region: 'KR', tz: 'Asia/Seoul' }
-    ]
-    return regions.map(({ region, tz }) => {
-      const localTimeLabel = now.toLocaleTimeString('en-GB', {
-        timeZone: tz,
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false
-      })
-      const day = new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short' }).format(now)
-      const isWeekend = day === 'Sat' || day === 'Sun'
-      return {
-        region,
-        phase: isWeekend ? 'weekend' : 'closed',
-        localTimeLabel,
-        timezone: tz,
-        isTradingOpen: false,
-        holidayNoteKey: null
-      }
-    })
+    const regions: readonly MarketSessionStatusItem['region'][] = ['CN', 'HK', 'US', 'JP', 'KR']
+    return regions.map((region) => computeLiveMarketSessionPhase(region, now))
   }, [])
 
   const directHoldingSymbols = useMemo(
@@ -421,33 +551,6 @@ export function ReturnsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div
-            role="radiogroup"
-            aria-label={t('returns.scopeAria')}
-            data-testid="returns-scope-toggle"
-            className="fv-segmented"
-          >
-            {(['investment', 'net_worth'] as readonly ViewScope[]).map((scope) => {
-              const active = viewScope === scope
-              return (
-                <button
-                  key={scope}
-                  type="button"
-                  role="radio"
-                  aria-checked={active}
-                  data-testid={`returns-scope-${scope}`}
-                  data-active={active ? 'true' : 'false'}
-                  onClick={() => setViewScope(scope)}
-                  className="fv-segmented-btn !h-7 !px-3 !text-[12px]"
-                >
-                  {scope === 'investment'
-                    ? t('returns.scopeInvestment')
-                    : t('returns.scopeNetWorth')}
-                </button>
-              )
-            })}
-          </div>
-
           <button
             type="button"
             disabled={refreshing}

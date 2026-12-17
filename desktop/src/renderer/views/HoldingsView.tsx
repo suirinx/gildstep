@@ -22,6 +22,7 @@ import {
   Search,
   SlidersHorizontal,
   Split,
+  Trash2,
   Undo2,
   X
 } from 'lucide-react'
@@ -129,6 +130,20 @@ function todayIso(): string {
   const m = String(now.getMonth() + 1).padStart(2, '0')
   const d = String(now.getDate()).padStart(2, '0')
   return `${y}-${m}-${d}`
+}
+
+function offsetDaysIso(daysAgo: number): string {
+  const dt = new Date()
+  dt.setDate(dt.getDate() - daysAgo)
+  const y = dt.getFullYear()
+  const m = String(dt.getMonth() + 1).padStart(2, '0')
+  const d = String(dt.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+function startOfYearIso(): string {
+  const now = new Date()
+  return `${now.getFullYear()}-01-01`
 }
 
 /**
@@ -731,6 +746,146 @@ export function HoldingsView({
 
   // Corporate action Stock Split / Reverse Split modal state
   const [splitTarget, setSplitTarget] = useState<ComputedPosition | null>(null)
+
+  // Round 7: Edit Holding Position modal state
+  const [editHoldingTarget, setEditHoldingTarget] = useState<ComputedPosition | null>(null)
+  const [editSharesStr, setEditSharesStr] = useState('')
+  const [editAvgCostStr, setEditAvgCostStr] = useState('')
+  const [editNameStr, setEditNameStr] = useState('')
+  const [editMoveAccountId, setEditMoveAccountId] = useState('')
+  const [editNoteStr, setEditNoteStr] = useState('')
+  const [savingEditHolding, setSavingEditHolding] = useState(false)
+
+  // Round 7: 2-Step Delete Holding Position modal state
+  const [deleteHoldingTarget, setDeleteHoldingTarget] = useState<ComputedPosition | null>(null)
+  const [deleteHoldingMode, setDeleteHoldingMode] = useState<'close_out' | 'purge_all'>('close_out')
+  const [deleteClosePriceStr, setDeleteClosePriceStr] = useState('')
+  const [deleteCloseDate, setDeleteCloseDate] = useState(todayIso())
+  const [deleteHoldingStep, setDeleteHoldingStep] = useState<1 | 2>(1)
+  const [deletingHolding, setDeletingHolding] = useState(false)
+
+  const handleOpenEditHolding = (pos: ComputedPosition) => {
+    setOpenRowMenu(null)
+    setEditHoldingTarget(pos)
+    setEditSharesStr(fromScaledQty(pos.quantityScaled, false))
+    setEditAvgCostStr(
+      pos.avgCostUnitPriceScaled > 0 ? fromScaledPrice(pos.avgCostUnitPriceScaled, 4) : ''
+    )
+    setEditNameStr(pos.asset.name)
+    setEditMoveAccountId(pos.accountId)
+    setEditNoteStr('')
+  }
+
+  const handleSaveEditHolding = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!editHoldingTarget || savingEditHolding) return
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.editHoldingPosition !== 'function') return
+
+    let targetSharesScaled: number | undefined
+    let avgCostScaled: number | undefined
+    try {
+      if (editSharesStr.trim()) {
+        targetSharesScaled = toScaledQty(editSharesStr.trim())
+        if (!Number.isFinite(targetSharesScaled) || targetSharesScaled < 0) {
+          throw new Error('shares')
+        }
+      }
+      if (editAvgCostStr.trim()) {
+        avgCostScaled = toScaledPrice(editAvgCostStr.trim())
+        if (!Number.isFinite(avgCostScaled) || avgCostScaled < 0) {
+          throw new Error('cost')
+        }
+      }
+    } catch {
+      pushToast({ tone: 'warn', title: t('v1:r7.holdings.editInvalidInput') })
+      return
+    }
+
+    setSavingEditHolding(true)
+    try {
+      const res = await api.editHoldingPosition({
+        assetId: editHoldingTarget.assetId,
+        accountId: editHoldingTarget.accountId,
+        targetSharesScaled,
+        avgCostScaled,
+        name: editNameStr.trim() || undefined,
+        moveAccountId:
+          editMoveAccountId && editMoveAccountId !== editHoldingTarget.accountId
+            ? editMoveAccountId
+            : undefined,
+        note: editNoteStr.trim() || undefined,
+        asOfDate: todayIso()
+      })
+      if (res && res.ok) {
+        setEditHoldingTarget(null)
+        pushToast({ tone: 'ok', title: t('v1:r7.holdings.editSaved') })
+        await Promise.all([loadWorkbenchData(), loadRecentEvents()])
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        pushToast({ tone: 'danger', title: t('v1:r7.holdings.editFailed'), description: res.message })
+      }
+    } finally {
+      setSavingEditHolding(false)
+    }
+  }
+
+  const handleOpenDeleteHolding = (pos: ComputedPosition) => {
+    setOpenRowMenu(null)
+    setDeleteHoldingTarget(pos)
+    setDeleteHoldingMode('close_out')
+    setDeleteClosePriceStr(
+      pos.marketPriceScaled !== null ? fromScaledPrice(pos.marketPriceScaled, 4) : ''
+    )
+    setDeleteCloseDate(todayIso())
+    setDeleteHoldingStep(1)
+  }
+
+  const handleConfirmDeleteHolding = async () => {
+    if (!deleteHoldingTarget || deletingHolding) return
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.deleteHoldingPosition !== 'function') return
+
+    let closePriceScaled: number | undefined
+    if (deleteHoldingMode === 'close_out' && deleteClosePriceStr.trim()) {
+      try {
+        closePriceScaled = toScaledPrice(deleteClosePriceStr.trim())
+        if (!Number.isFinite(closePriceScaled) || closePriceScaled < 0) throw new Error('price')
+      } catch {
+        pushToast({ tone: 'warn', title: t('v1:r7.holdings.editInvalidInput') })
+        return
+      }
+    }
+
+    setDeletingHolding(true)
+    try {
+      const res = await api.deleteHoldingPosition({
+        assetId: deleteHoldingTarget.assetId,
+        mode: deleteHoldingMode,
+        closePriceScaled,
+        date: deleteCloseDate || todayIso()
+      })
+      if (res && res.ok) {
+        setDeleteHoldingTarget(null)
+        setDeleteHoldingStep(1)
+        pushToast({
+          tone: 'ok',
+          title:
+            deleteHoldingMode === 'close_out'
+              ? t('v1:r7.holdings.deleteClosedToast')
+              : t('v1:r7.holdings.deletePurgedToast')
+        })
+        await Promise.all([loadWorkbenchData(), loadRecentEvents()])
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        pushToast({
+          tone: 'danger',
+          title: t('v1:r7.holdings.deleteFailed'),
+          description: res.message
+        })
+      }
+    } finally {
+      setDeletingHolding(false)
+    }
+  }
 
   // Pending OTC Fund confirmation dialog (Invariant: keyed strictly by subscription eventId)
   const [confirmTargetSub, setConfirmTargetSub] = useState<PendingFundSubscriptionItem | null>(null)
@@ -2132,6 +2287,39 @@ export function HoldingsView({
                     <span>{t('positions.split', { defaultValue: 'Split' })}</span>
                   </button>
                 ) : null}
+
+                <div
+                  className="my-0.5 h-px w-full"
+                  style={{ backgroundColor: 'var(--border-hairline)' }}
+                />
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid={`holding-edit-btn-${pos.asset.symbol}`}
+                  onClick={() => handleOpenEditHolding(pos)}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  <Edit3
+                    size={13}
+                    strokeWidth={1.8}
+                    style={{ color: 'var(--accent)' }}
+                  />
+                  <span>{t('v1:r7.holdings.editHoldingMenu')}</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  data-testid={`holding-delete-btn-${pos.asset.symbol}`}
+                  onClick={() => handleOpenDeleteHolding(pos)}
+                  className="flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12px] transition-colors hover:bg-[var(--status-danger-soft)]"
+                  style={{ color: 'var(--status-danger)' }}
+                >
+                  <Trash2 size={13} strokeWidth={1.8} />
+                  <span>{t('v1:r7.holdings.deleteHoldingMenu')}</span>
+                </button>
               </div>
             ) : null}
           </div>
@@ -3103,14 +3291,49 @@ export function HoldingsView({
               </div>
             </div>
 
-            {/* Portfolio Time Machine Date Selector */}
+            {/* Portfolio Time Machine Date Selector + Quick Presets */}
             <div className="flex flex-wrap items-center gap-1.5">
+              <div className="hidden items-center gap-1 xl:flex">
+                {(
+                  [
+                    { id: '1w', date: offsetDaysIso(7), label: t('v1:r7.holdings.timeMachinePreset1w') },
+                    { id: '1m', date: offsetDaysIso(30), label: t('v1:r7.holdings.timeMachinePreset1m') },
+                    { id: 'ytd', date: startOfYearIso(), label: t('v1:r7.holdings.timeMachinePresetYtd') }
+                  ] as const
+                ).map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-testid={`time-machine-preset-${preset.id}`}
+                    disabled={loadingTimeMachine}
+                    onClick={() => {
+                      setTimeMachineDateInput(preset.date)
+                      void handleLoadTimeMachineDate(preset.date)
+                    }}
+                    className="rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                    style={{
+                      backgroundColor:
+                        isTimeMachineActive && timeMachineHoldings?.asOfDate === preset.date
+                          ? 'var(--status-warn-soft)'
+                          : 'var(--bg-subtle)',
+                      borderColor:
+                        isTimeMachineActive && timeMachineHoldings?.asOfDate === preset.date
+                          ? 'var(--status-warn-border)'
+                          : 'var(--border-hairline)',
+                      color:
+                        isTimeMachineActive && timeMachineHoldings?.asOfDate === preset.date
+                          ? 'var(--status-warn)'
+                          : 'var(--ink-secondary)'
+                    }}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
               <input
                 type="date"
                 data-testid="holdings-time-machine-date"
-                aria-label={t('timeMachine.dateLabel', {
-                  defaultValue: 'Historical snapshot date'
-                })}
+                aria-label={t('v1:r7.holdings.timeMachineLabel')}
                 max={todayIso()}
                 value={timeMachineDateInput}
                 onChange={(e) => {
@@ -3131,22 +3354,20 @@ export function HoldingsView({
                 style={
                   isTimeMachineActive
                     ? {
-                        backgroundColor: 'var(--accent-soft)',
-                        borderColor: 'var(--accent-border)',
-                        color: 'var(--accent)'
+                        backgroundColor: 'var(--status-warn-soft)',
+                        borderColor: 'var(--status-warn-border)',
+                        color: 'var(--status-warn)'
                       }
                     : undefined
                 }
-                title={t('timeMachine.btnHint', {
-                  defaultValue: 'View historical holdings as of any past date'
-                })}
+                title={t('v1:r7.holdings.timeMachineHint')}
               >
                 {loadingTimeMachine ? (
                   <RefreshCw size={12.5} strokeWidth={1.85} className="fv-spin" />
                 ) : (
                   <History size={12.5} strokeWidth={1.85} />
                 )}
-                <span>{t('timeMachine.btn', { defaultValue: 'Time Machine' })}</span>
+                <span>{t('v1:r7.holdings.timeMachineLabel')}</span>
               </button>
             </div>
           </div>
@@ -3185,25 +3406,24 @@ export function HoldingsView({
             </div>
           ) : null}
 
-          {/* Calm N1 Brass Banner when viewing Historical Portfolio Time Machine */}
+          {/* Amber Historical Replay Banner when viewing Portfolio Time Machine */}
           {timeMachineHoldings ? (
             <div
               role="status"
               data-testid="holdings-time-machine-banner"
               className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--radius-md)] border px-4 py-2.5 text-[12px]"
               style={{
-                backgroundColor: 'var(--accent-soft)',
-                borderColor: 'var(--accent-border)',
+                backgroundColor: 'var(--status-warn-soft)',
+                borderColor: 'var(--status-warn-border)',
                 color: 'var(--ink-primary)'
               }}
             >
               <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
-                <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--status-warn)' }}>
                   <History size={14} strokeWidth={1.9} />
                   <span>
-                    {t('timeMachine.bannerTitle', {
-                      date: timeMachineHoldings.asOfDate,
-                      defaultValue: 'Viewing historical holdings snapshot as of {{date}}'
+                    {t('v1:r7.holdings.timeMachineBanner', {
+                      date: timeMachineHoldings.asOfDate
                     })}
                   </span>
                 </span>
@@ -3254,7 +3474,7 @@ export function HoldingsView({
                 className="fv-btn fv-btn-primary !h-7 !px-3 !text-[11.5px]"
               >
                 <RotateCcw size={12} strokeWidth={1.85} />
-                <span>{t('timeMachine.backToToday', { defaultValue: 'Back to Today' })}</span>
+                <span>{t('v1:r7.holdings.backToToday')}</span>
               </button>
             </div>
           ) : null}
@@ -4285,6 +4505,321 @@ export function HoldingsView({
           void loadRecentEvents()
         }}
       />
+
+      {/* Round 7: Edit Holding Position Modal */}
+      <Dialog
+        open={Boolean(editHoldingTarget)}
+        onClose={() => setEditHoldingTarget(null)}
+        title={t('v1:r7.holdings.editDialogTitle', {
+          symbol: editHoldingTarget?.asset.symbol ?? ''
+        })}
+        description={t('v1:r7.holdings.editDialogDesc')}
+        widthClass="max-w-[480px]"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setEditHoldingTarget(null)}
+              className="fv-btn"
+            >
+              {t('cancel')}
+            </button>
+            <button
+              type="submit"
+              form="edit-holding-position-form"
+              data-testid="edit-holding-save-btn"
+              disabled={savingEditHolding}
+              className="fv-btn fv-btn-primary"
+            >
+              {savingEditHolding ? t('saving') : t('v1:r7.holdings.editSaveBtn')}
+            </button>
+          </>
+        }
+      >
+        <form
+          id="edit-holding-position-form"
+          data-testid="edit-holding-dialog"
+          onSubmit={(e) => void handleSaveEditHolding(e)}
+          className="flex flex-col gap-3"
+        >
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <MaskedNumberInput
+              label={t('v1:r7.holdings.editSharesLabel')}
+              value={editSharesStr}
+              onChange={setEditSharesStr}
+              placeholder="0"
+            />
+            <MaskedNumberInput
+              label={t('v1:r7.holdings.editAvgCostLabel', {
+                currency: editHoldingTarget?.asset.currency ?? baseCurrency
+              })}
+              value={editAvgCostStr}
+              onChange={setEditAvgCostStr}
+              prefix={editHoldingTarget?.asset.currency ?? baseCurrency}
+              placeholder="0.00"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="edit-holding-name"
+              className="text-[12px] font-medium"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              {t('v1:r7.holdings.editNameLabel')}
+            </label>
+            <input
+              id="edit-holding-name"
+              data-testid="edit-holding-name-input"
+              type={privacyBlur ? 'password' : 'text'}
+              disabled={privacyBlur}
+              value={privacyBlur && editNameStr ? '••••••' : editNameStr}
+              onChange={(e) => setEditNameStr(e.target.value)}
+              className="fv-input"
+            />
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="edit-holding-account"
+              className="text-[12px] font-medium"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              {t('v1:r7.holdings.editMoveAccountLabel')}
+            </label>
+            <select
+              id="edit-holding-account"
+              data-testid="edit-holding-account-select"
+              value={editMoveAccountId}
+              onChange={(e) => setEditMoveAccountId(e.target.value)}
+              className="fv-select"
+            >
+              {accounts.map((acc) => (
+                <option key={acc.id} value={acc.id}>
+                  {privacyBlur ? '••••••' : ledgerText(acc.name)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor="edit-holding-note"
+              className="text-[12px] font-medium"
+              style={{ color: 'var(--ink-secondary)' }}
+            >
+              {t('v1:r7.holdings.editNoteLabel')}
+            </label>
+            <input
+              id="edit-holding-note"
+              type={privacyBlur ? 'password' : 'text'}
+              disabled={privacyBlur}
+              value={privacyBlur && editNoteStr ? '••••••' : editNoteStr}
+              onChange={(e) => setEditNoteStr(e.target.value)}
+              placeholder={t('v1:r7.holdings.editNotePlaceholder')}
+              className="fv-input"
+            />
+          </div>
+        </form>
+      </Dialog>
+
+      {/* Round 7: 2-Step Delete Holding Position Modal (Close-Out vs Permanent Purge) */}
+      <Dialog
+        open={Boolean(deleteHoldingTarget)}
+        onClose={() => {
+          setDeleteHoldingTarget(null)
+          setDeleteHoldingStep(1)
+        }}
+        title={t('v1:r7.holdings.deleteDialogTitle', {
+          symbol: deleteHoldingTarget?.asset.symbol ?? ''
+        })}
+        description={t('v1:r7.holdings.deleteDialogDesc')}
+        widthClass="max-w-[500px]"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => {
+                if (deleteHoldingStep === 2) {
+                  setDeleteHoldingStep(1)
+                } else {
+                  setDeleteHoldingTarget(null)
+                }
+              }}
+              className="fv-btn"
+            >
+              {deleteHoldingStep === 2 ? t('v1:r7.confirm.backBtn') : t('cancel')}
+            </button>
+            {deleteHoldingStep === 1 ? (
+              <button
+                type="button"
+                data-testid="delete-holding-next-step-btn"
+                onClick={() => setDeleteHoldingStep(2)}
+                className="fv-btn fv-btn-primary"
+                style={
+                  deleteHoldingMode === 'purge_all'
+                    ? {
+                        backgroundColor: 'var(--status-danger)',
+                        borderColor: 'var(--status-danger)',
+                        color: '#ffffff'
+                      }
+                    : undefined
+                }
+              >
+                {t('v1:r7.confirm.continueStep2')}
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="delete-holding-confirm-btn"
+                disabled={deletingHolding}
+                onClick={() => void handleConfirmDeleteHolding()}
+                className="fv-btn fv-btn-primary"
+                style={
+                  deleteHoldingMode === 'purge_all'
+                    ? {
+                        backgroundColor: 'var(--status-danger)',
+                        borderColor: 'var(--status-danger)',
+                        color: '#ffffff'
+                      }
+                    : undefined
+                }
+              >
+                {deletingHolding
+                  ? t('saving')
+                  : deleteHoldingMode === 'close_out'
+                    ? t('v1:r7.holdings.deleteConfirmCloseBtn')
+                    : t('v1:r7.holdings.deleteConfirmPurgeBtn')}
+              </button>
+            )}
+          </>
+        }
+      >
+        <div data-testid="delete-holding-dialog" className="flex flex-col gap-3">
+          {deleteHoldingStep === 1 ? (
+            <>
+              <label
+                className="flex cursor-pointer items-start gap-2.5 rounded-[8px] border p-3 transition-colors"
+                style={{
+                  backgroundColor:
+                    deleteHoldingMode === 'close_out' ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                  borderColor:
+                    deleteHoldingMode === 'close_out'
+                      ? 'var(--accent-border)'
+                      : 'var(--border-hairline)'
+                }}
+              >
+                <input
+                  type="radio"
+                  name="delete-holding-mode"
+                  data-testid="delete-holding-mode-close_out"
+                  checked={deleteHoldingMode === 'close_out'}
+                  onChange={() => setDeleteHoldingMode('close_out')}
+                  className="mt-0.5"
+                />
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                    {t('v1:r7.holdings.deleteModeCloseOutTitle')}
+                  </span>
+                  <span className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                    {t('v1:r7.holdings.deleteModeCloseOutDesc')}
+                  </span>
+                </div>
+              </label>
+
+              {deleteHoldingMode === 'close_out' ? (
+                <div className="grid grid-cols-1 gap-3 pl-2 sm:grid-cols-2">
+                  <MaskedNumberInput
+                    label={t('v1:r7.holdings.deleteClosePriceLabel')}
+                    value={deleteClosePriceStr}
+                    onChange={setDeleteClosePriceStr}
+                    prefix={deleteHoldingTarget?.asset.currency ?? baseCurrency}
+                    placeholder="0.00"
+                  />
+                  <div className="flex flex-col gap-1">
+                    <label
+                      htmlFor="delete-holding-close-date"
+                      className="text-[12px] font-medium"
+                      style={{ color: 'var(--ink-secondary)' }}
+                    >
+                      {t('v1:r7.holdings.deleteCloseDateLabel')}
+                    </label>
+                    <input
+                      id="delete-holding-close-date"
+                      type="date"
+                      max={todayIso()}
+                      value={deleteCloseDate}
+                      onChange={(e) => setDeleteCloseDate(e.target.value)}
+                      className="fv-input font-mono-num"
+                    />
+                  </div>
+                </div>
+              ) : null}
+
+              <label
+                className="flex cursor-pointer items-start gap-2.5 rounded-[8px] border p-3 transition-colors"
+                style={{
+                  backgroundColor:
+                    deleteHoldingMode === 'purge_all'
+                      ? 'var(--status-danger-soft)'
+                      : 'var(--bg-subtle)',
+                  borderColor:
+                    deleteHoldingMode === 'purge_all'
+                      ? 'var(--status-danger-border)'
+                      : 'var(--border-hairline)'
+                }}
+              >
+                <input
+                  type="radio"
+                  name="delete-holding-mode"
+                  data-testid="delete-holding-mode-purge_all"
+                  checked={deleteHoldingMode === 'purge_all'}
+                  onChange={() => setDeleteHoldingMode('purge_all')}
+                  className="mt-0.5"
+                />
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-[12.5px] font-semibold" style={{ color: 'var(--status-danger)' }}>
+                    {t('v1:r7.holdings.deleteModePurgeTitle')}
+                  </span>
+                  <span className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                    {t('v1:r7.holdings.deleteModePurgeDesc')}
+                  </span>
+                </div>
+              </label>
+            </>
+          ) : (
+            <div
+              data-testid="delete-holding-step2-summary"
+              className="flex flex-col gap-2 rounded-[8px] border p-3 text-[12px]"
+              style={{
+                backgroundColor:
+                  deleteHoldingMode === 'purge_all'
+                    ? 'var(--status-danger-soft)'
+                    : 'var(--status-warn-soft)',
+                borderColor:
+                  deleteHoldingMode === 'purge_all'
+                    ? 'var(--status-danger-border)'
+                    : 'var(--status-warn-border)',
+                color: 'var(--ink-primary)'
+              }}
+            >
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle size={14} />
+                <span>{t('v1:r7.holdings.deleteStep2Title')}</span>
+              </div>
+              <p className="m-0 leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+                {deleteHoldingMode === 'close_out'
+                  ? t('v1:r7.holdings.deleteStep2CloseDesc', {
+                      symbol: deleteHoldingTarget?.asset.symbol ?? ''
+                    })
+                  : t('v1:r7.holdings.deleteStep2PurgeDesc', {
+                      symbol: deleteHoldingTarget?.asset.symbol ?? ''
+                    })}
+              </p>
+            </div>
+          )}
+        </div>
+      </Dialog>
     </div>
   )
 }

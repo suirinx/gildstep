@@ -13,7 +13,7 @@
 //   realistic browser headers + Referer, last-known-real cache on transient failure (NEVER +/- fake offsets!).
 // - Fund Full Holdings: `isFullHoldings` judged STRICTLY from semi-annual/annual report period (NEVER `count > 10`!).
 
-import type { CurrencyCode, Market } from '../../../shared/types/domain'
+import type { CurrencyCode, Market, MarketDataSourcePreference } from '../../../shared/types/domain'
 import {
   combineDataQuality,
   createCredibilityMetadata,
@@ -48,13 +48,23 @@ import type {
   FearGreedZoneId,
   FundHoldingsReportSnapshot,
   FundQuarterlyHistoryBundle,
+  HeatmapAreaMode,
   HeatmapInstrumentEnrichment,
   HeatmapWithMarketCapResult,
+  IndexMarketRegionTag,
   IndexReturnMethodology,
+  MarketDataSourceProbeId,
+  MarketDataSourceProbeItem,
+  MarketDataSourceProbeResult,
   MarketIndexDirectoryCategory,
   MonthlyMatrixWindow,
   OvernightQuoteItem,
   OvernightQuotesBundle,
+  UsMarketSentimentCockpitDto,
+  UsMarketSentimentDimensionDto,
+  UsMarketSentimentHistoryPoint,
+  UsSentimentDimensionId,
+  UsSentimentTone,
   XndxMatrixBundle,
   XndxMatrixEntry
 } from '../../../shared/schemas/round5PreloadTypes'
@@ -69,6 +79,7 @@ export interface Round5MarketFeedServiceOptions {
   intelFetchFn?: PolicyFetchFn
   nowProvider?: () => Date
   timeoutMs?: number
+  getMarketDataSourcePreference?: () => MarketDataSourcePreference
 }
 
 interface IndexDirectorySpec {
@@ -76,59 +87,89 @@ interface IndexDirectorySpec {
   readonly nameZh: string
   readonly nameEn: string
   readonly category: MarketIndexDirectoryCategory
+  readonly market: IndexMarketRegionTag
   readonly currency: CurrencyCode
   readonly isReferenceFuturesOnly: boolean
+  readonly tencentCode?: string
+  readonly eastmoneySecid?: string
 }
 
 export const CATEGORIZED_MARKET_INDEX_DIRECTORY: readonly IndexDirectorySpec[] = [
   // US Broad
-  { symbol: '^NDX', nameZh: '纳斯达克100', nameEn: 'Nasdaq-100', category: 'us_broad', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: '^GSPC', nameZh: '标普500', nameEn: 'S&P 500', category: 'us_broad', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: '^DJI', nameZh: '道琼斯工业', nameEn: 'Dow Jones Industrial', category: 'us_broad', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: '^RUT', nameZh: '罗素2000', nameEn: 'Russell 2000', category: 'us_broad', currency: 'USD', isReferenceFuturesOnly: false },
+  { symbol: '^NDX', nameZh: '纳斯达克100', nameEn: 'Nasdaq-100', category: 'us_broad', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usNDX', eastmoneySecid: '100.NDX' },
+  { symbol: '^GSPC', nameZh: '标普500', nameEn: 'S&P 500', category: 'us_broad', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usINX', eastmoneySecid: '100.SPX' },
+  { symbol: '^DJI', nameZh: '道琼斯工业', nameEn: 'Dow Jones Industrial', category: 'us_broad', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usDJI', eastmoneySecid: '100.DJIA' },
+  { symbol: '^RUT', nameZh: '罗素2000', nameEn: 'Russell 2000', category: 'us_broad', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usRUT', eastmoneySecid: '100.RUT' },
 
   // US Sectors
-  { symbol: '^SOX', nameZh: '费城半导体', nameEn: 'PHLX Semiconductor', category: 'us_sectors', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: 'XLK', nameZh: '科技精选 ETF', nameEn: 'Technology Select Sector SPDR', category: 'us_sectors', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: 'SMH', nameZh: '半导体 ETF', nameEn: 'VanEck Semiconductor ETF', category: 'us_sectors', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: 'VGT', nameZh: '先锋信息技术 ETF', nameEn: 'Vanguard Information Tech ETF', category: 'us_sectors', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: 'XLF', nameZh: '金融精选 ETF', nameEn: 'Financial Select Sector SPDR', category: 'us_sectors', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: 'XLV', nameZh: '医疗精选 ETF', nameEn: 'Health Care Select Sector SPDR', category: 'us_sectors', currency: 'USD', isReferenceFuturesOnly: false },
-  { symbol: 'XLE', nameZh: '能源精选 ETF', nameEn: 'Energy Select Sector SPDR', category: 'us_sectors', currency: 'USD', isReferenceFuturesOnly: false },
+  { symbol: '^SOX', nameZh: '费城半导体', nameEn: 'PHLX Semiconductor', category: 'us_sectors', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usSOX', eastmoneySecid: '100.SOX' },
+  { symbol: 'XLK', nameZh: '科技精选 ETF', nameEn: 'Technology Select Sector SPDR', category: 'us_sectors', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usXLK', eastmoneySecid: '107.XLK' },
+  { symbol: 'SMH', nameZh: '半导体 ETF', nameEn: 'VanEck Semiconductor ETF', category: 'us_sectors', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usSMH', eastmoneySecid: '105.SMH' },
+  { symbol: 'VGT', nameZh: '先锋信息技术 ETF', nameEn: 'Vanguard Information Tech ETF', category: 'us_sectors', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usVGT', eastmoneySecid: '107.VGT' },
+  { symbol: 'XLF', nameZh: '金融精选 ETF', nameEn: 'Financial Select Sector SPDR', category: 'us_sectors', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usXLF', eastmoneySecid: '107.XLF' },
+  { symbol: 'XLV', nameZh: '医疗精选 ETF', nameEn: 'Health Care Select Sector SPDR', category: 'us_sectors', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usXLV', eastmoneySecid: '107.XLV' },
+  { symbol: 'XLE', nameZh: '能源精选 ETF', nameEn: 'Energy Select Sector SPDR', category: 'us_sectors', market: 'US', currency: 'USD', isReferenceFuturesOnly: false, tencentCode: 'usXLE', eastmoneySecid: '107.XLE' },
 
   // Index Futures Reference (STRICTLY isReferenceFuturesOnly: true)
-  { symbol: 'NQ=F', nameZh: '纳指100期货（参考）', nameEn: 'Nasdaq-100 Futures (Ref)', category: 'index_futures', currency: 'USD', isReferenceFuturesOnly: true },
-  { symbol: 'ES=F', nameZh: '标普500期货（参考）', nameEn: 'S&P 500 Futures (Ref)', category: 'index_futures', currency: 'USD', isReferenceFuturesOnly: true },
-  { symbol: 'YM=F', nameZh: '道指期货（参考）', nameEn: 'Dow Futures (Ref)', category: 'index_futures', currency: 'USD', isReferenceFuturesOnly: true },
+  { symbol: 'NQ=F', nameZh: '纳指100期货（参考）', nameEn: 'Nasdaq-100 Futures (Ref)', category: 'index_futures', market: 'US', currency: 'USD', isReferenceFuturesOnly: true },
+  { symbol: 'ES=F', nameZh: '标普500期货（参考）', nameEn: 'S&P 500 Futures (Ref)', category: 'index_futures', market: 'US', currency: 'USD', isReferenceFuturesOnly: true },
+  { symbol: 'YM=F', nameZh: '道指期货（参考）', nameEn: 'Dow Futures (Ref)', category: 'index_futures', market: 'US', currency: 'USD', isReferenceFuturesOnly: true },
 
   // Global
-  { symbol: '000300.SS', nameZh: '沪深300', nameEn: 'CSI 300', category: 'global', currency: 'CNY', isReferenceFuturesOnly: false },
-  { symbol: '^HSI', nameZh: '恒生指数', nameEn: 'Hang Seng Index', category: 'global', currency: 'HKD', isReferenceFuturesOnly: false },
-  { symbol: '^HSTECH', nameZh: '恒生科技指数', nameEn: 'Hang Seng Tech Index', category: 'global', currency: 'HKD', isReferenceFuturesOnly: false },
-  { symbol: '^N225', nameZh: '日经225', nameEn: 'Nikkei 225', category: 'global', currency: 'JPY', isReferenceFuturesOnly: false },
-  { symbol: '^GDAXI', nameZh: '德国DAX', nameEn: 'DAX Performance Index', category: 'global', currency: 'EUR', isReferenceFuturesOnly: false },
-  { symbol: '^FTSE', nameZh: '英国富时100', nameEn: 'FTSE 100', category: 'global', currency: 'GBP', isReferenceFuturesOnly: false }
+  { symbol: '000300.SS', nameZh: '沪深300', nameEn: 'CSI 300', category: 'global', market: 'CN', currency: 'CNY', isReferenceFuturesOnly: false, tencentCode: 'sh000300', eastmoneySecid: '1.000300' },
+  { symbol: '^HSI', nameZh: '恒生指数', nameEn: 'Hang Seng Index', category: 'global', market: 'HK', currency: 'HKD', isReferenceFuturesOnly: false, tencentCode: 'hkHSI', eastmoneySecid: '100.HSI' },
+  { symbol: '^HSTECH', nameZh: '恒生科技指数', nameEn: 'Hang Seng Tech Index', category: 'global', market: 'HK', currency: 'HKD', isReferenceFuturesOnly: false, tencentCode: 'hkHSTECH', eastmoneySecid: '124.HSTECH' },
+  { symbol: '^N225', nameZh: '日经225', nameEn: 'Nikkei 225', category: 'global', market: 'JP', currency: 'JPY', isReferenceFuturesOnly: false, eastmoneySecid: '100.N225' },
+  { symbol: '^GDAXI', nameZh: '德国DAX', nameEn: 'DAX Performance Index', category: 'global', market: 'EU', currency: 'EUR', isReferenceFuturesOnly: false, eastmoneySecid: '100.GDAXI' },
+  { symbol: '^FTSE', nameZh: '英国富时100', nameEn: 'FTSE 100', category: 'global', market: 'UK', currency: 'GBP', isReferenceFuturesOnly: false, eastmoneySecid: '100.FTSE' }
 ] as const
 
-const DEFAULT_HEATMAP_UNIVERSE: ReadonlyArray<{
+export const DEFAULT_HEATMAP_UNIVERSE: ReadonlyArray<{
   symbol: string
   name: string
   groupId: string
   groupLabel: string
   instrumentKind: 'equity' | 'etf'
 }> = [
+  // Semiconductors
   { symbol: 'NVDA', name: 'NVIDIA Corp.', groupId: 'semi', groupLabel: 'Semiconductors', instrumentKind: 'equity' },
   { symbol: 'AVGO', name: 'Broadcom Inc.', groupId: 'semi', groupLabel: 'Semiconductors', instrumentKind: 'equity' },
   { symbol: 'TSM', name: 'Taiwan Semiconductor', groupId: 'semi', groupLabel: 'Semiconductors', instrumentKind: 'equity' },
   { symbol: 'AMD', name: 'Advanced Micro Devices', groupId: 'semi', groupLabel: 'Semiconductors', instrumentKind: 'equity' },
+
+  // Big Tech & Software
   { symbol: 'AAPL', name: 'Apple Inc.', groupId: 'mega_tech', groupLabel: 'Big Tech', instrumentKind: 'equity' },
   { symbol: 'MSFT', name: 'Microsoft Corp.', groupId: 'mega_tech', groupLabel: 'Big Tech', instrumentKind: 'equity' },
   { symbol: 'AMZN', name: 'Amazon.com Inc.', groupId: 'mega_tech', groupLabel: 'Big Tech', instrumentKind: 'equity' },
   { symbol: 'GOOGL', name: 'Alphabet Inc.', groupId: 'mega_tech', groupLabel: 'Big Tech', instrumentKind: 'equity' },
   { symbol: 'META', name: 'Meta Platforms', groupId: 'mega_tech', groupLabel: 'Big Tech', instrumentKind: 'equity' },
+  { symbol: 'TSLA', name: 'Tesla Inc.', groupId: 'mega_tech', groupLabel: 'Big Tech', instrumentKind: 'equity' },
+  { symbol: 'ORCL', name: 'Oracle Corp.', groupId: 'software_cloud', groupLabel: 'Cloud & Software', instrumentKind: 'equity' },
+  { symbol: 'PLTR', name: 'Palantir Technologies', groupId: 'software_cloud', groupLabel: 'Cloud & Software', instrumentKind: 'equity' },
+  { symbol: 'CRM', name: 'Salesforce Inc.', groupId: 'software_cloud', groupLabel: 'Cloud & Software', instrumentKind: 'equity' },
+  { symbol: 'ADBE', name: 'Adobe Inc.', groupId: 'software_cloud', groupLabel: 'Cloud & Software', instrumentKind: 'equity' },
+  { symbol: 'NFLX', name: 'Netflix Inc.', groupId: 'software_cloud', groupLabel: 'Cloud & Software', instrumentKind: 'equity' },
+
+  // Financials
+  { symbol: 'BRK.B', name: 'Berkshire Hathaway B', groupId: 'financials', groupLabel: 'Financials', instrumentKind: 'equity' },
+  { symbol: 'JPM', name: 'JPMorgan Chase', groupId: 'financials', groupLabel: 'Financials', instrumentKind: 'equity' },
+  { symbol: 'V', name: 'Visa Inc.', groupId: 'financials', groupLabel: 'Financials', instrumentKind: 'equity' },
+  { symbol: 'MA', name: 'Mastercard Inc.', groupId: 'financials', groupLabel: 'Financials', instrumentKind: 'equity' },
+
+  // Healthcare, Consumer & Energy
+  { symbol: 'LLY', name: 'Eli Lilly & Co.', groupId: 'health_consumer', groupLabel: 'Healthcare & Consumer', instrumentKind: 'equity' },
+  { symbol: 'UNH', name: 'UnitedHealth Group', groupId: 'health_consumer', groupLabel: 'Healthcare & Consumer', instrumentKind: 'equity' },
+  { symbol: 'WMT', name: 'Walmart Inc.', groupId: 'health_consumer', groupLabel: 'Healthcare & Consumer', instrumentKind: 'equity' },
+  { symbol: 'COST', name: 'Costco Wholesale', groupId: 'health_consumer', groupLabel: 'Healthcare & Consumer', instrumentKind: 'equity' },
+  { symbol: 'XOM', name: 'Exxon Mobil Corp.', groupId: 'health_consumer', groupLabel: 'Healthcare & Consumer', instrumentKind: 'equity' },
+
+  // Core ETFs
   { symbol: 'QQQ', name: 'Invesco QQQ Trust', groupId: 'us_etf', groupLabel: 'Core ETFs', instrumentKind: 'etf' },
   { symbol: 'SPY', name: 'SPDR S&P 500 ETF', groupId: 'us_etf', groupLabel: 'Core ETFs', instrumentKind: 'etf' },
-  { symbol: 'SMH', name: 'VanEck Semiconductor ETF', groupId: 'us_etf', groupLabel: 'Core ETFs', instrumentKind: 'etf' }
+  { symbol: 'VOO', name: 'Vanguard S&P 500 ETF', groupId: 'us_etf', groupLabel: 'Core ETFs', instrumentKind: 'etf' },
+  { symbol: 'SMH', name: 'VanEck Semiconductor ETF', groupId: 'us_etf', groupLabel: 'Core ETFs', instrumentKind: 'etf' },
+  { symbol: 'SOXX', name: 'iShares Semiconductor ETF', groupId: 'us_etf', groupLabel: 'Core ETFs', instrumentKind: 'etf' },
+  { symbol: 'GLD', name: 'SPDR Gold Shares', groupId: 'us_etf', groupLabel: 'Core ETFs', instrumentKind: 'etf' }
 ]
 
 const CNN_CHROME_USER_AGENT =
@@ -194,10 +235,27 @@ function formatEpochMsToNewYorkDate(epochMs: number): string {
   return new Date(epochMs).toISOString().slice(0, 10)
 }
 
-function parseTencentUsHeatmapBatch(
+export interface TencentParsedQuoteEntry {
+  price: number
+  prevClose: number
+  changeBps: number
+  marketCapUsd: number | null
+  fiftyTwoWeekHigh: number | null
+}
+
+/**
+ * Parses Tencent `qt.gtimg.cn` US batch quotes.
+ * Live verified field indices on `usNVDA` / `usAAPL` / `usBRK.B`:
+ * - `fields[3]` = last price
+ * - `fields[4]` = previous close
+ * - `fields[32]` = daily change %
+ * - `fields[45]` = total market cap in 亿 USD (`1e8 USD`), fallback `fields[44]` (circulating cap in 亿 USD)
+ * - `fields[48]` = 52-week high
+ */
+export function parseTencentUsHeatmapBatch(
   rawBody: string
-): Map<string, { price: number; prevClose: number; changeBps: number }> {
-  const out = new Map<string, { price: number; prevClose: number; changeBps: number }>()
+): Map<string, TencentParsedQuoteEntry> {
+  const out = new Map<string, TencentParsedQuoteEntry>()
   if (!rawBody) return out
   const lineRe = /v_us([A-Za-z0-9._-]+)="([^"]*)";/g
   let match: RegExpExecArray | null
@@ -213,10 +271,71 @@ function parseTencentUsHeatmapBatch(
       rawPct !== null
         ? Math.round(rawPct * 100)
         : Math.round(((price - prevClose) / prevClose) * 10_000)
-    out.set(symKey, { price, prevClose, changeBps })
+    const capYi = finiteOrNull(fields[45]) ?? finiteOrNull(fields[44])
+    const marketCapUsd = capYi !== null && capYi > 0 ? Math.round(capYi * 100_000_000) : null
+    const high52w = finiteOrNull(fields[48])
+    out.set(symKey, {
+      price,
+      prevClose,
+      changeBps,
+      marketCapUsd,
+      fiftyTwoWeekHigh: high52w !== null && high52w > 0 ? high52w : null
+    })
   }
   return out
 }
+
+/**
+ * Parses generic Tencent `qt.gtimg.cn` responses keyed by exact query code (e.g. `sh000300`, `hkHSTECH`, `usINX`).
+ */
+export function parseTencentMultiMarketQuoteBatch(
+  rawBody: string
+): Map<string, TencentParsedQuoteEntry> {
+  const out = new Map<string, TencentParsedQuoteEntry>()
+  if (!rawBody) return out
+  const lineRe = /v_([A-Za-z0-9._-]+)="([^"]*)";/g
+  let match: RegExpExecArray | null
+  while ((match = lineRe.exec(rawBody)) !== null) {
+    const code = match[1].trim()
+    const fields = match[2].split('~')
+    if (fields.length < 6) continue
+    const price = finiteOrNull(fields[3])
+    const prevClose = finiteOrNull(fields[4])
+    if (price === null || prevClose === null || price <= 0 || prevClose <= 0) continue
+    const rawPct = finiteOrNull(fields[32])
+    const changeBps =
+      rawPct !== null
+        ? Math.round(rawPct * 100)
+        : Math.round(((price - prevClose) / prevClose) * 10_000)
+    const capYi = finiteOrNull(fields[45]) ?? finiteOrNull(fields[44])
+    const marketCapUsd = capYi !== null && capYi > 0 ? Math.round(capYi * 100_000_000) : null
+    const high52w = finiteOrNull(fields[48])
+    out.set(code.toLowerCase(), {
+      price,
+      prevClose,
+      changeBps,
+      marketCapUsd,
+      fiftyTwoWeekHigh: high52w !== null && high52w > 0 ? high52w : null
+    })
+  }
+  return out
+}
+
+function computePercentileRank(historyValues: readonly number[], current: number): number | null {
+  if (historyValues.length === 0 || !Number.isFinite(current)) return null
+  let lessOrEqual = 0
+  for (const v of historyValues) {
+    if (v <= current) lessOrEqual += 1
+  }
+  return Math.round((lessOrEqual / historyValues.length) * 1000) / 10
+}
+
+function round2(v: number | null): number | null {
+  if (v === null || !Number.isFinite(v)) return null
+  return Math.round(v * 100) / 100
+}
+
+const PROBE_SEC_EDGAR_USER_AGENT = 'GildstepPortfolio/1.0 (contact@gildstep.local)'
 
 function detectSessionFromYahooMeta(
   symbol: string,
@@ -508,6 +627,7 @@ export class Round5MarketFeedService {
   private readonly intelFetch: PolicyFetchFn
   private readonly nowProvider: () => Date
   private readonly timeoutMs: number
+  private getMarketDataSourcePreference: () => MarketDataSourcePreference
   private lastKnownFearGreed: FearGreedTrendResult | null = null
 
   constructor(options: Round5MarketFeedServiceOptions = {}) {
@@ -515,6 +635,19 @@ export class Round5MarketFeedService {
     this.intelFetch = createPolicyScopedFetch('MarketIntelPolicy', options.intelFetchFn)
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.timeoutMs = Math.max(1_000, Math.min(30_000, options.timeoutMs ?? 10_000))
+    this.getMarketDataSourcePreference = options.getMarketDataSourcePreference ?? (() => 'auto')
+  }
+
+  public setMarketDataSourcePreferenceProvider(getter: () => MarketDataSourcePreference): void {
+    this.getMarketDataSourcePreference = getter
+  }
+
+  public getActiveMarketDataSourcePreference(): MarketDataSourcePreference {
+    try {
+      return this.getMarketDataSourcePreference()
+    } catch {
+      return 'auto'
+    }
   }
 
   private async fetchWithPolicy(
@@ -1061,15 +1194,21 @@ export class Round5MarketFeedService {
   }
 
   /**
-   * 4. Decoupled US Market Heatmap (`MarketQuotePolicy`, R6-08 & R6-09):
-   * - Daily % quotes fetched reliably via Tencent US batch (`qt.gtimg.cn`) + safe Yahoo v8 fallback.
-   * - Market Cap / ETF AUM area weights fetched independently via Yahoo v7 quote.
-   * - If Yahoo v7 market-cap/AUM endpoint fails, ALL real daily % quotes are STILL preserved and returned
-   *   with `isEqualWeightFallback: true` — NEVER returns empty `--` tiles or mixes USD cap with bps!
+   * 4. 3-Mode US Market Heatmap (`MarketQuotePolicy`, Round 6 + Round 7):
+   * - Expands default universe to 30 flagship US equities & ETFs.
+   * - Fetches real-time price, `% change`, AND real `marketCapUsd` from Tencent `qt.gtimg.cn` US batch quotes
+   *   (`fields[45]` / `fields[44]` in 亿 USD * `1e8`) + Yahoo v7/v8 fallback (honoring `marketDataSourcePreference`).
+   * - Supports 3 area weighting modes: `'change_abs' | 'market_cap' | 'my_holdings'`.
+   *   - `'change_abs'`: weights tile area by `Math.max(0.35, Math.abs(changePct))`
+   *   - `'market_cap'`: weights tile area by USD market cap (equities) or ETF AUM (ETFs)
+   *   - `'my_holdings'`: weights tile area by `holdingWeightsBySymbol[symbol]`
+   * - Cap/AUM failure NEVER wipes out daily `%` quotes!
    */
   public async fetchHeatmapWithMarketCap(options?: {
     width?: number
     height?: number
+    areaMode?: HeatmapAreaMode
+    holdingWeightsBySymbol?: Record<string, number>
     symbols?: ReadonlyArray<{
       symbol: string
       name: string
@@ -1080,20 +1219,25 @@ export class Round5MarketFeedService {
     signal?: AbortSignal
   }): Promise<HeatmapWithMarketCapResult> {
     const fetchedAt = this.nowProvider().toISOString()
+    const areaMode: HeatmapAreaMode = options?.areaMode ?? 'market_cap'
     const universe = options?.symbols && options.symbols.length > 0 ? options.symbols : DEFAULT_HEATMAP_UNIVERSE
     const width = Math.max(200, Math.trunc(options?.width ?? 1000))
     const height = Math.max(150, Math.trunc(options?.height ?? 600))
     const cleanSymbols = Array.from(new Set(universe.map((u) => u.symbol.trim().toUpperCase())))
+    const pref = this.getActiveMarketDataSourcePreference()
 
-    const dailyQuoteMap = new Map<string, { price: number | null; changeBps: number; source: string }>()
+    const dailyQuoteMap = new Map<
+      string,
+      { price: number | null; changeBps: number; marketCapUsd: number | null; source: string }
+    >()
     const weightQuoteMap = new Map<string, Record<string, unknown>>()
 
-    // Step A: Fetch daily % quotes via Tencent US batch + independently fetch Yahoo v7 marketCap/AUM in parallel
-    const tencentPromise = (async () => {
+    const fetchTencentBatch = async (targetSymbols: readonly string[]): Promise<void> => {
       const chunkSize = 35
-      for (let i = 0; i < cleanSymbols.length; i += chunkSize) {
-        const chunk = cleanSymbols.slice(i, i + chunkSize)
-        const qList = chunk.map((sym) => `us${sym.replace(/\./g, '_')}`).join(',')
+      for (let i = 0; i < targetSymbols.length; i += chunkSize) {
+        const chunk = targetSymbols.slice(i, i + chunkSize)
+        // Live verified: Tencent accepts dotted US tickers directly (`usBRK.B`)!
+        const qList = chunk.map((sym) => `us${sym}`).join(',')
         const url = `https://qt.gtimg.cn/q=${encodeURIComponent(qList)}`
         try {
           const res = await this.fetchWithPolicy('quote', url, 'text/plain', options?.signal, {
@@ -1102,17 +1246,29 @@ export class Round5MarketFeedService {
           if (!res.ok) continue
           const parsed = parseTencentUsHeatmapBatch(await res.text())
           for (const [sym, q] of parsed.entries()) {
-            dailyQuoteMap.set(sym, { price: q.price, changeBps: q.changeBps, source: 'tencent_qt' })
+            if (!dailyQuoteMap.has(sym)) {
+              dailyQuoteMap.set(sym, {
+                price: q.price,
+                changeBps: q.changeBps,
+                marketCapUsd: q.marketCapUsd,
+                source: 'tencent_qt'
+              })
+            } else {
+              const existing = dailyQuoteMap.get(sym)!
+              if (existing.marketCapUsd === null && q.marketCapUsd !== null) {
+                existing.marketCapUsd = q.marketCapUsd
+              }
+            }
           }
         } catch {
           // Safe fallback below
         }
       }
-    })()
+    }
 
     const symList = cleanSymbols.join(',')
     const yahooCapUrl = `https://query1.finance.yahoo.com/v7/finance/quote?symbols=${encodeURIComponent(symList)}`
-    const yahooCapPromise = (async () => {
+    const fetchYahooV7 = async (): Promise<void> => {
       try {
         const res = await this.fetchWithPolicy('quote', yahooCapUrl, 'application/json', options?.signal)
         if (res.ok) {
@@ -1125,17 +1281,42 @@ export class Round5MarketFeedService {
       } catch {
         // Cap failure MUST NEVER wipe out daily % quotes!
       }
-    })()
+    }
 
-    await Promise.all([tencentPromise, yahooCapPromise])
-
-    // Fill daily % from Yahoo v7 for any symbol Tencent missed
-    for (const [sym, row] of weightQuoteMap.entries()) {
-      if (dailyQuoteMap.has(sym)) continue
-      const pct = finiteOrNull(row.regularMarketChangePercent)
-      const price = finiteOrNull(row.regularMarketPrice)
-      if (pct !== null) {
-        dailyQuoteMap.set(sym, { price, changeBps: Math.round(pct * 100), source: 'yahoo_v7_quote' })
+    if (pref === 'yahoo') {
+      await fetchYahooV7()
+      for (const [sym, row] of weightQuoteMap.entries()) {
+        const pct = finiteOrNull(row.regularMarketChangePercent)
+        const price = finiteOrNull(row.regularMarketPrice)
+        const cap = finiteOrNull(row.marketCap)
+        if (pct !== null) {
+          dailyQuoteMap.set(sym, {
+            price,
+            changeBps: Math.round(pct * 100),
+            marketCapUsd: cap !== null && cap > 0 ? cap : null,
+            source: 'yahoo_v7_quote'
+          })
+        }
+      }
+      const missingForTencent = cleanSymbols.filter((s) => !dailyQuoteMap.has(s))
+      if (missingForTencent.length > 0) {
+        await fetchTencentBatch(missingForTencent)
+      }
+    } else {
+      await Promise.all([fetchTencentBatch(cleanSymbols), fetchYahooV7()])
+      for (const [sym, row] of weightQuoteMap.entries()) {
+        if (dailyQuoteMap.has(sym)) continue
+        const pct = finiteOrNull(row.regularMarketChangePercent)
+        const price = finiteOrNull(row.regularMarketPrice)
+        const cap = finiteOrNull(row.marketCap)
+        if (pct !== null) {
+          dailyQuoteMap.set(sym, {
+            price,
+            changeBps: Math.round(pct * 100),
+            marketCapUsd: cap !== null && cap > 0 ? cap : null,
+            source: 'yahoo_v7_quote'
+          })
+        }
       }
     }
 
@@ -1172,7 +1353,7 @@ export class Round5MarketFeedService {
             })
             const { changeBps } = computeSafeChangeMetrics(price, prevClose)
             if (changeBps !== null) {
-              dailyQuoteMap.set(sym, { price, changeBps, source: 'yahoo_v8_chart' })
+              dailyQuoteMap.set(sym, { price, changeBps, marketCapUsd: null, source: 'yahoo_v8_chart' })
             }
           } catch {
             // Continue with remaining symbols
@@ -1180,6 +1361,15 @@ export class Round5MarketFeedService {
         }
       })
       await Promise.all(fbWorkers)
+    }
+
+    const normalizedHoldingsMap = new Map<string, number>()
+    if (options?.holdingWeightsBySymbol) {
+      for (const [k, v] of Object.entries(options.holdingWeightsBySymbol)) {
+        if (typeof v === 'number' && Number.isFinite(v) && v > 0) {
+          normalizedHoldingsMap.set(k.trim().toUpperCase(), v)
+        }
+      }
     }
 
     const items: HeatmapInstrumentEnrichment[] = []
@@ -1192,7 +1382,10 @@ export class Round5MarketFeedService {
       const daily = dailyQuoteMap.get(sym)
 
       // Strictly keep USD area weights separate from daily change bps (R6-09!)
-      const rawMarketCap = u.instrumentKind === 'equity' ? finiteOrNull(capRow?.marketCap) : null
+      // Equity marketCap: prefer Yahoo v7 -> Tencent live `fields[45]` (`marketCapUsd`)
+      const yahooMarketCap = u.instrumentKind === 'equity' ? finiteOrNull(capRow?.marketCap) : null
+      const tencentMarketCap = u.instrumentKind === 'equity' ? (daily?.marketCapUsd ?? null) : null
+      const rawMarketCap = yahooMarketCap !== null && yahooMarketCap > 0 ? yahooMarketCap : tencentMarketCap
       const marketCap = rawMarketCap !== null && rawMarketCap > 0 ? rawMarketCap : null
       const rawEtfAum =
         u.instrumentKind === 'etf'
@@ -1204,7 +1397,6 @@ export class Round5MarketFeedService {
       const aumAsOfDate = etfAum !== null ? fetchedAt.slice(0, 10) : null
 
       if (changeBps !== null) quotedCount += 1
-      if (marketCap !== null || etfAum !== null) weightedCount += 1
 
       items.push({
         symbol: sym,
@@ -1227,17 +1419,35 @@ export class Round5MarketFeedService {
       })
     }
 
-    const layout = computeGroupedSquarifiedTreemap(
-      items.map((it) => ({
+    const resolveTileWeight = (it: HeatmapInstrumentEnrichment): number | null => {
+      if (areaMode === 'change_abs') {
+        if (it.changeBps === null) return null
+        return Math.max(0.35, Math.abs(it.changeBps) / 100)
+      }
+      if (areaMode === 'my_holdings') {
+        const w = normalizedHoldingsMap.get(it.symbol)
+        return typeof w === 'number' && w > 0 ? w : null
+      }
+      return it.instrumentKind === 'etf' ? it.etfAumUsd : it.marketCapUsd
+    }
+
+    const treemapInputs = items.map((it) => {
+      const weight = resolveTileWeight(it)
+      if (weight !== null && weight > 0) weightedCount += 1
+      return {
         id: it.symbol,
         label: it.symbol,
         secondaryLabel: it.name,
         groupId: it.groupId,
         groupLabel: it.groupLabel,
-        weight: it.instrumentKind === 'etf' ? it.etfAumUsd : it.marketCapUsd,
+        weight,
         changeBps: it.changeBps,
         meta: it
-      })),
+      }
+    })
+
+    const layout = computeGroupedSquarifiedTreemap(
+      treemapInputs,
       { x: 0, y: 0, width, height },
       { groupHeaderHeight: 20, tilePadding: 1, missingWeightBehavior: 'equal_floor' }
     )
@@ -1246,6 +1456,7 @@ export class Round5MarketFeedService {
     const anyRealData = quotedCount > 0 || weightedCount > 0
 
     return {
+      areaMode,
       items,
       layout,
       isEqualWeightFallback,
@@ -1265,9 +1476,14 @@ export class Round5MarketFeedService {
             observedAt: fetchedAt,
             dataQuality: isEqualWeightFallback || quotedCount < items.length ? 'PARTIAL' : 'CONFIRMED',
             currency: 'USD',
-            methodology: isEqualWeightFallback
-              ? 'treemap-daily-quotes-equal-weight-fallback'
-              : 'treemap-marketcap-and-etf-aum'
+            methodology:
+              areaMode === 'change_abs'
+                ? 'treemap-abs-change-weight'
+                : areaMode === 'my_holdings'
+                  ? 'treemap-user-holdings-weight'
+                  : isEqualWeightFallback
+                    ? 'treemap-daily-quotes-equal-weight-fallback'
+                    : 'treemap-marketcap-and-etf-aum'
           })
         : createUnavailableCredibility({
             source: 'tencent_qt+yahoo_v7_marketcap_aum',
@@ -1282,17 +1498,17 @@ export class Round5MarketFeedService {
 
   /**
    * 5. Categorized Market Indices Directory + Shared Live Index Snapshot Map (`MarketQuotePolicy`).
-   * - Uses bounded concurrency (6) instead of serial 20-request waterfall.
-   * - Uses `resolveYahooSafePreviousClose` (R6-01..R6-03) and single URL encoding (R6-04).
-   * - Computes real exchange session status (`marketState`); network error -> `'UNKNOWN'` (NEVER `'CLOSED'`).
-   * - Populates `snapshotsBySymbol` so Top Ticker (`000300.SS`, `^GSPC`), Market Home (`^NDX`, `^GSPC`, `^DJI`),
-   *   Index Drawdown, and Daily Brief all read ONE consistent live snapshot!
+   * - Honors `marketDataSourcePreference` (`auto | tencent | yahoo | eastmoney`) with seamless fallback
+   *   between Yahoo ↔ Tencent (`qt.gtimg.cn`) ↔ EastMoney (`push2his`) so `000300.SS`, `^HSTECH`, `^HSI`,
+   *   US/EU/UK/JP indices stay resilient even when one upstream is slow or blocked!
+   * - Carries accurate `market` region tag (`^GDAXI` -> `'EU'`, `^FTSE` -> `'UK'`, NEVER `'US'`).
    */
   public async fetchCategorizedIndices(options?: {
     signal?: AbortSignal
   }): Promise<CategorizedIndicesBundle> {
     const now = this.nowProvider()
     const fetchedAt = now.toISOString()
+    const pref = this.getActiveMarketDataSourcePreference()
     const categories: Record<MarketIndexDirectoryCategory, CategorizedMarketIndexRow[]> = {
       us_broad: [],
       us_sectors: [],
@@ -1301,124 +1517,256 @@ export class Round5MarketFeedService {
     }
     const snapshotsBySymbol: Record<string, UnifiedMarketQuoteSnapshot> = {}
 
-    const rowsByIndex: CategorizedMarketIndexRow[] = new Array(CATEGORIZED_MARKET_INDEX_DIRECTORY.length)
-    let cursor = 0
-    const workerCount = Math.min(6, CATEGORIZED_MARKET_INDEX_DIRECTORY.length)
+    const rowsByIndex: Array<CategorizedMarketIndexRow | null> = new Array(
+      CATEGORIZED_MARKET_INDEX_DIRECTORY.length
+    ).fill(null)
 
-    const workers = Array.from({ length: workerCount }, async () => {
-      while (cursor < CATEGORIZED_MARKET_INDEX_DIRECTORY.length) {
-        const idx = cursor
-        cursor += 1
-        const spec = CATEGORIZED_MARKET_INDEX_DIRECTORY[idx]
-        // Round 6.1 live fix: Yahoo Finance 404s on `^HSTECH` while `HSTECH.HK` serves live Hang Seng Tech quotes
-        const yahooQuerySymbol = spec.symbol === '^HSTECH' ? 'HSTECH.HK' : spec.symbol
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeYahooChartSymbolOnce(yahooQuerySymbol)}?interval=1d&range=5d`
-        try {
-          const res = await this.fetchWithPolicy('quote', url, 'application/json', options?.signal)
-          if (!res.ok) throw new Error(`HTTP ${res.status}`)
-          const json = (await res.json()) as {
-            chart?: {
-              result?: Array<{
-                meta?: Record<string, unknown>
-                timestamp?: Array<number | null>
-                indicators?: { quote?: Array<{ close?: Array<number | null> }> }
-              }>
-            }
-          }
-          const result = json.chart?.result?.[0]
-          const meta = result?.meta
-          if (!meta) throw new Error('Empty chart meta')
+    const buildRowFromNumbers = (
+      spec: IndexDirectorySpec,
+      params: {
+        price: number
+        previousClose: number | null
+        fiftyTwoWeekHigh: number | null
+        providerMarketState: string | null
+        observedAt: string
+        source: string
+        sourceUrl: string
+      }
+    ): CategorizedMarketIndexRow => {
+      const { changeBps } = computeSafeChangeMetrics(params.price, params.previousClose)
+      const drawdownFrom52wPeakBps = computeDrawdownFromPeakBps(params.price, params.fiftyTwoWeekHigh)
+      const marketState = computeExchangeMarketSession({
+        symbol: spec.symbol,
+        now,
+        providerMarketState: params.providerMarketState
+      })
+      return {
+        symbol: spec.symbol,
+        nameZh: spec.nameZh,
+        nameEn: spec.nameEn,
+        category: spec.category,
+        market: spec.market,
+        currency: spec.currency,
+        isReferenceFuturesOnly: spec.isReferenceFuturesOnly,
+        price: params.price,
+        previousClose: params.previousClose,
+        changeBps,
+        fiftyTwoWeekHigh: params.fiftyTwoWeekHigh,
+        drawdownFrom52wPeakBps,
+        marketState,
+        observedAt: params.observedAt,
+        source: params.source,
+        credibility: createCredibilityMetadata({
+          source: params.source,
+          sourceUrl: params.sourceUrl,
+          fetchedAt,
+          observedAt: params.observedAt,
+          dataQuality: 'DELAYED',
+          currency: spec.currency,
+          methodology: spec.isReferenceFuturesOnly
+            ? 'index-futures-reference-only'
+            : 'spot-index-52w-drawdown'
+        })
+      }
+    }
 
-          const price = finiteOrNull(meta.regularMarketPrice)
-          const previousClose = resolveYahooSafePreviousClose({
-            meta,
-            timestamps: result?.timestamp,
-            closes: result?.indicators?.quote?.[0]?.close,
-            range: '5d',
-            interval: '1d'
-          })
-          const fiftyTwoWeekHigh = finiteOrNull(meta.fiftyTwoWeekHigh)
-          const { changeBps } = computeSafeChangeMetrics(price, previousClose)
-          const drawdownFrom52wPeakBps = computeDrawdownFromPeakBps(price, fiftyTwoWeekHigh)
-          const marketState = computeExchangeMarketSession({
-            symbol: spec.symbol,
-            now,
-            providerMarketState: typeof meta.marketState === 'string' ? meta.marketState : null
-          })
-          const marketTimeSec = finiteOrNull(meta.regularMarketTime)
-          const observedAt = marketTimeSec ? new Date(marketTimeSec * 1000).toISOString() : fetchedAt
-          const rowQuality = price !== null ? 'DELAYED' : 'UNAVAILABLE'
-
-          rowsByIndex[idx] = {
-            symbol: spec.symbol,
-            nameZh: spec.nameZh,
-            nameEn: spec.nameEn,
-            category: spec.category,
-            currency: spec.currency,
-            isReferenceFuturesOnly: spec.isReferenceFuturesOnly,
-            price,
-            previousClose,
-            changeBps,
-            fiftyTwoWeekHigh,
-            drawdownFrom52wPeakBps,
-            marketState,
-            observedAt: price !== null ? observedAt : null,
-            source: 'yahoo_v8_index_chart',
-            credibility:
-              price !== null
-                ? createCredibilityMetadata({
-                    source: 'yahoo_v8_index_chart',
-                    sourceUrl: url,
-                    fetchedAt,
-                    observedAt,
-                    dataQuality: rowQuality,
-                    currency: spec.currency,
-                    methodology: spec.isReferenceFuturesOnly
-                      ? 'index-futures-reference-only'
-                      : 'spot-index-52w-drawdown'
-                  })
-                : createUnavailableCredibility({
-                    source: 'yahoo_v8_index_chart',
-                    sourceUrl: url,
-                    fetchedAt,
-                    reasonCode: 'MISSING_INDEX_PRICE',
-                    reasonZh: `${spec.nameZh} 报价缺失`,
-                    reasonEn: `Missing quote for ${spec.nameEn}`
-                  })
-          }
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err)
-          rowsByIndex[idx] = {
-            symbol: spec.symbol,
-            nameZh: spec.nameZh,
-            nameEn: spec.nameEn,
-            category: spec.category,
-            currency: spec.currency,
-            isReferenceFuturesOnly: spec.isReferenceFuturesOnly,
-            price: null,
-            previousClose: null,
-            changeBps: null,
-            fiftyTwoWeekHigh: null,
-            drawdownFrom52wPeakBps: null,
-            marketState: 'UNKNOWN',
-            observedAt: null,
-            source: 'yahoo_v8_index_chart',
-            credibility: createUnavailableCredibility({
-              source: 'yahoo_v8_index_chart',
-              sourceUrl: url,
-              fetchedAt,
-              reasonCode: 'INDEX_FETCH_FAILED',
-              reasonZh: `${spec.nameZh} 行情暂不可用（${msg}）`,
-              reasonEn: `${spec.nameEn} quote unavailable (${msg})`
-            })
-          }
+    const fetchTencentIndicesForMissing = async (): Promise<void> => {
+      const targets: Array<{ idx: number; spec: IndexDirectorySpec; code: string }> = []
+      for (let i = 0; i < CATEGORIZED_MARKET_INDEX_DIRECTORY.length; i += 1) {
+        if (rowsByIndex[i]?.price !== null && rowsByIndex[i] !== null) continue
+        const spec = CATEGORIZED_MARKET_INDEX_DIRECTORY[i]
+        if (spec.tencentCode) {
+          targets.push({ idx: i, spec, code: spec.tencentCode })
         }
       }
-    })
-    await Promise.all(workers)
+      if (targets.length === 0) return
+      const qList = targets.map((t) => t.code).join(',')
+      const url = `https://qt.gtimg.cn/q=${encodeURIComponent(qList)}`
+      try {
+        const res = await this.fetchWithPolicy('quote', url, 'text/plain', options?.signal, {
+          Referer: 'https://gu.qq.com/'
+        })
+        if (!res.ok) return
+        const parsed = parseTencentMultiMarketQuoteBatch(await res.text())
+        for (const t of targets) {
+          const entry = parsed.get(t.code.toLowerCase())
+          if (!entry) continue
+          rowsByIndex[t.idx] = buildRowFromNumbers(t.spec, {
+            price: entry.price,
+            previousClose: entry.prevClose,
+            fiftyTwoWeekHigh: entry.fiftyTwoWeekHigh,
+            providerMarketState: null,
+            observedAt: fetchedAt,
+            source: 'tencent_qt_index',
+            sourceUrl: url
+          })
+        }
+      } catch {
+        // Fallback to remaining sources
+      }
+    }
+
+    const fetchYahooIndicesForMissing = async (): Promise<void> => {
+      const missingIndices: number[] = []
+      for (let i = 0; i < CATEGORIZED_MARKET_INDEX_DIRECTORY.length; i += 1) {
+        if (rowsByIndex[i]?.price !== null && rowsByIndex[i] !== null) continue
+        missingIndices.push(i)
+      }
+      if (missingIndices.length === 0) return
+
+      let cursor = 0
+      const workerCount = Math.min(6, missingIndices.length)
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < missingIndices.length) {
+          const idx = missingIndices[cursor]
+          cursor += 1
+          const spec = CATEGORIZED_MARKET_INDEX_DIRECTORY[idx]
+          // Round 6.1 live fix: Yahoo Finance 404s on `^HSTECH` while `HSTECH.HK` serves live Hang Seng Tech quotes
+          const yahooQuerySymbol = spec.symbol === '^HSTECH' ? 'HSTECH.HK' : spec.symbol
+          const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeYahooChartSymbolOnce(yahooQuerySymbol)}?interval=1d&range=5d`
+          try {
+            const res = await this.fetchWithPolicy('quote', url, 'application/json', options?.signal)
+            if (!res.ok) continue
+            const json = (await res.json()) as {
+              chart?: {
+                result?: Array<{
+                  meta?: Record<string, unknown>
+                  timestamp?: Array<number | null>
+                  indicators?: { quote?: Array<{ close?: Array<number | null> }> }
+                }>
+              }
+            }
+            const result = json.chart?.result?.[0]
+            const meta = result?.meta
+            if (!meta) continue
+
+            const price = finiteOrNull(meta.regularMarketPrice)
+            if (price === null || price <= 0) continue
+            const previousClose = resolveYahooSafePreviousClose({
+              meta,
+              timestamps: result?.timestamp,
+              closes: result?.indicators?.quote?.[0]?.close,
+              range: '5d',
+              interval: '1d'
+            })
+            const fiftyTwoWeekHigh = finiteOrNull(meta.fiftyTwoWeekHigh)
+            const marketTimeSec = finiteOrNull(meta.regularMarketTime)
+            const observedAt = marketTimeSec ? new Date(marketTimeSec * 1000).toISOString() : fetchedAt
+
+            rowsByIndex[idx] = buildRowFromNumbers(spec, {
+              price,
+              previousClose,
+              fiftyTwoWeekHigh,
+              providerMarketState: typeof meta.marketState === 'string' ? meta.marketState : null,
+              observedAt,
+              source: 'yahoo_v8_index_chart',
+              sourceUrl: url
+            })
+          } catch {
+            // Continue to fallback source
+          }
+        }
+      })
+      await Promise.all(workers)
+    }
+
+    const fetchEastMoneyIndicesForMissing = async (): Promise<void> => {
+      const missingIndices: number[] = []
+      for (let i = 0; i < CATEGORIZED_MARKET_INDEX_DIRECTORY.length; i += 1) {
+        if (rowsByIndex[i]?.price !== null && rowsByIndex[i] !== null) continue
+        if (CATEGORIZED_MARKET_INDEX_DIRECTORY[i].eastmoneySecid) {
+          missingIndices.push(i)
+        }
+      }
+      if (missingIndices.length === 0) return
+
+      let cursor = 0
+      const workerCount = Math.min(4, missingIndices.length)
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (cursor < missingIndices.length) {
+          const idx = missingIndices[cursor]
+          cursor += 1
+          const spec = CATEGORIZED_MARKET_INDEX_DIRECTORY[idx]
+          const secid = spec.eastmoneySecid
+          if (!secid) continue
+          const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56&klt=101&fqt=1&end=20500101&lmt=260`
+          try {
+            const res = await this.fetchWithPolicy('quote', url, 'application/json', options?.signal, {
+              Referer: 'https://quote.eastmoney.com/'
+            })
+            if (!res.ok) continue
+            const json = (await res.json()) as { data?: { klines?: string[] } }
+            const klines = json.data?.klines ?? []
+            if (klines.length === 0) continue
+            const closes: number[] = []
+            let maxHigh = 0
+            for (const rowStr of klines) {
+              const parts = rowStr.split(',')
+              const c = finiteOrNull(parts[2])
+              const h = finiteOrNull(parts[3])
+              if (c !== null && c > 0) closes.push(c)
+              if (h !== null && h > maxHigh) maxHigh = h
+            }
+            if (closes.length === 0) continue
+            const price = closes[closes.length - 1]
+            const previousClose = closes.length >= 2 ? closes[closes.length - 2] : null
+            rowsByIndex[idx] = buildRowFromNumbers(spec, {
+              price,
+              previousClose,
+              fiftyTwoWeekHigh: maxHigh > 0 ? maxHigh : null,
+              providerMarketState: null,
+              observedAt: fetchedAt,
+              source: 'eastmoney_push2his_index',
+              sourceUrl: url
+            })
+          } catch {
+            // Continue
+          }
+        }
+      })
+      await Promise.all(workers)
+    }
+
+    const stages: Array<() => Promise<void>> =
+      pref === 'tencent'
+        ? [fetchTencentIndicesForMissing, fetchYahooIndicesForMissing, fetchEastMoneyIndicesForMissing]
+        : pref === 'eastmoney'
+          ? [fetchEastMoneyIndicesForMissing, fetchTencentIndicesForMissing, fetchYahooIndicesForMissing]
+          : [fetchYahooIndicesForMissing, fetchTencentIndicesForMissing, fetchEastMoneyIndicesForMissing]
+
+    for (const stage of stages) {
+      await stage()
+    }
 
     let okCount = 0
-    for (const row of rowsByIndex) {
+    for (let i = 0; i < CATEGORIZED_MARKET_INDEX_DIRECTORY.length; i += 1) {
+      const spec = CATEGORIZED_MARKET_INDEX_DIRECTORY[i]
+      const row: CategorizedMarketIndexRow =
+        rowsByIndex[i] ?? {
+          symbol: spec.symbol,
+          nameZh: spec.nameZh,
+          nameEn: spec.nameEn,
+          category: spec.category,
+          market: spec.market,
+          currency: spec.currency,
+          isReferenceFuturesOnly: spec.isReferenceFuturesOnly,
+          price: null,
+          previousClose: null,
+          changeBps: null,
+          fiftyTwoWeekHigh: null,
+          drawdownFrom52wPeakBps: null,
+          marketState: 'UNKNOWN',
+          observedAt: null,
+          source: 'unavailable',
+          credibility: createUnavailableCredibility({
+            source: 'multi_source_index_feed',
+            fetchedAt,
+            reasonCode: 'INDEX_FETCH_FAILED',
+            reasonZh: `${spec.nameZh} 多源行情均暂不可用`,
+            reasonEn: `${spec.nameEn} quote unavailable across all sources`
+          })
+        }
+
       if (row.price !== null) okCount += 1
       categories[row.category].push(row)
       const { changePct } = computeSafeChangeMetrics(row.price, row.previousClose)
@@ -1450,18 +1798,770 @@ export class Round5MarketFeedService {
       credibility:
         okCount === 0
           ? createUnavailableCredibility({
-              source: 'yahoo_v8_index_chart',
+              source: 'multi_source_index_feed',
               fetchedAt,
               reasonCode: 'ALL_INDICES_UNAVAILABLE',
               reasonZh: '市场指数目录行情暂不可用，请稍后重试',
               reasonEn: 'Market index directory quotes currently unavailable'
             })
           : createCredibilityMetadata({
-              source: 'yahoo_v8_index_chart',
+              source: pref === 'auto' ? 'yahoo+tencent+eastmoney' : `${pref}_preferred_multi_source`,
               fetchedAt,
               observedAt: fetchedAt,
               dataQuality: okCount === total ? 'DELAYED' : 'PARTIAL',
               methodology: 'categorized-market-indices-52w'
+            })
+    }
+  }
+
+  /**
+   * 5b. Live Connectivity Probe across all 6 public market & disclosure upstreams.
+   * Returns exact latency (ms), HTTP status, and ok/fail without ever throwing.
+   */
+  public async probeMarketDataSources(options?: {
+    signal?: AbortSignal
+  }): Promise<MarketDataSourceProbeResult> {
+    const checkedAt = this.nowProvider().toISOString()
+    const targets: ReadonlyArray<{
+      id: MarketDataSourceProbeId
+      nameZh: string
+      nameEn: string
+      policy: 'quote' | 'intel'
+      url: string
+      accept: string
+      headers?: Record<string, string>
+    }> = [
+      {
+        id: 'yahoo',
+        nameZh: 'Yahoo Finance（美股/全球指数）',
+        nameEn: 'Yahoo Finance (US & Global)',
+        policy: 'quote',
+        url: 'https://query1.finance.yahoo.com/v8/finance/chart/SPY?interval=1d&range=1d',
+        accept: 'application/json'
+      },
+      {
+        id: 'tencent',
+        nameZh: '腾讯行情（A股/港股/美股）',
+        nameEn: 'Tencent Finance (CN/HK/US)',
+        policy: 'quote',
+        url: 'https://qt.gtimg.cn/q=usNVDA',
+        accept: 'text/plain',
+        headers: { Referer: 'https://gu.qq.com/' }
+      },
+      {
+        id: 'eastmoney',
+        nameZh: '东方财富（A股/基金/指数）',
+        nameEn: 'EastMoney (CN/Funds/Indices)',
+        policy: 'quote',
+        url: 'https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=1.000300&fields1=f1&fields2=f51,f53&klt=101&fqt=1&end=20500101&lmt=2',
+        accept: 'application/json',
+        headers: { Referer: 'https://quote.eastmoney.com/' }
+      },
+      {
+        id: 'sec_edgar',
+        nameZh: 'SEC EDGAR（13F / Form 4 公告）',
+        nameEn: 'SEC EDGAR (13F / Form 4)',
+        policy: 'intel',
+        url: 'https://data.sec.gov/submissions/CIK0000320193.json',
+        accept: 'application/json',
+        headers: { 'User-Agent': PROBE_SEC_EDGAR_USER_AGENT }
+      },
+      {
+        id: 'nasdaq',
+        nameZh: 'Nasdaq（财报日历 / Top 50）',
+        nameEn: 'Nasdaq (Earnings Calendar)',
+        policy: 'intel',
+        url: 'https://api.nasdaq.com/api/analyst/AAPL/earnings-date',
+        accept: 'application/json',
+        headers: { 'User-Agent': CNN_CHROME_USER_AGENT, Referer: 'https://www.nasdaq.com/' }
+      },
+      {
+        id: 'cnn',
+        nameZh: 'CNN 恐惧与贪婪指数',
+        nameEn: 'CNN Fear & Greed Index',
+        policy: 'intel',
+        url: 'https://production.dataviz.cnn.io/index/fearandgreed/graphdata',
+        accept: 'application/json',
+        headers: { 'User-Agent': CNN_CHROME_USER_AGENT, Referer: CNN_FEAR_GREED_REFERER }
+      }
+    ]
+
+    const sources: MarketDataSourceProbeItem[] = await Promise.all(
+      targets.map(async (t): Promise<MarketDataSourceProbeItem> => {
+        const startedAt = Date.now()
+        try {
+          const res = await this.fetchWithPolicy(t.policy, t.url, t.accept, options?.signal, t.headers)
+          const latencyMs = Math.max(0, Date.now() - startedAt)
+          return {
+            id: t.id,
+            nameZh: t.nameZh,
+            nameEn: t.nameEn,
+            endpointUrl: t.url,
+            ok: res.ok,
+            httpStatus: res.status,
+            latencyMs,
+            errorMessage: res.ok ? null : `HTTP ${res.status}`,
+            checkedAt: this.nowProvider().toISOString()
+          }
+        } catch (err) {
+          const latencyMs = Math.max(0, Date.now() - startedAt)
+          return {
+            id: t.id,
+            nameZh: t.nameZh,
+            nameEn: t.nameEn,
+            endpointUrl: t.url,
+            ok: false,
+            httpStatus: null,
+            latencyMs,
+            errorMessage: err instanceof Error ? err.message : String(err),
+            checkedAt: this.nowProvider().toISOString()
+          }
+        }
+      })
+    )
+
+    return {
+      preference: this.getActiveMarketDataSourcePreference(),
+      sources,
+      checkedAt
+    }
+  }
+
+  private async fetchYahooDailyCloseSeries(
+    symbol: string,
+    range: '1y' | '2y',
+    signal?: AbortSignal
+  ): Promise<{ series: UsMarketSentimentHistoryPoint[]; sourceUrl: string }> {
+    const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeYahooChartSymbolOnce(symbol)}?interval=1d&range=${range}`
+    const res = await this.fetchWithPolicy('quote', url, 'application/json', signal)
+    if (!res.ok) throw new Error(`Yahoo ${symbol} HTTP ${res.status}`)
+    const json = (await res.json()) as {
+      chart?: {
+        result?: Array<{
+          timestamp?: Array<number | null>
+          indicators?: { quote?: Array<{ close?: Array<number | null> }> }
+        }>
+      }
+    }
+    const r0 = json.chart?.result?.[0]
+    const ts = r0?.timestamp ?? []
+    const closes = r0?.indicators?.quote?.[0]?.close ?? []
+    const byDate = new Map<string, number>()
+    const len = Math.min(ts.length, closes.length)
+    for (let i = 0; i < len; i += 1) {
+      const t = ts[i]
+      const c = finiteOrNull(closes[i])
+      if (typeof t !== 'number' || !Number.isFinite(t) || c === null || c <= 0) continue
+      const date = formatEpochMsToNewYorkDate(t * 1000)
+      byDate.set(date, c)
+    }
+    const series = Array.from(byDate.entries())
+      .sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([date, value]) => ({ date, value }))
+    return { series, sourceUrl: url }
+  }
+
+  /**
+   * 5c. 8-Dimension US Market Sentiment Cockpit (`MarketQuotePolicy` + `MarketIntelPolicy`):
+   * Concurrently aggregates:
+   * 1. `cnn_fear_greed` (CNN F&G + 7 sub-indicators)
+   * 2. `vix` (`^VIX` 1Y)
+   * 3. `vix_term` (`^VIX / ^VIX3M`, >1.0 = Backwardation / extreme near-term fear)
+   * 4. `skew` (`^SKEW` 1Y CBOE tail-risk)
+   * 5. `credit_risk` (`HYG / TLT` 1Y credit vs safe-haven ratio)
+   * 6. `us10y` (`^TNX` 1Y 10Y Treasury yield)
+   * 7. `spx_ma200` (`^GSPC` 2Y bars -> % deviation from 200-day SMA)
+   * 8. `crypto_fng` (`https://api.alternative.me/fng/?limit=365`)
+   * Graceful per-card degradation: failure of any single dimension NEVER breaks the other 7!
+   */
+  public async fetchUsSentimentCockpit(options?: {
+    signal?: AbortSignal
+  }): Promise<UsMarketSentimentCockpitDto> {
+    const fetchedAt = this.nowProvider().toISOString()
+
+    const makeUnavailableDim = (
+      id: UsSentimentDimensionId,
+      nameZh: string,
+      nameEn: string,
+      unit: string,
+      source: string,
+      reasonZh: string,
+      reasonEn: string
+    ): UsMarketSentimentDimensionDto => ({
+      id,
+      nameZh,
+      nameEn,
+      unit,
+      currentValue: null,
+      prevClose: null,
+      changePct: null,
+      percentile1Y: null,
+      statusLabelZh: '暂不可用',
+      statusLabelEn: 'Unavailable',
+      tone: 'unavailable',
+      source,
+      history: [],
+      unavailableReasonZh: reasonZh,
+      unavailableReasonEn: reasonEn,
+      credibility: createUnavailableCredibility({
+        source,
+        fetchedAt,
+        reasonCode: `SENTIMENT_${id.toUpperCase()}_UNAVAILABLE`,
+        reasonZh,
+        reasonEn
+      })
+    })
+
+    const safeSeries = async (
+      symbol: string,
+      range: '1y' | '2y'
+    ): Promise<{ series: UsMarketSentimentHistoryPoint[]; sourceUrl: string } | { error: string }> => {
+      try {
+        const res = await this.fetchYahooDailyCloseSeries(symbol, range, options?.signal)
+        if (res.series.length === 0) return { error: `Empty series for ${symbol}` }
+        return res
+      } catch (err) {
+        return { error: err instanceof Error ? err.message : String(err) }
+      }
+    }
+
+    const fetchCryptoFng = async (): Promise<UsMarketSentimentDimensionDto> => {
+      const url = 'https://api.alternative.me/fng/?limit=365'
+      try {
+        const res = await this.fetchWithPolicy('intel', url, 'application/json', options?.signal)
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
+        const json = (await res.json()) as {
+          data?: Array<{ value?: string; value_classification?: string; timestamp?: string }>
+        }
+        const byDate = new Map<string, number>()
+        for (const item of json.data ?? []) {
+          const val = finiteOrNull(item.value)
+          const tsSec = finiteOrNull(item.timestamp)
+          if (val === null || tsSec === null) continue
+          const date = new Date(tsSec * 1000).toISOString().slice(0, 10)
+          byDate.set(date, Math.round(val * 10) / 10)
+        }
+        const history = Array.from(byDate.entries())
+          .sort((a, b) => a[0].localeCompare(b[0]))
+          .map(([date, value]) => ({ date, value }))
+        if (history.length === 0) throw new Error('Empty crypto F&G data')
+        const cur = history[history.length - 1].value
+        const prev = history.length >= 2 ? history[history.length - 2].value : null
+        const changePct = prev !== null && prev > 0 ? round2(((cur - prev) / prev) * 100) : null
+        const zone = classifyFearGreedZone(cur)
+        const labels: Record<FearGreedZoneId, [string, string]> = {
+          extreme_fear: ['极度恐惧', 'Extreme Fear'],
+          fear: ['恐惧', 'Fear'],
+          neutral: ['中性', 'Neutral'],
+          greed: ['贪婪', 'Greed'],
+          extreme_greed: ['极度贪婪', 'Extreme Greed']
+        }
+        return {
+          id: 'crypto_fng',
+          nameZh: '加密市场恐贪指数',
+          nameEn: 'Crypto Fear & Greed',
+          unit: 'score',
+          currentValue: cur,
+          prevClose: prev,
+          changePct,
+          percentile1Y: computePercentileRank(history.map((p) => p.value), cur),
+          statusLabelZh: labels[zone][0],
+          statusLabelEn: labels[zone][1],
+          tone: zone,
+          source: 'alternative_me_fng',
+          history,
+          unavailableReasonZh: null,
+          unavailableReasonEn: null,
+          credibility: createCredibilityMetadata({
+            source: 'alternative_me_fng',
+            sourceUrl: url,
+            fetchedAt,
+            observedAt: fetchedAt,
+            dataQuality: 'CONFIRMED',
+            methodology: 'crypto-fng-365d'
+          })
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        return makeUnavailableDim(
+          'crypto_fng',
+          '加密市场恐贪指数',
+          'Crypto Fear & Greed',
+          'score',
+          'alternative_me_fng',
+          `加密恐贪接口暂不可用（${msg}）`,
+          `Crypto F&G feed unavailable (${msg})`
+        )
+      }
+    }
+
+    const [
+      cnnResult,
+      vixRes,
+      vix3mRes,
+      skewRes,
+      hygRes,
+      tltRes,
+      tnxRes,
+      spxRes,
+      cryptoDim
+    ] = await Promise.all([
+      this.fetchFearGreedTrend({ lookbackDays: 365, signal: options?.signal }),
+      safeSeries('^VIX', '1y'),
+      safeSeries('^VIX3M', '1y'),
+      safeSeries('^SKEW', '1y'),
+      safeSeries('HYG', '1y'),
+      safeSeries('TLT', '1y'),
+      safeSeries('^TNX', '1y'),
+      safeSeries('^GSPC', '2y'),
+      fetchCryptoFng()
+    ])
+
+    // 1. CNN Fear & Greed
+    const cnnHistory = cnnResult.points.map((p) => ({ date: p.date, value: p.score }))
+    const cnnDim: UsMarketSentimentDimensionDto =
+      cnnResult.currentScore !== null
+        ? (() => {
+            const cur = cnnResult.currentScore
+            const prev = cnnResult.oneDayAgoScore
+            const changePct = prev !== null && prev > 0 ? round2(((cur - prev) / prev) * 100) : null
+            const zone = cnnResult.currentZone ?? classifyFearGreedZone(cur)
+            const labels: Record<FearGreedZoneId, [string, string]> = {
+              extreme_fear: ['极度恐惧', 'Extreme Fear'],
+              fear: ['恐惧', 'Fear'],
+              neutral: ['中性', 'Neutral'],
+              greed: ['贪婪', 'Greed'],
+              extreme_greed: ['极度贪婪', 'Extreme Greed']
+            }
+            return {
+              id: 'cnn_fear_greed',
+              nameZh: 'CNN 恐惧与贪婪',
+              nameEn: 'CNN Fear & Greed',
+              unit: 'score',
+              currentValue: cur,
+              prevClose: prev,
+              changePct,
+              percentile1Y: computePercentileRank(cnnHistory.map((p) => p.value), cur),
+              statusLabelZh: labels[zone][0],
+              statusLabelEn: labels[zone][1],
+              tone: zone,
+              source: cnnResult.credibility.source,
+              history: cnnHistory,
+              subIndicators: cnnResult.subIndicators,
+              unavailableReasonZh: null,
+              unavailableReasonEn: null,
+              credibility: cnnResult.credibility
+            }
+          })()
+        : makeUnavailableDim(
+            'cnn_fear_greed',
+            'CNN 恐惧与贪婪',
+            'CNN Fear & Greed',
+            'score',
+            'cnn_fear_and_greed',
+            cnnResult.credibility.unavailableReasonZh ?? 'CNN 恐惧与贪婪数据暂不可用',
+            cnnResult.credibility.unavailableReasonEn ?? 'CNN Fear & Greed unavailable'
+          )
+
+    // 2. VIX
+    const vixDim: UsMarketSentimentDimensionDto =
+      'series' in vixRes
+        ? (() => {
+            const hist = vixRes.series.map((p) => ({ date: p.date, value: round2(p.value) ?? p.value }))
+            const cur = hist[hist.length - 1].value
+            const prev = hist.length >= 2 ? hist[hist.length - 2].value : null
+            const changePct = prev !== null && prev > 0 ? round2(((cur - prev) / prev) * 100) : null
+            const [zh, en, tone]: [string, string, UsSentimentTone] =
+              cur >= 28
+                ? ['极度恐慌波动', 'High Fear / Stress', 'danger']
+                : cur >= 20
+                  ? ['波动抬升警戒', 'Elevated Volatility', 'warning']
+                  : cur < 14
+                    ? ['低波平静区间', 'Calm / Low Vol', 'calm']
+                    : ['常规波动区间', 'Normal Volatility', 'neutral']
+            return {
+              id: 'vix',
+              nameZh: 'VIX 恐慌指数',
+              nameEn: 'CBOE VIX',
+              unit: 'pts',
+              currentValue: cur,
+              prevClose: prev,
+              changePct,
+              percentile1Y: computePercentileRank(hist.map((p) => p.value), cur),
+              statusLabelZh: zh,
+              statusLabelEn: en,
+              tone,
+              source: 'yahoo_v8_chart',
+              history: hist,
+              unavailableReasonZh: null,
+              unavailableReasonEn: null,
+              credibility: createCredibilityMetadata({
+                source: 'yahoo_v8_chart',
+                sourceUrl: vixRes.sourceUrl,
+                fetchedAt,
+                observedAt: fetchedAt,
+                dataQuality: 'DELAYED',
+                methodology: 'cboe-vix-1y'
+              })
+            }
+          })()
+        : makeUnavailableDim(
+            'vix',
+            'VIX 恐慌指数',
+            'CBOE VIX',
+            'pts',
+            'yahoo_v8_chart',
+            `VIX 序列暂不可用（${vixRes.error}）`,
+            `VIX series unavailable (${vixRes.error})`
+          )
+
+    // 3. VIX Term Structure (^VIX / ^VIX3M)
+    const vixTermDim: UsMarketSentimentDimensionDto =
+      'series' in vixRes && 'series' in vix3mRes
+        ? (() => {
+            const map3m = new Map(vix3mRes.series.map((p) => [p.date, p.value]))
+            const hist: UsMarketSentimentHistoryPoint[] = []
+            for (const p of vixRes.series) {
+              const v3m = map3m.get(p.date)
+              if (typeof v3m === 'number' && v3m > 0) {
+                hist.push({ date: p.date, value: Math.round((p.value / v3m) * 1000) / 1000 })
+              }
+            }
+            if (hist.length === 0) {
+              return makeUnavailableDim(
+                'vix_term',
+                'VIX 期限结构 (VIX/VIX3M)',
+                'VIX Term Structure (VIX/VIX3M)',
+                'ratio',
+                'yahoo_v8_chart',
+                'VIX 与 VIX3M 无重叠交易日数据',
+                'No overlapping dates between ^VIX and ^VIX3M'
+              )
+            }
+            const cur = hist[hist.length - 1].value
+            const prev = hist.length >= 2 ? hist[hist.length - 2].value : null
+            const changePct = prev !== null && prev > 0 ? round2(((cur - prev) / prev) * 100) : null
+            const [zh, en, tone]: [string, string, UsSentimentTone] =
+              cur > 1.0
+                ? ['期限倒挂 · 近端恐慌', 'Backwardation · Near-Term Fear', 'danger']
+                : cur >= 0.95
+                  ? ['期限趋平警戒', 'Flattening Curve', 'warning']
+                  : cur < 0.85
+                    ? ['深度升水 · 情绪安稳', 'Deep Contango · Calm', 'calm']
+                    : ['正常升水结构', 'Normal Contango', 'neutral']
+            return {
+              id: 'vix_term',
+              nameZh: 'VIX 期限结构 (VIX/VIX3M)',
+              nameEn: 'VIX Term Structure (VIX/VIX3M)',
+              unit: 'ratio',
+              currentValue: cur,
+              prevClose: prev,
+              changePct,
+              percentile1Y: computePercentileRank(hist.map((p) => p.value), cur),
+              statusLabelZh: zh,
+              statusLabelEn: en,
+              tone,
+              source: 'yahoo_v8_chart',
+              history: hist,
+              unavailableReasonZh: null,
+              unavailableReasonEn: null,
+              credibility: createCredibilityMetadata({
+                source: 'yahoo_v8_chart',
+                sourceUrl: vix3mRes.sourceUrl,
+                fetchedAt,
+                observedAt: fetchedAt,
+                dataQuality: 'DELAYED',
+                methodology: 'vix-div-vix3m-1y'
+              })
+            }
+          })()
+        : makeUnavailableDim(
+            'vix_term',
+            'VIX 期限结构 (VIX/VIX3M)',
+            'VIX Term Structure (VIX/VIX3M)',
+            'ratio',
+            'yahoo_v8_chart',
+            'VIX 或 VIX3M 序列暂不可用',
+            '^VIX or ^VIX3M series unavailable'
+          )
+
+    // 4. CBOE SKEW
+    const skewDim: UsMarketSentimentDimensionDto =
+      'series' in skewRes
+        ? (() => {
+            const hist = skewRes.series.map((p) => ({ date: p.date, value: round2(p.value) ?? p.value }))
+            const cur = hist[hist.length - 1].value
+            const prev = hist.length >= 2 ? hist[hist.length - 2].value : null
+            const changePct = prev !== null && prev > 0 ? round2(((cur - prev) / prev) * 100) : null
+            const [zh, en, tone]: [string, string, UsSentimentTone] =
+              cur >= 145
+                ? ['尾部对冲极高', 'Elevated Tail-Risk Hedging', 'danger']
+                : cur >= 135
+                  ? ['尾部避险升温', 'Rising Tail-Risk Demand', 'warning']
+                  : cur < 120
+                    ? ['尾部担忧较低', 'Low Tail-Risk Pricing', 'calm']
+                    : ['常规偏度水平', 'Normal Skew', 'neutral']
+            return {
+              id: 'skew',
+              nameZh: 'CBOE SKEW 尾部风险',
+              nameEn: 'CBOE SKEW Tail Risk',
+              unit: 'pts',
+              currentValue: cur,
+              prevClose: prev,
+              changePct,
+              percentile1Y: computePercentileRank(hist.map((p) => p.value), cur),
+              statusLabelZh: zh,
+              statusLabelEn: en,
+              tone,
+              source: 'yahoo_v8_chart',
+              history: hist,
+              unavailableReasonZh: null,
+              unavailableReasonEn: null,
+              credibility: createCredibilityMetadata({
+                source: 'yahoo_v8_chart',
+                sourceUrl: skewRes.sourceUrl,
+                fetchedAt,
+                observedAt: fetchedAt,
+                dataQuality: 'DELAYED',
+                methodology: 'cboe-skew-1y'
+              })
+            }
+          })()
+        : makeUnavailableDim(
+            'skew',
+            'CBOE SKEW 尾部风险',
+            'CBOE SKEW Tail Risk',
+            'pts',
+            'yahoo_v8_chart',
+            `SKEW 序列暂不可用（${skewRes.error}）`,
+            `SKEW series unavailable (${skewRes.error})`
+          )
+
+    // 5. Credit vs Safe-Haven Ratio (HYG / TLT)
+    const creditDim: UsMarketSentimentDimensionDto =
+      'series' in hygRes && 'series' in tltRes
+        ? (() => {
+            const tltMap = new Map(tltRes.series.map((p) => [p.date, p.value]))
+            const hist: UsMarketSentimentHistoryPoint[] = []
+            for (const p of hygRes.series) {
+              const tlt = tltMap.get(p.date)
+              if (typeof tlt === 'number' && tlt > 0) {
+                hist.push({ date: p.date, value: Math.round((p.value / tlt) * 1000) / 1000 })
+              }
+            }
+            if (hist.length === 0) {
+              return makeUnavailableDim(
+                'credit_risk',
+                '信用风险偏好 (HYG/TLT)',
+                'Credit Risk Appetite (HYG/TLT)',
+                'ratio',
+                'yahoo_v8_chart',
+                'HYG 与 TLT 无重叠交易日数据',
+                'No overlapping dates between HYG and TLT'
+              )
+            }
+            const cur = hist[hist.length - 1].value
+            const prev = hist.length >= 2 ? hist[hist.length - 2].value : null
+            const changePct = prev !== null && prev > 0 ? round2(((cur - prev) / prev) * 100) : null
+            const pct1Y = computePercentileRank(hist.map((p) => p.value), cur)
+            const [zh, en, tone]: [string, string, UsSentimentTone] =
+              (pct1Y ?? 50) >= 75
+                ? ['信用风险偏好强劲', 'Risk-On Credit Appetite', 'greed']
+                : (pct1Y ?? 50) <= 25
+                  ? ['资金转向国债避险', 'Flight to Treasuries', 'warning']
+                  : ['信用利差均衡', 'Balanced Credit Spread', 'neutral']
+            return {
+              id: 'credit_risk',
+              nameZh: '信用风险偏好 (HYG/TLT)',
+              nameEn: 'Credit Risk Appetite (HYG/TLT)',
+              unit: 'ratio',
+              currentValue: cur,
+              prevClose: prev,
+              changePct,
+              percentile1Y: pct1Y,
+              statusLabelZh: zh,
+              statusLabelEn: en,
+              tone,
+              source: 'yahoo_v8_chart',
+              history: hist,
+              unavailableReasonZh: null,
+              unavailableReasonEn: null,
+              credibility: createCredibilityMetadata({
+                source: 'yahoo_v8_chart',
+                sourceUrl: hygRes.sourceUrl,
+                fetchedAt,
+                observedAt: fetchedAt,
+                dataQuality: 'DELAYED',
+                methodology: 'hyg-div-tlt-1y'
+              })
+            }
+          })()
+        : makeUnavailableDim(
+            'credit_risk',
+            '信用风险偏好 (HYG/TLT)',
+            'Credit Risk Appetite (HYG/TLT)',
+            'ratio',
+            'yahoo_v8_chart',
+            'HYG 或 TLT 序列暂不可用',
+            'HYG or TLT series unavailable'
+          )
+
+    // 6. US 10Y Treasury Yield (^TNX)
+    const us10yDim: UsMarketSentimentDimensionDto =
+      'series' in tnxRes
+        ? (() => {
+            // Yahoo `^TNX` quotes yield * 10 (e.g., 42.5 => 4.25%) on some feeds; normalize > 20 -> /10
+            const hist = tnxRes.series.map((p) => {
+              const normalized = p.value > 20 ? p.value / 10 : p.value
+              return { date: p.date, value: Math.round(normalized * 1000) / 1000 }
+            })
+            const cur = hist[hist.length - 1].value
+            const prev = hist.length >= 2 ? hist[hist.length - 2].value : null
+            const changePct = prev !== null && prev > 0 ? round2(((cur - prev) / prev) * 100) : null
+            const [zh, en, tone]: [string, string, UsSentimentTone] =
+              cur >= 4.75
+                ? ['高利率估值压制', 'High Yield Pressure', 'danger']
+                : cur >= 4.25
+                  ? ['利率偏紧区间', 'Restrictive Yield Zone', 'warning']
+                  : cur <= 3.5
+                    ? ['利率宽松友好', 'Accommodative Yield', 'calm']
+                    : ['中性利率区间', 'Neutral Rate Zone', 'neutral']
+            return {
+              id: 'us10y',
+              nameZh: '美债10年期收益率',
+              nameEn: 'US 10Y Treasury Yield',
+              unit: '%',
+              currentValue: cur,
+              prevClose: prev,
+              changePct,
+              percentile1Y: computePercentileRank(hist.map((p) => p.value), cur),
+              statusLabelZh: zh,
+              statusLabelEn: en,
+              tone,
+              source: 'yahoo_v8_chart',
+              history: hist,
+              unavailableReasonZh: null,
+              unavailableReasonEn: null,
+              credibility: createCredibilityMetadata({
+                source: 'yahoo_v8_chart',
+                sourceUrl: tnxRes.sourceUrl,
+                fetchedAt,
+                observedAt: fetchedAt,
+                dataQuality: 'DELAYED',
+                methodology: 'us10y-tnx-1y'
+              })
+            }
+          })()
+        : makeUnavailableDim(
+            'us10y',
+            '美债10年期收益率',
+            'US 10Y Treasury Yield',
+            '%',
+            'yahoo_v8_chart',
+            `10年期美债收益率暂不可用（${tnxRes.error}）`,
+            `US 10Y Treasury yield unavailable (${tnxRes.error})`
+          )
+
+    // 7. S&P 500 Deviation from 200-Day Moving Average (^GSPC 2Y bars)
+    const spxMa200Dim: UsMarketSentimentDimensionDto =
+      'series' in spxRes && spxRes.series.length >= 200
+        ? (() => {
+            const bars = spxRes.series
+            const devPoints: UsMarketSentimentHistoryPoint[] = []
+            let rollingSum = 0
+            for (let i = 0; i < bars.length; i += 1) {
+              rollingSum += bars[i].value
+              if (i >= 200) {
+                rollingSum -= bars[i - 200].value
+              }
+              if (i >= 199) {
+                const ma200 = rollingSum / 200
+                const devPct = ((bars[i].value - ma200) / ma200) * 100
+                devPoints.push({ date: bars[i].date, value: Math.round(devPct * 100) / 100 })
+              }
+            }
+            const hist = devPoints.slice(-252)
+            const cur = hist[hist.length - 1].value
+            const prev = hist.length >= 2 ? hist[hist.length - 2].value : null
+            const changePct = prev !== null ? round2(cur - prev) : null
+            const [zh, en, tone]: [string, string, UsSentimentTone] =
+              cur >= 12
+                ? ['显著高于200日线 · 偏热', 'Extended Above 200DMA', 'greed']
+                : cur >= 3
+                  ? ['稳健多头趋势', 'Healthy Uptrend', 'calm']
+                  : cur > -3
+                    ? ['200日均线附近拉锯', 'Near 200DMA Pivot', 'neutral']
+                    : cur > -10
+                      ? ['跌破200日线警戒', 'Below 200DMA Caution', 'warning']
+                      : ['深度跌破200日线', 'Deep Below 200DMA', 'danger']
+            return {
+              id: 'spx_ma200',
+              nameZh: '标普500 200日均线偏离度',
+              nameEn: 'S&P 500 vs 200D MA',
+              unit: '%',
+              currentValue: cur,
+              prevClose: prev,
+              changePct,
+              percentile1Y: computePercentileRank(hist.map((p) => p.value), cur),
+              statusLabelZh: zh,
+              statusLabelEn: en,
+              tone,
+              source: 'yahoo_v8_chart',
+              history: hist,
+              unavailableReasonZh: null,
+              unavailableReasonEn: null,
+              credibility: createCredibilityMetadata({
+                source: 'yahoo_v8_chart',
+                sourceUrl: spxRes.sourceUrl,
+                fetchedAt,
+                observedAt: fetchedAt,
+                dataQuality: 'DELAYED',
+                methodology: 'spx-200dma-deviation-pct'
+              })
+            }
+          })()
+        : makeUnavailableDim(
+            'spx_ma200',
+            '标普500 200日均线偏离度',
+            'S&P 500 vs 200D MA',
+            '%',
+            'yahoo_v8_chart',
+            '标普500历史K线不足200个交易日或暂不可用',
+            'Insufficient ^GSPC bars (<200) to compute 200D MA deviation'
+          )
+
+    const dimensions: UsMarketSentimentDimensionDto[] = [
+      cnnDim,
+      vixDim,
+      vixTermDim,
+      skewDim,
+      creditDim,
+      us10yDim,
+      spxMa200Dim,
+      cryptoDim
+    ]
+    const availableCount = dimensions.filter((d) => d.currentValue !== null).length
+
+    return {
+      dimensions,
+      availableCount,
+      totalCount: dimensions.length,
+      fetchedAt,
+      credibility:
+        availableCount === 0
+          ? createUnavailableCredibility({
+              source: 'us_sentiment_cockpit_8dim',
+              fetchedAt,
+              reasonCode: 'ALL_SENTIMENT_DIMENSIONS_UNAVAILABLE',
+              reasonZh: '8 维美股情绪指标均暂不可用，请检查网络连接',
+              reasonEn: 'All 8 US market sentiment dimensions unavailable'
+            })
+          : createCredibilityMetadata({
+              source: 'us_sentiment_cockpit_8dim',
+              fetchedAt,
+              observedAt: fetchedAt,
+              dataQuality: availableCount === dimensions.length ? 'CONFIRMED' : 'PARTIAL',
+              methodology: 'us-8dim-sentiment-cockpit-v1'
             })
     }
   }

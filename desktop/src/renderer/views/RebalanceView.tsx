@@ -10,14 +10,19 @@ import {
   CheckCircle2,
   ClipboardCopy,
   Play,
+  Plus,
   Save,
   Scale,
-  ShieldCheck
+  ShieldCheck,
+  Sparkles,
+  X
 } from 'lucide-react'
 import {
   ALL_GROUP_SCOPE_KEY,
   isNonInvestmentAssetClass,
+  type AgentCoachRebalancePlanResult,
   type AssetClass,
+  type AssetRecord,
   type CurrencyCode,
   type RebalanceFundingSource,
   type RebalancePlanResult,
@@ -25,6 +30,7 @@ import {
   type RebalanceTargetLevel,
   type TaxonomyRebalanceResult
 } from '@shared/types/domain'
+import type { GildstepSymbolSearchItem } from '../types/gildstepMarket'
 import {
   FX_SCALE,
   MoneyMathError,
@@ -43,6 +49,7 @@ import { Badge } from '../components/common/Badge'
 import { EmptyState } from '../components/common/EmptyState'
 import { MaskedNumberInput } from '../components/common/MaskedNumberInput'
 import { MaskedValue } from '../components/common/MaskedValue'
+import { SymbolSearchCombobox } from '../components/common/SymbolSearchCombobox'
 import { PortfolioXrayAndCorrelationPanel } from '../components/v19/PortfolioXrayAndCorrelationPanel'
 import { useAppStore } from '../stores/useAppStore'
 
@@ -120,6 +127,7 @@ export function RebalanceView({
   const classLabels = useMemo(() => getAssetClassLabels(locale), [locale])
   const groups = useAppStore((s) => s.groups)
   const accounts = useAppStore((s) => s.accounts)
+  const assets = useAppStore((s) => s.assets)
   const positions = useAppStore((s) => s.positions)
   const cashBalances = useAppStore((s) => s.cashBalances)
   const cashMetrics = useAppStore((s) => s.cashMetrics)
@@ -129,11 +137,16 @@ export function RebalanceView({
   const snapshotRevision = useAppStore((s) => s.snapshotRevision)
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
   const taxonomyOverview = useAppStore((s) => s.taxonomyOverview)
+  const agentFeatureConfig = useAppStore((s) => s.agentFeatureConfig)
   const loadTaxonomies = useAppStore((s) => s.loadTaxonomies)
+  const loadWorkbenchData = useAppStore((s) => s.loadWorkbenchData)
   const simulateTaxonomyRebalance = useAppStore((s) => s.simulateTaxonomyRebalance)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const setViewScope = useAppStore((s) => s.setViewScope)
   const pushToast = useAppStore((s) => s.pushToast)
+
+  const agentCoachEnabled =
+    agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.rebalanceAndXrayCoach
 
   const baseCurrency = settings?.baseCurrency ?? 'CNY'
   const investmentGroups = useMemo(() => groups.filter((g) => g.scope === 'investment'), [groups])
@@ -168,6 +181,12 @@ export function RebalanceView({
   const [planFingerprint, setPlanFingerprint] = useState<string | null>(null)
   const [simulating, setSimulating] = useState(false)
   const [savingTarget, setSavingTarget] = useState(false)
+  const [unheldTargetAssets, setUnheldTargetAssets] = useState<AssetRecord[]>([])
+  const [addingUnheld, setAddingUnheld] = useState(false)
+  const [agentCoaching, setAgentCoaching] = useState(false)
+  const [agentCoachResult, setAgentCoachResult] = useState<AgentCoachRebalancePlanResult | null>(
+    null
+  )
 
   useEffect(() => {
     setSelectedGroupKey(initialGroupKey)
@@ -183,6 +202,194 @@ export function RebalanceView({
       return true
     })
   }, [positions, selectedGroupKey])
+
+  const heldAssetIds = useMemo(
+    () => new Set(investablePositions.map((p) => p.assetId)),
+    [investablePositions]
+  )
+
+  // Include both explicitly added unheld targets AND any persisted target keys matching catalog assets
+  const visibleUnheldTargets = useMemo(() => {
+    const byId = new Map<string, AssetRecord>()
+    for (const ast of unheldTargetAssets) {
+      if (!heldAssetIds.has(ast.id)) byId.set(ast.id, ast)
+    }
+    for (const ast of assets) {
+      if (
+        !heldAssetIds.has(ast.id) &&
+        !ast.archived &&
+        ast.includeInInvestment &&
+        !isNonInvestmentAssetClass(ast.assetClass) &&
+        (holdingWeightsBps[ast.id] ?? 0) > 0
+      ) {
+        byId.set(ast.id, ast)
+      }
+    }
+    return Array.from(byId.values())
+  }, [assets, heldAssetIds, holdingWeightsBps, unheldTargetAssets])
+
+  const zeroShareCatalogAssets = useMemo(
+    () =>
+      assets.filter(
+        (a) =>
+          !a.archived &&
+          a.includeInInvestment &&
+          !isNonInvestmentAssetClass(a.assetClass) &&
+          !heldAssetIds.has(a.id) &&
+          !visibleUnheldTargets.some((u) => u.id === a.id)
+      ),
+    [assets, heldAssetIds, visibleUnheldTargets]
+  )
+
+  const handleAddUnheldTarget = async (item: GildstepSymbolSearchItem) => {
+    const symUpper = item.symbol.trim().toUpperCase()
+    const alreadyHeld = investablePositions.find(
+      (p) => p.asset.symbol.trim().toUpperCase() === symUpper
+    )
+    if (alreadyHeld) {
+      pushToast({ tone: 'ok', title: t('v1:r7.rebalance.alreadyHeldNotice', { symbol: symUpper }) })
+      return
+    }
+    const existingCatalog = assets.find(
+      (a) => a.symbol.trim().toUpperCase() === symUpper && !a.archived
+    )
+    if (existingCatalog) {
+      setUnheldTargetAssets((prev) =>
+        prev.some((x) => x.id === existingCatalog.id) ? prev : [...prev, existingCatalog]
+      )
+      setHoldingWeightsBps((prev) =>
+        prev[existingCatalog.id] !== undefined ? prev : { ...prev, [existingCatalog.id]: 0 }
+      )
+      return
+    }
+    const defaultAccount = accounts.find((a) => !a.archived && a.includeInInvestment) ?? accounts[0]
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (api && typeof api.upsertAsset === 'function' && defaultAccount) {
+      setAddingUnheld(true)
+      try {
+        const res = await api.upsertAsset({
+          symbol: symUpper,
+          market: item.market,
+          assetClass: item.assetClass,
+          name: item.name || symUpper,
+          currency: item.currency,
+          priceUnit: 'share',
+          quoteMode: 'auto',
+          trackingMode: 'ledger',
+          includeInInvestment: true,
+          accountId: defaultAccount.id
+        })
+        if (res && res.ok) {
+          setUnheldTargetAssets((prev) =>
+            prev.some((x) => x.id === res.data.id) ? prev : [...prev, res.data]
+          )
+          setHoldingWeightsBps((prev) => ({ ...prev, [res.data.id]: 0 }))
+          void loadWorkbenchData()
+          pushToast({
+            tone: 'ok',
+            title: t('v1:r7.rebalance.unheldAddedToast', { symbol: symUpper })
+          })
+          return
+        }
+      } finally {
+        setAddingUnheld(false)
+      }
+    }
+    // Local catalog fallback when offline/no-bridge
+    const syntheticId = `unheld:${item.market}:${symUpper}`
+    const synthetic: AssetRecord = {
+      id: syntheticId,
+      symbol: symUpper,
+      market: item.market,
+      assetClass: item.assetClass,
+      name: item.name || symUpper,
+      currency: item.currency,
+      priceUnit: 'share',
+      quoteMode: 'auto',
+      trackingMode: 'ledger',
+      lotSizeScaled: 1_000_000,
+      allowFractional: true,
+      minTradeMinor: 0,
+      defaultFeeBps: 5,
+      includeInInvestment: true,
+      accountId: defaultAccount?.id ?? 'default',
+      groupId: null,
+      archived: false,
+      metadataJson: null
+    }
+    setUnheldTargetAssets((prev) =>
+      prev.some((x) => x.id === synthetic.id) ? prev : [...prev, synthetic]
+    )
+    setHoldingWeightsBps((prev) => ({ ...prev, [synthetic.id]: 0 }))
+  }
+
+  const handleRemoveUnheldTarget = (assetId: string) => {
+    setUnheldTargetAssets((prev) => prev.filter((x) => x.id !== assetId))
+    setHoldingWeightsBps((prev) => {
+      const next = { ...prev }
+      delete next[assetId]
+      return next
+    })
+  }
+
+  const handleRunAgentCoach = async () => {
+    const api = typeof window !== 'undefined' ? window.folioApi : undefined
+    if (!api || typeof api.coachRebalancePlan !== 'function' || agentCoaching) return
+    const driftThresholdBps = Math.max(0, Math.round((Number.parseFloat(driftThresholdPct) || 0) * 100))
+    const totalVal = investablePositions.reduce(
+      (acc, p) => acc + Math.max(0, p.marketValueBaseMinor ?? 0),
+      0
+    )
+    const allocations = Object.entries(activeWeights)
+      .filter(([, targetBps]) => targetBps > 0)
+      .map(([bucketKey, targetWeightBps]) => {
+        const pos = investablePositions.find((p) => p.assetId === bucketKey)
+        const unheld = visibleUnheldTargets.find((u) => u.id === bucketKey)
+        const currentWeightBps =
+          mode === 'holding'
+            ? pos && totalVal > 0
+              ? Math.round((Math.max(0, pos.marketValueBaseMinor ?? 0) / totalVal) * 10_000)
+              : 0
+            : totalVal > 0
+              ? Math.round(
+                  (investablePositions
+                    .filter((p) => p.asset.assetClass === bucketKey)
+                    .reduce((s, p) => s + Math.max(0, p.marketValueBaseMinor ?? 0), 0) /
+                    totalVal) *
+                    10_000
+                )
+              : 0
+        const label =
+          pos?.asset.symbol ??
+          unheld?.symbol ??
+          classLabels[bucketKey as AssetClass] ??
+          bucketKey
+        return {
+          bucketKey,
+          label,
+          currentWeightBps,
+          targetWeightBps,
+          driftBps: currentWeightBps - targetWeightBps
+        }
+      })
+    if (allocations.length === 0) return
+    setAgentCoaching(true)
+    try {
+      const res = await api.coachRebalancePlan({
+        privacyMode: 'privacy_ratio_only',
+        driftThresholdBps,
+        allocations,
+        locale: locale === 'en' ? 'en' : 'zh-CN'
+      })
+      if (res && res.ok) {
+        setAgentCoachResult(res.data)
+      } else if (res && !res.ok && res.error !== 'LOCKED') {
+        pushToast({ tone: 'warn', title: res.message })
+      }
+    } finally {
+      setAgentCoaching(false)
+    }
+  }
 
   // Initialize equal holding weights when holdings list changes and no weights exist
   useEffect(() => {
@@ -619,6 +826,7 @@ export function RebalanceView({
           reservedBillsBaseMinor: portfolioCashStats.reservedMinor,
           requestedCashBaseMinor: deployableCashBaseMinor,
           positions: investablePositions,
+          catalogAssets: visibleUnheldTargets,
           targetWeightsBps: activeWeights,
           driftThresholdBps,
           minTradeMinor
@@ -1036,7 +1244,71 @@ export function RebalanceView({
               </div>
             </div>
 
-            <div className="flex max-h-[188px] flex-col gap-1.5 overflow-y-auto overscroll-contain pr-1">
+            {mode === 'holding' ? (
+              <div
+                data-testid="rebalance-add-unheld-panel"
+                className="flex flex-col gap-1.5 rounded-[6px] border p-2.5"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-hairline)'
+                }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11.5px] font-medium" style={{ color: 'var(--ink-secondary)' }}>
+                    {t('v1:r7.rebalance.addUnheldTitle')}
+                  </span>
+                  {addingUnheld ? (
+                    <Badge tone="neutral">{t('saving')}</Badge>
+                  ) : null}
+                </div>
+                <SymbolSearchCombobox
+                  id="rebalance-add-unheld-search"
+                  assets={zeroShareCatalogAssets}
+                  selectedAssetId=""
+                  selectedCandidate={null}
+                  privacyBlur={privacyBlur}
+                  onSelectExistingAsset={(ast) => {
+                    setUnheldTargetAssets((prev) =>
+                      prev.some((x) => x.id === ast.id) ? prev : [...prev, ast]
+                    )
+                    setHoldingWeightsBps((prev) =>
+                      prev[ast.id] !== undefined ? prev : { ...prev, [ast.id]: 0 }
+                    )
+                  }}
+                  onSelectCandidate={(item) => void handleAddUnheldTarget(item)}
+                />
+                {zeroShareCatalogAssets.length > 0 ? (
+                  <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                    {zeroShareCatalogAssets.slice(0, 6).map((ast) => (
+                      <button
+                        key={ast.id}
+                        type="button"
+                        data-testid={`rebalance-quick-unheld-${ast.symbol}`}
+                        onClick={() => {
+                          setUnheldTargetAssets((prev) =>
+                            prev.some((x) => x.id === ast.id) ? prev : [...prev, ast]
+                          )
+                          setHoldingWeightsBps((prev) =>
+                            prev[ast.id] !== undefined ? prev : { ...prev, [ast.id]: 0 }
+                          )
+                        }}
+                        className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--ink-secondary)'
+                        }}
+                      >
+                        <Plus size={10} />
+                        <span>{ast.symbol}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            <div className="flex max-h-[220px] flex-col gap-1.5 overflow-y-auto overscroll-contain pr-1">
               {mode === 'asset_class'
                 ? INVESTABLE_CLASSES.map((key) => {
                     const label = classLabels[key]
@@ -1074,49 +1346,106 @@ export function RebalanceView({
                     )
                   })
                 : mode === 'holding'
-                  ? investablePositions.map((pos) => {
-                      const bps = holdingWeightsBps[pos.assetId] ?? 0
-                      const pct = (bps / 100).toFixed(1)
-                      return (
-                        <div
-                          key={pos.assetId}
-                          className="grid grid-cols-12 items-center gap-2 text-[12px]"
-                        >
-                          <div className="col-span-5 min-w-0">
-                            <div className="truncate font-medium">{ledgerText(pos.asset.name)}</div>
-                            <div className="text-[10.5px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
-                              {t('weights.lot', {
-                                size: formatQuantity(locale, pos.asset.lotSizeScaled),
-                                fee: formatNumber(locale, pos.asset.defaultFeeBps)
-                              })}
+                  ? [
+                      ...investablePositions.map((pos) => {
+                        const bps = holdingWeightsBps[pos.assetId] ?? 0
+                        const pct = (bps / 100).toFixed(1)
+                        return (
+                          <div
+                            key={pos.assetId}
+                            className="grid grid-cols-12 items-center gap-2 text-[12px]"
+                          >
+                            <div className="col-span-5 min-w-0">
+                              <div className="truncate font-medium">{ledgerText(pos.asset.name)}</div>
+                              <div className="text-[10.5px] tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                                {t('weights.lot', {
+                                  size: formatQuantity(locale, pos.asset.lotSizeScaled),
+                                  fee: formatNumber(locale, pos.asset.defaultFeeBps)
+                                })}
+                              </div>
                             </div>
-                          </div>
-                          <input
-                            type="range"
-                            min={0}
-                            max={100}
-                            step={0.5}
-                            value={bps / 100}
-                            onChange={(e) => setWeightPercent(pos.assetId, e.target.value)}
-                            className="col-span-4 accent-[var(--chart-primary,var(--accent))]"
-                            aria-label={t('weights.slider', { label: ledgerText(pos.asset.name) })}
-                          />
-                          <div className="col-span-3 flex items-center gap-1">
                             <input
-                              type="number"
+                              type="range"
                               min={0}
                               max={100}
                               step={0.5}
-                              value={pct}
+                              value={bps / 100}
                               onChange={(e) => setWeightPercent(pos.assetId, e.target.value)}
-                              className="fv-input !h-7 w-full !px-1.5 text-right text-[12px] tabular-nums"
-                              aria-label={t('weights.percent', { label: ledgerText(pos.asset.name) })}
+                              className="col-span-4 accent-[var(--chart-primary,var(--accent))]"
+                              aria-label={t('weights.slider', { label: ledgerText(pos.asset.name) })}
                             />
-                            <span style={{ color: 'var(--ink-muted)' }}>%</span>
+                            <div className="col-span-3 flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={0.5}
+                                value={pct}
+                                onChange={(e) => setWeightPercent(pos.assetId, e.target.value)}
+                                className="fv-input !h-7 w-full !px-1.5 text-right text-[12px] tabular-nums"
+                                aria-label={t('weights.percent', { label: ledgerText(pos.asset.name) })}
+                              />
+                              <span style={{ color: 'var(--ink-muted)' }}>%</span>
+                            </div>
                           </div>
-                        </div>
-                      )
-                    })
+                        )
+                      }),
+                      ...visibleUnheldTargets.map((ast) => {
+                        const bps = holdingWeightsBps[ast.id] ?? 0
+                        const pct = (bps / 100).toFixed(1)
+                        return (
+                          <div
+                            key={ast.id}
+                            data-testid={`rebalance-unheld-row-${ast.symbol}`}
+                            className="grid grid-cols-12 items-center gap-2 text-[12px]"
+                          >
+                            <div className="col-span-5 flex min-w-0 items-center gap-1">
+                              <button
+                                type="button"
+                                data-testid={`rebalance-remove-unheld-${ast.symbol}`}
+                                aria-label={t('v1:r7.rebalance.removeUnheldAria', { symbol: ast.symbol })}
+                                onClick={() => handleRemoveUnheldTarget(ast.id)}
+                                className="fv-icon-btn !h-5 !w-5 shrink-0"
+                              >
+                                <X size={11} />
+                              </button>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1 truncate font-medium">
+                                  <span className="truncate">{ledgerText(ast.name)}</span>
+                                  <Badge tone="accent">{t('v1:r7.rebalance.unheldBadge')}</Badge>
+                                </div>
+                                <div className="font-mono text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                                  {ast.symbol} · 0%
+                                </div>
+                              </div>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              step={0.5}
+                              value={bps / 100}
+                              onChange={(e) => setWeightPercent(ast.id, e.target.value)}
+                              className="col-span-4 accent-[var(--chart-primary,var(--accent))]"
+                              aria-label={t('weights.slider', { label: ast.symbol })}
+                            />
+                            <div className="col-span-3 flex items-center gap-1">
+                              <input
+                                type="number"
+                                min={0}
+                                max={100}
+                                step={0.5}
+                                value={pct}
+                                onChange={(e) => setWeightPercent(ast.id, e.target.value)}
+                                className="fv-input !h-7 w-full !px-1.5 text-right text-[12px] tabular-nums"
+                                aria-label={t('weights.percent', { label: ast.symbol })}
+                              />
+                              <span style={{ color: 'var(--ink-muted)' }}>%</span>
+                            </div>
+                          </div>
+                        )
+                      })
+                    ]
                   : activeDimLeafNodes.map((node) => {
                       const bps = taxonomyWeightsBps[node.id] ?? 0
                       const pct = (bps / 100).toFixed(1)
@@ -1232,31 +1561,86 @@ export function RebalanceView({
                 {t('results.check')}
               </p>
             </div>
-            {activePlan ? (
-              <button
-                type="button"
-                disabled={!canCopyPlan}
-                onClick={() => void handleCopyMarkdown()}
-                className="fv-btn"
-                title={
-                  canCopyPlan
-                    ? t('export.copy')
-                    : activePlan.valuationIncomplete
-                      ? t('export.valuationHint')
-                      : t('export.reserveHint')
-                }
-              >
-                <ClipboardCopy size={13.5} strokeWidth={1.75} />
-                <span>
-                  {canCopyPlan
-                    ? t('export.copy')
-                    : activePlan.valuationIncomplete
-                      ? t('export.valuation')
-                      : t('export.reserve')}
-                </span>
-              </button>
-            ) : null}
+            <div className="flex flex-wrap items-center gap-1.5">
+              {agentCoachEnabled ? (
+                <button
+                  type="button"
+                  data-testid="rebalance-agent-coach-btn"
+                  disabled={agentCoaching}
+                  onClick={() => void handleRunAgentCoach()}
+                  className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                  style={{
+                    borderColor: 'var(--accent-border)',
+                    backgroundColor: 'var(--accent-soft)',
+                    color: 'var(--accent)'
+                  }}
+                >
+                  <Sparkles size={12.5} strokeWidth={1.9} />
+                  <span>
+                    {agentCoaching
+                      ? t('v1:r7.rebalance.agentCoaching')
+                      : t('v1:r7.rebalance.agentCoachBtn')}
+                  </span>
+                </button>
+              ) : null}
+              {activePlan ? (
+                <button
+                  type="button"
+                  disabled={!canCopyPlan}
+                  onClick={() => void handleCopyMarkdown()}
+                  className="fv-btn"
+                  title={
+                    canCopyPlan
+                      ? t('export.copy')
+                      : activePlan.valuationIncomplete
+                        ? t('export.valuationHint')
+                        : t('export.reserveHint')
+                  }
+                >
+                  <ClipboardCopy size={13.5} strokeWidth={1.75} />
+                  <span>
+                    {canCopyPlan
+                      ? t('export.copy')
+                      : activePlan.valuationIncomplete
+                        ? t('export.valuation')
+                        : t('export.reserve')}
+                  </span>
+                </button>
+              ) : null}
+            </div>
           </div>
+
+          {agentCoachResult ? (
+            <div
+              data-testid="rebalance-agent-coach-card"
+              className="mx-4 mt-3 flex flex-col gap-1.5 rounded-[8px] border px-3.5 py-2.5 text-[12px]"
+              style={{
+                backgroundColor: 'var(--accent-soft)',
+                borderColor: 'var(--accent-border)',
+                color: 'var(--ink-primary)'
+              }}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 font-semibold" style={{ color: 'var(--accent)' }}>
+                  <Sparkles size={13} />
+                  <span>{t('v1:r7.rebalance.agentCoachTitle')}</span>
+                </span>
+                <Badge tone="neutral">{t('v1:r7.rebalance.privacyRatioOnlyBadge')}</Badge>
+              </div>
+              <p className="m-0 leading-relaxed">
+                {locale === 'en' ? agentCoachResult.summaryEn : agentCoachResult.summaryZh}
+              </p>
+              {agentCoachResult.suggestedSteps.length > 0 ? (
+                <ul className="m-0 list-disc space-y-0.5 pl-4 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                  {agentCoachResult.suggestedSteps.slice(0, 6).map((st) => (
+                    <li key={st.bucketKey}>
+                      <span className="font-mono font-medium">{st.bucketKey}</span>: {st.rationale}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          ) : null}
 
           {mode === 'taxonomy' ? (
             !taxonomyPlan ? (

@@ -6,7 +6,12 @@
 
 import { z } from 'zod'
 import { getAppLocale } from '../../shared/i18n'
-import { CURRENCIES, MARKETS } from '../../shared/types/domain'
+import {
+  CURRENCIES,
+  MARKETS,
+  MARKET_DATA_SOURCE_PREFERENCES,
+  type MarketDataSourcePreference
+} from '../../shared/types/domain'
 import {
   DATA_QUALITY_LEVELS,
   combineDataQuality,
@@ -86,6 +91,7 @@ const PREF_KEY_BOOKMARKS = 'round5:prediction_bookmarks'
 const PREF_KEY_CUSTOM_CIKS = 'round5:custom_13f_ciks'
 const PREF_KEY_CALIBRATION_TOGGLES = 'round5:calibration_toggles'
 const PREF_KEY_UI_CUSTOMIZATION = 'round5:ui_customization'
+const PREF_KEY_MARKET_DATA_SOURCE = 'round7:market_data_source_pref'
 export const LEGACY_PREF_KEY_SOCIAL_KEYS_ENC = 'round5:social_provider_keys_enc'
 
 export const ALLOWED_PUBLIC_EXTERNAL_HOSTS: ReadonlySet<string> = new Set([
@@ -249,10 +255,40 @@ const addCustomCikSchema = z
 
 const fetchForm4ActivitySchema = z
   .object({
-    companyCik: z.string().trim().min(1).max(20),
-    maxFilings: z.number().int().min(1).max(15).optional()
+    companyCik: z.string().trim().min(1).max(20).optional(),
+    symbol: z.string().trim().min(1).max(20).optional(),
+    personName: z.string().trim().min(1).max(160).optional(),
+    includeAllInsiders: z.boolean().optional(),
+    maxFilings: z.number().int().min(1).max(20).optional()
   })
   .strict()
+  .refine((v) => Boolean(v.companyCik || v.symbol), {
+    message: 'Either companyCik or symbol is required for Form 4 activity lookup'
+  })
+
+const fetchCongressMemberDetailSchema = z
+  .object({
+    query: z.string().trim().max(120).optional(),
+    lastName: z.string().trim().max(80).optional(),
+    firstName: z.string().trim().max(80).optional(),
+    bioguideId: z.string().trim().max(24).optional(),
+    year: z.number().int().min(2020).max(2035).optional(),
+    maxPdfs: z.number().int().min(0).max(8).optional()
+  })
+  .strict()
+
+const setMarketDataSourcePreferenceSchema = z
+  .object({
+    preference: z.enum(MARKET_DATA_SOURCE_PREFERENCES)
+  })
+  .strict()
+
+const fetchUsTop50EarningsSchema = z
+  .object({
+    forceRefresh: z.boolean().optional()
+  })
+  .strict()
+  .optional()
 
 const importPtrFileSchema = z
   .object({
@@ -358,6 +394,8 @@ const fetchHeatmapSchema = z
   .object({
     width: z.number().int().min(200).max(4000).optional(),
     height: z.number().int().min(150).max(3000).optional(),
+    areaMode: z.enum(['change_abs', 'market_cap', 'my_holdings']).optional(),
+    holdingWeightsBySymbol: z.record(z.string().trim().min(1).max(32), z.number().finite().positive()).optional(),
     symbols: z
       .array(
         z
@@ -770,6 +808,7 @@ export interface RegisterRound5IpcDeps {
 export interface Round5IpcRuntimeHandle {
   cleanupLegacySocialKeys: () => { removed: boolean }
   getDailyBriefPrefs: () => DailyBriefSchedulePreferences
+  getMarketDataSourcePreference: () => MarketDataSourcePreference
   runBackgroundDrawdownAlerts: (nowIso: string) => Promise<DueReminderCandidate[]>
   runBackgroundDisclosureCheck: (nowIso: string) => Promise<DueReminderCandidate[]>
   runBackgroundMorningBrief: (nowIso: string) => Promise<DueReminderCandidate | null>
@@ -781,12 +820,22 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
   const nowProvider = deps.nowProvider ?? (() => new Date())
   const isNetworkAllowed = deps.isNetworkAllowed ?? (() => true)
 
+  const getMarketDataSourcePreference = (): MarketDataSourcePreference => {
+    const raw = readLocalPrefJson<string>(getEngine(), PREF_KEY_MARKET_DATA_SOURCE, 'auto')
+    return (MARKET_DATA_SOURCE_PREFERENCES as readonly string[]).includes(raw)
+      ? (raw as MarketDataSourcePreference)
+      : 'auto'
+  }
+
   const predictionService =
     deps.predictionMarketService ?? new PredictionMarketService({ nowProvider })
   const disclosureService =
     deps.disclosureDirectoryService ?? new DisclosureDirectoryService({ nowProvider })
   const calendarService = deps.realCalendarService ?? new RealCalendarService({ nowProvider })
-  const feedService = deps.marketFeedService ?? new Round5MarketFeedService({ nowProvider })
+  const feedService =
+    deps.marketFeedService ??
+    new Round5MarketFeedService({ nowProvider, getMarketDataSourcePreference })
+  feedService.setMarketDataSourcePreferenceProvider?.(getMarketDataSourcePreference)
 
   const requireEngine = (): SqliteEngine => {
     const engine = getEngine()
@@ -891,6 +940,9 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
   register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_FORM4_ACTIVITY, { allowStaleContext: true }, async (payload) => {
     const parsed = fetchForm4ActivitySchema.parse(payload)
     return disclosureService.fetchForm4ExecutiveActivity(parsed.companyCik, {
+      symbol: parsed.symbol,
+      personName: parsed.personName,
+      includeAllInsiders: parsed.includeAllInsiders,
       maxFilings: parsed.maxFilings
     })
   })
@@ -902,6 +954,11 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
   register(ROUND5_IPC_CHANNELS.DISCLOSURE_IMPORT_PTR_FILE, { allowStaleContext: true }, (payload) => {
     const parsed = importPtrFileSchema.parse(payload)
     return importOfficialPtrDisclosures(parsed.rawJsonText)
+  })
+
+  register(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_CONGRESS_MEMBER_DETAIL, { allowStaleContext: true }, async (payload) => {
+    const parsed = fetchCongressMemberDetailSchema.parse(payload ?? {})
+    return disclosureService.fetchCongressMemberDetail(parsed)
   })
 
   register(ROUND5_IPC_CHANNELS.DISCLOSURE_TOGGLE_SUBSCRIPTION, { mutatesDb: true }, (payload) => {
@@ -994,18 +1051,44 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
 
     const defaultFromDateIso = parsed?.fromDateIso ?? shiftIsoDateDays(todayIso, -7)
     const defaultToDateIso = parsed?.toDateIso ?? shiftIsoDateDays(todayIso, 180)
+    const earningsDates = [
+      todayIso,
+      shiftIsoDateDays(todayIso, 1),
+      shiftIsoDateDays(todayIso, 2)
+    ]
+    const earningsScope = {
+      heldDirectSymbols,
+      heldFunds,
+      watchlistFunds: mapExtraFunds(parsed?.watchlistFundCodes),
+      comparisonFunds: mapExtraFunds(parsed?.comparisonFundCodes)
+    }
+
+    const fetchMultiDayEarnings = async () => {
+      if (typeof calendarService.fetchPublicEarningsCalendarRange === 'function') {
+        return calendarService.fetchPublicEarningsCalendarRange(earningsDates, earningsScope)
+      }
+      const slices = await Promise.all(
+        earningsDates.map((d) => calendarService.fetchPublicEarningsCalendar(d, earningsScope))
+      )
+      const byId = new Map<string, (typeof slices)[number]['events'][number]>()
+      for (const s of slices) {
+        for (const ev of s.events) {
+          if (!byId.has(ev.id)) byId.set(ev.id, ev)
+        }
+      }
+      return {
+        events: sortCalendarEventsByPriority(Array.from(byId.values())),
+        retryable: slices.some((s) => s.retryable),
+        credibility: slices[0].credibility
+      }
+    }
 
     const [macro, earnings] = await Promise.all([
       calendarService.fetchPublicMacroCalendar({
         fromDateIso: defaultFromDateIso,
         toDateIso: defaultToDateIso
       }),
-      calendarService.fetchPublicEarningsCalendar(todayIso, {
-        heldDirectSymbols,
-        heldFunds,
-        watchlistFunds: mapExtraFunds(parsed?.watchlistFundCodes),
-        comparisonFunds: mapExtraFunds(parsed?.comparisonFundCodes)
-      })
+      fetchMultiDayEarnings()
     ])
 
     const combinedEvents = sortCalendarEventsByPriority([...macro.events, ...earnings.events])
@@ -1035,9 +1118,35 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     return { macro, earnings, events: combinedEvents, credibility }
   })
 
+  register(ROUND5_IPC_CHANNELS.CALENDAR_FETCH_US_TOP50_EARNINGS, { allowStaleContext: true }, async (payload) => {
+    const parsed = fetchUsTop50EarningsSchema.parse(payload)
+    return calendarService.fetchUsTop50NextEarnings({ forceRefresh: parsed?.forceRefresh })
+  })
+
   // -------------------------------------------------------------------------
-  // 5. Market Feeds (Indices, Overnight, CNN 1Y F&G, XNDX, MarketCap Heatmap)
+  // 5. Market Feeds, Manual Data Source Switcher, Connectivity Probe & 8-Dim Sentiment
   // -------------------------------------------------------------------------
+
+  register(ROUND5_IPC_CHANNELS.MARKET_GET_SOURCE_PREF, { allowStaleContext: true }, () => ({
+    preference: getMarketDataSourcePreference()
+  }))
+
+  register(ROUND5_IPC_CHANNELS.MARKET_SET_SOURCE_PREF, { mutatesDb: true }, (payload) => {
+    const parsed = setMarketDataSourcePreferenceSchema.parse(payload)
+    const engine = requireEngine()
+    writeLocalPrefJson(
+      engine,
+      writeGateBridge,
+      PREF_KEY_MARKET_DATA_SOURCE,
+      parsed.preference,
+      nowProvider().toISOString()
+    )
+    return { preference: parsed.preference }
+  })
+
+  register(ROUND5_IPC_CHANNELS.MARKET_PROBE_SOURCES, { allowStaleContext: true }, async () =>
+    feedService.probeMarketDataSources()
+  )
 
   register(ROUND5_IPC_CHANNELS.FEED_FETCH_CATEGORIZED_INDICES, { allowStaleContext: true }, async () =>
     feedService.fetchCategorizedIndices()
@@ -1052,6 +1161,10 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
     const parsed = fetchFearGreedTrendSchema.parse(payload)
     return feedService.fetchFearGreedTrend({ lookbackDays: parsed?.lookbackDays })
   })
+
+  register(ROUND5_IPC_CHANNELS.FEED_FETCH_US_SENTIMENT_COCKPIT, { allowStaleContext: true }, async () =>
+    feedService.fetchUsSentimentCockpit()
+  )
 
   register(ROUND5_IPC_CHANNELS.FEED_FETCH_XNDX_MATRIX, { allowStaleContext: true }, async (payload) => {
     const parsed = fetchXndxMatrixSchema.parse(payload)
@@ -1738,6 +1851,7 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
   return {
     cleanupLegacySocialKeys: () => cleanupLegacySocialProviderKeys(getEngine(), writeGateBridge),
     getDailyBriefPrefs,
+    getMarketDataSourcePreference,
     runBackgroundDrawdownAlerts,
     runBackgroundDisclosureCheck,
     runBackgroundMorningBrief,

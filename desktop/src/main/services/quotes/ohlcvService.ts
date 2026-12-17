@@ -29,6 +29,7 @@ import type {
   MarketCacheStatus,
   MarketDataQualityStatus,
   MarketDataQualitySummary,
+  MarketDataSourcePreference,
   MarketRegimeSnapshot,
   OhlcvAdjustmentMode,
   OhlcvBarRecord,
@@ -41,6 +42,11 @@ import type {
 } from '../../../shared/types/ipc'
 import type { MarketCacheDb } from '../../db/marketCacheDb'
 import { canonicalizeSymbol } from './adapters'
+import {
+  buildTencentKlineCandidates,
+  parseTencentPublicKlineResponse,
+  type TencentFqklinePayload
+} from './publicKlineService'
 import { QuoteFetchError, type QuoteSessionClient } from './sessionClient'
 
 export interface OhlcvProvenance {
@@ -60,6 +66,7 @@ export interface OhlcvServiceOptions {
   cacheDb: MarketCacheDb
   sessionClient: QuoteSessionClient
   nowProvider?: () => Date
+  getMarketDataSourcePreference?: () => MarketDataSourcePreference
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -113,10 +120,14 @@ const AUDITED_HK_INDEX_SECIDS: Readonly<
 
 const AUDITED_YAHOO_INDEX_SYMBOLS: Readonly<Record<string, string>> = {
   'HK:^HSI': '^HSI',
-  'HK:^HSTECH': '^HSTECH',
+  'HK:^HSTECH': 'HSTECH.HK',
   'US:^GSPC': '^GSPC',
   'US:^NDX': '^NDX',
   'US:^DJI': '^DJI',
+  'US:^RUT': '^RUT',
+  'US:^SOX': '^SOX',
+  'US:^GDAXI': '^GDAXI',
+  'US:^FTSE': '^FTSE',
   'JP:^N225': '^N225',
   'KR:^KS11': '^KS11'
 }
@@ -530,6 +541,7 @@ export class OhlcvService {
   private readonly cacheDb: MarketCacheDb
   private readonly sessionClient: QuoteSessionClient
   private readonly nowProvider: () => Date
+  private getMarketDataSourcePreference: () => MarketDataSourcePreference
   private readonly syncWarningsByKey = new Map<string, string[]>()
   private readonly syncProvenanceByKey = new Map<string, OhlcvProvenance>()
 
@@ -537,6 +549,11 @@ export class OhlcvService {
     this.cacheDb = options.cacheDb
     this.sessionClient = options.sessionClient
     this.nowProvider = options.nowProvider ?? (() => new Date())
+    this.getMarketDataSourcePreference = options.getMarketDataSourcePreference ?? (() => 'auto')
+  }
+
+  public setMarketDataSourcePreferenceProvider(fn: () => MarketDataSourcePreference): void {
+    this.getMarketDataSourcePreference = fn
   }
 
   private makeSyncWarningKey(
@@ -564,7 +581,7 @@ export class OhlcvService {
     const market = input.market
     const canonical = canonicalizeSymbol(input.symbol, market)
     const adjMode: OhlcvAdjustmentMode = input.adjMode ?? 'qfq'
-    const rangeDays = Math.max(30, Math.min(3650, Math.trunc(input.rangeDays ?? 365)))
+    const rangeDays = Math.max(30, Math.min(3650, Math.trunc(input.rangeDays ?? 540)))
     const expectedCurrency: CurrencyCode = input.currency ?? resolveDefaultCurrency(market)
     const identity = normalizeInstrumentIdentity({
       symbol: input.symbol,
@@ -693,6 +710,33 @@ export class OhlcvService {
               yahooHost: 'query2.finance.yahoo.com'
             })
         })
+        providerSteps.push({
+          sourceId: 'tencent_fqkline',
+          run: () =>
+            this.fetchTencentKline({
+              rawSymbol: input.symbol,
+              canonical,
+              market,
+              currency: expectedCurrency,
+              adjMode,
+              rangeDays,
+              identity
+            })
+        })
+      } else if (market === 'CN_A' && isIndex && adjMode !== 'hfq') {
+        providerSteps.push({
+          sourceId: 'tencent_fqkline',
+          run: () =>
+            this.fetchTencentKline({
+              rawSymbol: input.symbol,
+              canonical,
+              market,
+              currency: expectedCurrency,
+              adjMode,
+              rangeDays,
+              identity
+            })
+        })
       }
     } else if (
       market === 'HK' ||
@@ -748,6 +792,32 @@ export class OhlcvService {
             })
         })
       }
+      if ((market === 'HK' || market === 'US') && adjMode !== 'hfq') {
+        providerSteps.push({
+          sourceId: 'tencent_fqkline',
+          run: () =>
+            this.fetchTencentKline({
+              rawSymbol: input.symbol,
+              canonical,
+              market,
+              currency: expectedCurrency,
+              adjMode,
+              rangeDays,
+              identity
+            })
+        })
+      }
+    }
+
+    const pref = this.getMarketDataSourcePreference()
+    if (pref !== 'auto' && providerSteps.length > 1) {
+      const rankStep = (sourceId: string): number => {
+        if (pref === 'tencent') return sourceId === 'tencent_fqkline' ? 0 : 1
+        if (pref === 'yahoo') return sourceId.startsWith('yahoo_v8') ? 0 : 1
+        if (pref === 'eastmoney') return sourceId === 'eastmoney_kline' ? 0 : 1
+        return 1
+      }
+      providerSteps.sort((a, b) => rankStep(a.sourceId) - rankStep(b.sourceId))
     }
 
     const fallbackChainTried: string[] = []
@@ -1128,8 +1198,8 @@ export class OhlcvService {
       Number.isFinite(input.limitBars) &&
       input.limitBars > 0
     const limitBars = hasLimit ? Math.trunc(input.limitBars!) : undefined
-    // Fetch extra warmup bars (+ small buffer for intraday provisional exclusion) so MA60/MACD/Wilder RSI/ATR converge
-    const fetchLimit = limitBars !== undefined ? limitBars + 125 : undefined
+    // Fetch extra warmup bars (+ small buffer for intraday provisional exclusion) so MA200/MA250/MACD/Wilder RSI/ATR/KDJ converge
+    const fetchLimit = limitBars !== undefined ? limitBars + 260 : undefined
 
     let querySymbol = canonical
     let loadedBars = this.cacheDb.getBars({
@@ -1760,6 +1830,73 @@ export class OhlcvService {
       }
     }
 
+    return null
+  }
+
+  private async fetchTencentKline(params: {
+    rawSymbol: string
+    canonical: string
+    market: Market
+    currency: CurrencyCode
+    adjMode: OhlcvAdjustmentMode
+    rangeDays: number
+    identity: InstrumentIdentity
+  }): Promise<FetchedOhlcvPayload | null> {
+    const { rawSymbol, canonical, market, currency, adjMode, rangeDays, identity } = params
+    if (adjMode === 'hfq') return null
+    const now = this.nowProvider()
+    const fetchedAt = now.toISOString()
+    const candidates = buildTencentKlineCandidates(rawSymbol, market)
+    if (candidates.length === 0) return null
+    const count = Math.max(360, Math.min(500, Math.ceil(rangeDays * 0.75)))
+
+    for (const sym of candidates) {
+      const url = `https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param=${encodeURIComponent(sym)},day,,,${count},qfq`
+      const res = await this.sessionClient.fetch(url)
+      if (res.status < 200 || res.status >= 300) continue
+      const parsed = parseTencentPublicKlineResponse(
+        res.json<TencentFqklinePayload>(),
+        '1d',
+        count
+      )
+      if (parsed.bars.length === 0) continue
+
+      const bars: OhlcvBarRecord[] = []
+      for (const b of parsed.bars) {
+        const barDate = b.dateLabel.slice(0, 10)
+        if (!ISO_DATE_RE.test(barDate)) continue
+        const openScaled = Math.round(b.open * PRICE_SCALE)
+        const highScaled = Math.round(b.high * PRICE_SCALE)
+        const lowScaled = Math.round(b.low * PRICE_SCALE)
+        const closeScaled = Math.round(b.close * PRICE_SCALE)
+        if (closeScaled <= 0 || openScaled <= 0) continue
+        const barStatus: 'confirmed' | 'provisional' = isDailyBarConfirmed(market, barDate, now)
+          ? 'confirmed'
+          : 'provisional'
+        bars.push({
+          market,
+          symbol: canonical,
+          adjMode,
+          barDate,
+          openScaled,
+          highScaled: Math.max(highScaled, openScaled, closeScaled, lowScaled),
+          lowScaled: Math.min(lowScaled, openScaled, closeScaled, highScaled),
+          closeScaled,
+          adjCloseScaled: adjMode === 'none' ? null : closeScaled,
+          volume: b.volume,
+          turnoverMinor: null,
+          turnoverRatePct: null,
+          barStatus,
+          instrumentType: identity.instrumentType,
+          currency,
+          source: 'tencent_fqkline',
+          fetchedAt
+        })
+      }
+      if (bars.length > 0) {
+        return { bars, source: 'tencent_fqkline', warnings: [] }
+      }
+    }
     return null
   }
 

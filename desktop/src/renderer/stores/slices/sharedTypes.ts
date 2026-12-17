@@ -6,7 +6,11 @@ import {
   ALL_GROUP_SCOPE_KEY,
   DEFAULT_APP_SETTINGS,
   type AccountRecord,
+  type AgentFeatureEnhancementConfig,
   type AgentProviderId,
+  type UpdateAgentFeatureConfigInput,
+  type MarketDataSourcePreference,
+  createDefaultAgentFeatureConfig,
   type AgentRunTelemetry,
   type AgentStreamEvent,
   type AgentStreamEventKind,
@@ -1040,6 +1044,9 @@ export interface SensitiveDataSlice {
   githubUpdateCheck: GithubUpdateCheckResult | null
   agentConfig: LocalAgentConfigRecord | null
   agentConfigLoaded: boolean
+  agentFeatureConfig: AgentFeatureEnhancementConfig
+  agentFeatureConfigLoaded: boolean
+  marketDataSourcePreference: MarketDataSourcePreference
   detectedAgentProviders: DetectedAgentProvider[]
   researchReports: ResearchArtifactRecord[]
   decisionSignals: DecisionSignalRecord[]
@@ -1225,6 +1232,9 @@ export const EMPTY_SENSITIVE_SLICE: SensitiveDataSlice = {
   githubUpdateCheck: null,
   agentConfig: null,
   agentConfigLoaded: false,
+  agentFeatureConfig: createDefaultAgentFeatureConfig(),
+  agentFeatureConfigLoaded: false,
+  marketDataSourcePreference: 'auto',
   detectedAgentProviders: [],
   researchReports: [],
   decisionSignals: [],
@@ -2138,6 +2148,12 @@ export interface AppStoreActions {
     input: OpenGithubReleaseUrlInput
   ) => Promise<IpcResult<{ opened: boolean }> | null>
   loadAgentWorkbenchData: () => Promise<void>
+  loadAgentFeatureConfig: () => Promise<IpcResult<AgentFeatureEnhancementConfig> | null>
+  setAgentFeatureConfig: (
+    input: UpdateAgentFeatureConfigInput
+  ) => Promise<IpcResult<AgentFeatureEnhancementConfig> | null>
+  markAgentOnboardingPrompted: () => Promise<IpcResult<AgentFeatureEnhancementConfig> | null>
+  setMarketDataSourcePreferenceLocal: (pref: MarketDataSourcePreference) => void
   updateAgentConfig: (
     input: UpdateLocalAgentConfigInput
   ) => Promise<IpcResult<LocalAgentConfigRecord> | null>

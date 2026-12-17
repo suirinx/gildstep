@@ -17,6 +17,7 @@ import {
   type FirstradeDropFolderEvent,
   type LanSyncDraftReceivedEvent,
   type Market,
+  type MarketDataSourcePreference,
   type MarketRegimeSnapshot,
   type McpPendingApprovalRecord,
   type ProfileId,
@@ -33,10 +34,16 @@ import {
   type IpcClientContext
 } from '../../shared/types/ipc'
 import {
+  clearAllLedgerHistorySchema,
+  deleteAccountCascadeSchema,
+  deleteHoldingPositionSchema,
+  editHoldingPositionSchema,
   getBrokerPriceHistorySchema,
   ipcClientContextSchema,
   localePreferenceSchema,
   openPathInExplorerSchema,
+  recordCreditCardActivitySchema,
+  saveManualQuoteOverrideSchema,
   switchProfileSchema,
   translateIntelItemsSchema,
   updateBrokerReadOnlyLockSchema,
@@ -59,6 +66,7 @@ import {
 } from '../../shared/engine/obligations'
 import {
   DbEngineError,
+  getProfileAutoBackupDir,
   getProfileDbPath,
   getProfileStagingDir,
   type FolioStoragePaths,
@@ -67,6 +75,7 @@ import {
 import { META_KEYS } from '../db/schema'
 import type { ProfileManager } from '../db/profiles'
 import {
+  PortfolioMaintenanceRepository,
   buildAgentContextPackWithScopeMeta,
   createRepositories,
   setBackupDrillReader,
@@ -127,6 +136,9 @@ import { registerBrokerLiveIpcHandlers } from './registerBrokerLiveIpc'
 import { registerMobileSyncIpcHandlers } from './registerMobileSyncIpc'
 import { registerDiagnosticsIpcHandlers } from './registerDiagnosticsIpc'
 import { registerRound5IpcHandlers, type Round5IpcRuntimeHandle } from './registerRound5Ipc'
+import {
+  AgentFeatureEnhancementService
+} from '../services/agent/agentFeatureEnhancementService'
 import {
   createRedactedWebhookService,
   type RedactedWebhookService
@@ -947,6 +959,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     if (!engine || !engine.isOpen() || !health || health.state !== 'healthy') {
       repositories = null
       realtimeTranslationService.setCacheStore(null)
+      realtimeTranslationService.setAiTranslate(null)
       return null
     }
     repositories = createRepositories(engine, {
@@ -956,6 +969,25 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     })
     repositories.portfolio.agentResearch.setMarketCache(marketCacheDb)
     realtimeTranslationService.setCacheStore(createSqliteTranslationCache(engine))
+    try {
+      new AgentFeatureEnhancementService({
+        engine,
+        translationService: realtimeTranslationService,
+        nowProvider,
+        ollamaConfigProvider: {
+          getOllamaSettings: () => {
+            const cfg = localAgentService.getConfig()
+            return {
+              baseUrl: cfg.ollamaBaseUrl,
+              model: cfg.ollamaModel ?? cfg.defaultModelOverride ?? null,
+              timeoutSeconds: cfg.timeoutSeconds
+            }
+          }
+        }
+      }).syncTranslationBridge()
+    } catch {
+      realtimeTranslationService.setAiTranslate(null)
+    }
     // P0-17 / A20: Wire normal-UI PortfolioRepository writes directly into signed sync outbox,
     // and invalidate read cache + notify renderer immediately when remote peer operations materialize.
     try {
@@ -1874,18 +1906,76 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     return state
   })
 
-  register(IPC_CHANNELS.APP_GET_SETTINGS, {}, () => requireRepos().portfolio.getSettings())
+  register(IPC_CHANNELS.APP_GET_SETTINGS, {}, () => {
+    const settings = requireRepos().portfolio.getSettings()
+    let valuationTimezone = settings.valuationTimezone
+    if (!valuationTimezone) {
+      const engine = profileManager.getCurrentEngine()
+      const tzRow = engine?.get<{ value_json: string }>(
+        'SELECT value_json FROM app_meta WHERE key = ?',
+        META_KEYS.VALUATION_TIMEZONE
+      )
+      if (tzRow?.value_json) {
+        try {
+          const parsedTz = JSON.parse(tzRow.value_json)
+          if (typeof parsedTz === 'string' && parsedTz.trim()) {
+            valuationTimezone = parsedTz.trim()
+          }
+        } catch {
+          // Ignore malformed meta
+        }
+      }
+    }
+    return {
+      ...settings,
+      valuationTimezone: valuationTimezone || 'Asia/Shanghai'
+    }
+  })
 
   register(IPC_CHANNELS.APP_UPDATE_SETTINGS, { mutatesDb: true }, async (payload) => {
     const parsed = updateSettingsSchema.parse(payload)
     if (parsed.proxy) {
       toElectronProxyConfig(parsed.proxy)
     }
-    const updated = requireRepos().portfolio.updateSettings(parsed)
+    if (parsed.valuationTimezone !== undefined) {
+      try {
+        new Intl.DateTimeFormat('en-US', { timeZone: parsed.valuationTimezone })
+      } catch {
+        throw new GuardIpcError(
+          'VALIDATION_ERROR',
+          `Invalid IANA valuationTimezone: "${parsed.valuationTimezone}"`
+        )
+      }
+    }
+    const effectivePatch = { ...parsed }
+    if (
+      parsed.quoteRefreshIntervalSec !== undefined &&
+      parsed.quoteRefreshIntervalMinutes === undefined
+    ) {
+      effectivePatch.quoteRefreshIntervalMinutes = Math.max(
+        1,
+        Math.round(parsed.quoteRefreshIntervalSec / 60)
+      )
+    }
+    const updated = requireRepos().portfolio.updateSettings(effectivePatch)
+    if (parsed.valuationTimezone !== undefined) {
+      try {
+        const engine = profileManager.getCurrentEngine()
+        engine?.run(
+          `INSERT INTO app_meta (key, value_json, updated_at) VALUES (?, ?, ?)
+           ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`,
+          META_KEYS.VALUATION_TIMEZONE,
+          JSON.stringify(updated.valuationTimezone ?? parsed.valuationTimezone),
+          nowProvider().toISOString()
+        )
+      } catch {
+        // Non-fatal mirror write
+      }
+    }
     if (parsed.proxy) {
       await applyProxyAcrossAllSessions(updated.proxy, { throwOnFailure: true })
     }
-    if (parsed.quoteRefreshIntervalMinutes !== undefined) {
+    if (effectivePatch.quoteRefreshIntervalMinutes !== undefined) {
       scheduler?.updateQuoteInterval(updated.quoteRefreshIntervalMinutes)
     }
     if (parsed.brokerReadOnlyLock !== undefined) {
@@ -2128,6 +2218,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       brokerLiveHubService.getBrokerLiveQuotes({ provider, symbols })
   })
 
+  let getActiveMarketDataSourcePreference: () => MarketDataSourcePreference = () => 'auto'
+
   registerQuotesMarketIpcHandlers({
     register,
     guard,
@@ -2150,7 +2242,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     isTranslationNetworkAllowed: isRealtimeTranslationNetworkAllowed,
     isProxyOutageBlocked: () => proxyOutageBlocked,
     brokerPriceHistoryFetcher: (input) => brokerLiveHubService.getPriceHistory(input),
-    cacheDir: storagePaths.cacheDir
+    cacheDir: storagePaths.cacheDir,
+    getMarketDataSourcePreference: () => getActiveMarketDataSourcePreference()
   })
 
   // -------------------------------------------------------------------------
@@ -2292,8 +2385,52 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     assertNotFutureActualDate,
     localAgentService,
     redactedWebhookService,
+    realtimeTranslationService,
     nowProvider,
     onSafeLog
+  })
+
+  // Round 7: Safe Maintenance Repo IPC Handlers (6 channels, ZERO edits to portfolioRepo.ts!)
+  const createMaintenanceRepo = (): PortfolioMaintenanceRepository =>
+    new PortfolioMaintenanceRepository(requireHealthyEngine(), {
+      writeGate: writeGateBridge,
+      nowProvider,
+      backupDir: getProfileAutoBackupDir(storagePaths, profileManager.getActiveProfile()),
+      profile: profileManager.getActiveProfile(),
+      onMutated: () => {
+        repositories?.portfolio.invalidateReadCache()
+        markLedgerMutated()
+      }
+    })
+
+  register(IPC_CHANNELS.PORTFOLIO_EDIT_HOLDING, { mutatesDb: true }, (payload) => {
+    const parsed = editHoldingPositionSchema.parse(payload)
+    return createMaintenanceRepo().editHoldingPosition(parsed)
+  })
+
+  register(IPC_CHANNELS.PORTFOLIO_DELETE_HOLDING, { mutatesDb: true }, (payload) => {
+    const parsed = deleteHoldingPositionSchema.parse(payload)
+    return createMaintenanceRepo().deleteHoldingPosition(parsed)
+  })
+
+  register(IPC_CHANNELS.PORTFOLIO_CLEAR_ALL_HISTORY, { mutatesDb: true }, (payload) => {
+    const parsed = clearAllLedgerHistorySchema.parse(payload)
+    return createMaintenanceRepo().clearAllLedgerHistory(parsed)
+  })
+
+  register(IPC_CHANNELS.PORTFOLIO_DELETE_ACCOUNT_HARD, { mutatesDb: true }, (payload) => {
+    const parsed = deleteAccountCascadeSchema.parse(payload)
+    return createMaintenanceRepo().deleteAccountCascade(parsed)
+  })
+
+  register(IPC_CHANNELS.QUOTES_SET_MANUAL_PRICE, { mutatesDb: true }, (payload) => {
+    const parsed = saveManualQuoteOverrideSchema.parse(payload)
+    return createMaintenanceRepo().saveManualQuoteOverride(parsed)
+  })
+
+  register(IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY, { mutatesDb: true }, (payload) => {
+    const parsed = recordCreditCardActivitySchema.parse(payload)
+    return createMaintenanceRepo().recordCreditCardActivity(parsed)
   })
 
   registerBrokerLiveIpcHandlers({
@@ -2552,6 +2689,10 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     isNetworkAllowed: () => !proxyOutageBlocked,
     nowProvider
   })
+
+  getActiveMarketDataSourcePreference = () => round5Runtime.getMarketDataSourcePreference()
+  quoteService.setMarketDataSourcePreferenceProvider?.(getActiveMarketDataSourcePreference)
+  ohlcvService.setMarketDataSourcePreferenceProvider?.(getActiveMarketDataSourcePreference)
 
   return {
     channels: registeredChannels,

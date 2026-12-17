@@ -135,6 +135,7 @@ export interface RegisterQuotesMarketIpcDeps {
     interval: BrokerPriceHistoryInterval
   }) => Promise<BrokerPriceHistoryResponse>
   cacheDir?: string
+  getMarketDataSourcePreference?: () => import('../../shared/types/domain').MarketDataSourcePreference
 }
 
 /**
@@ -164,7 +165,8 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     isTranslationNetworkAllowed,
     isProxyOutageBlocked,
     brokerPriceHistoryFetcher,
-    cacheDir
+    cacheDir,
+    getMarketDataSourcePreference
   } = deps
 
   const marketIntelClient =
@@ -1328,8 +1330,10 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
       : '1d'
     const limit =
       typeof body.limit === 'number' && Number.isFinite(body.limit)
-        ? Math.max(15, Math.min(240, Math.trunc(body.limit)))
-        : 120
+        ? Math.max(15, Math.min(500, Math.trunc(body.limit)))
+        : interval === '5m' || interval === '15m' || interval === '30m'
+          ? 120
+          : 360
     const rawCurrency = typeof body.currency === 'string' ? body.currency.trim().toUpperCase() : ''
     const currency: CurrencyCode | undefined = (CURRENCIES as readonly string[]).includes(rawCurrency)
       ? (rawCurrency as CurrencyCode)
@@ -1378,6 +1382,7 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
       {
         sessionClient: quoteSessionClient,
         usMarketDataSource,
+        marketDataSourcePreference: getMarketDataSourcePreference?.() ?? 'auto',
         brokerPriceHistoryFetcher,
         nowProvider
       }

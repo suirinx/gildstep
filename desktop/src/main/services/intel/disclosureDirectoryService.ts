@@ -5,6 +5,7 @@
 // with compliant `SEC_EDGAR_USER_AGENT` (contact email required by SEC fair-access policy) and XXE protection (`assertSafeXmlNoDtd`).
 // Strictly reuses `parseSec13fInfoTableXml` / `assertSafeXmlNoDtd` from `shared/engine/intel.ts`.
 
+import { inflateRawSync, inflateSync } from 'node:zlib'
 import {
   createCredibilityMetadata,
   createUnavailableCredibility,
@@ -16,9 +17,16 @@ import {
   stripHtmlToPlainText
 } from '../../../shared/engine/intel'
 import { normalizeUnderlyingKey } from '../../../shared/engine/lookthrough'
-import { SEC_EDGAR_USER_AGENT } from '../../appVersion'
+import type {
+  CongressMemberDetailDto,
+  HousePtrDirectoryFilerDto,
+  HousePtrExtractedTradeDto,
+  HousePtrFilingSummaryDto
+} from '../../../shared/schemas/round5PreloadTypes'
+import { APP_USER_AGENT, SEC_EDGAR_USER_AGENT } from '../../appVersion'
 import type { FundDisclosureRepository } from '../../db/repositories/fundDisclosureRepo'
 import { createPolicyScopedFetch, type PolicyFetchFn } from '../sync/NetworkPolicies'
+import { BUILTIN_US_TICKER_TO_CIK } from './symbolCatalystService'
 
 export type InstitutionStyleGroup =
   | 'long_term_value'
@@ -532,13 +540,23 @@ export const CURATED_FORM4_EXECUTIVES: readonly CuratedForm4ExecutiveEntry[] = [
   { id: 'exec-jensen-huang', personName: 'Jensen Huang', companyName: 'NVIDIA Corp.', symbol: 'NVDA', companyCik: '0001045810', roleZh: '总裁兼首席执行官', roleEn: 'President & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001045810' },
   { id: 'exec-tim-cook', personName: 'Timothy D. Cook', companyName: 'Apple Inc.', symbol: 'AAPL', companyCik: '0000320193', roleZh: '首席执行官', roleEn: 'Chief Executive Officer', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000320193' },
   { id: 'exec-satya-nadella', personName: 'Satya Nadella', companyName: 'Microsoft Corp.', symbol: 'MSFT', companyCik: '0000789019', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000789019' },
-  { id: 'exec-jeff-bezos', personName: 'Jeffrey P. Bezos', companyName: 'Amazon.com Inc.', symbol: 'AMZN', companyCik: '0001018724', roleZh: '执行董事长', roleEn: 'Executive Chair', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001018724' },
   { id: 'exec-mark-zuckerberg', personName: 'Mark Zuckerberg', companyName: 'Meta Platforms Inc.', symbol: 'META', companyCik: '0001326801', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001326801' },
+  { id: 'exec-elon-musk', personName: 'Elon Musk', companyName: 'Tesla Inc.', symbol: 'TSLA', companyCik: '0001318605', roleZh: '首席执行官', roleEn: 'Chief Executive Officer', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001318605' },
+  { id: 'exec-andy-jassy', personName: 'Andrew R. Jassy', companyName: 'Amazon.com Inc.', symbol: 'AMZN', companyCik: '0001018724', roleZh: '总裁兼首席执行官', roleEn: 'President & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001018724' },
+  { id: 'exec-jeff-bezos', personName: 'Jeffrey P. Bezos', companyName: 'Amazon.com Inc.', symbol: 'AMZN', companyCik: '0001018724', roleZh: '执行董事长', roleEn: 'Executive Chair', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001018724' },
   { id: 'exec-sundar-pichai', personName: 'Sundar Pichai', companyName: 'Alphabet Inc.', symbol: 'GOOGL', companyCik: '0001652044', roleZh: '首席执行官', roleEn: 'Chief Executive Officer', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001652044' },
-  { id: 'exec-lisa-su', personName: 'Lisa T. Su', companyName: 'Advanced Micro Devices', symbol: 'AMD', companyCik: '0000002488', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000002488' },
-  { id: 'exec-hock-tan', personName: 'Hock E. Tan', companyName: 'Broadcom Inc.', symbol: 'AVGO', companyCik: '0001730168', roleZh: '总裁兼首席执行官', roleEn: 'President & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001730168' },
   { id: 'exec-jamie-dimon', personName: 'James Dimon', companyName: 'JPMorgan Chase & Co.', symbol: 'JPM', companyCik: '0000019617', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000019617' },
-  { id: 'exec-david-ricks', personName: 'David A. Ricks', companyName: 'Eli Lilly and Co.', symbol: 'LLY', companyCik: '0000059478', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000059478' }
+  { id: 'exec-hock-tan', personName: 'Hock E. Tan', companyName: 'Broadcom Inc.', symbol: 'AVGO', companyCik: '0001730168', roleZh: '总裁兼首席执行官', roleEn: 'President & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001730168' },
+  { id: 'exec-lisa-su', personName: 'Lisa T. Su', companyName: 'Advanced Micro Devices', symbol: 'AMD', companyCik: '0000002488', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000002488' },
+  { id: 'exec-marc-benioff', personName: 'Marc Benioff', companyName: 'Salesforce Inc.', symbol: 'CRM', companyCik: '0001108524', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001108524' },
+  { id: 'exec-safra-catz', personName: 'Safra A. Catz', companyName: 'Oracle Corp.', symbol: 'ORCL', companyCik: '0001341439', roleZh: '首席执行官', roleEn: 'Chief Executive Officer', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001341439' },
+  { id: 'exec-brian-moynihan', personName: 'Brian T. Moynihan', companyName: 'Bank of America Corp.', symbol: 'BAC', companyCik: '0000070858', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000070858' },
+  { id: 'exec-david-ricks', personName: 'David A. Ricks', companyName: 'Eli Lilly and Co.', symbol: 'LLY', companyCik: '0000059478', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000059478' },
+  { id: 'exec-alex-karp', personName: 'Alexander C. Karp', companyName: 'Palantir Technologies', symbol: 'PLTR', companyCik: '0001321655', roleZh: '首席执行官', roleEn: 'Chief Executive Officer', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001321655' },
+  { id: 'exec-shantanu-narayen', personName: 'Shantanu Narayen', companyName: 'Adobe Inc.', symbol: 'ADBE', companyCik: '0000796343', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000796343' },
+  { id: 'exec-ted-sarandos', personName: 'Theodore A. Sarandos', companyName: 'Netflix Inc.', symbol: 'NFLX', companyCik: '0001065280', roleZh: '联席首席执行官', roleEn: 'Co-Chief Executive Officer', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0001065280' },
+  { id: 'exec-doug-mcmillon', personName: 'C. Douglas McMillon', companyName: 'Walmart Inc.', symbol: 'WMT', companyCik: '0000104169', roleZh: '总裁兼首席执行官', roleEn: 'President & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000104169' },
+  { id: 'exec-darren-woods', personName: 'Darren W. Woods', companyName: 'Exxon Mobil Corp.', symbol: 'XOM', companyCik: '0000034088', roleZh: '董事长兼首席执行官', roleEn: 'Chair & CEO', secCompanyUrl: 'https://www.sec.gov/edgar/browse/?CIK=0000034088' }
 ] as const
 
 export type Form4ActionKind = 'buy' | 'sell' | 'grant' | 'exercise' | 'tax_withhold' | 'gift' | 'other'
@@ -567,6 +585,8 @@ export interface Form4ExecutiveActivityGroup {
   symbol: string
   role: string
   latestTradeDate: string
+  latestSharesOwnedFollowing: number | null
+  estimatedHoldingValueUsd: number | null
   tradeCount: number
   trades: ParsedForm4Trade[]
 }
@@ -657,8 +677,34 @@ export function parseSecForm4Xml(
   return trades
 }
 
+function normalizePersonTokens(name: string): string[] {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((tok) => tok.length >= 2)
+}
+
+export function doesForm4PersonMatch(candidateName: string, queryName: string): boolean {
+  const cNorm = candidateName.trim().toLowerCase()
+  const qNorm = queryName.trim().toLowerCase()
+  if (!cNorm || !qNorm) return false
+  if (cNorm.includes(qNorm) || qNorm.includes(cNorm)) return true
+  const qTokens = normalizePersonTokens(qNorm)
+  const cTokens = normalizePersonTokens(cNorm)
+  if (qTokens.length === 0 || cTokens.length === 0) return false
+  // Last token of query ("Tim Cook" -> "cook") must appear in candidate ("Cook Timothy D")
+  const qLast = qTokens[qTokens.length - 1]
+  const cSet = new Set(cTokens)
+  if (!cSet.has(qLast)) return false
+  if (qTokens.length === 1) return true
+  const qFirst = qTokens[0]
+  return cTokens.some((ct) => ct.startsWith(qFirst.slice(0, 3)) || qFirst.startsWith(ct.slice(0, 3)))
+}
+
 export function groupForm4TradesByPerson(
-  trades: readonly ParsedForm4Trade[]
+  trades: readonly ParsedForm4Trade[],
+  options?: { latestPriceUsd?: number | null }
 ): Form4ExecutiveActivityGroup[] {
   const byPerson = new Map<string, Form4ExecutiveActivityGroup>()
   for (const t of trades) {
@@ -672,6 +718,8 @@ export function groupForm4TradesByPerson(
         symbol: t.symbol,
         role: t.role,
         latestTradeDate: t.tradeDate,
+        latestSharesOwnedFollowing: null,
+        estimatedHoldingValueUsd: null,
         tradeCount: 0,
         trades: []
       }
@@ -683,11 +731,346 @@ export function groupForm4TradesByPerson(
   }
 
   return Array.from(byPerson.values())
-    .map((g) => ({
-      ...g,
-      trades: g.trades.sort((a, b) => b.tradeDate.localeCompare(a.tradeDate))
-    }))
+    .map((g) => {
+      const sortedTrades = g.trades.sort((a, b) => b.tradeDate.localeCompare(a.tradeDate))
+      const latestSharesOwnedFollowing =
+        sortedTrades.find((t) => t.sharesOwnedFollowing !== null)?.sharesOwnedFollowing ?? null
+      const refPrice =
+        typeof options?.latestPriceUsd === 'number' &&
+        Number.isFinite(options.latestPriceUsd) &&
+        options.latestPriceUsd > 0
+          ? options.latestPriceUsd
+          : sortedTrades.find((t) => t.pricePerShareUsd !== null && t.pricePerShareUsd > 0)
+              ?.pricePerShareUsd ?? null
+      const estimatedHoldingValueUsd =
+        latestSharesOwnedFollowing !== null && refPrice !== null
+          ? Math.round(latestSharesOwnedFollowing * refPrice * 100) / 100
+          : null
+
+      return {
+        ...g,
+        latestSharesOwnedFollowing,
+        estimatedHoldingValueUsd,
+        trades: sortedTrades
+      }
+    })
     .sort((a, b) => b.latestTradeDate.localeCompare(a.latestTradeDate) || b.tradeCount - a.tradeCount)
+}
+
+// ---------------------------------------------------------------------------
+// Official U.S. House Clerk ZIP (`2026FD.zip`) & Electronic PTR PDF Parser
+// ---------------------------------------------------------------------------
+
+export interface HousePtrIndexRow {
+  prefix: string
+  lastName: string
+  firstName: string
+  suffix: string
+  filingType: string
+  stateDistrict: string
+  year: number
+  filingDate: string // YYYY-MM-DD
+  docId: string
+  pdfUrl: string
+}
+
+const MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES = 20 * 1024 * 1024 // 20 MiB zip-bomb guard
+
+/**
+ * Extracts a named file from an in-memory ZIP archive using Node's built-in `node:zlib` `inflateRawSync`.
+ * Supports both stored (method 0) and deflated (method 8) entries via Central Directory & local headers.
+ */
+export function extractFileFromZipBuffer(
+  zipBuf: Buffer,
+  targetFileName: string
+): Buffer | null {
+  if (!Buffer.isBuffer(zipBuf) || zipBuf.length < 22) return null
+  const wantLower = targetFileName.trim().toLowerCase()
+
+  // 1. Locate End of Central Directory (EOCD: 0x06054b50) scanning backward from end
+  const minEocdPos = Math.max(0, zipBuf.length - 65_557)
+  let eocdOffset = -1
+  for (let i = zipBuf.length - 22; i >= minEocdPos; i -= 1) {
+    if (zipBuf.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i
+      break
+    }
+  }
+
+  if (eocdOffset >= 0) {
+    const cdSize = zipBuf.readUInt32LE(eocdOffset + 12)
+    const cdOffset = zipBuf.readUInt32LE(eocdOffset + 16)
+    let pos = cdOffset
+    const cdEnd = Math.min(zipBuf.length, cdOffset + cdSize)
+
+    while (pos + 46 <= cdEnd && zipBuf.readUInt32LE(pos) === 0x02014b50) {
+      const compressionMethod = zipBuf.readUInt16LE(pos + 10)
+      const compressedSize = zipBuf.readUInt32LE(pos + 20)
+      const uncompressedSize = zipBuf.readUInt32LE(pos + 24)
+      const nameLen = zipBuf.readUInt16LE(pos + 28)
+      const extraLen = zipBuf.readUInt16LE(pos + 30)
+      const commentLen = zipBuf.readUInt16LE(pos + 32)
+      const localHeaderOffset = zipBuf.readUInt32LE(pos + 42)
+      const entryName = zipBuf.toString('utf8', pos + 46, pos + 46 + nameLen)
+
+      const baseName = entryName.split('/').pop()?.toLowerCase() ?? ''
+      if (entryName.toLowerCase() === wantLower || baseName === wantLower) {
+        if (uncompressedSize > MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES) {
+          throw new Error(`ZIP entry ${entryName} exceeds safety limit`)
+        }
+        if (
+          localHeaderOffset + 30 > zipBuf.length ||
+          zipBuf.readUInt32LE(localHeaderOffset) !== 0x04034b50
+        ) {
+          return null
+        }
+        const lNameLen = zipBuf.readUInt16LE(localHeaderOffset + 26)
+        const lExtraLen = zipBuf.readUInt16LE(localHeaderOffset + 28)
+        const dataStart = localHeaderOffset + 30 + lNameLen + lExtraLen
+        const dataEnd = dataStart + compressedSize
+        if (dataEnd > zipBuf.length) return null
+        const rawSlice = zipBuf.subarray(dataStart, dataEnd)
+        if (compressionMethod === 0) return Buffer.from(rawSlice)
+        if (compressionMethod === 8) {
+          return inflateRawSync(rawSlice, { maxOutputLength: MAX_ZIP_ENTRY_UNCOMPRESSED_BYTES })
+        }
+        return null
+      }
+
+      pos += 46 + nameLen + extraLen + commentLen
+    }
+  }
+
+  return null
+}
+
+function normalizeHouseDateToIso(raw: string): string {
+  const clean = raw.trim()
+  if (/^\d{4}-\d{2}-\d{2}$/.test(clean)) return clean
+  const m = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/)
+  if (m) {
+    return `${m[3]}-${m[1].padStart(2, '0')}-${m[2].padStart(2, '0')}`
+  }
+  return clean
+}
+
+/**
+ * Parses official U.S. House Clerk `2026FD.txt` tab-delimited index (`FilingType` `'P'` & `'A'`).
+ */
+export function parseHouseFdIndexText(
+  tsvText: string,
+  defaultYear = 2026
+): HousePtrIndexRow[] {
+  const lines = tsvText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+  const rows: HousePtrIndexRow[] = []
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim()
+    if (!line) continue
+    const cols = line.split('\t')
+    if (cols.length < 9) continue
+    const filingType = (cols[4] ?? '').trim().toUpperCase()
+    if (filingType === 'FILINGTYPE') continue // header row
+    if (filingType !== 'P' && filingType !== 'A') continue
+
+    const prefix = (cols[0] ?? '').trim()
+    const lastName = (cols[1] ?? '').trim()
+    const firstName = (cols[2] ?? '').trim()
+    const suffix = (cols[3] ?? '').trim()
+    const stateDistrict = (cols[5] ?? '').trim()
+    const year = Number.parseInt((cols[6] ?? '').trim(), 10) || defaultYear
+    const filingDate = normalizeHouseDateToIso(cols[7] ?? '')
+    const docId = (cols[8] ?? '').trim()
+    if (!lastName || !docId || !/^[A-Za-z0-9_-]{4,32}$/.test(docId)) continue
+
+    const pdfDir = filingType === 'P' ? 'ptr-pdfs' : 'financial-pdfs'
+    rows.push({
+      prefix,
+      lastName,
+      firstName,
+      suffix,
+      filingType,
+      stateDistrict,
+      year,
+      filingDate,
+      docId,
+      pdfUrl: `https://disclosures-clerk.house.gov/public_disc/${pdfDir}/${year}/${docId}.pdf`
+    })
+  }
+  return rows.sort((a, b) => b.filingDate.localeCompare(a.filingDate) || b.docId.localeCompare(a.docId))
+}
+
+const NON_TICKER_PAREN_CODES = new Set([
+  'ST', 'OP', 'OT', 'JT', 'SP', 'DC', 'GS', 'CS', 'MF', 'ET', 'EF', 'AB', 'BD', 'CO', 'LP', 'LL', 'NA', 'US', 'NY', 'CA', 'TX', 'WA', 'FL'
+])
+
+function decodePdfLiteralString(raw: string): string {
+  return raw
+    .replace(/\\([0-7]{1,3})/g, (_m, oct) => String.fromCharCode(Number.parseInt(oct, 8)))
+    .replace(/\\n/g, '\n')
+    .replace(/\\r/g, '\r')
+    .replace(/\\t/g, '\t')
+    .replace(/\\\(/g, '(')
+    .replace(/\\\)/g, ')')
+    .replace(/\\\\/g, '\\')
+}
+
+function extractReadableTextFromPdfStream(streamText: string): string {
+  const chunks: string[] = []
+  // Match `(literal) Tj` and `[(a) -10 (b)] TJ` text operators
+  const tjRe = /\(((?:\\.|[^\\()])*)\)\s*Tj/g
+  let m: RegExpExecArray | null
+  while ((m = tjRe.exec(streamText)) !== null) {
+    chunks.push(decodePdfLiteralString(m[1]))
+  }
+  const tjArrayRe = /\[([\s\S]*?)\]\s*TJ/g
+  while ((m = tjArrayRe.exec(streamText)) !== null) {
+    const inner = m[1]
+    const partRe = /\(((?:\\.|[^\\()])*)\)/g
+    let pm: RegExpExecArray | null
+    const lineParts: string[] = []
+    while ((pm = partRe.exec(inner)) !== null) {
+      lineParts.push(decodePdfLiteralString(pm[1]))
+    }
+    if (lineParts.length > 0) chunks.push(lineParts.join(''))
+  }
+  return chunks.join(' ')
+}
+
+/**
+ * Pure electronic PTR PDF parser using `node:zlib` `inflateSync` to decompress FlateDecode PDF streams.
+ * - Extracts tickers (`(NVDA)`), transaction dates (`MM/DD/YYYY`), trade types (`P`/`S`/`Purchase`/`Sale`),
+ *   and STOCK Act dollar amount ranges (`$1,001 - $15,000`, etc.).
+ * - Honestly sets `isScannedPdf: true` when no digital text stream exists (never fabricates rows!).
+ */
+export function extractTradesFromElectronicPtrPdf(
+  pdfBuf: Buffer,
+  meta: { docId: string; filingDate: string }
+): {
+  isScannedPdf: boolean
+  extractedTextLength: number
+  trades: HousePtrExtractedTradeDto[]
+} {
+  if (!Buffer.isBuffer(pdfBuf) || pdfBuf.length < 16) {
+    return { isScannedPdf: true, extractedTextLength: 0, trades: [] }
+  }
+
+  const rawLatin1 = pdfBuf.toString('latin1')
+  const extractedTexts: string[] = []
+
+  // Scan `stream` .. `endstream` regions safely
+  let searchPos = 0
+  const maxStreams = 200
+  let streamCount = 0
+  while (streamCount < maxStreams) {
+    const sIdx = rawLatin1.indexOf('stream', searchPos)
+    if (sIdx < 0) break
+    let dataStart = sIdx + 6
+    if (rawLatin1[dataStart] === '\r' && rawLatin1[dataStart + 1] === '\n') dataStart += 2
+    else if (rawLatin1[dataStart] === '\n' || rawLatin1[dataStart] === '\r') dataStart += 1
+
+    const eIdx = rawLatin1.indexOf('endstream', dataStart)
+    if (eIdx < 0) break
+    searchPos = eIdx + 9
+    streamCount += 1
+
+    const dictSnippet = rawLatin1.slice(Math.max(0, sIdx - 300), sIdx)
+    const rawSlice = pdfBuf.subarray(dataStart, eIdx)
+    let decodedStream: string | null = null
+
+    if (/\/FlateDecode\b/i.test(dictSnippet)) {
+      try {
+        const inflated = inflateSync(rawSlice, { maxOutputLength: 4 * 1024 * 1024 })
+        decodedStream = inflated.toString('latin1')
+      } catch {
+        try {
+          const inflatedRaw = inflateRawSync(rawSlice, { maxOutputLength: 4 * 1024 * 1024 })
+          decodedStream = inflatedRaw.toString('latin1')
+        } catch {
+          decodedStream = null
+        }
+      }
+    } else if (!/\/DCTDecode|\/JPXDecode|\/CCITTFaxDecode|\/Image\b/i.test(dictSnippet)) {
+      decodedStream = rawSlice.toString('latin1')
+    }
+
+    if (decodedStream) {
+      const text = extractReadableTextFromPdfStream(decodedStream)
+      if (text.trim().length > 0) {
+        extractedTexts.push(text)
+      }
+    }
+  }
+
+  const fullText = extractedTexts.join('\n').replace(/\s+/g, ' ').trim()
+  if (fullText.length < 40) {
+    return { isScannedPdf: true, extractedTextLength: fullText.length, trades: [] }
+  }
+
+  // Extract STOCK Act transaction chunks anchored on dollar ranges (`$1,001 - $15,000`, `Over $50,000,000`, etc.)
+  const amountRe =
+    /(?:Over\s+\$[\d,]+|\$[\d,]+\s*[-–]\s*\$[\d,]+)/gi
+  const trades: HousePtrExtractedTradeDto[] = []
+  const seenKeys = new Set<string>()
+  let prevAmountEnd = 0
+  let am: RegExpExecArray | null
+
+  while ((am = amountRe.exec(fullText)) !== null) {
+    const amountRangeUsd = am[0].replace(/\s+/g, ' ').trim()
+    // Strictly slice BEFORE this dollar range (and after the previous row's dollar range)
+    // so adjacent rows never bleed their ticker into the preceding trade!
+    const windowStart = Math.max(prevAmountEnd, am.index - 220)
+    const ctx = fullText.slice(windowStart, am.index).trim()
+    prevAmountEnd = am.index + amountRangeUsd.length
+
+    // Find parenthesized ticker `(NVDA)` / `(BRK.B)` excluding House asset-type codes like `(ST)`/`(OP)`
+    const parenMatches = Array.from(ctx.matchAll(/\(([A-Z]{1,5}(?:\.[A-Z])?)\)/g))
+    let symbol: string | null = null
+    for (let i = parenMatches.length - 1; i >= 0; i -= 1) {
+      const code = parenMatches[i][1]
+      if (!NON_TICKER_PAREN_CODES.has(code)) {
+        symbol = code
+        break
+      }
+    }
+
+    // Find transaction date (`MM/DD/YYYY`)
+    const dateMatches = Array.from(ctx.matchAll(/\b(\d{1,2}\/\d{1,2}\/20\d{2})\b/g))
+    const transactionDate =
+      dateMatches.length > 0 ? normalizeHouseDateToIso(dateMatches[0][1]) : null
+
+    // Find trade type (`Purchase` / `Sale` / `Exchange` / standalone `P` / `S`)
+    let tradeType: HousePtrExtractedTradeDto['tradeType'] = 'unknown'
+    if (/\b(?:Purchase|Buy)\b|\bP\s+\d{1,2}\/\d{1,2}\/20\d{2}/i.test(ctx)) {
+      tradeType = 'purchase'
+    } else if (/\b(?:Sale(?:\s*\((?:full|partial)\))?|Sell)\b|\bS(?:\s*\((?:full|partial)\))?\s+\d{1,2}\/\d{1,2}\/20\d{2}/i.test(ctx)) {
+      tradeType = 'sale'
+    } else if (/\bExchange\b|\bE\s+\d{1,2}\/\d{1,2}\/20\d{2}/i.test(ctx)) {
+      tradeType = 'exchange'
+    }
+
+    if (!symbol && !transactionDate) continue
+
+    const descAnchor = ctx.slice(0, Math.min(ctx.length, 140)).trim()
+    const key = `${meta.docId}::${symbol ?? 'NONE'}::${transactionDate ?? ''}::${tradeType}::${amountRangeUsd}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+
+    trades.push({
+      docId: meta.docId,
+      filingDate: meta.filingDate,
+      symbol,
+      assetDescription: symbol ? `${symbol} — ${descAnchor}` : descAnchor,
+      tradeType,
+      transactionDate,
+      amountRangeUsd
+    })
+  }
+
+  return {
+    isScannedPdf: false,
+    extractedTextLength: fullText.length,
+    trades
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -920,11 +1303,93 @@ export class DisclosureDirectoryService {
   private readonly scopedFetch: PolicyFetchFn
   private readonly nowProvider: () => Date
   private readonly timeoutMs: number
+  private secTickerMapCache: { map: Map<string, string>; expiresAtMs: number } | null = null
+  private houseFdIndexCache = new Map<number, { rows: HousePtrIndexRow[]; expiresAtMs: number }>()
 
   constructor(options: DisclosureDirectoryServiceOptions = {}) {
     this.scopedFetch = createPolicyScopedFetch('MarketIntelPolicy', options.fetchFn)
     this.nowProvider = options.nowProvider ?? (() => new Date())
     this.timeoutMs = Math.max(1_000, Math.min(30_000, options.timeoutMs ?? 12_000))
+  }
+
+  private async fetchBinary(
+    url: string,
+    accept: string,
+    userAgent: string,
+    signal?: AbortSignal
+  ): Promise<Buffer> {
+    const controller = new AbortController()
+    const onAbort = (): void => controller.abort()
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const timer = setTimeout(() => controller.abort(), this.timeoutMs)
+    try {
+      const res = await this.scopedFetch(url, {
+        method: 'GET',
+        headers: {
+          Accept: accept,
+          'User-Agent': userAgent
+        },
+        signal: controller.signal
+      })
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status} for ${url}`)
+      }
+      const arrBuf = await res.arrayBuffer()
+      return Buffer.from(arrBuf)
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+  }
+
+  /**
+   * Resolves a 10-digit SEC company CIK for ANY US ticker symbol via curated directory,
+   * built-in map, or live `www.sec.gov/files/company_tickers.json` (cached 24h).
+   */
+  public async resolveCompanyCikForSymbol(
+    symbolInput: string,
+    signal?: AbortSignal
+  ): Promise<string | null> {
+    const sym = symbolInput.trim().toUpperCase()
+    if (!sym) return null
+
+    const curated = CURATED_FORM4_EXECUTIVES.find((e) => e.symbol.toUpperCase() === sym)
+    if (curated) return curated.companyCik
+
+    const builtin = BUILTIN_US_TICKER_TO_CIK[sym] ?? BUILTIN_US_TICKER_TO_CIK[sym.replace(/\./g, '-')]
+    if (builtin) return padCik10(builtin)
+
+    const nowMs = this.nowProvider().getTime()
+    if (!this.secTickerMapCache || nowMs >= this.secTickerMapCache.expiresAtMs) {
+      try {
+        const text = await this.fetchSecText(
+          'https://www.sec.gov/files/company_tickers.json',
+          'application/json',
+          signal
+        )
+        const json = JSON.parse(text) as Record<
+          string,
+          { cik_str?: number | string; ticker?: string }
+        >
+        const map = new Map<string, string>()
+        for (const entry of Object.values(json)) {
+          const t = String(entry?.ticker ?? '').trim().toUpperCase()
+          const c = entry?.cik_str
+          if (t && c !== undefined && c !== null) {
+            map.set(t, padCik10(String(c)))
+          }
+        }
+        this.secTickerMapCache = { map, expiresAtMs: nowMs + 24 * 60 * 60 * 1000 }
+      } catch {
+        return null
+      }
+    }
+
+    return (
+      this.secTickerMapCache.map.get(sym) ??
+      this.secTickerMapCache.map.get(sym.replace(/\./g, '-')) ??
+      null
+    )
   }
 
   private async fetchSecText(url: string, accept: string, signal?: AbortSignal): Promise<string> {
@@ -1139,26 +1604,61 @@ export class DisclosureDirectoryService {
   }
 
   /**
-   * Fetches recent live SEC EDGAR Form 4 XML filings for a company CIK and groups trades by executive.
+   * Fetches recent live SEC EDGAR Form 4 XML filings for a company CIK OR any user-held US ticker symbol,
+   * populates `latestSharesOwnedFollowing` & `estimatedHoldingValueUsd`, and optionally filters/prioritizes `personName`.
    */
   public async fetchForm4ExecutiveActivity(
-    companyCikInput: string,
-    options?: { maxFilings?: number; signal?: AbortSignal }
+    companyCikInput?: string,
+    options?: {
+      symbol?: string
+      personName?: string
+      includeAllInsiders?: boolean
+      latestPriceUsd?: number | null
+      maxFilings?: number
+      signal?: AbortSignal
+    }
   ): Promise<{
     companyCik: string
+    symbol?: string | null
+    matchedPersonName?: string | null
     groups: Form4ExecutiveActivityGroup[]
     credibility: DataCredibilityMetadata
   }> {
-    const cik = padCik10(companyCikInput)
-    const cikNumeric = String(Number.parseInt(cik, 10))
     const fetchedAt = this.nowProvider().toISOString()
-    const maxFilings = Math.max(1, Math.min(15, Math.trunc(options?.maxFilings ?? 8)))
+    let resolvedCik: string | null = null
+    const rawCik = companyCikInput?.trim() ?? ''
+    if (rawCik) {
+      resolvedCik = padCik10(rawCik)
+    } else if (options?.symbol?.trim()) {
+      resolvedCik = await this.resolveCompanyCikForSymbol(options.symbol, options.signal)
+    }
+
+    if (!resolvedCik) {
+      return {
+        companyCik: '',
+        symbol: options?.symbol?.trim().toUpperCase() ?? null,
+        matchedPersonName: null,
+        groups: [],
+        credibility: createUnavailableCredibility({
+          source: 'sec_edgar_form4',
+          fetchedAt,
+          reasonCode: 'UNRESOLVED_COMPANY_CIK',
+          reasonZh: `未能解析标的 ${options?.symbol ?? ''} 对应的 SEC CIK`,
+          reasonEn: `Could not resolve SEC CIK for ticker ${options?.symbol ?? ''}`
+        })
+      }
+    }
+
+    const cik = resolvedCik
+    const cikNumeric = String(Number.parseInt(cik, 10))
+    const maxFilings = Math.max(1, Math.min(20, Math.trunc(options?.maxFilings ?? 10)))
     const submissionsUrl = `https://data.sec.gov/submissions/CIK${cik}.json`
 
     try {
       const subJson = JSON.parse(
         await this.fetchSecText(submissionsUrl, 'application/json', options?.signal)
       ) as {
+        tickers?: string[]
         filings?: {
           recent?: {
             form?: string[]
@@ -1201,12 +1701,39 @@ export class DisclosureDirectoryService {
         fetchedCount += 1
       }
 
-      const groups = groupForm4TradesByPerson(trades)
+      const allGroups = groupForm4TradesByPerson(trades, {
+        latestPriceUsd: options?.latestPriceUsd
+      })
+
+      let finalGroups = allGroups
+      let matchedPersonName: string | null = null
+      const queryPerson = options?.personName?.trim()
+      if (queryPerson && allGroups.length > 0) {
+        const matched = allGroups.filter((g) => doesForm4PersonMatch(g.personName, queryPerson))
+        if (matched.length > 0) {
+          matchedPersonName = matched[0].personName
+          if (options?.includeAllInsiders) {
+            const matchedKeys = new Set(matched.map((m) => m.personKey))
+            finalGroups = [...matched, ...allGroups.filter((g) => !matchedKeys.has(g.personKey))]
+          } else {
+            finalGroups = matched
+          }
+        }
+      }
+
+      const resolvedSymbol =
+        options?.symbol?.trim().toUpperCase() ||
+        finalGroups[0]?.symbol ||
+        subJson.tickers?.[0]?.toUpperCase() ||
+        null
+
       return {
         companyCik: cik,
-        groups,
+        symbol: resolvedSymbol,
+        matchedPersonName,
+        groups: finalGroups,
         credibility:
-          groups.length > 0
+          finalGroups.length > 0
             ? createCredibilityMetadata({
                 source: 'sec_edgar_form4',
                 sourceUrl: submissionsUrl,
@@ -1214,7 +1741,7 @@ export class DisclosureDirectoryService {
                 observedAt: fetchedAt,
                 dataQuality: 'CONFIRMED',
                 currency: 'USD',
-                methodology: 'sec-form4-xml-person-grouped'
+                methodology: 'sec-form4-xml-person-grouped-holdings'
               })
             : createUnavailableCredibility({
                 source: 'sec_edgar_form4',
@@ -1229,6 +1756,8 @@ export class DisclosureDirectoryService {
       const msg = err instanceof Error ? err.message : String(err)
       return {
         companyCik: cik,
+        symbol: options?.symbol?.trim().toUpperCase() ?? null,
+        matchedPersonName: null,
         groups: [],
         credibility: createUnavailableCredibility({
           source: 'sec_edgar_form4',
@@ -1237,6 +1766,245 @@ export class DisclosureDirectoryService {
           reasonCode: 'SEC_FORM4_FETCH_FAILED',
           reasonZh: `SEC Form 4 拉取失败（${msg}）`,
           reasonEn: `SEC Form 4 fetch failed (${msg})`
+        })
+      }
+    }
+  }
+
+  /**
+   * Fetches official U.S. House Clerk `{year}FD.zip`, parses `{year}FD.txt` (FilingType `P` & `A`),
+   * searches matching House filers, downloads up to `maxPdfs` latest electronic PTR PDFs,
+   * parses trades via `inflateSync`, honestly flags scanned PDFs (`isScannedPdf: true`), and
+   * returns aggregated active disclosed symbols.
+   */
+  public async fetchCongressMemberDetail(input: {
+    query?: string
+    lastName?: string
+    firstName?: string
+    bioguideId?: string
+    year?: number
+    maxPdfs?: number
+    signal?: AbortSignal
+  }): Promise<CongressMemberDetailDto> {
+    const now = this.nowProvider()
+    const nowMs = now.getTime()
+    const fetchedAt = now.toISOString()
+    const year = Math.max(2020, Math.min(2035, Math.trunc(input.year ?? 2026)))
+    const maxPdfs = Math.max(0, Math.min(8, Math.trunc(input.maxPdfs ?? 5)))
+    const zipUrl = `https://disclosures-clerk.house.gov/public_disc/financial-pdfs/${year}FD.zip`
+
+    let queryStr = (input.query ?? '').trim()
+    let targetLast = (input.lastName ?? '').trim()
+    let targetFirst = (input.firstName ?? '').trim()
+
+    if (input.bioguideId?.trim()) {
+      const curated = CURATED_PTR_POLITICIANS.find(
+        (p) => p.bioguideId.toUpperCase() === input.bioguideId!.trim().toUpperCase()
+      )
+      if (curated) {
+        if (!queryStr) queryStr = curated.personName
+        const parts = curated.personName.trim().split(/\s+/)
+        if (!targetFirst && parts.length >= 2) targetFirst = parts[0]
+        if (!targetLast && parts.length >= 1) targetLast = parts[parts.length - 1]
+      }
+    }
+
+    if (!targetLast && queryStr) {
+      const parts = queryStr.split(/\s+/).filter(Boolean)
+      if (parts.length >= 2) {
+        targetFirst = targetFirst || parts[0]
+        targetLast = parts[parts.length - 1]
+      } else {
+        targetLast = parts[0]
+      }
+    }
+
+    try {
+      let allRows: HousePtrIndexRow[]
+      const cached = this.houseFdIndexCache.get(year)
+      if (cached && nowMs < cached.expiresAtMs) {
+        allRows = cached.rows
+      } else {
+        const zipBuf = await this.fetchBinary(
+          zipUrl,
+          'application/zip, application/octet-stream, */*',
+          APP_USER_AGENT,
+          input.signal
+        )
+        const txtBuf = extractFileFromZipBuffer(zipBuf, `${year}FD.txt`)
+        if (!txtBuf) {
+          throw new Error(`Missing ${year}FD.txt inside ${year}FD.zip`)
+        }
+        allRows = parseHouseFdIndexText(txtBuf.toString('utf8'), year)
+        this.houseFdIndexCache.set(year, {
+          rows: allRows,
+          expiresAtMs: nowMs + 6 * 60 * 60 * 1000
+        })
+      }
+
+      // Build searchable directory aggregated by filer
+      const filerMap = new Map<string, HousePtrDirectoryFilerDto>()
+      for (const r of allRows) {
+        const fKey = `${r.lastName.toLowerCase()}::${r.firstName.toLowerCase()}::${r.stateDistrict.toLowerCase()}`
+        const fullName = [r.firstName, r.lastName].filter(Boolean).join(' ').trim()
+        const existing = filerMap.get(fKey)
+        if (!existing) {
+          filerMap.set(fKey, {
+            filerKey: fKey,
+            fullName,
+            lastName: r.lastName,
+            firstName: r.firstName,
+            stateDistrict: r.stateDistrict,
+            filingCount: 1,
+            latestFilingDate: r.filingDate
+          })
+        } else {
+          existing.filingCount += 1
+          if (r.filingDate > existing.latestFilingDate) existing.latestFilingDate = r.filingDate
+        }
+      }
+
+      const qLower = (queryStr || `${targetFirst} ${targetLast}`.trim()).toLowerCase()
+      const lastLower = targetLast.toLowerCase()
+      const firstLower = targetFirst.toLowerCase()
+
+      const directoryMatches = Array.from(filerMap.values())
+        .filter((f) => {
+          if (!qLower && !lastLower) return true
+          const full = `${f.firstName} ${f.lastName} ${f.stateDistrict}`.toLowerCase()
+          if (qLower && full.includes(qLower)) return true
+          if (lastLower && f.lastName.toLowerCase().includes(lastLower)) {
+            if (!firstLower) return true
+            return f.firstName.toLowerCase().includes(firstLower)
+          }
+          return false
+        })
+        .sort((a, b) => b.latestFilingDate.localeCompare(a.latestFilingDate) || b.filingCount - a.filingCount)
+        .slice(0, 50)
+
+      const matchedFilings = allRows.filter((r) => {
+        if (!lastLower && !qLower) return false
+        const rLast = r.lastName.toLowerCase()
+        const rFirst = r.firstName.toLowerCase()
+        if (lastLower) {
+          if (rLast !== lastLower && !rLast.includes(lastLower)) return false
+          if (firstLower && !rFirst.includes(firstLower) && !firstLower.includes(rFirst)) {
+            return false
+          }
+          return true
+        }
+        return `${rFirst} ${rLast}`.includes(qLower)
+      })
+
+      const filings: HousePtrFilingSummaryDto[] = matchedFilings.map((r) => ({
+        docId: r.docId,
+        year: r.year,
+        filingType: r.filingType,
+        filingDate: r.filingDate,
+        lastName: r.lastName,
+        firstName: r.firstName,
+        prefix: r.prefix,
+        suffix: r.suffix,
+        stateDistrict: r.stateDistrict,
+        pdfUrl: r.pdfUrl,
+        isScannedPdf: null,
+        pdfParsed: false,
+        parseNoteZh: null,
+        parseNoteEn: null,
+        extractedTrades: []
+      }))
+
+      // Download & parse up to `maxPdfs` latest PTR PDFs concurrently (concurrency=3)
+      const ptrToParse = filings.filter((f) => f.filingType === 'P').slice(0, maxPdfs)
+      let pCursor = 0
+      const pWorkers = Array.from({ length: Math.min(3, ptrToParse.length) }, async () => {
+        while (pCursor < ptrToParse.length) {
+          const item = ptrToParse[pCursor]
+          pCursor += 1
+          try {
+            const pdfBuf = await this.fetchBinary(
+              item.pdfUrl,
+              'application/pdf, */*',
+              APP_USER_AGENT,
+              input.signal
+            )
+            const parsed = extractTradesFromElectronicPtrPdf(pdfBuf, {
+              docId: item.docId,
+              filingDate: item.filingDate
+            })
+            item.pdfParsed = true
+            item.isScannedPdf = parsed.isScannedPdf
+            item.extractedTrades = parsed.trades
+            if (parsed.isScannedPdf) {
+              item.parseNoteZh = '该官方 PTR PDF 为扫描件（无电子文本层），请点击官方链接查阅或使用可选本地 Agent 辅助解析'
+              item.parseNoteEn = 'Official PTR PDF is a scanned image without a digital text stream; open the official PDF link or use optional Agent assistance'
+            } else if (parsed.trades.length === 0) {
+              item.parseNoteZh = '电子版 PTR PDF 已读取，未检测到标准股票代码交易行（可能为非上市/债券资产）'
+              item.parseNoteEn = 'Electronic PTR PDF parsed; no standard listed-ticker trade rows detected'
+            }
+          } catch (pdfErr) {
+            const errMsg = pdfErr instanceof Error ? pdfErr.message : String(pdfErr)
+            item.pdfParsed = false
+            item.parseNoteZh = `官方 PDF 拉取失败（${errMsg}）`
+            item.parseNoteEn = `Official PTR PDF fetch failed (${errMsg})`
+          }
+        }
+      })
+      await Promise.all(pWorkers)
+
+      const extractedTrades = filings.flatMap((f) => f.extractedTrades)
+      const activeDisclosedSymbols = Array.from(
+        new Set(
+          extractedTrades
+            .map((t) => t.symbol)
+            .filter((s): s is string => typeof s === 'string' && s.length > 0)
+        )
+      ).sort()
+      const scannedFilingCount = filings.filter((f) => f.isScannedPdf === true).length
+      const firstFiler = filings[0] ?? null
+
+      return {
+        query: queryStr || `${targetFirst} ${targetLast}`.trim(),
+        year,
+        matchedMemberName: firstFiler
+          ? [firstFiler.firstName, firstFiler.lastName].filter(Boolean).join(' ')
+          : null,
+        stateDistrict: firstFiler?.stateDistrict ?? null,
+        filings,
+        extractedTrades,
+        activeDisclosedSymbols,
+        scannedFilingCount,
+        directoryMatches,
+        fetchedAt,
+        credibility: createCredibilityMetadata({
+          source: 'us_house_clerk_fd_zip',
+          sourceUrl: zipUrl,
+          fetchedAt,
+          observedAt: fetchedAt,
+          dataQuality: filings.length > 0 || directoryMatches.length > 0 ? 'CONFIRMED' : 'PARTIAL',
+          methodology: 'house-clerk-fd-zip-and-electronic-ptr-pdf'
+        })
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      return {
+        query: queryStr || `${targetFirst} ${targetLast}`.trim(),
+        year,
+        matchedMemberName: null,
+        stateDistrict: null,
+        filings: [],
+        extractedTrades: [],
+        activeDisclosedSymbols: [],
+        scannedFilingCount: 0,
+        directoryMatches: [],
+        fetchedAt,
+        credibility: createUnavailableCredibility({
+          source: 'us_house_clerk_fd_zip',
+          sourceUrl: zipUrl,
+          fetchedAt,
+          reasonCode: 'HOUSE_CLERK_PTR_UNAVAILABLE',
+          reasonZh: `美国众议院官方 ${year}FD.zip 披露索引暂不可达（${msg}）`,
+          reasonEn: `Official U.S. House Clerk ${year}FD.zip disclosure index unavailable (${msg})`
         })
       }
     }

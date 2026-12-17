@@ -895,6 +895,80 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
         IPC_CHANNELS.PORTFOLIO_GET_HOLDINGS_AS_OF_DATE,
         [{ asOfDate: '2026-12-01', scope: 'net_worth' }]
       ],
+      // Round 7: Safe Maintenance Repo Operations
+      [
+        'editHoldingPosition',
+        IPC_CHANNELS.PORTFOLIO_EDIT_HOLDING,
+        [{ assetId: 'ast-1', targetSharesScaled: 100000000 }]
+      ],
+      [
+        'deleteHoldingPosition',
+        IPC_CHANNELS.PORTFOLIO_DELETE_HOLDING,
+        [{ assetId: 'ast-1', mode: 'close_out' }]
+      ],
+      [
+        'clearAllLedgerHistory',
+        IPC_CHANNELS.PORTFOLIO_CLEAR_ALL_HISTORY,
+        [{ keepAccounts: true }]
+      ],
+      [
+        'deleteAccountHard',
+        IPC_CHANNELS.PORTFOLIO_DELETE_ACCOUNT_HARD,
+        [{ accountId: 'acc-1', mode: 'archive' }]
+      ],
+      [
+        'setManualPriceBySymbol',
+        IPC_CHANNELS.QUOTES_SET_MANUAL_PRICE,
+        [{ symbol: 'NVDA', priceScaled: 145000000, currency: 'USD' }]
+      ],
+      [
+        'recordCreditCardActivity',
+        IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY,
+        [{ accountId: 'acc-cc', kind: 'charge', amountMinor: 5000, currency: 'CNY', date: '2026-12-16' }]
+      ],
+      // Round 7: EXE Agent Onboarding + 9 Feature Toggles & Opt-In Handlers
+      ['getAgentFeatureConfig', IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG, []],
+      [
+        'setAgentFeatureConfig',
+        IPC_CHANNELS.AGENT_SET_FEATURE_CONFIG,
+        [{ enhancementsEnabled: true }]
+      ],
+      ['markAgentOnboardingPrompted', IPC_CHANNELS.AGENT_MARK_ONBOARDING_PROMPTED, []],
+      [
+        'summarizeFlashNews48h',
+        IPC_CHANNELS.AGENT_SUMMARIZE_FLASH_NEWS_48H,
+        [{ items: [{ title: 'Fed holds rates' }] }]
+      ],
+      [
+        'analyzeDisclosureWithAgent',
+        IPC_CHANNELS.AGENT_ANALYZE_DISCLOSURE,
+        [{ filingKind: 'form4', entityName: 'NVIDIA', publicExcerptText: 'Filed Form 4' }]
+      ],
+      [
+        'generateTop50EarningsBrief',
+        IPC_CHANNELS.AGENT_GENERATE_TOP50_EARNINGS_BRIEF,
+        [{ entries: [{ symbol: 'AAPL', name: 'Apple', nextEarningsDate: '2027-01-29', dateStatus: 'confirmed' }] }]
+      ],
+      [
+        'parseComplexBookkeepingFallback',
+        IPC_CHANNELS.AGENT_PARSE_COMPLEX_BOOKKEEPING,
+        [{ rawText: 'Buy 10 NVDA @140 USD' }]
+      ],
+      [
+        'coachRebalancePlan',
+        IPC_CHANNELS.AGENT_COACH_REBALANCE_PLAN,
+        [{ allocations: [{ bucketKey: 'us', label: 'US', currentWeightBps: 6000, targetWeightBps: 5000, driftBps: 1000 }] }]
+      ],
+      [
+        'generateCustomStrategyDsl',
+        IPC_CHANNELS.AGENT_GENERATE_CUSTOM_STRATEGY_DSL,
+        [{ prompt: 'RSI oversold mean reversion' }]
+      ],
+      [
+        'diagnoseDataHealth',
+        IPC_CHANNELS.AGENT_DIAGNOSE_DATA_HEALTH,
+        [{ issues: [{ code: 'MISSING_PRICE', symbol: 'NVDA', severity: 'error' }] }]
+      ],
       // Window & OS Shell
       ['minimizeWindow', IPC_CHANNELS.WINDOW_MINIMIZE, []],
       ['toggleMaximizeWindow', IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, []],

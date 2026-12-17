@@ -134,9 +134,7 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
     expect(simpleHtml).not.toContain('data-testid="nav-alerts"')
     expect(simpleHtml).not.toContain('data-testid="nav-short_term"')
 
-    // Clean Scheme A pure Chinese brand marks in zh-CN (zero stray English brand suffix)
-    expect(simpleHtml).toContain('星阶')
-    expect(simpleHtml).toContain('资产工作台')
+    // Round 7: Sidebar no longer duplicates the TitleBar brand logo/mark
     expect(simpleHtml).not.toContain('Gildstep')
     expect(simpleHtml).not.toContain('HF')
 
@@ -381,7 +379,8 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
         displayCurrency: 'CNY'
       })
     )
-    expect(html).toContain('data-testid="returns-scope-toggle"')
+    // Round 7: Scope selection lives solely in WorkspaceContextHeader (no redundant second scope toggle in ReturnsView)
+    expect(html).not.toContain('data-testid="returns-scope-toggle"')
     expect(html).toContain('data-testid="returns-attribution-waterfall"')
     expect(html).toContain('data-testid="returns-xirr-hidden-notice"')
     expect(html).toContain(PRIVACY_CANARY_FORMATTED)

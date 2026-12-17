@@ -541,7 +541,22 @@ export function computeAssetPositions(
 
         case 'CALIBRATION': {
           const deltaQty = BigInt(entry.quantityDeltaScaled)
-          if (deltaQty === 0n) break
+          if (deltaQty === 0n) {
+            if (entry.costBasisOverrideMinor !== null && state.qtyScaled > 0n) {
+              const overrideNative = BigInt(entry.costBasisOverrideMinor)
+              const overrideBase = BigInt(
+                convertMinorCurrency(
+                  entry.costBasisOverrideMinor,
+                  entry.currency,
+                  baseCurrency,
+                  entry.txFxRateMicros
+                )
+              )
+              state.costBasisMinor = overrideNative
+              state.costBasisBaseMinor = overrideBase
+            }
+            break
+          }
           if (deltaQty > 0n) {
             state.qtyScaled += deltaQty
             if (entry.costBasisOverrideMinor !== null) {

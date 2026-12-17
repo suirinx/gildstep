@@ -1,0 +1,692 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { I18nextProvider } from 'react-i18next'
+import fs from 'node:fs'
+import path from 'node:path'
+import { rendererI18n, setRendererLocale } from '../../src/renderer/i18n/instance'
+import { useAppStore } from '../../src/renderer/stores/useAppStore'
+import {
+  HealthCenterModal,
+  matchesHealthChecklistItem
+} from '../../src/renderer/components/v195/HealthCenterModal'
+import { ReturnsView, computeLiveMarketSessionPhase } from '../../src/renderer/views/ReturnsView'
+import { Sidebar } from '../../src/renderer/components/layout/Sidebar'
+import { WorkspaceContextHeader } from '../../src/renderer/components/layout/WorkspaceContextHeader'
+import { OverviewView } from '../../src/renderer/views/OverviewView'
+import { HoldingsView } from '../../src/renderer/views/HoldingsView'
+import { KlineOverlayChart } from '../../src/renderer/components/dossier/KlineOverlayChart'
+import { FearGreedTrendPanel } from '../../src/renderer/components/market/FearGreedTrendPanel'
+import { SquarifiedHeatmapPanel } from '../../src/renderer/components/market/SquarifiedHeatmapPanel'
+import { FlashNews48hPanel } from '../../src/renderer/components/market/FlashNews48hPanel'
+import {
+  MarketCalendarRelatedPanel,
+  formatCleanCalendarClock
+} from '../../src/renderer/components/wavec/MarketCalendarRelatedPanel'
+import {
+  DisclosuresDirectoryPanel,
+  canonicalizePoliticianNameEn
+} from '../../src/renderer/components/market/DisclosuresDirectoryPanel'
+import {
+  ClearAllLedgerModal,
+  isClearLedgerKeywordValid
+} from '../../src/renderer/components/modals/ClearAllLedgerModal'
+import { TransactionModal } from '../../src/renderer/components/modals/TransactionModal'
+import { RebalanceView } from '../../src/renderer/views/RebalanceView'
+import { UserManualSection } from '../../src/renderer/components/settings/UserManualSection'
+import { DataSourceSwitcherSection } from '../../src/renderer/components/settings/DataSourceSwitcherSection'
+import {
+  AGENT_FEATURE_TOGGLE_META,
+  AgentEnhancementOnboardingModal,
+  DEFAULT_ONBOARDING_CHECKED_TOGGLES
+} from '../../src/renderer/components/modals/AgentEnhancementOnboardingModal'
+import { AgentFeatureSettingsSection } from '../../src/renderer/components/settings/AgentFeatureSettingsSection'
+import { SettingsView } from '../../src/renderer/views/SettingsView'
+import {
+  createDefaultAgentFeatureConfig,
+  type AssetRecord,
+  type ComputedPosition,
+  type HealthCenterIssue,
+  type OhlcvBarRecord,
+  type OhlcvWithIndicatorsResult
+} from '../../src/shared/types/domain'
+import { computeTechnicalIndicators } from '../../src/shared/engine/technicalIndicators'
+import type {
+  MarketDataSourceProbeResult,
+  UsMarketSentimentCockpitDto
+} from '../../src/shared/schemas/round5PreloadTypes'
+import { PRICE_SCALE, QTY_SCALE } from '../../src/shared/engine/money'
+
+const PRIVACY_CANARY = '8362517'
+const PRIVACY_CANARY_MINOR = 836_251_700
+const originalStoreInitial = { ...useAppStore.getInitialState() }
+
+function renderWithI18n(el: React.ReactElement): string {
+  return renderToStaticMarkup(createElement(I18nextProvider, { i18n: rendererI18n }, el))
+}
+
+function setStoreForSsr(patch: Partial<ReturnType<typeof useAppStore.getState>>): void {
+  const nextState = { ...useAppStore.getState(), ...patch }
+  Object.assign(useAppStore.getInitialState(), nextState)
+  useAppStore.setState(nextState, true)
+}
+
+function makeAsset(symbol: string, market: 'US' | 'CN_ETF' = 'US', id = `asset-${symbol}`): AssetRecord {
+  return {
+    id,
+    symbol,
+    market,
+    assetClass: market === 'US' ? 'etf' : 'etf',
+    name: symbol === 'QQQ' ? 'Invesco QQQ Trust' : symbol === 'VOO' ? 'Vanguard S&P 500 ETF' : symbol,
+    currency: market === 'US' ? 'USD' : 'CNY',
+    priceUnit: 'share',
+    quoteMode: 'auto',
+    trackingMode: 'ledger',
+    lotSizeScaled: QTY_SCALE,
+    allowFractional: true,
+    minTradeMinor: 0,
+    defaultFeeBps: 5,
+    includeInInvestment: true,
+    accountId: 'acc-1',
+    groupId: 'grp-1',
+    metadataJson: null,
+    archived: false
+  }
+}
+
+function makePosition(symbol: string, valueMinor: number, recentPriceSeries?: number[]): ComputedPosition {
+  const asset = makeAsset(symbol)
+  return {
+    assetId: asset.id,
+    asset,
+    accountId: 'acc-1',
+    effectiveGroupId: 'grp-1',
+    includeInInvestment: true,
+    quantityScaled: 10 * QTY_SCALE,
+    pendingBuyAmountMinor: 0,
+    avgCostUnitPriceScaled: 400 * PRICE_SCALE,
+    costBasisMinor: 400_000,
+    costBasisBaseMinor: 400_000,
+    marketPriceScaled: 450 * PRICE_SCALE,
+    priceSource: 'yahoo_v8',
+    priceUnit: 'share',
+    quoteAt: '2026-12-17T10:00:00Z',
+    navDate: null,
+    isManualOverride: false,
+    marketValueMinor: valueMinor,
+    marketValueBaseMinor: valueMinor,
+    fxRateToBaseMicros: 1_000_000,
+    missingPrice: false,
+    missingFx: false,
+    pricePnlBaseMinor: 50_000,
+    fxPnlBaseMinor: 0,
+    dividendBaseMinor: 0,
+    uncapitalizedFeeBaseMinor: 0,
+    realizedPnlBaseMinor: 0,
+    unrealizedPnlBaseMinor: 50_000,
+    totalNetPnlBaseMinor: 50_000,
+    returnRatio: 0.125,
+    recentPriceSeries
+  }
+}
+
+function makeIssue(
+  id: string,
+  category: HealthCenterIssue['category'],
+  params: Record<string, string | number> = {}
+): HealthCenterIssue {
+  return {
+    id,
+    category,
+    severity: 'warn',
+    titleKey: 'healthCenter.issue.missingPrice.title',
+    messageKey: 'healthCenter.issue.missingPrice.message',
+    params,
+    dismissed: false,
+    fixAction: { type: 'refresh_quotes' }
+  }
+}
+
+function makeKlineData(count: number): OhlcvWithIndicatorsResult {
+  const bars: OhlcvBarRecord[] = []
+  const baseDate = new Date('2025-06-01T00:00:00Z')
+  let price = 100
+  for (let i = 0; i < count; i++) {
+    const dt = new Date(baseDate.getTime() + i * 86_400_000)
+    const open = price
+    const close = Number((price + ((i % 5) - 2) * 0.8 + 0.15).toFixed(2))
+    const high = Number((Math.max(open, close) + 1.2).toFixed(2))
+    const low = Number((Math.min(open, close) - 1.1).toFixed(2))
+    price = close
+    bars.push({
+      symbol: 'QQQ',
+      market: 'US',
+      adjMode: 'qfq',
+      barDate: dt.toISOString().slice(0, 10),
+      openScaled: Math.round(open * PRICE_SCALE),
+      highScaled: Math.round(high * PRICE_SCALE),
+      lowScaled: Math.round(low * PRICE_SCALE),
+      closeScaled: Math.round(close * PRICE_SCALE),
+      adjCloseScaled: Math.round(close * PRICE_SCALE),
+      volume: 1_000_000 + i * 5000,
+      turnoverMinor: null,
+      currency: 'USD',
+      source: 'yahoo_v8',
+      fetchedAt: '2026-12-17T08:00:00Z'
+    })
+  }
+  const computed = computeTechnicalIndicators({
+    symbol: 'QQQ',
+    market: 'US',
+    adjMode: 'qfq',
+    bars
+  })
+  return {
+    symbol: 'QQQ',
+    market: 'US',
+    currency: 'USD',
+    adjMode: 'qfq',
+    bars,
+    series: computed.series,
+    snapshot: computed.snapshot,
+    lastSyncedAt: '2026-12-17T08:00:00Z',
+    source: 'yahoo_v8'
+  }
+}
+
+describe('Round 7 Desktop Wave 2 UI Suite', () => {
+  beforeEach(() => {
+    setRendererLocale('zh-CN')
+    Object.assign(useAppStore.getInitialState(), originalStoreInitial)
+    useAppStore.setState(originalStoreInitial, true)
+  })
+
+  afterEach(() => {
+    Object.assign(useAppStore.getInitialState(), originalStoreInitial)
+    useAppStore.setState(originalStoreInitial, true)
+  })
+
+  it('fixes all 4 HealthCenter P0 checklist ID prefixes and renders inline manual price + opt-in Agent diagnose', () => {
+    const missingPriceIssue = makeIssue('prices:missing:NVDA', 'prices', {
+      symbol: 'NVDA',
+      currency: 'USD',
+      name: 'NVIDIA'
+    })
+    const staleFxIssue = makeIssue('fx:stale:USD/CNY', 'fx', { pair: 'USD/CNY', days: 4 })
+    const unmatchedTransferIssue = makeIssue('transfers:unmatched:tx-1:tx-2', 'transfers')
+    const negCashIssue = makeIssue('accounts:negative_cash:acc-1:USD', 'accounts')
+
+    expect(matchesHealthChecklistItem('missing_price', missingPriceIssue)).toBe(true)
+    expect(matchesHealthChecklistItem('stale_fx', staleFxIssue)).toBe(true)
+    expect(matchesHealthChecklistItem('unpaired_transfer', unmatchedTransferIssue)).toBe(true)
+    expect(matchesHealthChecklistItem('balance_mismatch', negCashIssue)).toBe(true)
+    expect(matchesHealthChecklistItem('missing_price', { ...missingPriceIssue, dismissed: true })).toBe(false)
+
+    setStoreForSsr({
+      healthCenter: {
+        generatedAt: '2026-12-17T08:00:00Z',
+        totalActiveCount: 4,
+        criticalCount: 0,
+        warnCount: 4,
+        infoCount: 0,
+        dismissedCount: 0,
+        countsByCategory: { prices: 1, fx: 1, transfers: 1, accounts: 1, xray: 0 },
+        issues: [missingPriceIssue, staleFxIssue, unmatchedTransferIssue, negCashIssue]
+      },
+      agentFeatureConfig: {
+        ...createDefaultAgentFeatureConfig(),
+        enhancementsEnabled: true,
+        onboardingPrompted: true,
+        toggles: {
+          ...createDefaultAgentFeatureConfig().toggles,
+          dataHealthRootCauseDiagnosis: true
+        }
+      }
+    })
+
+    const html = renderWithI18n(createElement(HealthCenterModal, { open: true, onClose: () => {} }))
+    expect(html).toContain('data-testid="health-check-pill-missing_price" data-status="warn"')
+    expect(html).toContain('data-testid="health-check-pill-stale_fx" data-status="warn"')
+    expect(html).toContain('data-testid="health-check-pill-unpaired_transfer" data-status="warn"')
+    expect(html).toContain('data-testid="health-check-pill-balance_mismatch" data-status="warn"')
+    expect(html).toContain('data-testid="health-manual-price-input-prices:missing:NVDA"')
+    expect(html).toContain('data-testid="health-center-agent-diagnose-btn"')
+  })
+
+  it('computes real exchange trading sessions and non-zero holding daily changes in ReturnsView without duplicate scope toggle', () => {
+    // Wednesday 2026-12-16 15:00 UTC -> 10:00 ET (US open), 23:00 Asia/Shanghai (CN closed)
+    const wedUsOpen = new Date('2026-12-16T15:00:00Z')
+    const usSession = computeLiveMarketSessionPhase('US', wedUsOpen)
+    expect(usSession.phase).toBe('open')
+    expect(usSession.isTradingOpen).toBe(true)
+
+    // Wednesday 2026-12-16 02:00 UTC -> 10:00 Asia/Shanghai (CN open), 11:00 Tokyo (JP open)
+    const wedAsiaOpen = new Date('2026-12-16T02:00:00Z')
+    expect(computeLiveMarketSessionPhase('CN', wedAsiaOpen).phase).toBe('open')
+    expect(computeLiveMarketSessionPhase('JP', wedAsiaOpen).phase).toBe('open')
+
+    // Saturday -> weekend
+    const sat = new Date('2026-12-19T12:00:00Z')
+    expect(computeLiveMarketSessionPhase('US', sat).phase).toBe('weekend')
+
+    const pos = makePosition('QQQ', 450_000, [400, 440, 450])
+    setStoreForSsr({ positions: [pos] })
+    const html = renderWithI18n(
+      createElement(ReturnsView, {
+        viewScope: 'investment',
+        groupScopeKey: '__all__',
+        displayCurrency: 'CNY',
+        initialTab: 'heatmap'
+      })
+    )
+    expect(html).not.toContain('data-testid="returns-scope-toggle"')
+    expect(html).toContain('+2.27%') // (450 - 440) / 440 = +2.27%
+  })
+
+  it('cleans up Sidebar duplicate logo, upgrades WorkspaceContextHeader scope pill, consolidates Overview hero, and adds Holdings Edit/Delete + Time Machine presets', () => {
+    const pos = makePosition('QQQ', PRIVACY_CANARY_MINOR)
+    setStoreForSsr({
+      positions: [pos],
+      assets: [pos.asset],
+      accounts: [
+        {
+          id: 'acc-1',
+          name: 'Main Broker',
+          institution: 'Broker',
+          accountType: 'broker',
+          defaultCurrency: 'USD',
+          defaultTrackingMode: 'transactions_full',
+          isLiquidCash: true,
+          includeInInvestment: true,
+          groupId: 'grp-1',
+          archived: false,
+          notes: null
+        }
+      ],
+      overview: {
+        baseCurrency: 'CNY',
+        displayCurrency: 'CNY',
+        displayFxRateMicros: 1_000_000,
+        displayFxMissing: false,
+        totalAssetsBaseMinor: PRIVACY_CANARY_MINOR,
+        totalLiabilitiesBaseMinor: 100_000,
+        netWorthBaseMinor: PRIVACY_CANARY_MINOR - 100_000,
+        investmentValueBaseMinor: PRIVACY_CANARY_MINOR,
+        cashAvailableBaseMinor: 50_000,
+        dailyChangeBaseMinor: 12_000,
+        dailyChangeRatio: 0.01,
+        dailyChangeIsStale: false,
+        xirr: { rate: 0.12, status: 'ok' },
+        assetClassBreakdown: [],
+        currencyBreakdown: [],
+        marketBreakdown: [],
+        attribution: {
+          pricePnlBaseMinor: 50_000,
+          fxPnlBaseMinor: 0,
+          dividendBaseMinor: 0,
+          interestBaseMinor: 0,
+          uncapitalizedFeeBaseMinor: 0,
+          totalNetPnlBaseMinor: 50_000
+        }
+      } as never
+    })
+
+    const sidebarHtml = renderWithI18n(createElement(Sidebar))
+    expect(sidebarHtml).not.toContain('v1:nav.brandFull')
+    expect(sidebarHtml).toContain('data-testid="sidebar-primary-nav"')
+
+    const headerHtml = renderWithI18n(createElement(WorkspaceContextHeader))
+    expect(headerHtml).toContain('data-testid="workspace-scope-select"')
+    expect(headerHtml).toContain('data-scope-control="segmented-pill"')
+    expect(headerHtml).toContain('data-testid="workspace-scope-investment"')
+    expect(headerHtml).toContain('data-testid="workspace-scope-net_worth"')
+
+    const overviewHtml = renderWithI18n(
+      createElement(OverviewView, {
+        viewScope: 'net_worth',
+        groupScopeKey: '__all__',
+        displayCurrency: 'CNY'
+      })
+    )
+    expect(overviewHtml).toContain('data-testid="overview-valuation-hero-card"')
+    expect(overviewHtml).toContain('data-testid="overview-hero-details-btn"')
+    expect(overviewHtml).toContain('data-testid="overview-submetric-total-assets"')
+    expect(overviewHtml).toContain('data-testid="overview-submetric-liquid-cash"')
+    expect(overviewHtml).toContain('data-testid="overview-submetric-liabilities"')
+
+    const holdingsHtml = renderWithI18n(
+      createElement(HoldingsView, {
+        viewScope: 'investment',
+        groupScopeKey: '__all__',
+        displayCurrency: 'CNY'
+      })
+    )
+    expect(holdingsHtml).toContain('data-testid="holding-edit-btn-QQQ"')
+    expect(holdingsHtml).toContain('data-testid="holding-delete-btn-QQQ"')
+    expect(holdingsHtml).toContain('data-testid="time-machine-preset-1w"')
+    expect(holdingsHtml).toContain('data-testid="time-machine-preset-1m"')
+    expect(holdingsHtml).toContain('data-testid="time-machine-preset-ytd"')
+
+    // Privacy Canary Zero-Leak Check in OverviewView when privacyBlur = true
+    setStoreForSsr({
+      security: {
+        ...useAppStore.getState().security,
+        privacyBlur: true
+      }
+    })
+    const blurredOverview = renderWithI18n(
+      createElement(OverviewView, {
+        viewScope: 'net_worth',
+        groupScopeKey: '__all__',
+        displayCurrency: 'CNY'
+      })
+    )
+    expect(blurredOverview).not.toContain(PRIVACY_CANARY)
+    expect(blurredOverview).not.toContain('8,362,517')
+  })
+
+  it('renders KlineOverlayChart with 360D+ range pills, MA5..MA250, BOLL(20,2) and VOL/MACD/RSI/KDJ sub-charts', () => {
+    const html = renderWithI18n(
+      createElement(KlineOverlayChart, {
+        data: makeKlineData(320),
+        loading: false,
+        syncing: false,
+        privacyBlur: false,
+        onSync: () => {}
+      })
+    )
+    expect(html).toContain('data-testid="kline-range-200d"')
+    expect(html).toContain('data-testid="kline-range-250d"')
+    expect(html).toContain('data-testid="kline-range-all"')
+    expect(html).toContain('data-testid="kline-pan-left"')
+    expect(html).toContain('data-testid="kline-toggle-ma200"')
+    expect(html).toContain('data-testid="kline-toggle-ma250"')
+    expect(html).toContain('data-testid="kline-toggle-boll"')
+    expect(html).toContain('data-testid="kline-subchart-vol"')
+    expect(html).toContain('data-testid="kline-subchart-macd"')
+    expect(html).toContain('data-testid="kline-subchart-rsi"')
+    expect(html).toContain('data-testid="kline-subchart-kdj"')
+  })
+
+  it('renders 8-dim US Sentiment Cockpit with VIX backwardation alert, 3-mode Heatmap, 48h Flash News, Top 50 Earnings & clean clock, and Congress PTR dedup', () => {
+    const cockpit: UsMarketSentimentCockpitDto = {
+      availableCount: 2,
+      totalCount: 8,
+      dimensions: [
+        {
+          id: 'cnn_fear_greed',
+          nameZh: 'CNN 恐惧贪婪',
+          nameEn: 'CNN Fear & Greed',
+          unit: 'pts',
+          currentValue: 44,
+          prevClose: 46,
+          changePct: -4.3,
+          percentile1Y: 42,
+          statusLabelZh: '恐惧',
+          statusLabelEn: 'Fear',
+          tone: 'fear',
+          source: 'cnn',
+          unavailableReasonZh: null,
+          unavailableReasonEn: null,
+          history: [
+            { date: '2026-12-16', value: 46 },
+            { date: '2026-12-17', value: 44 }
+          ],
+          credibility: { dataQuality: 'CONFIRMED', source: 'cnn', fetchedAt: '2026-12-17T08:00:00Z' }
+        },
+        {
+          id: 'vix_term',
+          nameZh: 'VIX 期限结构',
+          nameEn: 'VIX Term Structure',
+          unit: 'x',
+          currentValue: 1.08,
+          prevClose: 1.03,
+          changePct: 4.85,
+          percentile1Y: 92,
+          statusLabelZh: '近月恐慌倒挂',
+          statusLabelEn: 'Backwardation',
+          tone: 'danger',
+          source: 'yahoo',
+          unavailableReasonZh: null,
+          unavailableReasonEn: null,
+          history: [
+            { date: '2026-12-16', value: 1.03 },
+            { date: '2026-12-17', value: 1.08 }
+          ],
+          credibility: { dataQuality: 'CONFIRMED', source: 'yahoo', fetchedAt: '2026-12-17T08:00:00Z' }
+        }
+      ],
+      fetchedAt: '2026-12-17T08:00:00Z',
+      credibility: { dataQuality: 'CONFIRMED', source: 'mixed', fetchedAt: '2026-12-17T08:00:00Z' }
+    }
+
+    const sentimentHtml = renderWithI18n(
+      createElement(FearGreedTrendPanel, {
+        initialCockpit: cockpit,
+        initialDimension: 'vix_term'
+      })
+    )
+    expect(sentimentHtml).toContain('data-testid="sentiment-dim-tab-cnn_fear_greed"')
+    expect(sentimentHtml).toContain('data-testid="sentiment-dim-tab-vix_term"')
+    expect(sentimentHtml).toContain('data-testid="sentiment-vix-backwardation-alert"')
+
+    const heatmapHtml = renderWithI18n(createElement(SquarifiedHeatmapPanel, {}))
+    expect(heatmapHtml).toContain('data-testid="heatmap-mode-change_abs"')
+    expect(heatmapHtml).toContain('data-testid="heatmap-mode-market_cap"')
+    expect(heatmapHtml).toContain('data-testid="heatmap-mode-my_holdings"')
+
+    const newsHtml = renderWithI18n(
+      createElement(FlashNews48hPanel, {
+        initialItems: [
+          {
+            id: 'nf-1',
+            title: 'Fed holds rates steady amid cooling inflation',
+            translatedTitle: 'Fed holds rates steady amid cooling inflation',
+            publishedAt: new Date(Date.now() - 2 * 3600_000).toISOString(),
+            source: 'yahoo_market_rss',
+            region: 'global',
+            category: 'news',
+            sentimentHint: 'neutral',
+            url: 'https://finance.yahoo.com/news/fed'
+          }
+        ]
+      })
+    )
+    expect(newsHtml).toContain('data-testid="flash-news-48h-panel"')
+    expect(newsHtml).toContain('data-testid="news-48h-filter-macro"')
+
+    // Clean calendar clock must NEVER leak raw ISO UTC suffix
+    const cleanClock = formatCleanCalendarClock({
+      id: 'ev-1',
+      title: 'FOMC Rate Decision',
+      date: '2027-01-27',
+      kind: 'macro',
+      startTimeUtc: '2027-01-27T19:00:00.000Z',
+      beijingTimeDisplay: '2027-01-28 03:00'
+    })
+    expect(cleanClock).not.toContain('T19:00:00.000Z')
+    expect(cleanClock).not.toContain('UTC')
+
+    const calHtml = renderWithI18n(
+      createElement(MarketCalendarRelatedPanel, {
+        events: [],
+        directSymbols: ['AAPL'],
+        fundDisclosures: []
+      })
+    )
+    expect(calHtml).toContain('data-testid="calendar-category-top50"')
+
+    // Congress PTR ZH duplicate dedup
+    expect(canonicalizePoliticianNameEn('南希·佩洛西')).toBe('Nancy Pelosi')
+    expect(canonicalizePoliticianNameEn('Nancy Pelosi')).toBe('Nancy Pelosi')
+    const disclosuresHtml = renderWithI18n(createElement(DisclosuresDirectoryPanel, {}))
+    expect(disclosuresHtml).toContain('data-testid="disclosures-tab-13f"')
+    expect(disclosuresHtml).toContain('data-testid="disclosures-tab-form4"')
+    expect(disclosuresHtml).toContain('data-testid="disclosures-tab-ptr"')
+  })
+
+  it('renders ClearAllLedgerModal keyword validation, Credit Card bookkeeping tab, and Rebalance unheld target asset picker', () => {
+    expect(isClearLedgerKeywordValid('CLEAR')).toBe(true)
+    expect(isClearLedgerKeywordValid('clear')).toBe(true)
+    expect(isClearLedgerKeywordValid('清空', '清空')).toBe(true)
+    expect(isClearLedgerKeywordValid('CLE')).toBe(false)
+    expect(isClearLedgerKeywordValid('')).toBe(false)
+
+    const clearHtml = renderWithI18n(
+      createElement(ClearAllLedgerModal, { open: true, onClose: () => {}, eventCountHint: 42 })
+    )
+    expect(clearHtml).toContain('data-testid="clear-all-ledger-modal"')
+    expect(clearHtml).toContain('data-testid="clear-ledger-keep-accounts"')
+
+    const txHtml = renderWithI18n(
+      createElement(TransactionModal, { open: true, onClose: () => {}, initialEntryMode: 'credit_card' })
+    )
+    expect(txHtml).toContain('data-testid="trade-mode-credit-card"')
+    expect(txHtml).toContain('data-testid="credit-card-activity-form"')
+    expect(txHtml).toContain('data-testid="credit-card-kind-charge"')
+    expect(txHtml).toContain('data-testid="credit-card-kind-repayment"')
+
+    const qqqPos = makePosition('QQQ', 500_000)
+    const vooAsset = makeAsset('VOO')
+    setStoreForSsr({
+      positions: [qqqPos],
+      assets: [qqqPos.asset, vooAsset],
+      agentFeatureConfig: {
+        ...createDefaultAgentFeatureConfig(),
+        enhancementsEnabled: true,
+        onboardingPrompted: true,
+        toggles: {
+          ...createDefaultAgentFeatureConfig().toggles,
+          rebalanceAndXrayCoach: true
+        }
+      }
+    })
+    const rebalanceHtml = renderWithI18n(
+      createElement(RebalanceView, {
+        viewScope: 'investment',
+        groupScopeKey: '__all__',
+        displayCurrency: 'CNY'
+      })
+    )
+    expect(rebalanceHtml).toContain('data-testid="rebalance-agent-coach-btn"')
+  })
+
+  it('renders UserManual 6 chapters, DataSourceSwitcher 4 prefs + 6-source probe, and EXE Agent 1-time onboarding with exact 6-checked / 3-unchecked defaults', () => {
+    // Verify exact 6 checked / 3 unchecked defaults for Agent 1-time onboarding
+    const checkedKeys = AGENT_FEATURE_TOGGLE_META.filter(
+      (m) => DEFAULT_ONBOARDING_CHECKED_TOGGLES[m.key]
+    ).map((m) => m.key)
+    const uncheckedKeys = AGENT_FEATURE_TOGGLE_META.filter(
+      (m) => !DEFAULT_ONBOARDING_CHECKED_TOGGLES[m.key]
+    ).map((m) => m.key)
+    expect(checkedKeys).toHaveLength(6)
+    expect(uncheckedKeys).toEqual([
+      'nlBookkeepingAndStatementFallback',
+      'dataHealthRootCauseDiagnosis',
+      'morningBriefSynthesis'
+    ])
+
+    const onboardingHtml = renderWithI18n(
+      createElement(AgentEnhancementOnboardingModal, { open: true })
+    )
+    expect(onboardingHtml).toContain('data-testid="agent-enhancement-onboarding-modal"')
+    expect(onboardingHtml).toContain('data-testid="agent-onboarding-master-toggle"')
+    for (const meta of AGENT_FEATURE_TOGGLE_META) {
+      expect(onboardingHtml).toContain(`data-testid="agent-onboarding-toggle-${meta.key}"`)
+    }
+
+    // Verify 1-time prompt stays closed once onboardingPrompted === true
+    setStoreForSsr({
+      agentFeatureConfigLoaded: true,
+      agentFeatureConfig: {
+        ...createDefaultAgentFeatureConfig(),
+        onboardingPrompted: true
+      },
+      detectedAgentProviders: [
+        {
+          provider: 'ollama',
+          displayName: 'Ollama',
+          available: true,
+          executablePath: null,
+          versionText: '0.5',
+          supportsJsonSchema: true,
+          reason: null
+        }
+      ]
+    })
+    const alreadyPromptedHtml = renderWithI18n(createElement(AgentEnhancementOnboardingModal, {}))
+    expect(alreadyPromptedHtml).not.toContain('data-testid="agent-enhancement-onboarding-modal"')
+
+    const agentSettingsHtml = renderWithI18n(createElement(AgentFeatureSettingsSection))
+    expect(agentSettingsHtml).toContain('data-testid="agent-feature-settings-section"')
+    expect(agentSettingsHtml).toContain('data-testid="agent-settings-master-toggle"')
+
+    const manualHtml = renderWithI18n(createElement(UserManualSection))
+    expect(manualHtml).toContain('data-testid="user-manual-section"')
+    expect(manualHtml).toContain('data-testid="user-manual-search-input"')
+    expect(manualHtml).toContain('data-testid="user-manual-replay-onboarding-btn"')
+    for (const ch of ['ch1', 'ch2', 'ch3', 'ch4', 'ch5', 'ch6']) {
+      expect(manualHtml).toContain(`data-testid="user-manual-chapter-${ch}"`)
+    }
+
+    const probeResult: MarketDataSourceProbeResult = {
+      preference: 'auto',
+      checkedAt: '2026-12-17T08:00:00Z',
+      sources: [
+        { id: 'yahoo', nameZh: 'Yahoo Finance', nameEn: 'Yahoo Finance', endpointUrl: 'https://query1.finance.yahoo.com', ok: true, httpStatus: 200, latencyMs: 120, errorMessage: null, checkedAt: '2026-12-17T08:00:00Z' },
+        { id: 'tencent', nameZh: 'Tencent', nameEn: 'Tencent', endpointUrl: 'https://qt.gtimg.cn', ok: true, httpStatus: 200, latencyMs: 42, errorMessage: null, checkedAt: '2026-12-17T08:00:00Z' },
+        { id: 'eastmoney', nameZh: 'EastMoney', nameEn: 'EastMoney', endpointUrl: 'https://push2.eastmoney.com', ok: true, httpStatus: 200, latencyMs: 55, errorMessage: null, checkedAt: '2026-12-17T08:00:00Z' },
+        { id: 'sec_edgar', nameZh: 'SEC EDGAR', nameEn: 'SEC EDGAR', endpointUrl: 'https://data.sec.gov', ok: true, httpStatus: 200, latencyMs: 180, errorMessage: null, checkedAt: '2026-12-17T08:00:00Z' },
+        { id: 'nasdaq', nameZh: 'Nasdaq', nameEn: 'Nasdaq', endpointUrl: 'https://api.nasdaq.com', ok: true, httpStatus: 200, latencyMs: 140, errorMessage: null, checkedAt: '2026-12-17T08:00:00Z' },
+        { id: 'cnn', nameZh: 'CNN', nameEn: 'CNN', endpointUrl: 'https://production.dataviz.cnn.io', ok: true, httpStatus: 200, latencyMs: 165, errorMessage: null, checkedAt: '2026-12-17T08:00:00Z' }
+      ]
+    }
+    const dsHtml = renderWithI18n(
+      createElement(DataSourceSwitcherSection, { initialProbeResult: probeResult })
+    )
+    expect(dsHtml).toContain('data-testid="data-source-card-auto"')
+    expect(dsHtml).toContain('data-testid="data-source-card-tencent"')
+    expect(dsHtml).toContain('data-testid="data-source-card-yahoo"')
+    expect(dsHtml).toContain('data-testid="data-source-card-eastmoney"')
+    expect(dsHtml).toContain('data-testid="data-source-probe-results"')
+    expect(dsHtml).toContain('120 ms')
+
+    const settingsHtml = renderWithI18n(
+      createElement(SettingsView, {
+        viewScope: 'investment',
+        groupScopeKey: '__all__',
+        displayCurrency: 'CNY'
+      })
+    )
+    expect(settingsHtml).toContain('data-testid="settings-group-manual"')
+    expect(settingsHtml).toContain('data-testid="data-source-switcher-section"')
+    expect(settingsHtml).toContain('data-testid="agent-feature-settings-section"')
+    expect(settingsHtml).toContain('data-testid="settings-clear-ledger-btn"')
+    expect(settingsHtml).toContain('data-testid="poll-interval-30s"')
+  })
+
+  it('guarantees zero Han characters in en/v1.json and 100% r7 key parity between zh-CN and en', () => {
+    const zhRaw = fs.readFileSync(
+      path.resolve(__dirname, '../../src/shared/i18n/locales/zh-CN/v1.json'),
+      'utf8'
+    )
+    const enRaw = fs.readFileSync(
+      path.resolve(__dirname, '../../src/shared/i18n/locales/en/v1.json'),
+      'utf8'
+    )
+    expect(/[\u4e00-\u9fff]/.test(enRaw)).toBe(false)
+    const zh = JSON.parse(zhRaw) as { r7: Record<string, unknown> }
+    const en = JSON.parse(enRaw) as { r7: Record<string, unknown> }
+
+    const flatten = (obj: unknown, prefix = ''): string[] => {
+      if (!obj || typeof obj !== 'object') return [prefix]
+      return Object.entries(obj as Record<string, unknown>).flatMap(([k, v]) =>
+        flatten(v, prefix ? `${prefix}.${k}` : k)
+      )
+    }
+    const zhKeys = flatten(zh.r7, 'r7').sort()
+    const enKeys = flatten(en.r7, 'r7').sort()
+    expect(zhKeys).toEqual(enKeys)
+    expect(zhKeys.length).toBeGreaterThanOrEqual(250)
+  })
+})

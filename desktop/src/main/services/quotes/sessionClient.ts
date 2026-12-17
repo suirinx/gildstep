@@ -20,8 +20,9 @@ export const ALLOWED_QUOTE_HOSTS: ReadonlySet<string> = new Set([
   'datacenter-web.eastmoney.com',
   'api.fund.eastmoney.com',
   'fund.eastmoney.com',
-  // Tencent Finance (CN A / ETF / HK / US fallback)
+  // Tencent Finance (CN A / ETF / HK / US fallback + 360D K-line)
   'qt.gtimg.cn',
+  'web.ifzq.gtimg.cn',
   // Yahoo Finance v8 (HK / US / Intl Spot Gold fallback)
   'query1.finance.yahoo.com',
   'query2.finance.yahoo.com',
@@ -41,8 +42,15 @@ export const ALLOWED_QUOTE_HOSTS: ReadonlySet<string> = new Set([
  * Zero sync/broker credentials and strictly excludes blocked intraday fund estimation hosts.
  */
 export const ALLOWED_INTEL_HOSTS: ReadonlySet<string> = new Set([
-  // Public Market Sentiment (CNN Fear & Greed JSON)
+  // Public Market Sentiment (CNN Fear & Greed JSON + Crypto F&G)
   'production.dataviz.cnn.io',
+  'api.alternative.me',
+  // Public 7x24 Flash News & Catalysts (Sina / EastMoney / Yahoo RSS)
+  'zhibo.sina.com.cn',
+  'np-listapi.eastmoney.com',
+  'np-anotice-stock.eastmoney.com',
+  'feeds.finance.yahoo.com',
+  'finance.yahoo.com',
   // Public Fund Subscription / Quota Rules (strictly NOT intraday fund estimation)
   'fundf10.eastmoney.com',
   // Official Macro & Earnings Calendars
@@ -54,6 +62,8 @@ export const ALLOWED_INTEL_HOSTS: ReadonlySet<string> = new Set([
   'data.sec.gov',
   'www.sec.gov',
   'efts.sec.gov',
+  'disclosures-clerk.house.gov',
+  'efdsearch.senate.gov',
   'house-stock-watcher-data.s3-us-west-2.amazonaws.com',
   'senate-stock-watcher-data.s3-us-west-2.amazonaws.com',
   // Public Prediction Markets (read-only)

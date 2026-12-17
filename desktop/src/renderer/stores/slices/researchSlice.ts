@@ -77,6 +77,10 @@ export const RESEARCH_SLICE_ACTION_KEYS = [
   'refreshSec13f',
   'simulateKolPortfolio',
   'loadAgentWorkbenchData',
+  'loadAgentFeatureConfig',
+  'setAgentFeatureConfig',
+  'markAgentOnboardingPrompted',
+  'setMarketDataSourcePreferenceLocal',
   'updateAgentConfig',
   'pickCustomAgentCli',
   'clearCustomAgentCli',
@@ -877,6 +881,14 @@ export function createResearchSlice(ctx: StoreSliceContext): ResearchSliceAction
             )
           )
         }
+        if (typeof api.getAgentFeatureConfig === 'function') {
+          tasks.push(
+            runEpochGuarded(
+              (a) => a.getAgentFeatureConfig(),
+              (agentFeatureConfig) => set({ agentFeatureConfig, agentFeatureConfigLoaded: true })
+            )
+          )
+        }
         if (typeof api.detectAgentProviders === 'function') {
           tasks.push(
             runEpochGuarded(
@@ -922,6 +934,29 @@ export function createResearchSlice(ctx: StoreSliceContext): ResearchSliceAction
         endBusy()
       }
     },
+
+    loadAgentFeatureConfig: async () =>
+      runApi({
+        method: 'getAgentFeatureConfig',
+        invoke: (a) => a.getAgentFeatureConfig(),
+        onSuccess: (agentFeatureConfig) => set({ agentFeatureConfig, agentFeatureConfigLoaded: true })
+      }),
+
+    setAgentFeatureConfig: async (input) =>
+      runApi({
+        method: 'setAgentFeatureConfig',
+        invoke: (a) => a.setAgentFeatureConfig(input),
+        onSuccess: (agentFeatureConfig) => set({ agentFeatureConfig, agentFeatureConfigLoaded: true })
+      }),
+
+    markAgentOnboardingPrompted: async () =>
+      runApi({
+        method: 'markAgentOnboardingPrompted',
+        invoke: (a) => a.markAgentOnboardingPrompted(),
+        onSuccess: (agentFeatureConfig) => set({ agentFeatureConfig, agentFeatureConfigLoaded: true })
+      }),
+
+    setMarketDataSourcePreferenceLocal: (pref) => set({ marketDataSourcePreference: pref }),
 
     updateAgentConfig: async (input) => {
       const api = apiProvider()

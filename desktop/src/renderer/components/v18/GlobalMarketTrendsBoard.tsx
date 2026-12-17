@@ -33,9 +33,9 @@ import { useSystemText } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge } from '../common/Badge'
 
-export type GlobalTrendTimeframe = '1M' | '3M' | '6M' | 'YTD' | '1Y'
+export type GlobalTrendTimeframe = '1M' | '3M' | '6M' | 'YTD' | '1Y' | '2Y'
 
-const TIMEFRAMES: readonly GlobalTrendTimeframe[] = ['1M', '3M', '6M', 'YTD', '1Y'] as const
+const TIMEFRAMES: readonly GlobalTrendTimeframe[] = ['1M', '3M', '6M', 'YTD', '1Y', '2Y'] as const
 
 const DEFAULT_COMPARE_CODES = ['CSI300', 'HSI', 'SP500', 'NDX100'] as const
 
@@ -79,6 +79,8 @@ function resolveRangeDays(tf: GlobalTrendTimeframe): number {
       return 180
     case '1Y':
       return 365
+    case '2Y':
+      return 730
     case 'YTD': {
       const now = new Date()
       const startOfYear = Date.UTC(now.getUTCFullYear(), 0, 1)

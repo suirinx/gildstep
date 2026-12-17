@@ -55,6 +55,7 @@ import type {
   WatchlistItemRecord,
   WatchlistTriggerStatus
 } from './market'
+import type { CustomStrategyDefinition } from './quant'
 import type { AssetReviewDrawerData, RiskFlagId, RiskFlagStatus } from './portfolio'
 
 export type {
@@ -1166,4 +1167,228 @@ export interface RedactedWebhookSendResult {
   errorCode?: string | null
   message: string
   sentAt: string
+}
+
+// ---------------------------------------------------------------------------
+// Round 7: EXE Agent 1-Time Onboarding + 9 Granular Per-Feature Toggles
+// ---------------------------------------------------------------------------
+
+export const AGENT_FEATURE_TOGGLE_KEYS = [
+  'newsDigestAndTranslate',
+  'disclosuresSynthesis',
+  'top50EarningsBrief',
+  'nlBookkeepingAndStatementFallback',
+  'rebalanceAndXrayCoach',
+  'customStrategyDslGenerator',
+  'dataHealthRootCauseDiagnosis',
+  'morningBriefSynthesis',
+  'dossierAndDecisionWorkbench'
+] as const
+
+export type AgentFeatureToggleKey = (typeof AGENT_FEATURE_TOGGLE_KEYS)[number]
+
+export type AgentFeatureToggleMap = Record<AgentFeatureToggleKey, boolean>
+
+export interface AgentFeatureEnhancementConfig {
+  enhancementsEnabled: boolean
+  onboardingPrompted: boolean
+  toggles: AgentFeatureToggleMap
+  updatedAt: string
+}
+
+export interface UpdateAgentFeatureConfigInput {
+  enhancementsEnabled?: boolean
+  onboardingPrompted?: boolean
+  toggles?: Partial<AgentFeatureToggleMap>
+}
+
+export const DEFAULT_AGENT_FEATURE_TOGGLES: Readonly<AgentFeatureToggleMap> = {
+  newsDigestAndTranslate: false,
+  disclosuresSynthesis: false,
+  top50EarningsBrief: false,
+  nlBookkeepingAndStatementFallback: false,
+  rebalanceAndXrayCoach: false,
+  customStrategyDslGenerator: false,
+  dataHealthRootCauseDiagnosis: false,
+  morningBriefSynthesis: false,
+  dossierAndDecisionWorkbench: false
+}
+
+export function createDefaultAgentFeatureConfig(nowIso = ''): AgentFeatureEnhancementConfig {
+  return {
+    enhancementsEnabled: false,
+    onboardingPrompted: false,
+    toggles: { ...DEFAULT_AGENT_FEATURE_TOGGLES },
+    updatedAt: nowIso
+  }
+}
+
+export interface AgentSummarizeFlashNews48hInput {
+  items: Array<{
+    title: string
+    summary?: string | null
+    publishedAt?: string | null
+    source?: string | null
+    tickers?: string[]
+  }>
+  focusTickers?: string[]
+  locale?: 'zh-CN' | 'en'
+}
+
+export interface AgentSummarizeFlashNews48hResult {
+  summaryZh: string
+  summaryEn: string
+  keyThemes: string[]
+  impactedTickers: string[]
+  itemCountAnalyzed: number
+  usedLocalLlm: boolean
+  providerUsed: string
+  generatedAt: string
+}
+
+export interface AgentAnalyzeDisclosureInput {
+  filingKind: '13f' | 'form4' | 'congress_ptr' | 'other'
+  entityName: string
+  filingDate?: string | null
+  tickers?: string[]
+  publicExcerptText: string
+  locale?: 'zh-CN' | 'en'
+}
+
+export interface AgentAnalyzeDisclosureResult {
+  summaryZh: string
+  summaryEn: string
+  keySignals: string[]
+  referencedTickers: string[]
+  cautionNotes: string[]
+  usedLocalLlm: boolean
+  providerUsed: string
+  generatedAt: string
+}
+
+export interface AgentGenerateTop50EarningsBriefInput {
+  entries: Array<{
+    symbol: string
+    name: string
+    marketCapRank?: number
+    nextEarningsDate: string | null
+    dateStatus: 'confirmed' | 'estimated' | 'pending_announcement'
+    lastReportDate?: string | null
+    fiscalQuarter?: string | null
+    epsForecast?: string | null
+  }>
+  focusTickers?: string[]
+  locale?: 'zh-CN' | 'en'
+}
+
+export interface AgentGenerateTop50EarningsBriefResult {
+  headlineZh: string
+  headlineEn: string
+  upcomingHighlights: Array<{
+    symbol: string
+    nextEarningsDate: string
+    dateStatus: 'confirmed' | 'estimated'
+    note: string
+  }>
+  pendingWatchlist: string[]
+  usedLocalLlm: boolean
+  providerUsed: string
+  generatedAt: string
+}
+
+export interface AgentParseBookkeepingFallbackInput {
+  rawText: string
+  defaultCurrency?: CurrencyCode
+  defaultDate?: string
+}
+
+export interface AgentParsedBookkeepingDraftRow {
+  eventType: 'BUY' | 'SELL' | 'DIVIDEND' | 'DEPOSIT' | 'WITHDRAW' | 'FEE' | 'REPAYMENT'
+  symbol: string | null
+  quantity: number | null
+  unitPrice: number | null
+  amount: number | null
+  currency: CurrencyCode
+  eventDate: string
+  note: string
+  confidence: 'high' | 'medium' | 'low'
+}
+
+export interface AgentParseBookkeepingFallbackResult {
+  requiresConfirmation: true
+  autoCommitted: false
+  drafts: AgentParsedBookkeepingDraftRow[]
+  warnings: string[]
+  usedLocalLlm: boolean
+  providerUsed: string
+  generatedAt: string
+}
+
+export interface AgentCoachRebalancePlanInput {
+  privacyMode?: 'privacy_ratio_only'
+  driftThresholdBps?: number
+  allocations: Array<{
+    bucketKey: string
+    label: string
+    currentWeightBps: number
+    targetWeightBps: number
+    driftBps: number
+  }>
+  riskHighlights?: string[]
+  locale?: 'zh-CN' | 'en'
+}
+
+export interface AgentCoachRebalancePlanResult {
+  privacyModeApplied: 'privacy_ratio_only'
+  summaryZh: string
+  summaryEn: string
+  suggestedSteps: Array<{
+    bucketKey: string
+    action: 'overweight_trim' | 'underweight_add' | 'hold_within_band'
+    driftBps: number
+    rationale: string
+  }>
+  usedLocalLlm: boolean
+  providerUsed: string
+  generatedAt: string
+}
+
+export interface AgentGenerateCustomStrategyDslInput {
+  prompt: string
+  preferredCategory?: 'trend' | 'mean_reversion' | 'breakout' | 'fundamental' | 'portfolio'
+  locale?: 'zh-CN' | 'en'
+}
+
+export interface AgentGenerateCustomStrategyDslResult {
+  strategy: CustomStrategyDefinition
+  explanationZh: string
+  explanationEn: string
+  usedLocalLlm: boolean
+  providerUsed: string
+  generatedAt: string
+}
+
+export interface AgentDiagnoseDataHealthInput {
+  issues: Array<{
+    code: string
+    symbol?: string | null
+    market?: string | null
+    severity: 'error' | 'warning' | 'info'
+  }>
+  locale?: 'zh-CN' | 'en'
+}
+
+export interface AgentDiagnoseDataHealthResult {
+  summaryZh: string
+  summaryEn: string
+  rootCauses: Array<{
+    code: string
+    affectedSymbols: string[]
+    causeZh: string
+    causeEn: string
+  }>
+  remediationSteps: string[]
+  usedLocalLlm: boolean
+  providerUsed: string
+  generatedAt: string
 }

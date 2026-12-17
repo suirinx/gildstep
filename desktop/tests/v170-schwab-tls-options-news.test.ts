@@ -936,8 +936,21 @@ describe('v1.7.0 C) Catalyst Sentiment Summary & Fail-Open Zero-Key Market Newsf
     let nowMs = Date.parse('2026-12-14T08:00:00.000Z')
     let emStatus = 200
     let yahooStatus = 200
+    let sinaStatus = 200
 
     const fetchMock = vi.fn(async (url: string) => {
+      if (url.includes('zhibo.sina.com.cn/api/zhibo/feed')) {
+        if (sinaStatus !== 200) {
+          return makeWebResponse({ message: 'sina rate limited' }, sinaStatus)
+        }
+        return makeWebResponse({
+          result: {
+            status: { code: 0 },
+            data: { feed: { list: [] } }
+          }
+        })
+      }
+
       if (url.includes('np-listapi.eastmoney.com/comm/web/getFastNewsList')) {
         if (emStatus !== 200) {
           return makeWebResponse({ message: 'rate limited' }, emStatus)
@@ -1003,10 +1016,10 @@ describe('v1.7.0 C) Catalyst Sentiment Summary & Fail-Open Zero-Key Market Newsf
       nowProvider: () => new Date(nowMs)
     })
 
-    // 1. Live combined fetch (EastMoney 7x24 + Yahoo public RSS)
+    // 1. Live combined fetch (Sina 7x24 + EastMoney 7x24 + Yahoo public RSS)
     const nf1 = await svc.getMarketNewsflash({ scope: 'all' })
     expect(nf1.status).toBe('ok')
-    expect(nf1.sourcesTried).toEqual(['eastmoney_724', 'yahoo_market_rss'])
+    expect(nf1.sourcesTried).toEqual(['sina_724', 'eastmoney_724', 'yahoo_market_rss'])
     expect(nf1.degradedReason).toBeNull()
     expect(nf1.items).toHaveLength(2)
     expect(nf1.items[0]).toMatchObject({
@@ -1026,18 +1039,19 @@ describe('v1.7.0 C) Catalyst Sentiment Summary & Fail-Open Zero-Key Market Newsf
       neutralCount: 0,
       overallTone: 'mixed'
     })
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
 
     // 2. Within 10-minute TTL -> served from cache with ZERO extra fetches
     nowMs += 5 * 60 * 1000
     const nfCached = await svc.getMarketNewsflash({ scope: 'all' })
     expect(nfCached.status).toBe('ok')
     expect(nfCached.items).toHaveLength(2)
-    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock).toHaveBeenCalledTimes(3)
 
-    // 3. Partial upstream failure after 10m TTL (EastMoney 429, Yahoo 200) -> degrades gracefully with surviving Yahoo item
+    // 3. Partial upstream failure after 10m TTL (EastMoney 429, Sina 429, Yahoo 200) -> degrades gracefully with surviving Yahoo item
     nowMs += MARKET_NEWSFLASH_TTL_MS + 1_000
     emStatus = 429
+    sinaStatus = 429
     const nfPartial = await svc.getMarketNewsflash({ scope: 'all' })
     expect(nfPartial.status).toBe('ok')
     expect(nfPartial.items).toHaveLength(1)

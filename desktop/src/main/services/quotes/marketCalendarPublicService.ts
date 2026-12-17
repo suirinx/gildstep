@@ -29,6 +29,8 @@ export interface PublicMarketCalendarEvent {
   date: string // YYYY-MM-DD
   startTimeUtc?: string
   endTimeUtc?: string
+  originalTimeDisplay?: string
+  beijingTimeDisplay?: string
   session?: 'BMO' | 'AMC' | 'TBD' | 'EXACT'
   marketCapUsd?: number | null
   kind: PublicCalendarEventKind
@@ -142,17 +144,25 @@ export function parseFederalReserveFomcHtml(
 
       // US DST roughly March..October -> 18:00 UTC (2:00 PM EDT); standard -> 19:00 UTC (2:00 PM EST)
       const isDst = decisionMonth >= 4 && decisionMonth <= 10
+      const startUtcHour = isDst ? 18 : 19
+      const bjDate = new Date(
+        Date.UTC(sec.year, decisionMonth - 1, d2, startUtcHour, 0, 0) + 8 * 3600_000
+      )
+      const bjDisplay = `${bjDate.getUTCFullYear()}-${pad2(bjDate.getUTCMonth() + 1)}-${pad2(bjDate.getUTCDate())} ${pad2(bjDate.getUTCHours())}:00 (北京时间)`
+      const origDisplay = `${isoDate} 14:00 ${isDst ? 'EDT' : 'EST'}`
       out.push({
         id: `fomc-${isoDate}`,
         title: 'Federal Reserve FOMC Rate Decision',
         date: isoDate,
         startTimeUtc: isDst ? '18:00' : '19:00',
         endTimeUtc: isDst ? '19:00' : '20:00',
+        originalTimeDisplay: origDisplay,
+        beijingTimeDisplay: bjDisplay,
         session: 'EXACT',
         marketCapUsd: null,
         kind: 'macro',
         market: 'US',
-        description: 'Official Federal Open Market Committee policy statement release.',
+        description: `FOMC policy statement release · ${origDisplay} · ${bjDisplay}`,
         source: 'federalreserve.gov',
         sourceUrl: FED_FOMC_CALENDAR_URL,
         verified: true,

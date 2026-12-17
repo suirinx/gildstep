@@ -476,6 +476,26 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     restoreHealthIssue: (input) => invoke(IPC_CHANNELS.DIAGNOSTICS_RESTORE_HEALTH_ISSUE, input),
     getHoldingsAsOfDate: (input) => invoke(IPC_CHANNELS.PORTFOLIO_GET_HOLDINGS_AS_OF_DATE, input),
 
+    // Round 7: Safe Maintenance Repo Operations
+    editHoldingPosition: (input) => invoke(IPC_CHANNELS.PORTFOLIO_EDIT_HOLDING, input),
+    deleteHoldingPosition: (input) => invoke(IPC_CHANNELS.PORTFOLIO_DELETE_HOLDING, input),
+    clearAllLedgerHistory: (input) => invoke(IPC_CHANNELS.PORTFOLIO_CLEAR_ALL_HISTORY, input),
+    deleteAccountHard: (input) => invoke(IPC_CHANNELS.PORTFOLIO_DELETE_ACCOUNT_HARD, input),
+    setManualPriceBySymbol: (input) => invoke(IPC_CHANNELS.QUOTES_SET_MANUAL_PRICE, input),
+    recordCreditCardActivity: (input) => invoke(IPC_CHANNELS.OBLIGATIONS_RECORD_CARD_ACTIVITY, input),
+
+    // Round 7: EXE Agent Onboarding + 9 Granular Per-Feature Toggles & Opt-In Handlers
+    getAgentFeatureConfig: () => invoke(IPC_CHANNELS.AGENT_GET_FEATURE_CONFIG),
+    setAgentFeatureConfig: (input) => invoke(IPC_CHANNELS.AGENT_SET_FEATURE_CONFIG, input),
+    markAgentOnboardingPrompted: () => invoke(IPC_CHANNELS.AGENT_MARK_ONBOARDING_PROMPTED),
+    summarizeFlashNews48h: (input) => invoke(IPC_CHANNELS.AGENT_SUMMARIZE_FLASH_NEWS_48H, input),
+    analyzeDisclosureWithAgent: (input) => invoke(IPC_CHANNELS.AGENT_ANALYZE_DISCLOSURE, input),
+    generateTop50EarningsBrief: (input) => invoke(IPC_CHANNELS.AGENT_GENERATE_TOP50_EARNINGS_BRIEF, input),
+    parseComplexBookkeepingFallback: (input) => invoke(IPC_CHANNELS.AGENT_PARSE_COMPLEX_BOOKKEEPING, input),
+    coachRebalancePlan: (input) => invoke(IPC_CHANNELS.AGENT_COACH_REBALANCE_PLAN, input),
+    generateCustomStrategyDsl: (input) => invoke(IPC_CHANNELS.AGENT_GENERATE_CUSTOM_STRATEGY_DSL, input),
+    diagnoseDataHealth: (input) => invoke(IPC_CHANNELS.AGENT_DIAGNOSE_DATA_HEALTH, input),
+
     // Window & OS Shell
     minimizeWindow: () => invoke(IPC_CHANNELS.WINDOW_MINIMIZE),
     toggleMaximizeWindow: () => invoke(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
@@ -654,6 +674,8 @@ export function createGildstepRound5Api(ipc: IpcRendererLike): GildstepRound5Api
     fetchForm4Activity: (input) => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_FORM4_ACTIVITY, input),
     fetchPtrDirectory: () => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_PTR_DIRECTORY),
     importPtrFile: (input) => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_IMPORT_PTR_FILE, input),
+    fetchCongressMemberDetail: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_CONGRESS_MEMBER_DETAIL, input),
     toggleDisclosureSubscription: (input) =>
       invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_TOGGLE_SUBSCRIPTION, input),
     listDisclosureSubscriptions: (input) =>
@@ -667,11 +689,18 @@ export function createGildstepRound5Api(ipc: IpcRendererLike): GildstepRound5Api
     // Real Calendar
     fetchCalendarWithRelevance: (input) =>
       invoke(ROUND5_IPC_CHANNELS.CALENDAR_FETCH_WITH_RELEVANCE, input),
+    fetchUsTop50Earnings: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.CALENDAR_FETCH_US_TOP50_EARNINGS, input),
 
-    // Market Feeds
+    // Market Feeds & Source Switcher
+    getMarketDataSourcePreference: () => invoke(ROUND5_IPC_CHANNELS.MARKET_GET_SOURCE_PREF),
+    setMarketDataSourcePreference: (input) =>
+      invoke(ROUND5_IPC_CHANNELS.MARKET_SET_SOURCE_PREF, input),
+    probeMarketDataSources: () => invoke(ROUND5_IPC_CHANNELS.MARKET_PROBE_SOURCES),
     fetchCategorizedIndices: () => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_CATEGORIZED_INDICES),
     fetchOvernightQuotes: (input) => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_OVERNIGHT_QUOTES, input),
     fetchFearGreedTrend: (input) => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_FEAR_GREED_TREND, input),
+    fetchUsSentimentCockpit: () => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_US_SENTIMENT_COCKPIT),
     fetchXndxMatrix: (input) => invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_XNDX_MATRIX, input),
     fetchHeatmapWithMarketCap: (input) =>
       invoke(ROUND5_IPC_CHANNELS.FEED_FETCH_HEATMAP_WITH_MARKET_CAP, input),

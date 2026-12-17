@@ -252,6 +252,39 @@ export function KlineOverlayChart({
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
 
   const [showMa, setShowMa] = useState(true)
+  const [showMa5, setShowMa5] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true
+    try {
+      const raw = window.localStorage.getItem('gildstep.kline.maPrefs.v1')
+      if (!raw) return true
+      const p = JSON.parse(raw) as Partial<{ showMa5: boolean }>
+      return typeof p.showMa5 === 'boolean' ? p.showMa5 : true
+    } catch {
+      return true
+    }
+  })
+  const [showMa20, setShowMa20] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return true
+    try {
+      const raw = window.localStorage.getItem('gildstep.kline.maPrefs.v1')
+      if (!raw) return true
+      const p = JSON.parse(raw) as Partial<{ showMa20: boolean }>
+      return typeof p.showMa20 === 'boolean' ? p.showMa20 : true
+    } catch {
+      return true
+    }
+  })
+  const persistOverlayMaPrefs = (next5: boolean, next20: boolean) => {
+    if (typeof window === 'undefined') return
+    try {
+      window.localStorage.setItem(
+        'gildstep.kline.maPrefs.v1',
+        JSON.stringify({ showMa5: next5, showMa20: next20 })
+      )
+    } catch {
+      // ignore storage errors
+    }
+  }
   const [showSignals, setShowSignals] = useState(true)
   const [showSniperLevels, setShowSniperLevels] = useState(defaultShowSniperLevels)
   const [showTrades, setShowTrades] = useState(true)
@@ -420,16 +453,22 @@ export function KlineOverlayChart({
     let rawMax = -Infinity
     let maxVol = 0
 
+    const enabledMaKeys = showMa
+      ? MA_STYLES.filter((s) => {
+          if (s.key === 'ma5') return showMa5
+          if (s.key === 'ma20') return showMa20
+          return showMa5 || showMa20
+        })
+      : []
+
     for (const pt of visibleSeries) {
       if (Number.isFinite(pt.low) && pt.low < rawMin) rawMin = pt.low
       if (Number.isFinite(pt.high) && pt.high > rawMax) rawMax = pt.high
-      if (showMa) {
-        for (const key of ['ma5', 'ma10', 'ma20', 'ma60'] as const) {
-          const mv = pt[key]
-          if (mv !== null && Number.isFinite(mv)) {
-            if (mv < rawMin) rawMin = mv
-            if (mv > rawMax) rawMax = mv
-          }
+      for (const st of enabledMaKeys) {
+        const mv = pt[st.key]
+        if (mv !== null && Number.isFinite(mv)) {
+          if (mv < rawMin) rawMin = mv
+          if (mv > rawMax) rawMax = mv
         }
       }
       if (pt.volume !== null && Number.isFinite(pt.volume) && pt.volume > maxVol) {
@@ -508,12 +547,12 @@ export function KlineOverlayChart({
       }
     }
 
-    const maPaths = showMa
-      ? MA_STYLES.map((style) => ({
-          ...style,
-          d: buildLinePath(visibleSeries, style.key, indexToX, priceToY)
-        })).filter((p) => p.d.length > 0)
-      : []
+    const maPaths = enabledMaKeys
+      .map((style) => ({
+        ...style,
+        d: buildLinePath(visibleSeries, style.key, indexToX, priceToY)
+      }))
+      .filter((p) => p.d.length > 0)
 
     const avgCostY =
       showAvgCostLine && avgCostPrice !== null ? clampedPriceToY(avgCostPrice) : null
@@ -586,6 +625,8 @@ export function KlineOverlayChart({
   }, [
     visibleSeries,
     showMa,
+    showMa5,
+    showMa20,
     showSignals,
     aiLevels,
     showAvgCostLine,
@@ -754,6 +795,46 @@ export function KlineOverlayChart({
             >
               <Layers size={12} strokeWidth={1.8} />
               <span>{t('dossier.toggleMa')}</span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={showMa && showMa5}
+              data-testid="kline-toggle-ma5"
+              onClick={() => {
+                const next5 = !showMa5
+                setShowMa5(next5)
+                if (next5 && !showMa) setShowMa(true)
+                persistOverlayMaPrefs(next5, showMa20)
+              }}
+              className="inline-flex h-7 items-center gap-1 rounded-[5px] border px-2 font-mono text-[11px] font-medium transition-colors"
+              style={{
+                backgroundColor: showMa && showMa5 ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                borderColor: showMa && showMa5 ? 'var(--accent-border)' : 'var(--border-hairline)',
+                color: showMa && showMa5 ? 'var(--chart-primary)' : 'var(--ink-muted)'
+              }}
+            >
+              <span>MA5</span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={showMa && showMa20}
+              data-testid="kline-toggle-ma20"
+              onClick={() => {
+                const next20 = !showMa20
+                setShowMa20(next20)
+                if (next20 && !showMa) setShowMa(true)
+                persistOverlayMaPrefs(showMa5, next20)
+              }}
+              className="inline-flex h-7 items-center gap-1 rounded-[5px] border px-2 font-mono text-[11px] font-medium transition-colors"
+              style={{
+                backgroundColor: showMa && showMa20 ? 'var(--accent-soft)' : 'var(--bg-surface)',
+                borderColor: showMa && showMa20 ? 'var(--accent-border)' : 'var(--border-hairline)',
+                color: showMa && showMa20 ? 'var(--chart-series-3)' : 'var(--ink-muted)'
+              }}
+            >
+              <span>MA20</span>
             </button>
 
             <button
@@ -953,9 +1034,11 @@ export function KlineOverlayChart({
                   </span>
                 </div>
 
-                {showMa ? (
+                {showMa && (showMa5 || showMa20) ? (
                   <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 whitespace-nowrap">
-                    {MA_STYLES.map((ma) => (
+                    {MA_STYLES.filter((ma) =>
+                      ma.key === 'ma5' ? showMa5 : ma.key === 'ma20' ? showMa20 : true
+                    ).map((ma) => (
                       <span key={ma.key} style={{ color: ma.color }}>
                         {ma.label} {formatOhlcPrice(locale, activePoint[ma.key])}
                       </span>

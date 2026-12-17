@@ -1,7 +1,12 @@
-// Round 5 Batches 3-5 Shared Preload & IPC Contract Types (`window.gildstepRound5`).
+// Round 5/6 Shared Preload & Strict Typed IPC Contract Types (`window.gildstepRound5`).
 // Pure TypeScript types + channel constants (ZERO Electron, DOM, SQLite, or Node-FS dependencies).
 // Consumed by `desktop/src/preload/index.ts`, `desktop/src/main/ipc/registerRound5Ipc.ts`,
 // and `@desktop-app`'s renderer views.
+//
+// Round 6 Wave 1 updates:
+// - Social Sentiment channels & types completely removed (-3 channels)
+// - Safe allowlisted `OPEN_PUBLIC_URL` channel added (+1 channel -> 48 Round 5/6 channels, 396 total!)
+// - ZERO `IpcResult<unknown>` remaining — EVERY method returns a strict concrete typed interface!
 
 import type { CurrencyCode, Market } from '../types/domain'
 import type { IpcResult } from '../types/ipc'
@@ -26,6 +31,10 @@ import type {
   MonthlyReturnsMatrixResult
 } from '../engine/marketIntelligencePack'
 import type {
+  CanonicalMarketSessionState,
+  UnifiedMarketQuoteSnapshot
+} from '../engine/marketQuoteNormalizer'
+import type {
   CalibrationEvaluationResult
 } from '../engine/valuationCalibrationEngine'
 import type {
@@ -36,6 +45,7 @@ import type {
   EstimateCalibrationPersistedRecord,
   IndependentQdiiQuotaRow,
   MarketWatchlistPersistedRecord,
+  RealCalendarEventRecord,
   RecurringSipPlanRecord,
   UiCustomizationPreferences,
   ValuationSnapshotPersistedRecord
@@ -48,10 +58,8 @@ export const ROUND5_IPC_CHANNELS = {
   PREDICTION_TOGGLE_BOOKMARK: 'round5:prediction:toggleBookmark',
   PREDICTION_LIST_BOOKMARKS: 'round5:prediction:listBookmarks',
 
-  // Social Sentiment
-  SOCIAL_FETCH_SNAPSHOT: 'round5:social:fetchSnapshot',
-  SOCIAL_SAVE_PROVIDER_KEYS: 'round5:social:saveProviderKeys',
-  SOCIAL_GET_KEY_STATUS: 'round5:social:getKeyStatus',
+  // Safe Allowlisted External Public URL Opener (Round 6)
+  OPEN_PUBLIC_URL: 'round5:openPublicUrl',
 
   // Disclosures (13F / Form 4 / PTR / Subscriptions / Inbox)
   DISCLOSURE_FETCH_13F_DIRECTORY: 'round5:disclosure:fetch13fDirectory',
@@ -70,7 +78,7 @@ export const ROUND5_IPC_CHANNELS = {
   // Real Calendar
   CALENDAR_FETCH_WITH_RELEVANCE: 'round5:calendar:fetchWithRelevance',
 
-  // Market Feeds (Categorized Indices, Overnight Quotes, CNN 1Y F&G, XNDX Matrix, MarketCap/AUM Heatmap)
+  // Market Feeds (Categorized Indices, Overnight Quotes, CNN 1Y F&G, Monthly Matrix, MarketCap/AUM Heatmap)
   FEED_FETCH_CATEGORIZED_INDICES: 'round5:feed:fetchCategorizedIndices',
   FEED_FETCH_OVERNIGHT_QUOTES: 'round5:feed:fetchOvernightQuotes',
   FEED_FETCH_FEAR_GREED_TREND: 'round5:feed:fetchFearGreedTrend',
@@ -121,7 +129,7 @@ export type Round5IpcChannel = (typeof ROUND5_IPC_CHANNELS)[keyof typeof ROUND5_
 // Shared Market Feed DTOs
 // ---------------------------------------------------------------------------
 
-export type ExtendedMarketSessionState = 'PRE' | 'REGULAR' | 'POST' | 'OVERNIGHT' | 'CLOSED'
+export type ExtendedMarketSessionState = 'PRE' | 'REGULAR' | 'POST' | 'OVERNIGHT' | 'CLOSED' | 'UNKNOWN'
 
 export interface OvernightQuoteItem {
   symbol: string
@@ -152,10 +160,20 @@ export interface OvernightQuotesBundle {
 export type FearGreedZoneId = 'extreme_fear' | 'fear' | 'neutral' | 'greed' | 'extreme_greed'
 
 export interface FearGreedHistoryPoint {
-  date: string // YYYY-MM-DD
+  date: string // YYYY-MM-DD in America/New_York market date
   score: number
   zone: FearGreedZoneId
   ratingLabel: string
+}
+
+export interface FearGreedSubIndicator {
+  id: string
+  nameZh: string
+  nameEn: string
+  score: number | null
+  zone: FearGreedZoneId | null
+  ratingLabel: string | null
+  timestampIso: string | null
 }
 
 export interface FearGreedTrendResult {
@@ -165,13 +183,17 @@ export interface FearGreedTrendResult {
   oneWeekAgoScore: number | null
   oneMonthAgoScore: number | null
   oneYearAgoScore: number | null
+  subIndicators: FearGreedSubIndicator[]
   points: FearGreedHistoryPoint[]
-  sourceKind: 'cnn_historical' | 'real_market_bars_proxy' | 'unavailable'
+  sourceKind: 'cnn_historical' | 'real_market_bars_proxy' | 'cached_last_known' | 'unavailable'
+  isCachedFallback?: boolean
+  cachedFromFetchedAt?: string | null
   fetchedAt: string
   credibility: DataCredibilityMetadata
 }
 
-export type IndexReturnMethodology = 'TOTAL_RETURN' | 'PRICE_RETURN'
+export type IndexReturnMethodology = 'TOTAL_RETURN' | 'PRICE_RETURN' | 'ETF_ADJUSTED_TOTAL_RETURN'
+export type MonthlyMatrixWindow = '5Y' | '10Y' | '20Y' | 'ALL'
 
 export interface XndxMatrixEntry {
   symbol: MonthlyMatrixBenchmarkSymbol
@@ -182,6 +204,7 @@ export interface XndxMatrixEntry {
 
 export interface XndxMatrixBundle {
   primarySymbol: MonthlyMatrixBenchmarkSymbol
+  window: MonthlyMatrixWindow
   primary: XndxMatrixEntry
   comparisons: XndxMatrixEntry[]
   fetchedAt: string
@@ -201,11 +224,16 @@ export interface CategorizedMarketIndexRow {
   changeBps: number | null
   fiftyTwoWeekHigh: number | null
   drawdownFrom52wPeakBps: number | null
+  marketState: CanonicalMarketSessionState
+  observedAt: string | null
+  source: string
   credibility: DataCredibilityMetadata
 }
 
 export interface CategorizedIndicesBundle {
   categories: Record<MarketIndexDirectoryCategory, CategorizedMarketIndexRow[]>
+  /** Single-source-of-truth unified index snapshots keyed by canonical symbol. */
+  snapshotsBySymbol: Record<string, UnifiedMarketQuoteSnapshot>
   fetchedAt: string
   credibility: DataCredibilityMetadata
 }
@@ -220,12 +248,17 @@ export interface HeatmapInstrumentEnrichment {
   etfAumUsd: number | null
   aumAsOfDate: string | null
   changeBps: number | null
+  price: number | null
+  quoteSource: string
   dataQuality: DataQualityLevel
 }
 
 export interface HeatmapWithMarketCapResult {
   items: HeatmapInstrumentEnrichment[]
   layout: GroupedSquarifiedTreemapResult<HeatmapInstrumentEnrichment>
+  isEqualWeightFallback: boolean
+  quotedCount: number
+  weightedCount: number
   fetchedAt: string
   credibility: DataCredibilityMetadata
 }
@@ -233,9 +266,15 @@ export interface HeatmapWithMarketCapResult {
 export interface FundHoldingsReportSnapshot {
   fundCode: string
   reportDate: string
+  reportPeriod: string
   quarterLabel: string
   disclosureScope: 'top10' | 'full_portfolio'
+  isFullHoldings: boolean
   totalDisclosedWeightBps: number
+  officialNav: number | null
+  previousOfficialNav: number | null
+  disclosedAt: string | null
+  fetchedAt: string
   holdings: Array<{
     rank: number
     underlyingSymbol: string
@@ -253,16 +292,437 @@ export interface FundQuarterlyHistoryBundle {
   credibility: DataCredibilityMetadata
 }
 
-export interface SocialProviderKeyStatus {
-  xConfigured: boolean
-  redditConfigured: boolean
-  storageKind: 'os_safe_storage' | 'memory_only' | 'none'
+// ---------------------------------------------------------------------------
+// Strict Concrete DTOs for Prediction Markets, Disclosures, Calendar, SIP, Risk, Alerts, Brief
+// ---------------------------------------------------------------------------
+
+export type PredictionMarketCategoryDto = 'hot' | 'us_economy' | 'stocks_companies' | 'tech'
+export type PredictionPriceHistoryRangeDto = '1D' | '1W' | '1M' | 'ALL'
+
+export interface PredictionMarketOutcomeDto {
+  tokenId: string | null
+  label: string
+  labelZh?: string
+  probabilityBps: number
+  priceUsd: number
+  change24hBps: number | null
+}
+
+export interface PredictionMarketEventDto {
+  id: string
+  slug: string
+  question: string
+  questionEn: string
+  questionZh: string
+  category: PredictionMarketCategoryDto
+  endDateIso: string | null
+  deadlineBeijing: string | null
+  outcomes: PredictionMarketOutcomeDto[]
+  volume24hUsd: number | null
+  totalVolumeUsd: number | null
+  liquidityUsd: number | null
+  marketUrl: string
+  isBookmarked: boolean
+  credibility: DataCredibilityMetadata
+}
+
+export interface PredictionMarketFeedDto {
+  category: PredictionMarketCategoryDto
+  events: PredictionMarketEventDto[]
+  bookmarkedCount: number
+  retryable: boolean
+  credibility: DataCredibilityMetadata
+}
+
+export interface PredictionPricePointDto {
+  timestampUnix: number
+  timestampIso: string
+  probabilityBps: number
+  priceUsd: number
+}
+
+export interface PredictionOutcomeHistorySeriesDto {
+  tokenId: string
+  label: string
+  points: PredictionPricePointDto[]
+  latestProbabilityBps: number | null
+  periodChangeBps: number | null
+  credibility: DataCredibilityMetadata
+}
+
+export interface PredictionEventHistoryDto {
+  eventId: string
+  range: PredictionPriceHistoryRangeDto
+  series: PredictionOutcomeHistorySeriesDto[]
+  retryable: boolean
+  credibility: DataCredibilityMetadata
+}
+
+export type InstitutionStyleGroupDto =
+  | 'long_term_value'
+  | 'growth'
+  | 'macro_multi_strategy'
+  | 'quant_other'
+
+export interface Flagship13fInstitutionDto {
+  id: string
+  cik: string
+  displayNameZh: string
+  displayNameEn: string
+  managerZh: string
+  managerEn: string
+  style: InstitutionStyleGroupDto
+  noteZh?: string
+  noteEn?: string
+  isCustom?: boolean
+  secSubmissionsUrl: string
+}
+
+export type Sec13fHoldingChangeKindDto =
+  | 'new'
+  | 'increased'
+  | 'decreased'
+  | 'exited'
+  | 'unchanged'
+  | 'no_prior_quarter'
+
+export interface Sec13fHoldingDiffRowDto {
+  symbol: string
+  cusip: string
+  issuerName: string
+  changeKind: Sec13fHoldingChangeKindDto
+  currentShares: number
+  priorShares: number | null
+  shareDelta: number | null
+  shareChangePct: number | null
+  currentWeightBps: number
+  priorWeightBps: number | null
+  weightChangeBps: number | null
+  weightChangePpt: number | null
+  currentValueThousandsUsd: number
+  priorValueThousandsUsd: number | null
+  valueDeltaThousandsUsd: number | null
+}
+
+export interface Sec13fQuarterlyDiffDto {
+  cik: string
+  filerName: string
+  reportPeriod: string
+  priorReportPeriod: string | null
+  disclosedAt: string
+  accessionNo: string
+  secFilingUrl: string
+  hasPriorQuarter: boolean
+  comparisonStatus: 'comparable' | 'prior_unavailable' | 'unavailable'
+  newCount: number
+  increasedCount: number
+  decreasedCount: number
+  exitedCount: number
+  unchangedCount: number
+  totalReportedValueThousandsUsd: number
+  largestAdd: Sec13fHoldingDiffRowDto | null
+  largestCut: Sec13fHoldingDiffRowDto | null
+  holdings: Sec13fHoldingDiffRowDto[]
+  credibility: DataCredibilityMetadata
+}
+
+export interface CuratedForm4ExecutiveDto {
+  id: string
+  personName: string
+  companyName: string
+  symbol: string
+  companyCik: string
+  roleZh: string
+  roleEn: string
+  secCompanyUrl: string
+}
+
+export type Form4ActionKindDto = 'buy' | 'sell' | 'grant' | 'exercise' | 'tax_withhold' | 'gift' | 'other'
+
+export interface ParsedForm4TradeDto {
+  personName: string
+  role: string
+  companyName: string
+  symbol: string
+  tradeDate: string
+  filingDate: string | null
+  transactionCode: string
+  actionKind: Form4ActionKindDto
+  shares: number
+  pricePerShareUsd: number | null
+  sharesOwnedFollowing: number | null
+  estimatedValueUsd: number | null
+  secFilingUrl: string
+  accessionNo: string
+}
+
+export interface Form4ExecutiveActivityGroupDto {
+  personKey: string
+  personName: string
+  companyName: string
+  symbol: string
+  role: string
+  latestTradeDate: string
+  tradeCount: number
+  trades: ParsedForm4TradeDto[]
+}
+
+export interface Form4ExecutiveActivityResponseDto {
+  companyCik: string
+  groups: Form4ExecutiveActivityGroupDto[]
+  credibility: DataCredibilityMetadata
+}
+
+export interface CuratedPtrPoliticianDto {
+  id: string
+  bioguideId: string
+  personName: string
+  chamber: 'House' | 'Senate'
+  party: 'D' | 'R' | 'I'
+  stateDistrict: string
+  officialDisclosureUrl: string
+  complianceNoteZh: string
+  complianceNoteEn: string
+}
+
+export interface PtrImportedFilingRecordDto {
+  id: string
+  politicianId: string
+  personName: string
+  chamber: 'House' | 'Senate'
+  party: 'D' | 'R' | 'I'
+  stateDistrict: string
+  symbol: string
+  assetDescription: string
+  tradeType: 'purchase' | 'sale' | 'exchange'
+  transactionDate: string
+  disclosureDate: string
+  amountRangeUsd: string
+  officialFilingUrl: string
+}
+
+export interface PtrImportResponseDto {
+  records: PtrImportedFilingRecordDto[]
+  errors: string[]
+}
+
+export interface DisclosureWatchOutcomeDto {
+  checkedSubscriptions: number
+  newInboxItemsWritten: number
+  portfolioRelatedCount: number
+  writtenIds: string[]
+}
+
+export interface EnrichedRealCalendarEventDto extends RealCalendarEventRecord {
+  originalTimezone: string
+  originalTimeDisplay: string
+  beijingTimeDisplay: string
+  isHeldRelated: boolean
+  matchedDirectly: boolean
+  matchedHeldFundCodes: string[]
+  matchedHeldFundNames: string[]
+  heldFundCount: number
+  matchedWatchlistFundCodes: string[]
+  matchedComparisonFundCodes: string[]
+}
+
+export interface RealCalendarSliceDto {
+  events: EnrichedRealCalendarEventDto[]
+  retryable: boolean
+  credibility: DataCredibilityMetadata
+}
+
+export interface CalendarWithRelevanceResponseDto {
+  macro: RealCalendarSliceDto
+  earnings: RealCalendarSliceDto
+  /** Unified priority-sorted list (held/watchlist -> major macro -> large-cap earnings descending). */
+  events: EnrichedRealCalendarEventDto[]
+  credibility: DataCredibilityMetadata
+}
+
+export interface SipQuotaWarningDto {
+  severity: 'blocked_suspended' | 'exceeds_daily_limit'
+  fundCode: string
+  planAmountMinor: number
+  dailyLimitMinor: number | null
+  messageZh: string
+  messageEn: string
+}
+
+export interface SipLedgerBuyProposalDto {
+  idempotencyKey: string
+  planId: string
+  assetId: string
+  accountId: string
+  tradeDate: string
+  navDate: string
+  grossAmountMinor: number
+  feeMinor: number
+  netAmountMinor: number
+  currency: CurrencyCode
+  officialNavScaled: number
+  quantityScaled: number
+  note: string
+}
+
+export type SipPlanEvaluationStatusDto =
+  | 'settled'
+  | 'ready_to_settle'
+  | 'waiting_official_nav'
+  | 'not_due_yet'
+  | 'already_settled'
+  | 'skipped_quota_suspended'
+  | 'skipped_quota_exceeded'
+  | 'skipped_currency_mismatch'
+  | 'failed'
+  | 'inactive_or_manual'
+
+export interface SipPlanSettlementOutcomeDto {
+  planId: string
+  assetId: string
+  accountId: string
+  scheduledDate: string
+  effectiveTradeDate: string
+  deferredFromNonTradingDay: boolean
+  status: SipPlanEvaluationStatusDto
+  proposal: SipLedgerBuyProposalDto | null
+  postedLedgerEventId: string | null
+  nextRunDate: string
+  quotaWarning: SipQuotaWarningDto | null
+  reasonZh: string
+  reasonEn: string
+}
+
+export interface SipSettlementBatchSummaryDto {
+  settledCount: number
+  skippedCount: number
+  failedCount: number
+  waitingNavCount: number
+  readyToSettleCount: number
+  items: SipPlanSettlementOutcomeDto[]
+}
+
+export interface MaxDrawdownDetailDto {
+  depthBps: number
+  peakDate: string
+  troughDate: string
+  recoveryDate: string | null
+  peakToTroughDays: number
+  peakToRecoveryDays: number | null
+}
+
+export interface RiskPerformanceMetricsDto {
+  totalReturnBps: number
+  annualizedReturnBps: number
+  annualizedVolatilityBps: number
+  maxDrawdown: MaxDrawdownDetailDto
+  sharpeRatio: number | null
+  riskFreeRateBps: number
+  returnFrequency: 'daily' | 'weekly' | 'monthly'
+  periodsPerYear: number
+  observationCount: number
+}
+
+export interface NormalizedBacktestPointDto {
+  date: string
+  portfolioIndex: number
+  portfolioDrawdownBps: number
+  benchmarkIndex: number | null
+  benchmarkDrawdownBps: number | null
+}
+
+export interface PortfolioRiskBacktestResultDto {
+  mode: 'actual_historical_portfolio' | 'current_weights_simulation'
+  isHypotheticalSimulation: boolean
+  antiLookaheadDisclaimerZh: string | null
+  antiLookaheadDisclaimerEn: string | null
+  startDate: string | null
+  endDate: string | null
+  benchmarkSymbol: string | null
+  benchmarkName: string | null
+  series: NormalizedBacktestPointDto[]
+  portfolioMetrics: RiskPerformanceMetricsDto | null
+  benchmarkMetrics: RiskPerformanceMetricsDto | null
+  excessTotalReturnBps: number | null
+  excessAnnualizedReturnBps: number | null
+  trackingErrorBps: number | null
+  informationRatio: number | null
+  credibility: DataCredibilityMetadata
+}
+
+export interface AlertEvaluationOutcomeDto {
+  ruleId: string
+  shouldFire: boolean
+  suppressedReason: 'disabled' | 'paused' | 'waiting_hysteresis_reset' | 'cooldown' | 'quiet_hours' | 'not_crossed' | null
+  nextArmedState: AlertHysteresisRuleRecord['armedState']
+}
+
+export interface DrawdownAlertEvaluationDto {
+  ruleId: string
+  symbol: string
+  peakKind: '52w' | 'all_time'
+  observedDrawdownBps: number | null
+  evaluation: AlertEvaluationOutcomeDto | null
+  unavailableReason: string | null
+}
+
+export type QdiiQuotaChangeKindDto =
+  | 'quota_reopened'
+  | 'quota_suspended'
+  | 'quota_unlocked_unlimited'
+  | 'quota_relaxed'
+  | 'quota_tightened'
+
+export interface QdiiQuotaChangeAlertDto {
+  id: string
+  fundCode: string
+  fundNameZh: string
+  fundNameEn: string
+  currency: 'CNY' | 'USD'
+  changeKind: QdiiQuotaChangeKindDto
+  previousStatus: IndependentQdiiQuotaRow['statusField']['value']
+  currentStatus: IndependentQdiiQuotaRow['statusField']['value']
+  previousLimitMinor: number | null
+  currentLimitMinor: number | null
+  titleZh: string
+  titleEn: string
+  bodyZh: string
+  bodyEn: string
+  detectedAt: string
+}
+
+export interface DailyBriefFundContributionDto {
+  fundCode: string
+  fundNameZh: string
+  fundNameEn: string
+  confirmedPnlBaseMinor: number
+  confirmedChangeBps: number
+}
+
+export interface GeneratedMorningDailyBriefDto {
+  record: DailyBriefRecord
+  navConfirmationRatioPct: number | null
+  topContributor: DailyBriefFundContributionDto | null
+  topDrag: DailyBriefFundContributionDto | null
+  notificationTitleZh: string
+  notificationTitleEn: string
+  notificationBodyZh: string
+  notificationBodyEn: string
+}
+
+export interface DailyBriefSchedulePreferencesDto {
+  enabled: boolean
+  pushTimeHhMm: string
+  drawdownThresholdBps: number
+  quotaChangeNotify: boolean
+  privacySafeNotification: boolean
 }
 
 export interface ExtendedUiCustomizationPreferences extends UiCustomizationPreferences {
   defaultLandingRoute?: string
   hideTrendCharts?: boolean
   pinnedMarketTools?: string[]
+  dailyBriefPrefs?: DailyBriefSchedulePreferencesDto
 }
 
 export interface CalibrationDiagnosticsResult {
@@ -275,49 +735,42 @@ export interface CalibrationDiagnosticsResult {
 }
 
 // ---------------------------------------------------------------------------
-// Preload Bridge Interface (`window.gildstepRound5`)
+// Preload Bridge Interface (`window.gildstepRound5`) — 100% Strictly Typed!
 // ---------------------------------------------------------------------------
 
 export interface GildstepRound5Api {
   // Prediction Markets
   fetchPredictionList: (input: {
-    category: 'hot' | 'us_economy' | 'stocks_companies' | 'tech'
+    category: PredictionMarketCategoryDto
     limit?: number
     bookmarkedOnly?: boolean
-  }) => Promise<IpcResult<unknown>>
+  }) => Promise<IpcResult<PredictionMarketFeedDto>>
   fetchPredictionHistory: (input: {
     eventId: string
-    range: '1D' | '1W' | '1M' | 'ALL'
+    range: PredictionPriceHistoryRangeDto
     outcomes: Array<{ tokenId: string; label: string }>
-  }) => Promise<IpcResult<unknown>>
+  }) => Promise<IpcResult<PredictionEventHistoryDto>>
   togglePredictionBookmark: (input: { eventId: string }) => Promise<IpcResult<{ eventId: string; bookmarked: boolean; bookmarks: string[] }>>
   listPredictionBookmarks: () => Promise<IpcResult<{ bookmarks: string[] }>>
 
-  // Social Sentiment
-  fetchSocialSentimentSnapshot: () => Promise<IpcResult<unknown>>
-  saveSocialProviderKeys: (input: {
-    xBearerToken?: string | null
-    redditAccessToken?: string | null
-    clearX?: boolean
-    clearReddit?: boolean
-  }) => Promise<IpcResult<SocialProviderKeyStatus>>
-  getSocialProviderKeyStatus: () => Promise<IpcResult<SocialProviderKeyStatus>>
+  // Safe Allowlisted External Public URL Opener
+  openPublicUrl: (url: string) => Promise<IpcResult<{ opened: boolean; url: string }>>
 
   // Disclosures
-  fetch13fDirectory: () => Promise<IpcResult<unknown>>
-  fetch13fDetail: (input: { cik: string; filerNameOverride?: string }) => Promise<IpcResult<unknown>>
+  fetch13fDirectory: () => Promise<IpcResult<{ institutions: Flagship13fInstitutionDto[] }>>
+  fetch13fDetail: (input: { cik: string; filerNameOverride?: string }) => Promise<IpcResult<Sec13fQuarterlyDiffDto>>
   addCustomCik: (input: {
     cik: string
     displayNameZh: string
     displayNameEn: string
     managerZh?: string
     managerEn?: string
-    style?: 'long_term_value' | 'growth' | 'macro_multi_strategy' | 'quant_other'
-  }) => Promise<IpcResult<unknown>>
-  fetchForm4Directory: () => Promise<IpcResult<unknown>>
-  fetchForm4Activity: (input: { companyCik: string; maxFilings?: number }) => Promise<IpcResult<unknown>>
-  fetchPtrDirectory: () => Promise<IpcResult<unknown>>
-  importPtrFile: (input: { rawJsonText: string }) => Promise<IpcResult<unknown>>
+    style?: InstitutionStyleGroupDto
+  }) => Promise<IpcResult<{ institutions: Flagship13fInstitutionDto[] }>>
+  fetchForm4Directory: () => Promise<IpcResult<{ executives: CuratedForm4ExecutiveDto[] }>>
+  fetchForm4Activity: (input: { companyCik: string; maxFilings?: number }) => Promise<IpcResult<Form4ExecutiveActivityResponseDto>>
+  fetchPtrDirectory: () => Promise<IpcResult<{ politicians: CuratedPtrPoliticianDto[] }>>
+  importPtrFile: (input: { rawJsonText: string }) => Promise<IpcResult<PtrImportResponseDto>>
   toggleDisclosureSubscription: (input: {
     entityKind: 'institution_13f' | 'congress_ptr' | 'insider_form4'
     entityId: string
@@ -350,7 +803,7 @@ export interface GildstepRound5Api {
       disclosedAt: string
       sourceUrl?: string | null
     }>
-  }) => Promise<IpcResult<unknown>>
+  }) => Promise<IpcResult<DisclosureWatchOutcomeDto>>
 
   // Real Calendar
   fetchCalendarWithRelevance: (input?: {
@@ -359,7 +812,7 @@ export interface GildstepRound5Api {
     toDateIso?: string
     watchlistFundCodes?: string[]
     comparisonFundCodes?: string[]
-  }) => Promise<IpcResult<unknown>>
+  }) => Promise<IpcResult<CalendarWithRelevanceResponseDto>>
 
   // Market Feeds
   fetchCategorizedIndices: () => Promise<IpcResult<CategorizedIndicesBundle>>
@@ -367,6 +820,7 @@ export interface GildstepRound5Api {
   fetchFearGreedTrend: (input?: { lookbackDays?: number }) => Promise<IpcResult<FearGreedTrendResult>>
   fetchXndxMatrix: (input?: {
     primarySymbol?: MonthlyMatrixBenchmarkSymbol
+    window?: MonthlyMatrixWindow
     includeComparisons?: boolean
   }) => Promise<IpcResult<XndxMatrixBundle>>
   fetchHeatmapWithMarketCap: (input?: {
@@ -459,7 +913,7 @@ export interface GildstepRound5Api {
     }>
     holidays?: string[]
     dryRun?: boolean
-  }) => Promise<IpcResult<unknown>>
+  }) => Promise<IpcResult<SipSettlementBatchSummaryDto>>
 
   // Portfolio Risk Backtest
   runRiskBacktest: (input: {
@@ -479,7 +933,7 @@ export interface GildstepRound5Api {
     returnFrequency?: 'daily' | 'weekly' | 'monthly'
     startDate?: string | null
     endDate?: string | null
-  }) => Promise<IpcResult<unknown>>
+  }) => Promise<IpcResult<PortfolioRiskBacktestResultDto>>
 
   // Pro Alerts, Daily Brief & Watchlist
   listAlertRules: (input?: { enabledOnly?: boolean; symbol?: string }) => Promise<IpcResult<AlertHysteresisRuleRecord[]>>
@@ -506,28 +960,22 @@ export interface GildstepRound5Api {
       dataQuality: DataQualityLevel
     }>
     localHhMm?: string | null
-  }) => Promise<IpcResult<unknown>>
+  }) => Promise<IpcResult<DrawdownAlertEvaluationDto[]>>
   evaluateQuotaAlerts: (input: {
     previousRows: IndependentQdiiQuotaRow[]
     currentRows: IndependentQdiiQuotaRow[]
-  }) => Promise<IpcResult<unknown>>
-  generateDailyBrief: (input: {
-    briefDate: string
-    locale: 'zh-CN' | 'en'
-    baseCurrency: string
+  }) => Promise<IpcResult<QdiiQuotaChangeAlertDto[]>>
+  generateDailyBrief: (input?: {
+    briefDate?: string
+    locale?: 'zh-CN' | 'en'
+    baseCurrency?: string
     privacyMode?: boolean
-    confirmedTotalPnlBaseMinor: number | null
-    confirmedPortfolioReturnBps: number | null
-    confirmedFundsCount: number
-    totalTrackedFundsCount: number
-    fundContributions: Array<{
-      fundCode: string
-      fundNameZh: string
-      fundNameEn: string
-      confirmedPnlBaseMinor: number
-      confirmedChangeBps: number
-    }>
-    indices: Array<{
+    confirmedTotalPnlBaseMinor?: number | null
+    confirmedPortfolioReturnBps?: number | null
+    confirmedFundsCount?: number
+    totalTrackedFundsCount?: number
+    fundContributions?: Array<DailyBriefFundContributionDto>
+    indices?: Array<{
       symbol: string
       nameZh: string
       nameEn: string
@@ -535,17 +983,17 @@ export interface GildstepRound5Api {
       drawdownFrom52wPeakBps: number | null
       dataQuality: DataQualityLevel
     }>
-    todayRelatedEarnings: Array<{
+    todayRelatedEarnings?: Array<{
       symbol: string
       companyName: string
       beijingTimeDisplay: string
       heldFundCount: number
       matchedDirectly: boolean
     }>
-    quotaAlerts?: unknown[]
-    upcomingSipCount: number
-    settledSipCount: number
-  }) => Promise<IpcResult<unknown>>
+    quotaAlerts?: QdiiQuotaChangeAlertDto[]
+    upcomingSipCount?: number
+    settledSipCount?: number
+  }) => Promise<IpcResult<GeneratedMorningDailyBriefDto>>
   listDailyBriefs: (input?: { limit?: number }) => Promise<IpcResult<DailyBriefRecord[]>>
   listWatchlist: (input?: { listKind?: 'watchlist' | 'comparison' | 'radar_pin' }) => Promise<IpcResult<MarketWatchlistPersistedRecord[]>>
   saveWatchlistOrder: (input: {

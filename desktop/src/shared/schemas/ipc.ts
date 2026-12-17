@@ -3311,7 +3311,7 @@ export const getHoldingsAsOfDateSchema = z
 export const getMarketRadarSnapshotSchema = z
   .object({
     sessionMode: z.enum(['current', 'last_close']).optional(),
-    monthlyMatrixSymbol: z.enum(['^NDX', '^XNDX', '^GSPC']).optional(),
+    monthlyMatrixSymbol: z.enum(['^NDX', '^XNDX', '^GSPC', 'QQQ']).optional(),
     forceRefresh: z.boolean().optional(),
     locale: z.enum(['zh-CN', 'en']).optional()
   })

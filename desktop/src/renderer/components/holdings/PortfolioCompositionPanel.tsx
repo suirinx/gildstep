@@ -1,7 +1,8 @@
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { PieChart, Plus } from 'lucide-react'
+import { Layers, PieChart, Plus } from 'lucide-react'
 import { EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
+import { computeSingleLayerLookthrough } from '@shared/engine/lookthrough'
 import type { ComputedPosition, CurrencyCode, FundDisclosureRecord } from '@shared/types/domain'
 import { formatMoney } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
@@ -173,7 +174,8 @@ export function PortfolioCompositionPanel({
   baseCurrencyOverride,
   privacyBlurOverride
 }: PortfolioCompositionPanelProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
   const storePositions = useAppStore((s) => s.positions)
   const storeDisclosures = useAppStore((s) => s.fundDisclosures)
   const settings = useAppStore((s) => s.settings)
@@ -370,53 +372,90 @@ export function PortfolioCompositionPanel({
     )
   }, [otherLabel, pricedPositions])
 
-  // 6. Look-Through Underlying Exposure Donut
-  const lookthroughSlices = useMemo(() => {
-    const disclosureByCode = new Map<string, FundDisclosureRecord>()
-    for (const fd of fundDisclosures) {
-      disclosureByCode.set(fd.fundSymbol.trim().toUpperCase(), fd)
-    }
-    const exposureMap = new Map<string, { label: string; valueMinor: number }>()
+  // 6. Full Index-Equivalence & Honest Undisclosed Look-Through Engine (`R6-29` + Batch 6)
+  const lookthroughResult = useMemo(() => {
+    if (pricedPositions.length === 0) return null
+    const syntheticDisclosures: FundDisclosureRecord[] = [...fundDisclosures]
+    const coveredSymbols = new Set(fundDisclosures.map((fd) => fd.fundSymbol.trim().toUpperCase()))
     for (const p of pricedPositions) {
-      const val = p.marketValueBaseMinor ?? 0
       const code = p.asset.symbol.trim().toUpperCase()
-      const fd = disclosureByCode.get(code)
+      if (coveredSymbols.has(code)) continue
       const cat = catalogByCode.get(code)
-      if (fd && fd.holdings.length > 0) {
-        for (const h of fd.holdings) {
-          const sym = h.underlyingSymbol.trim().toUpperCase()
-          const contrib = Math.round((val * Math.max(0, h.weightBps)) / 10_000)
-          if (contrib <= 0) continue
-          const prev = exposureMap.get(sym)
-          exposureMap.set(sym, {
-            label: `${sym} · ${h.underlyingName}`,
-            valueMinor: (prev?.valueMinor ?? 0) + contrib
-          })
-        }
-      } else if (cat && cat.topHoldings.length > 0) {
-        for (const h of cat.topHoldings) {
-          const sym = h.symbol.trim().toUpperCase()
-          const contrib = Math.round((val * Math.max(0, h.weightBps)) / 10_000)
-          if (contrib <= 0) continue
-          const prev = exposureMap.get(sym)
-          exposureMap.set(sym, {
-            label: `${sym} · ${h.name}`,
-            valueMinor: (prev?.valueMinor ?? 0) + contrib
-          })
-        }
-      } else {
-        const prev = exposureMap.get(code)
-        exposureMap.set(code, {
-          label: `${code} · ${p.asset.name}`,
-          valueMinor: (prev?.valueMinor ?? 0) + val
+      if (cat && cat.topHoldings.length > 0) {
+        const coverageBps = cat.topHoldings.reduce((sum, h) => sum + h.weightBps, 0)
+        syntheticDisclosures.push({
+          id: `cat-${code}`,
+          instrumentId: p.asset.instrumentId ?? null,
+          fundSymbol: code,
+          fundName: isZh ? cat.fundNameZh : cat.fundNameEn,
+          reportPeriod: '2026Q3',
+          disclosedAt: '2026-09-30',
+          templateVersion: 'catalog',
+          weightDenominator: 'nav',
+          coverageBps,
+          sourceUrl: null,
+          sourceName: 'catalog',
+          holdings: cat.topHoldings.map((h, i) => ({
+            rank: i + 1,
+            underlyingSymbol: h.symbol,
+            underlyingName: h.name,
+            market: h.market,
+            weightBps: h.weightBps
+          })),
+          createdAt: '2026-09-30T00:00:00Z'
         })
       }
     }
-    return buildValueWeightedSlices(
-      Array.from(exposureMap.entries()).map(([key, v]) => ({ key, ...v })),
-      otherLabel
-    )
-  }, [catalogByCode, fundDisclosures, otherLabel, pricedPositions])
+    return computeSingleLayerLookthrough({
+      asOfDate: new Date().toISOString().slice(0, 10),
+      positions: pricedPositions,
+      disclosures: syntheticDisclosures
+    })
+  }, [catalogByCode, fundDisclosures, isZh, pricedPositions])
+
+  const unifiedIndexExposures = lookthroughResult?.unifiedIndexExposures ?? []
+
+  // Never inflate 30% disclosed active fund holdings to 100%: explicitly render undisclosed sleeve!
+  const lookthroughSlices = useMemo(() => {
+    if (!lookthroughResult || totalValueMinor <= 0) return []
+    const entries: Array<{ key: string; label: string; valueMinor: number }> = []
+    for (const item of lookthroughResult.items) {
+      if (item.totalKnownValueBaseMinor <= 0) continue
+      const label = item.isIndexRemainder
+        ? `${item.underlyingSymbol} · ${t('r6.lookthrough.indexRemainderLabel')}`
+        : `${item.underlyingSymbol} · ${item.underlyingName}`
+      entries.push({
+        key: item.underlyingKey,
+        label,
+        valueMinor: item.totalKnownValueBaseMinor
+      })
+    }
+    if (lookthroughResult.unknownUndisclosedBps > 0) {
+      const undisclosedMinor = Math.round(
+        (lookthroughResult.totalPortfolioBaseMinor * lookthroughResult.unknownUndisclosedBps) / 10_000
+      )
+      if (undisclosedMinor > 0) {
+        entries.push({
+          key: '__undisclosed__',
+          label: t('r6.lookthrough.undisclosedSleeveLabel'),
+          valueMinor: undisclosedMinor
+        })
+      }
+    }
+    return buildValueWeightedSlices(entries, otherLabel, 7)
+  }, [lookthroughResult, otherLabel, t, totalValueMinor])
+
+  const missingPriceCount = useMemo(
+    () =>
+      activePositions.filter(
+        (p) => !p.missingFx && (p.missingPrice || p.marketPriceScaled === null || p.marketPriceScaled <= 0)
+      ).length,
+    [activePositions]
+  )
+  const missingFxCount = useMemo(
+    () => activePositions.filter((p) => p.missingFx).length,
+    [activePositions]
+  )
 
   if (activePositions.length === 0) {
     return (
@@ -433,12 +472,34 @@ export function PortfolioCompositionPanel({
         </p>
         <button
           type="button"
-          onClick={() => openModal('find_fund', { initialTab: 'direction' })}
+          onClick={() => openModal('find_fund', { initialTab: 'search' })}
           className="fv-btn fv-btn-primary !h-8"
         >
           <Plus size={13.5} />
           <span>{t('r5b23.composition.findFundBtn')}</span>
         </button>
+      </section>
+    )
+  }
+
+  if (pricedPositions.length === 0) {
+    return (
+      <section
+        data-testid="portfolio-composition-unpriced"
+        className="fv-panel flex flex-col items-center justify-center gap-2.5 px-6 py-10 text-center"
+      >
+        <PieChart size={24} strokeWidth={1.75} style={{ color: 'var(--status-warn)' }} />
+        <div className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+          {missingFxCount > 0
+            ? t('r6.composition.missingFxTitle')
+            : t('r6.composition.missingPriceTitle')}
+        </div>
+        <p className="m-0 max-w-[460px] text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+          {t('r6.composition.unpricedDesc', {
+            missingPrice: String(missingPriceCount),
+            missingFx: String(missingFxCount)
+          })}
+        </p>
       </section>
     )
   }
@@ -505,6 +566,47 @@ export function PortfolioCompositionPanel({
           </div>
         </div>
       </div>
+
+      {/* Unified Same-Index Passive ETF / Feeder Exposures (R6-29) */}
+      {unifiedIndexExposures.length > 0 ? (
+        <section
+          data-testid="composition-unified-index-exposures"
+          className="fv-panel flex flex-col gap-2.5 p-4"
+        >
+          <div className="flex items-center gap-2">
+            <Layers size={15} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+            <h3 className="m-0 text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {t('r6.lookthrough.unifiedIndexTitle')}
+            </h3>
+          </div>
+          <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+            {t('r6.lookthrough.unifiedIndexDesc')}
+          </p>
+          <div className="flex flex-col gap-2">
+            {unifiedIndexExposures.map((grp) => (
+              <div
+                key={grp.indexKey}
+                data-testid={`composition-unified-index-${grp.indexKey}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[12px]"
+                style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge tone="accent">{isZh ? grp.indexNameZh : grp.indexNameEn}</Badge>
+                  <span className="text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                    {grp.contributors
+                      .map((c) => `${c.symbol} (${(c.trackingRatioBps / 100).toFixed(0)}%)`)
+                      .join(' + ')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 font-mono font-semibold tabular-nums">
+                  <MaskedValue value={formatMoney(grp.totalValueBaseMinor, baseCurrency)} forceMask={privacyBlur} />
+                  <span style={{ color: 'var(--accent)' }}>{grp.weightPct.toFixed(1)}%</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       {/* 6 Value-Weighted SVG Donut Charts */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">

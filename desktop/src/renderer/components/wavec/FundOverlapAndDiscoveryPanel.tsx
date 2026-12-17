@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronUp, Compass, Edit3, Grid2x2, Layers, Search } from 'lucide-react'
 import { MAX_OVERLAP_COMPARE_FUNDS } from '@shared/engine/fundDiscoveryEngine'
+import { computeSameIndexFullOverlap } from '@shared/engine/indexEquivalence'
 import type { CurrencyCode } from '@shared/types/domain'
 import { formatMoney } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
@@ -110,6 +111,10 @@ interface OverlapPair {
   overlapBps: number
   sharedStocks: SharedStock[]
   coverageNoticeBps: number
+  matchedIndexKey?: string
+  matchedIndexNameZh?: string
+  matchedIndexNameEn?: string
+  isFullIndexMatch?: boolean
 }
 
 interface PublicCatalogEntry {
@@ -388,7 +393,13 @@ function computeLocalOverlap(funds: readonly FundWithDisclosures[]) {
         })
       }
       sharedStocks.sort((x, y) => y.minWeightBps - x.minWeightBps)
-      const clamped = Math.min(10_000, overlapBps)
+      const fullIndexMatch = computeSameIndexFullOverlap(
+        { symbol: a.fund.fundCode, name: a.fund.fundNameZh ?? a.fund.fundName },
+        { symbol: b.fund.fundCode, name: b.fund.fundNameZh ?? b.fund.fundName }
+      )
+      const clamped = fullIndexMatch
+        ? Math.min(10_000, Math.max(overlapBps, fullIndexMatch.overlapBps))
+        : Math.min(10_000, overlapBps)
       matrix[a.fund.fundCode][b.fund.fundCode] = clamped
       matrix[b.fund.fundCode][a.fund.fundCode] = clamped
       pairs.push({
@@ -398,7 +409,11 @@ function computeLocalOverlap(funds: readonly FundWithDisclosures[]) {
         fundNameB: b.fund.fundName,
         overlapBps: clamped,
         sharedStocks,
-        coverageNoticeBps: Math.min(a.cov, b.cov)
+        coverageNoticeBps: fullIndexMatch ? fullIndexMatch.overlapBps : Math.min(a.cov, b.cov),
+        matchedIndexKey: fullIndexMatch?.indexKey,
+        matchedIndexNameZh: fullIndexMatch?.indexNameZh,
+        matchedIndexNameEn: fullIndexMatch?.indexNameEn,
+        isFullIndexMatch: Boolean(fullIndexMatch)
       })
     }
   }
@@ -1199,12 +1214,25 @@ export function FundOverlapAndDiscoveryPanel({
                         × <span className="font-mono-num">{pair.fundCodeB}</span>{' '}
                         {t(`v1:wavec.funds.${pair.fundCodeB}`, { defaultValue: pair.fundNameB })}
                       </div>
-                      <Badge tone={pair.overlapBps >= 2500 ? 'warn' : 'accent'}>
-                        {t('v1:wavec.overlap.pairOverlapBadge', {
-                          defaultValue: 'Overlap {{pct}}',
-                          pct: formatBps(pair.overlapBps)
-                        })}
-                      </Badge>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {pair.isFullIndexMatch ? (
+                          <Badge tone="accent">
+                            <span data-testid={`overlap-full-index-badge-${pair.fundCodeA}-${pair.fundCodeB}`}>
+                              {t('v1:r6.overlap.sameIndexFullMatch', {
+                                indexName: isEn
+                                  ? (pair.matchedIndexNameEn ?? pair.matchedIndexKey ?? '')
+                                  : (pair.matchedIndexNameZh ?? pair.matchedIndexKey ?? '')
+                              })}
+                            </span>
+                          </Badge>
+                        ) : null}
+                        <Badge tone={pair.overlapBps >= 2500 ? 'warn' : 'accent'}>
+                          {t('v1:wavec.overlap.pairOverlapBadge', {
+                            defaultValue: 'Overlap {{pct}}',
+                            pct: formatBps(pair.overlapBps)
+                          })}
+                        </Badge>
+                      </div>
                     </div>
                     <div
                       className="mt-1.5 flex flex-wrap gap-1.5 text-[11px]"
@@ -1257,19 +1285,9 @@ export function FundOverlapAndDiscoveryPanel({
             <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
               {t('v1:overlapR4.guideTitle')}
             </div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {(
                 [
-                  {
-                    id: 'direction',
-                    title: t('v1:overlapR4.guideStep1Title'),
-                    desc: t('v1:overlapR4.guideStep1Desc')
-                  },
-                  {
-                    id: 'company',
-                    title: t('v1:overlapR4.guideStep2Title'),
-                    desc: t('v1:overlapR4.guideStep2Desc')
-                  },
                   {
                     id: 'search',
                     title: t('v1:overlapR4.guideStep3Title'),

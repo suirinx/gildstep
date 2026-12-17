@@ -1,12 +1,18 @@
-// Round 5 Batches 3-5 Main-Process IPC Registrar (`round5:*` channels).
+// Round 5/6 Main-Process IPC Registrar (`round5:*` channels).
 // Strictly validates every payload via Zod, routes all network access through `MarketQuotePolicy`
-// or `MarketIntelPolicy`, encrypts optional social provider keys via OS `safeStorage` (never
-// exposing raw keys back to renderer or logs), and uses ONLY modular repositories (ZERO edits
-// to `portfolioRepo.ts`).
+// or `MarketIntelPolicy`, enforces allowlisted `https://` public URLs on `round5:openPublicUrl`,
+// removes Social Sentiment completely (with one-time legacy preference cleanup), and uses ONLY
+// modular repositories (ZERO edits to `portfolioRepo.ts`).
 
 import { z } from 'zod'
+import { getAppLocale } from '../../shared/i18n'
 import { CURRENCIES, MARKETS } from '../../shared/types/domain'
-import { DATA_QUALITY_LEVELS } from '../../shared/engine/dataCredibility'
+import {
+  DATA_QUALITY_LEVELS,
+  combineDataQuality,
+  createCredibilityMetadata,
+  createUnavailableCredibility
+} from '../../shared/engine/dataCredibility'
 import {
   buildDiscoveryCatalogFromQdii,
   computeTenFundOverlapComparison,
@@ -27,8 +33,7 @@ import {
 import {
   ROUND5_IPC_CHANNELS,
   type CalibrationDiagnosticsResult,
-  type ExtendedUiCustomizationPreferences,
-  type SocialProviderKeyStatus
+  type ExtendedUiCustomizationPreferences
 } from '../../shared/schemas/round5PreloadTypes'
 import type { SqliteEngine } from '../db/engine'
 import { runAtomicWrite, type DomainRepositories, type RepositoryWriteGate } from '../db/repositories'
@@ -47,34 +52,134 @@ import {
   FLAGSHIP_13F_INSTITUTIONS,
   addCustomInstitutionCik,
   importOfficialPtrDisclosures,
-  type Flagship13fInstitutionEntry
+  type Flagship13fInstitutionEntry,
+  type ObservedFilingNotice
 } from '../services/intel/disclosureDirectoryService'
 import { PredictionMarketService } from '../services/intel/predictionMarketService'
 import {
   RealCalendarService,
+  sortCalendarEventsByPriority,
   type CalendarFundOwnershipInput
 } from '../services/intel/realCalendarService'
-import {
-  SocialSentimentService,
-  type SocialSentimentProviderCredentials
-} from '../services/intel/socialSentimentService'
 import type { SafeStorageLike } from '../services/ocr/ocrService'
 import { Round5MarketFeedService } from '../services/quotes/round5MarketFeedService'
-import { runPortfolioRiskBacktest } from '../services/wealth/portfolioRiskBacktestService'
+import type { DueReminderCandidate } from '../services/scheduler'
 import {
+  buildActualTwrSeriesFromSnapshots,
+  runPortfolioRiskBacktest
+} from '../services/wealth/portfolioRiskBacktestService'
+import {
+  DEFAULT_DAILY_BRIEF_SCHEDULE_PREFS,
   detectQdiiQuotaChanges,
   evaluateIndexAndWatchlistDrawdownAlerts,
   generateMorningDailyBrief,
+  type DailyBriefSchedulePreferences,
   type QdiiQuotaChangeAlert
 } from '../services/wealth/proAlertsAndBriefService'
-import { evaluateAndSettleRecurringSipPlans } from '../services/wealth/recurringSipSettlementService'
+import {
+  evaluateAndSettleRecurringSipPlans,
+  summarizeSipSettlementOutcomes
+} from '../services/wealth/recurringSipSettlementService'
 import type { IpcRegisterFn } from './registerIpc'
 
 const PREF_KEY_BOOKMARKS = 'round5:prediction_bookmarks'
 const PREF_KEY_CUSTOM_CIKS = 'round5:custom_13f_ciks'
 const PREF_KEY_CALIBRATION_TOGGLES = 'round5:calibration_toggles'
 const PREF_KEY_UI_CUSTOMIZATION = 'round5:ui_customization'
-const PREF_KEY_SOCIAL_KEYS_ENC = 'round5:social_provider_keys_enc'
+export const LEGACY_PREF_KEY_SOCIAL_KEYS_ENC = 'round5:social_provider_keys_enc'
+
+export const ALLOWED_PUBLIC_EXTERNAL_HOSTS: ReadonlySet<string> = new Set([
+  'www.sec.gov',
+  'sec.gov',
+  'data.sec.gov',
+  'polymarket.com',
+  'www.federalreserve.gov',
+  'www.bls.gov',
+  'www.nasdaq.com',
+  'disclosures-clerk.house.gov',
+  'efdsearch.senate.gov',
+  'fundf10.eastmoney.com',
+  'www.cnn.com'
+])
+
+/**
+ * Validates that an external public URL uses strict `https://`, carries zero credentials or
+ * non-standard ports, and targets an exact allowlisted public institutional/market host.
+ */
+export function validateSafePublicExternalUrl(rawUrl: string): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl.trim())
+  } catch {
+    throw new GuardIpcError('VALIDATION_ERROR', 'Invalid external URL')
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new GuardIpcError('VALIDATION_ERROR', 'Only https:// public URLs are allowed')
+  }
+  if (parsed.username || parsed.password) {
+    throw new GuardIpcError('VALIDATION_ERROR', 'External URL must not contain embedded credentials')
+  }
+  if (parsed.port !== '' && parsed.port !== '443') {
+    throw new GuardIpcError('VALIDATION_ERROR', 'Non-standard ports are blocked for external URLs')
+  }
+  if (!ALLOWED_PUBLIC_EXTERNAL_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new GuardIpcError(
+      'VALIDATION_ERROR',
+      `External host '${parsed.hostname}' is not in the public disclosure allowlist`
+    )
+  }
+  return parsed
+}
+
+/**
+ * One-time startup cleanup removing ONLY the retired `round5:social_provider_keys_enc` preference
+ * key after Social Sentiment removal while leaving every other `local_preferences` entry intact.
+ */
+export function cleanupLegacySocialProviderKeys(
+  engine: SqliteEngine | null,
+  writeGate: RepositoryWriteGate
+): { removed: boolean } {
+  if (!engine || !engine.isOpen()) return { removed: false }
+  try {
+    const tableRow = engine.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'local_preferences'"
+    )
+    if (!tableRow) return { removed: false }
+    const existing = engine.get<{ key: string }>(
+      'SELECT key FROM local_preferences WHERE key = ?',
+      LEGACY_PREF_KEY_SOCIAL_KEYS_ENC
+    )
+    if (!existing) return { removed: false }
+    runAtomicWrite(engine, writeGate, () => {
+      engine.run('DELETE FROM local_preferences WHERE key = ?', LEGACY_PREF_KEY_SOCIAL_KEYS_ENC)
+    })
+    return { removed: true }
+  } catch {
+    return { removed: false }
+  }
+}
+
+function getBeijingDateAndHhmm(now: Date): { isoDate: string; hhmm: string } {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  }).formatToParts(now)
+  const year = parts.find((p) => p.type === 'year')?.value ?? '1970'
+  const month = parts.find((p) => p.type === 'month')?.value ?? '01'
+  const day = parts.find((p) => p.type === 'day')?.value ?? '01'
+  const rawHour = parts.find((p) => p.type === 'hour')?.value ?? '00'
+  const hour = rawHour === '24' ? '00' : rawHour.padStart(2, '0')
+  const minute = (parts.find((p) => p.type === 'minute')?.value ?? '00').padStart(2, '0')
+  return {
+    isoDate: `${year}-${month}-${day}`,
+    hhmm: `${hour}:${minute}`
+  }
+}
 
 const isoDateRe = /^\d{4}-\d{2}-\d{2}$/
 const currencyEnum = z.enum(CURRENCIES)
@@ -113,14 +218,10 @@ const predictionFetchHistorySchema = z
 
 const toggleBookmarkSchema = z.object({ eventId: z.string().trim().min(1).max(160) }).strict()
 
-const saveSocialKeysSchema = z
-  .object({
-    xBearerToken: z.string().max(512).nullable().optional(),
-    redditAccessToken: z.string().max(512).nullable().optional(),
-    clearX: z.boolean().optional(),
-    clearReddit: z.boolean().optional()
-  })
-  .strict()
+const openPublicUrlSchema = z.union([
+  z.string().trim().min(1).max(2048),
+  z.object({ url: z.string().trim().min(1).max(2048) }).strict()
+])
 
 const fetch13fDetailSchema = z
   .object({
@@ -240,7 +341,8 @@ const fetchFearGreedTrendSchema = z
 
 const fetchXndxMatrixSchema = z
   .object({
-    primarySymbol: z.enum(['^XNDX', '^NDX', '^GSPC']).optional(),
+    primarySymbol: z.enum(['^XNDX', '^NDX', '^GSPC', 'QQQ']).optional(),
+    window: z.enum(['5Y', '10Y', '20Y', 'ALL']).optional(),
     includeComparisons: z.boolean().optional()
   })
   .strict()
@@ -495,14 +597,14 @@ const evaluateQuotaAlertsSchema = z
 
 const generateDailyBriefSchema = z
   .object({
-    briefDate: z.string().regex(isoDateRe),
-    locale: z.enum(['zh-CN', 'en']),
-    baseCurrency: currencyEnum,
+    briefDate: z.string().regex(isoDateRe).optional(),
+    locale: z.enum(['zh-CN', 'en']).optional(),
+    baseCurrency: currencyEnum.optional(),
     privacyMode: z.boolean().optional(),
-    confirmedTotalPnlBaseMinor: z.number().int().nullable(),
-    confirmedPortfolioReturnBps: z.number().int().nullable(),
-    confirmedFundsCount: z.number().int().min(0),
-    totalTrackedFundsCount: z.number().int().min(0),
+    confirmedTotalPnlBaseMinor: z.number().int().nullable().optional(),
+    confirmedPortfolioReturnBps: z.number().int().nullable().optional(),
+    confirmedFundsCount: z.number().int().min(0).optional(),
+    totalTrackedFundsCount: z.number().int().min(0).optional(),
     fundContributions: z
       .array(
         z
@@ -515,7 +617,8 @@ const generateDailyBriefSchema = z
           })
           .strict()
       )
-      .max(200),
+      .max(200)
+      .optional(),
     indices: z
       .array(
         z
@@ -529,7 +632,8 @@ const generateDailyBriefSchema = z
           })
           .strict()
       )
-      .max(20),
+      .max(20)
+      .optional(),
     todayRelatedEarnings: z
       .array(
         z
@@ -542,12 +646,14 @@ const generateDailyBriefSchema = z
           })
           .strict()
       )
-      .max(100),
+      .max(100)
+      .optional(),
     quotaAlerts: z.array(z.any()).max(100).optional(),
-    upcomingSipCount: z.number().int().min(0),
-    settledSipCount: z.number().int().min(0)
+    upcomingSipCount: z.number().int().min(0).optional(),
+    settledSipCount: z.number().int().min(0).optional()
   })
   .strict()
+  .optional()
 
 const listDailyBriefsSchema = z.object({ limit: z.number().int().min(1).max(90).optional() }).strict().optional()
 
@@ -577,11 +683,22 @@ const saveWatchlistOrderSchema = z
   })
   .strict()
 
+const dailyBriefSchedulePrefsSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    pushTimeHhMm: z.string().regex(/^\d{2}:\d{2}$/).optional(),
+    drawdownThresholdBps: z.number().int().min(-9500).max(0).optional(),
+    quotaChangeNotify: z.boolean().optional(),
+    privacySafeNotification: z.boolean().optional()
+  })
+  .strict()
+
 const extendedUiCustomizationSchema = uiCustomizationPreferencesSchema
   .extend({
     defaultLandingRoute: z.string().trim().max(64).optional(),
     hideTrendCharts: z.boolean().optional(),
-    pinnedMarketTools: z.array(z.string().trim().min(1).max(64)).max(20).optional()
+    pinnedMarketTools: z.array(z.string().trim().min(1).max(64)).max(20).optional(),
+    dailyBriefPrefs: dailyBriefSchedulePrefsSchema.optional()
   })
   .partial()
 
@@ -635,28 +752,35 @@ export interface RegisterRound5IpcDeps {
   writeGateBridge: RepositoryWriteGate
   guard: SecurityGuard
   safeStorage?: SafeStorageLike | null
+  openExternalUrl?: (url: string) => Promise<void>
+  isNetworkAllowed?: () => boolean
   nowProvider?: () => Date
   predictionMarketService?: PredictionMarketService
-  socialSentimentService?: SocialSentimentService
   disclosureDirectoryService?: DisclosureDirectoryService
   realCalendarService?: RealCalendarService
   marketFeedService?: Round5MarketFeedService
 }
 
-export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
-  const { register, getEngine, getRepositories, writeGateBridge, guard, safeStorage } = deps
+export interface Round5IpcRuntimeHandle {
+  cleanupLegacySocialKeys: () => { removed: boolean }
+  getDailyBriefPrefs: () => DailyBriefSchedulePreferences
+  runBackgroundDrawdownAlerts: (nowIso: string) => Promise<DueReminderCandidate[]>
+  runBackgroundDisclosureCheck: (nowIso: string) => Promise<DueReminderCandidate[]>
+  runBackgroundMorningBrief: (nowIso: string) => Promise<DueReminderCandidate | null>
+  getMarketFeedService: () => Round5MarketFeedService
+}
+
+export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5IpcRuntimeHandle {
+  const { register, getEngine, getRepositories, writeGateBridge, guard } = deps
   const nowProvider = deps.nowProvider ?? (() => new Date())
+  const isNetworkAllowed = deps.isNetworkAllowed ?? (() => true)
 
   const predictionService =
     deps.predictionMarketService ?? new PredictionMarketService({ nowProvider })
-  const socialService = deps.socialSentimentService ?? new SocialSentimentService({ nowProvider })
   const disclosureService =
     deps.disclosureDirectoryService ?? new DisclosureDirectoryService({ nowProvider })
   const calendarService = deps.realCalendarService ?? new RealCalendarService({ nowProvider })
   const feedService = deps.marketFeedService ?? new Round5MarketFeedService({ nowProvider })
-
-  // Volatile in-memory fallback when OS safeStorage is unavailable (NEVER writes plaintext to SQLite!)
-  let memoryOnlySocialCreds: SocialSentimentProviderCredentials = {}
 
   const requireEngine = (): SqliteEngine => {
     const engine = getEngine()
@@ -664,48 +788,6 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
       throw new GuardIpcError('DB_READONLY_CORRUPTED', 'Active database engine is unavailable')
     }
     return engine
-  }
-
-  const readSocialCredentials = (): {
-    creds: SocialSentimentProviderCredentials
-    storageKind: SocialProviderKeyStatus['storageKind']
-  } => {
-    const engine = getEngine()
-    const canEncrypt = Boolean(safeStorage && safeStorage.isEncryptionAvailable())
-    if (canEncrypt && safeStorage && engine) {
-      const enc = readLocalPrefJson<{ xEncB64?: string | null; redditEncB64?: string | null }>(
-        engine,
-        PREF_KEY_SOCIAL_KEYS_ENC,
-        {}
-      )
-      const creds: SocialSentimentProviderCredentials = {}
-      try {
-        if (enc.xEncB64) {
-          creds.xBearerToken = safeStorage.decryptString(Buffer.from(enc.xEncB64, 'base64'))
-        }
-        if (enc.redditEncB64) {
-          creds.redditAccessToken = safeStorage.decryptString(Buffer.from(enc.redditEncB64, 'base64'))
-        }
-      } catch {
-        // Ignore corrupted OS keystore blob and report unconfigured
-      }
-      if (creds.xBearerToken || creds.redditAccessToken) {
-        return { creds, storageKind: 'os_safe_storage' }
-      }
-    }
-    if (memoryOnlySocialCreds.xBearerToken || memoryOnlySocialCreds.redditAccessToken) {
-      return { creds: { ...memoryOnlySocialCreds }, storageKind: 'memory_only' }
-    }
-    return { creds: {}, storageKind: 'none' }
-  }
-
-  const getSocialKeyStatus = (): SocialProviderKeyStatus => {
-    const { creds, storageKind } = readSocialCredentials()
-    return {
-      xConfigured: Boolean(creds.xBearerToken && creds.xBearerToken.trim().length > 0),
-      redditConfigured: Boolean(creds.redditAccessToken && creds.redditAccessToken.trim().length > 0),
-      storageKind
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -755,56 +837,15 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
   })
 
   // -------------------------------------------------------------------------
-  // 2. Social Sentiment & OS safeStorage Provider Key Management
+  // 2. Safe Allowlisted External Public URL Opener (Round 6)
   // -------------------------------------------------------------------------
 
-  register(ROUND5_IPC_CHANNELS.SOCIAL_FETCH_SNAPSHOT, { allowStaleContext: true }, async () => {
-    const { creds } = readSocialCredentials()
-    return socialService.fetchLeaderboard(creds)
-  })
-
-  register(ROUND5_IPC_CHANNELS.SOCIAL_SAVE_PROVIDER_KEYS, { mutatesDb: true }, (payload) => {
-    const parsed = saveSocialKeysSchema.parse(payload ?? {})
-    const existing = readSocialCredentials().creds
-    const nextX = parsed.clearX
-      ? null
-      : parsed.xBearerToken !== undefined
-        ? parsed.xBearerToken?.trim() || null
-        : existing.xBearerToken ?? null
-    const nextReddit = parsed.clearReddit
-      ? null
-      : parsed.redditAccessToken !== undefined
-        ? parsed.redditAccessToken?.trim() || null
-        : existing.redditAccessToken ?? null
-
-    const canEncrypt = Boolean(safeStorage && safeStorage.isEncryptionAvailable())
-    if (canEncrypt && safeStorage) {
-      const engine = requireEngine()
-      const encryptedBlob = {
-        xEncB64: nextX ? safeStorage.encryptString(nextX).toString('base64') : null,
-        redditEncB64: nextReddit ? safeStorage.encryptString(nextReddit).toString('base64') : null
-      }
-      writeLocalPrefJson(
-        engine,
-        writeGateBridge,
-        PREF_KEY_SOCIAL_KEYS_ENC,
-        encryptedBlob,
-        nowProvider().toISOString()
-      )
-      memoryOnlySocialCreds = {}
-    } else {
-      // Strictly volatile memory when OS safeStorage is unavailable — NEVER persist plaintext!
-      memoryOnlySocialCreds = {
-        xBearerToken: nextX,
-        redditAccessToken: nextReddit
-      }
-    }
-
-    return getSocialKeyStatus()
-  })
-
-  register(ROUND5_IPC_CHANNELS.SOCIAL_GET_KEY_STATUS, { allowStaleContext: true }, () => {
-    return getSocialKeyStatus()
+  register(ROUND5_IPC_CHANNELS.OPEN_PUBLIC_URL, { allowStaleContext: true }, async (payload) => {
+    const parsed = openPublicUrlSchema.parse(payload)
+    const rawUrl = typeof parsed === 'string' ? parsed : parsed.url
+    const safeUrl = validateSafePublicExternalUrl(rawUrl)
+    await deps.openExternalUrl?.(safeUrl.toString())
+    return { opened: true, url: safeUrl.toString() }
   })
 
   // -------------------------------------------------------------------------
@@ -958,7 +999,31 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
       })
     ])
 
-    return { macro, earnings }
+    const combinedEvents = sortCalendarEventsByPriority([...macro.events, ...earnings.events])
+    const combinedQuality = combineDataQuality([
+      macro.credibility.dataQuality,
+      earnings.credibility.dataQuality
+    ])
+    const fetchedAt = nowProvider().toISOString()
+    const credibility =
+      combinedQuality === 'UNAVAILABLE'
+        ? createUnavailableCredibility({
+            source: 'gildstep_real_calendar',
+            fetchedAt,
+            reasonCode: 'CALENDAR_UPSTREAMS_UNAVAILABLE',
+            reasonZh: '宏观与财报公开数据源暂不可用',
+            reasonEn: 'Public macro and earnings calendar feeds are currently unavailable'
+          })
+        : createCredibilityMetadata({
+            source: 'gildstep_real_calendar',
+            fetchedAt,
+            observedAt: fetchedAt,
+            effectiveDate: todayIso,
+            dataQuality: combinedQuality,
+            methodology: 'fed-bls-nasdaq-priority-calendar'
+          })
+
+    return { macro, earnings, events: combinedEvents, credibility }
   })
 
   // -------------------------------------------------------------------------
@@ -1172,30 +1237,127 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
   register(ROUND5_IPC_CHANNELS.SIP_SETTLE_DUE_PLANS, { mutatesDb: true }, async (payload) => {
     const parsed = settleDueSipSchema.parse(payload)
     const engine = requireEngine()
+    const repos = getRepositories()
     const repo = new RecurringInvestmentRepository(engine, {
       writeGate: writeGateBridge,
       nowProvider
     })
     const plans = repo.listPlans({ activeOnly: true })
     const navMap = new Map(parsed.officialNavs.map((n) => [`${n.assetId}::${n.navDate}`, n]))
-    return evaluateAndSettleRecurringSipPlans(plans, {
+
+    const findExistingLedgerEventByIdempotencyKey = (idempotencyKey: string): string | null => {
+      try {
+        const row = engine.get<{ id: string }>(
+          'SELECT id FROM ledger_events WHERE external_tx_id = ? LIMIT 1',
+          idempotencyKey
+        )
+        return row?.id ?? null
+      } catch {
+        return null
+      }
+    }
+
+    const postLedgerBuy = repos?.portfolio
+      ? async (proposal: {
+          idempotencyKey: string
+          assetId: string
+          accountId: string
+          tradeDate: string
+          grossAmountMinor: number
+          feeMinor: number
+          currency: (typeof CURRENCIES)[number]
+          officialNavScaled: number
+          quantityScaled: number
+          note: string
+        }): Promise<string> => {
+          const created = repos.portfolio.recordTrade(
+            {
+              eventType: 'BUY',
+              eventDate: proposal.tradeDate,
+              accountId: proposal.accountId,
+              assetId: proposal.assetId,
+              cashAccountId: proposal.accountId,
+              linkCashAccount: true,
+              quantityScaled: proposal.quantityScaled,
+              unitPriceScaled: proposal.officialNavScaled,
+              grossAmountMinor: proposal.grossAmountMinor,
+              feeMinor: proposal.feeMinor,
+              currency: proposal.currency,
+              note: proposal.note
+            },
+            {
+              source: 'manual',
+              externalTxId: proposal.idempotencyKey
+            }
+          )
+          return created.event.id
+        }
+      : undefined
+
+    const outcomes = await evaluateAndSettleRecurringSipPlans(plans, {
       asOfDate: parsed.asOfDate,
       holidays: parsed.holidays ? new Set(parsed.holidays) : undefined,
       officialNavLookup: (assetId, navDate) => navMap.get(`${assetId}::${navDate}`) ?? null,
+      findExistingLedgerEventByIdempotencyKey,
+      postLedgerBuy,
       repo,
-      dryRun: parsed.dryRun ?? true,
+      dryRun: parsed.dryRun ?? false,
       nowIso: nowProvider().toISOString()
     })
+
+    return summarizeSipSettlementOutcomes(outcomes)
   })
 
   // -------------------------------------------------------------------------
-  // 9. Portfolio Risk Backtest
+  // 9. Portfolio Risk Backtest (Real Point-in-Time TWR + Stored Benchmarks)
   // -------------------------------------------------------------------------
 
-  register(ROUND5_IPC_CHANNELS.RISK_RUN_BACKTEST, { allowStaleContext: true }, (payload) => {
+  register(ROUND5_IPC_CHANNELS.RISK_RUN_BACKTEST, { allowStaleContext: true }, async (payload) => {
     const parsed = runRiskBacktestSchema.parse(payload)
+    const repos = getRepositories()
+
+    let actualPortfolioSeries = parsed.actualPortfolioSeries
+    if (
+      parsed.mode === 'actual_historical_portfolio' &&
+      (!actualPortfolioSeries || actualPortfolioSeries.length === 0) &&
+      repos?.portfolio
+    ) {
+      try {
+        const twr = repos.portfolio.getTwrSeries({ scope: 'investment' })
+        actualPortfolioSeries = buildActualTwrSeriesFromSnapshots(twr.points)
+      } catch {
+        actualPortfolioSeries = []
+      }
+    }
+
+    let benchmarkSeries = parsed.benchmarkSeries
+    if (
+      parsed.benchmarkSymbol &&
+      (!benchmarkSeries || benchmarkSeries.length === 0) &&
+      repos?.portfolio
+    ) {
+      try {
+        const wantSym = parsed.benchmarkSymbol.trim().toUpperCase()
+        const pointsMap = repos.portfolio.getBenchmarkPointsMapForRegime({
+          toDate: parsed.endDate ?? undefined
+        })
+        for (const [sym, pts] of pointsMap.entries()) {
+          if (sym.trim().toUpperCase() === wantSym && pts.length > 0) {
+            benchmarkSeries = pts
+              .filter((p) => Number.isFinite(p.valueScaled) && p.valueScaled > 0)
+              .map((p) => ({ date: p.date, value: p.valueScaled / 1_000_000 }))
+            break
+          }
+        }
+      } catch {
+        // Degrade honestly without fabricating benchmark series
+      }
+    }
+
     return runPortfolioRiskBacktest({
       ...parsed,
+      actualPortfolioSeries,
+      benchmarkSeries,
       nowIso: nowProvider().toISOString()
     })
   })
@@ -1251,18 +1413,98 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
     )
   })
 
-  register(ROUND5_IPC_CHANNELS.BRIEF_GENERATE_DAILY, { mutatesDb: true }, (payload) => {
+  const buildDailyBriefInput = async (
+    parsed: z.infer<typeof generateDailyBriefSchema>,
+    nowIso: string
+  ) => {
+    const engine = requireEngine()
+    const repos = getRepositories()
+    const settings = repos?.portfolio.getSettings()
+    const { isoDate: todayBeijing } = getBeijingDateAndHhmm(new Date(nowIso))
+    const briefDate = parsed?.briefDate ?? todayBeijing
+    const locale: 'zh-CN' | 'en' =
+      parsed?.locale ?? (getAppLocale() === 'en' ? 'en' : 'zh-CN')
+    const baseCurrency = parsed?.baseCurrency ?? settings?.baseCurrency ?? 'CNY'
+    const effectivePrivacy = Boolean(parsed?.privacyMode) || guard.isPrivacyBlurred()
+
+    let totalTrackedFundsCount = parsed?.totalTrackedFundsCount
+    let confirmedFundsCount = parsed?.confirmedFundsCount
+    const fundContributions = parsed?.fundContributions ?? []
+    if (totalTrackedFundsCount === undefined) {
+      const positions = repos?.portfolio.listPositions({ scope: 'investment' }) ?? []
+      const activePositions = positions.filter((p) => p.quantityScaled > 0)
+      totalTrackedFundsCount = activePositions.length
+    }
+    if (confirmedFundsCount === undefined) {
+      confirmedFundsCount = fundContributions.length
+    }
+
+    let upcomingSipCount = parsed?.upcomingSipCount
+    let settledSipCount = parsed?.settledSipCount
+    if (upcomingSipCount === undefined || settledSipCount === undefined) {
+      const sipRepo = new RecurringInvestmentRepository(engine, { nowProvider })
+      const plans = sipRepo.listPlans({ activeOnly: true })
+      if (upcomingSipCount === undefined) {
+        upcomingSipCount = plans.filter((p) => p.nextRunDate >= briefDate).length
+      }
+      if (settledSipCount === undefined) {
+        settledSipCount = plans.filter((p) => p.lastSettledNavDate === briefDate).length
+      }
+    }
+
+    let indices = parsed?.indices
+    if (indices === undefined) {
+      if (isNetworkAllowed()) {
+        try {
+          const bundle = await feedService.fetchCategorizedIndices()
+          const targetSyms = new Set(['^NDX', '^GSPC', '^DJI'])
+          indices = bundle.categories.us_broad
+            .filter((row) => targetSyms.has(row.symbol))
+            .map((row) => ({
+              symbol: row.symbol,
+              nameZh: row.nameZh,
+              nameEn: row.nameEn,
+              changeBps: row.changeBps,
+              drawdownFrom52wPeakBps: row.drawdownFrom52wPeakBps,
+              dataQuality: row.credibility.dataQuality
+            }))
+        } catch {
+          indices = []
+        }
+      } else {
+        indices = []
+      }
+    }
+
+    return {
+      briefDate,
+      locale,
+      baseCurrency,
+      privacyMode: effectivePrivacy,
+      confirmedTotalPnlBaseMinor: parsed?.confirmedTotalPnlBaseMinor ?? null,
+      confirmedPortfolioReturnBps: parsed?.confirmedPortfolioReturnBps ?? null,
+      confirmedFundsCount,
+      totalTrackedFundsCount,
+      fundContributions,
+      indices,
+      todayRelatedEarnings: parsed?.todayRelatedEarnings ?? [],
+      quotaAlerts: (parsed?.quotaAlerts ?? []) as QdiiQuotaChangeAlert[],
+      upcomingSipCount,
+      settledSipCount
+    }
+  }
+
+  register(ROUND5_IPC_CHANNELS.BRIEF_GENERATE_DAILY, { mutatesDb: true }, async (payload) => {
     const parsed = generateDailyBriefSchema.parse(payload)
+    const nowIso = nowProvider().toISOString()
     const riskRepo = new PortfolioRiskRepository(requireEngine(), {
       writeGate: writeGateBridge,
       nowProvider
     })
-    const effectivePrivacy = Boolean(parsed.privacyMode) || guard.isPrivacyBlurred()
+    const briefInput = await buildDailyBriefInput(parsed, nowIso)
     return generateMorningDailyBrief({
-      ...parsed,
-      privacyMode: effectivePrivacy,
-      quotaAlerts: (parsed.quotaAlerts ?? []) as QdiiQuotaChangeAlert[],
-      generatedAt: nowProvider().toISOString(),
+      ...briefInput,
+      generatedAt: nowIso,
       riskRepo
     })
   })
@@ -1286,18 +1528,11 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
       nowProvider
     })
     const listKind = parsed.listKind ?? 'watchlist'
-    parsed.items.forEach((item, idx) => {
-      repo.upsertItem({
-        ...item,
-        listKind,
-        sortOrder: item.sortOrder ?? idx
-      })
-    })
-    return repo.listItems(listKind)
+    return repo.replaceListItems(listKind, parsed.items)
   })
 
   // -------------------------------------------------------------------------
-  // 11. UI Customization Preferences
+  // 11. UI Customization Preferences (including Daily Brief schedule prefs)
   // -------------------------------------------------------------------------
 
   const defaultUiPrefs: ExtendedUiCustomizationPreferences = {
@@ -1309,32 +1544,194 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): void {
     defaultMarketRadarTab: 'overview_heatmap',
     defaultLandingRoute: 'overview',
     hideTrendCharts: false,
-    pinnedMarketTools: []
+    pinnedMarketTools: [],
+    dailyBriefPrefs: { ...DEFAULT_DAILY_BRIEF_SCHEDULE_PREFS }
   }
 
-  register(ROUND5_IPC_CHANNELS.UI_GET_CUSTOMIZATION, { allowStaleContext: true }, () => {
+  const readUiPrefs = (): ExtendedUiCustomizationPreferences => {
     const stored = readLocalPrefJson<Partial<ExtendedUiCustomizationPreferences>>(
       getEngine(),
       PREF_KEY_UI_CUSTOMIZATION,
       {}
     )
-    return { ...defaultUiPrefs, ...stored }
+    return {
+      ...defaultUiPrefs,
+      ...stored,
+      dailyBriefPrefs: {
+        ...DEFAULT_DAILY_BRIEF_SCHEDULE_PREFS,
+        ...(stored.dailyBriefPrefs ?? {})
+      }
+    }
+  }
+
+  register(ROUND5_IPC_CHANNELS.UI_GET_CUSTOMIZATION, { allowStaleContext: true }, () => {
+    return readUiPrefs()
   })
 
   register(ROUND5_IPC_CHANNELS.UI_SAVE_CUSTOMIZATION, { mutatesDb: true }, (payload) => {
     const parsed = extendedUiCustomizationSchema.parse(payload ?? {})
     const engine = requireEngine()
-    const current = readLocalPrefJson<Partial<ExtendedUiCustomizationPreferences>>(
-      engine,
-      PREF_KEY_UI_CUSTOMIZATION,
-      {}
-    )
+    const current = readUiPrefs()
     const merged: ExtendedUiCustomizationPreferences = {
-      ...defaultUiPrefs,
       ...current,
-      ...parsed
+      ...parsed,
+      dailyBriefPrefs: {
+        ...DEFAULT_DAILY_BRIEF_SCHEDULE_PREFS,
+        ...(current.dailyBriefPrefs ?? {}),
+        ...(parsed.dailyBriefPrefs ?? {})
+      }
     }
     writeLocalPrefJson(engine, writeGateBridge, PREF_KEY_UI_CUSTOMIZATION, merged, nowProvider().toISOString())
     return merged
   })
+
+  // -------------------------------------------------------------------------
+  // 12. BackgroundScheduler Runtime Hooks (wired into main/index.ts)
+  // -------------------------------------------------------------------------
+
+  const getDailyBriefPrefs = (): DailyBriefSchedulePreferences => {
+    return readUiPrefs().dailyBriefPrefs ?? { ...DEFAULT_DAILY_BRIEF_SCHEDULE_PREFS }
+  }
+
+  const runBackgroundDrawdownAlerts = async (nowIso: string): Promise<DueReminderCandidate[]> => {
+    const engine = getEngine()
+    if (!engine || !engine.isOpen()) return []
+    const repo = new MarketAlertsRepository(engine, {
+      writeGate: writeGateBridge,
+      nowProvider
+    })
+    const enabledRules = repo.listAlerts({ enabledOnly: true }).filter((r) => r.ruleType === 'drawdown_from_peak_bps')
+    if (enabledRules.length === 0 || !isNetworkAllowed()) return []
+    try {
+      const bundle = await feedService.fetchCategorizedIndices()
+      const allRows = [
+        ...bundle.categories.us_broad,
+        ...bundle.categories.us_sectors,
+        ...bundle.categories.index_futures,
+        ...bundle.categories.global
+      ]
+      const observations = allRows.map((row) => ({
+        symbol: row.symbol,
+        currentPrice: row.price,
+        peak52wOrAllTimePrice: row.fiftyTwoWeekHigh,
+        peakKind: '52w' as const,
+        dataQuality: row.credibility.dataQuality
+      }))
+      const { isoDate, hhmm } = getBeijingDateAndHhmm(new Date(nowIso))
+      const results = evaluateIndexAndWatchlistDrawdownAlerts(enabledRules, observations, {
+        nowIso,
+        localHhMm: hhmm,
+        alertsRepo: repo
+      })
+      return results
+        .filter((r) => r.evaluation?.shouldFire)
+        .map((r) => ({
+          targetKey: `round5:drawdown:${r.ruleId}`,
+          triggerKey: `${isoDate}:${r.symbol}`,
+          category: 'alert' as const
+        }))
+    } catch {
+      return []
+    }
+  }
+
+  const runBackgroundDisclosureCheck = async (nowIso: string): Promise<DueReminderCandidate[]> => {
+    const engine = getEngine()
+    if (!engine || !engine.isOpen() || !isNetworkAllowed()) return []
+    const repo = new FundDisclosureRepository(engine, {
+      writeGate: writeGateBridge,
+      nowProvider
+    })
+    const subs = repo.listSubscriptions('institution_13f').filter((s) => s.notifyOnNewFiling).slice(0, 5)
+    if (subs.length === 0) return []
+    const observed: ObservedFilingNotice[] = []
+    for (const sub of subs) {
+      const cik = (sub.externalIdentifier ?? sub.entityId).trim()
+      if (!cik) continue
+      try {
+        const diff = await disclosureService.fetch13fInstitutionQuarterlyDiff(cik)
+        if (diff.credibility.dataQuality !== 'UNAVAILABLE' && diff.accessionNo) {
+          observed.push({
+            entityKind: 'institution_13f',
+            entityId: sub.entityId,
+            filingKey: diff.accessionNo,
+            referencedSymbols: diff.holdings.slice(0, 25).map((h) => h.symbol),
+            titleZh: `${diff.filerName} 发布 ${diff.reportPeriod} 13F 持仓披露`,
+            titleEn: `${diff.filerName} filed ${diff.reportPeriod} Form 13F`,
+            summaryZh: `新进 ${diff.newCount} · 增持 ${diff.increasedCount} · 减持 ${diff.decreasedCount} · 清仓 ${diff.exitedCount}`,
+            summaryEn: `New ${diff.newCount} · Added ${diff.increasedCount} · Trimmed ${diff.decreasedCount} · Exited ${diff.exitedCount}`,
+            filingDate: diff.disclosedAt.slice(0, 10),
+            disclosedAt: diff.disclosedAt,
+            sourceUrl: diff.secFilingUrl
+          })
+        }
+      } catch {
+        // Never abort remaining subscriptions on single-CIK network failure
+      }
+    }
+    if (observed.length === 0) return []
+    const heldDirectSymbols = (getRepositories()?.portfolio.listAssets({ includeArchived: false }) ?? []).map(
+      (a) => a.symbol
+    )
+    const outcome = disclosureService.checkDisclosureSubscriptionUpdates(repo, observed, {
+      heldDirectSymbols
+    })
+    if (outcome.newInboxItemsWritten <= 0) return []
+    const { isoDate } = getBeijingDateAndHhmm(new Date(nowIso))
+    return [
+      {
+        targetKey: 'round5:disclosure_inbox',
+        triggerKey: `${isoDate}:${outcome.writtenIds[0] ?? 'batch'}`,
+        category: 'alert'
+      }
+    ]
+  }
+
+  const runBackgroundMorningBrief = async (nowIso: string): Promise<DueReminderCandidate | null> => {
+    const engine = getEngine()
+    if (!engine || !engine.isOpen()) return null
+    const prefs = getDailyBriefPrefs()
+    if (!prefs.enabled) return null
+    const { isoDate: todayBeijing, hhmm } = getBeijingDateAndHhmm(new Date(nowIso))
+    if (hhmm < prefs.pushTimeHhMm) return null
+
+    const riskRepo = new PortfolioRiskRepository(engine, {
+      writeGate: writeGateBridge,
+      nowProvider
+    })
+    const recent = riskRepo.listRecentBriefs(undefined, 1)
+    if (recent.some((b) => b.briefDate === todayBeijing)) {
+      return null
+    }
+    try {
+      const briefInput = await buildDailyBriefInput(
+        {
+          briefDate: todayBeijing,
+          privacyMode: prefs.privacySafeNotification || guard.isPrivacyBlurred()
+        },
+        nowIso
+      )
+      generateMorningDailyBrief({
+        ...briefInput,
+        generatedAt: nowIso,
+        riskRepo
+      })
+      return {
+        targetKey: 'round5:daily_brief',
+        triggerKey: todayBeijing,
+        category: 'alert'
+      }
+    } catch {
+      return null
+    }
+  }
+
+  return {
+    cleanupLegacySocialKeys: () => cleanupLegacySocialProviderKeys(getEngine(), writeGateBridge),
+    getDailyBriefPrefs,
+    runBackgroundDrawdownAlerts,
+    runBackgroundDisclosureCheck,
+    runBackgroundMorningBrief,
+    getMarketFeedService: () => feedService
+  }
 }

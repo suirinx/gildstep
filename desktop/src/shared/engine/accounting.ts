@@ -297,23 +297,55 @@ export function computeAssetPositions(
         case 'OPENING_POSITION':
         case 'LEGACY_MATCHED':
         case 'TRANSFER_EXTERNAL': {
+          if (entry.pendingStatus === 'cancelled') break
+          if (ev.eventType === 'BUY' && entry.pendingStatus === 'pending_confirm') {
+            const nativePending =
+              BigInt(entry.grossAmountMinor) + BigInt(entry.feeMinor) + BigInt(entry.taxMinor)
+            const isMissingFxUnresolved =
+              entry.currency !== baseCurrency &&
+              entry.baseAmountMinor === 0 &&
+              entry.txFxRateMicros === FX_SCALE
+            const basePending =
+              entry.baseAmountMinor !== 0
+                ? BigInt(entry.baseAmountMinor)
+                : isMissingFxUnresolved
+                  ? 0n
+                  : BigInt(
+                      convertMinorCurrency(
+                        toSafeNumber(nativePending, 'pendingNative'),
+                        entry.currency,
+                        baseCurrency,
+                        entry.txFxRateMicros
+                      )
+                    )
+            pendingByEventId.set(ev.id, { nativeMinor: nativePending, baseMinor: basePending })
+            state.pendingBuyAmountMinor += nativePending
+            state.pendingBuyBaseMinor += basePending
+            break
+          }
           const deltaQty = BigInt(entry.quantityDeltaScaled)
           if (deltaQty <= 0n) break
           const addCostNative =
             entry.costBasisOverrideMinor !== null
               ? BigInt(entry.costBasisOverrideMinor)
               : BigInt(entry.grossAmountMinor) + BigInt(entry.feeMinor) + BigInt(entry.taxMinor)
+          const isMissingFxUnresolved =
+            entry.currency !== baseCurrency &&
+            entry.baseAmountMinor === 0 &&
+            entry.txFxRateMicros === FX_SCALE
           const addCostBase =
             entry.baseAmountMinor !== 0
               ? BigInt(entry.baseAmountMinor)
-              : BigInt(
-                  convertMinorCurrency(
-                    toSafeNumber(addCostNative, 'addCostNative'),
-                    entry.currency,
-                    baseCurrency,
-                    entry.txFxRateMicros
+              : isMissingFxUnresolved
+                ? 0n
+                : BigInt(
+                    convertMinorCurrency(
+                      toSafeNumber(addCostNative, 'addCostNative'),
+                      entry.currency,
+                      baseCurrency,
+                      entry.txFxRateMicros
+                    )
                   )
-                )
 
           state.qtyScaled += deltaQty
           state.costBasisMinor += addCostNative
@@ -365,17 +397,23 @@ export function computeAssetPositions(
           if (entry.pendingStatus === 'pending_confirm') {
             const nativePending =
               BigInt(entry.grossAmountMinor) + BigInt(entry.feeMinor) + BigInt(entry.taxMinor)
+            const isMissingFxUnresolved =
+              entry.currency !== baseCurrency &&
+              entry.baseAmountMinor === 0 &&
+              entry.txFxRateMicros === FX_SCALE
             const basePending =
               entry.baseAmountMinor !== 0
                 ? BigInt(entry.baseAmountMinor)
-                : BigInt(
-                    convertMinorCurrency(
-                      toSafeNumber(nativePending, 'pendingNative'),
-                      entry.currency,
-                      baseCurrency,
-                      entry.txFxRateMicros
+                : isMissingFxUnresolved
+                  ? 0n
+                  : BigInt(
+                      convertMinorCurrency(
+                        toSafeNumber(nativePending, 'pendingNative'),
+                        entry.currency,
+                        baseCurrency,
+                        entry.txFxRateMicros
+                      )
                     )
-                  )
             pendingByEventId.set(ev.id, { nativeMinor: nativePending, baseMinor: basePending })
             state.pendingBuyAmountMinor += nativePending
             state.pendingBuyBaseMinor += basePending
@@ -567,6 +605,9 @@ export function computeAssetPositions(
         }
 
         case 'SELL': {
+          if (entry.pendingStatus === 'pending_confirm' || entry.pendingStatus === 'cancelled') {
+            break
+          }
           const currentQtyNum = toSafeNumber(state.qtyScaled, 'currentQtyScaled')
           const nextQtyNum = options?.allowShortMargin
             ? currentQtyNum + entry.quantityDeltaScaled

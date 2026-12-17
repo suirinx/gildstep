@@ -476,12 +476,17 @@ describe('Round 5 Batch 1 — Desktop UI P0 Truthfulness (P0-01/03/04/05/06)', (
     expect(classifyOcrSymbolInstrument('000055')).toMatchObject({
       market: 'CN_OTC_FUND',
       assetClass: 'mutual_fund',
+      currency: 'USD'
+    })
+    expect(classifyOcrSymbolInstrument('270042')).toMatchObject({
+      market: 'CN_OTC_FUND',
+      assetClass: 'mutual_fund',
       currency: 'CNY'
     })
     expect(classifyOcrSymbolInstrument('006478')).toMatchObject({
       market: 'CN_OTC_FUND',
       assetClass: 'mutual_fund',
-      currency: 'USD'
+      currency: 'CNY'
     })
     expect(classifyOcrSymbolInstrument('161125')).toMatchObject({
       market: 'CN_OTC_FUND',

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Grid2x2, RefreshCw } from 'lucide-react'
+import { Grid2x2, List, RefreshCw } from 'lucide-react'
 import { computeGroupedSquarifiedTreemap } from '@shared/engine/squarifiedTreemap'
 import { US_HEATMAP_CATALOG, EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
 import type {
@@ -15,6 +15,7 @@ import { formatMoney } from '../../i18n'
 
 export interface SquarifiedHeatmapPanelProps {
   initialMode?: 'hot_us' | 'my_holdings'
+  initialViewMode?: 'treemap' | 'list'
   initialData?: HeatmapWithMarketCapResult | null
   positionsOverride?: readonly ComputedPosition[]
   fundDisclosuresOverride?: readonly FundDisclosureRecord[]
@@ -27,37 +28,55 @@ export interface SquarifiedHeatmapPanelProps {
   }) => void
 }
 
-function tileToneBg(changeBps: number | null): { bg: string; ink: string } {
+function tileToneStyle(changeBps: number | null): { bg: string; fg: string; subFg: string } {
   if (changeBps === null || !Number.isFinite(changeBps)) {
-    return { bg: 'var(--bg-subtle)', ink: 'var(--ink-secondary)' }
+    return {
+      bg: 'var(--bg-subtle)',
+      fg: 'var(--ink-primary)',
+      subFg: 'var(--ink-secondary)'
+    }
   }
   const mag = Math.abs(changeBps)
-  const mix = mag >= 300 ? 48 : mag >= 120 ? 34 : 22
+  const intensity = mag >= 300 ? 78 : mag >= 120 ? 66 : 54
   if (changeBps > 0) {
     return {
-      bg: `color-mix(in srgb, var(--heatmap-up-bg) ${mix}%, var(--bg-surface))`,
-      ink: 'var(--pnl-up)'
+      bg: `color-mix(in srgb, var(--pnl-up) ${intensity}%, #101517)`,
+      fg: '#F8FAFC',
+      subFg: 'rgba(248, 250, 252, 0.88)'
     }
   }
   if (changeBps < 0) {
     return {
-      bg: `color-mix(in srgb, var(--heatmap-down-bg) ${mix}%, var(--bg-surface))`,
-      ink: 'var(--pnl-down)'
+      bg: `color-mix(in srgb, var(--pnl-down) ${intensity}%, #101517)`,
+      fg: '#F8FAFC',
+      subFg: 'rgba(248, 250, 252, 0.88)'
     }
   }
-  return { bg: 'var(--bg-surface)', ink: 'var(--ink-secondary)' }
+  return {
+    bg: 'var(--bg-surface)',
+    fg: 'var(--ink-primary)',
+    subFg: 'var(--ink-secondary)'
+  }
 }
 
 function formatUsdCapCompact(usd: number | null): string {
-  if (usd === null || !Number.isFinite(usd) || usd <= 0) return '--'
+  if (usd === null || !Number.isFinite(usd) || usd <= 0) return '—'
   if (usd >= 1e12) return `$${(usd / 1e12).toFixed(2)}T`
   if (usd >= 1e9) return `$${(usd / 1e9).toFixed(1)}B`
   if (usd >= 1e6) return `$${(usd / 1e6).toFixed(0)}M`
   return `$${usd.toFixed(0)}`
 }
 
+function formatChangeCompact(changeBps: number | null, compact: boolean): string {
+  if (changeBps === null || !Number.isFinite(changeBps)) return '—'
+  const pct = changeBps / 100
+  const decimals = compact ? 1 : 2
+  return `${pct > 0 ? '+' : ''}${pct.toFixed(decimals)}%`
+}
+
 export function SquarifiedHeatmapPanel({
   initialMode = 'hot_us',
+  initialViewMode = 'treemap',
   initialData = null,
   positionsOverride,
   fundDisclosuresOverride,
@@ -76,6 +95,7 @@ export function SquarifiedHeatmapPanel({
   const baseCurrency = settings?.baseCurrency ?? 'CNY'
 
   const [mode, setMode] = useState<'hot_us' | 'my_holdings'>(initialMode)
+  const [viewMode, setViewMode] = useState<'treemap' | 'list'>(initialViewMode)
   const [data, setData] = useState<HeatmapWithMarketCapResult | null>(initialData)
   const [loading, setLoading] = useState(false)
 
@@ -96,30 +116,33 @@ export function SquarifiedHeatmapPanel({
   }, [])
 
   useEffect(() => {
-    if (!data && mode === 'hot_us') {
+    if (!data) {
       void loadHeatmap()
     }
-  }, [data, loadHeatmap, mode])
+  }, [data, loadHeatmap])
 
-  // Hot US treemap (uses fetched live market cap / ETF AUM or graceful equal-weight fallback)
+  const hotItems: HeatmapInstrumentEnrichment[] = useMemo(() => {
+    if (data?.items && data.items.length > 0) return data.items
+    return US_HEATMAP_CATALOG.slice(0, 20).map((item) => ({
+      symbol: item.symbol,
+      name: item.name,
+      groupId: item.category,
+      groupLabel: item.category,
+      instrumentKind: 'equity',
+      marketCapUsd: null,
+      etfAumUsd: null,
+      aumAsOfDate: null,
+      changeBps: null,
+      price: null,
+      quoteSource: 'unavailable',
+      dataQuality: 'UNAVAILABLE'
+    }))
+  }, [data])
+
   const hotTreemap = useMemo(() => {
     if (data?.layout) return data.layout
-    const fallbackItems: HeatmapInstrumentEnrichment[] = US_HEATMAP_CATALOG.slice(0, 20).map(
-      (item) => ({
-        symbol: item.symbol,
-        name: item.name,
-        groupId: item.category,
-        groupLabel: item.category,
-        instrumentKind: 'equity',
-        marketCapUsd: null,
-        etfAumUsd: null,
-        aumAsOfDate: null,
-        changeBps: null,
-        dataQuality: 'UNAVAILABLE'
-      })
-    )
     return computeGroupedSquarifiedTreemap<HeatmapInstrumentEnrichment>(
-      fallbackItems.map((it) => ({
+      hotItems.map((it) => ({
         id: it.symbol,
         label: it.name,
         groupId: it.groupId,
@@ -130,9 +153,15 @@ export function SquarifiedHeatmapPanel({
       })),
       { x: 0, y: 0, width: 920, height: 420 }
     )
-  }, [data])
+  }, [data, hotItems])
+
+  const isEqualWeight =
+    data?.isEqualWeightFallback === true ||
+    hotTreemap.layoutMode === 'equal_weight_fallback' ||
+    hotTreemap.usedFallbackWeights
 
   // Pro P10: My Holdings Heatmap (Direct US holdings + Look-Through from held QDII funds!)
+  // NEVER substitutes cumulative `pos.returnRatio` for missing daily % change!
   const myHoldingsEntries = useMemo(() => {
     const catalogByCode = new Map(
       EXPANDED_QDII_FUND_CATALOG.map((c) => [c.fundCode.toUpperCase(), c])
@@ -174,7 +203,7 @@ export function SquarifiedHeatmapPanel({
             valueBaseMinor: pos.marketValueBaseMinor,
             sources: new Set(),
             isDirect: true,
-            changeBps: liveChangeBySym.get(sym) ?? (pos.returnRatio != null ? Math.round(pos.returnRatio * 10000) : null)
+            changeBps: liveChangeBySym.get(sym) ?? null
           })
         }
         continue
@@ -240,14 +269,23 @@ export function SquarifiedHeatmapPanel({
     <section
       data-testid="squarified-heatmap-panel"
       data-mode={mode}
+      data-view-mode={viewMode}
       className="fv-panel flex flex-col gap-3 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Grid2x2 size={16} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
           <h2 className="m-0 text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
             {t('r5b45.heatmap.title')}
           </h2>
+          {data ? (
+            <Badge tone="neutral">
+              {t('r6.heatmap.coverageCounts', {
+                quoted: String(data.quotedCount),
+                weighted: String(data.weightedCount)
+              })}
+            </Badge>
+          ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -271,6 +309,30 @@ export function SquarifiedHeatmapPanel({
               {t('r5b45.heatmap.tabMyHoldings')}
             </button>
           </div>
+
+          <div className="fv-segmented">
+            <button
+              type="button"
+              data-testid="heatmap-view-treemap"
+              data-active={viewMode === 'treemap' ? 'true' : 'false'}
+              onClick={() => setViewMode('treemap')}
+              className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
+            >
+              <Grid2x2 size={11.5} />
+              <span>{t('r6.heatmap.viewTreemap')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="heatmap-view-list"
+              data-active={viewMode === 'list' ? 'true' : 'false'}
+              onClick={() => setViewMode('list')}
+              className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
+            >
+              <List size={11.5} />
+              <span>{t('r6.heatmap.viewList')}</span>
+            </button>
+          </div>
+
           <button
             type="button"
             data-testid="heatmap-refresh-btn"
@@ -286,7 +348,7 @@ export function SquarifiedHeatmapPanel({
 
       {mode === 'hot_us' ? (
         <>
-          {hotTreemap.layoutMode === 'equal_weight_fallback' || hotTreemap.usedFallbackWeights ? (
+          {isEqualWeight ? (
             <div
               data-testid="heatmap-equal-weight-notice"
               className="rounded-[6px] border px-3 py-1.5 text-[11.5px]"
@@ -300,75 +362,149 @@ export function SquarifiedHeatmapPanel({
             </div>
           ) : null}
 
-          <div
-            data-testid="heatmap-hot-us-canvas"
-            data-weight-mode={hotTreemap.layoutMode}
-            className="relative w-full overflow-hidden rounded-[8px] border"
-            style={{
-              height: '420px',
-              backgroundColor: 'var(--bg-subtle)',
-              borderColor: 'var(--border-hairline)'
-            }}
-          >
-            {hotTreemap.nodes.map((tile) => {
-              const payload = tile.meta
-              if (!payload) return null
-              const tone = tileToneBg(payload.changeBps)
-              const leftPct = (tile.x / Math.max(1, hotTreemap.bounds.width)) * 100
-              const topPct = (tile.y / Math.max(1, hotTreemap.bounds.height)) * 100
-              const widthPct = (tile.width / Math.max(1, hotTreemap.bounds.width)) * 100
-              const heightPct = (tile.height / Math.max(1, hotTreemap.bounds.height)) * 100
-              const capText = formatUsdCapCompact(payload.marketCapUsd ?? payload.etfAumUsd)
-              const chgText =
-                payload.changeBps !== null
-                  ? `${payload.changeBps > 0 ? '+' : ''}${(payload.changeBps / 100).toFixed(2)}%`
-                  : '--'
+          {viewMode === 'list' ? (
+            <div
+              data-testid="heatmap-hot-us-list"
+              className="overflow-x-auto rounded-[8px] border"
+              style={{ borderColor: 'var(--border-hairline)' }}
+            >
+              <table className="w-full border-collapse text-[12px]">
+                <thead>
+                  <tr className="border-b text-left" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
+                    <th className="px-3 py-2 font-medium">{t('r6.heatmap.colSymbol')}</th>
+                    <th className="px-3 py-2 font-medium">{t('r6.heatmap.colName')}</th>
+                    <th className="px-3 py-2 text-right font-medium">{t('r6.heatmap.colPrice')}</th>
+                    <th className="px-3 py-2 text-right font-medium">{t('r6.heatmap.colDailyChange')}</th>
+                    <th className="px-3 py-2 text-right font-medium">{t('r6.heatmap.colCap')}</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                  {[...hotItems]
+                    .sort((a, b) => (b.changeBps ?? -999_999) - (a.changeBps ?? -999_999))
+                    .map((item) => (
+                      <tr
+                        key={item.symbol}
+                        data-testid={`heatmap-list-row-${item.symbol}`}
+                        onClick={() =>
+                          onSelectSymbol?.({
+                            symbol: item.symbol,
+                            name: item.name,
+                            market: 'US',
+                            currency: 'USD'
+                          })
+                        }
+                        className="cursor-pointer transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        <td className="px-3 py-2 font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                          {item.symbol}
+                        </td>
+                        <td className="px-3 py-2" style={{ color: 'var(--ink-primary)' }}>
+                          {item.name}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums" style={{ color: 'var(--ink-secondary)' }}>
+                          {item.price !== null ? `$${item.price.toFixed(2)}` : '—'}
+                        </td>
+                        <td
+                          className="px-3 py-2 text-right font-mono font-semibold tabular-nums"
+                          style={{
+                            color:
+                              item.changeBps === null
+                                ? 'var(--ink-muted)'
+                                : item.changeBps > 0
+                                  ? 'var(--pnl-up)'
+                                  : item.changeBps < 0
+                                    ? 'var(--pnl-down)'
+                                    : 'var(--ink-secondary)'
+                          }}
+                        >
+                          {formatChangeCompact(item.changeBps, false)}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono tabular-nums" style={{ color: 'var(--ink-muted)' }}>
+                          {formatUsdCapCompact(item.marketCapUsd ?? item.etfAumUsd)}
+                        </td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <div
+              data-testid="heatmap-hot-us-canvas"
+              data-weight-mode={hotTreemap.layoutMode}
+              className="relative w-full overflow-hidden rounded-[8px] border"
+              style={{
+                height: '420px',
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              {hotTreemap.nodes.map((tile) => {
+                const payload = tile.meta
+                if (!payload) return null
+                const tone = tileToneStyle(payload.changeBps)
+                const leftPct = (tile.x / Math.max(1, hotTreemap.bounds.width)) * 100
+                const topPct = (tile.y / Math.max(1, hotTreemap.bounds.height)) * 100
+                const widthPct = (tile.width / Math.max(1, hotTreemap.bounds.width)) * 100
+                const heightPct = (tile.height / Math.max(1, hotTreemap.bounds.height)) * 100
+                const isCompact = widthPct < 12 || heightPct < 16
+                const isLarge = widthPct >= 18 && heightPct >= 22
+                const capText = formatUsdCapCompact(payload.marketCapUsd ?? payload.etfAumUsd)
+                const chgText = formatChangeCompact(payload.changeBps, isCompact)
 
-              return (
-                <button
-                  key={tile.id}
-                  type="button"
-                  data-testid={`heatmap-tile-${payload.symbol}`}
-                  onClick={() =>
-                    onSelectSymbol?.({
-                      symbol: payload.symbol,
-                      name: payload.name,
-                      market: 'US',
-                      currency: 'USD'
-                    })
-                  }
-                  title={`${payload.symbol} · ${payload.name} · ${chgText} · ${capText}`}
-                  className="absolute flex flex-col items-start justify-between overflow-hidden border p-1.5 text-left transition-opacity hover:opacity-90"
-                  style={{
-                    left: `${leftPct.toFixed(3)}%`,
-                    top: `${topPct.toFixed(3)}%`,
-                    width: `${widthPct.toFixed(3)}%`,
-                    height: `${heightPct.toFixed(3)}%`,
-                    backgroundColor: tone.bg,
-                    borderColor: 'var(--bg-canvas)'
-                  }}
-                >
-                  <div className="flex items-center gap-1">
-                    <span
-                      className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] font-mono text-[9px] font-bold"
+                return (
+                  <button
+                    key={tile.id}
+                    type="button"
+                    data-testid={`heatmap-tile-${payload.symbol}`}
+                    onClick={() =>
+                      onSelectSymbol?.({
+                        symbol: payload.symbol,
+                        name: payload.name,
+                        market: 'US',
+                        currency: 'USD'
+                      })
+                    }
+                    title={`${payload.symbol} · ${payload.name} · ${formatChangeCompact(payload.changeBps, false)} · ${capText}`}
+                    className="absolute flex flex-col items-start justify-between overflow-hidden border p-1.5 text-left transition-opacity hover:opacity-95"
+                    style={{
+                      left: `${leftPct.toFixed(3)}%`,
+                      top: `${topPct.toFixed(3)}%`,
+                      width: `${widthPct.toFixed(3)}%`,
+                      height: `${heightPct.toFixed(3)}%`,
+                      backgroundColor: tone.bg,
+                      borderColor: 'var(--bg-canvas)'
+                    }}
+                  >
+                    <div className="min-w-0 max-w-full">
+                      <div
+                        className="truncate font-mono font-bold leading-tight"
+                        style={{
+                          color: tone.fg,
+                          fontSize: isLarge ? '13px' : isCompact ? '10.5px' : '11.5px'
+                        }}
+                      >
+                        {payload.symbol}
+                      </div>
+                      {isLarge ? (
+                        <div className="truncate text-[10px]" style={{ color: tone.subFg }}>
+                          {payload.name}
+                        </div>
+                      ) : null}
+                    </div>
+                    <div
+                      className="whitespace-nowrap font-mono font-semibold tabular-nums leading-tight"
                       style={{
-                        backgroundColor: 'var(--bg-surface)',
-                        color: 'var(--accent)'
+                        color: tone.fg,
+                        fontSize: isLarge ? '12.5px' : isCompact ? '10px' : '11px'
                       }}
                     >
-                      {payload.symbol.slice(0, 2)}
-                    </span>
-                    <span className="truncate font-mono text-[11px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      {payload.symbol}
-                    </span>
-                  </div>
-                  <div className="font-mono text-[11px] font-semibold tabular-nums" style={{ color: tone.ink }}>
-                    {chgText}
-                  </div>
-                </button>
-              )
-            })}
-          </div>
+                      {chgText}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          )}
         </>
       ) : myHoldingsEntries.length === 0 || !myHoldingsTreemap ? (
         <div
@@ -377,6 +513,45 @@ export function SquarifiedHeatmapPanel({
           style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
         >
           {t('r5b45.heatmap.myHoldingsEmpty')}
+        </div>
+      ) : viewMode === 'list' ? (
+        <div
+          data-testid="heatmap-my-holdings-list"
+          className="overflow-x-auto rounded-[8px] border"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          <table className="w-full border-collapse text-[12px]">
+            <thead>
+              <tr className="border-b text-left" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
+                <th className="px-3 py-2 font-medium">{t('r6.heatmap.colSymbol')}</th>
+                <th className="px-3 py-2 font-medium">{t('r6.heatmap.colSource')}</th>
+                <th className="px-3 py-2 text-right font-medium">{t('r6.heatmap.colDailyChange')}</th>
+                <th className="px-3 py-2 text-right font-medium">{t('r6.heatmap.colExposure')}</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+              {myHoldingsEntries.map((item) => (
+                <tr key={item.symbol} data-testid={`heatmap-holding-row-${item.symbol}`}>
+                  <td className="px-3 py-2 font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                    {item.symbol}
+                  </td>
+                  <td className="px-3 py-2 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                    {item.isDirect
+                      ? t('r5b45.heatmap.directHolding')
+                      : t('r5b45.heatmap.lookthroughSource', {
+                          source: Array.from(item.sources).join(', ')
+                        })}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono tabular-nums" style={{ color: 'var(--ink-secondary)' }}>
+                    {formatChangeCompact(item.changeBps, false)}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono font-semibold tabular-nums" style={{ color: 'var(--ink-primary)' }}>
+                    <MaskedValue value={formatMoney(item.valueBaseMinor, baseCurrency)} forceMask={privacyBlur} />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       ) : (
         <div data-testid="heatmap-my-holdings-grid" className="flex flex-col gap-3">
@@ -391,11 +566,12 @@ export function SquarifiedHeatmapPanel({
             {myHoldingsTreemap.nodes.map((tile) => {
               const item = tile.meta
               if (!item) return null
-              const tone = tileToneBg(item.changeBps)
+              const tone = tileToneStyle(item.changeBps)
               const leftPct = (tile.x / Math.max(1, myHoldingsTreemap.bounds.width)) * 100
               const topPct = (tile.y / Math.max(1, myHoldingsTreemap.bounds.height)) * 100
               const widthPct = (tile.width / Math.max(1, myHoldingsTreemap.bounds.width)) * 100
               const heightPct = (tile.height / Math.max(1, myHoldingsTreemap.bounds.height)) * 100
+              const isCompact = widthPct < 14 || heightPct < 18
               const sourceLabel = item.isDirect
                 ? t('r5b45.heatmap.directHolding')
                 : t('r5b45.heatmap.lookthroughSource', {
@@ -426,18 +602,23 @@ export function SquarifiedHeatmapPanel({
                   }}
                 >
                   <div className="min-w-0">
-                    <div className="font-mono text-[11.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                    <div className="truncate font-mono text-[11.5px] font-bold" style={{ color: tone.fg }}>
                       {item.symbol}
                     </div>
-                    <div className="truncate text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-                      {sourceLabel}
-                    </div>
+                    {!isCompact ? (
+                      <div className="truncate text-[10px]" style={{ color: tone.subFg }}>
+                        {sourceLabel}
+                      </div>
+                    ) : null}
                   </div>
-                  <div className="font-mono text-[11px] font-semibold tabular-nums" style={{ color: tone.ink }}>
+                  <div className="flex items-baseline justify-between gap-1 font-mono text-[10.5px] font-semibold tabular-nums" style={{ color: tone.fg }}>
                     <MaskedValue
                       value={formatMoney(item.valueBaseMinor, baseCurrency)}
                       forceMask={privacyBlur}
                     />
+                    {item.changeBps !== null ? (
+                      <span>{formatChangeCompact(item.changeBps, true)}</span>
+                    ) : null}
                   </div>
                 </button>
               )
@@ -448,11 +629,7 @@ export function SquarifiedHeatmapPanel({
             {myHoldingsEntries.slice(0, 8).map((e) => (
               <Badge key={e.symbol} tone={e.isDirect ? 'accent' : 'neutral'}>
                 {e.symbol} ·{' '}
-                {e.isDirect
-                  ? t('r5b45.heatmap.directHolding')
-                  : t('r5b45.heatmap.lookthroughSource', {
-                      source: Array.from(e.sources).join(', ')
-                    })}
+                <MaskedValue value={formatMoney(e.valueBaseMinor, baseCurrency)} forceMask={privacyBlur} />
               </Badge>
             ))}
           </div>

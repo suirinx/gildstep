@@ -562,7 +562,8 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
       limit?: number
       locale?: 'zh-CN' | 'en'
     }) => invoke<unknown>('quotes:searchSymbols', input),
-    fetchQdiiQuotaBoard: () => invoke<unknown>('market:fetchQdiiQuotaBoard'),
+    fetchQdiiQuotaBoard: (input?: { fundCodes?: string[] }) =>
+      invoke<unknown>('market:fetchQdiiQuotaBoard', input),
     exportCalendarIcs: (input: { filename?: string; icsContent: string }) =>
       invoke<{ savedPath: string | null }>('market:exportCalendarIcs', input),
     setAdaptivePollIntervalSec: (input: { intervalSec: number }) =>
@@ -601,7 +602,7 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
     }) => invoke<unknown>('gildstepMarket:fetchPublicKline', input),
     getMarketRadarSnapshot: (input?: {
       sessionMode?: 'current' | 'last_close'
-      monthlyMatrixSymbol?: '^NDX' | '^XNDX' | '^GSPC'
+      monthlyMatrixSymbol?: '^NDX' | '^XNDX' | '^GSPC' | 'QQQ'
       forceRefresh?: boolean
       locale?: 'zh-CN' | 'en'
     }) => invoke<unknown>('gildstepMarket:getMarketRadarSnapshot', input),
@@ -642,10 +643,8 @@ export function createGildstepRound5Api(ipc: IpcRendererLike): GildstepRound5Api
     togglePredictionBookmark: (input) => invoke(ROUND5_IPC_CHANNELS.PREDICTION_TOGGLE_BOOKMARK, input),
     listPredictionBookmarks: () => invoke(ROUND5_IPC_CHANNELS.PREDICTION_LIST_BOOKMARKS),
 
-    // Social Sentiment
-    fetchSocialSentimentSnapshot: () => invoke(ROUND5_IPC_CHANNELS.SOCIAL_FETCH_SNAPSHOT),
-    saveSocialProviderKeys: (input) => invoke(ROUND5_IPC_CHANNELS.SOCIAL_SAVE_PROVIDER_KEYS, input),
-    getSocialProviderKeyStatus: () => invoke(ROUND5_IPC_CHANNELS.SOCIAL_GET_KEY_STATUS),
+    // Safe Allowlisted Public URL Opener (Round 6)
+    openPublicUrl: (url) => invoke(ROUND5_IPC_CHANNELS.OPEN_PUBLIC_URL, url),
 
     // Disclosures
     fetch13fDirectory: () => invoke(ROUND5_IPC_CHANNELS.DISCLOSURE_FETCH_13F_DIRECTORY),

@@ -56,7 +56,6 @@ const HoldingsView = lazyNamed(() => import('./views/HoldingsView'), 'HoldingsVi
 const ReturnsView = lazyNamed(() => import('./views/ReturnsView'), 'ReturnsView')
 const PlanView = lazyNamed(() => import('./views/PlanView'), 'PlanView')
 const MarketHomeView = lazyNamed(() => import('./views/MarketHomeView'), 'MarketHomeView')
-const FundQuotaView = lazyNamed(() => import('./views/FundQuotaView'), 'FundQuotaView')
 const MoreToolsHubView = lazyNamed(() => import('./views/MoreToolsHubView'), 'MoreToolsHubView')
 const RebalanceView = lazyNamed(() => import('./views/RebalanceView'), 'RebalanceView')
 const ObligationsView = lazyNamed(() => import('./views/ObligationsView'), 'ObligationsView')
@@ -140,7 +139,6 @@ export const LAZY_SECONDARY_VIEW_IDS: readonly NavViewId[] = [
   'returns',
   'plan',
   'market',
-  'quota',
   'tools',
   'rebalance',
   'obligations',
@@ -244,7 +242,6 @@ export const DEFAULT_VIEWS: Record<NavViewId, ComponentType<ViewSlotProps>> = {
   returns: ReturnsView,
   plan: PlanView,
   market: MarketHomeView,
-  quota: FundQuotaView,
   tools: MoreToolsHubView,
   rebalance: RebalanceView,
   obligations: ObligationsView,
@@ -1373,11 +1370,11 @@ export default function App({ views, renderModals }: AppProps) {
     document.documentElement.dataset.accentPreset = accentPreset
   }, [accentPreset])
 
-  // B01: Auto-compact sidebar strictly on narrow windows (< 1040px) without clobbering manual user preference
+  // B01 / Round 6 (#150): Auto-compact sidebar on narrow/150%-DPI/zoomed windows (< 1140px) without clobbering user preference
   useEffect(() => {
     const syncResponsiveSidebar = () => {
       if (typeof window === 'undefined') return
-      if (window.innerWidth < 1040) {
+      if (window.innerWidth < 1140) {
         setSidebarCollapsed(true, { persist: false })
       } else {
         setSidebarCollapsed(loadStoredSidebarCollapsed(), { persist: false })
@@ -1534,7 +1531,7 @@ export default function App({ views, renderModals }: AppProps) {
         <Sidebar />
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           <WorkspaceContextHeader />
-          <main className="min-w-0 flex-1 overflow-y-auto">
+          <main className="min-w-0 flex-1 overflow-x-auto overflow-y-auto">
             <div
               key={activeView}
               className={`fv-view-enter min-h-full transition-opacity duration-150 ${

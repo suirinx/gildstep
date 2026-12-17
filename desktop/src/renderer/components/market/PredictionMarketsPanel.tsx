@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Bookmark, RefreshCw, Sparkles } from 'lucide-react'
+import { Bookmark, Languages, RefreshCw, Sparkles } from 'lucide-react'
 import { Badge } from '../common/Badge'
 import {
   PredictionEventDetailModal,
@@ -17,7 +17,7 @@ export interface PredictionMarketsPanelProps {
 }
 
 function fmtUsdVol(vol: number | null): string {
-  if (vol === null || !Number.isFinite(vol) || vol <= 0) return '--'
+  if (vol === null || !Number.isFinite(vol) || vol <= 0) return '—'
   if (vol >= 1e6) return `$${(vol / 1e6).toFixed(1)}M`
   if (vol >= 1e3) return `$${(vol / 1e3).toFixed(0)}K`
   return `$${vol.toFixed(0)}`
@@ -28,8 +28,10 @@ export function PredictionMarketsPanel({
   initialDetailEvent = null,
   initialDetailSeries = []
 }: PredictionMarketsPanelProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
   const [category, setCategory] = useState<PredictionCategoryFilter>('hot')
+  const [showOriginalEn, setShowOriginalEn] = useState(false)
   const [events, setEvents] = useState<PredictionEventLite[]>(() =>
     initialEvents ? [...initialEvents] : []
   )
@@ -50,11 +52,27 @@ export function PredictionMarketsPanel({
         bookmarkedOnly: cat === 'bookmarked',
         limit: 16
       })
-      if (res && res.ok && res.data && typeof res.data === 'object') {
-        const d = res.data as { events?: PredictionEventLite[]; credibility?: { dataQuality?: string } }
-        const list = Array.isArray(d.events) ? d.events : []
+      if (res && res.ok && res.data) {
+        const list: PredictionEventLite[] = res.data.events.map((ev) => ({
+          id: ev.id,
+          question: ev.question,
+          questionEn: ev.questionEn,
+          questionZh: ev.questionZh,
+          category: ev.category,
+          deadlineBeijing: ev.deadlineBeijing,
+          outcomes: ev.outcomes.map((o) => ({
+            tokenId: o.tokenId,
+            label: o.label,
+            labelZh: o.labelZh,
+            probabilityBps: o.probabilityBps,
+            change24hBps: o.change24hBps
+          })),
+          volume24hUsd: ev.volume24hUsd,
+          marketUrl: ev.marketUrl,
+          isBookmarked: ev.isBookmarked
+        }))
         setEvents(list)
-        setUnavailable(list.length === 0 && d.credibility?.dataQuality === 'UNAVAILABLE')
+        setUnavailable(list.length === 0 && res.data.credibility.dataQuality === 'UNAVAILABLE')
       } else {
         setUnavailable(true)
       }
@@ -87,6 +105,12 @@ export function PredictionMarketsPanel({
   const displayedEvents =
     category === 'bookmarked' ? events.filter((e) => e.isBookmarked) : events
 
+  const displayQuestion = (ev: PredictionEventLite): string => {
+    if (showOriginalEn) return ev.questionEn || ev.question
+    if (isZh) return ev.questionZh || ev.question
+    return ev.questionEn || ev.question
+  }
+
   return (
     <section data-testid="prediction-markets-panel" className="fv-panel flex flex-col gap-3.5 p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -100,16 +124,34 @@ export function PredictionMarketsPanel({
           </p>
         </div>
 
-        <button
-          type="button"
-          data-testid="prediction-retry-btn"
-          disabled={loading}
-          onClick={() => void loadList(category)}
-          className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
-        >
-          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
-          <span>{t('r5b45.prediction.retryBtn')}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {isZh ? (
+            <button
+              type="button"
+              data-testid="prediction-lang-toggle"
+              aria-pressed={showOriginalEn}
+              onClick={() => setShowOriginalEn((v) => !v)}
+              className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+            >
+              <Languages size={12} />
+              <span>
+                {showOriginalEn
+                  ? t('r6.prediction.showTranslated')
+                  : t('r6.prediction.showOriginalEn')}
+              </span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            data-testid="prediction-retry-btn"
+            disabled={loading}
+            onClick={() => void loadList(category)}
+            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+            <span>{t('r5b45.prediction.retryBtn')}</span>
+          </button>
+        </div>
       </div>
 
       {/* Category Pills + Bookmarked */}
@@ -158,7 +200,7 @@ export function PredictionMarketsPanel({
             >
               <div className="flex items-start justify-between gap-2">
                 <div className="text-[13px] font-semibold leading-snug" style={{ color: 'var(--ink-primary)' }}>
-                  {ev.question}
+                  {displayQuestion(ev)}
                 </div>
                 <button
                   type="button"
@@ -176,7 +218,7 @@ export function PredictionMarketsPanel({
                 {ev.outcomes.slice(0, 3).map((out) => (
                   <div key={out.label} className="flex items-center justify-between gap-2 text-[12px] tabular-nums">
                     <span className="truncate" style={{ color: 'var(--ink-secondary)' }}>
-                      {out.label}
+                      {!showOriginalEn && isZh && out.labelZh ? out.labelZh : out.label}
                     </span>
                     <div className="flex shrink-0 items-center gap-2 font-mono">
                       <span className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
@@ -221,6 +263,7 @@ export function PredictionMarketsPanel({
 
       <PredictionEventDetailModal
         event={detailEvent}
+        showOriginalEn={showOriginalEn}
         onClose={() => setDetailEvent(null)}
         onToggleBookmark={(id) => void handleToggleBookmark(id)}
         initialSeries={initialDetailSeries}

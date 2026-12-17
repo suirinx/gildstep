@@ -67,7 +67,18 @@ export type SipPlanEvaluationStatus =
   | 'already_settled'
   | 'skipped_quota_suspended'
   | 'skipped_quota_exceeded'
+  | 'skipped_currency_mismatch'
+  | 'failed'
   | 'inactive_or_manual'
+
+export interface SipSettlementBatchSummary {
+  settledCount: number
+  skippedCount: number
+  failedCount: number
+  waitingNavCount: number
+  readyToSettleCount: number
+  items: SipPlanSettlementOutcome[]
+}
 
 export interface SipPlanSettlementOutcome {
   planId: string
@@ -98,6 +109,8 @@ export interface EvaluateRecurringSipOptions {
   feeBpsLookup?: (plan: RecurringSipPlanRecord) => number
   /** Policy when plan amount exceeds verified QDII daily limit (default 'warn_and_post'). */
   quotaExceedPolicy?: 'warn_and_post' | 'skip_if_exceeds'
+  /** Optional ledger idempotency check (returns existing eventId if this idempotencyKey was already posted). */
+  findExistingLedgerEventByIdempotencyKey?: (idempotencyKey: string) => string | null
   /** Optional ledger writer callback; when provided (and not dryRun), posts the BUY entry & returns its eventId. */
   postLedgerBuy?: (proposal: SipLedgerBuyProposal) => Promise<string> | string
   /** Optional repo to persist `last_settled_nav_date`, `plan_history_json`, and advanced `next_run_date`. */
@@ -411,6 +424,25 @@ export async function evaluateAndSettleRecurringSipPlans(
 
     // Strict Official NAV gate — NEVER settle on unconfirmed/reference estimates!
     const nav = options.officialNavLookup(plan.assetId, effectiveTradeDate)
+    if (nav && nav.currency !== plan.currency) {
+      outcomes.push({
+        planId: plan.id,
+        assetId: plan.assetId,
+        accountId: plan.accountId,
+        scheduledDate,
+        effectiveTradeDate,
+        deferredFromNonTradingDay: deferred,
+        status: 'skipped_currency_mismatch',
+        proposal: null,
+        postedLedgerEventId: null,
+        nextRunDate: plan.nextRunDate,
+        quotaWarning,
+        reasonZh: `定投币种 (${plan.currency}) 与官方净值币种 (${nav.currency}) 不一致，已阻止入账`,
+        reasonEn: `Plan currency (${plan.currency}) does not match official NAV currency (${nav.currency}); posting blocked`
+      })
+      continue
+    }
+
     const navConfirmed =
       nav !== null &&
       nav.isOfficialNav === true &&
@@ -438,6 +470,29 @@ export async function evaluateAndSettleRecurringSipPlans(
       continue
     }
 
+    const idempotencyKey = `sip-settle::${plan.id}::${effectiveTradeDate}`
+    const existingEventId = options.findExistingLedgerEventByIdempotencyKey
+      ? options.findExistingLedgerEventByIdempotencyKey(idempotencyKey)
+      : null
+    if (existingEventId) {
+      outcomes.push({
+        planId: plan.id,
+        assetId: plan.assetId,
+        accountId: plan.accountId,
+        scheduledDate,
+        effectiveTradeDate,
+        deferredFromNonTradingDay: deferred,
+        status: 'already_settled',
+        proposal: null,
+        postedLedgerEventId: existingEventId,
+        nextRunDate,
+        quotaWarning,
+        reasonZh: `幂等键 ${idempotencyKey} 已存在账本记录，跳过重复入账`,
+        reasonEn: `Ledger event already exists for idempotency key ${idempotencyKey}; duplicate prevented`
+      })
+      continue
+    }
+
     const feeBps = options.feeBpsLookup ? Math.max(0, Math.trunc(options.feeBpsLookup(plan))) : 0
     const settledMath = computeSipSettledUnits({
       grossAmountMinor: plan.amountMinor,
@@ -447,7 +502,7 @@ export async function evaluateAndSettleRecurringSipPlans(
     })
 
     const proposal: SipLedgerBuyProposal = {
-      idempotencyKey: `sip-settle::${plan.id}::${effectiveTradeDate}`,
+      idempotencyKey,
       planId: plan.id,
       assetId: plan.assetId,
       accountId: plan.accountId,
@@ -466,17 +521,37 @@ export async function evaluateAndSettleRecurringSipPlans(
 
     let postedLedgerEventId: string | null = null
     if (!options.dryRun && options.postLedgerBuy) {
-      postedLedgerEventId = await options.postLedgerBuy(proposal)
-      if (options.repo) {
-        const entry: RecurringPlanHistoryEntry = {
-          executedDate: options.asOfDate,
-          settledNavDate: effectiveTradeDate,
-          amountMinor: plan.amountMinor,
-          status: 'posted',
-          ledgerEventId: postedLedgerEventId,
-          note: quotaWarning ? quotaWarning.messageEn : null
+      try {
+        postedLedgerEventId = await options.postLedgerBuy(proposal)
+        if (options.repo) {
+          const entry: RecurringPlanHistoryEntry = {
+            executedDate: options.asOfDate,
+            settledNavDate: effectiveTradeDate,
+            amountMinor: plan.amountMinor,
+            status: 'posted',
+            ledgerEventId: postedLedgerEventId,
+            note: quotaWarning ? quotaWarning.messageEn : null
+          }
+          options.repo.recordSettledExecution(plan.id, entry, nextRunDate)
         }
-        options.repo.recordSettledExecution(plan.id, entry, nextRunDate)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        outcomes.push({
+          planId: plan.id,
+          assetId: plan.assetId,
+          accountId: plan.accountId,
+          scheduledDate,
+          effectiveTradeDate,
+          deferredFromNonTradingDay: deferred,
+          status: 'failed',
+          proposal,
+          postedLedgerEventId: null,
+          nextRunDate: plan.nextRunDate,
+          quotaWarning,
+          reasonZh: `自动定投入账失败（${msg}）`,
+          reasonEn: `Auto-SIP ledger posting failed (${msg})`
+        })
+        continue
       }
     }
 
@@ -502,4 +577,38 @@ export async function evaluateAndSettleRecurringSipPlans(
   }
 
   return outcomes
+}
+
+export function summarizeSipSettlementOutcomes(
+  items: readonly SipPlanSettlementOutcome[]
+): SipSettlementBatchSummary {
+  let settledCount = 0
+  let skippedCount = 0
+  let failedCount = 0
+  let waitingNavCount = 0
+  let readyToSettleCount = 0
+
+  for (const item of items) {
+    if (item.status === 'settled') {
+      settledCount += 1
+    } else if (item.status === 'failed') {
+      failedCount += 1
+    } else if (item.status === 'waiting_official_nav') {
+      waitingNavCount += 1
+      skippedCount += 1
+    } else if (item.status === 'ready_to_settle') {
+      readyToSettleCount += 1
+    } else {
+      skippedCount += 1
+    }
+  }
+
+  return {
+    settledCount,
+    skippedCount,
+    failedCount,
+    waitingNavCount,
+    readyToSettleCount,
+    items: [...items]
+  }
 }

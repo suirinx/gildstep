@@ -163,4 +163,82 @@ export class MarketWatchlistRepository {
       return Number(res.changes) > 0
     })
   }
+
+  /**
+   * Atomically synchronizes the exact ordered set of items for `listKind` (Round 6 R6-25).
+   * - Saving an empty array `[]` truly deletes ALL items for `listKind` in SQLite (never resurrects defaults!).
+   * - Saving a reduced list truly deletes every omitted `(market, symbol)` row while preserving
+   *   `id` and `created_at` for retained items and preserving full `(symbol, market, currency)` identity.
+   */
+  public replaceListItems(
+    listKind: MarketWatchlistKind,
+    items: readonly UpsertMarketWatchlistInput[]
+  ): MarketWatchlistPersistedRecord[] {
+    return runAtomicWrite(this.engine, this.writeGate, () => {
+      const nowIso = this.nowProvider().toISOString()
+      const existingRows = this.engine.all<RawMarketWatchlistRow>(
+        'SELECT * FROM market_watchlists WHERE list_kind = ?',
+        listKind
+      )
+      const existingByKey = new Map<string, RawMarketWatchlistRow>()
+      for (const row of existingRows) {
+        existingByKey.set(`${row.market}::${row.symbol.trim().toUpperCase()}`, row)
+      }
+
+      const retainedKeys = new Set<string>()
+      const dedupedItems: Array<{ input: UpsertMarketWatchlistInput; symbol: string; key: string }> = []
+      for (const item of items) {
+        const symbol = item.symbol.trim().toUpperCase()
+        if (!symbol) continue
+        const key = `${item.market}::${symbol}`
+        if (retainedKeys.has(key)) continue
+        retainedKeys.add(key)
+        dedupedItems.push({ input: item, symbol, key })
+      }
+
+      // Delete every previously persisted row that is no longer present in `items`
+      for (const row of existingRows) {
+        const key = `${row.market}::${row.symbol.trim().toUpperCase()}`
+        if (!retainedKeys.has(key)) {
+          this.engine.run('DELETE FROM market_watchlists WHERE id = ?', row.id)
+        }
+      }
+
+      // Upsert retained & new items in exact order
+      for (let idx = 0; idx < dedupedItems.length; idx += 1) {
+        const { input, symbol, key } = dedupedItems[idx]
+        const existing = existingByKey.get(key)
+        const id = existing?.id ?? input.id?.trim() ?? `mw-${crypto.randomUUID()}`
+        const sortOrder = Math.max(0, Math.trunc(input.sortOrder ?? idx))
+        const tagsJson = JSON.stringify(input.tags ?? (existing ? parseTags(existing.tags_json) : []))
+        const note = input.note !== undefined ? input.note : (existing?.note ?? null)
+
+        this.engine.run(
+          `INSERT INTO market_watchlists (
+             id, list_kind, symbol, market, display_name, currency, sort_order, tags_json, note, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(list_kind, market, symbol) DO UPDATE SET
+             display_name = excluded.display_name,
+             currency = excluded.currency,
+             sort_order = excluded.sort_order,
+             tags_json = excluded.tags_json,
+             note = excluded.note,
+             updated_at = excluded.updated_at`,
+          id,
+          listKind,
+          symbol,
+          input.market,
+          input.displayName.trim(),
+          input.currency,
+          sortOrder,
+          tagsJson,
+          note,
+          existing?.created_at ?? nowIso,
+          nowIso
+        )
+      }
+
+      return this.listItems(listKind)
+    })
+  }
 }

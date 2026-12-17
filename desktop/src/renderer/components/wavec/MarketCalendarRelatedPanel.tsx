@@ -26,6 +26,13 @@ export interface MarketCalendarEventItem {
   date: string
   startTimeUtc?: string
   endTimeUtc?: string
+  session?: 'BMO' | 'AMC' | 'TBD' | 'EXACT' | null
+  beijingTimeDisplay?: string | null
+  isIcsEligible?: boolean
+  marketCapUsd?: number | null
+  importance?: 'high' | 'medium' | 'low'
+  isHeldRelated?: boolean
+  matchedHeldFundNames?: readonly string[]
   kind: MarketCalendarEventKind
   market?: string
   symbol?: string
@@ -65,7 +72,18 @@ export interface MarketCalendarRelatedPanelProps {
  */
 export function isCalendarEventVerifiedForExport(event: MarketCalendarEventItem): boolean {
   if (event.verified === false) return false
-  if (event.dataQuality === 'UNAVAILABLE' || event.dataQuality === 'REALTIME_ESTIMATE' || event.dataQuality === 'PARTIAL') {
+  if (event.isIcsEligible === false) return false
+  if (
+    (event.session === 'BMO' || event.session === 'AMC' || event.session === 'TBD') &&
+    !event.startTimeUtc
+  ) {
+    return false
+  }
+  if (
+    event.dataQuality === 'UNAVAILABLE' ||
+    event.dataQuality === 'REALTIME_ESTIMATE' ||
+    event.dataQuality === 'PARTIAL'
+  ) {
     return false
   }
   return /^\d{4}-\d{2}-\d{2}$/.test(event.date)
@@ -181,6 +199,7 @@ export function MarketCalendarRelatedPanel({
   const [relatedOnly, setRelatedOnly] = useState(initialRelatedOnly)
   const [categoryFilter, setCategoryFilter] = useState<CalendarCategoryFilter>(initialCategory)
   const [todayOnly, setTodayOnly] = useState(false)
+  const [showAllEarnings, setShowAllEarnings] = useState(false)
   const todayIso = useMemo(() => new Date().toISOString().slice(0, 10), [])
 
   const matchedEvents = useMemo(() => {
@@ -203,14 +222,22 @@ export function MarketCalendarRelatedPanel({
     }
 
     return [...events]
-      .sort((a, b) => a.date.localeCompare(b.date))
+      .sort((a, b) => {
+        if (a.isHeldRelated !== b.isHeldRelated) return a.isHeldRelated ? -1 : 1
+        if (a.date !== b.date) return a.date.localeCompare(b.date)
+        return (b.marketCapUsd ?? 0) - (a.marketCapUsd ?? 0)
+      })
       .map((event) => {
         if (!event.symbol) {
           return {
             event,
-            isRelated: false,
+            isRelated: Boolean(event.isHeldRelated),
             isDirectMatch: false,
-            viaFunds: [] as Array<{ fundCode: string; fundName: string; weightBps: number }>
+            viaFunds: (event.matchedHeldFundNames ?? []).map((name, i) => ({
+              fundCode: `held-${i}`,
+              fundName: name,
+              weightBps: 0
+            }))
           }
         }
         const key = normalizeSymbol(event.symbol)
@@ -218,11 +245,19 @@ export function MarketCalendarRelatedPanel({
         const viaFunds = [...(bySymbol.get(key) ?? [])].sort(
           (a, b) => b.weightBps - a.weightBps
         )
+        const fallbackViaFunds =
+          viaFunds.length > 0
+            ? viaFunds
+            : (event.matchedHeldFundNames ?? []).map((name, i) => ({
+                fundCode: `held-${i}`,
+                fundName: name,
+                weightBps: 0
+              }))
         return {
           event,
-          isRelated: isDirectMatch || viaFunds.length > 0,
+          isRelated: Boolean(event.isHeldRelated) || isDirectMatch || fallbackViaFunds.length > 0,
           isDirectMatch,
-          viaFunds
+          viaFunds: fallbackViaFunds
         }
       })
   }, [events, directSymbols, fundDisclosures])
@@ -290,6 +325,133 @@ export function MarketCalendarRelatedPanel({
       document.body.removeChild(anchor)
       URL.revokeObjectURL(url)
     }
+  }
+
+  const sessionBadgeLabel = (event: MarketCalendarEventItem): string | null => {
+    if (event.session === 'BMO') return t('v1:r6.calendar.sessionBmo')
+    if (event.session === 'AMC') return t('v1:r6.calendar.sessionAmc')
+    if (event.session === 'TBD') return t('v1:r6.calendar.sessionTbd')
+    return null
+  }
+
+  const groupedNoviceSections = useMemo(() => {
+    if (relatedOnly || categoryFilter !== 'all') return null
+    const related = visibleEntries.filter((e) => e.isRelated)
+    const relatedIds = new Set(related.map((e) => e.event.id))
+    const macro = visibleEntries.filter(
+      (e) => !relatedIds.has(e.event.id) && (e.event.kind === 'macro' || e.event.kind === 'holiday')
+    )
+    const macroIds = new Set(macro.map((e) => e.event.id))
+    const earnings = visibleEntries
+      .filter((e) => !relatedIds.has(e.event.id) && !macroIds.has(e.event.id))
+      .sort((a, b) => {
+        const capDiff = (b.event.marketCapUsd ?? 0) - (a.event.marketCapUsd ?? 0)
+        if (capDiff !== 0) return capDiff
+        return a.event.date.localeCompare(b.event.date)
+      })
+    return { related, macro, earnings }
+  }, [categoryFilter, relatedOnly, visibleEntries])
+
+  const renderEventRow = ({
+    event,
+    isDirectMatch,
+    viaFunds
+  }: (typeof visibleEntries)[number]) => {
+    const sessionText = sessionBadgeLabel(event)
+    return (
+      <div
+        key={event.id}
+        data-testid={`calendar-event-row-${event.id}`}
+        className="fv-table-row flex flex-wrap items-start justify-between gap-2 py-2.5 px-2"
+      >
+        <div className="flex min-w-0 flex-1 items-start gap-3">
+          <div
+            className="shrink-0 rounded-[var(--radius-xs)] border px-2 py-1 text-center font-mono-num tabular-nums"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)'
+            }}
+          >
+            <div className="text-[11.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {event.date}
+            </div>
+            {sessionText ? (
+              <div
+                data-testid={`calendar-session-label-${event.id}`}
+                className="text-[10px]"
+                style={{ color: 'var(--accent)' }}
+              >
+                {sessionText}
+              </div>
+            ) : event.startTimeUtc ? (
+              <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                {event.startTimeUtc} UTC
+              </div>
+            ) : null}
+          </div>
+
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Badge tone={kindTone(event.kind)}>{kindLabel(event.kind)}</Badge>
+              {!isCalendarEventVerifiedForExport(event) ? (
+                <Badge tone="warn">
+                  <span data-testid={`calendar-unverified-badge-${event.id}`}>
+                    {t('v1:truthP0.calendarUnverifiedBadge')}
+                  </span>
+                </Badge>
+              ) : null}
+              {event.symbol ? (
+                <span
+                  className="font-mono-num text-[12px] font-semibold"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  {event.symbol}
+                </span>
+              ) : null}
+              <span className="text-[13px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                {event.title}
+              </span>
+            </div>
+
+            {event.description ? (
+              <p className="mt-1 mb-0 text-[11.5px]" style={{ color: 'var(--ink-secondary)' }}>
+                {event.description}
+              </p>
+            ) : null}
+
+            {isDirectMatch || viaFunds.length > 0 ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                {isDirectMatch ? (
+                  <Badge tone="accent">
+                    <Sparkles size={10} strokeWidth={1.9} />
+                    <span>
+                      {t('v1:wavec.calendar.chipDirect', { defaultValue: 'Direct' })}
+                    </span>
+                  </Badge>
+                ) : null}
+                {viaFunds.length > 0 ? (
+                  <Badge tone="warn">
+                    <span data-testid={`calendar-held-funds-count-${event.id}`}>
+                      {t('v1:calendarR4.heldFundsDisclosureBadge', {
+                        count: String(viaFunds.length)
+                      })}
+                    </span>
+                  </Badge>
+                ) : null}
+                {viaFunds.map((fund) => (
+                  <Badge key={fund.fundCode} tone="neutral">
+                    {t('v1:wavec.calendar.chipViaFund', {
+                      defaultValue: 'Via Fund: {{fundName}}',
+                      fundName: fund.fundName
+                    })}
+                  </Badge>
+                ))}
+              </div>
+            ) : null}
+          </div>
+        </div>
+      </div>
+    )
   }
 
   return (
@@ -440,103 +602,64 @@ export function MarketCalendarRelatedPanel({
                 defaultValue: 'No upcoming market events scheduled.'
               })}
         </div>
-      ) : (
-        <div className="flex flex-col divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
-          {visibleEntries.map(({ event, isDirectMatch, viaFunds }) => (
-            <div
-              key={event.id}
-              data-testid={`calendar-event-row-${event.id}`}
-              className="fv-table-row flex flex-wrap items-start justify-between gap-2 py-2.5 px-2"
-            >
-              <div className="flex min-w-0 flex-1 items-start gap-3">
-                <div
-                  className="shrink-0 rounded-[var(--radius-xs)] border px-2 py-1 text-center font-mono-num tabular-nums"
-                  style={{
-                    backgroundColor: 'var(--bg-subtle)',
-                    borderColor: 'var(--border-hairline)'
-                  }}
-                >
-                  <div
-                    className="text-[11.5px] font-semibold"
-                    style={{ color: 'var(--ink-primary)' }}
-                  >
-                    {event.date}
-                  </div>
-                  {event.startTimeUtc ? (
-                    <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-                      {event.startTimeUtc} UTC
-                    </div>
-                  ) : null}
-                </div>
-
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge tone={kindTone(event.kind)}>{kindLabel(event.kind)}</Badge>
-                    {!isCalendarEventVerifiedForExport(event) ? (
-                      <Badge tone="warn">
-                        <span data-testid={`calendar-unverified-badge-${event.id}`}>
-                          {t('v1:truthP0.calendarUnverifiedBadge')}
-                        </span>
-                      </Badge>
-                    ) : null}
-                    {event.symbol ? (
-                      <span
-                        className="font-mono-num text-[12px] font-semibold"
-                        style={{ color: 'var(--ink-primary)' }}
-                      >
-                        {event.symbol}
-                      </span>
-                    ) : null}
-                    <span
-                      className="text-[13px] font-medium"
-                      style={{ color: 'var(--ink-primary)' }}
-                    >
-                      {event.title}
-                    </span>
-                  </div>
-
-                  {event.description ? (
-                    <p
-                      className="mt-1 mb-0 text-[11.5px]"
-                      style={{ color: 'var(--ink-secondary)' }}
-                    >
-                      {event.description}
-                    </p>
-                  ) : null}
-
-                  {isDirectMatch || viaFunds.length > 0 ? (
-                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                      {isDirectMatch ? (
-                        <Badge tone="accent">
-                          <Sparkles size={10} strokeWidth={1.9} />
-                          <span>
-                            {t('v1:wavec.calendar.chipDirect', { defaultValue: 'Direct' })}
-                          </span>
-                        </Badge>
-                      ) : null}
-                      {viaFunds.length > 0 ? (
-                        <Badge tone="warn">
-                          <span data-testid={`calendar-held-funds-count-${event.id}`}>
-                            {t('v1:calendarR4.heldFundsDisclosureBadge', {
-                              count: String(viaFunds.length)
-                            })}
-                          </span>
-                        </Badge>
-                      ) : null}
-                      {viaFunds.map((fund) => (
-                        <Badge key={fund.fundCode} tone="neutral">
-                          {t('v1:wavec.calendar.chipViaFund', {
-                            defaultValue: 'Via Fund: {{fundName}}',
-                            fundName: fund.fundName
-                          })}
-                        </Badge>
-                      ))}
-                    </div>
-                  ) : null}
-                </div>
+      ) : groupedNoviceSections ? (
+        <div className="flex flex-col gap-3">
+          {groupedNoviceSections.related.length > 0 ? (
+            <div data-testid="calendar-group-related" className="flex flex-col gap-1">
+              <div className="text-[11.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+                {t('v1:r6.calendar.groupRelated')} ({groupedNoviceSections.related.length})
+              </div>
+              <div className="flex flex-col divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                {groupedNoviceSections.related.map(renderEventRow)}
               </div>
             </div>
-          ))}
+          ) : null}
+
+          {groupedNoviceSections.macro.length > 0 ? (
+            <div data-testid="calendar-group-macro" className="flex flex-col gap-1">
+              <div className="text-[11.5px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+                {t('v1:r6.calendar.groupMacro')} ({groupedNoviceSections.macro.length})
+              </div>
+              <div className="flex flex-col divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                {groupedNoviceSections.macro.map(renderEventRow)}
+              </div>
+            </div>
+          ) : null}
+
+          {groupedNoviceSections.earnings.length > 0 ? (
+            <div data-testid="calendar-group-earnings" className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[11.5px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>
+                  {t('v1:r6.calendar.groupEarnings')} ({groupedNoviceSections.earnings.length})
+                </div>
+                {groupedNoviceSections.earnings.length > 8 ? (
+                  <button
+                    type="button"
+                    data-testid="calendar-earnings-expand-btn"
+                    onClick={() => setShowAllEarnings((v) => !v)}
+                    className="fv-btn fv-btn-ghost !h-6 !px-2 !text-[11px]"
+                    style={{ color: 'var(--accent)' }}
+                  >
+                    {showAllEarnings
+                      ? t('v1:r6.calendar.collapseAll')
+                      : t('v1:r6.calendar.showAllCount', {
+                          count: String(groupedNoviceSections.earnings.length)
+                        })}
+                  </button>
+                ) : null}
+              </div>
+              <div className="flex flex-col divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+                {(showAllEarnings
+                  ? groupedNoviceSections.earnings
+                  : groupedNoviceSections.earnings.slice(0, 8)
+                ).map(renderEventRow)}
+              </div>
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        <div className="flex flex-col divide-y" style={{ borderColor: 'var(--border-hairline)' }}>
+          {visibleEntries.map(renderEventRow)}
         </div>
       )}
     </section>

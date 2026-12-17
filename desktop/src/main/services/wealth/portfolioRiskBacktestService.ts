@@ -124,8 +124,77 @@ const ANTI_LOOKAHEAD_EN =
 export const RISK_BENCHMARK_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
   '^NDX': { zh: '纳斯达克100指数', en: 'Nasdaq-100 Index' },
   '^GSPC': { zh: '标普500指数', en: 'S&P 500 Index' },
+  QQQ: { zh: 'QQQ ETF（含分红复权参考）', en: 'Invesco QQQ ETF (Adjusted Total-Return Ref)' },
   '000300.SS': { zh: '沪深300指数', en: 'CSI 300 Index' },
   '^HSI': { zh: '恒生指数', en: 'Hang Seng Index' }
+}
+
+/**
+ * Pure point-in-time TWR series builder from cashflow-separated daily portfolio snapshots (R6-23, R6-24).
+ * - External cash deposits/withdrawals (`bodExternalCashflowMinor`) strictly enter the denominator
+ *   (`(endValue - prevEnd - bodExternalCashflow) / (prevEnd + bodExternalCashflow)`) so pure deposits
+ *   ALWAYS produce 0.00% investment return!
+ * - Days flagged `hasMissingFx: true` are strictly excluded rather than falling back to today's FX.
+ * - Appending future dates NEVER retroactively alters earlier NAV index points (strict anti-lookahead).
+ */
+export function computePointInTimeTwrFromCashflowSeries(
+  days: ReadonlyArray<{
+    date: string
+    endValueMinor: number
+    bodExternalCashflowMinor: number
+    hasMissingFx?: boolean
+  }>
+): DatedPriceOrNavPoint[] {
+  const ordered = [...days]
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d.date) && Number.isFinite(d.endValueMinor) && !d.hasMissingFx)
+    .sort((a, b) => a.date.localeCompare(b.date))
+
+  const out: DatedPriceOrNavPoint[] = []
+  let navIndex = 100
+  let prevEnd: number | null = null
+
+  for (const day of ordered) {
+    if (day.endValueMinor <= 0) {
+      prevEnd = day.endValueMinor
+      continue
+    }
+    if (prevEnd === null) {
+      out.push({ date: day.date, value: navIndex })
+      prevEnd = day.endValueMinor
+      continue
+    }
+    const effectiveStart = prevEnd + day.bodExternalCashflowMinor
+    if (effectiveStart > 0) {
+      const dailyReturn = (day.endValueMinor - effectiveStart) / effectiveStart
+      if (Number.isFinite(dailyReturn) && dailyReturn > -1) {
+        navIndex = navIndex * (1 + dailyReturn)
+      }
+    }
+    out.push({ date: day.date, value: Math.round(navIndex * 1_000_000) / 1_000_000 })
+    prevEnd = day.endValueMinor
+  }
+
+  return out
+}
+
+/**
+ * Extracts a clean positive NAV index series from `portfolioRepo.getTwrSeries()` points,
+ * skipping any broken/missing-FX snapshot dates.
+ */
+export function buildActualTwrSeriesFromSnapshots(
+  points: ReadonlyArray<{
+    snapshotDate: string
+    navUnit: number | null
+    breakReason?: string | null
+  }>
+): DatedPriceOrNavPoint[] {
+  const out: DatedPriceOrNavPoint[] = []
+  for (const pt of points) {
+    if (pt.navUnit !== null && Number.isFinite(pt.navUnit) && pt.navUnit > 0) {
+      out.push({ date: pt.snapshotDate.slice(0, 10), value: pt.navUnit * 100 })
+    }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date))
 }
 
 function periodsPerYearFor(freq: RiskReturnFrequency): number {

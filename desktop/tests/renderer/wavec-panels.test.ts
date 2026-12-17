@@ -568,6 +568,8 @@ describe('Wave C React Panels SSR & Privacy Canary 8362517 Zero-Leak Verificatio
     const items = [
       {
         ...CURATED_QDII_QUOTA_CATALOG[0],
+        status: 'limited' as const,
+        isLive: true,
         dailyLimitMinor: PRIVACY_CANARY_NUM
       },
       CURATED_QDII_QUOTA_CATALOG[4]

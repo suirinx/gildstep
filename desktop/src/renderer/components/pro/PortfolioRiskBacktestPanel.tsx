@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Activity, AlertTriangle, Play } from 'lucide-react'
+import type { PortfolioRiskBacktestResultDto } from '@shared/schemas/round5PreloadTypes'
 import { Badge } from '../common/Badge'
 
 export interface BacktestMetricsView {
@@ -20,6 +21,10 @@ export interface BacktestPointView {
 export interface BacktestResultView {
   mode: 'actual_historical_portfolio' | 'current_weights_simulation'
   isHypotheticalSimulation: boolean
+  benchmarkSymbol?: string | null
+  benchmarkName?: string | null
+  antiLookaheadDisclaimerZh?: string | null
+  antiLookaheadDisclaimerEn?: string | null
   series: readonly BacktestPointView[]
   portfolioMetrics: BacktestMetricsView | null
   trackingErrorBps: number | null
@@ -41,7 +46,8 @@ export function PortfolioRiskBacktestPanel({
   initialMode = 'actual_historical_portfolio',
   initialResult = null
 }: PortfolioRiskBacktestPanelProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
   const [mode, setMode] = useState<'actual_historical_portfolio' | 'current_weights_simulation'>(
     initialMode
   )
@@ -60,7 +66,8 @@ export function PortfolioRiskBacktestPanel({
         rebalanceFrequency: 'quarterly'
       })
       if (res && res.ok && res.data) {
-        setResult(res.data as BacktestResultView)
+        const dto: PortfolioRiskBacktestResultDto = res.data
+        setResult(dto)
       }
     } finally {
       setRunning(false)
@@ -157,7 +164,23 @@ export function PortfolioRiskBacktestPanel({
           }}
         >
           <AlertTriangle size={14} className="mt-0.5 shrink-0" />
-          <span>{t('r5b45.riskBacktest.simDisclaimer')}</span>
+          <span>
+            {(isZh ? result?.antiLookaheadDisclaimerZh : result?.antiLookaheadDisclaimerEn) ||
+              t('r5b45.riskBacktest.simDisclaimer')}
+          </span>
+        </div>
+      ) : null}
+
+      {result?.benchmarkSymbol ? (
+        <div className="flex flex-wrap items-center gap-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+          <Badge tone="neutral">
+            <span data-testid="risk-backtest-benchmark-badge">
+              {t('r6.riskBacktest.benchmarkBadge', {
+                symbol: result.benchmarkSymbol,
+                name: result.benchmarkName || result.benchmarkSymbol
+              })}
+            </span>
+          </Badge>
         </div>
       ) : null}
 

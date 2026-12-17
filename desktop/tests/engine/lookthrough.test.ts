@@ -142,14 +142,15 @@ describe('Single-Layer Fund/ETF Look-Through & CSV Disclosure Parser (v0.4)', ()
     expect(normalizeUnderlyingKey('700.HK')).toBe('00700')
     expect(normalizeUnderlyingKey('00700', 'HK')).toBe('00700')
 
-    const staleFund = makePosition('f-stale', '510300', '沪深300ETF', 'CN_ETF', 'etf', toMinorUnits(50000, 'CNY'))
-    const missingFund = makePosition('f-miss', '159915', '创业板ETF', 'CN_ETF', 'etf', toMinorUnits(50000, 'CNY'))
+    // Active equity fund (not a canonical passive index ETF) MUST keep undisclosed sleeve in unknownUndisclosedBps
+    const staleFund = makePosition('f-stale', '110011', '易方达中小盘混合', 'CN_OTC_FUND', 'mutual_fund', toMinorUnits(50000, 'CNY'))
+    const missingFund = makePosition('f-miss', '001938', '中欧时代先锋股票', 'CN_OTC_FUND', 'mutual_fund', toMinorUnits(50000, 'CNY'))
 
     const staleDisclosure: FundDisclosureRecord = {
       id: 'disc-stale',
       instrumentId: null,
-      fundSymbol: '510300',
-      fundName: '沪深300ETF',
+      fundSymbol: '110011',
+      fundName: '易方达中小盘混合',
       reportPeriod: '2025Q3',
       disclosedAt: '2025-10-20', // > 150 days before 2026-06-15
       templateVersion: 'CSRC-2026-05',
@@ -177,7 +178,7 @@ describe('Single-Layer Fund/ETF Look-Through & CSV Disclosure Parser (v0.4)', ()
     expect(res.unknownUndisclosedBps).toBe(9500)
     // Both staleFund and missingFund are flagged
     expect(res.staleOrMissingFunds).toHaveLength(2)
-    expect(res.staleOrMissingFunds.map((f) => f.symbol).sort()).toEqual(['159915', '510300'])
+    expect(res.staleOrMissingFunds.map((f) => f.symbol).sort()).toEqual(['001938', '110011'])
   })
 
   it('parseFundDisclosureCsv parses standard CSV, TSV, CSRC-2026-05 Chinese headers & tied ranks', () => {

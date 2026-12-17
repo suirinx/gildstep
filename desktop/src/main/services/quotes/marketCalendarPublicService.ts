@@ -29,6 +29,8 @@ export interface PublicMarketCalendarEvent {
   date: string // YYYY-MM-DD
   startTimeUtc?: string
   endTimeUtc?: string
+  session?: 'BMO' | 'AMC' | 'TBD' | 'EXACT'
+  marketCapUsd?: number | null
   kind: PublicCalendarEventKind
   market?: string
   symbol?: string
@@ -36,6 +38,7 @@ export interface PublicMarketCalendarEvent {
   source: string
   sourceUrl?: string
   verified: boolean
+  isIcsEligible?: boolean
   dataQuality: PublicCalendarDataQuality
 }
 
@@ -145,12 +148,15 @@ export function parseFederalReserveFomcHtml(
         date: isoDate,
         startTimeUtc: isDst ? '18:00' : '19:00',
         endTimeUtc: isDst ? '19:00' : '20:00',
+        session: 'EXACT',
+        marketCapUsd: null,
         kind: 'macro',
         market: 'US',
         description: 'Official Federal Open Market Committee policy statement release.',
         source: 'federalreserve.gov',
         sourceUrl: FED_FOMC_CALENDAR_URL,
         verified: true,
+        isIcsEligible: true,
         dataQuality: 'CONFIRMED'
       })
     }
@@ -163,8 +169,22 @@ interface NasdaqEarningsRow {
   symbol?: string | null
   name?: string | null
   time?: string | null
+  marketCap?: string | number | null
   fiscalQuarterEnding?: string | null
   epsForecast?: string | null
+}
+
+function parsePublicNasdaqCap(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw
+  if (typeof raw !== 'string') return null
+  const clean = raw.replace(/[$,\s]/g, '').toUpperCase()
+  if (!clean || clean === 'N/A' || clean === '--') return null
+  const m = clean.match(/^(\d+(?:\.\d+)?)([TBMK])?$/)
+  if (!m) return null
+  const n = Number.parseFloat(m[1])
+  if (!Number.isFinite(n) || n < 0) return null
+  const mult = m[2] === 'T' ? 1e12 : m[2] === 'B' ? 1e9 : m[2] === 'M' ? 1e6 : m[2] === 'K' ? 1e3 : 1
+  return Math.round(n * mult)
 }
 
 interface NasdaqEarningsPayload {
@@ -175,8 +195,11 @@ interface NasdaqEarningsPayload {
 
 /**
  * Pure parser for public Nasdaq earnings calendar JSON (`api.nasdaq.com/api/calendar/earnings?date=YYYY-MM-DD`).
- * Marks rows with confirmed schedule time (`time-pre-market` / `time-after-hours`) as CONFIRMED;
- * rows with `time-not-supplied` remain verified=false / DELAYED so unverified times never pollute ICS exports.
+ * Round 6 Truthfulness:
+ * - Sorts earnings by marketCap descending (NOT alphabetical `AACG`!).
+ * - NEVER fabricates exact clock times (`12:00`/`20:30`) as verified for BMO/AMC:
+ *   tags `session: 'BMO' | 'AMC' | 'TBD'`, `verified: false`, `isIcsEligible: false` so unverified clocks
+ *   never pollute exact-time ICS exports!
  */
 export function parseNasdaqEarningsJson(
   payload: unknown,
@@ -187,34 +210,38 @@ export function parseNasdaqEarningsJson(
   const rows = (payload as NasdaqEarningsPayload).data?.rows
   if (!Array.isArray(rows)) return []
 
-  const out: PublicMarketCalendarEvent[] = []
+  const candidates: Array<{ row: NasdaqEarningsRow; symbol: string; marketCapUsd: number | null }> = []
   const seen = new Set<string>()
   for (const row of rows) {
-    if (out.length >= maxItems) break
     const symbol = typeof row.symbol === 'string' ? row.symbol.trim().toUpperCase() : ''
     if (!symbol || !/^[A-Z0-9.-]{1,12}$/.test(symbol) || seen.has(symbol)) continue
     seen.add(symbol)
+    candidates.push({ row, symbol, marketCapUsd: parsePublicNasdaqCap(row.marketCap) })
+  }
 
+  candidates.sort((a, b) => {
+    const capDiff = (b.marketCapUsd ?? -1) - (a.marketCapUsd ?? -1)
+    if (capDiff !== 0) return capDiff
+    return a.symbol.localeCompare(b.symbol)
+  })
+
+  const out: PublicMarketCalendarEvent[] = []
+  for (const { row, symbol, marketCapUsd } of candidates.slice(0, maxItems)) {
     const company = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : symbol
     const rawTime = typeof row.time === 'string' ? row.time.trim().toLowerCase() : ''
-    let startTimeUtc: string | undefined
-    let endTimeUtc: string | undefined
-    let verified = false
-    if (rawTime.includes('pre-market')) {
-      startTimeUtc = '12:00'
-      endTimeUtc = '13:30'
-      verified = true
-    } else if (rawTime.includes('after-hours')) {
-      startTimeUtc = '20:30'
-      endTimeUtc = '22:00'
-      verified = true
-    }
+    const session: 'BMO' | 'AMC' | 'TBD' = rawTime.includes('pre-market')
+      ? 'BMO'
+      : rawTime.includes('after-hours')
+        ? 'AMC'
+        : 'TBD'
 
     const quarter =
       typeof row.fiscalQuarterEnding === 'string' && row.fiscalQuarterEnding.trim()
         ? row.fiscalQuarterEnding.trim()
         : null
-    const descParts: string[] = []
+    const descParts: string[] = [
+      session === 'BMO' ? 'Pre-Market (BMO, exact clock TBD)' : session === 'AMC' ? 'After-Hours (AMC, exact clock TBD)' : 'Session TBD'
+    ]
     if (quarter) descParts.push(`Fiscal Quarter Ending ${quarter}`)
     if (typeof row.epsForecast === 'string' && row.epsForecast.trim()) {
       descParts.push(`Consensus EPS ${row.epsForecast.trim()}`)
@@ -224,16 +251,17 @@ export function parseNasdaqEarningsJson(
       id: `nasdaq-earn-${dateIso}-${symbol}`,
       title: `${company} (${symbol}) Earnings`,
       date: dateIso,
-      startTimeUtc,
-      endTimeUtc,
+      session,
+      marketCapUsd,
       kind: 'earnings',
       market: 'US',
       symbol,
-      description: descParts.length > 0 ? descParts.join(' · ') : undefined,
+      description: descParts.join(' · '),
       source: 'api.nasdaq.com',
       sourceUrl: `${NASDAQ_EARNINGS_BASE_URL}?date=${dateIso}`,
-      verified,
-      dataQuality: verified ? 'CONFIRMED' : 'PARTIAL'
+      verified: false,
+      isIcsEligible: false,
+      dataQuality: 'PARTIAL'
     })
   }
   return out
@@ -332,9 +360,16 @@ export async function fetchPublicMarketCalendar(options: {
 
   await Promise.all([fomcPromise, earningsPromise])
 
-  const deduped = Array.from(new Map(allEvents.map((ev) => [ev.id, ev])).values()).sort(
-    (a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id)
-  )
+  const deduped = Array.from(new Map(allEvents.map((ev) => [ev.id, ev])).values()).sort((a, b) => {
+    const aMacro = a.kind === 'macro' ? 0 : 1
+    const bMacro = b.kind === 'macro' ? 0 : 1
+    if (aMacro !== bMacro) return aMacro - bMacro
+    if (a.kind === 'earnings' && b.kind === 'earnings') {
+      const capDiff = (b.marketCapUsd ?? -1) - (a.marketCapUsd ?? -1)
+      if (capDiff !== 0) return capDiff
+    }
+    return a.date.localeCompare(b.date) || a.id.localeCompare(b.id)
+  })
 
   if (!anySourceSucceeded) {
     return {

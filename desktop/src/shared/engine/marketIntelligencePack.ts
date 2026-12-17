@@ -813,14 +813,15 @@ export function computeConceptThemePerformance(
 // G4: Pure Deterministic Monthly Returns Matrix (Year x 1-12M + Annual)
 // ----------------------------------------------------------------------------
 
-export type MonthlyMatrixBenchmarkSymbol = '^NDX' | '^XNDX' | '^GSPC'
+export type MonthlyMatrixBenchmarkSymbol = '^NDX' | '^XNDX' | '^GSPC' | 'QQQ'
 
 export interface MonthlyMatrixBenchmarkSpec {
   readonly symbol: MonthlyMatrixBenchmarkSymbol
-  readonly shortCode: 'NDX' | 'XNDX' | 'SPX'
+  readonly shortCode: 'NDX' | 'XNDX' | 'SPX' | 'QQQ'
   readonly nameZh: string
   readonly nameEn: string
   readonly isTotalReturn: boolean
+  readonly isEtfProxy?: boolean
 }
 
 export const MONTHLY_MATRIX_BENCHMARK_SPECS: readonly MonthlyMatrixBenchmarkSpec[] = [
@@ -832,18 +833,26 @@ export const MONTHLY_MATRIX_BENCHMARK_SPECS: readonly MonthlyMatrixBenchmarkSpec
     isTotalReturn: false
   },
   {
-    symbol: '^XNDX',
-    shortCode: 'XNDX',
-    nameZh: '纳斯达克100（全收益含分红）',
-    nameEn: 'Nasdaq-100 Total Return (XNDX)',
-    isTotalReturn: true
-  },
-  {
     symbol: '^GSPC',
     shortCode: 'SPX',
     nameZh: '标普500（价格指数）',
     nameEn: 'S&P 500 (Price Index)',
     isTotalReturn: false
+  },
+  {
+    symbol: 'QQQ',
+    shortCode: 'QQQ',
+    nameZh: 'QQQ ETF（含分红复权参考）',
+    nameEn: 'Invesco QQQ ETF (Adjusted Total-Return Ref)',
+    isTotalReturn: true,
+    isEtfProxy: true
+  },
+  {
+    symbol: '^XNDX',
+    shortCode: 'XNDX',
+    nameZh: '纳斯达克100（全收益含分红）',
+    nameEn: 'Nasdaq-100 Total Return (XNDX)',
+    isTotalReturn: true
   }
 ] as const
 
@@ -861,6 +870,8 @@ export interface ComputeMonthlyReturnsMatrixOptions {
   asOfDate?: string
   /** Optional explicit `YYYY-MM` currently in progress (defaults to `asOfDate.slice(0, 7)` when supplied). */
   currentYearMonth?: string
+  /** Optional rolling calendar-year window (`5`, `10`, `20`, or `null` for ALL); recomputes ALL stats strictly on the window! */
+  windowYears?: number | null
 }
 
 export interface MonthlyReturnsYearRow {
@@ -973,9 +984,13 @@ export function computeMonthlyReturnsMatrix(
     number,
     { months: Array<number | null>; factors: number[]; completedMonthsCount: number; hasInProgressMonth: boolean }
   >()
-  const monthValues: number[][] = Array.from({ length: 12 }, () => [])
-  const monthWins = new Array<number>(12).fill(0)
-  let totalMonthsWithData = 0
+  const consecutiveEntries: Array<{
+    year: number
+    monthIdx: number
+    ratio: number
+    returnBps: number
+    isCurrentMonthInProgress: boolean
+  }> = []
 
   for (let i = 1; i < ordered.length; i += 1) {
     const prev = ordered[i - 1]
@@ -992,7 +1007,36 @@ export function computeMonthlyReturnsMatrix(
     const currYm = `${String(curr.year).padStart(4, '0')}-${String(curr.month).padStart(2, '0')}`
     const isCurrentMonthInProgress = inProgressYearMonth !== null && currYm === inProgressYearMonth
 
-    let row = yearMap.get(curr.year)
+    consecutiveEntries.push({
+      year: curr.year,
+      monthIdx,
+      ratio,
+      returnBps,
+      isCurrentMonthInProgress
+    })
+  }
+
+  // Optional window slicing (`5Y`, `10Y`, `20Y`, or `ALL` when omitted/null):
+  // slice strictly BEFORE accumulating monthly/annual statistics so stats always match the displayed window!
+  const windowYears =
+    typeof options.windowYears === 'number' && Number.isFinite(options.windowYears) && options.windowYears > 0
+      ? Math.trunc(options.windowYears)
+      : null
+  let minIncludedYear: number | null = null
+  if (windowYears !== null && consecutiveEntries.length > 0) {
+    const distinctYears = Array.from(new Set(consecutiveEntries.map((e) => e.year))).sort((a, b) => b - a)
+    const keptYears = distinctYears.slice(0, windowYears)
+    minIncludedYear = keptYears[keptYears.length - 1] ?? null
+  }
+
+  const monthValues: number[][] = Array.from({ length: 12 }, () => [])
+  const monthWins = new Array<number>(12).fill(0)
+  let totalMonthsWithData = 0
+
+  for (const item of consecutiveEntries) {
+    if (minIncludedYear !== null && item.year < minIncludedYear) continue
+
+    let row = yearMap.get(item.year)
     if (!row) {
       row = {
         months: new Array<number | null>(12).fill(null),
@@ -1000,17 +1044,17 @@ export function computeMonthlyReturnsMatrix(
         completedMonthsCount: 0,
         hasInProgressMonth: false
       }
-      yearMap.set(curr.year, row)
+      yearMap.set(item.year, row)
     }
-    row.months[monthIdx] = returnBps
-    row.factors.push(ratio)
-    if (isCurrentMonthInProgress) {
+    row.months[item.monthIdx] = item.returnBps
+    row.factors.push(item.ratio)
+    if (item.isCurrentMonthInProgress) {
       row.hasInProgressMonth = true
     } else {
       row.completedMonthsCount += 1
       // Historical seasonal stats exclude the unfinished in-progress month when `asOfDate`/`currentYearMonth` is provided
-      monthValues[monthIdx].push(returnBps)
-      if (returnBps > 0) monthWins[monthIdx] += 1
+      monthValues[item.monthIdx].push(item.returnBps)
+      if (item.returnBps > 0) monthWins[item.monthIdx] += 1
     }
     totalMonthsWithData += 1
   }
@@ -1070,17 +1114,14 @@ export function computeMonthlyReturnsMatrix(
     vals.length > 0 ? Math.round((monthWins[idx] / vals.length) * 1000) / 10 : null
   )
 
+  // Strictly exclude incomplete/partial years (<12 completed months or YTD in-progress) from full-year stats!
   const completedYearRows = years.filter(
     (y) => !y.isYtdInProgress && y.completedMonthsCount === 12 && y.annualReturnBps !== null
   )
-  const statsPool =
-    completedYearRows.length > 0
-      ? completedYearRows
-      : years.filter((y) => !y.isYtdInProgress && y.annualReturnBps !== null)
 
   let bestYear: MonthlyReturnsExtremeYear | null = null
   let worstYear: MonthlyReturnsExtremeYear | null = null
-  for (const row of statsPool) {
+  for (const row of completedYearRows) {
     const ret = row.annualReturnBps!
     if (bestYear === null || ret > bestYear.returnBps) {
       bestYear = { year: row.year, returnBps: ret, isYtdInProgress: row.isYtdInProgress }
@@ -1798,11 +1839,13 @@ export function filterDisclosuresByPortfolioRelevance<T extends { symbol: string
 
 // ============================================================================
 // G7: Expanded 52-Fund QDII Quota & Multi-Session Estimate Catalog
-// (5 categories: nasdaq100 20, sp500 8, tech 14, global 8, gold 2 = 52 funds)
+// (Live-verified official identities: nasdaq100 20, sp500 9, tech 11, global 9, gold 3 = 52 funds)
+// ZERO static default return/limit illusions: defaultStatus is 'unknown', returns & limits are null
+// until verified live from official public sources!
 // ============================================================================
 
 export type QdiiCatalogCategory = 'nasdaq100' | 'sp500' | 'tech' | 'global' | 'gold'
-export type QdiiCatalogStatus = 'open' | 'limited' | 'suspended'
+export type QdiiCatalogStatus = 'open' | 'limited' | 'suspended' | 'unknown'
 export type QdiiShareClass = 'A' | 'C' | 'E' | 'F' | 'I' | 'LOF' | 'USD'
 
 export interface QdiiCatalogConstituentWeight {
@@ -1824,8 +1867,8 @@ export interface ExpandedQdiiFundCatalogItem {
   readonly proxySymbol: string
   readonly defaultStatus: QdiiCatalogStatus
   readonly defaultDailyLimitMinor: number | null
-  readonly defaultYtdReturnBps: number
-  readonly defaultOneYearReturnBps: number
+  readonly defaultYtdReturnBps: number | null
+  readonly defaultOneYearReturnBps: number | null
   readonly limitChangedNoticeKey: string | null
   readonly limitChangeNoticeZh: string | null
   readonly limitChangeNoticeEn: string | null
@@ -1927,79 +1970,72 @@ interface RawQdiiCatalogRow {
   cat: QdiiCatalogCategory
   ccy?: 'CNY' | 'USD'
   proxy: string
-  status: QdiiCatalogStatus
-  limit: number | null
-  ytd: number
-  y1: number
-  noticeKey?: string | null
-  noticeZh?: string | null
-  noticeEn?: string | null
   hot?: boolean
   holdings: readonly QdiiCatalogConstituentWeight[]
 }
 
 const RAW_QDII_CATALOG_52: readonly RawQdiiCatalogRow[] = [
-  // ---- 1. Nasdaq-100 (20 funds) ----
-  { code: '270042', share: 'A', zh: '广发纳斯达克100ETF联接(QDII)A', en: 'GF Nasdaq-100 ETF Feeder (QDII) A', coZh: '广发基金', coEn: 'GF Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 100_00, ytd: 2480, y1: 2940, noticeKey: 'quotaTightened', noticeZh: '单日限额已收紧至 100 元', noticeEn: 'Daily cap tightened to 100 CNY', hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '006479', share: 'C', zh: '广发纳斯达克100ETF联接(QDII)C', en: 'GF Nasdaq-100 ETF Feeder (QDII) C', coZh: '广发基金', coEn: 'GF Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 100_00, ytd: 2450, y1: 2905, noticeKey: 'quotaTightened', noticeZh: '单日限额已收紧至 100 元', noticeEn: 'Daily cap tightened to 100 CNY', hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '006478', share: 'USD', zh: '广发纳斯达克100ETF联接(QDII)美元C', en: 'GF Nasdaq-100 ETF Feeder (QDII) USD C', coZh: '广发基金', coEn: 'GF Fund', cat: 'nasdaq100', ccy: 'USD', proxy: 'QQQ', status: 'limited', limit: 20_00, ytd: 2360, y1: 2810, hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '016532', share: 'A', zh: '华夏纳斯达克100ETF联接(QDII)A', en: 'ChinaAMC Nasdaq-100 ETF Feeder (QDII) A', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2410, y1: 2860, hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '016533', share: 'C', zh: '华夏纳斯达克100ETF联接(QDII)C', en: 'ChinaAMC Nasdaq-100 ETF Feeder (QDII) C', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2380, y1: 2825, hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '161130', share: 'LOF', zh: '易方达纳斯达克100指数(QDII-LOF)A', en: 'E Fund Nasdaq-100 Index (QDII-LOF) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'suspended', limit: 0, ytd: 2390, y1: 2820, noticeKey: 'quotaSuspended', noticeZh: '当前暂停场外申购，关注额度恢复通知', noticeEn: 'OTC subscriptions suspended pending quota', hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '012870', share: 'C', zh: '易方达纳斯达克100ETF联接(QDII-LOF)C', en: 'E Fund Nasdaq-100 ETF Feeder (QDII-LOF) C', coZh: '易方达基金', coEn: 'E Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'suspended', limit: 0, ytd: 2355, y1: 2785, noticeKey: 'quotaSuspended', noticeZh: '当前暂停申购', noticeEn: 'Subscriptions currently suspended', holdings: NDX_TOP_HOLDINGS },
-  { code: '016055', share: 'A', zh: '博时纳斯达克100ETF联接(QDII)A', en: 'Bosera Nasdaq-100 ETF Feeder (QDII) A', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 1_000_00, ytd: 2430, y1: 2890, hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '016056', share: 'C', zh: '博时纳斯达克100ETF联接(QDII)C', en: 'Bosera Nasdaq-100 ETF Feeder (QDII) C', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 1_000_00, ytd: 2405, y1: 2855, holdings: NDX_TOP_HOLDINGS },
-  { code: '000055', share: 'A', zh: '国泰纳斯达克100指数(QDII)A', en: 'Guotai Nasdaq-100 Index (QDII) A', coZh: '国泰基金', coEn: 'Guotai AMC', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 300_00, ytd: 2420, y1: 2875, hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '015299', share: 'C', zh: '国泰纳斯达克100指数(QDII)C', en: 'Guotai Nasdaq-100 Index (QDII) C', coZh: '国泰基金', coEn: 'Guotai AMC', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 300_00, ytd: 2395, y1: 2840, holdings: NDX_TOP_HOLDINGS },
-  { code: '017436', share: 'A', zh: '华宝纳斯达克精选股票(QDII)A', en: 'Hwabao Nasdaq Select Equity (QDII) A', coZh: '华宝基金', coEn: 'Hwabao WP', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2790, y1: 3340, hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '017437', share: 'C', zh: '华宝纳斯达克精选股票(QDII)C', en: 'Hwabao Nasdaq Select Equity (QDII) C', coZh: '华宝基金', coEn: 'Hwabao WP', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2750, y1: 3295, hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '019172', share: 'A', zh: '摩根纳斯达克100指数(QDII)A', en: 'JPM China Nasdaq-100 Index (QDII) A', coZh: '摩根资产管理', coEn: 'JPM AMC China', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 2_000_00, ytd: 2400, y1: 2845, noticeKey: 'quotaRelaxed', noticeZh: '近期限额放宽至 2,000 元', noticeEn: 'Daily cap relaxed to 2,000 CNY', hot: true, holdings: NDX_TOP_HOLDINGS },
-  { code: '019173', share: 'C', zh: '摩根纳斯达克100指数(QDII)C', en: 'JPM China Nasdaq-100 Index (QDII) C', coZh: '摩根资产管理', coEn: 'JPM AMC China', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 2_000_00, ytd: 2375, y1: 2815, holdings: NDX_TOP_HOLDINGS },
-  { code: '016453', share: 'C', zh: '南方纳斯达克100指数(QDII)C', en: 'Southern Nasdaq-100 Index (QDII) C', coZh: '南方基金', coEn: 'China Southern', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 1_000_00, ytd: 2385, y1: 2830, holdings: NDX_TOP_HOLDINGS },
-  { code: '018043', share: 'A', zh: '天弘纳斯达克100指数(QDII)A', en: 'Tianhong Nasdaq-100 Index (QDII) A', coZh: '天弘基金', coEn: 'Tianhong AMC', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2415, y1: 2870, holdings: NDX_TOP_HOLDINGS },
-  { code: '018044', share: 'C', zh: '天弘纳斯达克100指数(QDII)C', en: 'Tianhong Nasdaq-100 Index (QDII) C', coZh: '天弘基金', coEn: 'Tianhong AMC', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2390, y1: 2835, holdings: NDX_TOP_HOLDINGS },
-  { code: '017091', share: 'E', zh: '招商纳斯达克100ETF联接(QDII)E', en: 'CMS Nasdaq-100 ETF Feeder (QDII) E', coZh: '招商基金', coEn: 'China Merchants Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 1_000_00, ytd: 2405, y1: 2850, holdings: NDX_TOP_HOLDINGS },
-  { code: '019525', share: 'I', zh: '大成纳斯达克100ETF联接(QDII)I', en: 'Dacheng Nasdaq-100 ETF Feeder (QDII) I', coZh: '大成基金', coEn: 'Dacheng Fund', cat: 'nasdaq100', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2395, y1: 2840, holdings: NDX_TOP_HOLDINGS },
+  // ---- 1. Nasdaq-100 (20 live-verified official funds) ----
+  { code: '270042', share: 'A', zh: '广发纳斯达克100ETF联接人民币(QDII)A', en: 'GF Nasdaq-100 ETF Feeder (QDII) A', coZh: '广发基金', coEn: 'GF Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '006479', share: 'C', zh: '广发纳斯达克100ETF联接人民币(QDII)C', en: 'GF Nasdaq-100 ETF Feeder (QDII) C', coZh: '广发基金', coEn: 'GF Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '000055', share: 'USD', zh: '广发纳斯达克100ETF联接美元(QDII)A', en: 'GF Nasdaq-100 ETF Feeder (QDII) USD A', coZh: '广发基金', coEn: 'GF Fund', cat: 'nasdaq100', ccy: 'USD', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '016532', share: 'A', zh: '嘉实纳斯达克100ETF发起联接(QDII)A人民币', en: 'Harvest Nasdaq-100 ETF Feeder (QDII) A', coZh: '嘉实基金', coEn: 'Harvest Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '016533', share: 'C', zh: '嘉实纳斯达克100ETF发起联接(QDII)C人民币', en: 'Harvest Nasdaq-100 ETF Feeder (QDII) C', coZh: '嘉实基金', coEn: 'Harvest Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '161130', share: 'LOF', zh: '易方达纳斯达克100ETF联接(QDII-LOF)A(人民币)', en: 'E Fund Nasdaq-100 ETF Feeder (QDII-LOF) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '012870', share: 'C', zh: '易方达纳斯达克100ETF联接(QDII-LOF)C(人民币)', en: 'E Fund Nasdaq-100 ETF Feeder (QDII-LOF) C', coZh: '易方达基金', coEn: 'E Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: false, holdings: NDX_TOP_HOLDINGS },
+  { code: '015299', share: 'A', zh: '华夏纳斯达克100ETF发起式联接(QDII)A', en: 'ChinaAMC Nasdaq-100 ETF Feeder (QDII) A', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '015300', share: 'C', zh: '华夏纳斯达克100ETF发起式联接(QDII)C', en: 'ChinaAMC Nasdaq-100 ETF Feeder (QDII) C', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'nasdaq100', proxy: 'QQQ', hot: false, holdings: NDX_TOP_HOLDINGS },
+  { code: '016055', share: 'A', zh: '博时纳斯达克100ETF发起式联接(QDII)A人民币', en: 'Bosera Nasdaq-100 ETF Feeder (QDII) A', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '016057', share: 'C', zh: '博时纳斯达克100ETF发起式联接(QDII)C人民币', en: 'Bosera Nasdaq-100 ETF Feeder (QDII) C', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: false, holdings: NDX_TOP_HOLDINGS },
+  { code: '040046', share: 'A', zh: '华安纳斯达克100ETF联接(QDII)A', en: 'HuaAn Nasdaq-100 ETF Feeder (QDII) A', coZh: '华安基金', coEn: 'HuaAn Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '160213', share: 'A', zh: '国泰纳斯达克100指数', en: 'Guotai Nasdaq-100 Index (QDII)', coZh: '国泰基金', coEn: 'Guotai AMC', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '017436', share: 'A', zh: '华宝纳斯达克精选股票发起式(QDII)A', en: 'Hwabao Nasdaq Select Equity (QDII) A', coZh: '华宝基金', coEn: 'Hwabao WP', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '017437', share: 'C', zh: '华宝纳斯达克精选股票发起式(QDII)C', en: 'Hwabao Nasdaq Select Equity (QDII) C', coZh: '华宝基金', coEn: 'Hwabao WP', cat: 'nasdaq100', proxy: 'QQQ', hot: false, holdings: NDX_TOP_HOLDINGS },
+  { code: '019172', share: 'A', zh: '摩根纳斯达克100指数(QDII)人民币A', en: 'JPMorgan China Nasdaq-100 Index (QDII) A', coZh: '摩根资产管理', coEn: 'JPMorgan AM China', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
+  { code: '016452', share: 'A', zh: '南方纳斯达克100指数发起(QDII)A', en: 'China Southern Nasdaq-100 Index (QDII) A', coZh: '南方基金', coEn: 'China Southern AM', cat: 'nasdaq100', proxy: 'QQQ', hot: false, holdings: NDX_TOP_HOLDINGS },
+  { code: '016453', share: 'C', zh: '南方纳斯达克100指数发起(QDII)C', en: 'China Southern Nasdaq-100 Index (QDII) C', coZh: '南方基金', coEn: 'China Southern AM', cat: 'nasdaq100', proxy: 'QQQ', hot: false, holdings: NDX_TOP_HOLDINGS },
+  { code: '018043', share: 'A', zh: '天弘纳斯达克100指数发起(QDII)A', en: 'TianHong Nasdaq-100 Index (QDII) A', coZh: '天弘基金', coEn: 'TianHong AM', cat: 'nasdaq100', proxy: 'QQQ', hot: false, holdings: NDX_TOP_HOLDINGS },
+  { code: '019547', share: 'A', zh: '招商纳斯达克100ETF发起式联接(QDII)A', en: 'China Merchants Nasdaq-100 ETF Feeder (QDII) A', coZh: '招商基金', coEn: 'China Merchants Fund', cat: 'nasdaq100', proxy: 'QQQ', hot: true, holdings: NDX_TOP_HOLDINGS },
 
-  // ---- 2. S&P 500 (8 funds) ----
-  { code: '050025', share: 'A', zh: '博时标普500ETF联接(QDII)A', en: 'Bosera S&P 500 ETF Feeder (QDII) A', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'sp500', proxy: 'SPY', status: 'limited', limit: 1_000_00, ytd: 2150, y1: 2510, noticeKey: 'quotaRelaxed', noticeZh: '限额放宽至 1,000 元', noticeEn: 'Daily cap relaxed to 1,000 CNY', hot: true, holdings: SP500_TOP_HOLDINGS },
-  { code: '006075', share: 'C', zh: '博时标普500ETF联接(QDII)C', en: 'Bosera S&P 500 ETF Feeder (QDII) C', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'sp500', proxy: 'SPY', status: 'limited', limit: 1_000_00, ytd: 2125, y1: 2480, hot: true, holdings: SP500_TOP_HOLDINGS },
-  { code: '050026', share: 'USD', zh: '博时标普500ETF联接(QDII)美元现汇', en: 'Bosera S&P 500 ETF Feeder (QDII) USD', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'sp500', ccy: 'USD', proxy: 'SPY', status: 'limited', limit: 150_00, ytd: 2040, y1: 2390, holdings: SP500_TOP_HOLDINGS },
-  { code: '161125', share: 'LOF', zh: '易方达标普500指数(QDII-LOF)A', en: 'E Fund S&P 500 Index (QDII-LOF) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'sp500', proxy: 'SPY', status: 'limited', limit: 100_00, ytd: 2110, y1: 2475, hot: true, holdings: SP500_TOP_HOLDINGS },
-  { code: '019304', share: 'A', zh: '摩根标普500指数(QDII)A', en: 'JPM China S&P 500 Index (QDII) A', coZh: '摩根资产管理', coEn: 'JPM AMC China', cat: 'sp500', proxy: 'SPY', status: 'open', limit: null, ytd: 2090, y1: 2430, noticeKey: 'quotaRestored', noticeZh: '已恢复开放申购', noticeEn: 'Open subscriptions restored', hot: true, holdings: SP500_TOP_HOLDINGS },
-  { code: '019305', share: 'C', zh: '摩根标普500指数(QDII)C', en: 'JPM China S&P 500 Index (QDII) C', coZh: '摩根资产管理', coEn: 'JPM AMC China', cat: 'sp500', proxy: 'SPY', status: 'open', limit: null, ytd: 2065, y1: 2400, holdings: SP500_TOP_HOLDINGS },
-  { code: '018064', share: 'A', zh: '华夏标普500ETF联接(QDII)A', en: 'ChinaAMC S&P 500 ETF Feeder (QDII) A', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'sp500', proxy: 'SPY', status: 'limited', limit: 500_00, ytd: 2130, y1: 2495, hot: true, holdings: SP500_TOP_HOLDINGS },
-  { code: '018065', share: 'F', zh: '华夏标普500ETF联接(QDII)C/F', en: 'ChinaAMC S&P 500 ETF Feeder (QDII) C/F', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'sp500', proxy: 'SPY', status: 'limited', limit: 500_00, ytd: 2105, y1: 2465, holdings: SP500_TOP_HOLDINGS },
+  // ---- 2. S&P 500 (9 live-verified official funds) ----
+  { code: '050025', share: 'A', zh: '博时标普500ETF联接A', en: 'Bosera S&P 500 ETF Feeder (QDII) A', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'sp500', proxy: 'SPY', hot: true, holdings: SP500_TOP_HOLDINGS },
+  { code: '006075', share: 'C', zh: '博时标普500ETF联接C', en: 'Bosera S&P 500 ETF Feeder (QDII) C', coZh: '博时基金', coEn: 'Bosera Fund', cat: 'sp500', proxy: 'SPY', hot: true, holdings: SP500_TOP_HOLDINGS },
+  { code: '161125', share: 'LOF', zh: '易方达标普500指数人民币A', en: 'E Fund S&P 500 Index (QDII-LOF) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'sp500', proxy: 'SPY', hot: true, holdings: SP500_TOP_HOLDINGS },
+  { code: '017641', share: 'A', zh: '摩根标普500指数(QDII)人民币A', en: 'JPMorgan China S&P 500 Index (QDII) A', coZh: '摩根资产管理', coEn: 'JPMorgan AM China', cat: 'sp500', proxy: 'SPY', hot: true, holdings: SP500_TOP_HOLDINGS },
+  { code: '019305', share: 'C', zh: '摩根标普500指数(QDII)人民币C', en: 'JPMorgan China S&P 500 Index (QDII) C', coZh: '摩根资产管理', coEn: 'JPMorgan AM China', cat: 'sp500', proxy: 'SPY', hot: false, holdings: SP500_TOP_HOLDINGS },
+  { code: '017643', share: 'USD', zh: '摩根标普500指数(QDII)美汇', en: 'JPMorgan China S&P 500 Index (QDII) USD', coZh: '摩根资产管理', coEn: 'JPMorgan AM China', cat: 'sp500', ccy: 'USD', proxy: 'SPY', hot: false, holdings: SP500_TOP_HOLDINGS },
+  { code: '018064', share: 'A', zh: '华夏标普500ETF发起式联接(QDII)A(人民币)', en: 'ChinaAMC S&P 500 ETF Feeder (QDII) A', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'sp500', proxy: 'SPY', hot: true, holdings: SP500_TOP_HOLDINGS },
+  { code: '096001', share: 'A', zh: '大成标普500等权重指数(QDII)A人民币', en: 'Dacheng S&P 500 Equal Weight (QDII) A', coZh: '大成基金', coEn: 'Dacheng Fund', cat: 'sp500', proxy: 'SPY', hot: false, holdings: SP500_TOP_HOLDINGS },
+  { code: '017028', share: 'A', zh: '国泰标普500ETF发起联接(QDII)A人民币', en: 'Guotai S&P 500 ETF Feeder (QDII) A', coZh: '国泰基金', coEn: 'Guotai AMC', cat: 'sp500', proxy: 'SPY', hot: false, holdings: SP500_TOP_HOLDINGS },
 
-  // ---- 3. Tech, Semis & Overseas China Internet (14 funds) ----
-  { code: '161128', share: 'LOF', zh: '易方达标普信息科技指数(QDII-LOF)A', en: 'E Fund S&P Info Tech Index (QDII-LOF) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'tech', proxy: 'XLK', status: 'suspended', limit: 0, ytd: 3120, y1: 3680, noticeKey: 'quotaSuspended', noticeZh: '当前暂停场外申购', noticeEn: 'OTC subscriptions suspended', hot: true, holdings: US_TECH_TOP_HOLDINGS },
-  { code: '012868', share: 'C', zh: '易方达标普信息科技指数(QDII-LOF)C', en: 'E Fund S&P Info Tech Index (QDII-LOF) C', coZh: '易方达基金', coEn: 'E Fund', cat: 'tech', proxy: 'XLK', status: 'suspended', limit: 0, ytd: 3085, y1: 3640, noticeKey: 'quotaSuspended', noticeZh: '当前暂停申购', noticeEn: 'Subscriptions suspended', holdings: US_TECH_TOP_HOLDINGS },
-  { code: '016452', share: 'A', zh: '南方全球精选配置科技(QDII)A', en: 'Southern Global Tech Select (QDII) A', coZh: '南方基金', coEn: 'China Southern', cat: 'tech', proxy: 'XLK', status: 'limited', limit: 2_000_00, ytd: 2640, y1: 3180, hot: true, holdings: US_TECH_TOP_HOLDINGS },
-  { code: '006327', share: 'A', zh: '易方达中证海外中国互联网50ETF联接(QDII)A', en: 'E Fund China Internet 50 ETF Feeder (QDII) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'tech', proxy: 'KWEB', status: 'open', limit: null, ytd: 1580, y1: 1940, hot: true, holdings: CHINA_INTERNET_TOP_HOLDINGS },
-  { code: '006328', share: 'C', zh: '易方达中证海外中国互联网50ETF联接(QDII)C', en: 'E Fund China Internet 50 ETF Feeder (QDII) C', coZh: '易方达基金', coEn: 'E Fund', cat: 'tech', proxy: 'KWEB', status: 'open', limit: null, ytd: 1550, y1: 1905, holdings: CHINA_INTERNET_TOP_HOLDINGS },
-  { code: '164906', share: 'LOF', zh: '交银中证海外中国互联网指数(QDII-LOF)', en: 'BoCom China Internet Index (QDII-LOF)', coZh: '交银施罗德基金', coEn: 'BoCom Schroders', cat: 'tech', proxy: 'KWEB', status: 'open', limit: null, ytd: 1510, y1: 1860, hot: true, holdings: CHINA_INTERNET_TOP_HOLDINGS },
-  { code: '017028', share: 'A', zh: '景顺长城纳斯达克科技ETF联接(QDII)A', en: 'Invesco Great Wall Nasdaq Tech Feeder (QDII) A', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'XLK', status: 'suspended', limit: 0, ytd: 3420, y1: 4120, noticeKey: 'quotaSuspended', noticeZh: '额度紧张暂停申购', noticeEn: 'Suspended due to tight QDII quota', hot: true, holdings: US_TECH_TOP_HOLDINGS },
-  { code: '017029', share: 'C', zh: '景顺长城纳斯达克科技ETF联接(QDII)C', en: 'Invesco Great Wall Nasdaq Tech Feeder (QDII) C', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'XLK', status: 'suspended', limit: 0, ytd: 3380, y1: 4070, holdings: US_TECH_TOP_HOLDINGS },
-  { code: '017093', share: 'A', zh: '景顺长城全球半导体芯片股票(QDII)A', en: 'Invesco Great Wall Global Semis (QDII) A', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'SMH', status: 'limited', limit: 100_00, ytd: 3650, y1: 4480, noticeKey: 'quotaTightened', noticeZh: '半导体赛道热度较高，单日限额 100 元', noticeEn: 'Daily cap tightened to 100 CNY', hot: true, holdings: SEMI_TOP_HOLDINGS },
-  { code: '017094', share: 'C', zh: '景顺长城全球半导体芯片股票(QDII)C', en: 'Invesco Great Wall Global Semis (QDII) C', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'SMH', status: 'limited', limit: 100_00, ytd: 3610, y1: 4430, holdings: SEMI_TOP_HOLDINGS },
-  { code: '019547', share: 'A', zh: '华夏全球科技先锋混合(QDII)A', en: 'ChinaAMC Global Tech Pioneers (QDII) A', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'tech', proxy: 'XLK', status: 'limited', limit: 1_000_00, ytd: 2940, y1: 3520, hot: true, holdings: US_TECH_TOP_HOLDINGS },
-  { code: '000044', share: 'USD', zh: '华夏全球科技先锋混合(QDII)美元', en: 'ChinaAMC Global Tech Pioneers (QDII) USD', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'tech', ccy: 'USD', proxy: 'XLK', status: 'limited', limit: 200_00, ytd: 2820, y1: 3390, holdings: US_TECH_TOP_HOLDINGS },
-  { code: '006113', share: 'A', zh: '汇添富全球互联混合(QDII)A', en: 'China Universal Global Internet (QDII) A', coZh: '汇添富基金', coEn: 'China Universal', cat: 'tech', proxy: 'QQQ', status: 'limited', limit: 500_00, ytd: 2710, y1: 3250, holdings: US_TECH_TOP_HOLDINGS },
-  { code: '013402', share: 'A', zh: '华夏恒生科技ETF联接(QDII)A', en: 'ChinaAMC Hang Seng Tech Feeder (QDII) A', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'tech', proxy: 'KWEB', status: 'open', limit: null, ytd: 1820, y1: 2210, hot: true, holdings: CHINA_INTERNET_TOP_HOLDINGS },
+  // ---- 3. Tech, Semis & Overseas China Internet (11 live-verified official funds) ----
+  { code: '017091', share: 'A', zh: '景顺长城纳斯达克科技ETF联接(QDII)A人民币', en: 'Invesco Great Wall Nasdaq Tech Feeder (QDII) A', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'XLK', hot: true, holdings: US_TECH_TOP_HOLDINGS },
+  { code: '017093', share: 'C', zh: '景顺长城纳斯达克科技ETF联接(QDII)C人民币', en: 'Invesco Great Wall Nasdaq Tech Feeder (QDII) C', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'XLK', hot: true, holdings: US_TECH_TOP_HOLDINGS },
+  { code: '019118', share: 'E', zh: '景顺长城纳斯达克科技ETF联接(QDII)E人民币', en: 'Invesco Great Wall Nasdaq Tech Feeder (QDII) E', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'XLK', hot: false, holdings: US_TECH_TOP_HOLDINGS },
+  { code: '501225', share: 'LOF', zh: '景顺长城全球半导体芯片股票A(QDII-LOF)(人民币)', en: 'Invesco Great Wall Global Semis (QDII-LOF) A', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'SMH', hot: true, holdings: SEMI_TOP_HOLDINGS },
+  { code: '016668', share: 'C', zh: '景顺长城全球半导体芯片股票C(QDII-LOF)(人民币)', en: 'Invesco Great Wall Global Semis (QDII-LOF) C', coZh: '景顺长城基金', coEn: 'Invesco Great Wall', cat: 'tech', proxy: 'SMH', hot: false, holdings: SEMI_TOP_HOLDINGS },
+  { code: '161128', share: 'LOF', zh: '易方达标普信息科技指数(QDII-LOF)A(人民币)', en: 'E Fund S&P Info Tech Index (QDII-LOF) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'tech', proxy: 'XLK', hot: true, holdings: US_TECH_TOP_HOLDINGS },
+  { code: '012868', share: 'C', zh: '易方达标普信息科技指数(QDII-LOF)C(人民币)', en: 'E Fund S&P Info Tech Index (QDII-LOF) C', coZh: '易方达基金', coEn: 'E Fund', cat: 'tech', proxy: 'XLK', hot: false, holdings: US_TECH_TOP_HOLDINGS },
+  { code: '006327', share: 'A', zh: '易方达中证海外互联网50ETF联接(QDII)A', en: 'E Fund China Internet 50 ETF Feeder (QDII) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'tech', proxy: 'KWEB', hot: true, holdings: CHINA_INTERNET_TOP_HOLDINGS },
+  { code: '164906', share: 'LOF', zh: '交银中证海外中国互联网指数(LOF)A', en: 'BoCom China Internet Index (QDII-LOF) A', coZh: '交银施罗德基金', coEn: 'BoCom Schroders', cat: 'tech', proxy: 'KWEB', hot: true, holdings: CHINA_INTERNET_TOP_HOLDINGS },
+  { code: '012348', share: 'A', zh: '天弘恒生科技ETF联接A', en: 'TianHong Hang Seng Tech ETF Feeder A', coZh: '天弘基金', coEn: 'TianHong AM', cat: 'tech', proxy: 'KWEB', hot: false, holdings: CHINA_INTERNET_TOP_HOLDINGS },
+  { code: '013402', share: 'A', zh: '华夏恒生科技ETF发起式联接(QDII)A', en: 'ChinaAMC Hang Seng Tech Feeder (QDII) A', coZh: '华夏基金', coEn: 'ChinaAMC', cat: 'tech', proxy: 'KWEB', hot: true, holdings: CHINA_INTERNET_TOP_HOLDINGS },
 
-  // ---- 4. Global & Regional Developed/Emerging (8 funds) ----
-  { code: '008763', share: 'A', zh: '天弘越南市场股票(QDII)A', en: 'Tianhong Vietnam Market Equity (QDII) A', coZh: '天弘基金', coEn: 'Tianhong AMC', cat: 'global', proxy: 'VNM', status: 'open', limit: null, ytd: 1240, y1: 1620, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
-  { code: '000614', share: 'A', zh: '华安德国DAX30ETF联接(QDII)A', en: 'HuaAn DAX30 ETF Feeder (QDII) A', coZh: '华安基金', coEn: 'HuaAn Fund', cat: 'global', proxy: 'EWG', status: 'limited', limit: 5_000_00, ytd: 1490, y1: 1850, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
-  { code: '019449', share: 'A', zh: '摩根日本精选股票(QDII)A', en: 'JPM China Japan Nikkei 225 Select (QDII) A', coZh: '摩根资产管理', coEn: 'JPM AMC China', cat: 'global', proxy: 'EWJ', status: 'open', limit: null, ytd: 1730, y1: 2120, noticeKey: 'quotaRestored', noticeZh: '日本精选已恢复开放申购', noticeEn: 'Japan Select open subscriptions restored', hot: true, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
-  { code: '007280', share: 'A', zh: '摩根日本精选股票(QDII)A(旧份额)', en: 'JPM China Japan Select Equity (QDII) A', coZh: '摩根资产管理', coEn: 'JPM AMC China', cat: 'global', proxy: 'EWJ', status: 'limited', limit: 1_000_00, ytd: 1715, y1: 2095, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
-  { code: '017811', share: 'A', zh: '工银瑞信印度市场基金(QDII-LOF)A', en: 'ICBC Credit Suisse India Market (QDII-LOF) A', coZh: '工银瑞信基金', coEn: 'ICBC Credit Suisse', cat: 'global', proxy: 'INDA', status: 'limited', limit: 500_00, ytd: 1420, y1: 1890, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
-  { code: '000056', share: 'USD', zh: '广发全球精选股票(QDII)美元现汇', en: 'GF Global Select Equity (QDII) USD', coZh: '广发基金', coEn: 'GF Fund', cat: 'global', ccy: 'USD', proxy: 'VT', status: 'limited', limit: 300_00, ytd: 1960, y1: 2380, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
-  { code: '270023', share: 'A', zh: '广发全球精选股票(QDII)人民币', en: 'GF Global Select Equity (QDII) CNY', coZh: '广发基金', coEn: 'GF Fund', cat: 'global', proxy: 'VT', status: 'limited', limit: 1_000_00, ytd: 2040, y1: 2470, hot: true, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
-  { code: '015016', share: 'A', zh: '华安法国CAC40ETF联接(QDII)A', en: 'HuaAn France CAC40 ETF Feeder (QDII) A', coZh: '华安基金', coEn: 'HuaAn Fund', cat: 'global', proxy: 'EWQ', status: 'open', limit: null, ytd: 1120, y1: 1490, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  // ---- 4. Global & Regional Developed/Emerging (9 live-verified official funds) ----
+  { code: '000043', share: 'A', zh: '嘉实美国成长股票人民币', en: 'Harvest US Growth Equity (QDII) CNY', coZh: '嘉实基金', coEn: 'Harvest Fund', cat: 'global', proxy: 'SPY', hot: false, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '000044', share: 'USD', zh: '嘉实美国成长股票美元现汇', en: 'Harvest US Growth Equity (QDII) USD', coZh: '嘉实基金', coEn: 'Harvest Fund', cat: 'global', ccy: 'USD', proxy: 'SPY', hot: false, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '270023', share: 'A', zh: '广发全球精选股票(QDII)人民币A', en: 'GF Global Select Equity (QDII) CNY A', coZh: '广发基金', coEn: 'GF Fund', cat: 'global', proxy: 'VT', hot: true, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '007280', share: 'A', zh: '摩根日本精选股票(QDII)A', en: 'JPMorgan China Japan Select Equity (QDII) A', coZh: '摩根资产管理', coEn: 'JPMorgan AM China', cat: 'global', proxy: 'EWJ', hot: false, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '019449', share: 'C', zh: '摩根日本精选股票(QDII)C', en: 'JPMorgan China Japan Select Equity (QDII) C', coZh: '摩根资产管理', coEn: 'JPMorgan AM China', cat: 'global', proxy: 'EWJ', hot: true, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '000614', share: 'A', zh: '华安德国(DAX)联接(QDII)A', en: 'HuaAn Germany DAX ETF Feeder (QDII) A', coZh: '华安基金', coEn: 'HuaAn Fund', cat: 'global', proxy: 'EWG', hot: false, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '021539', share: 'A', zh: '华安法国CAC40ETF发起式联接(QDII)A', en: 'HuaAn France CAC40 ETF Feeder (QDII) A', coZh: '华安基金', coEn: 'HuaAn Fund', cat: 'global', proxy: 'EWQ', hot: false, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '164824', share: 'LOF', zh: '工银印度基金人民币', en: 'ICBC Credit Suisse India Market (QDII-LOF) CNY', coZh: '工银瑞信基金', coEn: 'ICBC Credit Suisse', cat: 'global', proxy: 'INDA', hot: false, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
+  { code: '008763', share: 'A', zh: '天弘越南市场股票发起(QDII)A', en: 'TianHong Vietnam Market Equity (QDII) A', coZh: '天弘基金', coEn: 'TianHong AM', cat: 'global', proxy: 'VNM', hot: false, holdings: GLOBAL_DEVELOPED_TOP_HOLDINGS },
 
-  // ---- 5. Gold & Precious Metals (2 funds) ----
-  { code: '164701', share: 'LOF', zh: '汇添富黄金及贵金属(QDII-LOF)A', en: 'China Universal Gold & Precious Metals (QDII-LOF) A', coZh: '汇添富基金', coEn: 'China Universal', cat: 'gold', proxy: 'GLD', status: 'limited', limit: 500_00, ytd: 2740, y1: 3190, noticeKey: 'quotaTightened', noticeZh: '贵金属配置需求升温，单日限额 500 元', noticeEn: 'Daily cap tightened to 500 CNY', hot: true, holdings: GOLD_TOP_HOLDINGS },
-  { code: '000307', share: 'A', zh: '易方达黄金主题(QDII-LOF)A', en: 'E Fund Gold Theme (QDII-LOF) A', coZh: '易方达基金', coEn: 'E Fund', cat: 'gold', proxy: 'GLD', status: 'open', limit: null, ytd: 2680, y1: 3070, hot: true, holdings: GOLD_TOP_HOLDINGS }
+  // ---- 5. Gold & Precious Metals (3 live-verified official funds) ----
+  { code: '161116', share: 'LOF', zh: '易方达黄金主题人民币A', en: 'E Fund Gold Theme (QDII-LOF) CNY A', coZh: '易方达基金', coEn: 'E Fund', cat: 'gold', proxy: 'GLD', hot: true, holdings: GOLD_TOP_HOLDINGS },
+  { code: '164701', share: 'LOF', zh: '汇添富黄金及贵金属(QDII-LOF-FOF)A', en: 'China Universal Gold & Precious Metals (QDII-LOF) A', coZh: '汇添富基金', coEn: 'China Universal', cat: 'gold', proxy: 'GLD', hot: true, holdings: GOLD_TOP_HOLDINGS },
+  { code: '160719', share: 'LOF', zh: '嘉实黄金', en: 'Harvest Gold (QDII-FOF-LOF)', coZh: '嘉实基金', coEn: 'Harvest Fund', cat: 'gold', proxy: 'GLD', hot: false, holdings: GOLD_TOP_HOLDINGS }
 ]
 
 export const EXPANDED_QDII_FUND_CATALOG: readonly ExpandedQdiiFundCatalogItem[] =
@@ -2013,13 +2049,13 @@ export const EXPANDED_QDII_FUND_CATALOG: readonly ExpandedQdiiFundCatalogItem[] 
     category: row.cat,
     currency: row.ccy ?? 'CNY',
     proxySymbol: row.proxy,
-    defaultStatus: row.status,
-    defaultDailyLimitMinor: row.limit,
-    defaultYtdReturnBps: row.ytd,
-    defaultOneYearReturnBps: row.y1,
-    limitChangedNoticeKey: row.noticeKey ?? null,
-    limitChangeNoticeZh: row.noticeZh ?? null,
-    limitChangeNoticeEn: row.noticeEn ?? null,
+    defaultStatus: 'unknown',
+    defaultDailyLimitMinor: null,
+    defaultYtdReturnBps: null,
+    defaultOneYearReturnBps: null,
+    limitChangedNoticeKey: null,
+    limitChangeNoticeZh: null,
+    limitChangeNoticeEn: null,
     isHotEstimateFund: row.hot === true,
     topHoldings: row.holdings
   }))

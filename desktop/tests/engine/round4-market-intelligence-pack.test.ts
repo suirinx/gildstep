@@ -328,11 +328,11 @@ describe('Round 4 Market Intelligence Pack (G1–G8)', () => {
       }
     }
 
-    expect(byCat.nasdaq100).toBeGreaterThanOrEqual(20)
-    expect(byCat.sp500).toBeGreaterThanOrEqual(8)
-    expect(byCat.tech).toBeGreaterThanOrEqual(14)
-    expect(byCat.global).toBeGreaterThanOrEqual(8)
-    expect(byCat.gold).toBeGreaterThanOrEqual(2)
+    expect(byCat.nasdaq100).toBe(20)
+    expect(byCat.sp500).toBe(9)
+    expect(byCat.tech).toBe(11)
+    expect(byCat.global).toBe(9)
+    expect(byCat.gold).toBe(3)
     expect(usdShares).toBeGreaterThanOrEqual(3)
   })
 

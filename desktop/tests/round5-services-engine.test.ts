@@ -30,10 +30,6 @@ import {
   formatUtcIsoToBeijingDeadline
 } from '../src/main/services/intel/predictionMarketService'
 import {
-  SocialSentimentService,
-  computeSocialSentimentLeaderboard
-} from '../src/main/services/intel/socialSentimentService'
-import {
   CURATED_FORM4_EXECUTIVES,
   CURATED_PTR_POLITICIANS,
   DisclosureDirectoryService,
@@ -158,7 +154,12 @@ describe('Round 5 Batches 3-5 Foundation — Shared Engines & Backend Services',
   })
 
   it('2. Fund Discovery Engine: 3-step direction, 4-step company (up to 8, ALL/ANY), 10-fund overlap, and truthful quarterly evolution', () => {
-    const catalog = buildDiscoveryCatalogFromQdii(EXPANDED_QDII_FUND_CATALOG)
+    const liveQuotaOverrides = new Map<string, { quotaStatus: 'open' | 'limited' | 'suspended' }>([
+      ['270042', { quotaStatus: 'limited' }],
+      ['006479', { quotaStatus: 'open' }],
+      ['161130', { quotaStatus: 'suspended' }]
+    ])
+    const catalog = buildDiscoveryCatalogFromQdii(EXPANDED_QDII_FUND_CATALOG, liveQuotaOverrides)
     expect(catalog.length).toBeGreaterThanOrEqual(52)
 
     // 2a. 3-step Find Fund by Direction
@@ -369,80 +370,20 @@ describe('Round 5 Batches 3-5 Foundation — Shared Engines & Backend Services',
     expect(offline.events).toEqual([])
   })
 
-  it('4. SocialSentimentService: free public ApeWisdom/Stocktwits + explicit KEY_REQUIRED/RATE_LIMITED/secret scrubbing + zero fake scores', async () => {
-    expect(isMarketIntelHostAllowed('apewisdom.io')).toBe(true)
-    expect(isMarketIntelHostAllowed('api.x.com')).toBe(true)
-    expect(isMarketQuoteHostAllowed('apewisdom.io')).toBe(false)
-    expect(isMarketQuoteHostAllowed('api.x.com')).toBe(false)
-    expect(() => assertPolicyOutboundUrl('MarketQuotePolicy', 'https://apewisdom.io/api/v1.0/filter/all-stocks/page/1')).toThrow()
-
-    const mockFetch = async (url: string): Promise<Response> => {
-      if (url.includes('apewisdom.io')) {
-        return jsonResponse({
-          results: [
-            { ticker: 'NVDA', mentions: 420, upvotes: 950, mentions_24h_ago: 200 },
-            { ticker: 'INTC', mentions: 80, upvotes: 40, mentions_24h_ago: 180 }
-          ]
-        })
-      }
-      if (url.includes('api.stocktwits.com')) {
-        return jsonResponse({
-          symbols: [
-            { symbol: 'NVDA', bullish_count: 150, bearish_count: 20 },
-            { symbol: 'INTC', bullish_count: 10, bearish_count: 90 }
-          ]
-        })
-      }
-      if (url.includes('api.x.com')) {
-        return new Response('rate limit', { status: 429 })
-      }
-      return new Response('not found', { status: 404 })
+  it('4. NetworkPolicies Round 6 social-host removal & strict MarketIntelPolicy isolation', () => {
+    // Retired social hosts MUST NOT be allowed on ANY outbound policy
+    for (const removedHost of ['apewisdom.io', 'api.x.com', 'api.twitter.com', 'api.stocktwits.com', 'oauth.reddit.com', 'www.reddit.com']) {
+      expect(isMarketIntelHostAllowed(removedHost)).toBe(false)
+      expect(isMarketQuoteHostAllowed(removedHost)).toBe(false)
+      expect(() => assertPolicyOutboundUrl('MarketIntelPolicy', `https://${removedHost}/v1`)).toThrow()
+      expect(() => assertPolicyOutboundUrl('MarketQuotePolicy', `https://${removedHost}/v1`)).toThrow()
     }
-
-    const svc = new SocialSentimentService({
-      fetchFn: mockFetch,
-      nowProvider: () => new Date('2026-12-16T10:00:00Z')
-    })
-
-    // Without X token -> X honestly reports KEY_REQUIRED while Reddit + Stocktwits populate leaderboards
-    const snapNoX = await svc.fetchLeaderboard({})
-    expect(snapNoX.channels.find((c) => c.channel === 'reddit')?.status).toBe('AVAILABLE')
-    expect(snapNoX.channels.find((c) => c.channel === 'stocktwits')?.status).toBe('AVAILABLE')
-    expect(snapNoX.channels.find((c) => c.channel === 'x')?.status).toBe('KEY_REQUIRED')
-    expect(snapNoX.bullishTop15[0].symbol).toBe('NVDA')
-    expect(snapNoX.bearishTop15[0].symbol).toBe('INTC')
-    expect(snapNoX.byMentionVolume[0].symbol).toBe('NVDA')
-    expect(snapNoX.byStockCount).toHaveLength(3)
-
-    // With X token hitting 429 -> RATE_LIMITED
-    const snapRateLimited = await svc.fetchLeaderboard({ xBearerToken: 'super-secret-token-xyz' })
-    expect(snapRateLimited.channels.find((c) => c.channel === 'x')?.status).toBe('RATE_LIMITED')
-
-    // Verify secret scrubbing if X fetch throws with token embedded in error
-    const secretSvc = new SocialSentimentService({
-      fetchFn: async (url) => {
-        if (url.includes('api.x.com')) throw new Error('Rejected Bearer super-secret-token-xyz')
-        throw new Error('offline')
-      }
-    })
-    const allDown = await secretSvc.fetchLeaderboard({ xBearerToken: 'super-secret-token-xyz' })
-    expect(allDown.credibility.dataQuality).toBe('UNAVAILABLE')
-    expect(allDown.bullishTop15).toEqual([])
-    expect(allDown.bearishTop15).toEqual([])
-    const xReport = allDown.channels.find((c) => c.channel === 'x')!
-    expect(xReport.reasonEn).not.toContain('super-secret-token-xyz')
-    expect(xReport.reasonEn).toContain('[REDACTED]')
-
-    // Pure dedupe check
-    const deduped = computeSocialSentimentLeaderboard(
-      [
-        { id: 'p1', channel: 'reddit', symbol: 'AAPL', authorKey: 'u1', polarity: 'bullish', mentionsWeight: 1, observedAt: '2026-12-16T10:00:00Z' },
-        { id: 'p1', channel: 'reddit', symbol: 'AAPL', authorKey: 'u1', polarity: 'bullish', mentionsWeight: 1, observedAt: '2026-12-16T10:00:00Z' }
-      ],
-      [],
-      '2026-12-16T10:00:00Z'
-    )
-    expect(deduped.byMentionVolume[0].mentionCount).toBe(1)
+    // Core MarketIntelPolicy hosts remain strictly isolated from MarketQuotePolicy
+    expect(isMarketIntelHostAllowed('gamma-api.polymarket.com')).toBe(true)
+    expect(isMarketIntelHostAllowed('data.sec.gov')).toBe(true)
+    expect(isMarketQuoteHostAllowed('gamma-api.polymarket.com')).toBe(false)
+    expect(isMarketQuoteHostAllowed('data.sec.gov')).toBe(false)
+    expect(() => assertPolicyOutboundUrl('MarketQuotePolicy', 'https://data.sec.gov/submissions/CIK0001067983.json')).toThrow()
   })
 
   it('5. DisclosureDirectoryService: 22 flagship 13F institutions, live 2Q diff (separate share vs weight ppt), Form 4 person grouping, PTR import & Subscription Watcher', async () => {

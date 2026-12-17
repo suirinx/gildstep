@@ -34,6 +34,8 @@ export interface Flagship13fInstitutionEntry {
   managerZh: string
   managerEn: string
   style: InstitutionStyleGroup
+  noteZh?: string
+  noteEn?: string
   isCustom?: boolean
   secSubmissionsUrl: string
 }
@@ -54,6 +56,8 @@ function makeInstitution(
   managerZh: string,
   managerEn: string,
   style: InstitutionStyleGroup,
+  noteZh?: string,
+  noteEn?: string,
   isCustom = false
 ): Flagship13fInstitutionEntry {
   const padded = padCik10(cik)
@@ -65,44 +69,47 @@ function makeInstitution(
     managerZh,
     managerEn,
     style,
+    ...(noteZh ? { noteZh } : {}),
+    ...(noteEn ? { noteEn } : {}),
     isCustom,
     secSubmissionsUrl: `https://data.sec.gov/submissions/CIK${padded}.json`
   }
 }
 
 /**
- * 22 curated flagship SEC Form 13F institutions across 4 investment styles.
+ * 22 live-verified active SEC Form 13F-HR flagship institutions across 4 investment styles
+ * (Round 6 verified canonical CIKs: Oriental Harbor 0002046333, Greenwoods 0001848138, HHLR 0001762304, etc.).
  */
 export const FLAGSHIP_13F_INSTITUTIONS: readonly Flagship13fInstitutionEntry[] = [
   // ---- Long-Term Value (7) ----
-  makeInstitution('inst-berkshire', '0001067983', '伯克希尔·哈撒韦', 'Berkshire Hathaway', '沃伦·巴菲特', 'Warren Buffett', 'long_term_value'),
-  makeInstitution('inst-himalaya', '0001709323', '喜马拉雅资本', 'Himalaya Capital Management', '李录', 'Li Lu', 'long_term_value'),
-  makeInstitution('inst-hh-intl', '0001759760', 'H&H 国际投资', 'H&H International Investment', '段永平', 'Duan Yongping', 'long_term_value'),
-  makeInstitution('inst-baupost', '0001061768', '鲍波斯特集团', 'The Baupost Group', '塞思·卡拉曼', 'Seth Klarman', 'long_term_value'),
-  makeInstitution('inst-oaktree', '0000949509', '橡树资本', 'Oaktree Capital Management', '霍华德·马克斯', 'Howard Marks', 'long_term_value'),
-  makeInstitution('inst-daily-journal', '0000783412', '每日期刊公司', 'Daily Journal Corp', '查理·芒格遗产组合', 'Charlie Munger Legacy', 'long_term_value'),
-  makeInstitution('inst-pershing', '0001336528', '潘兴广场资本', 'Pershing Square Capital Management', '比尔·阿克曼', 'Bill Ackman', 'long_term_value'),
+  makeInstitution('inst-berkshire', '0001067983', '伯克希尔·哈撒韦', 'Berkshire Hathaway', '沃伦·巴菲特', 'Warren Buffett', 'long_term_value', '超长期护城河与现金流价值投资标杆。', 'Flagship long-term value compounder.'),
+  makeInstitution('inst-himalaya', '0001709323', '喜马拉雅资本', 'Himalaya Capital Management', '李录', 'Li Lu', 'long_term_value', '深度基本面与集中持股价值投资。', 'Concentrated deep-value compounder.'),
+  makeInstitution('inst-hh-intl', '0001759760', 'H&H 国际投资', 'H&H International Investment', '段永平', 'Duan Yongping', 'long_term_value', '长期聚焦优质商业模式与现金流龙头。', 'Long-term concentrated quality compounding.'),
+  makeInstitution('inst-baupost', '0001061768', '鲍波斯特集团', 'The Baupost Group', '塞思·卡拉曼', 'Seth Klarman', 'long_term_value', '安全边际导向的价值与困境资产投资。', 'Margin-of-safety value investing.'),
+  makeInstitution('inst-oaktree', '0000949509', '橡树资本', 'Oaktree Capital Management', '霍华德·马克斯', 'Howard Marks', 'long_term_value', '周期逆向思维与信用/困境资产专家。', 'Cycle-aware contrarian credit & value leader.'),
+  makeInstitution('inst-daily-journal', '0000783412', '每日期刊公司', 'Daily Journal Corp', '查理·芒格遗产组合', 'Charlie Munger Legacy', 'long_term_value', '高度集中、超低换手的经典价值组合。', 'Ultra-concentrated low-turnover value portfolio.'),
+  makeInstitution('inst-pershing', '0001336528', '潘兴广场资本', 'Pershing Square Capital Management', '比尔·阿克曼', 'Bill Ackman', 'long_term_value', '高度集中优质大型消费与科技龙头。', 'Concentrated quality activist portfolio.'),
 
   // ---- Growth (6) ----
-  makeInstitution('inst-oriental-harbor', '0001972536', '东方港湾海外基金', 'Oriental Harbor Investment Master Fund', '但斌', 'Dan Bin', 'growth'),
-  makeInstitution('inst-greenwoods', '0001595082', '景林资产管理', 'Greenwoods Asset Management', '蒋锦志团队', 'Greenwoods Team', 'growth'),
-  makeInstitution('inst-hillhouse', '0001510589', '高瓴投资', 'Hillhouse Investment Management', '张磊团队', 'Hillhouse Team', 'growth'),
-  makeInstitution('inst-baillie-gifford', '0001088875', '柏基投资', 'Baillie Gifford & Co', '柏基投资团队', 'Baillie Gifford', 'growth'),
-  makeInstitution('inst-coatue', '0001135730', '科图管理', 'Coatue Management', '菲利普·拉方特', 'Philippe Laffont', 'growth'),
-  makeInstitution('inst-ark', '0001697748', '方舟投资', 'ARK Investment Management', '凯西·伍德', 'Cathie Wood', 'growth'),
+  makeInstitution('inst-oriental-harbor', '0002046333', '东方港湾海外基金', 'Oriental Harbor Investment Master Fund', '但斌', 'Dan Bin', 'growth', '聚焦 AI 算力与全球科技龙头成长投资。', 'Global AI infrastructure & secular tech growth.'),
+  makeInstitution('inst-greenwoods', '0001848138', '景林资产管理', 'Greenwoods Asset Management', '蒋锦志团队', 'Greenwoods Team', 'growth', '深度基本面研究驱动的全球及中国龙头投资。', 'Fundamental research-driven global & China leaders.'),
+  makeInstitution('inst-hhlr', '0001762304', '高瓴 HHLR', 'HHLR Advisors (Hillhouse)', '张磊团队', 'HHLR Team', 'growth', '聚焦科技、医疗与全球创新龙头企业。', 'Technology, healthcare & global innovation leaders.'),
+  makeInstitution('inst-baillie-gifford', '0001088875', '柏基投资', 'Baillie Gifford & Co', '柏基投资团队', 'Baillie Gifford', 'growth', '十年周期全球创新成长股长期持有者。', 'Long-horizon global innovation growth.'),
+  makeInstitution('inst-coatue', '0001135730', '科图管理', 'Coatue Management', '菲利普·拉方特', 'Philippe Laffont', 'growth', '科技与半导体产业链深度研究基金。', 'Technology & semiconductor growth fund.'),
+  makeInstitution('inst-ark', '0001697748', '方舟投资', 'ARK Investment Management', '凯西·伍德', 'Cathie Wood', 'growth', '聚焦人工智能、机器人与颠覆式科技。', 'Disruptive innovation & AI growth.'),
 
   // ---- Macro & Multi-Strategy (5) ----
-  makeInstitution('inst-bridgewater', '0001350694', '桥水基金', 'Bridgewater Associates', '瑞·达利欧团队', 'Bridgewater Team', 'macro_multi_strategy'),
-  makeInstitution('inst-duquesne', '0001536411', '杜肯家族办公室', 'Duquesne Family Office', '斯坦利·德鲁肯米勒', 'Stanley Druckenmiller', 'macro_multi_strategy'),
-  makeInstitution('inst-appaloosa', '0001656456', '阿帕卢萨管理', 'Appaloosa Management', '大卫·泰珀', 'David Tepper', 'macro_multi_strategy'),
-  makeInstitution('inst-third-point', '0001040273', '第三点基金', 'Third Point LLC', '丹尼尔·勒布', 'Daniel Loeb', 'macro_multi_strategy'),
-  makeInstitution('inst-soros', '0001029160', '索罗斯基金管理', 'Soros Fund Management', '索罗斯基金团队', 'Soros Fund Team', 'macro_multi_strategy'),
+  makeInstitution('inst-bridgewater', '0001350694', '桥水基金', 'Bridgewater Associates', '桥水投委会', 'Bridgewater Team', 'macro_multi_strategy', '全天候宏观资产配置与跨市场轮动。', 'All-Weather macro allocation leader.'),
+  makeInstitution('inst-duquesne', '0001536411', '杜肯家族办公室', 'Duquesne Family Office', '斯坦利·德鲁肯米勒', 'Stanley Druckenmiller', 'macro_multi_strategy', '灵活宏观趋势与 AI 科技龙头配置。', 'Flexible macro & secular tech trends.'),
+  makeInstitution('inst-appaloosa', '0001656456', '阿帕卢萨管理', 'Appaloosa Management', '大卫·泰珀', 'David Tepper', 'macro_multi_strategy', '全球科技与跨市场事件驱动周期配置。', 'Event-driven & global tech macro.'),
+  makeInstitution('inst-third-point', '0001040273', '第三点基金', 'Third Point LLC', '丹尼尔·勒布', 'Daniel Loeb', 'macro_multi_strategy', '事件驱动、科技与信用多策略投资。', 'Event-driven equity & credit.'),
+  makeInstitution('inst-soros', '0001029160', '索罗斯基金管理', 'Soros Fund Management', '索罗斯基金团队', 'Soros Fund Team', 'macro_multi_strategy', '全球宏观与事件驱动多策略配置。', 'Global macro & opportunistic multi-asset.'),
 
   // ---- Quant & Other (4) ----
-  makeInstitution('inst-renaissance', '0001037389', '文艺复兴科技', 'Renaissance Technologies', '文艺复兴量化团队', 'Renaissance Quant Team', 'quant_other'),
-  makeInstitution('inst-citadel', '0001423053', '城堡投资', 'Citadel Advisors', '肯·格里芬', 'Ken Griffin', 'quant_other'),
-  makeInstitution('inst-two-sigma', '0001179392', '双西格玛投资', 'Two Sigma Investments', 'Two Sigma 团队', 'Two Sigma Team', 'quant_other'),
-  makeInstitution('inst-deshaw', '0001009207', '德劭基金', 'D. E. Shaw & Co', 'D. E. Shaw 团队', 'D. E. Shaw Team', 'quant_other')
+  makeInstitution('inst-renaissance', '0001037389', '文艺复兴科技', 'Renaissance Technologies', '文艺复兴量化团队', 'Renaissance Quant Team', 'quant_other', '全球量化统计套利与系统化选股先锋。', 'Systematic quantitative equity pioneer.'),
+  makeInstitution('inst-citadel', '0001423053', '城堡投资', 'Citadel Advisors', '肯·格里芬', 'Ken Griffin', 'quant_other', '多策略量化、做市与基本面股票平台。', 'Multi-strategy quantitative & equities.'),
+  makeInstitution('inst-two-sigma', '0001179392', '双西格玛投资', 'Two Sigma Investments', 'Two Sigma 团队', 'Two Sigma Team', 'quant_other', '数据科学与机器学习驱动量化投资。', 'Data-science driven systematic investing.'),
+  makeInstitution('inst-deshaw', '0001009207', '德劭基金', 'D. E. Shaw & Co', 'D. E. Shaw 团队', 'D. E. Shaw Team', 'quant_other', '全球多资产量化与计算金融先驱。', 'Computational finance & multi-strategy.')
 ] as const
 
 export function addCustomInstitutionCik(
@@ -127,6 +134,8 @@ export function addCustomInstitutionCik(
     custom.managerZh?.trim() || '自定义追踪',
     custom.managerEn?.trim() || 'Custom Tracked Filer',
     custom.style ?? 'quant_other',
+    undefined,
+    undefined,
     true
   )
   return [...directory, entry]
@@ -183,6 +192,8 @@ export interface Sec13fQuarterlyDiffSnapshot {
   accessionNo: string
   secFilingUrl: string
   hasPriorQuarter: boolean
+  /** Explicit quarterly diff state (R6-12/R6-13): 'prior_unavailable' NEVER marks all holdings NEW; 'unavailable' NEVER marks all EXITED! */
+  comparisonStatus: 'comparable' | 'prior_unavailable' | 'unavailable'
   newCount: number
   increasedCount: number
   decreasedCount: number
@@ -284,8 +295,42 @@ export function computeSec13fQuarterlyDiff(input: {
   secFilingUrl: string
   currentHoldings: readonly Sec13fDetailedHolding[]
   priorHoldings: readonly Sec13fDetailedHolding[] | null
+  priorFetchError?: string | null
   fetchedAt: string
 }): Sec13fQuarterlyDiffSnapshot {
+  // Round 6 R6-13: If current quarter failed or yielded empty holdings while prior exists,
+  // NEVER emit fake mass EXITED rows — return explicit unavailable snapshot!
+  if (input.currentHoldings.length === 0) {
+    return {
+      cik: input.cik,
+      filerName: input.filerName,
+      reportPeriod: input.currentPeriod,
+      priorReportPeriod: input.priorPeriod,
+      disclosedAt: input.disclosedAt,
+      accessionNo: input.accessionNo,
+      secFilingUrl: input.secFilingUrl,
+      hasPriorQuarter: false,
+      comparisonStatus: 'unavailable',
+      newCount: 0,
+      increasedCount: 0,
+      decreasedCount: 0,
+      exitedCount: 0,
+      unchangedCount: 0,
+      totalReportedValueThousandsUsd: 0,
+      largestAdd: null,
+      largestCut: null,
+      holdings: [],
+      credibility: createUnavailableCredibility({
+        source: 'sec_edgar_13f',
+        sourceUrl: input.secFilingUrl,
+        fetchedAt: input.fetchedAt,
+        reasonCode: 'CURRENT_QUARTER_PARSE_EMPTY',
+        reasonZh: '本季 13F-HR 持仓表解析失败或为空，已拒绝按全仓清仓处理',
+        reasonEn: 'Current quarter 13F-HR holdings failed to parse or were empty; refusing to fabricate EXITED positions'
+      })
+    }
+  }
+
   const hasPrior = input.priorHoldings !== null && input.priorHoldings.length > 0
   const totalValue = input.currentHoldings.reduce((acc, h) => acc + h.valueThousandsUsd, 0)
 
@@ -316,11 +361,12 @@ export function computeSec13fQuarterlyDiff(input: {
       accessionNo: input.accessionNo,
       secFilingUrl: input.secFilingUrl,
       hasPriorQuarter: false,
+      comparisonStatus: 'prior_unavailable',
       newCount: 0,
       increasedCount: 0,
       decreasedCount: 0,
       exitedCount: 0,
-      unchangedCount: rows.length,
+      unchangedCount: 0,
       totalReportedValueThousandsUsd: totalValue,
       largestAdd: null,
       largestCut: null,
@@ -331,9 +377,16 @@ export function computeSec13fQuarterlyDiff(input: {
         fetchedAt: input.fetchedAt,
         publishedAt: `${input.disclosedAt}T00:00:00Z`,
         effectiveDate: input.currentPeriod,
-        dataQuality: 'CONFIRMED',
+        dataQuality: input.priorFetchError ? 'PARTIAL' : 'CONFIRMED',
         currency: 'USD',
-        methodology: 'sec-13f-hr-single-quarter'
+        methodology: 'sec-13f-hr-single-quarter',
+        ...(input.priorFetchError
+          ? {
+              unavailableReasonCode: 'PRIOR_QUARTER_UNAVAILABLE',
+              unavailableReasonZh: `上一季度 13F-HR 拉取失败（${input.priorFetchError}），仅展示本季持仓，不标记全仓新建`,
+              unavailableReasonEn: `Prior quarter 13F-HR fetch failed (${input.priorFetchError}); showing current holdings without fabricating NEW tags`
+            }
+          : {})
       })
     }
   }
@@ -437,6 +490,7 @@ export function computeSec13fQuarterlyDiff(input: {
     accessionNo: input.accessionNo,
     secFilingUrl: input.secFilingUrl,
     hasPriorQuarter: true,
+    comparisonStatus: 'comparable',
     newCount,
     increasedCount,
     decreasedCount,
@@ -495,10 +549,12 @@ export interface ParsedForm4Trade {
   companyName: string
   symbol: string
   tradeDate: string
+  filingDate: string | null
   transactionCode: string // SEC Form 4 code: P, S, A, M, F, G, etc.
   actionKind: Form4ActionKind
   shares: number
   pricePerShareUsd: number | null
+  sharesOwnedFollowing: number | null
   estimatedValueUsd: number | null
   secFilingUrl: string
   accessionNo: string
@@ -538,7 +594,7 @@ function mapForm4CodeToAction(code: string): Form4ActionKind {
 
 export function parseSecForm4Xml(
   xmlText: string,
-  meta: { secFilingUrl: string; accessionNo: string }
+  meta: { secFilingUrl: string; accessionNo: string; filingDate?: string | null }
 ): ParsedForm4Trade[] {
   assertSafeXmlNoDtd(xmlText)
 
@@ -548,6 +604,13 @@ export function parseSecForm4Xml(
   const officerTitle = extractTagText(xmlText, ['officerTitle'])
   const isDirector = extractTagText(xmlText, ['isDirector']).toLowerCase()
   const role = officerTitle || (isDirector === '1' || isDirector === 'true' ? 'Director' : 'Insider')
+  const periodOfReport = extractTagText(xmlText, ['periodOfReport']).slice(0, 10)
+  const resolvedFilingDate =
+    meta.filingDate && /^\d{4}-\d{2}-\d{2}$/.test(meta.filingDate.slice(0, 10))
+      ? meta.filingDate.slice(0, 10)
+      : /^\d{4}-\d{2}-\d{2}$/.test(periodOfReport)
+        ? periodOfReport
+        : null
 
   if (!symbol || !personName) return []
 
@@ -562,24 +625,29 @@ export function parseSecForm4Xml(
     const txCode = extractTagText(block, ['transactionCode']).toUpperCase()
     const sharesBlock = block.match(/<(?:[\w-]+:)?transactionShares\b[^>]*>[\s\S]*?<\/(?:[\w-]+:)?transactionShares>/i)?.[0] ?? ''
     const priceBlock = block.match(/<(?:[\w-]+:)?transactionPricePerShare\b[^>]*>[\s\S]*?<\/(?:[\w-]+:)?transactionPricePerShare>/i)?.[0] ?? ''
+    const postBlock = block.match(/<(?:[\w-]+:)?sharesOwnedFollowingTransaction\b[^>]*>[\s\S]*?<\/(?:[\w-]+:)?sharesOwnedFollowingTransaction>/i)?.[0] ?? ''
     const shares = Number.parseFloat(extractTagText(sharesBlock, ['value']).replace(/,/g, ''))
     const price = Number.parseFloat(extractTagText(priceBlock, ['value']).replace(/,/g, ''))
+    const postSharesRaw = Number.parseFloat(extractTagText(postBlock, ['value']).replace(/,/g, ''))
 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(tradeDate) || !txCode || !Number.isFinite(shares) || shares <= 0) {
       continue
     }
 
     const validPrice = Number.isFinite(price) && price >= 0 ? price : null
+    const sharesOwnedFollowing = Number.isFinite(postSharesRaw) && postSharesRaw >= 0 ? Math.round(postSharesRaw) : null
     trades.push({
       personName,
       role,
       companyName: companyName || symbol,
       symbol,
       tradeDate,
+      filingDate: resolvedFilingDate,
       transactionCode: txCode,
       actionKind: mapForm4CodeToAction(txCode),
       shares: Math.round(shares),
       pricePerShareUsd: validPrice,
+      sharesOwnedFollowing,
       estimatedValueUsd: validPrice !== null ? Math.round(shares * validPrice * 100) / 100 : null,
       secFilingUrl: meta.secFilingUrl,
       accessionNo: meta.accessionNo
@@ -753,16 +821,31 @@ export function importOfficialPtrDisclosures(
 
   const records: PtrImportedFilingRecord[] = []
   for (let i = 0; i < rows.length; i += 1) {
-    const r = rows[i] as Record<string, unknown>
+    const rawRow = rows[i]
+    if (!rawRow || typeof rawRow !== 'object') {
+      errors.push(`Row ${i + 1}: expected JSON object`)
+      continue
+    }
+    const r = rawRow as Record<string, unknown>
     const personName = String(r.personName ?? r.representative ?? r.senator ?? '').trim()
     const symbol = String(r.symbol ?? r.ticker ?? '').trim().toUpperCase()
     const txDate = String(r.transactionDate ?? r.transaction_date ?? '').trim().slice(0, 10)
-    const discDate = String(r.disclosureDate ?? r.disclosure_date ?? txDate).trim().slice(0, 10)
-    const rawType = String(r.tradeType ?? r.type ?? '').toLowerCase()
+    const rawDiscDate = String(r.disclosureDate ?? r.disclosure_date ?? '').trim().slice(0, 10)
+    const rawType = String(r.tradeType ?? r.type ?? '').trim().toLowerCase()
+    const rawAmount = String(r.amountRangeUsd ?? r.amount ?? '').trim()
     const officialUrl = String(r.officialFilingUrl ?? r.ptr_link ?? '').trim()
 
-    if (!personName || !symbol || !/^\d{4}-\d{2}-\d{2}$/.test(txDate)) {
-      errors.push(`Row ${i + 1}: missing personName, symbol, or valid YYYY-MM-DD transactionDate`)
+    // Round 6 Strict Validation: REJECT incomplete PTR rows (missing personName, ticker, date, or dollar range!)
+    // NEVER fabricate 'Undisclosed' or silent fallback dates!
+    if (!personName || !symbol || !/^[A-Z0-9.-]{1,12}$/.test(symbol) || !/^\d{4}-\d{2}-\d{2}$/.test(txDate) || !rawAmount) {
+      errors.push(
+        `Row ${i + 1}: rejected incomplete PTR record (requires personName, valid ticker symbol, YYYY-MM-DD transactionDate, and amountRangeUsd)`
+      )
+      continue
+    }
+
+    if (rawDiscDate && !/^\d{4}-\d{2}-\d{2}$/.test(rawDiscDate)) {
+      errors.push(`Row ${i + 1}: invalid disclosureDate "${rawDiscDate}" (expected YYYY-MM-DD)`)
       continue
     }
 
@@ -791,8 +874,8 @@ export function importOfficialPtrDisclosures(
       assetDescription: String(r.assetDescription ?? r.asset_description ?? symbol).trim(),
       tradeType,
       transactionDate: txDate,
-      disclosureDate: /^\d{4}-\d{2}-\d{2}$/.test(discDate) ? discDate : txDate,
-      amountRangeUsd: String(r.amountRangeUsd ?? r.amount ?? 'Undisclosed').trim(),
+      disclosureDate: rawDiscDate || txDate,
+      amountRangeUsd: rawAmount,
       officialFilingUrl: safeUrl
     })
   }
@@ -927,6 +1010,7 @@ export class DisclosureDirectoryService {
           accessionNo: '',
           secFilingUrl: submissionsUrl,
           hasPriorQuarter: false,
+          comparisonStatus: 'unavailable',
           newCount: 0,
           increasedCount: 0,
           decreasedCount: 0,
@@ -990,7 +1074,23 @@ export class DisclosureDirectoryService {
       }
 
       const currentFiling = await fetchSingleFiling(hrIndices[0])
-      const priorFiling = hrIndices.length >= 2 ? await fetchSingleFiling(hrIndices[1]) : null
+      // Round 6 R6-12: If prior quarter fails to fetch/parse, isolate the error and pass `priorHoldings: null`
+      // so `computeSec13fQuarterlyDiff` returns `comparisonStatus: 'prior_unavailable'` instead of failing the
+      // whole request OR falsely labeling every current holding as NEW!
+      let priorFiling: Awaited<ReturnType<typeof fetchSingleFiling>> | null = null
+      let priorFetchError: string | null = null
+      if (hrIndices.length >= 2) {
+        try {
+          priorFiling = await fetchSingleFiling(hrIndices[1])
+          if (priorFiling.parsed.isNoticeOnly || priorFiling.parsed.holdings.length === 0) {
+            priorFiling = null
+            priorFetchError = 'Prior quarter 13F was notice-only or contained 0 holdings'
+          }
+        } catch (priorErr) {
+          priorFiling = null
+          priorFetchError = priorErr instanceof Error ? priorErr.message : String(priorErr)
+        }
+      }
 
       return computeSec13fQuarterlyDiff({
         cik,
@@ -1002,6 +1102,7 @@ export class DisclosureDirectoryService {
         secFilingUrl: currentFiling.xmlUrl,
         currentHoldings: currentFiling.parsed.holdings,
         priorHoldings: priorFiling ? priorFiling.parsed.holdings : null,
+        priorFetchError,
         fetchedAt
       })
     } catch (err) {
@@ -1015,6 +1116,7 @@ export class DisclosureDirectoryService {
         accessionNo: '',
         secFilingUrl: submissionsUrl,
         hasPriorQuarter: false,
+        comparisonStatus: 'unavailable',
         newCount: 0,
         increasedCount: 0,
         decreasedCount: 0,
@@ -1061,6 +1163,7 @@ export class DisclosureDirectoryService {
           recent?: {
             form?: string[]
             accessionNumber?: string[]
+            filingDate?: string[]
             primaryDocument?: string[]
           }
         }
@@ -1069,6 +1172,7 @@ export class DisclosureDirectoryService {
       const recent = subJson.filings?.recent
       const forms = recent?.form ?? []
       const accessions = recent?.accessionNumber ?? []
+      const filingDates = recent?.filingDate ?? []
       const primaryDocs = recent?.primaryDocument ?? []
 
       const trades: ParsedForm4Trade[] = []
@@ -1088,7 +1192,11 @@ export class DisclosureDirectoryService {
         const accClean = acc.replace(/-/g, '')
         const xmlUrl = `https://www.sec.gov/Archives/edgar/data/${cikNumeric}/${accClean}/${cleanDoc}`
         const xmlText = await this.fetchSecText(xmlUrl, 'application/xml, text/xml', options?.signal)
-        const parsed = parseSecForm4Xml(xmlText, { secFilingUrl: xmlUrl, accessionNo: acc })
+        const parsed = parseSecForm4Xml(xmlText, {
+          secFilingUrl: xmlUrl,
+          accessionNo: acc,
+          filingDate: filingDates[i] ?? null
+        })
         trades.push(...parsed)
         fetchedCount += 1
       }

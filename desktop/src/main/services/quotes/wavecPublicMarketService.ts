@@ -245,6 +245,14 @@ export function computeEstimateDeviationStats(
 
 export type QdiiQuotaCategory = 'nasdaq100' | 'sp500' | 'tech' | 'global' | 'gold'
 export type QdiiQuotaStatus = 'open' | 'limited' | 'suspended' | 'unknown'
+/** Explicit fine-grained purchase cap state (R6-26: distinguishes `open_unlimited` from `open_cap_unknown`!). */
+export type QdiiQuotaSubStatus =
+  | 'open_unlimited'
+  | 'open_cap_unknown'
+  | 'limited_verified'
+  | 'limited_cap_unknown'
+  | 'suspended'
+  | 'unknown'
 export type QuotaDataQuality =
   | 'CONFIRMED'
   | 'REALTIME_ESTIMATE'
@@ -262,6 +270,8 @@ export interface QdiiQuotaItem {
   fundCompanyEn?: string
   category: QdiiQuotaCategory
   status: QdiiQuotaStatus
+  /** Explicit cap-verification sub-status: NEVER maps `open_cap_unknown` to "不限额"! */
+  quotaSubStatus?: QdiiQuotaSubStatus
   dailyLimitMinor: number | null
   /** True ONLY when a live source explicitly confirmed a numeric limit, unlimited status, or suspension. */
   limitVerified: boolean
@@ -278,6 +288,32 @@ export interface QdiiQuotaItem {
   isLive: boolean
 }
 
+export interface QdiiQuotaVerificationCounters {
+  statusVerifiedCount: number
+  capVerifiedCount: number
+  totalCount: number
+}
+
+export function summarizeQdiiQuotaVerification(
+  items: readonly QdiiQuotaItem[]
+): QdiiQuotaVerificationCounters {
+  let statusVerifiedCount = 0
+  let capVerifiedCount = 0
+  for (const it of items) {
+    if (it.isLive && it.status !== 'unknown' && it.sourceQuality !== 'UNAVAILABLE') {
+      statusVerifiedCount += 1
+    }
+    if (it.isLive && it.limitVerified) {
+      capVerifiedCount += 1
+    }
+  }
+  return {
+    statusVerifiedCount,
+    capVerifiedCount,
+    totalCount: items.length
+  }
+}
+
 export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] =
   EXPANDED_QDII_FUND_CATALOG.map((item) => ({
     fundCode: item.fundCode,
@@ -288,6 +324,7 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] =
     fundCompanyEn: item.fundCompanyEn,
     category: item.category,
     status: item.defaultStatus,
+    quotaSubStatus: 'unknown',
     dailyLimitMinor: item.defaultDailyLimitMinor,
     limitVerified: false,
     currency: item.currency,
@@ -296,9 +333,9 @@ export const CURATED_QDII_QUOTA_CATALOG: readonly QdiiQuotaItem[] =
     limitChangedNoticeKey: item.limitChangedNoticeKey,
     limitChangeNoticeZh: item.limitChangeNoticeZh,
     limitChangeNoticeEn: item.limitChangeNoticeEn,
-    updatedDate: '2026-12-16',
+    updatedDate: '',
     verifiedAt: null,
-    sourceQuality: 'CACHED',
+    sourceQuality: 'UNAVAILABLE',
     probeErrorReason: null,
     isLive: false
   }))
@@ -310,13 +347,15 @@ export function parseQuotaFromEastMoneyHtml(
 ): QdiiQuotaItem | null {
   if (!html || html.length < 40) return null
   const todayIso = nowIso.slice(0, 10)
+  // Strip tags lightly for robust label-value matching across EastMoney `jjfl_{code}.html` table cells
+  const plain = html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ')
 
   let status: QdiiQuotaStatus | null = null
-  if (/暂停申购/.test(html)) {
+  if (/暂停申购/.test(plain)) {
     status = 'suspended'
-  } else if (/限制大额申购/.test(html)) {
+  } else if (/限制大额申购/.test(plain)) {
     status = 'limited'
-  } else if (/开放申购/.test(html)) {
+  } else if (/开放申购/.test(plain)) {
     status = 'open'
   }
   if (!status) return null
@@ -324,13 +363,19 @@ export function parseQuotaFromEastMoneyHtml(
   let dailyLimitMinor: number | null = status === 'suspended' ? 0 : null
   let limitVerified = status === 'suspended'
 
-  const explicitUnlimited = /不限额|不限制大额|无申购限额|单日累计申购上限[^\d\n]{0,8}无限/.test(html)
-  const limitMatch = /单日累计申购上限[^\d]{0,16}([\d,.]+)\s*(万元|元|美元)?/.exec(html)
+  // Match official EastMoney jjfl cap labels (`日累计申购限额`, `单日累计购买上限`, `单日累计申购上限`)
+  const capLabelRe =
+    /(?:单日累计申购上限|日累计申购限额|单日累计购买上限|单日申购限额)[^0-9元美万无不]{0,20}([\d,.]+)\s*(万元|万美[元金]|元|美[元金])?/
+  const explicitUnlimited =
+    /不限额|不限制大额|无申购限额|(?:单日累计申购上限|日累计申购限额|单日累计购买上限)[^\d\n]{0,12}(?:无限|不限|无上限)/.test(
+      plain
+    )
+  const limitMatch = capLabelRe.exec(plain)
   if (limitMatch) {
     const rawNum = Number(limitMatch[1].replace(/,/g, ''))
     if (Number.isFinite(rawNum) && rawNum >= 0) {
-      const unit = limitMatch[2] ?? '元'
-      const multiplier = unit === '万元' ? 10_000 : 1
+      const unit = limitMatch[2] ?? (fallback.currency === 'USD' ? '美元' : '元')
+      const multiplier = unit.startsWith('万') ? 10_000 : 1
       dailyLimitMinor = Math.round(rawNum * multiplier * 100)
       limitVerified = true
     }
@@ -338,17 +383,28 @@ export function parseQuotaFromEastMoneyHtml(
     dailyLimitMinor = null
     limitVerified = true
   } else if (status === 'limited') {
-    // Limited status confirmed, but numeric daily limit could not be parsed from HTML -> never fabricate a number!
+    // Limited status confirmed, but numeric daily limit could not be parsed -> NEVER fabricate a number!
     dailyLimitMinor = null
     limitVerified = false
   } else if (status === 'open') {
-    // Open status confirmed, but limit threshold not explicitly stated -> never fabricate "Unlimited"!
+    // Open status confirmed, but daily cap not explicitly stated -> NEVER fabricate "Unlimited" (R6-26)!
     dailyLimitMinor = null
     limitVerified = false
   }
 
+  const quotaSubStatus: QdiiQuotaSubStatus =
+    status === 'suspended'
+      ? 'suspended'
+      : status === 'limited'
+        ? limitVerified
+          ? 'limited_verified'
+          : 'limited_cap_unknown'
+        : limitVerified
+          ? 'open_unlimited'
+          : 'open_cap_unknown'
+
   let limitChangedNoticeKey: string | null = fallback.limitChangedNoticeKey
-  if (status !== fallback.status) {
+  if (fallback.status !== 'unknown' && status !== fallback.status) {
     if (status === 'suspended') limitChangedNoticeKey = 'quotaSuspended'
     else if (status === 'open') limitChangedNoticeKey = 'quotaRestored'
     else limitChangedNoticeKey = 'quotaTightened'
@@ -357,6 +413,7 @@ export function parseQuotaFromEastMoneyHtml(
   return {
     ...fallback,
     status,
+    quotaSubStatus,
     dailyLimitMinor,
     limitVerified,
     limitChangedNoticeKey,
@@ -368,27 +425,249 @@ export function parseQuotaFromEastMoneyHtml(
   }
 }
 
+/**
+ * Fallback parser for EastMoney `F10DataApi.aspx?type=lsjz&code=...&page=1&per=1` table
+ * extracting official purchase status when `jjfl_{code}.html` is rate-limited or omits status.
+ * NEVER fabricates a daily cap (`limitVerified: false` except for `suspended`).
+ */
+export function parseQuotaStatusFromLsjzHtml(
+  html: string,
+  fallback: QdiiQuotaItem,
+  nowIso: string = new Date().toISOString()
+): QdiiQuotaItem | null {
+  if (!html || html.length < 30) return null
+  const plain = html.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/gi, ' ').replace(/\s+/g, ' ')
+  let status: QdiiQuotaStatus | null = null
+  if (/暂停申购/.test(plain)) status = 'suspended'
+  else if (/限制大额申购/.test(plain)) status = 'limited'
+  else if (/开放申购/.test(plain)) status = 'open'
+  if (!status) return null
+
+  const isSuspended = status === 'suspended'
+  return {
+    ...fallback,
+    status,
+    quotaSubStatus: isSuspended
+      ? 'suspended'
+      : status === 'limited'
+        ? 'limited_cap_unknown'
+        : 'open_cap_unknown',
+    dailyLimitMinor: isSuspended ? 0 : null,
+    limitVerified: isSuspended,
+    updatedDate: nowIso.slice(0, 10),
+    verifiedAt: nowIso,
+    sourceQuality: isSuspended ? 'CONFIRMED' : 'PARTIAL',
+    probeErrorReason: isSuspended ? null : 'LSJZ_STATUS_ONLY_CAP_UNSTATED',
+    isLive: true
+  }
+}
+
+function sleepMs(ms: number): Promise<void> {
+  if (ms <= 0) return Promise.resolve()
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function fetchFundQuotaText(
+  url: string,
+  options: {
+    intelClient?: QuoteSessionClient
+    fetcher?: typeof fetch
+    timeoutMs: number
+    signal?: AbortSignal
+  }
+): Promise<{ status: number; body: string }> {
+  if (options.intelClient) {
+    const resp = await options.intelClient.fetch(url, {
+      timeoutMs: options.timeoutMs,
+      signal: options.signal,
+      headers: {
+        Accept: 'text/html,application/xhtml+xml',
+        Referer: 'https://fundf10.eastmoney.com/'
+      }
+    })
+    return { status: resp.status, body: resp.text() }
+  }
+  if (options.fetcher) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), options.timeoutMs)
+    try {
+      const resp = await options.fetcher(url, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: {
+          Accept: 'text/html,application/xhtml+xml',
+          Referer: 'https://fundf10.eastmoney.com/'
+        }
+      })
+      return { status: resp.status, body: resp.ok ? await resp.text() : '' }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  return { status: 0, body: '' }
+}
+
+/**
+ * On-demand single-fund quota lookup (`jjfl_{code}.html` primary + `lsjz` status fallback)
+ * for Fund Detail view (`#144` Addendum 2) with HTTP 514 backoff protection.
+ */
+export async function fetchSingleFundQuota(
+  fundCode: string,
+  options?: {
+    intelSessionClient?: QuoteSessionClient
+    fetcher?: typeof fetch
+    timeoutMs?: number
+    pacingMs?: number
+    nowProvider?: () => Date
+    signal?: AbortSignal
+  }
+): Promise<QdiiQuotaItem> {
+  const cleanCode = fundCode.trim().toUpperCase()
+  const baseItem: QdiiQuotaItem =
+    CURATED_QDII_QUOTA_CATALOG.find((c) => c.fundCode === cleanCode) ?? {
+      fundCode: cleanCode,
+      fundName: cleanCode,
+      fundNameZh: cleanCode,
+      fundNameEn: cleanCode,
+      category: 'global',
+      status: 'unknown',
+      quotaSubStatus: 'unknown',
+      dailyLimitMinor: null,
+      limitVerified: false,
+      currency: 'CNY',
+      ytdReturnBps: null,
+      oneYearReturnBps: null,
+      limitChangedNoticeKey: null,
+      limitChangeNoticeZh: null,
+      limitChangeNoticeEn: null,
+      updatedDate: '',
+      verifiedAt: null,
+      sourceQuality: 'UNAVAILABLE',
+      probeErrorReason: null,
+      isLive: false
+    }
+
+  const intelClient = options?.intelSessionClient
+  const fetcher = options?.fetcher
+  const timeoutMs = options?.timeoutMs ?? 5_000
+  const nowProvider = options?.nowProvider ?? (() => new Date())
+  const retryDelayMs = options?.pacingMs !== undefined ? options.pacingMs : intelClient ? 350 : 0
+
+  if (!intelClient && !fetcher) {
+    return {
+      ...baseItem,
+      limitVerified: false,
+      verifiedAt: null,
+      sourceQuality: 'UNAVAILABLE',
+      probeErrorReason: 'OFFLINE_OR_NO_INTEL_POLICY_CLIENT',
+      isLive: false
+    }
+  }
+
+  const jjflUrl = `https://fundf10.eastmoney.com/jjfl_${encodeURIComponent(cleanCode)}.html`
+  let lastStatus = 0
+  try {
+    let res = await fetchFundQuotaText(jjflUrl, { intelClient, fetcher, timeoutMs, signal: options?.signal })
+    lastStatus = res.status
+    // Gentle retry once on EastMoney HTTP 514 (Frequency Capped) or 429
+    if ((res.status === 514 || res.status === 429) && !options?.signal?.aborted) {
+      await sleepMs(retryDelayMs > 0 ? retryDelayMs * 2 : 0)
+      res = await fetchFundQuotaText(jjflUrl, { intelClient, fetcher, timeoutMs, signal: options?.signal })
+      lastStatus = res.status
+    }
+    if (res.status >= 200 && res.status < 300) {
+      const parsed = parseQuotaFromEastMoneyHtml(res.body, baseItem, nowProvider().toISOString())
+      if (parsed) return parsed
+    }
+  } catch (err) {
+    lastStatus = 0
+    void err
+  }
+
+  // Fallback to `lsjz` on `fundf10.eastmoney.com` for purchase status when `jjfl` failed/omitted status
+  try {
+    const lsjzUrl = `https://fundf10.eastmoney.com/F10DataApi.aspx?type=lsjz&code=${encodeURIComponent(cleanCode)}&page=1&per=1`
+    const lsjzRes = await fetchFundQuotaText(lsjzUrl, { intelClient, fetcher, timeoutMs, signal: options?.signal })
+    if (lsjzRes.status >= 200 && lsjzRes.status < 300) {
+      const parsedLsjz = parseQuotaStatusFromLsjzHtml(lsjzRes.body, baseItem, nowProvider().toISOString())
+      if (parsedLsjz) return parsedLsjz
+    }
+  } catch {
+    // Fall through to honest unavailable
+  }
+
+  return {
+    ...baseItem,
+    status: 'unknown',
+    quotaSubStatus: 'unknown',
+    dailyLimitMinor: null,
+    limitVerified: false,
+    verifiedAt: null,
+    sourceQuality: 'UNAVAILABLE',
+    probeErrorReason: lastStatus > 0 ? `HTTP_${lastStatus}` : 'PROBE_FAILED',
+    isLive: false
+  }
+}
+
 export async function fetchQdiiQuotaBoard(options?: {
   intelSessionClient?: QuoteSessionClient
   fetcher?: typeof fetch
   timeoutMs?: number
   priorityFundCodes?: readonly string[]
+  /** Optional subset of fund codes for on-demand single/few-fund lookup (`#144` Addendum 2). */
+  fundCodes?: readonly string[]
+  /** Concurrency cap (default 2 to avoid EastMoney HTTP 514 Frequency Capped!). */
+  concurrency?: number
+  /** Gentle inter-request pacing in ms (defaults to 150ms for live intelClient, 0ms for mock fetcher). */
+  pacingMs?: number
   nowProvider?: () => Date
   signal?: AbortSignal
 }): Promise<QdiiQuotaItem[]> {
   const intelClient = options?.intelSessionClient
   const fetcher = options?.fetcher
-  const timeoutMs = options?.timeoutMs ?? 4_000
+  const timeoutMs = options?.timeoutMs ?? 5_000
   const nowProvider = options?.nowProvider ?? (() => new Date())
+
+  const requestedCodes = options?.fundCodes
+    ? Array.from(new Set(options.fundCodes.map((c) => c.trim().toUpperCase()).filter(Boolean)))
+    : null
+
+  const targetList: QdiiQuotaItem[] = requestedCodes
+    ? requestedCodes.map(
+        (code) =>
+          CURATED_QDII_QUOTA_CATALOG.find((c) => c.fundCode === code) ?? {
+            fundCode: code,
+            fundName: code,
+            fundNameZh: code,
+            fundNameEn: code,
+            category: 'global',
+            status: 'unknown',
+            quotaSubStatus: 'unknown',
+            dailyLimitMinor: null,
+            limitVerified: false,
+            currency: 'CNY',
+            ytdReturnBps: null,
+            oneYearReturnBps: null,
+            limitChangedNoticeKey: null,
+            limitChangeNoticeZh: null,
+            limitChangeNoticeEn: null,
+            updatedDate: '',
+            verifiedAt: null,
+            sourceQuality: 'UNAVAILABLE',
+            probeErrorReason: null,
+            isLive: false
+          }
+      )
+    : [...CURATED_QDII_QUOTA_CATALOG]
 
   // Never fall back to naked global `fetch`: require policy-enforced MarketIntelPolicy client
   // (or an explicitly injected test fetcher).
   if (!intelClient && !fetcher) {
-    return CURATED_QDII_QUOTA_CATALOG.map((item) => ({
+    return targetList.map((item) => ({
       ...item,
       limitVerified: false,
       verifiedAt: null,
-      sourceQuality: 'CACHED',
+      sourceQuality: 'UNAVAILABLE',
       probeErrorReason: 'OFFLINE_OR_NO_INTEL_POLICY_CLIENT',
       isLive: false
     }))
@@ -397,85 +676,50 @@ export async function fetchQdiiQuotaBoard(options?: {
   const prioritySet = new Set(
     (options?.priorityFundCodes ?? []).map((code) => code.trim().toUpperCase()).filter(Boolean)
   )
-  const orderedIndices = CURATED_QDII_QUOTA_CATALOG.map((_, idx) => idx).sort((a, b) => {
-    const aPri = prioritySet.has(CURATED_QDII_QUOTA_CATALOG[a].fundCode) ? 0 : 1
-    const bPri = prioritySet.has(CURATED_QDII_QUOTA_CATALOG[b].fundCode) ? 0 : 1
+  const orderedIndices = targetList.map((_, idx) => idx).sort((a, b) => {
+    const aPri = prioritySet.has(targetList[a].fundCode) ? 0 : 1
+    const bPri = prioritySet.has(targetList[b].fundCode) ? 0 : 1
     return aPri - bPri || a - b
   })
 
-  const results: QdiiQuotaItem[] = new Array(CURATED_QDII_QUOTA_CATALOG.length)
+  const results: QdiiQuotaItem[] = new Array(targetList.length)
   let cursor = 0
-  const concurrency = Math.min(6, orderedIndices.length)
+  // Round 6: Throttle EastMoney `fundf10` strictly to concurrency 2 + gentle pacing to prevent HTTP 514!
+  const concurrency = Math.max(1, Math.min(options?.concurrency ?? 2, orderedIndices.length))
+  const pacingMs = options?.pacingMs !== undefined ? Math.max(0, options.pacingMs) : intelClient ? 150 : 0
+
   const workers = Array.from({ length: concurrency }, async () => {
     while (cursor < orderedIndices.length) {
-      const idx = orderedIndices[cursor]
+      const idx = cursor
       cursor += 1
-      const item = CURATED_QDII_QUOTA_CATALOG[idx]
-      const url = `https://fundf10.eastmoney.com/jjfl_${encodeURIComponent(item.fundCode)}.html`
-      try {
-        let statusCode = 0
-        let body = ''
-        if (intelClient) {
-          const resp = await intelClient.fetch(url, {
-            timeoutMs,
-            signal: options?.signal,
-            headers: { Accept: 'text/html,application/xhtml+xml' }
-          })
-          statusCode = resp.status
-          body = resp.text()
-        } else if (fetcher) {
-          const controller = new AbortController()
-          const timer = setTimeout(() => controller.abort(), timeoutMs)
-          try {
-            const resp = await fetcher(url, {
-              method: 'GET',
-              signal: controller.signal,
-              headers: { Accept: 'text/html,application/xhtml+xml' }
-            })
-            statusCode = resp.status
-            if (resp.ok) {
-              body = await resp.text()
-            }
-          } finally {
-            clearTimeout(timer)
-          }
-        }
-
-        if (statusCode < 200 || statusCode >= 300) {
-          results[idx] = {
-            ...item,
-            limitVerified: false,
-            verifiedAt: null,
-            sourceQuality: 'CACHED',
-            probeErrorReason: `HTTP_${statusCode || 'ERR'}`,
-            isLive: false
-          }
-          continue
-        }
-        const parsed = parseQuotaFromEastMoneyHtml(body, item, nowProvider().toISOString())
-        results[idx] = parsed ?? {
-          ...item,
-          limitVerified: false,
-          verifiedAt: null,
-          sourceQuality: 'CACHED',
-          probeErrorReason: 'HTML_PARSE_UNRECOGNIZED',
-          isLive: false
-        }
-      } catch (err) {
-        results[idx] = {
-          ...item,
-          limitVerified: false,
-          verifiedAt: null,
-          sourceQuality: 'CACHED',
-          probeErrorReason: err instanceof Error ? err.message : 'PROBE_FAILED',
-          isLive: false
-        }
+      const targetIdx = orderedIndices[idx]
+      const item = targetList[targetIdx]
+      results[targetIdx] = await fetchSingleFundQuota(item.fundCode, {
+        intelSessionClient: intelClient,
+        fetcher,
+        timeoutMs,
+        pacingMs,
+        nowProvider,
+        signal: options?.signal
+      })
+      if (pacingMs > 0 && cursor < orderedIndices.length) {
+        await sleepMs(pacingMs)
       }
     }
   })
   await Promise.all(workers)
 
   return results
+}
+
+export async function fetchQdiiQuotaBoardWithSummary(
+  options?: Parameters<typeof fetchQdiiQuotaBoard>[0]
+): Promise<QdiiQuotaVerificationCounters & { items: QdiiQuotaItem[] }> {
+  const items = await fetchQdiiQuotaBoard(options)
+  return {
+    items,
+    ...summarizeQdiiQuotaVerification(items)
+  }
 }
 
 // ============================================================================

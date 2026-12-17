@@ -122,7 +122,7 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
   return (
     <header
       data-testid="app-titlebar"
-      className="app-drag flex shrink-0 items-center justify-between gap-3 border-b pl-3.5 select-none"
+      className="app-drag flex w-full max-w-full shrink-0 items-center justify-between gap-2 overflow-hidden border-b pl-3 select-none"
       style={{
         height: 'var(--titlebar-height, 44px)',
         backgroundColor: 'var(--bg-chrome)',
@@ -142,12 +142,12 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
 
       {/* Item 2: Centered Calm Global Search (Ctrl+K) */}
       {!minimal ? (
-        <div className="app-no-drag flex min-w-0 flex-1 justify-center px-2">
+        <div className="app-no-drag flex min-w-0 flex-1 justify-center px-1.5">
           <button
             type="button"
             data-testid="titlebar-search-btn"
             onClick={() => openModal('command_palette')}
-            className="flex h-7 w-full max-w-[320px] items-center justify-between gap-2 rounded-full border px-3 text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
+            className="flex h-7 w-full min-w-[96px] max-w-[320px] items-center justify-between gap-2 rounded-full border px-2.5 text-[12px] transition-colors hover:bg-[var(--bg-hover)]"
             style={{
               backgroundColor: 'var(--bg-surface)',
               borderColor: 'var(--border-hairline)',
@@ -156,11 +156,11 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
             aria-label={t('commands.open')}
             title={t('commands.hint')}
           >
-            <span className="flex min-w-0 items-center gap-2 truncate">
+            <span className="flex min-w-0 items-center gap-1.5 truncate">
               <Search size={13} strokeWidth={1.75} className="shrink-0" />
               <span className="truncate">{t('v1:titlebar.searchLabel')}</span>
             </span>
-            <span className="shrink-0 font-mono text-[10.5px]">Ctrl+K</span>
+            <span className="hidden shrink-0 font-mono text-[10.5px] sm:inline">Ctrl+K</span>
           </button>
         </div>
       ) : (

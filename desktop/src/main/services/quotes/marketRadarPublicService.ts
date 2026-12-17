@@ -28,10 +28,16 @@ import {
   type FearGreedSnapshot,
   type InsiderForm4Disclosure,
   type Institutional13FInstitution,
+  type MonthlyMatrixBenchmarkSymbol,
   type MonthlyReturnBarInput,
   type MonthlyReturnsMatrixResult,
   type UsHeatmapCategory
 } from '../../../shared/engine/marketIntelligencePack'
+import {
+  computeSafeChangeMetrics,
+  encodeYahooChartSymbolOnce,
+  resolveYahooSafePreviousClose
+} from '../../../shared/engine/marketQuoteNormalizer'
 import type { Market } from '../../../shared/types/domain'
 import type { QuoteSessionClient } from './sessionClient'
 import {
@@ -74,7 +80,7 @@ export interface RadarHeatmapTile {
   source: string
 }
 
-export type MonthlyMatrixBenchmarkSymbol = '^NDX' | '^XNDX' | '^GSPC'
+export type { MonthlyMatrixBenchmarkSymbol }
 
 export interface MarketRadarSnapshot {
   fetchedAt: string
@@ -89,6 +95,7 @@ export interface MarketRadarSnapshot {
     '^NDX': MonthlyReturnsMatrixResult
     '^XNDX'?: MonthlyReturnsMatrixResult
     '^GSPC': MonthlyReturnsMatrixResult
+    QQQ?: MonthlyReturnsMatrixResult
   }
   disclosures13f: readonly Institutional13FInstitution[]
   congressDisclosures: readonly CongressTradeDisclosure[]
@@ -306,11 +313,13 @@ export function parseTencentUsBatchResponse(
 
 /**
  * Pure parser extracting an accurate latest quote & previous daily close from Yahoo `/v8/finance/chart`.
- * Never mistakes a multi-day range start (`chartPreviousClose`) for yesterday's close when daily closes exist.
+ * Round 6 (R6-01..R6-03): NEVER uses `chartPreviousClose` on multi-day ranges (`5d`, `1y`, etc.);
+ * returns `prevClose: null, changePct: null, changeBps: null` when no reliable prior-day close exists.
  */
 export function parseYahooChartLatestQuote(
   payload: unknown,
-  sessionMode: MarketRadarSessionMode = 'current'
+  sessionMode: MarketRadarSessionMode = 'current',
+  rangeHint: string = '5d'
 ): {
   price: number | null
   prevClose: number | null
@@ -326,7 +335,8 @@ export function parseYahooChartLatestQuote(
   if (!result) {
     return { price: null, prevClose: null, changePct: null, changeBps: null, observedAt: null, closes: [] }
   }
-  const meta = result.meta ?? {}
+  const meta = (result.meta ?? {}) as Record<string, unknown>
+  const timestamps = Array.isArray(result.timestamp) ? result.timestamp : []
   const rawCloses = result.indicators?.quote?.[0]?.close ?? []
   const closes = rawCloses.filter((c): c is number => typeof c === 'number' && Number.isFinite(c) && c > 0)
 
@@ -336,16 +346,16 @@ export function parseYahooChartLatestQuote(
       ? (safePos(meta.preMarketPrice) ?? safePos(meta.postMarketPrice) ?? regularPrice)
       : regularPrice
 
-  const prevClose =
-    safePos(meta.previousClose) ??
-    (closes.length >= 2 ? closes[closes.length - 2] : safePos(meta.chartPreviousClose))
+  const prevClose = resolveYahooSafePreviousClose({
+    meta,
+    timestamps,
+    closes: rawCloses,
+    range: rangeHint,
+    interval: '1d'
+  })
 
   const price = extendedPrice
-  const changePct =
-    price !== null && prevClose !== null && prevClose > 0
-      ? Math.round(((price - prevClose) / prevClose) * 10_000) / 100
-      : null
-  const changeBps = changePct !== null ? Math.round(changePct * 100) : null
+  const { changePct, changeBps } = computeSafeChangeMetrics(price, prevClose)
   const observedAt =
     typeof meta.regularMarketTime === 'number' && meta.regularMarketTime > 0
       ? new Date(meta.regularMarketTime * 1000).toISOString()
@@ -384,7 +394,7 @@ async function fetchYahooChartRaw(
 ): Promise<unknown | null> {
   const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'] as const
   for (const host of hosts) {
-    const url = `https://${host}/v8/finance/chart/${encodeURIComponent(symbol)}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}`
+    const url = `https://${host}/v8/finance/chart/${encodeYahooChartSymbolOnce(symbol)}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}`
     try {
       const res = await sessionClient.fetch(url, {
         headers: { Accept: 'application/json' },
@@ -511,7 +521,9 @@ export class MarketRadarPublicService {
         ? '^GSPC'
         : input.monthlyMatrixSymbol === '^XNDX'
           ? '^XNDX'
-          : '^NDX'
+          : input.monthlyMatrixSymbol === 'QQQ'
+            ? 'QQQ'
+            : '^NDX'
     const locale: 'zh-CN' | 'en' = input.locale === 'en' ? 'en' : 'zh-CN'
     const now = this.nowProvider()
     const nowMs = now.getTime()
@@ -574,6 +586,7 @@ export class MarketRadarPublicService {
           const res = await this.intelSessionClient.fetch(CNN_FEAR_GREED_URL, {
             headers: {
               Accept: 'application/json',
+              Referer: 'https://www.cnn.com/markets/fear-and-greed',
               'User-Agent':
                 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
             },
@@ -746,7 +759,7 @@ export class MarketRadarPublicService {
         constituents: liveConstituents,
         fxPair: isUsdShare ? 'USD/USD' : 'USD/CNY',
         fxChangeBps: isUsdShare ? 0 : (usdCnyFx.changeBps ?? 0),
-        ytdReturnBps: fund.defaultYtdReturnBps,
+        ytdReturnBps: fund.defaultYtdReturnBps ?? undefined,
         disclosureDate: '2026-09-30',
         asOfBeijingTime: beijingTime,
         locale,

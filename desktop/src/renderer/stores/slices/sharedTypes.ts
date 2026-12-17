@@ -386,7 +386,6 @@ export type NavViewId =
   | 'returns'
   | 'plan'
   | 'market'
-  | 'quota'
   | 'tools'
   | 'rebalance'
   | 'obligations'
@@ -512,7 +511,6 @@ export const DEFAULT_LANDING_ROUTE_OPTIONS: readonly NavViewId[] = [
   'overview',
   'holdings',
   'market',
-  'quota',
   'returns',
   'plan',
   'tools'

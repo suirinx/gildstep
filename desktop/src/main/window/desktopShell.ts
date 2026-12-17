@@ -1,6 +1,7 @@
 import fs from 'node:fs'
 import { getAppLocale, tShared, type AppLocale } from '../../shared/i18n'
 import path from 'node:path'
+import * as electron from 'electron'
 import {
   BrowserWindow,
   Menu,
@@ -544,15 +545,132 @@ export function isAllowedExplorerPath(
   return true
 }
 
+export interface DisplayWorkAreaRect {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface ResponsiveWindowBounds {
+  width: number
+  height: number
+  minWidth: number
+  minHeight: number
+  x: number | undefined
+  y: number | undefined
+}
+
+/**
+ * Computes DPI-safe responsive initial bounds & minimum size for the Electron main window
+ * so 150%/175%/200% Windows laptop displays NEVER clip the rightmost edge or block resizing (`R6-30`).
+ */
+export function computeResponsiveWindowBounds(
+  workArea?: DisplayWorkAreaRect | null
+): ResponsiveWindowBounds {
+  if (
+    !workArea ||
+    !Number.isFinite(workArea.width) ||
+    !Number.isFinite(workArea.height) ||
+    !Number.isFinite(workArea.x) ||
+    !Number.isFinite(workArea.y) ||
+    workArea.width <= 0 ||
+    workArea.height <= 0
+  ) {
+    return {
+      width: 1280,
+      height: 800,
+      minWidth: 840,
+      minHeight: 560,
+      x: undefined,
+      y: undefined
+    }
+  }
+
+  const safeWorkWidth = Math.floor(workArea.width)
+  const safeWorkHeight = Math.floor(workArea.height)
+  const safeWorkX = Math.floor(workArea.x)
+  const safeWorkY = Math.floor(workArea.y)
+
+  const width = Math.min(safeWorkWidth, Math.min(1380, Math.max(760, safeWorkWidth - 24)))
+  const height = Math.min(safeWorkHeight, Math.min(860, Math.max(560, safeWorkHeight - 24)))
+  const minWidth = Math.min(width, Math.min(840, Math.max(640, safeWorkWidth)))
+  const minHeight = Math.min(height, Math.min(560, Math.max(480, safeWorkHeight)))
+  const x = safeWorkX + Math.max(0, Math.floor((safeWorkWidth - width) / 2))
+  const y = safeWorkY + Math.max(0, Math.floor((safeWorkHeight - height) / 2))
+
+  return { width, height, minWidth, minHeight, x, y }
+}
+
+/**
+ * Clamps an existing window rectangle cleanly inside a display `workArea` after live Windows
+ * DPI scaling or monitor configuration changes. Returns `null` if already within bounds.
+ */
+export function clampWindowBoundsToWorkArea(
+  current: DisplayWorkAreaRect,
+  workArea: DisplayWorkAreaRect
+): DisplayWorkAreaRect | null {
+  if (
+    !Number.isFinite(workArea.width) ||
+    !Number.isFinite(workArea.height) ||
+    workArea.width <= 0 ||
+    workArea.height <= 0
+  ) {
+    return null
+  }
+  const safeWorkX = Math.floor(workArea.x)
+  const safeWorkY = Math.floor(workArea.y)
+  const safeWorkWidth = Math.floor(workArea.width)
+  const safeWorkHeight = Math.floor(workArea.height)
+
+  const nextWidth = Math.max(1, Math.min(Math.floor(current.width), safeWorkWidth))
+  const nextHeight = Math.max(1, Math.min(Math.floor(current.height), safeWorkHeight))
+  const maxX = safeWorkX + safeWorkWidth - nextWidth
+  const maxY = safeWorkY + safeWorkHeight - nextHeight
+  const nextX = Math.max(safeWorkX, Math.min(Math.floor(current.x), maxX))
+  const nextY = Math.max(safeWorkY, Math.min(Math.floor(current.y), maxY))
+
+  if (
+    nextX === Math.floor(current.x) &&
+    nextY === Math.floor(current.y) &&
+    nextWidth === Math.floor(current.width) &&
+    nextHeight === Math.floor(current.height)
+  ) {
+    return null
+  }
+
+  return { x: nextX, y: nextY, width: nextWidth, height: nextHeight }
+}
+
+function getElectronScreenSafe(): Electron.Screen | null {
+  try {
+    const candidate = (electron as unknown as { screen?: Electron.Screen }).screen
+    return candidate && typeof candidate.getPrimaryDisplay === 'function' ? candidate : null
+  } catch {
+    return null
+  }
+}
+
 /**
  * Creates the hardened frameless main Electron BrowserWindow (Spec §5.3).
  */
 export function createMainWindow(options: CreateMainWindowOptions): BrowserWindow {
+  const electronScreen = getElectronScreenSafe()
+  let initialWorkArea: DisplayWorkAreaRect | null = null
+  try {
+    initialWorkArea = electronScreen?.getPrimaryDisplay()?.workArea ?? null
+  } catch {
+    initialWorkArea = null
+  }
+  const responsiveBounds = computeResponsiveWindowBounds(initialWorkArea)
+
   const win = new BrowserWindow({
-    width: 1380,
-    height: 860,
-    minWidth: 1120,
-    minHeight: 720,
+    width: responsiveBounds.width,
+    height: responsiveBounds.height,
+    minWidth: responsiveBounds.minWidth,
+    minHeight: responsiveBounds.minHeight,
+    ...(responsiveBounds.x !== undefined ? { x: responsiveBounds.x } : {}),
+    ...(responsiveBounds.y !== undefined ? { y: responsiveBounds.y } : {}),
     frame: false,
     show: false,
     title: tShared(getAppLocale(), 'common:appName'),
@@ -568,6 +686,39 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
       navigateOnDragDrop: false
     }
   })
+
+  const handleDisplayMetricsChanged = (): void => {
+    try {
+      if (win.isDestroyed()) return
+      if (typeof win.isMaximized === 'function' && win.isMaximized()) return
+      if (typeof win.isFullScreen === 'function' && win.isFullScreen()) return
+      const screenApi = getElectronScreenSafe()
+      if (!screenApi || typeof win.getBounds !== 'function') return
+      const currentBounds = win.getBounds()
+      const display =
+        typeof screenApi.getDisplayMatching === 'function'
+          ? screenApi.getDisplayMatching(currentBounds)
+          : screenApi.getPrimaryDisplay()
+      const workArea = display?.workArea
+      if (!workArea) return
+      const updatedResponsive = computeResponsiveWindowBounds(workArea)
+      if (typeof win.setMinimumSize === 'function') {
+        win.setMinimumSize(updatedResponsive.minWidth, updatedResponsive.minHeight)
+      }
+      const clamped = clampWindowBoundsToWorkArea(currentBounds, workArea)
+      if (clamped && typeof win.setBounds === 'function') {
+        win.setBounds(clamped)
+      }
+    } catch {
+      // Defensive: ignore transient display-metric race errors
+    }
+  }
+
+  try {
+    electronScreen?.on?.('display-metrics-changed', handleDisplayMetricsChanged)
+  } catch {
+    // Guarded for mocked electron.screen
+  }
 
   attachCspHeaderPolicy(win.webContents.session, {
     isPackaged: options.isPackaged,
@@ -645,6 +796,11 @@ export function createMainWindow(options: CreateMainWindowOptions): BrowserWindo
 
   win.on('closed', () => {
     clearShowFallbackTimer()
+    try {
+      electronScreen?.removeListener?.('display-metrics-changed', handleDisplayMetricsChanged)
+    } catch {
+      // Ignore cleanup errors on mocked screen
+    }
   })
 
   win.on('unresponsive', () => {

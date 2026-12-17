@@ -929,6 +929,18 @@ if (isStep0Probe) {
             category: 'market_close_reminder'
           }
         },
+        onEvaluateDrawdownAlerts: async (nowIso) => {
+          if (!ipcRuntime) return []
+          return ipcRuntime.getRound5Runtime().runBackgroundDrawdownAlerts(nowIso)
+        },
+        onCheckDisclosureUpdates: async (nowIso) => {
+          if (!ipcRuntime) return []
+          return ipcRuntime.getRound5Runtime().runBackgroundDisclosureCheck(nowIso)
+        },
+        onGenerateMorningDailyBrief: async (nowIso) => {
+          if (!ipcRuntime) return null
+          return ipcRuntime.getRound5Runtime().runBackgroundMorningBrief(nowIso)
+        },
         quoteIntervalMinutes: DEFAULT_APP_SETTINGS.quoteRefreshIntervalMinutes,
         quoteIntervalSeconds: 30,
         isWindowVisible: () =>
@@ -1053,6 +1065,8 @@ if (isStep0Probe) {
         if (repos) {
           repos.obligations.ensureMonthlyInstances(todayIso)
         }
+        // Round 6 one-time migration cleanup: purge retired social provider key preference only
+        ipcRuntime.getRound5Runtime().cleanupLegacySocialKeys()
 
         const proxyTargets: Array<{ name: string; apply: () => Promise<void> }> = [
           { name: 'quote', apply: () => quoteSessionClient!.applyProxyConfig(initialSettings.proxy) },

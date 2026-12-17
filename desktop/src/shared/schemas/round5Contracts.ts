@@ -4,7 +4,6 @@
 // - Independent per-field QDII Quota rows (never mapping unknown limits to "unlimited")
 // - Real public Market Calendar events (with verification state & timed UTC bounds)
 // - Prediction Markets (Polymarket public read-only contracts)
-// - Public Social Sentiment posts & summaries
 // - Unified 13F / Form 4 / Congress PTR Directories, Subscriptions & Disclosure Inbox
 // - Recurring SIP / DCA Auto-Post plans (`DAILY_TRADING_DAY`, `autoPostOnNav`, `lastSettledNavDate`)
 // - Market Alert Hysteresis rules (band, cooldown, quiet hours)
@@ -116,8 +115,12 @@ export const realCalendarEventSchema = z
     id: z.string().trim().min(1).max(160),
     kind: realCalendarEventKindSchema,
     verificationState: calendarVerificationStateSchema,
-    /** Explicit ICS / OS calendar export eligibility: strictly false when unverified! */
+    /** Explicit ICS / OS calendar export eligibility: strictly false when unverified or BMO/AMC clock unconfirmed! */
     isIcsEligible: z.boolean(),
+    /** Optional earnings/release timing session ('BMO' | 'AMC' | 'TBD' | 'EXACT'). */
+    session: z.enum(['BMO', 'AMC', 'TBD', 'EXACT']).nullable().optional(),
+    /** Optional company market cap in USD for importance sorting (large-cap first, never alphabetical). */
+    marketCapUsd: z.number().nonnegative().nullable().optional(),
     dateIso: r5IsoDateSchema,
     startUtcIso: r5IsoTimestampSchema.nullable().optional(),
     endUtcIso: r5IsoTimestampSchema.nullable().optional(),
@@ -174,44 +177,7 @@ export type PredictionMarketContract = z.infer<typeof predictionMarketContractSc
 export type PredictionMarketSnapshot = z.infer<typeof predictionMarketSnapshotSchema>
 
 // ---------------------------------------------------------------------------
-// 5. Public Social Sentiment
-// ---------------------------------------------------------------------------
-
-export const socialSentimentPolaritySchema = z.enum(['bullish', 'bearish', 'neutral'])
-
-export const socialSentimentPostSchema = z
-  .object({
-    id: z.string().trim().min(1).max(160),
-    platform: z.string().trim().min(1).max(64),
-    authorHandle: z.string().trim().min(1).max(120),
-    symbols: z.array(z.string().trim().min(1).max(32)).max(20),
-    title: z.string().trim().min(1).max(500),
-    excerpt: z.string().trim().max(1500).nullable().optional(),
-    polarity: socialSentimentPolaritySchema,
-    engagementScore: z.number().int().min(0).nullable().optional(),
-    publishedAt: r5IsoTimestampSchema,
-    sourceUrl: z.string().trim().url().max(1024),
-    credibility: dataCredibilityMetadataSchema
-  })
-  .strict()
-
-export const socialSentimentSummarySchema = z
-  .object({
-    symbol: z.string().trim().min(1).max(32),
-    sampleSize: z.number().int().min(0),
-    bullishRatioBps: z.number().int().min(0).max(10_000).nullable(),
-    bearishRatioBps: z.number().int().min(0).max(10_000).nullable(),
-    neutralRatioBps: z.number().int().min(0).max(10_000).nullable(),
-    posts: z.array(socialSentimentPostSchema).max(50),
-    credibility: dataCredibilityMetadataSchema
-  })
-  .strict()
-
-export type SocialSentimentPost = z.infer<typeof socialSentimentPostSchema>
-export type SocialSentimentSummary = z.infer<typeof socialSentimentSummarySchema>
-
-// ---------------------------------------------------------------------------
-// 6. 13F / Form 4 / Congress PTR Directories, Subscriptions & Disclosure Inbox
+// 5. 13F / Form 4 / Congress PTR Directories, Subscriptions & Disclosure Inbox
 // ---------------------------------------------------------------------------
 
 export const disclosureEntityKindSchema = z.enum(['institution_13f', 'congress_ptr', 'insider_form4'])

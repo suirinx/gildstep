@@ -132,11 +132,11 @@ describe('Round 5 Batch 1 — Desktop P0 Truthfulness, NetworkPolicy Split & Pub
     expect(row270042.limitVerified).toBe(true)
     expect(row270042.sourceQuality).toBe('CONFIRMED')
 
-    // Failed probes stay honestly CACHED with verifiedAt=null & limitVerified=false
+    // Failed probes stay honestly UNAVAILABLE with verifiedAt=null & limitVerified=false (no fabricated defaults)
     const failedRow = rows.find((r) => r.fundCode !== '006479' && r.fundCode !== '161125' && r.fundCode !== '270042')!
     expect(failedRow.isLive).toBe(false)
     expect(failedRow.verifiedAt).toBeNull()
-    expect(failedRow.sourceQuality).toBe('CACHED')
+    expect(failedRow.sourceQuality).toBe('UNAVAILABLE')
 
     // Never invokes global fetch when neither intelSessionClient nor fetcher is passed
     const noClientRows = await fetchQdiiQuotaBoard({})
@@ -182,8 +182,9 @@ describe('Round 5 Batch 1 — Desktop P0 Truthfulness, NetworkPolicy Split & Pub
       '2026-12-18'
     )
     expect(earningsEvents).toHaveLength(2)
-    expect(earningsEvents[0].verified).toBe(true)
-    expect(earningsEvents[0].startTimeUtc).toBe('20:30')
+    // Round 6 (R6-27): AMC/BMO earnings never fabricate exact confirmed clock times (startTimeUtc omitted, verified = false)
+    expect(earningsEvents[0].verified).toBe(false)
+    expect(earningsEvents[0].startTimeUtc).toBeUndefined()
     expect(earningsEvents[1].verified).toBe(false)
     expect(earningsEvents[1].dataQuality).toBe('PARTIAL')
 

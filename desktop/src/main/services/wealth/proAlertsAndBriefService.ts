@@ -339,6 +339,24 @@ export interface DailyBriefEarningsItemInput {
   matchedDirectly: boolean
 }
 
+export interface DailyBriefSchedulePreferences {
+  enabled: boolean
+  /** Local Asia/Shanghai push time in HH:MM (e.g. '08:30'). */
+  pushTimeHhMm: string
+  /** Optional drawdown alert threshold in negative bps (e.g. -1000 = -10.00%). */
+  drawdownThresholdBps: number
+  quotaChangeNotify: boolean
+  privacySafeNotification: boolean
+}
+
+export const DEFAULT_DAILY_BRIEF_SCHEDULE_PREFS: DailyBriefSchedulePreferences = {
+  enabled: true,
+  pushTimeHhMm: '08:30',
+  drawdownThresholdBps: -1000,
+  quotaChangeNotify: true,
+  privacySafeNotification: true
+}
+
 export interface GenerateMorningDailyBriefInput {
   briefDate: string // YYYY-MM-DD
   locale: 'zh-CN' | 'en'
@@ -410,9 +428,11 @@ export function generateMorningDailyBrief(
   const topDrag =
     [...sortedByPnl].reverse().find((f) => f.confirmedPnlBaseMinor < 0) ?? null
 
-  // Section 1: Confirmed P&L + NAV Confirmation Ratio
-  const pnlQuality: DataQualityLevel =
-    confirmedCount === 0
+  // Section 1: Confirmed P&L + NAV Confirmation Ratio (with clean zero-holding market brief mode)
+  const isZeroHoldingAccount = totalTracked === 0 && input.fundContributions.length === 0
+  const pnlQuality: DataQualityLevel = isZeroHoldingAccount
+    ? 'CONFIRMED'
+    : confirmedCount === 0
       ? 'UNAVAILABLE'
       : confirmedCount < totalTracked
         ? 'PARTIAL'
@@ -425,9 +445,9 @@ export function generateMorningDailyBrief(
   )
   const pnlPctStr = formatSignedBps(input.confirmedPortfolioReturnBps)
   const navRatioZh =
-    totalTracked > 0 ? `官方净值确认进度 ${confirmedCount}/${totalTracked}（${navConfirmationRatioPct}%）` : '暂无跟踪基金'
+    totalTracked > 0 ? `官方净值确认进度 ${confirmedCount}/${totalTracked}（${navConfirmationRatioPct}%）` : '当前为空仓观察模式'
   const navRatioEn =
-    totalTracked > 0 ? `Official NAV confirmed ${confirmedCount}/${totalTracked} (${navConfirmationRatioPct}%)` : 'No tracked funds'
+    totalTracked > 0 ? `Official NAV confirmed ${confirmedCount}/${totalTracked} (${navConfirmationRatioPct}%)` : 'Watch-only market brief (no holdings yet)'
 
   const topContribZh = topContributor
     ? `最大贡献：${topContributor.fundNameZh}（${formatSignedBps(topContributor.confirmedChangeBps)}${input.privacyMode ? '' : ` / ${formatSignedMinor(topContributor.confirmedPnlBaseMinor, input.baseCurrency, false)}`}）`
@@ -443,12 +463,14 @@ export function generateMorningDailyBrief(
     ? `Top drag: ${topDrag.fundNameEn} (${formatSignedBps(topDrag.confirmedChangeBps)}${input.privacyMode ? '' : ` / ${formatSignedMinor(topDrag.confirmedPnlBaseMinor, input.baseCurrency, false)}`})`
     : 'No negative drag yet'
 
-  const pnlSummaryZh =
-    pnlQuality === 'UNAVAILABLE'
+  const pnlSummaryZh = isZeroHoldingAccount
+    ? '当前账户尚未录入持仓，本早报以简洁市场早报模式展示核心指数与宏观/财报动态。'
+    : pnlQuality === 'UNAVAILABLE'
       ? `今日尚无已确认官方净值（${navRatioZh}），待基金公司披露正式净值后更新。`
       : `已确认正式收益 ${pnlPctStr}${input.privacyMode ? '' : `（${pnlAmountStr}）`}；${navRatioZh}；${topContribZh}；${topDragZh}。`
-  const pnlSummaryEn =
-    pnlQuality === 'UNAVAILABLE'
+  const pnlSummaryEn = isZeroHoldingAccount
+    ? 'No active holdings recorded yet; showing clean market brief with core indices and scheduled catalysts.'
+    : pnlQuality === 'UNAVAILABLE'
       ? `No official NAV confirmed yet (${navRatioEn}); waiting for official disclosures.`
       : `Confirmed return ${pnlPctStr}${input.privacyMode ? '' : ` (${pnlAmountStr})`}; ${navRatioEn}; ${topContribEn}; ${topDragEn}.`
 
@@ -549,12 +571,14 @@ export function generateMorningDailyBrief(
   ]
 
   const overallQuality = combineDataQuality(sections.map((s) => s.dataQuality))
-  const headlineZh =
-    pnlQuality === 'UNAVAILABLE'
+  const headlineZh = isZeroHoldingAccount
+    ? `${input.briefDate} 市场早报 · 核心指数与今日日程`
+    : pnlQuality === 'UNAVAILABLE'
       ? `${input.briefDate} 持仓早报 · 净值待确认（${input.todayRelatedEarnings.length} 场相关财报 / ${input.quotaAlerts.length} 条额度动态）`
       : `${input.briefDate} 持仓早报 · 正式收益 ${pnlPctStr}（净值确认 ${confirmedCount}/${totalTracked}）`
-  const headlineEn =
-    pnlQuality === 'UNAVAILABLE'
+  const headlineEn = isZeroHoldingAccount
+    ? `${input.briefDate} Market Brief · Core Indices & Daily Schedule`
+    : pnlQuality === 'UNAVAILABLE'
       ? `${input.briefDate} Daily Brief · NAV Pending (${input.todayRelatedEarnings.length} related earnings / ${input.quotaAlerts.length} quota alerts)`
       : `${input.briefDate} Daily Brief · Confirmed ${pnlPctStr} (NAV ${confirmedCount}/${totalTracked})`
 
@@ -594,20 +618,39 @@ export function generateMorningDailyBrief(
       }
 
   // Strictly privacy-safe OS notification summary (NEVER emits raw monetary balances when privacyMode=true)
-  const notificationTitleZh = `星阶持仓早报 · ${input.briefDate}`
-  const notificationTitleEn = `Gildstep Morning Brief · ${input.briefDate}`
-  const notificationBodyZh = input.privacyMode
-    ? `正式收益 ${pnlPctStr} · 净值确认 ${confirmedCount}/${totalTracked} · 今日相关财报 ${input.todayRelatedEarnings.length} 家 · 额度提醒 ${input.quotaAlerts.length} 条（隐私模式已隐藏金额）`
-    : `正式收益 ${pnlPctStr}（${pnlAmountStr}）· 净值确认 ${confirmedCount}/${totalTracked} · 今日相关财报 ${input.todayRelatedEarnings.length} 家 · 额度提醒 ${input.quotaAlerts.length} 条`
-  const notificationBodyEn = input.privacyMode
-    ? `Confirmed ${pnlPctStr} · NAV ${confirmedCount}/${totalTracked} · ${input.todayRelatedEarnings.length} related earnings · ${input.quotaAlerts.length} quota alerts (amounts hidden)`
-    : `Confirmed ${pnlPctStr} (${pnlAmountStr}) · NAV ${confirmedCount}/${totalTracked} · ${input.todayRelatedEarnings.length} related earnings · ${input.quotaAlerts.length} quota alerts`
+  const notificationTitleZh = isZeroHoldingAccount
+    ? `星阶市场早报 · ${input.briefDate}`
+    : `星阶持仓早报 · ${input.briefDate}`
+  const notificationTitleEn = isZeroHoldingAccount
+    ? `Gildstep Market Brief · ${input.briefDate}`
+    : `Gildstep Morning Brief · ${input.briefDate}`
+  const notificationBodyZh = isZeroHoldingAccount
+    ? `核心指数已更新 · 今日关注财报 ${input.todayRelatedEarnings.length} 家 · 额度动态 ${input.quotaAlerts.length} 条`
+    : input.privacyMode
+      ? `正式收益 ${pnlPctStr} · 净值确认 ${confirmedCount}/${totalTracked} · 今日相关财报 ${input.todayRelatedEarnings.length} 家 · 额度提醒 ${input.quotaAlerts.length} 条（隐私模式已隐藏金额）`
+      : `正式收益 ${pnlPctStr}（${pnlAmountStr}）· 净值确认 ${confirmedCount}/${totalTracked} · 今日相关财报 ${input.todayRelatedEarnings.length} 家 · 额度提醒 ${input.quotaAlerts.length} 条`
+  const notificationBodyEn = isZeroHoldingAccount
+    ? `Core indices updated · ${input.todayRelatedEarnings.length} earnings · ${input.quotaAlerts.length} quota updates`
+    : input.privacyMode
+      ? `Confirmed ${pnlPctStr} · NAV ${confirmedCount}/${totalTracked} · ${input.todayRelatedEarnings.length} related earnings · ${input.quotaAlerts.length} quota alerts (amounts hidden)`
+      : `Confirmed ${pnlPctStr} (${pnlAmountStr}) · NAV ${confirmedCount}/${totalTracked} · ${input.todayRelatedEarnings.length} related earnings · ${input.quotaAlerts.length} quota alerts`
+
+  const safeTopContributor: DailyBriefFundContributionInput | null = topContributor
+    ? input.privacyMode
+      ? { ...topContributor, confirmedPnlBaseMinor: 0 }
+      : topContributor
+    : null
+  const safeTopDrag: DailyBriefFundContributionInput | null = topDrag
+    ? input.privacyMode
+      ? { ...topDrag, confirmedPnlBaseMinor: 0 }
+      : topDrag
+    : null
 
   return {
     record,
     navConfirmationRatioPct,
-    topContributor,
-    topDrag,
+    topContributor: safeTopContributor,
+    topDrag: safeTopDrag,
     notificationTitleZh,
     notificationTitleEn,
     notificationBodyZh,

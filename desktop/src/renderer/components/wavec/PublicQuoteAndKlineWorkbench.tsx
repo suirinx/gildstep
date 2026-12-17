@@ -107,6 +107,30 @@ function computeMaSeries(bars: readonly GildstepPublicKlineBar[], period: number
   return out
 }
 
+const KLINE_MA_PREFS_KEY = 'gildstep.kline.maPrefs.v1'
+function loadKlineMaPrefs(): { showMa5: boolean; showMa20: boolean } {
+  if (typeof window === 'undefined') return { showMa5: true, showMa20: true }
+  try {
+    const raw = window.localStorage.getItem(KLINE_MA_PREFS_KEY)
+    if (!raw) return { showMa5: true, showMa20: true }
+    const p = JSON.parse(raw) as Partial<{ showMa5: boolean; showMa20: boolean }>
+    return {
+      showMa5: typeof p.showMa5 === 'boolean' ? p.showMa5 : true,
+      showMa20: typeof p.showMa20 === 'boolean' ? p.showMa20 : true
+    }
+  } catch {
+    return { showMa5: true, showMa20: true }
+  }
+}
+function persistKlineMaPrefs(prefs: { showMa5: boolean; showMa20: boolean }): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(KLINE_MA_PREFS_KEY, JSON.stringify(prefs))
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export function PublicQuoteAndKlineWorkbench({
   initialTarget = null,
   initialInterval = '1d',
@@ -166,10 +190,28 @@ export function PublicQuoteAndKlineWorkbench({
   const [target, setTarget] = useState<PublicKlineTarget>(defaultTarget)
   const [interval, setInterval] = useState<PublicKlineInterval>(initialInterval)
   const [chartMode, setChartMode] = useState<'candles' | 'line'>('candles')
+  const [showMa5, setShowMa5] = useState<boolean>(() => loadKlineMaPrefs().showMa5)
+  const [showMa20, setShowMa20] = useState<boolean>(() => loadKlineMaPrefs().showMa20)
   const [data, setData] = useState<GildstepPublicKlineResponse | null>(initialData)
   const [loading, setLoading] = useState(false)
   const [hoverIdx, setHoverIdx] = useState<number | null>(null)
   const fetchSeqRef = useRef(0)
+
+  const toggleMa5 = () => {
+    setShowMa5((prev) => {
+      const next = !prev
+      persistKlineMaPrefs({ showMa5: next, showMa20 })
+      return next
+    })
+  }
+
+  const toggleMa20 = () => {
+    setShowMa20((prev) => {
+      const next = !prev
+      persistKlineMaPrefs({ showMa5, showMa20: next })
+      return next
+    })
+  }
 
   // Sync external initialTarget updates (e.g. clicking K-line button on a holding row)
   useEffect(() => {
@@ -271,7 +313,14 @@ export function PublicQuoteAndKlineWorkbench({
     }
   }
 
-  const bars = data?.bars ?? []
+  // Compute MAs on full history before slicing display range so early visible bars carry accurate MAs!
+  const allBars = data?.bars ?? []
+  const fullMa5 = useMemo(() => computeMaSeries(allBars, 5), [allBars])
+  const fullMa20 = useMemo(() => computeMaSeries(allBars, 20), [allBars])
+  const sliceStart = allBars.length > 120 ? allBars.length - 120 : 0
+  const bars = useMemo(() => allBars.slice(sliceStart), [allBars, sliceStart])
+  const ma5 = useMemo(() => fullMa5.slice(sliceStart), [fullMa5, sliceStart])
+  const ma20 = useMemo(() => fullMa20.slice(sliceStart), [fullMa20, sliceStart])
   const summary = data?.quoteSummary ?? null
   const displayCurrency = data?.currency ?? target.currency
   const changePct = summary?.changePct ?? null
@@ -295,15 +344,15 @@ export function PublicQuoteAndKlineWorkbench({
         ? 'var(--pnl-up)'
         : 'var(--pnl-down)'
 
-  const ma5 = useMemo(() => computeMaSeries(bars, 5), [bars])
-  const ma20 = useMemo(() => computeMaSeries(bars, 20), [bars])
-
-  const activeHoverBar =
+  const activeHoverIdx =
     hoverIdx !== null && hoverIdx >= 0 && hoverIdx < bars.length
-      ? bars[hoverIdx]
+      ? hoverIdx
       : bars.length > 0
-        ? bars[bars.length - 1]
+        ? bars.length - 1
         : null
+  const activeHoverBar = activeHoverIdx !== null ? bars[activeHoverIdx] : null
+  const activeMa5Val = activeHoverIdx !== null ? ma5[activeHoverIdx] : null
+  const activeMa20Val = activeHoverIdx !== null ? ma20[activeHoverIdx] : null
 
   // Chart geometry constants (crisp responsive SVG viewBox)
   const SVG_W = 880
@@ -325,8 +374,8 @@ export function PublicQuoteAndKlineWorkbench({
       const b = bars[i]
       if (b.low < minP) minP = b.low
       if (b.high > maxP) maxP = b.high
-      const m5 = ma5[i]
-      const m20 = ma20[i]
+      const m5 = showMa5 ? ma5[i] : null
+      const m20 = showMa20 ? ma20[i] : null
       if (m5 !== null) {
         if (m5 < minP) minP = m5
         if (m5 > maxP) maxP = m5
@@ -347,7 +396,7 @@ export function PublicQuoteAndKlineWorkbench({
       maxP: maxP + pad,
       maxVol
     }
-  }, [bars, ma20, ma5])
+  }, [bars, ma20, ma5, showMa20, showMa5])
 
   const xForIndex = (idx: number): number => {
     if (bars.length <= 1) return PAD_L + PLOT_W / 2
@@ -721,16 +770,44 @@ export function PublicQuoteAndKlineWorkbench({
             </div>
           </div>
 
-          {/* MA Legend & Hover Bar OHLCV */}
-          <div className="flex flex-wrap items-center gap-3 text-[11.5px] tabular-nums">
-            <span className="inline-flex items-center gap-1" style={{ color: '#D6B872' }}>
-              <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: '#D6B872' }} />
-              {t('publicKline.ma5Legend')}
-            </span>
-            <span className="inline-flex items-center gap-1" style={{ color: '#60A5FA' }}>
-              <span className="inline-block h-0.5 w-3 rounded" style={{ backgroundColor: '#60A5FA' }} />
-              {t('publicKline.ma20Legend')}
-            </span>
+          {/* Independent Clickable MA5 / MA20 Toggle Pills & Hover Bar OHLCV */}
+          <div className="flex flex-wrap items-center gap-2.5 text-[11.5px] tabular-nums">
+            <button
+              type="button"
+              data-testid="public-kline-toggle-ma5"
+              aria-pressed={showMa5}
+              onClick={toggleMa5}
+              className="inline-flex h-6 items-center gap-1.5 rounded-full border px-2 font-mono text-[11px] font-medium transition-colors"
+              style={{
+                backgroundColor: showMa5 ? 'rgba(214, 184, 114, 0.14)' : 'var(--bg-subtle)',
+                borderColor: showMa5 ? '#D6B872' : 'var(--border-hairline)',
+                color: showMa5 ? '#D6B872' : 'var(--ink-muted)'
+              }}
+            >
+              <span className="inline-block h-0.5 w-2.5 rounded" style={{ backgroundColor: showMa5 ? '#D6B872' : 'var(--ink-muted)' }} />
+              <span>{t('publicKline.ma5Legend')}</span>
+              {showMa5 && activeMa5Val !== null ? (
+                <span data-testid="public-kline-ma5-val">{formatNumberCompact(activeMa5Val)}</span>
+              ) : null}
+            </button>
+            <button
+              type="button"
+              data-testid="public-kline-toggle-ma20"
+              aria-pressed={showMa20}
+              onClick={toggleMa20}
+              className="inline-flex h-6 items-center gap-1.5 rounded-full border px-2 font-mono text-[11px] font-medium transition-colors"
+              style={{
+                backgroundColor: showMa20 ? 'rgba(96, 165, 250, 0.14)' : 'var(--bg-subtle)',
+                borderColor: showMa20 ? '#60A5FA' : 'var(--border-hairline)',
+                color: showMa20 ? '#60A5FA' : 'var(--ink-muted)'
+              }}
+            >
+              <span className="inline-block h-0.5 w-2.5 rounded" style={{ backgroundColor: showMa20 ? '#60A5FA' : 'var(--ink-muted)' }} />
+              <span>{t('publicKline.ma20Legend')}</span>
+              {showMa20 && activeMa20Val !== null ? (
+                <span data-testid="public-kline-ma20-val">{formatNumberCompact(activeMa20Val)}</span>
+              ) : null}
+            </button>
             {activeHoverBar ? (
               <span
                 data-testid="public-kline-ohlcv-readout"
@@ -895,19 +972,25 @@ export function PublicQuoteAndKlineWorkbench({
                 </>
               )}
 
-              {/* MA5 & MA20 Overlays */}
-              <polyline
-                fill="none"
-                stroke="#D6B872"
-                strokeWidth={1.25}
-                points={buildPolylinePoints(ma5)}
-              />
-              <polyline
-                fill="none"
-                stroke="#60A5FA"
-                strokeWidth={1.25}
-                points={buildPolylinePoints(ma20)}
-              />
+              {/* Independent MA5 & MA20 Overlays */}
+              {showMa5 ? (
+                <polyline
+                  data-testid="public-kline-ma5-line"
+                  fill="none"
+                  stroke="#D6B872"
+                  strokeWidth={1.25}
+                  points={buildPolylinePoints(ma5)}
+                />
+              ) : null}
+              {showMa20 ? (
+                <polyline
+                  data-testid="public-kline-ma20-line"
+                  fill="none"
+                  stroke="#60A5FA"
+                  strokeWidth={1.25}
+                  points={buildPolylinePoints(ma20)}
+                />
+              ) : null}
 
               {/* Bottom Volume Histogram */}
               {chartStats.maxVol > 0

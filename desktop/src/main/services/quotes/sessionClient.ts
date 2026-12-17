@@ -56,11 +56,9 @@ export const ALLOWED_INTEL_HOSTS: ReadonlySet<string> = new Set([
   'efts.sec.gov',
   'house-stock-watcher-data.s3-us-west-2.amazonaws.com',
   'senate-stock-watcher-data.s3-us-west-2.amazonaws.com',
-  // Public Prediction Markets & Public Social Sentiment (read-only)
+  // Public Prediction Markets (read-only)
   'gamma-api.polymarket.com',
   'clob.polymarket.com',
-  'api.stocktwits.com',
-  'www.reddit.com',
   // Public Yahoo Finance Intel Fallback
   'query1.finance.yahoo.com',
   'query2.finance.yahoo.com'

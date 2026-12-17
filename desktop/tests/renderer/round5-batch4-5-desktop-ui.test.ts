@@ -13,7 +13,6 @@ import { HotConceptsPanel } from '../../src/renderer/components/market/HotConcep
 import { DisclosuresDirectoryPanel } from '../../src/renderer/components/market/DisclosuresDirectoryPanel'
 import { PredictionMarketsPanel } from '../../src/renderer/components/market/PredictionMarketsPanel'
 import { FearGreedTrendPanel } from '../../src/renderer/components/market/FearGreedTrendPanel'
-import { SocialSentimentPanel } from '../../src/renderer/components/market/SocialSentimentPanel'
 import { QdiiReferenceBanner } from '../../src/renderer/components/wavec/QdiiReferenceBanner'
 import { RecurringSipManagerPanel } from '../../src/renderer/components/pro/RecurringSipManagerPanel'
 import { PortfolioRiskBacktestPanel } from '../../src/renderer/components/pro/PortfolioRiskBacktestPanel'
@@ -187,6 +186,7 @@ describe('Round 5 Batch 4 & Batch 5 Desktop UI', () => {
   it('3. XndxMonthlyMatrixPanel displays Total Return vs Price Return badge, sticky frozen columns, blank gaps, and 6-row stats', () => {
     const bundle: XndxMatrixBundle = {
       primarySymbol: '^XNDX',
+      window: '10Y',
       primary: {
         symbol: '^XNDX',
         methodology: 'TOTAL_RETURN',
@@ -248,7 +248,7 @@ describe('Round 5 Batch 4 & Batch 5 Desktop UI', () => {
     expect(html).toContain('data-testid="xndx-stats-table"')
   })
 
-  it('4. HotConceptsPanel, DisclosuresDirectoryPanel, PredictionMarketsPanel, FearGreedTrendPanel, and SocialSentimentPanel render complete Batch 4 features', () => {
+  it('4. HotConceptsPanel, DisclosuresDirectoryPanel, PredictionMarketsPanel, and FearGreedTrendPanel render complete Batch 4 + Round 6 features', () => {
     const conceptsHtml = renderWithI18n(
       createElement(HotConceptsPanel, {
         liveChangeBpsBySymbol: { NVDA: 280, AAPL: 95 },
@@ -261,17 +261,18 @@ describe('Round 5 Batch 4 & Batch 5 Desktop UI', () => {
     const disc13f = renderWithI18n(createElement(DisclosuresDirectoryPanel, { initialTab: '13f' }))
     expect(disc13f).toContain('data-testid="disclosures-13f-kpis"')
     expect(disc13f).toContain('持股数变动 %')
-    expect(disc13f).toContain('组合权重变动 (ppt)')
+    expect(disc13f).toContain('占比变动（个百分点）')
 
     const discForm4 = renderWithI18n(createElement(DisclosuresDirectoryPanel, { initialTab: 'form4' }))
     expect(discForm4).toContain('data-testid="disclosures-form4-pane"')
 
     const discPtr = renderWithI18n(createElement(DisclosuresDirectoryPanel, { initialTab: 'ptr' }))
-    expect(discPtr).toContain('data-testid="disclosures-ptr-import-toggle"')
+    expect(discPtr).toContain('data-testid="disclosures-import-ptr-btn"')
 
     const predEvent = {
       id: 'evt-fed-cut',
       question: 'Will the Fed cut rates in March?',
+      questionZh: '美联储三月会降息吗？',
       category: 'us_economy' as const,
       deadlineBeijing: '2027-03-19 02:00 (UTC+8)',
       outcomes: [
@@ -314,6 +315,17 @@ describe('Round 5 Batch 4 & Batch 5 Desktop UI', () => {
         { date: '2026-01-01', score: 45, zone: 'neutral', ratingLabel: 'Neutral' },
         { date: '2026-12-16', score: 68, zone: 'greed', ratingLabel: 'Greed' }
       ],
+      subIndicators: [
+        {
+          id: 'market_momentum_sp500',
+          nameZh: '市场动量',
+          nameEn: 'Market Momentum',
+          score: 68,
+          zone: 'greed',
+          ratingLabel: 'Greed',
+          timestampIso: '2026-12-16T21:00:00Z'
+        }
+      ],
       sourceKind: 'cnn_historical',
       fetchedAt: '2026-12-16',
       credibility: {
@@ -324,33 +336,9 @@ describe('Round 5 Batch 4 & Batch 5 Desktop UI', () => {
       }
     }
     expect(renderWithI18n(createElement(FearGreedTrendPanel, { initialTab: 'current', initialTrend: fgData }))).toContain('data-testid="fg-current-gauge"')
-    expect(renderWithI18n(createElement(FearGreedTrendPanel, { initialTab: 'trend', initialTrend: fgData }))).toContain('data-testid="fg-1y-trend-chart"')
-
-    const socialHtml = renderWithI18n(
-      createElement(SocialSentimentPanel, {
-        initialLeaderboardExpanded: true,
-        initialKeyModalOpen: true,
-        initialKeyStatus: { xConfigured: true, redditConfigured: false, storageKind: 'os_safe_storage' },
-        initialSnapshot: {
-          fetchedAt: '2026-12-16',
-          dedupeMethod: 'canonical_post_id_and_ticker_author_window',
-          channels: [
-            { channel: 'reddit', labelZh: 'Reddit', labelEn: 'Reddit', status: 'AVAILABLE', sampleSize: 420, coveredStockCount: 38 },
-            { channel: 'x', labelZh: 'X', labelEn: 'X', status: 'KEY_REQUIRED', sampleSize: 0, coveredStockCount: 0 }
-          ],
-          bullishTop15: [{ symbol: 'NVDA', companyName: 'NVIDIA Corporation', mentionCount: 150, sampleSize: 150, bullishRatioBps: 7800, bearishRatioBps: 1200, netSentimentBps: 6600 }],
-          bearishTop15: [{ symbol: 'INTC', companyName: 'Intel Corporation', mentionCount: 60, sampleSize: 60, bullishRatioBps: 1800, bearishRatioBps: 7100, netSentimentBps: -5300 }],
-          totalSampleSize: 420,
-          totalCoveredStocks: 38
-        }
-      })
-    )
-    expect(socialHtml).toContain('data-testid="social-channel-reddit"')
-    expect(socialHtml).toContain('data-testid="social-channel-x"')
-    expect(socialHtml).toContain('data-testid="social-bullish-top15"')
-    expect(socialHtml).toContain('data-testid="social-bearish-top15"')
-    expect(socialHtml).toContain('data-testid="social-key-config-modal"')
-    expect(socialHtml).toContain('已安全配置')
+    const fgTrendHtml = renderWithI18n(createElement(FearGreedTrendPanel, { initialTab: 'trend', initialTrend: fgData }))
+    expect(fgTrendHtml).toContain('data-testid="fg-1y-trend-chart"')
+    expect(fgTrendHtml).toContain('data-testid="fg-trend-crosshair-readout"')
   })
 
   it('5. Batch 5 Pro Panels (Auto-SIP, Risk Backtest, Calibration >=10 gate, Pro Alerts/Brief) render cleanly with Privacy Canary 0-leak', () => {
@@ -379,7 +367,8 @@ describe('Round 5 Batch 4 & Batch 5 Desktop UI', () => {
       })
     )
     expect(sipHtml).toContain('data-testid="sip-plan-row-sip-1"')
-    expect(sipHtml).toContain('data-testid="sip-quota-warn-sip-1"')
+    expect(sipHtml).toContain('data-testid="sip-settle-due-btn"')
+    expect(sipHtml).not.toContain('data-testid="sip-quota-warn-sip-1"')
     expect(sipHtml).not.toContain(PRIVACY_CANARY)
 
     const riskHtml = renderWithI18n(
@@ -500,7 +489,6 @@ describe('Round 5 Batch 4 & Batch 5 Desktop UI', () => {
       renderWithI18n(createElement(DisclosuresDirectoryPanel, { initialTab: '13f' })),
       renderWithI18n(createElement(PredictionMarketsPanel)),
       renderWithI18n(createElement(FearGreedTrendPanel)),
-      renderWithI18n(createElement(SocialSentimentPanel)),
       renderWithI18n(createElement(RecurringSipManagerPanel)),
       renderWithI18n(createElement(PortfolioRiskBacktestPanel)),
       renderWithI18n(createElement(ValuationCalibrationPanel, { defaultAccordionOpen: true })),

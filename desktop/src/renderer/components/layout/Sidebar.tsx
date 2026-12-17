@@ -7,7 +7,6 @@ import {
   Flame,
   Globe,
   Grid2x2,
-  Landmark,
   LayoutDashboard,
   ListOrdered,
   Monitor,
@@ -43,12 +42,11 @@ export const EVERYDAY_PRIMARY_NAV_ITEMS: readonly NavItemDef[] = [
 ] as const
 
 /**
- * Always-visible Market & Tools section (Round 5 Batch 2):
- * market (Global Market Home), quota (QDII Fund Quotas), tools (More Tools Hub).
+ * Always-visible Market & Tools section (Round 6):
+ * market (Global Market Home), tools (More Tools Hub).
  */
 export const MARKET_TOOLS_NAV_ITEMS: readonly NavItemDef[] = [
   { id: 'market', icon: Globe, labelKey: 'v1:nav.market' },
-  { id: 'quota', icon: Landmark, labelKey: 'v1:nav.quota' },
   { id: 'tools', icon: Grid2x2, labelKey: 'v1:nav.tools' }
 ] as const
 

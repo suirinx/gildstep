@@ -280,11 +280,11 @@ describe('Round 4 — MarketRadarPublicService, 52-Fund QDII Board & Manual Disc
     // G5 CNN live
     expect(snap.fearGreed.score).toBe(68)
     expect(snap.fearGreed.isFallback).toBe(false)
-    // G6 disclosures & G2/G7 28 hot QDII estimates
+    // G6 disclosures & G2/G7 29 hot QDII estimates from canonical 52 live-verified catalog
     expect(snap.disclosures13f.length).toBeGreaterThanOrEqual(4)
     expect(snap.congressDisclosures.length).toBeGreaterThanOrEqual(4)
     expect(snap.insiderForm4Disclosures.length).toBeGreaterThanOrEqual(4)
-    expect(snap.hotQdiiEstimates).toHaveLength(28)
+    expect(snap.hotQdiiEstimates).toHaveLength(29)
     expect(snap.hotQdiiEstimates.every((q) => q.isOfficialNav === false && q.quoteKind === 'reference_estimate')).toBe(true)
 
     // Privacy invariant: zero personal/ledger parameters ever sent in any public URL
@@ -315,7 +315,7 @@ describe('Round 4 — MarketRadarPublicService, 52-Fund QDII Board & Manual Disc
     })
     expect(offlineItems).toHaveLength(52)
     expect(offlineItems.every((item) => item.fundCompanyZh && item.fundCompanyEn)).toBe(true)
-    expect(offlineItems.some((item) => Boolean(item.limitChangeNoticeZh))).toBe(true)
+    expect(offlineItems.every((item) => item.status === 'unknown' && item.limitChangeNoticeZh === null)).toBe(true)
 
     // Live bounded concurrency respects max <= 6 in-flight requests
     let activeCount = 0

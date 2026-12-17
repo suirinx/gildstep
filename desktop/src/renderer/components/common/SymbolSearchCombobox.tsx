@@ -157,8 +157,15 @@ export function SymbolSearchCombobox({
   }, [assets, ledgerText, query])
 
   // Fast local catalog IPC (<50ms) + 200ms debounced online suggestion IPC
+  // Round 6 (#144): NEVER query bare catalog dumps when query is empty!
   useEffect(() => {
     if (!dropdownOpen) return
+    const trimmed = query.trim()
+    if (trimmed.length === 0) {
+      setRemoteItems([])
+      setSearchingOnline(false)
+      return
+    }
     const bridge = window.gildstepMarket
     if (!bridge || typeof bridge.searchSymbols !== 'function') {
       setRemoteItems([])
@@ -166,7 +173,6 @@ export function SymbolSearchCombobox({
       return
     }
 
-    const trimmed = query.trim()
     const seq = ++requestSeqRef.current
 
     // Immediate local catalog fetch (<50ms, zero network)
@@ -179,7 +185,7 @@ export function SymbolSearchCombobox({
         }
       })
 
-    if (!allowOnline || trimmed.length === 0) {
+    if (!allowOnline) {
       setSearchingOnline(false)
       return
     }

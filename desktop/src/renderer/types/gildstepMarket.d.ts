@@ -263,7 +263,7 @@ export interface GildstepMarketBridge {
     limit?: number
     locale?: 'zh-CN' | 'en'
   }) => Promise<IpcResult<GildstepSymbolSearchResponse>>
-  fetchQdiiQuotaBoard: () => Promise<IpcResult<unknown>>
+  fetchQdiiQuotaBoard: (input?: { fundCodes?: string[] }) => Promise<IpcResult<unknown>>
   exportCalendarIcs: (input: { filename?: string; icsContent: string }) => Promise<IpcResult<{ savedPath: string | null }>>
   setAdaptivePollIntervalSec: (input: { intervalSec: number }) => Promise<IpcResult<{ intervalSec: number }>>
   updateTraySummary: (input: GildstepTraySummaryPayload) => Promise<IpcResult<{ updated: boolean }>>

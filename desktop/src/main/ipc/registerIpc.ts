@@ -126,7 +126,7 @@ import { registerAgentAndMcpIpcHandlers } from './registerAgentAndMcpIpc'
 import { registerBrokerLiveIpcHandlers } from './registerBrokerLiveIpc'
 import { registerMobileSyncIpcHandlers } from './registerMobileSyncIpc'
 import { registerDiagnosticsIpcHandlers } from './registerDiagnosticsIpc'
-import { registerRound5IpcHandlers } from './registerRound5Ipc'
+import { registerRound5IpcHandlers, type Round5IpcRuntimeHandle } from './registerRound5Ipc'
 import {
   createRedactedWebhookService,
   type RedactedWebhookService
@@ -348,6 +348,7 @@ export interface RegisteredIpcRuntime {
   getBrokerSyncService: () => BrokerSyncService
   getBrokerLiveHubService: () => BrokerLiveHubService
   getRedactedWebhookService: () => RedactedWebhookService
+  getRound5Runtime: () => Round5IpcRuntimeHandle
   refreshQuotesAndEvaluateAlerts: () => Promise<QuoteRefreshResult>
   evaluateAlertsAndNotify: () => Promise<{ triggeredCount: number; events: AlertEventRecord[] }>
   markProxyOutageBlocked: (reason?: string) => void
@@ -2410,34 +2411,48 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     return { intervalSec: normalized }
   })
 
-  register(GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_QDII_QUOTA_BOARD, { allowStaleContext: true }, async () => {
-    const heldCodes = (() => {
-      try {
-        return repositories
-          ? repositories.portfolio
-              .listAssets({ includeArchived: false })
-              .map((a) => a.symbol.trim().toUpperCase())
-          : []
-      } catch {
-        return []
+  register(
+    GILDSTEP_MARKET_CHANNELS.MARKET_FETCH_QDII_QUOTA_BOARD,
+    { allowStaleContext: true },
+    async (payload) => {
+      const body = (payload && typeof payload === 'object' ? payload : {}) as {
+        fundCodes?: unknown
       }
-    })()
-    if (proxyOutageBlocked) {
+      const fundCodes = Array.isArray(body.fundCodes)
+        ? body.fundCodes
+            .filter((c): c is string => typeof c === 'string' && c.trim().length > 0)
+            .slice(0, 60)
+        : undefined
+      const heldCodes = (() => {
+        try {
+          return repositories
+            ? repositories.portfolio
+                .listAssets({ includeArchived: false })
+                .map((a) => a.symbol.trim().toUpperCase())
+            : []
+        } catch {
+          return []
+        }
+      })()
+      if (proxyOutageBlocked) {
+        return fetchQdiiQuotaBoard({
+          priorityFundCodes: heldCodes,
+          fundCodes,
+          nowProvider
+        })
+      }
+      const intelClient =
+        typeof quoteSessionClient.createIntelPolicyClient === 'function'
+          ? quoteSessionClient.createIntelPolicyClient()
+          : quoteSessionClient
       return fetchQdiiQuotaBoard({
+        intelSessionClient: intelClient,
         priorityFundCodes: heldCodes,
+        fundCodes,
         nowProvider
       })
     }
-    const intelClient =
-      typeof quoteSessionClient.createIntelPolicyClient === 'function'
-        ? quoteSessionClient.createIntelPolicyClient()
-        : quoteSessionClient
-    return fetchQdiiQuotaBoard({
-      intelSessionClient: intelClient,
-      priorityFundCodes: heldCodes,
-      nowProvider
-    })
-  })
+  )
 
   register(GILDSTEP_MARKET_CHANNELS.MARKET_EXPORT_CALENDAR_ICS, {}, async (payload) => {
     const body = (payload && typeof payload === 'object' ? payload : {}) as {
@@ -2526,13 +2541,15 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     }
   )
 
-  registerRound5IpcHandlers({
+  const round5Runtime = registerRound5IpcHandlers({
     register,
     getEngine: () => profileManager.getCurrentEngine(),
     getRepositories: () => repositories,
     writeGateBridge,
     guard,
     safeStorage: deps.safeStorage,
+    openExternalUrl: deps.openExternalUrl,
+    isNetworkAllowed: () => !proxyOutageBlocked,
     nowProvider
   })
 
@@ -2557,6 +2574,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     getBrokerSyncService: () => brokerSyncService,
     getBrokerLiveHubService: () => brokerLiveHubService,
     getRedactedWebhookService: () => redactedWebhookService,
+    getRound5Runtime: () => round5Runtime,
     refreshQuotesAndEvaluateAlerts,
     evaluateAlertsAndNotify,
     markProxyOutageBlocked: (reason?: string) => {

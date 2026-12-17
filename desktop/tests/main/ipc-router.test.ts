@@ -2762,16 +2762,16 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
       accountId
     })
     const etfRes = await h.invoke<{ id: string }>(IPC_CHANNELS.PORTFOLIO_UPSERT_ASSET, {
-      symbol: '510300',
-      market: 'CN_ETF',
-      assetClass: 'etf',
-      name: '沪深300ETF',
+      symbol: '110011',
+      market: 'CN_OTC_FUND',
+      assetClass: 'mutual_fund',
+      name: '易方达中小盘混合',
       currency: 'CNY',
-      priceUnit: 'share',
+      priceUnit: 'unit_nav',
       quoteMode: 'auto',
       trackingMode: 'ledger',
-      lotSizeScaled: 10_000_000_000,
-      allowFractional: false,
+      lotSizeScaled: 100_000_000,
+      allowFractional: true,
       includeInInvestment: true,
       accountId
     })
@@ -3104,8 +3104,8 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
     const importedDisc = await h.invoke<FundDisclosureRecord>(
       IPC_CHANNELS.LOOKTHROUGH_IMPORT_DISCLOSURE,
       {
-        fundSymbol: '510300',
-        fundName: '沪深300ETF',
+        fundSymbol: '110011',
+        fundName: '易方达中小盘混合',
         reportPeriod: '2026Q3',
         disclosedAt: '2026-10-25',
         weightDenominator: 'nav',
@@ -3134,7 +3134,7 @@ describe('IPC Router end-to-end (registerIpcHandlers + SqliteEngine + SecurityGu
 
     const listedDiscs = await h.invoke<FundDisclosureRecord[]>(
       IPC_CHANNELS.LOOKTHROUGH_LIST_DISCLOSURES,
-      { fundSymbol: '510300' }
+      { fundSymbol: '110011' }
     )
     expect(listedDiscs.ok).toBe(true)
     if (listedDiscs.ok) {

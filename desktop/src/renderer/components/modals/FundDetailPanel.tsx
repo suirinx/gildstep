@@ -1,14 +1,13 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   ArrowRight,
-  Bell,
-  BellRing,
   Calendar,
   ChevronDown,
   ChevronUp,
   Layers,
   Plus,
+  RefreshCw,
   Share2,
   Target,
   TrendingUp
@@ -18,6 +17,7 @@ import type {
   FundHoldingsReportSnapshot,
   FundQuarterlyHistoryBundle
 } from '@shared/schemas/round5PreloadTypes'
+import type { IndependentQdiiQuotaRow } from '@shared/schemas/round5Contracts'
 import {
   computeFundQuarterlyHoldingsEvolution,
   type FundQuarterlyDisclosureSnapshot
@@ -33,20 +33,6 @@ import { formatMoney } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { MaskedValue } from '../common/MaskedValue'
-
-const QDII_QUOTA_ALERT_STORAGE_KEY = 'gildstep.qdiiQuotaAlertCodes.v1'
-
-function loadQuotaAlertCodes(): string[] {
-  if (typeof window === 'undefined') return []
-  try {
-    const raw = window.localStorage.getItem(QDII_QUOTA_ALERT_STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw) as unknown
-    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : []
-  } catch {
-    return []
-  }
-}
 
 export interface FundDetailTransactionItem {
   id: string
@@ -118,14 +104,44 @@ export function FundDetailPanel({
   const openModal = useAppStore((s) => s.openModal)
   const navigateToViewTab = useAppStore((s) => s.navigateToViewTab)
 
+  const normCode = fundCode.trim().toUpperCase()
+  const privacyBlur = privacyBlurProp ?? storePrivacyBlur
+
   const [holdingsTab, setHoldingsTab] = useState<'top10' | 'full'>('top10')
   const [showRegionHistory, setShowRegionHistory] = useState(false)
-  const [alertCodes, setAlertCodes] = useState<string[]>(() => loadQuotaAlertCodes())
   const [fullHoldingsSnapshot, setFullHoldingsSnapshot] =
     useState<FundHoldingsReportSnapshot | null>(null)
   const [liveQuarterlyBundle, setLiveQuarterlyBundle] =
     useState<FundQuarterlyHistoryBundle | null>(null)
   const [loadingProHoldings, setLoadingProHoldings] = useState(false)
+  const [singleFundQuota, setSingleFundQuota] = useState<IndependentQdiiQuotaRow | null>(null)
+  const [loadingSingleQuota, setLoadingSingleQuota] = useState(false)
+
+  const handleLoadSingleQuota = useCallback(async () => {
+    const marketBridge = typeof window !== 'undefined' ? window.gildstepMarket : undefined
+    if (!marketBridge?.fetchQdiiQuotaBoard || !normCode) return
+    setLoadingSingleQuota(true)
+    try {
+      const res = await marketBridge.fetchQdiiQuotaBoard({ fundCodes: [normCode] })
+      if (res && res.ok && Array.isArray(res.data)) {
+        const hit = (res.data as IndependentQdiiQuotaRow[]).find(
+          (r) => r.fundCode?.toUpperCase() === normCode
+        )
+        if (hit) setSingleFundQuota(hit)
+      }
+    } catch {
+      // Honest unverified state
+    } finally {
+      setLoadingSingleQuota(false)
+    }
+  }, [normCode])
+
+  useEffect(() => {
+    setSingleFundQuota(null)
+    if (/^\d{6}$/.test(normCode)) {
+      void handleLoadSingleQuota()
+    }
+  }, [handleLoadSingleQuota, normCode])
 
   const handleLoadFullHoldings = async () => {
     const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
@@ -154,9 +170,6 @@ export function FundDetailPanel({
       setLoadingProHoldings(false)
     }
   }
-
-  const normCode = fundCode.trim().toUpperCase()
-  const privacyBlur = privacyBlurProp ?? storePrivacyBlur
 
   const catalogEntry = useMemo(
     () => EXPANDED_QDII_FUND_CATALOG.find((c) => c.fundCode.toUpperCase() === normCode) ?? null,
@@ -272,9 +285,11 @@ export function FundDetailPanel({
   }, [normCode, position, storeSipPlans])
 
   const officialNav =
-    position?.marketPriceScaled && position.marketPriceScaled > 0
+    fullHoldingsSnapshot?.officialNav ??
+    (position?.marketPriceScaled && position.marketPriceScaled > 0
       ? position.marketPriceScaled / PRICE_SCALE
-      : null
+      : null)
+  const previousOfficialNav = fullHoldingsSnapshot?.previousOfficialNav ?? null
   const avgCostNav =
     position?.avgCostUnitPriceScaled && position.avgCostUnitPriceScaled > 0
       ? position.avgCostUnitPriceScaled / PRICE_SCALE
@@ -285,31 +300,25 @@ export function FundDetailPanel({
       : null
   const shares = position ? position.quantityScaled / QTY_SCALE : 0
 
-  const alertActive = alertCodes.includes(normCode)
-  const toggleQuotaAlert = () => {
-    setAlertCodes((prev) => {
-      const next = prev.includes(normCode)
-        ? prev.filter((c) => c !== normCode)
-        : [...prev, normCode]
-      try {
-        if (typeof window !== 'undefined') {
-          window.localStorage.setItem(QDII_QUOTA_ALERT_STORAGE_KEY, JSON.stringify(next))
-        }
-      } catch {
-        // Ignore storage write errors
-      }
-      return next
-    })
-  }
+  const liveQuotaStatus = singleFundQuota?.statusField.value ?? 'unknown'
+  const liveDailyLimitMinor = singleFundQuota?.dailyLimitMinorField.value ?? null
 
   const quotaStatusTone: BadgeTone =
-    catalogEntry?.defaultStatus === 'open'
+    liveQuotaStatus === 'open_unlimited_verified'
       ? 'ok'
-      : catalogEntry?.defaultStatus === 'limited'
+      : liveQuotaStatus === 'open_limit_unverified' || liveQuotaStatus === 'limited'
         ? 'warn'
-        : catalogEntry?.defaultStatus === 'suspended'
+        : liveQuotaStatus === 'suspended'
           ? 'danger'
           : 'neutral'
+
+  const quotaStatusLabel = (): string => {
+    if (liveQuotaStatus === 'open_unlimited_verified') return t('r6.quota.openUnlimitedVerified')
+    if (liveQuotaStatus === 'open_limit_unverified') return t('r6.quota.openCapUnknown')
+    if (liveQuotaStatus === 'limited') return t('r5b23.findFund.quotaLimited')
+    if (liveQuotaStatus === 'suspended') return t('r5b23.findFund.quotaSuspended')
+    return t('truthP0.quotaStatusUnknown')
+  }
 
   const regionLabel = (region: string): string => {
     switch (region) {
@@ -406,7 +415,16 @@ export function FundDetailPanel({
               {t('r5b23.fundDetail.prevNavLabel')}
             </div>
             <div className="mt-1 text-[14px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>
-              {formatNav(officialNav)}
+              {formatNav(previousOfficialNav)}
+            </div>
+            <div className="font-sans text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+              {fullHoldingsSnapshot?.reportPeriod
+                ? `${fullHoldingsSnapshot.reportPeriod}${fullHoldingsSnapshot.disclosedAt ? ` · ${fullHoldingsSnapshot.disclosedAt.slice(0, 10)}` : ''}`
+                : position?.navDate
+                  ? position.navDate.slice(0, 10)
+                  : position?.quoteAt
+                    ? position.quoteAt.slice(0, 10)
+                    : '—'}
             </div>
           </div>
         </div>
@@ -568,10 +586,14 @@ export function FundDetailPanel({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
                 {fullHoldingsSnapshot
-                  ? t('r5b45.fundDetailPro.fullHoldingsLoaded', {
-                      count: fullHoldingsSnapshot.holdings.length,
-                      pct: `${(fullHoldingsSnapshot.totalDisclosedWeightBps / 100).toFixed(1)}%`
-                    })
+                  ? fullHoldingsSnapshot.isFullHoldings
+                    ? t('r5b45.fundDetailPro.fullHoldingsLoaded', {
+                        count: fullHoldingsSnapshot.holdings.length,
+                        pct: `${(fullHoldingsSnapshot.totalDisclosedWeightBps / 100).toFixed(1)}%`
+                      })
+                    : t('r6.fundDetail.onlyTop10ReportAvailable', {
+                        period: fullHoldingsSnapshot.reportPeriod
+                      })
                   : t('r5b23.fundDetail.fullPortfolioUnavailable')}
               </span>
               <button
@@ -584,8 +606,10 @@ export function FundDetailPanel({
                 {t('r5b45.fundDetailPro.loadFullHoldingsBtn')}
               </button>
             </div>
-            {fullHoldingsSnapshot && fullHoldingsSnapshot.holdings.length > 0 ? (
-              <div className="max-h-[220px] divide-y overflow-y-auto pr-1" style={{ borderColor: 'var(--border-hairline)' }}>
+            {fullHoldingsSnapshot &&
+            fullHoldingsSnapshot.isFullHoldings &&
+            fullHoldingsSnapshot.holdings.length > 0 ? (
+              <div className="max-h-[260px] divide-y overflow-y-auto pr-1" style={{ borderColor: 'var(--border-hairline)' }}>
                 {fullHoldingsSnapshot.holdings.map((h) => (
                   <div key={`${h.rank}-${h.underlyingSymbol}`} className="flex items-center justify-between gap-2 py-1 text-[11.5px] tabular-nums">
                     <span className="truncate">
@@ -787,40 +811,39 @@ export function FundDetailPanel({
         </div>
       </section>
 
-      {/* Section 9: Inline Quota Status */}
-      <section data-testid="fund-detail-section-9" className="fv-panel flex items-center justify-between gap-3 p-4">
-        <div>
+      {/* Section 9: On-Demand Single-Fund Subscription Quota Status (Honest, Zero Fake Unlimited) */}
+      <section data-testid="fund-detail-section-9" className="fv-panel flex flex-wrap items-center justify-between gap-3 p-4">
+        <div className="min-w-0">
           <div className="text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
             {t('r5b23.fundDetail.sectionQuota')}
           </div>
-          <div className="mt-1 flex items-center gap-2 text-[12px]">
+          <div className="mt-1 flex flex-wrap items-center gap-2 text-[12px]">
             <Badge tone={quotaStatusTone}>
-              {catalogEntry?.defaultStatus === 'open'
-                ? t('r5b23.findFund.quotaOpen')
-                : catalogEntry?.defaultStatus === 'limited'
-                  ? t('r5b23.findFund.quotaLimited')
-                  : catalogEntry?.defaultStatus === 'suspended'
-                    ? t('r5b23.findFund.quotaSuspended')
-                    : t('truthP0.quotaStatusUnknown')}
+              <span data-testid="fund-detail-quota-status-badge">{quotaStatusLabel()}</span>
             </Badge>
             <span className="font-mono tabular-nums" style={{ color: 'var(--ink-primary)' }}>
-              {catalogEntry?.defaultDailyLimitMinor
-                ? formatMoney(catalogEntry.defaultDailyLimitMinor, resolvedCurrency)
-                : t('truthP0.quotaLimitUnverified')}
+              {liveDailyLimitMinor !== null && liveDailyLimitMinor > 0
+                ? formatMoney(liveDailyLimitMinor, resolvedCurrency)
+                : liveQuotaStatus === 'open_unlimited_verified'
+                  ? t('r6.quota.noCapVerified')
+                  : t('truthP0.quotaLimitUnverified')}
             </span>
           </div>
+          {singleFundQuota?.limitNoticeZh || singleFundQuota?.limitNoticeEn ? (
+            <div className="mt-1 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+              {isZh ? singleFundQuota.limitNoticeZh : singleFundQuota.limitNoticeEn}
+            </div>
+          ) : null}
         </div>
         <button
           type="button"
-          data-testid="fund-detail-quota-alert-btn"
-          aria-pressed={alertActive}
-          onClick={toggleQuotaAlert}
+          data-testid="fund-detail-refresh-quota-btn"
+          disabled={loadingSingleQuota}
+          onClick={() => void handleLoadSingleQuota()}
           className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
         >
-          {alertActive ? <BellRing size={13} /> : <Bell size={13} />}
-          <span>
-            {alertActive ? t('r5b23.fundQuota.alertOn') : t('r5b23.fundQuota.alertOff')}
-          </span>
+          <RefreshCw size={12.5} className={loadingSingleQuota ? 'animate-spin' : ''} />
+          <span>{t('r6.quota.refreshSingleBtn')}</span>
         </button>
       </section>
 
@@ -855,7 +878,14 @@ export function FundDetailPanel({
           data-testid="fund-detail-create-sip-btn"
           onClick={() => {
             onCloseDrawer?.()
-            navigateToViewTab('plan', 'goals')
+            if (typeof window !== 'undefined') {
+              try {
+                window.sessionStorage.setItem('gildstep.sipPrefillSymbol', normCode)
+              } catch {
+                // ignore
+              }
+            }
+            navigateToViewTab('plan', 'auto_sip')
           }}
           className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
         >

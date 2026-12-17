@@ -744,7 +744,6 @@ export function AiCopilotDrawer({
       returns: t('aiDrawer.contextReturns', { defaultValue: 'Returns & Attribution' }),
       plan: t('aiDrawer.contextPlan', { defaultValue: 'Plan, Goals & Bills' }),
       market: t('v1:nav.market'),
-      quota: t('v1:nav.quota'),
       tools: t('v1:nav.tools'),
       rebalance: t('aiDrawer.contextRebalance', { defaultValue: 'Rebalance & X-Ray' }),
       obligations: t('aiDrawer.contextGoalsBills', { defaultValue: 'Goals, Limits & Bills' }),

@@ -12,6 +12,10 @@ import type {
   UsMarketDataSource
 } from '../../../shared/types/domain'
 import { canonicalizeSymbol } from './adapters'
+import {
+  encodeYahooChartSymbolOnce,
+  resolveYahooSafePreviousClose
+} from '../../../shared/engine/marketQuoteNormalizer'
 import type { QuoteSessionClient } from './sessionClient'
 
 export type PublicKlineInterval = '5m' | '15m' | '30m' | '1d' | '1w' | '1mo'
@@ -646,10 +650,15 @@ export function parseYahooPublicKlineResponse(
       Math.abs(metaLastPrice - lastBar.close) > 1e-6
   )
 
-  // Note: Yahoo `meta.chartPreviousClose` is the close BEFORE the first bar of the requested range
-  // (e.g., 6 months or 1 year ago for daily charts), NOT yesterday's close! Only use explicit
-  // `meta.previousClose` or derive the prior session's close from `trimmed` bars.
-  const explicitPrevClose = safePositiveNumber(meta.previousClose)
+  // Round 6 (R6-01..R6-03): Safe Yahoo prevClose resolution.
+  // NEVER use `meta.chartPreviousClose` on multi-day ranges (`5d`, `6mo`, `1y`, `5y`, `max`)!
+  const explicitPrevClose = resolveYahooSafePreviousClose({
+    meta: meta as Record<string, unknown>,
+    timestamps,
+    closes,
+    interval,
+    range: isIntraday ? '5d' : interval === '1d' ? '1y' : '5y'
+  })
   let derivedPrevClose: number | null = explicitPrevClose
   if (derivedPrevClose === null) {
     if (isIntraday && lastBar) {
@@ -660,21 +669,14 @@ export function parseYahooPublicKlineResponse(
           break
         }
       }
-      if (derivedPrevClose === null) {
-        derivedPrevClose = safePositiveNumber(meta.chartPreviousClose)
-      }
     } else if (interval === '1d') {
       if (isMetaNewerSession && lastBar) {
         derivedPrevClose = lastBar.close
       } else if (trimmed.length >= 2) {
         derivedPrevClose = trimmed[trimmed.length - 2].close
-      } else {
-        derivedPrevClose = safePositiveNumber(meta.chartPreviousClose)
       }
     } else if (trimmed.length >= 2) {
       derivedPrevClose = trimmed[trimmed.length - 2].close
-    } else {
-      derivedPrevClose = safePositiveNumber(meta.chartPreviousClose)
     }
   }
 
@@ -894,7 +896,7 @@ async function fetchYahooBars(
   const hosts = ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'] as const
   for (const ySym of yahooSymbols) {
     for (const host of hosts) {
-      const url = `https://${host}/v8/finance/chart/${encodeURIComponent(ySym)}?interval=${encodeURIComponent(yahooInterval)}&range=${encodeURIComponent(yahooRange)}`
+      const url = `https://${host}/v8/finance/chart/${encodeYahooChartSymbolOnce(ySym)}?interval=${encodeURIComponent(yahooInterval)}&range=${encodeURIComponent(yahooRange)}`
       try {
         const res = await sessionClient.fetch(url, {
           headers: { Accept: 'application/json' },

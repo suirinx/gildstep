@@ -155,7 +155,7 @@ export function MoreToolsHubView({
       icon: Search,
       titleKey: 'r5b23.moreTools.itemFindFund',
       descKey: 'r5b23.moreTools.itemFindFundDesc',
-      onClick: () => openModal('find_fund', { initialTab: 'direction' })
+      onClick: () => openModal('find_fund', { initialTab: 'search' })
     },
     {
       id: 'quick-record',
@@ -240,13 +240,6 @@ export function MoreToolsHubView({
   ]
 
   const alertItems: ToolCardItem[] = [
-    {
-      id: 'quota-alerts',
-      icon: Bell,
-      titleKey: 'r5b23.moreTools.itemQuotaAlerts',
-      descKey: 'r5b23.moreTools.itemQuotaAlertsDesc',
-      onClick: () => setActiveView('quota')
-    },
     {
       id: 'pro-alerts-inbox',
       icon: Bell,

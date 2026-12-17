@@ -655,7 +655,8 @@ export function TransactionModal({
               }
             : null
         )
-        if (livePrice && livePrice > 0 && !priceManuallyEditedRef.current) {
+        const isHistoricalDateNow = Boolean(eventDateRef.current && eventDateRef.current < todayIso())
+        if (livePrice && livePrice > 0 && !priceManuallyEditedRef.current && !isHistoricalDateNow) {
           const formatted = formatLivePrefillPrice(livePrice, params.market)
           setUnitPriceStr(formatted)
           const activeMode = modeRef.current
@@ -1253,38 +1254,7 @@ export function TransactionModal({
     setConfirmDiscardOpen(false)
 
     try {
-    let effectiveAccountId = accountId
-    if (!effectiveAccountId && accounts.length === 0) {
-      // Auto-create default account inline so zero-account users hit zero dead ends (A06/T05)
-      const targetGroupId =
-        groups.find((g) => g.isDefault)?.id ?? groups[0]?.id ?? 'grp-default-invest'
-      const createdAccRes = await runEpochGuarded(
-        (api) =>
-          api.upsertAccount({
-            name: t('v1:symbolSearch.quickCreateAccountDefaultName'),
-            institution: t('trade.defaultAccountInstitution', { defaultValue: 'Personal' }),
-            accountType: 'broker',
-            defaultCurrency: currency || baseCurrency,
-            isLiquidCash: true,
-            includeInInvestment: true,
-            groupId: targetGroupId
-          }),
-        (created) => {
-          effectiveAccountId = created.id
-          setAccountId(created.id)
-          setCashAccountId(created.id)
-        }
-      )
-      if (!createdAccRes || !createdAccRes.ok) {
-        setFormError(t('trade.accountRequired'))
-        return
-      }
-    }
-
-    if (!effectiveAccountId) {
-      setFormError(t('trade.accountRequired'))
-      return
-    }
+    // Round 6 safety: validate date, target asset, transfer, and numeric fields BEFORE auto-creating any default account or asset!
     const maxAllowedDate = todayIso()
     const effectiveEventDate = eventDate.trim() || maxAllowedDate
     if (effectiveEventDate > maxAllowedDate) {
@@ -1296,52 +1266,11 @@ export function TransactionModal({
       setFormError(t('trade.assetRequired'))
       return
     }
-    if (mode === 'TRANSFER_INTERNAL' && (!targetAccountId || targetAccountId === effectiveAccountId)) {
+    if (mode === 'TRANSFER_INTERNAL' && (!targetAccountId || targetAccountId === accountId)) {
       setFormError(t('trade.differentAccount'))
       return
     }
 
-    // A06: Auto-create newly searched symbol before recording holding/trade
-    let effectiveAssetId = assetId
-    if (showAssetPicker && !effectiveAssetId && selectedCandidate) {
-      const cand = selectedCandidate
-      const createAssetRes = await runEpochGuarded(
-        (api) =>
-          api.upsertAsset({
-            symbol: cand.symbol.toUpperCase(),
-            name: cand.name || cand.symbol.toUpperCase(),
-            market: cand.market,
-            assetClass: cand.assetClass,
-            currency: cand.currency,
-            priceUnit: cand.market === 'CN_OTC_FUND' ? 'unit_nav' : 'share',
-            quoteMode: 'auto',
-            trackingMode: 'ledger',
-            lotSizeScaled:
-              cand.market === 'CN_A' || cand.market === 'CN_ETF' || cand.market === 'JP'
-                ? 100 * QTY_SCALE
-                : QTY_SCALE,
-            allowFractional:
-              cand.market === 'US' || cand.market === 'CRYPTO' || cand.market === 'CN_OTC_FUND',
-            defaultFeeBps: 3,
-            includeInInvestment: !isNonInvestmentAssetClass(cand.assetClass),
-            accountId: effectiveAccountId
-          }),
-        (created) => {
-          effectiveAssetId = created.id
-          setAssetId(created.id)
-        }
-      )
-      if (!createAssetRes || !createAssetRes.ok) {
-        setFormError(
-          createAssetRes && !createAssetRes.ok && createAssetRes.error !== 'LOCKED'
-            ? ipcErrorText(createAssetRes.error, locale)
-            : t('trade.createError')
-        )
-        return
-      }
-    }
-
-    // Strict account consistency: ensure selected existing asset matches owning account or allow cross-account opening cleanly
     let quantityScaled: number | undefined
     let unitPriceScaled: number | undefined
     let grossAmountMinor = 0
@@ -1365,7 +1294,7 @@ export function TransactionModal({
       if (
         needsQtyPrice ||
         mode === 'CALIBRATE_SHARES' ||
-        (mode === 'TRANSFER_INTERNAL' && Boolean(effectiveAssetId))
+        (mode === 'TRANSFER_INTERNAL' && Boolean(assetId || selectedCandidate))
       ) {
         if (quantityStr.trim()) {
           activeFieldLabel = t('trade.field.quantity')
@@ -1432,6 +1361,79 @@ export function TransactionModal({
           : t('trade.invalidField', { field: activeFieldLabel })
       )
       return
+    }
+
+    let effectiveAccountId = accountId
+    if (!effectiveAccountId && accounts.length === 0) {
+      // Auto-create default account inline ONLY AFTER all form validations pass!
+      const targetGroupId =
+        groups.find((g) => g.isDefault)?.id ?? groups[0]?.id ?? 'grp-default-invest'
+      const createdAccRes = await runEpochGuarded(
+        (api) =>
+          api.upsertAccount({
+            name: t('v1:symbolSearch.quickCreateAccountDefaultName'),
+            institution: t('trade.defaultAccountInstitution', { defaultValue: 'Personal' }),
+            accountType: 'broker',
+            defaultCurrency: currency || baseCurrency,
+            isLiquidCash: true,
+            includeInInvestment: true,
+            groupId: targetGroupId
+          }),
+        (created) => {
+          effectiveAccountId = created.id
+          setAccountId(created.id)
+          setCashAccountId(created.id)
+        }
+      )
+      if (!createdAccRes || !createdAccRes.ok) {
+        setFormError(t('trade.accountRequired'))
+        return
+      }
+    }
+
+    if (!effectiveAccountId) {
+      setFormError(t('trade.accountRequired'))
+      return
+    }
+
+    // A06: Auto-create newly searched symbol before recording holding/trade
+    let effectiveAssetId = assetId
+    if (showAssetPicker && !effectiveAssetId && selectedCandidate) {
+      const cand = selectedCandidate
+      const createAssetRes = await runEpochGuarded(
+        (api) =>
+          api.upsertAsset({
+            symbol: cand.symbol.toUpperCase(),
+            name: cand.name || cand.symbol.toUpperCase(),
+            market: cand.market,
+            assetClass: cand.assetClass,
+            currency: cand.currency,
+            priceUnit: cand.market === 'CN_OTC_FUND' ? 'unit_nav' : 'share',
+            quoteMode: 'auto',
+            trackingMode: 'ledger',
+            lotSizeScaled:
+              cand.market === 'CN_A' || cand.market === 'CN_ETF' || cand.market === 'JP'
+                ? 100 * QTY_SCALE
+                : QTY_SCALE,
+            allowFractional:
+              cand.market === 'US' || cand.market === 'CRYPTO' || cand.market === 'CN_OTC_FUND',
+            defaultFeeBps: 3,
+            includeInInvestment: !isNonInvestmentAssetClass(cand.assetClass),
+            accountId: effectiveAccountId
+          }),
+        (created) => {
+          effectiveAssetId = created.id
+          setAssetId(created.id)
+        }
+      )
+      if (!createAssetRes || !createAssetRes.ok) {
+        setFormError(
+          createAssetRes && !createAssetRes.ok && createAssetRes.error !== 'LOCKED'
+            ? ipcErrorText(createAssetRes.error, locale)
+            : t('trade.createError')
+        )
+        return
+      }
     }
 
     // Calibrate Total Shares first-class path -> routes to atomic CALIBRATE_SHARES trade event (zero cash deduction)

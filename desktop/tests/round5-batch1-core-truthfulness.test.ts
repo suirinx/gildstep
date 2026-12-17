@@ -75,7 +75,6 @@ import {
   predictionMarketSnapshotSchema,
   realCalendarEventSchema,
   recurringSipPlanSchema,
-  socialSentimentSummarySchema,
   uiCustomizationPreferencesSchema
 } from '../src/shared/schemas/ipc'
 
@@ -359,9 +358,10 @@ describe('Round 5 Batch 1 — Core Truthfulness, Safety, Modular Repos & Portabl
     expect(emptyFg.labelEn).toBe('Unavailable')
     expect(HAN_RE.test(emptyFg.unavailableReasonEn ?? '')).toBe(false)
 
-    // XNDX total-return benchmark spec + Zod schema support
-    expect(MONTHLY_MATRIX_BENCHMARK_SPECS.map((s) => s.symbol)).toEqual(['^NDX', '^XNDX', '^GSPC'])
+    // XNDX total-return + QQQ ETF proxy benchmark spec + Zod schema support
+    expect(MONTHLY_MATRIX_BENCHMARK_SPECS.map((s) => s.symbol)).toEqual(['^NDX', '^GSPC', 'QQQ', '^XNDX'])
     expect(getMarketRadarSnapshotSchema.safeParse({ monthlyMatrixSymbol: '^XNDX' }).success).toBe(true)
+    expect(getMarketRadarSnapshotSchema.safeParse({ monthlyMatrixSymbol: 'QQQ' }).success).toBe(true)
 
     // Monthly matrix with 2024 completed (12 months), 2025 gap in Feb/Mar, and 2026-03 in-progress YTD
     const bars = [
@@ -506,29 +506,6 @@ describe('Round 5 Batch 1 — Core Truthfulness, Safety, Modular Repos & Portabl
               { label: 'No', probabilityBps: 2800 }
             ],
             marketUrl: 'https://gamma-api.polymarket.com/markets/pm-1',
-            credibility: baseCred
-          }
-        ],
-        credibility: baseCred
-      }).success
-    ).toBe(true)
-    expect(
-      socialSentimentSummarySchema.safeParse({
-        symbol: 'NVDA',
-        sampleSize: 1,
-        bullishRatioBps: 10000,
-        bearishRatioBps: 0,
-        neutralRatioBps: 0,
-        posts: [
-          {
-            id: 'sp-1',
-            platform: 'public_forum',
-            authorHandle: 'analyst_demo',
-            symbols: ['NVDA'],
-            title: 'NVIDIA Corp. datacenter demand update',
-            polarity: 'bullish',
-            publishedAt: '2026-12-16T00:00:00Z',
-            sourceUrl: 'https://api.stocktwits.com/api/2/streams/symbol/NVDA.json',
             credibility: baseCred
           }
         ],

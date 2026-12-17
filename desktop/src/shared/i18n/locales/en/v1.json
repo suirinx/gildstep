@@ -33,7 +33,7 @@
   },
   "workspaceHeader": {
     "ariaLabel": "Workspace scope and quote status",
-    "storageLocal": "Local Ledger",
+    "storageLocal": "Local Ledger Only",
     "storageSynced": "Synced",
     "storageConflict": "Sync Review",
     "drawdownFromHigh": "{{pct}} from peak",
@@ -1012,18 +1012,15 @@
       "fgTrend": "1Y Trend",
       "fgUnavailable": "Latest Fear & Greed snapshot unavailable. Refresh to retry.",
       "fgTrendEmpty": "1Y historical trend series not yet synced.",
-      "socialTitle": "Social Channel & US Ticker Sentiment",
-      "socialSubtitle": "Public community discussion tone and US stock attention board",
-      "socialUnavailable": "Real-time social sentiment leaderboard is awaiting verified feed sync. Gildstep never invents mock rankings.",
-      "watchlistTitle": "Custom Fund Watchlist",
-      "watchlistAddBtn": "Find / Add Fund",
+      "watchlistTitle": "Custom Watchlist",
+      "watchlistAddBtn": "Search & Add",
       "watchlistSortCustom": "Custom",
       "watchlistSortDesc": "Gain Desc",
       "watchlistSortAsc": "Gain Asc",
       "watchlistEdit": "Edit",
       "watchlistDone": "Done",
       "watchlistHeldBadge": "Held",
-      "watchlistEmpty": "No watched funds yet. Add funds from the wizard to track estimates.",
+      "watchlistEmpty": "Your watchlist is empty. Type any stock, ETF, or fund above to search and add.",
       "watchlistRemove": "Remove",
       "watchlistOpenDetail": "Details",
       "refreshAll": "Refresh Market"
@@ -1070,8 +1067,8 @@
       "itemLayoutDesc": "Customize Overview modules, default landing route, and trend chart toggle",
       "itemProMode": "Pro Mode Master Toggle",
       "itemProModeDesc": "Reveal quant strategies, K-line sniper levels, paper trading, and MCP",
-      "itemFindFund": "Find Funds (4-in-1 Wizard)",
-      "itemFindFundDesc": "By direction, by up to 8 companies, live search, or screenshot OCR",
+      "itemFindFund": "Search & Add Holding",
+      "itemFindFundDesc": "Live full-market stock, ETF, and fund search or offline screenshot OCR import",
       "itemQuickRecord": "Record Transaction",
       "itemQuickRecordDesc": "Log buy, sell, SIP, dividend, or account transfer",
       "itemCsvImport": "CSV Statement Import",
@@ -1122,7 +1119,7 @@
       "quickComposition": "Composition",
       "quickQuota": "Fund Quotas",
       "quickOfficialReturns": "Official Returns",
-      "quickFindFund": "Find Funds",
+      "quickFindFund": "Search & Add",
       "filterAll": "All",
       "filterQdii": "QDII Funds",
       "filterUsDirect": "US Direct Stocks",
@@ -1360,9 +1357,9 @@
     },
     "disclosures": {
       "title": "Holdings & Trade Disclosures Directory",
-      "tab13f": "Institutions (13F)",
-      "tabForm4": "Executives (Form 4)",
-      "tabPtr": "Politicians (PTR)",
+      "tab13f": "Institutional Holdings (13F)",
+      "tabForm4": "Insider Trades (Form 4)",
+      "tabPtr": "Congress Trades (PTR)",
       "styleValue": "Long-Term Value",
       "styleGrowth": "Growth & Tech",
       "styleMacro": "Macro & Multi-Strategy",
@@ -1374,18 +1371,22 @@
       "subscribeBtn": "Subscribe Alerts",
       "subscribedBtn": "Subscribed",
       "secOfficialLink": "Official SEC Filing",
+      "secOfficialBtn": "Official Filing",
       "kpiNew": "New",
       "kpiIncreased": "Increased",
       "kpiDecreased": "Decreased",
       "kpiExited": "Exited",
       "largestAdd": "Largest Add",
       "largestCut": "Largest Cut",
+      "colHolding": "Holding",
+      "colWeight": "Weight",
       "colSharesDelta": "Shares Change %",
-      "colWeightDelta": "Weight Change (ppt)",
+      "colWeightDelta": "Weight Change (pp)",
       "tradeCount": "{{count}} disclosures",
       "importPtrBtn": "Import PTR JSON/CSV",
       "importPtrPlaceholder": "Paste official PTR JSON array…",
       "importPtrSubmit": "Parse & Import",
+      "confirmImportPtr": "Validate & Import",
       "ptrComplianceNote": "Congressional PTR trades display raw official dollar ranges without fabricating exact midpoints."
     },
     "prediction": {
@@ -1425,29 +1426,6 @@
       "oneMonthAgo": "1M Ago",
       "oneYearAgo": "1Y Ago",
       "unavailable": "Fear & Greed snapshot unavailable. Retry shortly."
-    },
-    "social": {
-      "title": "Social Channel & US Ticker Sentiment",
-      "subtitle": "Public Reddit / Stocktwits / X discussion volume and bullish/bearish rankings",
-      "openLeaderboard": "Open US Sentiment Board",
-      "configKeysBtn": "Configure API Keys",
-      "statusAvailable": "Available",
-      "statusKeyRequired": "Key Required",
-      "statusRateLimited": "Rate Limited",
-      "statusUnavailable": "Unavailable",
-      "distByStocks": "Distribution by Covered Stocks",
-      "distByVolume": "Distribution by Mention Volume",
-      "bullishTop15": "Bullish Top 15",
-      "bearishTop15": "Bearish Top 15",
-      "sampleMeta": "{{samples}} samples · Dedupe: {{method}}",
-      "keyModalTitle": "Optional Social Provider Credentials",
-      "keyModalDesc": "Keys are stored strictly via OS encrypted storage, never written to ledger or logs, and never echoed back in plaintext.",
-      "xTokenLabel": "X API v2 Bearer Token",
-      "redditTokenLabel": "Reddit OAuth Access Token",
-      "configuredBadge": "Configured",
-      "notConfiguredBadge": "Not Configured",
-      "saveKeysBtn": "Save Securely",
-      "clearKeyBtn": "Clear"
     },
     "sip": {
       "title": "Multi-Fund Auto-SIP Manager",
@@ -1495,15 +1473,14 @@
       "noSnapshots": "No paired estimate-vs-official NAV snapshots recorded yet."
     },
     "proAlerts": {
-      "title": "Pro Alerts, Disclosure Inbox & Daily Brief",
-      "tabQuotaAlerts": "Quota Alerts",
-      "tabDrawdown": "52W Drawdown Alerts",
+      "title": "Index Drawdowns, Disclosure Inbox & Daily Brief",
+      "tabDrawdown": "Index Drawdown",
       "tabInbox": "Disclosure Inbox",
       "tabDailyBrief": "Daily Brief",
-      "stateArmed": "ARMED",
-      "stateTriggered": "TRIGGERED (Awaiting Recovery)",
-      "evalDrawdownBtn": "Evaluate 52W Drawdowns Now",
-      "addRuleBtn": "Add Drawdown Rule",
+      "stateArmed": "Waiting",
+      "stateTriggered": "Triggered · Resets on Recovery",
+      "evalDrawdownBtn": "Refresh Index Drawdowns",
+      "addRuleBtn": "Add Drawdown Reminder",
       "inboxAll": "All",
       "inboxUnread": "Unread Only",
       "checkUpdatesBtn": "Check Updates Now",
@@ -1511,7 +1488,7 @@
       "inboxEmpty": "No recent 13F, Form 4, or PTR disclosure updates",
       "generateBriefBtn": "Generate Today's Brief",
       "briefPushTime": "Daily Brief Time",
-      "briefNdxThreshold": "Nasdaq-100 Move Alert (%)",
+      "briefNdxThreshold": "Drawdown Alert Threshold (%)",
       "briefEmpty": "No daily brief generated yet. Click above to summarize today's confirmed P&L and core indices.",
       "briefPrivacyNote": "Privacy mask active: all monetary amounts in brief cards and OS notifications are strictly redacted."
     },
@@ -1519,6 +1496,152 @@
       "loadFullHoldingsBtn": "Load Full Semi-Annual / Annual Holdings",
       "loadHistoryBtn": "Refresh Multi-Quarter Evolution",
       "fullHoldingsLoaded": "Full portfolio loaded ({{count}} constituents, {{pct}} disclosed weight)"
+    }
+  },
+  "r6": {
+    "session": {
+      "PRE_MARKET": "Pre-Market",
+      "REGULAR": "Market Open",
+      "POST_MARKET": "After-Hours",
+      "OVERNIGHT": "Overnight",
+      "CLOSED": "Closed",
+      "UNKNOWN": "Status Unknown"
+    },
+    "indices": {
+      "ndx": "Nasdaq-100",
+      "sp500": "S&P 500",
+      "dji": "Dow Jones",
+      "rut": "Russell 2000",
+      "sox": "PHLX Semiconductor",
+      "xlk": "US Tech ETF",
+      "smh": "Semiconductor ETF",
+      "vgt": "Info Tech ETF",
+      "nqf": "Nasdaq-100 Futures",
+      "esf": "S&P 500 Futures",
+      "ymf": "Dow Futures",
+      "csi300": "CSI 300",
+      "hsi": "Hang Seng Index",
+      "hstech": "Hang Seng TECH",
+      "n225": "Nikkei 225",
+      "gdaxi": "DAX 40",
+      "ftse": "FTSE 100"
+    },
+    "drawdownCard": {
+      "title": "Index 52-Week Drawdown",
+      "subtitle": "Live distance from 52-week highs across 7 core indices, with optional alerts",
+      "currentLevel": "Current",
+      "high52w": "52W High",
+      "alertToggleLabel": "Alert below -{{pct}}"
+    },
+    "watchlist": {
+      "metricDay": "1D Change",
+      "metric1y": "1Y Return",
+      "searchPlaceholder": "Type any stock, ETF, or fund symbol/name to match and add to watchlist",
+      "addAction": "Watch",
+      "addedShort": "Watching",
+      "addedToast": "Added {{symbol}} to watchlist"
+    },
+    "search": {
+      "searching": "Searching global symbols...",
+      "noMatches": "No matching stocks, ETFs, or funds found"
+    },
+    "calendar": {
+      "groupRelated": "Related to Me",
+      "groupMacro": "Key Macro Events",
+      "groupEarnings": "Major Earnings",
+      "showAllCount": "Show All ({{count}})",
+      "collapseAll": "Collapse",
+      "sessionBmo": "Before Open",
+      "sessionAmc": "After Close",
+      "sessionTbd": "Time TBD"
+    },
+    "heatmap": {
+      "viewTreemap": "Heatmap",
+      "viewList": "List",
+      "coverageCounts": "{{quoted}} quoted · {{weighted}} cap-weighted",
+      "colSymbol": "Symbol",
+      "colName": "Name",
+      "colPrice": "Price",
+      "colDailyChange": "1D Change",
+      "colCap": "Market Cap / Fund Size",
+      "colSource": "Source",
+      "colExposure": "Est. Exposure"
+    },
+    "xndx": {
+      "etfAdjustedBadge": "QQQ Adjusted ETF Ref (Dividends Reinvested)"
+    },
+    "fearGreed": {
+      "cachedBadge": "Showing last verified cache",
+      "nyMarketDate": "NY Market Date {{date}}",
+      "scrubHint": "Hover or use Left/Right arrows to inspect daily points; click to pin",
+      "pinnedClear": "Unpin"
+    },
+    "disclosures": {
+      "institutionCount": "{{count}} tracked public institutions",
+      "priorUnavailableBanner": "Prior quarter filing unavailable; quarter-over-quarter changes cannot be computed. Showing current reported holdings only.",
+      "filterAll": "All",
+      "colStatus": "Action",
+      "unchanged": "Unchanged",
+      "noPriorShort": "No Prior Qtr",
+      "form4NoLiveFilings": "No live Form 4 filings fetched for this company yet. Open official SEC filings above.",
+      "selectForm4Hint": "Select any executive on the left to inspect SEC Form 4 insider filings.",
+      "ptrImportInvalid": "Import failed: every row requires personName, symbol, amountRangeUsd, and YYYY-MM-DD transactionDate.",
+      "ptrNoImportedRows": "No imported PTR records for this filer yet. Use Import above to add official PTR records.",
+      "selectPtrHint": "Select any representative on the left to inspect imported PTR trades or open official disclosures."
+    },
+    "prediction": {
+      "showOriginalEn": "Original English",
+      "showTranslated": "Translated"
+    },
+    "findAsset": {
+      "title": "Search & Add Holding",
+      "subtitle": "Match any global stock, ETF, or fund live as you type, or import offline via screenshot OCR",
+      "searchPlaceholder": "Type stock, ETF, or fund symbol/name (e.g. NVDA, 513100, 270042)",
+      "emptyPrompt": "Type a stock, ETF, or fund symbol or name to see live market matches below"
+    },
+    "lookthrough": {
+      "unifiedIndexTitle": "Same-Index Full Match · Unified Exposure",
+      "unifiedIndexDesc": "Passive ETFs and feeders tracking the same index are merged by full index tracking weight rather than truncated to Top-10 disclosures.",
+      "indexRemainderLabel": "Remaining Index Constituents (Full Index Look-Through)",
+      "undisclosedSleeveLabel": "Undisclosed Sleeve (Active / Non-Transparent)"
+    },
+    "composition": {
+      "missingPriceTitle": "Positions Awaiting Live Prices",
+      "missingFxTitle": "Cross-Currency Positions Awaiting FX Rates",
+      "unpricedDesc": "{{missingPrice}} positions lack prices and {{missingFx}} lack FX rates. Distribution is withheld instead of fabricated."
+    },
+    "overlap": {
+      "sameIndexFullMatch": "Same-Index Full Match · {{indexName}}"
+    },
+    "fundDetail": {
+      "onlyTop10ReportAvailable": "Latest report ({{period}}) is a quarterly Top-10 filing only. Full holdings are published in semi-annual and annual reports."
+    },
+    "quota": {
+      "openUnlimitedVerified": "Open · Verified Unlimited",
+      "openCapUnknown": "Open · Daily Cap Unverified",
+      "noCapVerified": "Verified no daily cap",
+      "refreshSingleBtn": "Refresh Single-Fund Quota"
+    },
+    "brief": {
+      "prefsSaved": "Preferences saved"
+    },
+    "sip": {
+      "needHoldingFirst": "Add a holding to your ledger first before creating a recurring SIP plan.",
+      "invalidAmount": "Enter a valid positive SIP amount.",
+      "settledBatchSummary": "Settlement complete: {{settled}} posted · {{waiting}} awaiting official NAV · {{skipped}} skipped · {{failed}} failed"
+    },
+    "riskBacktest": {
+      "benchmarkBadge": "Benchmark: {{name}} ({{symbol}})"
+    },
+    "activities": {
+      "chipTrade": "Buy / Sell",
+      "chipPending": "Pending",
+      "reverseImpactTitle": "Pre-Reversal Share & Cash Impact Preview",
+      "reverseImpactShares": "Share Impact",
+      "reverseImpactCash": "Cash Impact"
+    },
+    "units": {
+      "pctPoints": "pp"
     }
   }
 }

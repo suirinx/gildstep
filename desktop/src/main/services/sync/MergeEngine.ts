@@ -75,6 +75,21 @@ const ECONOMIC_OP_TYPES = new Set<string>([
   'ADJUSTMENT'
 ])
 
+/**
+ * Detects pending OTC fund subscription/redemption semantics across both explicit op types
+ * (`FUND_SUBSCRIBE_PENDING` / `FUND_REDEEM_PENDING`) and BUY/SELL payload flags emitted by
+ * mobile or desktop pending-confirmation flows (Round 6 R6-18).
+ */
+function isPendingOtcConfirmationOp(opType: string, payload: Record<string, unknown>): boolean {
+  if (opType === 'FUND_SUBSCRIBE_PENDING' || opType === 'FUND_REDEEM_PENDING') return true
+  if (payload.pendingConfirmation === true || payload.isPendingConfirmation === true) return true
+  const ps = typeof payload.pendingStatus === 'string' ? payload.pendingStatus.trim().toLowerCase() : ''
+  if (ps === 'pending_confirm' || ps === 'pending') return true
+  const os = typeof payload.orderStatus === 'string' ? payload.orderStatus.trim().toLowerCase() : ''
+  if (os === 'pending_confirm' || os === 'pending') return true
+  return false
+}
+
 const POSITION_INFLOW_OPS = new Set<string>([
   'BUY',
   'OPENING_POSITION',
@@ -1195,6 +1210,9 @@ export function evaluateOperationLogState(
         const item = itemByOpId.get(ordered.operationId)!
         const p = item.effectivePayload
         const opType = item.baseOp.opType
+
+        // Round 6 R6-18: Pending OTC fund subscriptions/redemptions NEVER alter confirmed holdings!
+        if (isPendingOtcConfirmationOp(opType, p)) continue
 
         if (POSITION_INFLOW_OPS.has(opType)) {
           const qty = parseQtyScaled(p)
@@ -2887,7 +2905,13 @@ export class MergeEngine implements IMergeEngine {
         false
       )
 
-      const ledgerEventType = op.opType === 'CALIBRATE_SHARES' ? 'CALIBRATION' : op.opType
+      const isPendingOrder = isPendingOtcConfirmationOp(op.opType, p)
+      const ledgerEventType =
+        op.opType === 'CALIBRATE_SHARES'
+          ? 'CALIBRATION'
+          : isPendingOrder && op.opType === 'BUY'
+            ? 'FUND_SUBSCRIBE_PENDING'
+            : op.opType
       const eventId =
         !existingById && op.entityId.trim().length > 0
           ? op.entityId
@@ -2914,8 +2938,9 @@ export class MergeEngine implements IMergeEngine {
         'sync.tax'
       )
 
-      let txFxRateMicros = FX_SCALE
-      if (typeof p.txFxRate === 'string' && p.txFxRate.trim().length > 0) {
+      // Round 6 R6-20: Resolve transaction FX without silently fabricating 1:1 base-currency valuation!
+      let txFxRateMicros: number | null = currency === baseCurrency ? FX_SCALE : null
+      if (txFxRateMicros === null && typeof p.txFxRate === 'string' && p.txFxRate.trim().length > 0) {
         try {
           const parsedFx = toSafeNumber(
             parseDecimalToScaledBigIntStrict(p.txFxRate.trim(), 6, 'txFxRate'),
@@ -2923,15 +2948,85 @@ export class MergeEngine implements IMergeEngine {
           )
           if (parsedFx > 0) txFxRateMicros = parsedFx
         } catch {
-          txFxRateMicros = FX_SCALE
+          txFxRateMicros = null
         }
-      } else if (typeof p.txFxRateMicros === 'number' && Number.isSafeInteger(p.txFxRateMicros) && p.txFxRateMicros > 0) {
+      } else if (
+        txFxRateMicros === null &&
+        typeof p.txFxRateMicros === 'number' &&
+        Number.isSafeInteger(p.txFxRateMicros) &&
+        p.txFxRateMicros > 0
+      ) {
         txFxRateMicros = p.txFxRateMicros
       }
+
+      if (txFxRateMicros === null && currency !== baseCurrency) {
+        const directPair = `${currency}/${baseCurrency}`
+        const inversePair = `${baseCurrency}/${currency}`
+        // 1) Historical point-in-time FX strictly <= op.businessDate (anti-lookahead)
+        const histDirect = this.engine.get<{ rate_micros: number }>(
+          'SELECT rate_micros FROM fx_history WHERE pair = ? AND rate_date <= ? ORDER BY rate_date DESC LIMIT 1',
+          directPair,
+          op.businessDate
+        )
+        if (histDirect && Number.isSafeInteger(histDirect.rate_micros) && histDirect.rate_micros > 0) {
+          txFxRateMicros = histDirect.rate_micros
+        } else {
+          const histInv = this.engine.get<{ rate_micros: number }>(
+            'SELECT rate_micros FROM fx_history WHERE pair = ? AND rate_date <= ? ORDER BY rate_date DESC LIMIT 1',
+            inversePair,
+            op.businessDate
+          )
+          if (histInv && Number.isSafeInteger(histInv.rate_micros) && histInv.rate_micros > 0) {
+            txFxRateMicros = Math.max(1, Math.round((FX_SCALE * FX_SCALE) / histInv.rate_micros))
+          }
+        }
+        // 2) Live fx_rates cache ONLY when op.businessDate >= today OR rate quote_at <= op.businessDate
+        if (txFxRateMicros === null) {
+          const todayIso = nowIso.slice(0, 10)
+          const liveDirect = this.engine.get<{ eff_rate: number; quote_date: string }>(
+            `SELECT COALESCE(manual_override_micros, rate_micros) AS eff_rate, substr(quote_at, 1, 10) AS quote_date
+             FROM fx_rates WHERE pair = ? LIMIT 1`,
+            directPair
+          )
+          if (
+            liveDirect &&
+            Number.isSafeInteger(liveDirect.eff_rate) &&
+            liveDirect.eff_rate > 0 &&
+            (op.businessDate >= todayIso || liveDirect.quote_date <= op.businessDate)
+          ) {
+            txFxRateMicros = liveDirect.eff_rate
+          } else {
+            const liveInv = this.engine.get<{ eff_rate: number; quote_date: string }>(
+              `SELECT COALESCE(manual_override_micros, rate_micros) AS eff_rate, substr(quote_at, 1, 10) AS quote_date
+               FROM fx_rates WHERE pair = ? LIMIT 1`,
+              inversePair
+            )
+            if (
+              liveInv &&
+              Number.isSafeInteger(liveInv.eff_rate) &&
+              liveInv.eff_rate > 0 &&
+              (op.businessDate >= todayIso || liveInv.quote_date <= op.businessDate)
+            ) {
+              txFxRateMicros = Math.max(1, Math.round((FX_SCALE * FX_SCALE) / liveInv.eff_rate))
+            }
+          }
+        }
+      }
+
+      const fxResolved = currency === baseCurrency || txFxRateMicros !== null
+      const storedTxFxRateMicros = txFxRateMicros ?? FX_SCALE
 
       const note =
         typeof p.note === 'string' ? p.note : typeof p.memo === 'string' ? p.memo : null
       const linkCash = p.linkCashAccount !== false && p.settleCashAutomatically !== false
+      const transferPairId =
+        op.opType === 'FUND_SUBSCRIBE_CONFIRM'
+          ? (typeof p.pendingEventId === 'string' && p.pendingEventId.trim().length > 0
+              ? p.pendingEventId.trim()
+              : typeof p.relatedEventId === 'string' && p.relatedEventId.trim().length > 0
+                ? p.relatedEventId.trim()
+                : op.batchId)
+          : op.batchId
 
       const evInsertRes = this.engine.run(
         `INSERT OR IGNORE INTO ledger_events (
@@ -2944,7 +3039,7 @@ export class MergeEngine implements IMergeEngine {
         ledgerEventType,
         op.businessDate,
         op.intradaySequence ?? 0,
-        op.batchId,
+        transferPairId,
         op.batchId,
         op.operationId,
         op.operationHash,
@@ -2967,8 +3062,11 @@ export class MergeEngine implements IMergeEngine {
       if (POSITION_OPS.has(op.opType)) {
         const resolvedInst = resolveInstrumentAndAsset(account, p, currency)
         if (resolvedInst) {
-          const signedQty =
-            op.opType === 'SELL'
+          const isPendingBuySubscribe =
+            isPendingOrder && (op.opType === 'BUY' || op.opType === 'FUND_SUBSCRIBE_PENDING')
+          const signedQty = isPendingBuySubscribe
+            ? 0
+            : op.opType === 'SELL'
               ? -absQtyScaled
               : op.opType === 'CALIBRATION' || op.opType === 'CALIBRATE_SHARES'
                 ? toSafeNumber(qtyBig, 'sync.calQty')
@@ -2980,9 +3078,10 @@ export class MergeEngine implements IMergeEngine {
           const posBaseMinor =
             currency === baseCurrency
               ? totalOutlayMinor
-              : convertMinorCurrency(totalOutlayMinor, currency, baseCurrency, txFxRateMicros)
-          const pendingStatus =
-            op.opType === 'FUND_SUBSCRIBE_PENDING' ? 'pending_confirm' : 'settled'
+              : fxResolved && txFxRateMicros !== null
+                ? convertMinorCurrency(totalOutlayMinor, currency, baseCurrency, txFxRateMicros)
+                : 0
+          const pendingStatus = isPendingOrder ? 'pending_confirm' : 'settled'
 
           let splitRatioMicros: number | null = null
           if (op.opType === 'SPLIT') {
@@ -3020,7 +3119,7 @@ export class MergeEngine implements IMergeEngine {
             feeMinor,
             taxMinor,
             currency,
-            txFxRateMicros,
+            storedTxFxRateMicros,
             posBaseMinor,
             op.opType === 'OPENING_POSITION' || op.opType === 'LEGACY_MATCHED' || op.opType === 'TRANSFER_EXTERNAL'
               ? totalOutlayMinor
@@ -3040,6 +3139,7 @@ export class MergeEngine implements IMergeEngine {
         | 'deposit_withdraw'
         | 'internal_transfer'
         | null = null
+      let cashSettlementStatus: 'settled' | 'unsettled' | 'frozen' = 'settled'
 
       if (op.opType === 'DEPOSIT') {
         cashDeltaMinor = computedGrossMinor
@@ -3060,9 +3160,12 @@ export class MergeEngine implements IMergeEngine {
       } else if ((op.opType === 'BUY' || op.opType === 'FUND_SUBSCRIBE_PENDING') && linkCash) {
         cashDeltaMinor = -(computedGrossMinor + feeMinor + taxMinor)
         entryRole = 'trade_settlement'
+        if (isPendingOrder) cashSettlementStatus = 'frozen'
       } else if (op.opType === 'SELL' && linkCash) {
-        cashDeltaMinor = computedGrossMinor - feeMinor - taxMinor
-        entryRole = 'trade_settlement'
+        if (!isPendingOrder) {
+          cashDeltaMinor = computedGrossMinor - feeMinor - taxMinor
+          entryRole = 'trade_settlement'
+        }
       } else if (op.opType === 'TRANSFER_INTERNAL') {
         const rawDir = String(
           p.transferDirection ??
@@ -3081,13 +3184,15 @@ export class MergeEngine implements IMergeEngine {
         const cashBaseMinor =
           currency === baseCurrency
             ? cashDeltaMinor
-            : convertMinorCurrency(cashDeltaMinor, currency, baseCurrency, txFxRateMicros)
+            : fxResolved && txFxRateMicros !== null
+              ? convertMinorCurrency(cashDeltaMinor, currency, baseCurrency, txFxRateMicros)
+              : 0
         this.engine.run(
           `INSERT OR IGNORE INTO cash_entries (
             id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
             currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
             settlement_status, entry_role
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'settled', ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           `cash-sync-${op.operationId.slice(0, 16)}`,
           eventId,
           account.id,
@@ -3095,8 +3200,9 @@ export class MergeEngine implements IMergeEngine {
           account.includeInInvestment ? 1 : 0,
           currency,
           cashDeltaMinor,
-          txFxRateMicros,
+          storedTxFxRateMicros,
           cashBaseMinor,
+          cashSettlementStatus,
           entryRole
         )
       }

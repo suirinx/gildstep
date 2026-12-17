@@ -4879,12 +4879,12 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
       groupId: investGroup.id
     })
     const fundF = portfolio.upsertAsset({
-      symbol: '510300.SH',
-      market: 'CN_ETF',
-      assetClass: 'etf',
-      name: '沪深300ETF',
+      symbol: '110011',
+      market: 'CN_OTC_FUND',
+      assetClass: 'mutual_fund',
+      name: '易方达中小盘混合',
       currency: 'CNY',
-      priceUnit: 'share',
+      priceUnit: 'unit_nav',
       quoteMode: 'auto',
       trackingMode: 'ledger',
       includeInInvestment: true,
@@ -5013,11 +5013,11 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
 
     expect(portfolio.removeWatchlistItem(wl.id)).toEqual({ deleted: true })
 
-    // Import Fund F disclosure via CSRC CSV (Stock A = 8.00% of NAV, another stock = 12.00%)
+    // Import active Fund F disclosure via CSRC CSV (Stock A = 8.00% of NAV, another stock = 12.00%)
     const disc = portfolio.importFundDisclosure({
       instrumentId: fundF.instrumentId,
-      fundSymbol: '510300.SH',
-      fundName: '沪深300ETF',
+      fundSymbol: '110011',
+      fundName: '易方达中小盘混合',
       reportPeriod: '2025-Q4',
       disclosedAt: '2026-01-10',
       rawCsvText: [
@@ -5028,7 +5028,7 @@ describe('Gildstep v0.2 — Instruments, Forward Observations, Historical FX, Im
     })
     expect(disc.coverageBps).toBe(2000)
     expect(disc.templateVersion).toBe('CSRC-2026-05')
-    expect(portfolio.listFundDisclosures({ fundSymbol: '510300' })).toHaveLength(1)
+    expect(portfolio.listFundDisclosures({ fundSymbol: '110011' })).toHaveLength(1)
 
     // Compute Look-Through: Stock A = 5% direct + 20% * 8% indirect = 6.6% (660 bps)!
     const lt = portfolio.computeLookthrough({ asOfDate: '2026-01-15' })

@@ -6,6 +6,7 @@ import { Dialog } from '../common/Dialog'
 export interface PredictionOutcomeLite {
   tokenId: string | null
   label: string
+  labelZh?: string
   probabilityBps: number
   change24hBps: number | null
 }
@@ -13,6 +14,8 @@ export interface PredictionOutcomeLite {
 export interface PredictionEventLite {
   id: string
   question: string
+  questionEn?: string
+  questionZh?: string
   category: 'hot' | 'us_economy' | 'stocks_companies' | 'tech'
   deadlineBeijing: string | null
   outcomes: readonly PredictionOutcomeLite[]
@@ -29,6 +32,7 @@ export interface PredictionSeriesItem {
 
 export interface PredictionEventDetailModalProps {
   event: PredictionEventLite | null
+  showOriginalEn?: boolean
   onClose: () => void
   onToggleBookmark: (eventId: string) => void
   initialSeries?: readonly PredictionSeriesItem[]
@@ -38,11 +42,13 @@ const SERIES_COLORS = ['#D6B872', '#75B89A', '#6E9BC4', '#D9866C'] as const
 
 export function PredictionEventDetailModal({
   event,
+  showOriginalEn = false,
   onClose,
   onToggleBookmark,
   initialSeries = []
 }: PredictionEventDetailModalProps) {
-  const { t } = useTranslation('v1')
+  const { t, i18n } = useTranslation('v1')
+  const isZh = i18n.language.toLowerCase().startsWith('zh')
   const [range, setRange] = useState<'1D' | '1W' | '1M' | 'ALL'>('1W')
   const [selectedLabels, setSelectedLabels] = useState<string[]>([])
   const [series, setSeries] = useState<PredictionSeriesItem[]>([...initialSeries])
@@ -67,11 +73,17 @@ export function PredictionEventDetailModal({
         range,
         outcomes: outcomesInput
       })
-      if (res && res.ok && res.data && typeof res.data === 'object') {
-        const d = res.data as { series?: PredictionSeriesItem[] }
-        if (Array.isArray(d.series)) {
-          setSeries(d.series)
-        }
+      if (res && res.ok && res.data && Array.isArray(res.data.series)) {
+        setSeries(
+          res.data.series.map((s) => ({
+            tokenId: s.tokenId,
+            label: s.label,
+            points: s.points.map((p) => ({
+              timestampUnix: p.timestampUnix,
+              probabilityBps: p.probabilityBps
+            }))
+          }))
+        )
       }
     } catch {
       // Honest empty state
@@ -85,6 +97,12 @@ export function PredictionEventDetailModal({
   }, [event, initialSeries.length, loadHistory])
 
   if (!event) return null
+
+  const titleText = showOriginalEn
+    ? event.questionEn || event.question
+    : isZh
+      ? event.questionZh || event.question
+      : event.questionEn || event.question
 
   const toggleOutcome = (label: string) => {
     setSelectedLabels((prev) => {
@@ -105,7 +123,7 @@ export function PredictionEventDetailModal({
     <Dialog
       open={Boolean(event)}
       onClose={onClose}
-      title={event.question}
+      title={titleText}
       description={event.deadlineBeijing ?? undefined}
       widthClass="max-w-[680px]"
     >
@@ -147,15 +165,15 @@ export function PredictionEventDetailModal({
                   : t('r5b45.prediction.bookmarkAdd')}
               </span>
             </button>
-            <a
-              href={event.marketUrl}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              data-testid="prediction-open-official-btn"
+              onClick={() => void window.gildstepRound5?.openPublicUrl?.(event.marketUrl)}
               className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
             >
               <ExternalLink size={12} />
               <span>{t('r5b45.prediction.officialLink')}</span>
-            </a>
+            </button>
           </div>
         </div>
 
@@ -185,7 +203,7 @@ export function PredictionEventDetailModal({
                   className="h-3 w-3"
                 />
                 <span className="h-2 w-2 rounded-full" style={{ backgroundColor: color }} />
-                <span>{o.label}</span>
+                <span>{!showOriginalEn && isZh && o.labelZh ? o.labelZh : o.label}</span>
                 <span className="font-mono font-semibold">{(o.probabilityBps / 100).toFixed(1)}%</span>
               </label>
             )
@@ -199,7 +217,7 @@ export function PredictionEventDetailModal({
           className="h-[180px] w-full rounded-[8px] border"
           style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
           role="img"
-          aria-label={event.question}
+          aria-label={titleText}
         >
           {[25, 50, 75].map((pct) => (
             <line

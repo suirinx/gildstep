@@ -28,7 +28,7 @@ export function StatusBar() {
 
   return (
     <footer
-      className="flex shrink-0 items-center justify-between border-t px-3 text-[11px] leading-none tabular-nums select-none"
+      className="flex w-full max-w-full shrink-0 items-center justify-between gap-2 overflow-hidden border-t px-3 text-[11px] leading-none tabular-nums select-none"
       style={{
         height: 'var(--statusbar-height)',
         backgroundColor: 'var(--bg-chrome)',
@@ -46,7 +46,7 @@ export function StatusBar() {
           <span style={{ color: 'var(--ink-secondary)' }}>{t('status.real')}</span>
         </span>
 
-        <span className="flex items-center gap-1">
+        <span className="hidden items-center gap-1 md:flex">
           <span>{t('status.base')}</span>
           <strong className="font-medium" style={{ color: 'var(--ink-secondary)' }}>
             {settings?.baseCurrency ?? 'CNY'}
@@ -114,14 +114,15 @@ export function StatusBar() {
           ) : null}
         </button>
 
-        <span className="flex items-center gap-1.5">
+        <span className="hidden items-center gap-1.5 sm:flex">
           {lastQuoteRefresh?.offlineMode ? (
             <WifiOff size={11.5} strokeWidth={1.7} style={{ color: 'var(--status-warn)' }} />
           ) : (
             <Wifi size={11.5} strokeWidth={1.7} style={{ color: 'var(--status-ok)' }} />
           )}
-          <span>
-            {lastQuoteRefresh?.offlineMode ? t('status.cached') : t('status.quotes', { time: quoteTimeLabel })} · {proxyLabel}
+          <span className="truncate">
+            {lastQuoteRefresh?.offlineMode ? t('status.cached') : t('status.quotes', { time: quoteTimeLabel })}
+            <span className="hidden lg:inline"> · {proxyLabel}</span>
           </span>
         </span>
         <span className="hidden xl:inline">{t('status.shortcuts')}</span>

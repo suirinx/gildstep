@@ -568,7 +568,7 @@ async function main() {
       'Unexpected LockScreen on fresh cold boot'
     )
 
-    // Gildstep Round 5 3-section everyday sidebar: 5 primary + 3 Market & Tools + Settings (Pro Mode OFF by default)
+    // Gildstep Round 6 3-section everyday sidebar: 5 primary + 2 Market & Tools + Settings (Pro Mode OFF by default)
     const defaultNavIds = await win
       .locator('[data-nav-id]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-nav-id')))
@@ -581,7 +581,6 @@ async function main() {
           'returns',
           'plan',
           'market',
-          'quota',
           'tools',
           'settings'
         ]),
@@ -780,8 +779,8 @@ async function main() {
       timeout: timeoutMs
     })
 
-    // Verify ZERO canary 8362517 or unmasked currency across ALL everyday + Round 5 Market & Tools views while masked!
-    for (const navId of ['overview', 'holdings', 'journal', 'returns', 'plan', 'market', 'quota', 'tools']) {
+    // Verify ZERO canary 8362517 or unmasked currency across ALL everyday + Round 6 Market & Tools views while masked!
+    for (const navId of ['overview', 'holdings', 'journal', 'returns', 'plan', 'market', 'tools']) {
       await waitForMainReady(win, navId, timeoutMs)
       const mainText = await win.locator('main').innerText()
       const digitsOnly = mainText.replace(/[,\.\s]/g, '')
@@ -846,12 +845,12 @@ async function main() {
       .locator('[data-nav-id]')
       .evaluateAll((els) => els.map((el) => el.getAttribute('data-nav-id')))
     assertCondition(
-      proNavIds.length > 9 && proNavIds.includes('rebalance'),
+      proNavIds.length > 8 && proNavIds.includes('rebalance'),
       `Expected Pro Mode sidebar to expose rebalance & advanced items, got: ${JSON.stringify(proNavIds)}`
     )
     await captureVerificationScreenshot('05-pro-mode-enabled.png')
 
-    // Toggle Pro Mode back OFF -> returns to clean 9-item everyday + Market & Tools sidebar
+    // Toggle Pro Mode back OFF -> returns to clean 8-item everyday + Market & Tools sidebar
     await proToggle.click()
     await win.locator('[data-testid="sidebar-pro-nav"]').waitFor({ state: 'hidden', timeout: timeoutMs })
     const restoredNavIds = await win
@@ -866,11 +865,10 @@ async function main() {
           'returns',
           'plan',
           'market',
-          'quota',
           'tools',
           'settings'
         ]),
-      `Expected default 9 sidebar nav IDs after toggling Pro Mode OFF, got: ${JSON.stringify(restoredNavIds)}`
+      `Expected default 8 sidebar nav IDs after toggling Pro Mode OFF, got: ${JSON.stringify(restoredNavIds)}`
     )
 
     assertZeroRuntimeErrors('Journey 2 (Privacy Canary 8362517 & Pro Mode Toggle)')
@@ -894,8 +892,6 @@ async function main() {
     await win.locator('[data-testid="plan-view"]').waitFor({ state: 'visible', timeout: timeoutMs })
     await win.locator('[data-testid="plan-tab-dca-backtest"]').click()
     await win.locator('[data-testid="dca-backtest-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
-    await win.locator('[data-testid="plan-tab-qdii-quota"]').click()
-    await win.locator('[data-testid="qdii-quota-board-panel"]').waitFor({ state: 'visible', timeout: timeoutMs })
     await win.locator('[data-testid="plan-tab-obligations"]').click()
     await win.locator('[data-testid="plan-tab-goals"]').click()
 
@@ -913,6 +909,42 @@ async function main() {
     })
     await win.keyboard.press('Escape')
     await cmdDialog.waitFor({ state: 'hidden', timeout: timeoutMs })
+
+    // Addendum #3 (#150): verify responsive shell at narrow 960x640 viewport -> zero right-edge clipping
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      const bw = BrowserWindow.getAllWindows()[0]
+      if (bw && !bw.isDestroyed()) {
+        bw.setBounds({ x: 40, y: 40, width: 960, height: 640 })
+      }
+    })
+    await waitForMainReady(win, 'overview', timeoutMs)
+    await win.waitForFunction(
+      () => window.innerWidth <= 980 && document.documentElement.scrollWidth <= window.innerWidth + 2,
+      undefined,
+      { timeout: timeoutMs }
+    )
+    const narrowClipCheck = await win.evaluate(() => {
+      const privacy = document.querySelector('[data-testid="titlebar-privacy-btn"]')?.getBoundingClientRect()
+      const record = document.querySelector('[data-testid="titlebar-record-btn"]')?.getBoundingClientRect()
+      return {
+        innerWidth: window.innerWidth,
+        docScrollWidth: document.documentElement.scrollWidth,
+        privacyRight: privacy ? Math.round(privacy.right) : 0,
+        recordRight: record ? Math.round(record.right) : 0
+      }
+    })
+    assertCondition(
+      narrowClipCheck.docScrollWidth <= narrowClipCheck.innerWidth + 2 &&
+        narrowClipCheck.privacyRight <= narrowClipCheck.innerWidth + 2 &&
+        narrowClipCheck.recordRight <= narrowClipCheck.innerWidth + 2,
+      `Right-edge clipping detected at 960x640: ${JSON.stringify(narrowClipCheck)}`
+    )
+    await electronApp.evaluate(({ BrowserWindow }) => {
+      const bw = BrowserWindow.getAllWindows()[0]
+      if (bw && !bw.isDestroyed()) {
+        bw.setBounds({ x: 40, y: 40, width: 1280, height: 820 })
+      }
+    })
 
     assertZeroRuntimeErrors('Journey 3 (Returns, Plan & Ctrl+K Pinyin Search)')
     journeysPassed += 1

@@ -2,17 +2,21 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { BarChart3, RefreshCw } from 'lucide-react'
 import type { MonthlyMatrixBenchmarkSymbol } from '@shared/engine/marketIntelligencePack'
-import type { XndxMatrixBundle, XndxMatrixEntry } from '@shared/schemas/round5PreloadTypes'
+import type {
+  MonthlyMatrixWindow,
+  XndxMatrixBundle,
+  XndxMatrixEntry
+} from '@shared/schemas/round5PreloadTypes'
 import { Badge } from '../common/Badge'
-
-type RangeWindow = '5Y' | '10Y' | '20Y' | 'ALL'
 
 export interface XndxMonthlyMatrixPanelProps {
   initialBundle?: XndxMatrixBundle | null
   initialSymbol?: MonthlyMatrixBenchmarkSymbol
+  initialWindow?: MonthlyMatrixWindow
 }
 
 const MONTH_COLS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] as const
+const SYMBOL_OPTIONS: readonly MonthlyMatrixBenchmarkSymbol[] = ['^NDX', 'QQQ', '^GSPC', '^XNDX'] as const
 
 function fmtPct(bps: number | null | undefined): string {
   if (bps === null || bps === undefined || !Number.isFinite(bps)) return ''
@@ -31,38 +35,45 @@ function cellBg(bps: number | null | undefined): string {
 
 export function XndxMonthlyMatrixPanel({
   initialBundle = null,
-  initialSymbol = '^XNDX'
+  initialSymbol = '^NDX',
+  initialWindow = '10Y'
 }: XndxMonthlyMatrixPanelProps) {
   const { t } = useTranslation('v1')
   const [bundle, setBundle] = useState<XndxMatrixBundle | null>(initialBundle)
-  const [selectedSymbol, setSelectedSymbol] = useState<MonthlyMatrixBenchmarkSymbol>(initialSymbol)
-  const [range, setRange] = useState<RangeWindow>('10Y')
+  const [selectedSymbol, setSelectedSymbol] = useState<MonthlyMatrixBenchmarkSymbol>(
+    initialBundle?.primarySymbol ?? initialSymbol
+  )
+  const [range, setRange] = useState<MonthlyMatrixWindow>(initialBundle?.window ?? initialWindow)
   const [loading, setLoading] = useState(false)
 
-  const loadMatrix = useCallback(async (sym: MonthlyMatrixBenchmarkSymbol) => {
-    const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
-    if (!bridge || typeof bridge.fetchXndxMatrix !== 'function') return
-    setLoading(true)
-    try {
-      const res = await bridge.fetchXndxMatrix({
-        primarySymbol: sym,
-        includeComparisons: true
-      })
-      if (res && res.ok && res.data) {
-        setBundle(res.data)
+  const loadMatrix = useCallback(
+    async (sym: MonthlyMatrixBenchmarkSymbol, win: MonthlyMatrixWindow) => {
+      const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+      if (!bridge || typeof bridge.fetchXndxMatrix !== 'function') return
+      setLoading(true)
+      try {
+        const res = await bridge.fetchXndxMatrix({
+          primarySymbol: sym,
+          window: win,
+          includeComparisons: true
+        })
+        if (res && res.ok && res.data) {
+          setBundle(res.data)
+        }
+      } catch {
+        // Honest unavailable UI below
+      } finally {
+        setLoading(false)
       }
-    } catch {
-      // Honest unavailable UI below
-    } finally {
-      setLoading(false)
-    }
-  }, [])
+    },
+    []
+  )
 
   useEffect(() => {
-    if (!bundle) {
-      void loadMatrix(selectedSymbol)
+    if (!initialBundle) {
+      void loadMatrix(selectedSymbol, range)
     }
-  }, [bundle, loadMatrix, selectedSymbol])
+  }, [initialBundle, loadMatrix, range, selectedSymbol])
 
   const activeEntry: XndxMatrixEntry | null = useMemo(() => {
     if (!bundle) return null
@@ -108,11 +119,31 @@ export function XndxMonthlyMatrixPanel({
     })
   }, [visibleRows])
 
+  const methodologyBadgeLabel = (entry: XndxMatrixEntry): string => {
+    if (entry.methodology === 'TOTAL_RETURN') return t('r5b45.xndx.totalReturnBadge')
+    if (entry.methodology === 'ETF_ADJUSTED_TOTAL_RETURN') return t('r6.xndx.etfAdjustedBadge')
+    return t('r5b45.xndx.priceReturnBadge')
+  }
+
+  const symbolShortLabel = (sym: MonthlyMatrixBenchmarkSymbol): string => {
+    if (sym === '^NDX') return 'NDX'
+    if (sym === 'QQQ') return 'QQQ'
+    if (sym === '^GSPC') return 'SPX'
+    return 'XNDX'
+  }
+
   const currentYear = new Date().getUTCFullYear()
+  const hasInsufficientHistory =
+    !activeEntry ||
+    !activeEntry.matrix ||
+    visibleRows.length === 0 ||
+    activeEntry.matrix.totalMonthsWithData < 2
 
   return (
     <section
       data-testid="xndx-monthly-matrix-panel"
+      data-symbol={selectedSymbol}
+      data-window={range}
       className="fv-panel flex flex-col gap-3 p-4"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -123,21 +154,22 @@ export function XndxMonthlyMatrixPanel({
           </h2>
           {activeEntry ? (
             <Badge
-              tone={activeEntry.methodology === 'TOTAL_RETURN' ? 'accent' : 'neutral'}
+              tone={
+                activeEntry.methodology === 'TOTAL_RETURN' ||
+                activeEntry.methodology === 'ETF_ADJUSTED_TOTAL_RETURN'
+                  ? 'accent'
+                  : 'neutral'
+              }
             >
-              <span data-testid="xndx-methodology-badge">
-                {activeEntry.methodology === 'TOTAL_RETURN'
-                  ? t('r5b45.xndx.totalReturnBadge')
-                  : t('r5b45.xndx.priceReturnBadge')}
-              </span>
+              <span data-testid="xndx-methodology-badge">{methodologyBadgeLabel(activeEntry)}</span>
             </Badge>
           ) : null}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Index Switcher: ^XNDX | ^NDX | ^GSPC */}
+          {/* 4-Way Index Switcher: ^NDX (default) | QQQ | ^GSPC | ^XNDX */}
           <div className="fv-segmented">
-            {(['^XNDX', '^NDX', '^GSPC'] as const).map((sym) => (
+            {SYMBOL_OPTIONS.map((sym) => (
               <button
                 key={sym}
                 type="button"
@@ -145,11 +177,11 @@ export function XndxMonthlyMatrixPanel({
                 data-active={selectedSymbol === sym ? 'true' : 'false'}
                 onClick={() => {
                   setSelectedSymbol(sym)
-                  void loadMatrix(sym)
+                  void loadMatrix(sym, range)
                 }}
                 className="fv-segmented-btn !h-6 !px-2 font-mono !text-[11px]"
               >
-                {sym === '^XNDX' ? 'XNDX' : sym === '^NDX' ? 'NDX' : 'SPX'}
+                {symbolShortLabel(sym)}
               </button>
             ))}
           </div>
@@ -169,7 +201,10 @@ export function XndxMonthlyMatrixPanel({
                 type="button"
                 data-testid={`xndx-range-${opt.id}`}
                 data-active={range === opt.id ? 'true' : 'false'}
-                onClick={() => setRange(opt.id)}
+                onClick={() => {
+                  setRange(opt.id)
+                  void loadMatrix(selectedSymbol, opt.id)
+                }}
                 className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
               >
                 {t(opt.key)}
@@ -180,7 +215,7 @@ export function XndxMonthlyMatrixPanel({
           <button
             type="button"
             disabled={loading}
-            onClick={() => void loadMatrix(selectedSymbol)}
+            onClick={() => void loadMatrix(selectedSymbol, range)}
             className="fv-icon-btn !h-7 !w-7"
           >
             <RefreshCw size={12.5} className={loading ? 'animate-spin' : ''} />
@@ -188,7 +223,7 @@ export function XndxMonthlyMatrixPanel({
         </div>
       </div>
 
-      {!activeEntry || !activeEntry.matrix || visibleRows.length === 0 ? (
+      {hasInsufficientHistory ? (
         <div
           data-testid="xndx-unavailable-notice"
           className="rounded-[8px] border border-dashed px-4 py-6 text-center text-[12px]"
@@ -233,7 +268,7 @@ export function XndxMonthlyMatrixPanel({
               </thead>
               <tbody>
                 {visibleRows.map((row) => {
-                  const isYtd = row.year >= currentYear
+                  const isYtd = row.isYtdInProgress || row.year >= currentYear
                   return (
                     <tr
                       key={row.year}
@@ -268,7 +303,7 @@ export function XndxMonthlyMatrixPanel({
                                 : 'var(--ink-muted)'
                         }}
                       >
-                        {fmtPct(row.annualReturnBps) || '--'}
+                        {fmtPct(row.annualReturnBps) || '—'}
                       </td>
                       {MONTH_COLS.map((m) => {
                         const val = row.months[m - 1]
@@ -289,7 +324,7 @@ export function XndxMonthlyMatrixPanel({
                                     : 'var(--ink-secondary)'
                             }}
                           >
-                            {hasVal ? fmtPct(val) : ''}
+                            {hasVal ? fmtPct(val) : '—'}
                           </td>
                         )
                       })}
@@ -300,13 +335,13 @@ export function XndxMonthlyMatrixPanel({
             </table>
           </div>
 
-          {/* 6-Row Monthly Summary Statistics Table */}
+          {/* 6-Row Window-Scoped Monthly Summary Statistics Table */}
           <div data-testid="xndx-stats-table" className="overflow-x-auto rounded-[8px] border" style={{ borderColor: 'var(--border-hairline)' }}>
             <table className="w-full min-w-[780px] border-collapse font-mono text-[11px] tabular-nums">
               <thead>
                 <tr className="border-b" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
                   <th className="w-[142px] px-2.5 py-1.5 text-left font-sans font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    {t('r5b45.xndx.statsTitle')}
+                    {t('r5b45.xndx.statsTitle')} ({range})
                   </th>
                   {MONTH_COLS.map((m) => (
                     <th key={m} className="px-2 py-1.5 text-right" style={{ color: 'var(--ink-muted)' }}>
@@ -319,11 +354,11 @@ export function XndxMonthlyMatrixPanel({
                 {(
                   [
                     { key: 'count', label: t('r5b45.xndx.statSamples'), fmt: (s: (typeof monthlyStats)[number]) => String(s.count) },
-                    { key: 'winRate', label: t('r5b45.xndx.statWinRate'), fmt: (s: (typeof monthlyStats)[number]) => (s.winRate !== null ? `${s.winRate.toFixed(0)}%` : '--') },
-                    { key: 'median', label: t('r5b45.xndx.statMedian'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.median) || '--' },
-                    { key: 'mean', label: t('r5b45.xndx.statMean'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.mean) || '--' },
-                    { key: 'best', label: t('r5b45.xndx.statBest'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.best) || '--' },
-                    { key: 'worst', label: t('r5b45.xndx.statWorst'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.worst) || '--' }
+                    { key: 'winRate', label: t('r5b45.xndx.statWinRate'), fmt: (s: (typeof monthlyStats)[number]) => (s.winRate !== null ? `${s.winRate.toFixed(0)}%` : '—') },
+                    { key: 'median', label: t('r5b45.xndx.statMedian'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.median) || '—' },
+                    { key: 'mean', label: t('r5b45.xndx.statMean'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.mean) || '—' },
+                    { key: 'best', label: t('r5b45.xndx.statBest'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.best) || '—' },
+                    { key: 'worst', label: t('r5b45.xndx.statWorst'), fmt: (s: (typeof monthlyStats)[number]) => fmtPct(s.worst) || '—' }
                   ] as const
                 ).map((statRow) => (
                   <tr key={statRow.key} className="border-b last:border-b-0" style={{ borderColor: 'var(--border-hairline)' }}>

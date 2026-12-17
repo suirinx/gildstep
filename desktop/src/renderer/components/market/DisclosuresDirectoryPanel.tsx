@@ -1,24 +1,37 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  AlertTriangle,
   Bell,
   BellRing,
   Building2,
   ExternalLink,
   Landmark,
   Plus,
+  RefreshCw,
   Upload,
-  UserCheck
+  UserCheck,
+  X
 } from 'lucide-react'
 import {
   BASELINE_13F_INSTITUTIONS,
   BASELINE_CONGRESS_DISCLOSURES,
   BASELINE_INSIDER_FORM4_DISCLOSURES
 } from '@shared/engine/marketIntelligencePack'
-import { Badge } from '../common/Badge'
+import type {
+  CuratedForm4ExecutiveDto,
+  CuratedPtrPoliticianDto,
+  Flagship13fInstitutionDto,
+  Form4ExecutiveActivityGroupDto,
+  InstitutionStyleGroupDto,
+  PtrImportedFilingRecordDto,
+  Sec13fHoldingChangeKindDto,
+  Sec13fQuarterlyDiffDto
+} from '@shared/schemas/round5PreloadTypes'
+import { Badge, type BadgeTone } from '../common/Badge'
 
 type DisclosuresTab = '13f' | 'form4' | 'ptr'
-type StyleGroup = 'long_term_value' | 'growth' | 'macro_multi_strategy' | 'quant_other'
+type HoldingFilterKind = 'all' | 'new' | 'increased' | 'decreased' | 'exited'
 
 export interface InstitutionDirectoryItem {
   id: string
@@ -27,7 +40,7 @@ export interface InstitutionDirectoryItem {
   displayNameEn: string
   managerZh: string
   managerEn: string
-  style: StyleGroup
+  style: InstitutionStyleGroupDto
   secSubmissionsUrl?: string
   holdings?: Array<{
     symbol: string
@@ -42,9 +55,10 @@ export interface InstitutionDirectoryItem {
 export interface DisclosuresDirectoryPanelProps {
   initialTab?: DisclosuresTab
   initialInstitutions?: readonly InstitutionDirectoryItem[]
+  initial13fDetail?: Sec13fQuarterlyDiffDto | null
 }
 
-const DEFAULT_22_STYLE_GROUPS: readonly StyleGroup[] = [
+const STYLE_GROUPS: readonly InstitutionStyleGroupDto[] = [
   'long_term_value',
   'growth',
   'macro_multi_strategy',
@@ -52,12 +66,6 @@ const DEFAULT_22_STYLE_GROUPS: readonly StyleGroup[] = [
 ]
 
 function buildBaselineInstitutions(): InstitutionDirectoryItem[] {
-  const styles: StyleGroup[] = [
-    'long_term_value',
-    'growth',
-    'macro_multi_strategy',
-    'quant_other'
-  ]
   return BASELINE_13F_INSTITUTIONS.map((inst, idx) => ({
     id: inst.id,
     cik: inst.cik,
@@ -65,23 +73,38 @@ function buildBaselineInstitutions(): InstitutionDirectoryItem[] {
     displayNameEn: inst.nameEn,
     managerZh: inst.managerZh,
     managerEn: inst.managerEn,
-    style: styles[idx % styles.length],
+    style: STYLE_GROUPS[idx % STYLE_GROUPS.length],
     secSubmissionsUrl: `https://www.sec.gov/edgar/browse/?CIK=${inst.cik}`,
     holdings: inst.topPositions.map((h) => ({
       symbol: h.symbol,
       name: h.companyName,
       weightBps: h.weightBps,
       sharesChangePct:
-        h.action === 'new' ? 100 : h.action === 'exited' ? -100 : h.qoqWeightDeltaBps / 100,
+        h.action === 'new' ? 100 : h.action === 'exited' ? -100 : null,
       weightDeltaPpt: h.qoqWeightDeltaBps / 100,
       action: h.action
     }))
   }))
 }
 
+async function openExternalPublicUrl(url: string | null | undefined): Promise<void> {
+  if (!url) return
+  const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+  if (r5?.openPublicUrl) {
+    await r5.openPublicUrl(url)
+  }
+}
+
+function actionBadgeTone(kind: Sec13fHoldingChangeKindDto | string | undefined): BadgeTone {
+  if (kind === 'new' || kind === 'increased') return 'ok'
+  if (kind === 'decreased' || kind === 'exited') return 'danger'
+  return 'neutral'
+}
+
 export function DisclosuresDirectoryPanel({
   initialTab = '13f',
-  initialInstitutions
+  initialInstitutions,
+  initial13fDetail = null
 }: DisclosuresDirectoryPanelProps) {
   const { t, i18n } = useTranslation('v1')
   const isZh = i18n.language.toLowerCase().startsWith('zh')
@@ -93,67 +116,87 @@ export function DisclosuresDirectoryPanel({
   const [selectedInstId, setSelectedInstId] = useState<string>(
     () => (initialInstitutions?.[0] ?? buildBaselineInstitutions()[0])?.id ?? ''
   )
+  const [detailByCik, setDetailByCik] = useState<Record<string, Sec13fQuarterlyDiffDto>>(() =>
+    initial13fDetail ? { [initial13fDetail.cik]: initial13fDetail } : {}
+  )
+  const [loading13fCik, setLoading13fCik] = useState<string | null>(null)
+  const [holdingFilter, setHoldingFilter] = useState<HoldingFilterKind>('all')
   const [subscribedIds, setSubscribedIds] = useState<string[]>([])
   const [customCikOpen, setCustomCikOpen] = useState(false)
   const [customCik, setCustomCik] = useState('')
   const [customName, setCustomName] = useState('')
+
+  // Form 4 directory & live clickable detail
+  const [form4Directory, setForm4Directory] = useState<CuratedForm4ExecutiveDto[]>([])
+  const [selectedForm4Exec, setSelectedForm4Exec] = useState<CuratedForm4ExecutiveDto | null>(null)
+  const [form4ActivityGroups, setForm4ActivityGroups] = useState<Form4ExecutiveActivityGroupDto[]>([])
+  const [loadingForm4, setLoadingForm4] = useState(false)
+
+  // PTR directory, strict import & clickable detail
+  const [ptrDirectory, setPtrDirectory] = useState<CuratedPtrPoliticianDto[]>([])
+  const [selectedPtrPerson, setSelectedPtrPerson] = useState<string | null>(null)
   const [ptrImportOpen, setPtrImportOpen] = useState(false)
   const [ptrRawText, setPtrRawText] = useState('')
-  const [ptrRows, setPtrRows] = useState<
-    Array<{
-      id: string
-      person: string
-      chamber: string
-      party: string
-      symbol: string
-      txType: string
-      amountRange: string
-      tradeDate: string
-      sourceUrl: string
-    }>
-  >(() =>
+  const [ptrImportErrors, setPtrImportErrors] = useState<string[]>([])
+  const [ptrRows, setPtrRows] = useState<PtrImportedFilingRecordDto[]>(() =>
     BASELINE_CONGRESS_DISCLOSURES.map((d) => ({
       id: d.id,
-      person: isZh ? d.representativeNameZh : d.representativeNameEn,
-      chamber: isZh ? d.chamberPartyZh : d.chamberPartyEn,
-      party: '',
+      politicianId: d.id,
+      personName: isZh ? d.representativeNameZh : d.representativeNameEn,
+      chamber: 'House',
+      party: 'D',
+      stateDistrict: isZh ? d.chamberPartyZh : d.chamberPartyEn,
       symbol: d.symbol,
-      txType: d.tradeType,
-      amountRange: d.amountRangeLabel,
-      tradeDate: d.tradeDate,
-      sourceUrl: 'https://disclosures-clerk.house.gov/'
+      assetDescription: d.symbol,
+      tradeType: d.tradeType === 'sell' ? 'sale' : 'purchase',
+      transactionDate: d.tradeDate,
+      disclosureDate: d.tradeDate,
+      amountRangeUsd: d.amountRangeLabel,
+      officialFilingUrl: 'https://disclosures-clerk.house.gov/'
     }))
   )
+
+  const mapFlagshipDto = (dto: Flagship13fInstitutionDto): InstitutionDirectoryItem => ({
+    id: dto.id,
+    cik: dto.cik,
+    displayNameZh: dto.displayNameZh,
+    displayNameEn: dto.displayNameEn,
+    managerZh: dto.managerZh,
+    managerEn: dto.managerEn,
+    style: dto.style,
+    secSubmissionsUrl: dto.secSubmissionsUrl
+  })
 
   const loadDirectory = useCallback(async () => {
     const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
     if (!bridge) return
     try {
-      const [dirRes, subsRes] = await Promise.all([
+      const [dirRes, subsRes, form4Res, ptrRes] = await Promise.all([
         bridge.fetch13fDirectory?.(),
-        bridge.listDisclosureSubscriptions?.()
+        bridge.listDisclosureSubscriptions?.(),
+        bridge.fetchForm4Directory?.(),
+        bridge.fetchPtrDirectory?.()
       ])
-      if (dirRes && dirRes.ok && Array.isArray(dirRes.data) && dirRes.data.length > 0) {
-        const mapped = (dirRes.data as Array<Record<string, unknown>>).map((row) => ({
-          id: String(row.id ?? row.cik ?? ''),
-          cik: String(row.cik ?? ''),
-          displayNameZh: String(row.displayNameZh ?? row.displayNameEn ?? ''),
-          displayNameEn: String(row.displayNameEn ?? row.displayNameZh ?? ''),
-          managerZh: String(row.managerZh ?? ''),
-          managerEn: String(row.managerEn ?? ''),
-          style: (row.style as StyleGroup) ?? 'long_term_value',
-          secSubmissionsUrl: String(row.secSubmissionsUrl ?? '')
-        }))
+      if (dirRes && dirRes.ok && dirRes.data && Array.isArray(dirRes.data.institutions) && dirRes.data.institutions.length > 0) {
+        const mapped = dirRes.data.institutions.map(mapFlagshipDto)
         setInstitutions(mapped)
-        if (!selectedInstId && mapped[0]) setSelectedInstId(mapped[0].id)
+        setSelectedInstId((prev) =>
+          mapped.some((m) => m.id === prev) ? prev : mapped[0].id
+        )
       }
       if (subsRes && subsRes.ok && Array.isArray(subsRes.data)) {
         setSubscribedIds(subsRes.data.map((s) => s.entityId))
       }
+      if (form4Res && form4Res.ok && form4Res.data && Array.isArray(form4Res.data.executives)) {
+        setForm4Directory(form4Res.data.executives)
+      }
+      if (ptrRes && ptrRes.ok && ptrRes.data && Array.isArray(ptrRes.data.politicians)) {
+        setPtrDirectory(ptrRes.data.politicians)
+      }
     } catch {
       // Retain baseline directory cleanly
     }
-  }, [selectedInstId])
+  }, [])
 
   useEffect(() => {
     if (!initialInstitutions) {
@@ -166,72 +209,164 @@ export function DisclosuresDirectoryPanel({
     [institutions, selectedInstId]
   )
 
+  const load13fDetail = useCallback(async (inst: InstitutionDirectoryItem) => {
+    const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!bridge?.fetch13fDetail) return
+    setLoading13fCik(inst.cik)
+    try {
+      const res = await bridge.fetch13fDetail({
+        cik: inst.cik,
+        filerNameOverride: inst.displayNameEn
+      })
+      if (res && res.ok && res.data) {
+        setDetailByCik((prev) => ({ ...prev, [inst.cik]: res.data }))
+      }
+    } catch {
+      // Honest degraded UI
+    } finally {
+      setLoading13fCik((prev) => (prev === inst.cik ? null : prev))
+    }
+  }, [])
+
+  useEffect(() => {
+    if (activeTab !== '13f' || !selectedInst) return
+    if (detailByCik[selectedInst.cik]) return
+    if (initialInstitutions) return
+    void load13fDetail(selectedInst)
+  }, [activeTab, detailByCik, initialInstitutions, load13fDetail, selectedInst])
+
+  const activeLiveDetail = selectedInst ? detailByCik[selectedInst.cik] ?? null : null
+
+  const normalized13fRows = useMemo(() => {
+    if (activeLiveDetail) {
+      return activeLiveDetail.holdings.map((h) => ({
+        key: `${h.cusip}:${h.symbol}`,
+        symbol: h.symbol,
+        name: h.issuerName,
+        weightBps: h.currentWeightBps,
+        shareChangePct: h.shareChangePct,
+        weightDeltaPpt: h.weightChangePpt,
+        changeKind: h.changeKind,
+        valueThousandsUsd: h.currentValueThousandsUsd
+      }))
+    }
+    return (selectedInst?.holdings ?? []).map((h, i) => ({
+      key: `${h.symbol}:${i}`,
+      symbol: h.symbol,
+      name: h.name,
+      weightBps: h.weightBps,
+      shareChangePct: h.sharesChangePct ?? null,
+      weightDeltaPpt: h.weightDeltaPpt ?? null,
+      changeKind: (h.action ?? 'unchanged') as Sec13fHoldingChangeKindDto,
+      valueThousandsUsd: null as number | null
+    }))
+  }, [activeLiveDetail, selectedInst])
+
+  const filtered13fRows = useMemo(() => {
+    if (holdingFilter === 'all') return normalized13fRows
+    return normalized13fRows.filter((r) => r.changeKind === holdingFilter)
+  }, [holdingFilter, normalized13fRows])
+
   const diffKpis = useMemo(() => {
-    const list = selectedInst?.holdings ?? []
     let newCount = 0
     let incCount = 0
     let decCount = 0
     let exitCount = 0
     let largestAdd: { symbol: string; delta: number } | null = null
     let largestCut: { symbol: string; delta: number } | null = null
-    for (const h of list) {
-      if (h.action === 'new') newCount += 1
-      else if (h.action === 'increased') incCount += 1
-      else if (h.action === 'decreased') decCount += 1
-      else if (h.action === 'exited') exitCount += 1
+    for (const h of normalized13fRows) {
+      if (h.changeKind === 'new') newCount += 1
+      else if (h.changeKind === 'increased') incCount += 1
+      else if (h.changeKind === 'decreased') decCount += 1
+      else if (h.changeKind === 'exited') exitCount += 1
       const d = h.weightDeltaPpt ?? 0
       if (d > 0 && (!largestAdd || d > largestAdd.delta)) largestAdd = { symbol: h.symbol, delta: d }
       if (d < 0 && (!largestCut || d < largestCut.delta)) largestCut = { symbol: h.symbol, delta: d }
     }
     return { newCount, incCount, decCount, exitCount, largestAdd, largestCut }
-  }, [selectedInst])
+  }, [normalized13fRows])
 
-  const form4Grouped = useMemo(() => {
+  const handleOpenForm4Executive = async (exec: CuratedForm4ExecutiveDto) => {
+    setSelectedForm4Exec(exec)
+    setForm4ActivityGroups([])
+    const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+    if (!bridge?.fetchForm4Activity) return
+    setLoadingForm4(true)
+    try {
+      const res = await bridge.fetchForm4Activity({ companyCik: exec.companyCik, maxFilings: 15 })
+      if (res && res.ok && res.data && Array.isArray(res.data.groups)) {
+        setForm4ActivityGroups(res.data.groups)
+      }
+    } catch {
+      // Honest empty detail state
+    } finally {
+      setLoadingForm4(false)
+    }
+  }
+
+  const form4ExecutivesList: CuratedForm4ExecutiveDto[] = useMemo(() => {
+    if (form4Directory.length > 0) return form4Directory
+    const seen = new Set<string>()
+    const out: CuratedForm4ExecutiveDto[] = []
+    for (const row of BASELINE_INSIDER_FORM4_DISCLOSURES) {
+      const key = `${row.symbol}:${row.insiderName}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({
+        id: key,
+        personName: row.insiderName,
+        companyName: row.symbol,
+        symbol: row.symbol,
+        companyCik: '',
+        roleZh: row.roleZh,
+        roleEn: row.roleEn,
+        secCompanyUrl: 'https://www.sec.gov/edgar/searchedgar/companysearch'
+      })
+    }
+    return out
+  }, [form4Directory])
+
+  const ptrGrouped = useMemo(() => {
     const map = new Map<
       string,
       {
-        key: string
         person: string
-        company: string
-        role: string
-        trades: typeof BASELINE_INSIDER_FORM4_DISCLOSURES[number][]
+        chamber: string
+        party: string
+        officialUrl: string
+        trades: PtrImportedFilingRecordDto[]
       }
     >()
-    for (const row of BASELINE_INSIDER_FORM4_DISCLOSURES) {
-      const key = `${row.symbol}:${row.insiderName}`
-      const cur = map.get(key)
-      if (cur) {
-        cur.trades.push(row)
-      } else {
-        map.set(key, {
-          key,
-          person: row.insiderName,
-          company: row.symbol,
-          role: isZh ? row.roleZh : row.roleEn,
-          trades: [row]
-        })
-      }
+    for (const pol of ptrDirectory) {
+      map.set(pol.personName, {
+        person: pol.personName,
+        chamber: pol.chamber,
+        party: `${pol.party}-${pol.stateDistrict}`,
+        officialUrl: pol.officialDisclosureUrl,
+        trades: []
+      })
     }
-    return Array.from(map.values())
-  }, [])
-
-  const ptrGrouped = useMemo(() => {
-    const map = new Map<string, { person: string; chamber: string; party: string; trades: typeof ptrRows }>()
     for (const r of ptrRows) {
-      const cur = map.get(r.person)
+      const cur = map.get(r.personName)
       if (cur) {
         cur.trades.push(r)
       } else {
-        map.set(r.person, {
-          person: r.person,
+        map.set(r.personName, {
+          person: r.personName,
           chamber: r.chamber,
-          party: r.party,
+          party: r.stateDistrict || r.party,
+          officialUrl: r.officialFilingUrl,
           trades: [r]
         })
       }
     }
     return Array.from(map.values())
-  }, [ptrRows])
+  }, [ptrDirectory, ptrRows])
+
+  const selectedPtrGroup = useMemo(
+    () => ptrGrouped.find((g) => g.person === selectedPtrPerson) ?? null,
+    [ptrGrouped, selectedPtrPerson]
+  )
 
   const handleToggleSub = async (
     entityKind: 'institution_13f' | 'congress_ptr' | 'insider_form4',
@@ -260,12 +395,22 @@ export function DisclosuresDirectoryPanel({
     const name = customName.trim() || `SEC CIK ${padded}`
     const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
     if (bridge?.addCustomCik) {
-      await bridge.addCustomCik({
+      const res = await bridge.addCustomCik({
         cik: padded,
         displayNameZh: name,
         displayNameEn: name,
         style: 'quant_other'
       })
+      if (res && res.ok && res.data && Array.isArray(res.data.institutions)) {
+        const mapped = res.data.institutions.map(mapFlagshipDto)
+        setInstitutions(mapped)
+        const found = mapped.find((m) => m.cik === padded)
+        if (found) setSelectedInstId(found.id)
+        setCustomCik('')
+        setCustomName('')
+        setCustomCikOpen(false)
+        return
+      }
     }
     const nextItem: InstitutionDirectoryItem = {
       id: `inst-custom-${padded}`,
@@ -285,35 +430,78 @@ export function DisclosuresDirectoryPanel({
   }
 
   const handleImportPtr = async () => {
+    setPtrImportErrors([])
     if (!ptrRawText.trim()) return
     const bridge = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
     if (bridge?.importPtrFile) {
-      await bridge.importPtrFile({ rawJsonText: ptrRawText })
+      const res = await bridge.importPtrFile({ rawJsonText: ptrRawText })
+      if (res && res.ok && res.data) {
+        if (res.data.errors.length > 0) {
+          setPtrImportErrors(res.data.errors)
+        }
+        if (res.data.records.length > 0) {
+          setPtrRows((prev) => [...res.data.records, ...prev])
+        }
+        if (res.data.errors.length === 0) {
+          setPtrRawText('')
+          setPtrImportOpen(false)
+        }
+        return
+      }
+      setPtrImportErrors([res && !res.ok ? res.message : t('r6.disclosures.ptrImportInvalid')])
+      return
     }
+    // Strict client validation when IPC unavailable: REJECT incomplete rows instead of fabricating defaults!
     try {
-      const parsed = JSON.parse(ptrRawText) as Array<Record<string, unknown>>
-      if (Array.isArray(parsed)) {
-        const added = parsed.map((row, idx) => ({
-          id: `ptr-imp-${idx}`,
-          person: String(row.politician ?? row.person ?? 'Official Filer'),
-          chamber: String(row.chamber ?? 'House'),
-          party: String(row.party ?? ''),
-          symbol: String(row.symbol ?? 'SPY').toUpperCase(),
-          txType: String(row.txType ?? 'purchase'),
-          amountRange: String(row.amountRange ?? '$15,001 - $50,000'),
-          tradeDate: String(row.tradeDate ?? '2026-10-01'),
-          sourceUrl: 'https://disclosures-clerk.house.gov/'
-        }))
-        setPtrRows((prev) => [...added, ...prev])
+      const parsed = JSON.parse(ptrRawText) as unknown
+      if (!Array.isArray(parsed)) {
+        setPtrImportErrors([t('r6.disclosures.ptrImportInvalid')])
+        return
+      }
+      const errors: string[] = []
+      const valid: PtrImportedFilingRecordDto[] = []
+      parsed.forEach((raw, idx) => {
+        const r = raw as Record<string, unknown>
+        const person = typeof r.personName === 'string' ? r.personName.trim() : typeof r.politician === 'string' ? r.politician.trim() : ''
+        const symbol = typeof r.symbol === 'string' ? r.symbol.trim().toUpperCase() : ''
+        const amountRangeUsd = typeof r.amountRangeUsd === 'string' ? r.amountRangeUsd.trim() : typeof r.amountRange === 'string' ? r.amountRange.trim() : ''
+        const transactionDate = typeof r.transactionDate === 'string' ? r.transactionDate.trim() : typeof r.tradeDate === 'string' ? r.tradeDate.trim() : ''
+        if (!person || !symbol || !amountRangeUsd || !/^\d{4}-\d{2}-\d{2}$/.test(transactionDate)) {
+          errors.push(`Row #${idx + 1}: missing required personName / symbol / amountRangeUsd / YYYY-MM-DD transactionDate`)
+          return
+        }
+        valid.push({
+          id: `ptr-imp-${Date.now()}-${idx}`,
+          politicianId: `ptr-${person.toLowerCase().replace(/\s+/g, '-')}`,
+          personName: person,
+          chamber: r.chamber === 'Senate' ? 'Senate' : 'House',
+          party: r.party === 'R' ? 'R' : r.party === 'I' ? 'I' : 'D',
+          stateDistrict: typeof r.stateDistrict === 'string' ? r.stateDistrict : '',
+          symbol,
+          assetDescription: typeof r.assetDescription === 'string' ? r.assetDescription : symbol,
+          tradeType: r.tradeType === 'sale' || r.txType === 'sell' ? 'sale' : 'purchase',
+          transactionDate,
+          disclosureDate: typeof r.disclosureDate === 'string' ? r.disclosureDate : transactionDate,
+          amountRangeUsd,
+          officialFilingUrl: 'https://disclosures-clerk.house.gov/'
+        })
+      })
+      if (errors.length > 0) {
+        setPtrImportErrors(errors)
+      }
+      if (valid.length > 0) {
+        setPtrRows((prev) => [...valid, ...prev])
+      }
+      if (errors.length === 0) {
+        setPtrRawText('')
+        setPtrImportOpen(false)
       }
     } catch {
-      // Ignore malformed JSON preview
+      setPtrImportErrors([t('r6.disclosures.ptrImportInvalid')])
     }
-    setPtrRawText('')
-    setPtrImportOpen(false)
   }
 
-  const styleTitle = (style: StyleGroup): string => {
+  const styleTitle = (style: InstitutionStyleGroupDto): string => {
     switch (style) {
       case 'long_term_value':
         return t('r5b45.disclosures.styleValue')
@@ -323,6 +511,23 @@ export function DisclosuresDirectoryPanel({
         return t('r5b45.disclosures.styleMacro')
       default:
         return t('r5b45.disclosures.styleQuant')
+    }
+  }
+
+  const actionLabel = (kind: Sec13fHoldingChangeKindDto): string => {
+    switch (kind) {
+      case 'new':
+        return t('r5b45.disclosures.kpiNew')
+      case 'increased':
+        return t('r5b45.disclosures.kpiIncreased')
+      case 'decreased':
+        return t('r5b45.disclosures.kpiDecreased')
+      case 'exited':
+        return t('r5b45.disclosures.kpiExited')
+      case 'no_prior_quarter':
+        return t('r6.disclosures.noPriorShort')
+      default:
+        return t('r6.disclosures.unchanged')
     }
   }
 
@@ -370,12 +575,15 @@ export function DisclosuresDirectoryPanel({
         </div>
       </div>
 
-      {/* TAB 1: 13F Institutions Directory + Detail */}
+      {/* TAB 1: 22 Live-Verified 13F Institutions Directory + Full Filterable Detail */}
       {activeTab === '13f' ? (
         <div data-testid="disclosures-13f-pane" className="grid grid-cols-1 gap-4 lg:grid-cols-12">
           {/* Left: Style-Grouped Institutions + Add Custom CIK */}
           <div className="flex flex-col gap-3 lg:col-span-5">
             <div className="flex items-center justify-between gap-2">
+              <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('r6.disclosures.institutionCount', { count: String(institutions.length) })}
+              </span>
               <button
                 type="button"
                 data-testid="disclosures-add-cik-toggle"
@@ -414,8 +622,8 @@ export function DisclosuresDirectoryPanel({
               </div>
             ) : null}
 
-            <div className="flex max-h-[380px] flex-col gap-2.5 overflow-y-auto pr-1">
-              {DEFAULT_22_STYLE_GROUPS.map((style) => {
+            <div className="flex max-h-[440px] flex-col gap-2.5 overflow-y-auto pr-1">
+              {STYLE_GROUPS.map((style) => {
                 const items = institutions.filter((i) => i.style === style)
                 if (items.length === 0) return null
                 return (
@@ -431,7 +639,11 @@ export function DisclosuresDirectoryPanel({
                           type="button"
                           data-testid={`disclosure-13f-row-${inst.cik}`}
                           aria-pressed={active}
-                          onClick={() => setSelectedInstId(inst.id)}
+                          onClick={() => {
+                            setSelectedInstId(inst.id)
+                            setHoldingFilter('all')
+                            void load13fDetail(inst)
+                          }}
                           className="flex items-center justify-between gap-2 rounded-[7px] border px-2.5 py-2 text-left text-[12px]"
                           style={{
                             backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
@@ -455,153 +667,330 @@ export function DisclosuresDirectoryPanel({
             </div>
           </div>
 
-          {/* Right: Institution Detail w/ 4-KPI Diff & Separate Share % vs Weight ppt */}
-          {selectedInst ? (
-            <div data-testid="disclosures-13f-detail" className="flex flex-col gap-3 rounded-[8px] border p-3.5 lg:col-span-7" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-              <div className="flex flex-wrap items-start justify-between gap-2">
-                <div>
-                  <div className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                    {isZh ? selectedInst.displayNameZh : selectedInst.displayNameEn}
-                  </div>
-                  <div className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                    {isZh ? selectedInst.managerZh : selectedInst.managerEn} · CIK {selectedInst.cik}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    data-testid={`disclosure-subscribe-13f-${selectedInst.cik}`}
-                    onClick={() =>
-                      void handleToggleSub(
-                        'institution_13f',
-                        selectedInst.id,
-                        isZh ? selectedInst.displayNameZh : selectedInst.displayNameEn
-                      )
-                    }
-                    className={`fv-btn !h-7 !px-2.5 !text-[11px] ${subscribedIds.includes(selectedInst.id) ? 'fv-btn-primary' : ''}`}
-                  >
-                    {subscribedIds.includes(selectedInst.id) ? <BellRing size={12} /> : <Bell size={12} />}
-                    <span>
-                      {subscribedIds.includes(selectedInst.id)
-                        ? t('r5b45.disclosures.subscribedBtn')
-                        : t('r5b45.disclosures.subscribeBtn')}
-                    </span>
-                  </button>
-                  {selectedInst.secSubmissionsUrl ? (
-                    <a
-                      href={selectedInst.secSubmissionsUrl}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="fv-btn !h-7 !px-2.5 !text-[11px]"
-                    >
-                      <ExternalLink size={11.5} />
-                      <span>{t('r5b45.disclosures.secOfficialLink')}</span>
-                    </a>
-                  ) : null}
-                </div>
-              </div>
-
-              {/* 4-KPI Quarterly Diff */}
-              <div data-testid="disclosures-13f-kpis" className="grid grid-cols-4 gap-2 text-center font-mono tabular-nums">
-                <div className="rounded-[6px] border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
-                  <div className="font-sans text-[10px]" style={{ color: 'var(--ink-muted)' }}>{t('r5b45.disclosures.kpiNew')}</div>
-                  <div className="text-[14px] font-semibold" style={{ color: 'var(--accent)' }}>{diffKpis.newCount}</div>
-                </div>
-                <div className="rounded-[6px] border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
-                  <div className="font-sans text-[10px]" style={{ color: 'var(--ink-muted)' }}>{t('r5b45.disclosures.kpiIncreased')}</div>
-                  <div className="text-[14px] font-semibold" style={{ color: 'var(--pnl-up)' }}>{diffKpis.incCount}</div>
-                </div>
-                <div className="rounded-[6px] border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
-                  <div className="font-sans text-[10px]" style={{ color: 'var(--ink-muted)' }}>{t('r5b45.disclosures.kpiDecreased')}</div>
-                  <div className="text-[14px] font-semibold" style={{ color: 'var(--pnl-down)' }}>{diffKpis.decCount}</div>
-                </div>
-                <div className="rounded-[6px] border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
-                  <div className="font-sans text-[10px]" style={{ color: 'var(--ink-muted)' }}>{t('r5b45.disclosures.kpiExited')}</div>
-                  <div className="text-[14px] font-semibold" style={{ color: 'var(--ink-secondary)' }}>{diffKpis.exitCount}</div>
-                </div>
-              </div>
-
-              {/* Separate Share-Count % Change vs Portfolio Weight ppt Change Table */}
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-[11.5px] tabular-nums">
-                  <thead>
-                    <tr className="border-b text-left text-[10.5px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
-                      <th className="py-1.5 pr-2">Ticker</th>
-                      <th className="py-1.5 pr-2 text-right">{t('r5b45.disclosures.colSharesDelta')}</th>
-                      <th className="py-1.5 text-right">{t('r5b45.disclosures.colWeightDelta')}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(selectedInst.holdings ?? []).map((h) => (
-                      <tr key={h.symbol} className="border-b last:border-b-0" style={{ borderColor: 'var(--border-hairline)' }}>
-                        <td className="py-1.5 pr-2 font-mono font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                          {h.symbol} <span className="font-sans font-normal" style={{ color: 'var(--ink-muted)' }}>{h.name}</span>
-                        </td>
-                        <td className="py-1.5 pr-2 text-right font-mono" style={{ color: (h.sharesChangePct ?? 0) >= 0 ? 'var(--pnl-up)' : 'var(--pnl-down)' }}>
-                          {h.sharesChangePct !== null && h.sharesChangePct !== undefined
-                            ? `${h.sharesChangePct > 0 ? '+' : ''}${h.sharesChangePct.toFixed(1)}%`
-                            : '--'}
-                        </td>
-                        <td className="py-1.5 text-right font-mono" style={{ color: 'var(--ink-secondary)' }}>
-                          {h.weightDeltaPpt !== null && h.weightDeltaPpt !== undefined
-                            ? `${h.weightDeltaPpt > 0 ? '+' : ''}${h.weightDeltaPpt.toFixed(2)} ppt`
-                            : '--'}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      {/* TAB 2: Form 4 Person-Grouped Executives */}
-      {activeTab === 'form4' ? (
-        <div data-testid="disclosures-form4-pane" className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-          {form4Grouped.map((grp) => {
-            const sub = subscribedIds.includes(grp.key)
-            return (
-              <div key={grp.key} className="rounded-[8px] border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-                <div className="flex items-start justify-between gap-2">
+          {/* Right: Full Filterable 13F Quarterly Diff Detail */}
+          <div className="flex flex-col gap-3 lg:col-span-7">
+            {selectedInst ? (
+              <>
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      {grp.person}
+                    <div className="text-[14px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {isZh ? selectedInst.displayNameZh : selectedInst.displayNameEn}
                     </div>
-                    <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                      {grp.company} · {grp.role} · {t('r5b45.disclosures.tradeCount', { count: grp.trades.length })}
+                    <div className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+                      {isZh ? selectedInst.managerZh : selectedInst.managerEn} · CIK {selectedInst.cik}
+                      {activeLiveDetail ? ` · ${activeLiveDetail.reportPeriod}` : ''}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleToggleSub('insider_form4', grp.key, grp.person)}
-                    className={`fv-btn !h-6 !px-2 !text-[10.5px] ${sub ? 'fv-btn-primary' : ''}`}
-                  >
-                    {sub ? <BellRing size={11} /> : <Bell size={11} />}
-                    <span>{sub ? t('r5b45.disclosures.subscribedBtn') : t('r5b45.disclosures.subscribeBtn')}</span>
-                  </button>
-                </div>
-                <div className="mt-2 flex flex-col gap-1 text-[11.5px]">
-                  {grp.trades.map((tr) => (
-                    <div key={tr.id} className="flex items-center justify-between gap-2 font-mono">
-                      <span style={{ color: 'var(--ink-secondary)' }}>
-                        {tr.tradeDate} · {tr.tradeType}
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={loading13fCik === selectedInst.cik}
+                      onClick={() => void load13fDetail(selectedInst)}
+                      className="fv-icon-btn !h-7 !w-7"
+                      aria-label={t('r5b23.marketHome.refreshAll')}
+                    >
+                      <RefreshCw size={12.5} className={loading13fCik === selectedInst.cik ? 'animate-spin' : ''} />
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="disclosure-13f-subscribe-btn"
+                      onClick={() =>
+                        void handleToggleSub(
+                          'institution_13f',
+                          selectedInst.cik,
+                          selectedInst.displayNameEn
+                        )
+                      }
+                      className={`fv-btn !h-7 !px-2.5 !text-[11.5px] ${
+                        subscribedIds.includes(selectedInst.cik) ? 'fv-btn-primary' : ''
+                      }`}
+                    >
+                      {subscribedIds.includes(selectedInst.cik) ? (
+                        <BellRing size={12} />
+                      ) : (
+                        <Bell size={12} />
+                      )}
+                      <span>
+                        {subscribedIds.includes(selectedInst.cik)
+                          ? t('r5b45.disclosures.subscribedBtn')
+                          : t('r5b45.disclosures.subscribeBtn')}
                       </span>
-                      <Badge tone={tr.tradeType === 'buy' ? 'ok' : 'warn'}>
-                        ${(tr.valueUsd / 1e6).toFixed(2)}M
-                      </Badge>
+                    </button>
+                    {selectedInst.secSubmissionsUrl || activeLiveDetail?.secFilingUrl ? (
+                      <button
+                        type="button"
+                        data-testid="disclosure-13f-open-sec-btn"
+                        onClick={() =>
+                          void openExternalPublicUrl(
+                            activeLiveDetail?.secFilingUrl ?? selectedInst.secSubmissionsUrl
+                          )
+                        }
+                        className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+                      >
+                        <ExternalLink size={12} />
+                        <span>{t('r5b45.disclosures.secOfficialBtn')}</span>
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {activeLiveDetail?.comparisonStatus === 'prior_unavailable' ? (
+                  <div
+                    data-testid="disclosure-13f-prior-unavailable-banner"
+                    className="flex items-center gap-2 rounded-[7px] border px-3 py-2 text-[11.5px]"
+                    style={{
+                      backgroundColor: 'var(--status-warn-soft)',
+                      borderColor: 'var(--status-warn-border)',
+                      color: 'var(--ink-primary)'
+                    }}
+                  >
+                    <AlertTriangle size={14} style={{ color: 'var(--status-warn)' }} />
+                    <span>{t('r6.disclosures.priorUnavailableBanner')}</span>
+                  </div>
+                ) : null}
+
+                {/* 4-KPI Diff Summary (matches rows 100%) */}
+                <div data-testid="disclosures-13f-kpis" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                  {[
+                    { label: t('r5b45.disclosures.kpiNew'), val: diffKpis.newCount, tone: 'var(--pnl-up)' },
+                    { label: t('r5b45.disclosures.kpiIncreased'), val: diffKpis.incCount, tone: 'var(--pnl-up)' },
+                    { label: t('r5b45.disclosures.kpiDecreased'), val: diffKpis.decCount, tone: 'var(--pnl-down)' },
+                    { label: t('r5b45.disclosures.kpiExited'), val: diffKpis.exitCount, tone: 'var(--pnl-down)' }
+                  ].map((k) => (
+                    <div
+                      key={k.label}
+                      className="rounded-[7px] border px-2.5 py-2"
+                      style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+                    >
+                      <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>{k.label}</div>
+                      <div className="font-mono text-[16px] font-semibold tabular-nums" style={{ color: k.tone }}>
+                        {k.val}
+                      </div>
                     </div>
                   ))}
                 </div>
-              </div>
-            )
-          })}
-        </div>
-      ) : null}
 
-      {/* TAB 3: Congress PTR Directory + Import JSON/CSV */}
-      {activeTab === 'ptr' ? (
+                {/* Filter Pills: All | New | Increased | Decreased | Exited */}
+                <div className="fv-segmented flex-wrap self-start">
+                  {(
+                    [
+                      { id: 'all', label: t('r6.disclosures.filterAll') },
+                      { id: 'new', label: t('r5b45.disclosures.kpiNew') },
+                      { id: 'increased', label: t('r5b45.disclosures.kpiIncreased') },
+                      { id: 'decreased', label: t('r5b45.disclosures.kpiDecreased') },
+                      { id: 'exited', label: t('r5b45.disclosures.kpiExited') }
+                    ] as const
+                  ).map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      data-testid={`disclosure-13f-filter-${f.id}`}
+                      data-active={holdingFilter === f.id ? 'true' : 'false'}
+                      onClick={() => setHoldingFilter(f.id)}
+                      className="fv-segmented-btn !h-6 !px-2 !text-[11px]"
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Full Holdings Table — Separate Share % Change vs Weight Delta (percentage points) */}
+                <div className="max-h-[360px] overflow-auto rounded-[8px] border" style={{ borderColor: 'var(--border-hairline)' }}>
+                  <table className="w-full border-collapse text-[11.5px]">
+                    <thead>
+                      <tr className="border-b text-left" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
+                        <th className="px-2.5 py-1.5 font-medium">{t('r5b45.disclosures.colHolding')}</th>
+                        <th className="px-2.5 py-1.5 font-medium">{t('r6.disclosures.colStatus')}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('r5b45.disclosures.colWeight')}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('r5b45.disclosures.colSharesDelta')}</th>
+                        <th className="px-2.5 py-1.5 text-right font-medium">{t('r5b45.disclosures.colWeightDelta')}</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y font-mono tabular-nums" style={{ borderColor: 'var(--border-hairline)' }}>
+                      {filtered13fRows.map((h) => (
+                        <tr key={h.key} data-testid={`disclosure-13f-holding-${h.symbol}`}>
+                          <td className="px-2.5 py-1.5 font-sans">
+                            <span className="font-mono font-semibold" style={{ color: 'var(--accent)' }}>
+                              {h.symbol}
+                            </span>{' '}
+                            <span style={{ color: 'var(--ink-secondary)' }}>{h.name}</span>
+                          </td>
+                          <td className="px-2.5 py-1.5 font-sans">
+                            <Badge tone={actionBadgeTone(h.changeKind)}>
+                              {actionLabel(h.changeKind)}
+                            </Badge>
+                          </td>
+                          <td className="px-2.5 py-1.5 text-right" style={{ color: 'var(--ink-primary)' }}>
+                            {(h.weightBps / 100).toFixed(2)}%
+                          </td>
+                          <td
+                            className="px-2.5 py-1.5 text-right"
+                            style={{
+                              color:
+                                h.shareChangePct === null
+                                  ? 'var(--ink-muted)'
+                                  : h.shareChangePct > 0
+                                    ? 'var(--pnl-up)'
+                                    : h.shareChangePct < 0
+                                      ? 'var(--pnl-down)'
+                                      : 'var(--ink-secondary)'
+                            }}
+                          >
+                            {h.shareChangePct !== null
+                              ? `${h.shareChangePct > 0 ? '+' : ''}${h.shareChangePct.toFixed(1)}%`
+                              : '—'}
+                          </td>
+                          <td
+                            className="px-2.5 py-1.5 text-right"
+                            style={{
+                              color:
+                                h.weightDeltaPpt === null
+                                  ? 'var(--ink-muted)'
+                                  : h.weightDeltaPpt > 0
+                                    ? 'var(--pnl-up)'
+                                    : h.weightDeltaPpt < 0
+                                      ? 'var(--pnl-down)'
+                                      : 'var(--ink-secondary)'
+                            }}
+                          >
+                            {h.weightDeltaPpt !== null
+                              ? `${h.weightDeltaPpt > 0 ? '+' : ''}${h.weightDeltaPpt.toFixed(2)} ${t('r6.units.pctPoints')}`
+                              : '—'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            ) : null}
+          </div>
+        </div>
+      ) : activeTab === 'form4' ? (
+        /* TAB 2: Form 4 Executives — Click ANY row to open full in-app SEC Form 4 detail */
+        <div data-testid="disclosures-form4-pane" className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+          <div className="flex flex-col gap-2 lg:col-span-5">
+            {form4ExecutivesList.map((exec) => {
+              const active = selectedForm4Exec?.id === exec.id
+              return (
+                <div
+                  key={exec.id}
+                  data-testid={`form4-exec-row-${exec.symbol}`}
+                  className="flex items-center justify-between gap-2 rounded-[8px] border p-2.5"
+                  style={{
+                    backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                    borderColor: active ? 'var(--accent-border)' : 'var(--border-hairline)'
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenForm4Executive(exec)}
+                    className="min-w-0 flex-1 text-left"
+                  >
+                    <div className="truncate text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {exec.personName} · {exec.symbol}
+                    </div>
+                    <div className="truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      {isZh ? exec.roleZh : exec.roleEn} · {exec.companyName}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleToggleSub('insider_form4', exec.id, exec.personName)}
+                    className={`fv-btn !h-6 !px-2 !text-[11px] ${
+                      subscribedIds.includes(exec.id) ? 'fv-btn-primary' : ''
+                    }`}
+                  >
+                    {subscribedIds.includes(exec.id)
+                      ? t('r5b45.disclosures.subscribedBtn')
+                      : t('r5b45.disclosures.subscribeBtn')}
+                  </button>
+                </div>
+              )
+            })}
+          </div>
+
+          <div
+            data-testid="disclosures-form4-detail"
+            className="flex flex-col gap-2.5 rounded-[8px] border p-3.5 lg:col-span-7"
+            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+          >
+            {selectedForm4Exec ? (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                      {selectedForm4Exec.personName} ({selectedForm4Exec.symbol})
+                    </div>
+                    <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                      {isZh ? selectedForm4Exec.roleZh : selectedForm4Exec.roleEn} · {selectedForm4Exec.companyName}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      data-testid="form4-open-sec-btn"
+                      onClick={() => void openExternalPublicUrl(selectedForm4Exec.secCompanyUrl)}
+                      className="fv-btn !h-7 !px-2.5 !text-[11px]"
+                    >
+                      <ExternalLink size={12} />
+                      <span>{t('r5b45.disclosures.secOfficialBtn')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedForm4Exec(null)}
+                      className="fv-icon-btn !h-6 !w-6"
+                    >
+                      <X size={12} />
+                    </button>
+                  </div>
+                </div>
+                {loadingForm4 ? (
+                  <div className="py-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                    {t('r6.search.searching')}
+                  </div>
+                ) : form4ActivityGroups.length === 0 ? (
+                  <div className="py-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                    {t('r6.disclosures.form4NoLiveFilings')}
+                  </div>
+                ) : (
+                  <div className="flex max-h-[340px] flex-col gap-2 overflow-y-auto">
+                    {form4ActivityGroups.map((grp) => (
+                      <div key={grp.personKey} className="flex flex-col gap-1 rounded-[6px] border p-2" style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}>
+                        <div className="text-[12px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                          {grp.personName} · {grp.role}
+                        </div>
+                        {grp.trades.map((tr) => (
+                          <div key={`${tr.accessionNo}-${tr.tradeDate}-${tr.shares}`} className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                            <span style={{ color: 'var(--ink-secondary)' }}>
+                              {tr.tradeDate} · [{tr.transactionCode}] {tr.actionKind} · {tr.shares.toLocaleString()}
+                              {tr.pricePerShareUsd !== null ? ` @ $${tr.pricePerShareUsd.toFixed(2)}` : ''}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void openExternalPublicUrl(tr.secFilingUrl)}
+                              className="inline-flex items-center gap-1 font-sans text-[10.5px]"
+                              style={{ color: 'var(--accent)' }}
+                            >
+                              <ExternalLink size={10.5} />
+                              <span>SEC</span>
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="py-6 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('r6.disclosures.selectForm4Hint')}
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* TAB 3: Congress PTR — Clickable person detail + Strict Import Validation */
         <div data-testid="disclosures-ptr-pane" className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
@@ -609,7 +998,7 @@ export function DisclosuresDirectoryPanel({
             </span>
             <button
               type="button"
-              data-testid="disclosures-ptr-import-toggle"
+              data-testid="disclosures-import-ptr-btn"
               onClick={() => setPtrImportOpen((v) => !v)}
               className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
             >
@@ -621,52 +1010,138 @@ export function DisclosuresDirectoryPanel({
           {ptrImportOpen ? (
             <div className="flex flex-col gap-2 rounded-[8px] border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
               <textarea
+                data-testid="disclosures-ptr-textarea"
                 rows={3}
-                data-testid="disclosures-ptr-import-textarea"
                 value={ptrRawText}
                 onChange={(e) => setPtrRawText(e.target.value)}
-                placeholder={t('r5b45.disclosures.importPtrPlaceholder')}
-                className="fv-input !h-auto py-2 font-mono !text-[11.5px]"
+                placeholder='[{"personName":"Nancy Pelosi","symbol":"NVDA","tradeType":"purchase","amountRangeUsd":"$1,000,001 - $5,000,000","transactionDate":"2026-10-15"}]'
+                className="fv-input font-mono !text-[11px]"
               />
+              {ptrImportErrors.length > 0 ? (
+                <div
+                  data-testid="disclosures-ptr-import-error"
+                  className="rounded-[6px] border px-2.5 py-1.5 text-[11px]"
+                  style={{
+                    backgroundColor: 'var(--status-danger-soft)',
+                    borderColor: 'var(--status-danger-border)',
+                    color: 'var(--status-danger)'
+                  }}
+                >
+                  {ptrImportErrors.join(' | ')}
+                </div>
+              ) : null}
               <button
                 type="button"
+                data-testid="disclosures-ptr-confirm-import"
                 onClick={() => void handleImportPtr()}
-                className="fv-btn fv-btn-primary self-start !h-7 !text-[11.5px]"
+                className="fv-btn fv-btn-primary !h-7 self-start !text-[11.5px]"
               >
-                {t('r5b45.disclosures.importPtrSubmit')}
+                {t('r5b45.disclosures.confirmImportPtr')}
               </button>
             </div>
           ) : null}
 
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {ptrGrouped.map((grp) => (
-              <div key={grp.person} className="rounded-[8px] border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-                <div className="flex items-center justify-between gap-2">
-                  <div>
-                    <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                      {grp.person}
-                    </div>
-                    <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                      {grp.chamber} · {grp.party}
-                    </div>
+          <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
+            <div className="flex flex-col gap-2 lg:col-span-5">
+              {ptrGrouped.map((grp) => {
+                const active = selectedPtrGroup?.person === grp.person
+                return (
+                  <div
+                    key={grp.person}
+                    data-testid={`ptr-person-row-${grp.person}`}
+                    className="flex items-center justify-between gap-2 rounded-[8px] border p-2.5"
+                    style={{
+                      backgroundColor: active ? 'var(--accent-soft)' : 'var(--bg-subtle)',
+                      borderColor: active ? 'var(--accent-border)' : 'var(--border-hairline)'
+                    }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPtrPerson(grp.person)}
+                      className="min-w-0 flex-1 text-left"
+                    >
+                      <div className="truncate text-[12.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        {grp.person}
+                      </div>
+                      <div className="truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {grp.chamber} · {grp.party} · {grp.trades.length}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleToggleSub('congress_ptr', grp.person, grp.person)}
+                      className={`fv-btn !h-6 !px-2 !text-[11px] ${
+                        subscribedIds.includes(grp.person) ? 'fv-btn-primary' : ''
+                      }`}
+                    >
+                      {subscribedIds.includes(grp.person)
+                        ? t('r5b45.disclosures.subscribedBtn')
+                        : t('r5b45.disclosures.subscribeBtn')}
+                    </button>
                   </div>
-                  <Badge tone="neutral">{t('r5b45.disclosures.tradeCount', { count: grp.trades.length })}</Badge>
-                </div>
-                <div className="mt-2 flex flex-col gap-1 text-[11.5px] font-mono">
-                  {grp.trades.map((tr) => (
-                    <div key={tr.id} className="flex items-center justify-between gap-2">
-                      <span style={{ color: 'var(--accent)' }}>
-                        {tr.symbol} · {tr.txType} ({tr.tradeDate})
-                      </span>
-                      <span style={{ color: 'var(--ink-primary)' }}>{tr.amountRange}</span>
+                )
+              })}
+            </div>
+
+            <div
+              data-testid="disclosures-ptr-detail"
+              className="flex flex-col gap-2.5 rounded-[8px] border p-3.5 lg:col-span-7"
+              style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+            >
+              {selectedPtrGroup ? (
+                <>
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                        {selectedPtrGroup.person}
+                      </div>
+                      <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {selectedPtrGroup.chamber} · {selectedPtrGroup.party}
+                      </div>
                     </div>
-                  ))}
+                    <button
+                      type="button"
+                      data-testid="ptr-open-official-btn"
+                      onClick={() => void openExternalPublicUrl(selectedPtrGroup.officialUrl)}
+                      className="fv-btn !h-7 !px-2.5 !text-[11px]"
+                    >
+                      <ExternalLink size={12} />
+                      <span>{t('r5b45.disclosures.secOfficialBtn')}</span>
+                    </button>
+                  </div>
+                  {selectedPtrGroup.trades.length === 0 ? (
+                    <div className="py-4 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                      {t('r6.disclosures.ptrNoImportedRows')}
+                    </div>
+                  ) : (
+                    <div className="flex flex-col gap-1.5">
+                      {selectedPtrGroup.trades.map((tr) => (
+                        <div
+                          key={tr.id}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-1.5 text-[11.5px]"
+                          style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+                        >
+                          <span>
+                            <strong className="font-mono" style={{ color: 'var(--accent)' }}>
+                              {tr.symbol}
+                            </strong>{' '}
+                            · {tr.tradeType} · {tr.transactionDate}
+                          </span>
+                          <Badge tone="neutral">{tr.amountRangeUsd}</Badge>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div className="py-6 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>
+                  {t('r6.disclosures.selectPtrHint')}
                 </div>
-              </div>
-            ))}
+              )}
+            </div>
           </div>
         </div>
-      ) : null}
+      )}
     </section>
   )
 }

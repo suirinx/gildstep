@@ -11,7 +11,6 @@ import {
 } from '../../src/renderer/stores/slices/sharedTypes'
 import { Sidebar } from '../../src/renderer/components/layout/Sidebar'
 import { MarketHomeView } from '../../src/renderer/views/MarketHomeView'
-import { FundQuotaView } from '../../src/renderer/views/FundQuotaView'
 import { MoreToolsHubView } from '../../src/renderer/views/MoreToolsHubView'
 import { OverviewView } from '../../src/renderer/views/OverviewView'
 import { SettingsView } from '../../src/renderer/views/SettingsView'
@@ -64,6 +63,7 @@ function makePosition(params: {
       updatedAt: '2026-01-01T00:00:00Z'
     },
     accountName: 'Main Account',
+    includeInInvestment: true,
     quantityScaled: 1000 * QTY_SCALE,
     avgCostUnitPriceScaled: Math.round(2.0 * PRICE_SCALE),
     costBasisNativeMinor: params.marketValueBaseMinor - (params.unrealizedPnlBaseMinor ?? 0),
@@ -77,10 +77,11 @@ function makePosition(params: {
     totalNetPnlBaseMinor: params.unrealizedPnlBaseMinor ?? 0,
     returnRatio: 0.25,
     weightBps: 5000,
-    quoteAsOf: '2026-12-16',
-    quoteSource: 'yahoo',
-    quoteStale: false,
-    fxMissing: false
+    quoteAt: '2026-12-16',
+    navDate: '2026-12-16',
+    priceSource: 'yahoo',
+    missingPrice: false,
+    missingFx: false
   } as unknown as ComputedPosition
 }
 
@@ -229,9 +230,10 @@ describe('Round 5 Batch 2 & Batch 3 Desktop UI', () => {
       expect(simpleHtml).toContain(`data-testid="nav-${id}"`)
     }
     expect(simpleHtml).toContain('data-testid="sidebar-market-tools-nav"')
-    for (const id of ['market', 'quota', 'tools']) {
+    for (const id of ['market', 'tools']) {
       expect(simpleHtml).toContain(`data-testid="nav-${id}"`)
     }
+    expect(simpleHtml).not.toContain('data-testid="nav-quota"')
     for (const proId of ['rebalance', 'intel', 'alerts', 'short_term']) {
       expect(simpleHtml).not.toContain(`data-testid="nav-${proId}"`)
     }
@@ -243,7 +245,7 @@ describe('Round 5 Batch 2 & Batch 3 Desktop UI', () => {
     expect(proHtml).toContain('data-testid="nav-market"')
   })
 
-  it('2. MarketHomeView, FundQuotaView, and MoreToolsHubView render complete sections with zero Han leak in en locale', () => {
+  it('2. MarketHomeView and MoreToolsHubView render complete sections with zero Han leak in en locale (and zero SocialSentiment/standalone Quota)', () => {
     const marketHtml = renderWithI18n(
       createElement(MarketHomeView, {
         viewScope: 'net_worth',
@@ -259,19 +261,10 @@ describe('Round 5 Batch 2 & Batch 3 Desktop UI', () => {
       expect(marketHtml).toContain(`data-testid="market-feature-card-${toolId}"`)
     }
     expect(marketHtml).toContain('data-testid="market-fear-greed-card"')
-    expect(marketHtml).toContain('data-testid="market-social-sentiment-card"')
+    expect(marketHtml).toContain('data-testid="market-index-drawdown-card"')
+    expect(marketHtml).not.toContain('data-testid="market-social-sentiment-card"')
     expect(marketHtml).toContain('data-testid="market-custom-watchlist"')
-    expect(marketHtml).toContain('已持有')
-
-    const quotaHtml = renderWithI18n(
-      createElement(FundQuotaView, {
-        viewScope: 'net_worth',
-        groupScopeKey: 'all',
-        displayCurrency: 'CNY'
-      })
-    )
-    expect(quotaHtml).toContain('data-testid="fund-quota-view"')
-    expect(quotaHtml).toContain('data-testid="qdii-quota-row-270042"')
+    expect(marketHtml).toContain('data-testid="market-watchlist-empty"')
 
     const toolsHtml = renderWithI18n(
       createElement(MoreToolsHubView, {
@@ -284,20 +277,14 @@ describe('Round 5 Batch 2 & Batch 3 Desktop UI', () => {
     for (const grp of ['settings', 'import', 'invest', 'alerts', 'wealth', 'sync', 'about']) {
       expect(toolsHtml).toContain(`data-testid="more-tools-group-${grp}"`)
     }
+    expect(toolsHtml).not.toContain('data-testid="more-tools-item-quota-alerts"')
     expect(toolsHtml).toContain('data-testid="more-tools-calibration-accordion"')
 
-    // Strict English zero-Han check across all 3 new views
+    // Strict English zero-Han check across both views
     setRendererLocale('en')
     const enCombined = [
       renderWithI18n(
         createElement(MarketHomeView, {
-          viewScope: 'net_worth',
-          groupScopeKey: 'all',
-          displayCurrency: 'USD'
-        })
-      ),
-      renderWithI18n(
-        createElement(FundQuotaView, {
           viewScope: 'net_worth',
           groupScopeKey: 'all',
           displayCurrency: 'USD'
@@ -333,7 +320,7 @@ describe('Round 5 Batch 2 & Batch 3 Desktop UI', () => {
     expect(html).toContain('data-testid="overview-valuation-hero-card"')
     expect(html).toContain('data-testid="overview-official-returns-card"')
     expect(html).toContain('data-testid="overview-quick-composition"')
-    expect(html).toContain('data-testid="overview-quick-quota"')
+    expect(html).not.toContain('data-testid="overview-quick-quota"')
     expect(html).toContain('data-testid="overview-quick-find-fund"')
     expect(html).toContain('data-testid="overview-qdii-estimates-module"')
     expect(html).toContain('data-testid="overview-charts-hidden-notice"')
@@ -535,52 +522,22 @@ describe('Round 5 Batch 2 & Batch 3 Desktop UI', () => {
         initialTab: 'discovery'
       })
     )
-    for (const mode of ['direction', 'company', 'search', 'ocr']) {
+    for (const mode of ['search', 'ocr']) {
       expect(discoveryHtml).toContain(`data-testid="fund-discovery-guide-btn-${mode}"`)
     }
+    expect(discoveryHtml).not.toContain('data-testid="fund-discovery-guide-btn-direction"')
+    expect(discoveryHtml).not.toContain('data-testid="fund-discovery-guide-btn-company"')
   })
 
-  it('7. Unified 4-in-1 FindFundWizardModal supports direction counts, up to 8 companies cap, live search, and OCR', () => {
-    const dirHtml = renderWithI18n(
-      createElement(FindFundWizardModal, {
-        forceOpen: true,
-        initialTab: 'direction',
-        initialDirectionStep: 1
-      })
-    )
-    expect(dirHtml).toContain('data-testid="find-fund-wizard-modal"')
-    expect(dirHtml).toContain('data-testid="find-fund-direction-card-nasdaq100"')
-    expect(dirHtml).toContain('data-testid="find-fund-direction-card-sp500"')
-
-    // Company mode with 8 companies selected shows max-8 notice
-    const eightCompanies = ['AAPL', 'MSFT', 'NVDA', 'AMZN', 'META', 'AVGO', 'GOOGL', 'TSLA']
-    const compStep1Html = renderWithI18n(
-      createElement(FindFundWizardModal, {
-        forceOpen: true,
-        initialTab: 'company',
-        initialCompanyStep: 1,
-        initialSelectedCompanies: [...eightCompanies, 'AMD']
-      })
-    )
-    expect(compStep1Html).toContain('data-testid="find-fund-company-max-notice"')
-    expect(compStep1Html).toContain('8/8')
-
-    // Company step 4 ranked results
-    const compStep4Html = renderWithI18n(
-      createElement(FindFundWizardModal, {
-        forceOpen: true,
-        initialTab: 'company',
-        initialCompanyStep: 4,
-        initialSelectedCompanies: ['AAPL', 'NVDA']
-      })
-    )
-    expect(compStep4Html).toContain('data-testid="find-fund-result-270042"')
-
-    // Search & OCR modes
+  it('7. Simplified 2-tab FindFundWizardModal supports live full-market search (empty by default) and OCR screenshot import', () => {
     const searchHtml = renderWithI18n(
       createElement(FindFundWizardModal, { forceOpen: true, initialTab: 'search' })
     )
+    expect(searchHtml).toContain('data-testid="find-fund-wizard-modal"')
     expect(searchHtml).toContain('data-testid="find-fund-search-input"')
+    expect(searchHtml).toContain('data-testid="find-fund-empty-prompt"')
+    expect(searchHtml).not.toContain('data-testid="find-fund-tab-direction"')
+    expect(searchHtml).not.toContain('data-testid="find-fund-tab-company"')
 
     const ocrHtml = renderWithI18n(
       createElement(FindFundWizardModal, { forceOpen: true, initialTab: 'ocr' })

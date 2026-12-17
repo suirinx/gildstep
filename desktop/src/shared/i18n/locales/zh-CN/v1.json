@@ -33,7 +33,7 @@
   },
   "workspaceHeader": {
     "ariaLabel": "工作区口径与行情状态",
-    "storageLocal": "本机账本",
+    "storageLocal": "仅本机账本",
     "storageSynced": "多端已同步",
     "storageConflict": "同步需核对",
     "drawdownFromHigh": "距前高 {{pct}}",
@@ -1012,18 +1012,15 @@
       "fgTrend": "近 1 年趋势",
       "fgUnavailable": "暂未获取到最新恐惧与贪婪指数，请刷新重试",
       "fgTrendEmpty": "历史趋势序列尚未就绪，待行情服务同步后展示",
-      "socialTitle": "社区渠道与美股讨论热度",
-      "socialSubtitle": "公开多渠道讨论情绪与热门美股关注榜",
-      "socialUnavailable": "实时情绪与美股讨论热度榜单暂未接入最新批次，星阶绝不编造虚构热度排行。",
-      "watchlistTitle": "自选基金列表",
-      "watchlistAddBtn": "找基金 / 添加",
+      "watchlistTitle": "自选关注列表",
+      "watchlistAddBtn": "搜索添加",
       "watchlistSortCustom": "自定义",
       "watchlistSortDesc": "涨幅↓",
       "watchlistSortAsc": "涨幅↑",
       "watchlistEdit": "编辑",
       "watchlistDone": "完成",
       "watchlistHeldBadge": "已持有",
-      "watchlistEmpty": "暂无自选基金，点击右上角添加关注标的",
+      "watchlistEmpty": "暂无自选标的，在上方输入代码或名称即可搜索添加",
       "watchlistRemove": "移除",
       "watchlistOpenDetail": "查看详情",
       "refreshAll": "刷新行情"
@@ -1070,8 +1067,8 @@
       "itemLayoutDesc": "自定义总览模块顺序、默认启动页与走势图开关",
       "itemProMode": "专业模式开关",
       "itemProModeDesc": "展开量化策略、K 线狙击点、短线模拟盘与 MCP",
-      "itemFindFund": "找基金（4 合 1 向导）",
-      "itemFindFundDesc": "按方向选基、按持仓公司选基、搜索添加或截图导入",
+      "itemFindFund": "搜索添加持仓",
+      "itemFindFundDesc": "全市场实时搜索股票、ETF 与基金，或本地截图识别导入",
       "itemQuickRecord": "记一笔交易",
       "itemQuickRecordDesc": "录入买入、卖出、定投、分红或转账流水",
       "itemCsvImport": "CSV 账单导入",
@@ -1122,7 +1119,7 @@
       "quickComposition": "持仓构成",
       "quickQuota": "基金额度",
       "quickOfficialReturns": "正式收益",
-      "quickFindFund": "找基金",
+      "quickFindFund": "搜索添持仓",
       "filterAll": "全部",
       "filterQdii": "QDII 基金",
       "filterUsDirect": "美股直接持仓",
@@ -1360,9 +1357,9 @@
     },
     "disclosures": {
       "title": "持仓与交易披露中心",
-      "tab13f": "机构持仓 (13F)",
-      "tabForm4": "高管交易 (Form 4)",
-      "tabPtr": "议员交易 (PTR)",
+      "tab13f": "机构季度持仓 (13F)",
+      "tabForm4": "高管增减持 (Form 4)",
+      "tabPtr": "议员交易披露 (PTR)",
       "styleValue": "长期价值",
       "styleGrowth": "成长与科技",
       "styleMacro": "宏观多策略",
@@ -1374,18 +1371,22 @@
       "subscribeBtn": "订阅更新提醒",
       "subscribedBtn": "已订阅",
       "secOfficialLink": "SEC 官方原文",
+      "secOfficialBtn": "官方原文",
       "kpiNew": "新建仓",
       "kpiIncreased": "增持",
       "kpiDecreased": "减持",
       "kpiExited": "清仓",
       "largestAdd": "最大增持",
       "largestCut": "最大减持",
+      "colHolding": "持仓标的",
+      "colWeight": "组合占比",
       "colSharesDelta": "持股数变动 %",
-      "colWeightDelta": "组合权重变动 (ppt)",
+      "colWeightDelta": "占比变动（个百分点）",
       "tradeCount": "{{count}} 笔披露",
       "importPtrBtn": "导入 PTR JSON/CSV",
       "importPtrPlaceholder": "粘贴国会 PTR 交易 JSON 数据…",
       "importPtrSubmit": "解析并导入",
+      "confirmImportPtr": "校验并导入",
       "ptrComplianceNote": "议员交易按官方披露区间原文展示，不将金额区间估算为精确单值。"
     },
     "prediction": {
@@ -1425,29 +1426,6 @@
       "oneMonthAgo": "1 月前",
       "oneYearAgo": "1 年前",
       "unavailable": "暂未获取到恐惧与贪婪指数，请稍后重试。"
-    },
-    "social": {
-      "title": "社交渠道情绪与美股情绪榜",
-      "subtitle": "公开 Reddit / Stocktwits / X 渠道热度与多空情绪排行",
-      "openLeaderboard": "展开美股情绪榜",
-      "configKeysBtn": "配置 API Key",
-      "statusAvailable": "可用",
-      "statusKeyRequired": "需配置 Key",
-      "statusRateLimited": "限流",
-      "statusUnavailable": "不可用",
-      "distByStocks": "按覆盖股票数分布",
-      "distByVolume": "按讨论量分布",
-      "bullishTop15": "偏多 Top 15",
-      "bearishTop15": "偏空 Top 15",
-      "sampleMeta": "样本数 {{samples}} · 去重口径：{{method}}",
-      "keyModalTitle": "社交渠道可选 API 凭据",
-      "keyModalDesc": "凭据仅通过系统安全加密存储保存，绝不写入账本或日志，且不会明文回显。",
-      "xTokenLabel": "X API v2 Bearer Token",
-      "redditTokenLabel": "Reddit OAuth Access Token",
-      "configuredBadge": "已安全配置",
-      "notConfiguredBadge": "未配置",
-      "saveKeysBtn": "加密保存",
-      "clearKeyBtn": "清除"
     },
     "sip": {
       "title": "多基金自动定投管理",
@@ -1495,15 +1473,14 @@
       "noSnapshots": "暂无已记录的估值与官方净值对照样本。"
     },
     "proAlerts": {
-      "title": "专业提醒中心、披露收件箱与持仓日报",
-      "tabQuotaAlerts": "基金额度提醒",
-      "tabDrawdown": "前高回撤提醒",
+      "title": "指数回撤、披露收件箱与持仓日报",
+      "tabDrawdown": "指数回撤",
       "tabInbox": "公开披露动态",
       "tabDailyBrief": "持仓日报",
-      "stateArmed": "等待触发 (ARMED)",
-      "stateTriggered": "已触发等待回升 (TRIGGERED)",
-      "evalDrawdownBtn": "立即检测 52 周回撤",
-      "addRuleBtn": "新增回撤规则",
+      "stateArmed": "等待触发",
+      "stateTriggered": "已提醒 · 回升后再次提醒",
+      "evalDrawdownBtn": "刷新指数回撤",
+      "addRuleBtn": "新增回撤提醒",
       "inboxAll": "全部",
       "inboxUnread": "仅未读",
       "checkUpdatesBtn": "立即检查披露更新",
@@ -1511,7 +1488,7 @@
       "inboxEmpty": "暂无新的机构/高管/议员披露动态",
       "generateBriefBtn": "生成今日持仓日报",
       "briefPushTime": "每日推送时间",
-      "briefNdxThreshold": "纳指异动提醒阈值 (%)",
+      "briefNdxThreshold": "回撤提醒阈值 (%)",
       "briefEmpty": "尚未生成持仓日报，点击上方按钮立即汇总今日确认收益与核心指数动态。",
       "briefPrivacyNote": "隐私保护已开启：日报卡片与系统通知中所有金额已严格脱敏。"
     },
@@ -1519,6 +1496,152 @@
       "loadFullHoldingsBtn": "加载完整半年报/年报持仓",
       "loadHistoryBtn": "刷新多季度持仓演化",
       "fullHoldingsLoaded": "完整持仓已加载（共 {{count}} 只成分股，披露覆盖 {{pct}}）"
+    }
+  },
+  "r6": {
+    "session": {
+      "PRE_MARKET": "盘前交易",
+      "REGULAR": "盘中交易",
+      "POST_MARKET": "盘后交易",
+      "OVERNIGHT": "夜盘参考",
+      "CLOSED": "已休市",
+      "UNKNOWN": "状态未知"
+    },
+    "indices": {
+      "ndx": "纳斯达克100",
+      "sp500": "标普500",
+      "dji": "道琼斯工业",
+      "rut": "罗素2000",
+      "sox": "费城半导体",
+      "xlk": "美国科技ETF",
+      "smh": "半导体ETF",
+      "vgt": "信息科技ETF",
+      "nqf": "纳指100期货",
+      "esf": "标普500期货",
+      "ymf": "道指期货",
+      "csi300": "沪深300",
+      "hsi": "恒生指数",
+      "hstech": "恒生科技",
+      "n225": "日经225",
+      "gdaxi": "德国DAX",
+      "ftse": "英国富时100"
+    },
+    "drawdownCard": {
+      "title": "指数距 52 周高点回撤",
+      "subtitle": "实时跟踪 7 大核心指数距近一年高点的回撤幅度，可按需开启提醒",
+      "currentLevel": "当前点位",
+      "high52w": "52周高点",
+      "alertToggleLabel": "跌超 {{pct}} 提醒"
+    },
+    "watchlist": {
+      "metricDay": "今日涨跌",
+      "metric1y": "近一年",
+      "searchPlaceholder": "输入股票、ETF 或基金代码、名称或拼音，下方实时匹配添加自选",
+      "addAction": "加自选",
+      "addedShort": "已加自选",
+      "addedToast": "已将 {{symbol}} 加入自选列表"
+    },
+    "search": {
+      "searching": "正在匹配全市场标的…",
+      "noMatches": "未匹配到相关股票或基金，请检查代码或关键词"
+    },
+    "calendar": {
+      "groupRelated": "与我相关",
+      "groupMacro": "重要宏观事件",
+      "groupEarnings": "重点公司财报",
+      "showAllCount": "查看全部 ({{count}})",
+      "collapseAll": "收起列表",
+      "sessionBmo": "盘前",
+      "sessionAmc": "盘后",
+      "sessionTbd": "时间待公布"
+    },
+    "heatmap": {
+      "viewTreemap": "热力图",
+      "viewList": "列表",
+      "coverageCounts": "已获取行情 {{quoted}} · 含市值权重 {{weighted}}",
+      "colSymbol": "代码",
+      "colName": "名称",
+      "colPrice": "现价",
+      "colDailyChange": "今日涨跌",
+      "colCap": "市值 / 基金规模",
+      "colSource": "来源",
+      "colExposure": "估算敞口"
+    },
+    "xndx": {
+      "etfAdjustedBadge": "纳指ETF复权参考（含分红再投资）"
+    },
+    "fearGreed": {
+      "cachedBadge": "已使用最近一次有效缓存",
+      "nyMarketDate": "美东交易日 {{date}}",
+      "scrubHint": "悬停或按左右方向键逐日查看，点击可锁定日期",
+      "pinnedClear": "取消锁定"
+    },
+    "disclosures": {
+      "institutionCount": "共追踪 {{count}} 家公开机构",
+      "priorUnavailableBanner": "上季度报告暂缺失，无法计算环比增减仓，下方仅展示当期真实持仓。",
+      "filterAll": "全部",
+      "colStatus": "变动类型",
+      "unchanged": "持股不变",
+      "noPriorShort": "无上季对照",
+      "form4NoLiveFilings": "暂未获取到该公司最新 Form 4 原始申报记录，可点击右上角查看 SEC 官方页面。",
+      "selectForm4Hint": "点击左侧任意高管，查看最新 SEC Form 4 增减持明细。",
+      "ptrImportInvalid": "导入失败：每条记录必须包含完整的议员姓名、股票代码、金额区间及 YYYY-MM-DD 交易日期。",
+      "ptrNoImportedRows": "暂无已导入的议员交易明细，可通过右上角导入官方公开 PTR 记录。",
+      "selectPtrHint": "点击左侧任意议员，查看其已导入的交易区间明细或前往官方披露网站。"
+    },
+    "prediction": {
+      "showOriginalEn": "查看英文原文",
+      "showTranslated": "显示中文译文"
+    },
+    "findAsset": {
+      "title": "搜索与添加持仓",
+      "subtitle": "输入股票、ETF 或基金代码/名称实时匹配全市场标的，或通过离线截图识别导入",
+      "searchPlaceholder": "输入股票、ETF 或基金代码、名称或拼音（如 NVDA、513100、270042）",
+      "emptyPrompt": "输入股票、ETF 或基金的代码、名称或拼音，下方将实时匹配对应标的"
+    },
+    "lookthrough": {
+      "unifiedIndexTitle": "同跟踪指数完全匹配 · 合并暴露",
+      "unifiedIndexDesc": "被动跟踪同一指数的 ETF 与联接基金已按完整跟踪比例合并穿透，不受限于前十大重仓披露。",
+      "indexRemainderLabel": "同指数其余成分股（完整指数穿透 · 非仅 Top 10）",
+      "undisclosedSleeveLabel": "未披露部分（主动或非透明仓位）"
+    },
+    "composition": {
+      "missingPriceTitle": "持仓暂缺最新行情价格",
+      "missingFxTitle": "跨币种持仓暂缺汇率",
+      "unpricedDesc": "当前有 {{missingPrice}} 项持仓缺少行情价格、{{missingFx}} 项缺少汇率，暂不编造市值分布。"
+    },
+    "overlap": {
+      "sameIndexFullMatch": "同跟踪指数完全匹配 · {{indexName}}"
+    },
+    "fundDetail": {
+      "onlyTop10ReportAvailable": "最新披露报告（{{period}}）仅包含季报前十大重仓，完整持仓仅在半年报与年报中披露。"
+    },
+    "quota": {
+      "openUnlimitedVerified": "开放申购 · 官方确认不限额",
+      "openCapUnknown": "可申购 · 限额待核实",
+      "noCapVerified": "官方确认单日不限额",
+      "refreshSingleBtn": "刷新单基限额"
+    },
+    "brief": {
+      "prefsSaved": "偏好已保存"
+    },
+    "sip": {
+      "needHoldingFirst": "请先在账本中添加持仓标的，再为其创建自动定投计划。",
+      "invalidAmount": "请输入大于 0 的合法定投金额。",
+      "settledBatchSummary": "定投核验完成：成功入账 {{settled}} 笔 · 等待正式净值 {{waiting}} 笔 · 跳过 {{skipped}} 笔 · 失败 {{failed}} 笔"
+    },
+    "riskBacktest": {
+      "benchmarkBadge": "对比基准：{{name}} ({{symbol}})"
+    },
+    "activities": {
+      "chipTrade": "买卖",
+      "chipPending": "待确认",
+      "reverseImpactTitle": "冲正后对持仓与现金的影响预览",
+      "reverseImpactShares": "份额变动",
+      "reverseImpactCash": "现金变动"
+    },
+    "units": {
+      "pctPoints": "个百分点"
     }
   }
 }

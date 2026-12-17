@@ -38,15 +38,23 @@ import { EmptyState } from '../common/EmptyState'
 import { MaskedNumberInput } from '../common/MaskedNumberInput'
 import { MaskedValue } from '../common/MaskedValue'
 
-type ActivityTypeChipId = 'all' | 'buy' | 'sell' | 'dividend' | 'cash' | 'split' | 'fee'
+type ActivityTypeChipId = 'all' | 'trade' | 'buy' | 'sell' | 'dividend' | 'cash' | 'pending' | 'split' | 'fee'
 
 const ACTIVITY_TYPE_CHIP_EVENTS: Record<ActivityTypeChipId, LedgerEventType[] | undefined> = {
   all: undefined,
+  trade: [
+    'BUY',
+    'SELL',
+    'OPENING_POSITION',
+    'LEGACY_MATCHED',
+    'FUND_SUBSCRIBE_CONFIRM',
+    'CONTRIBUTION',
+    'REDEMPTION'
+  ],
   buy: [
     'BUY',
     'OPENING_POSITION',
     'LEGACY_MATCHED',
-    'FUND_SUBSCRIBE_PENDING',
     'FUND_SUBSCRIBE_CONFIRM',
     'CONTRIBUTION'
   ],
@@ -61,16 +69,19 @@ const ACTIVITY_TYPE_CHIP_EVENTS: Record<ActivityTypeChipId, LedgerEventType[] | 
     'CALIBRATION',
     'VALUATION'
   ],
+  pending: ['FUND_SUBSCRIBE_PENDING'],
   split: ['SPLIT'],
   fee: ['FEE']
 }
 
 const ACTIVITY_CHIP_ORDER: readonly ActivityTypeChipId[] = [
   'all',
-  'buy',
-  'sell',
+  'trade',
   'dividend',
   'cash',
+  'pending',
+  'buy',
+  'sell',
   'split',
   'fee'
 ] as const
@@ -193,7 +204,8 @@ export function ActivitiesExplorerPanel({
   const [dateFrom, setDateFrom] = useState('')
   const [dateTo, setDateTo] = useState('')
   const [tagFilter, setTagFilter] = useState<string>('')
-  const [includeReversed, setIncludeReversed] = useState(true)
+  // Round 6: fold reversed/reversal entries cleanly by default
+  const [includeReversed, setIncludeReversed] = useState(false)
   const [offset, setOffset] = useState(0)
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
@@ -312,7 +324,7 @@ export function ActivitiesExplorerPanel({
     setDateFrom('')
     setDateTo('')
     setTagFilter('')
-    setIncludeReversed(true)
+    setIncludeReversed(false)
     setOffset(0)
   }
 
@@ -323,7 +335,7 @@ export function ActivitiesExplorerPanel({
       dateFrom.trim() ||
       dateTo.trim() ||
       tagFilter.trim() ||
-      !includeReversed
+      includeReversed
   )
 
   const handleApplyBatchTags = async (e: FormEvent) => {
@@ -697,6 +709,8 @@ export function ActivitiesExplorerPanel({
     switch (chip) {
       case 'all':
         return t('activitiesExplorer.chipAll', { defaultValue: 'All' })
+      case 'trade':
+        return t('v1:r6.activities.chipTrade')
       case 'buy':
         return t('activitiesExplorer.chipBuy', { defaultValue: 'Buy' })
       case 'sell':
@@ -705,6 +719,8 @@ export function ActivitiesExplorerPanel({
         return t('activitiesExplorer.chipDividend', { defaultValue: 'Dividend' })
       case 'cash':
         return t('activitiesExplorer.chipCash', { defaultValue: 'Cash' })
+      case 'pending':
+        return t('v1:r6.activities.chipPending')
       case 'split':
         return t('activitiesExplorer.chipSplit', { defaultValue: 'Split' })
       case 'fee':
@@ -1704,6 +1720,44 @@ export function ActivitiesExplorerPanel({
                     }
                   />
                 </span>
+              </div>
+            </div>
+
+            {/* Pre-Reversal Share & Cash Impact Preview (Round 6) */}
+            <div
+              data-testid="activity-reverse-impact-preview"
+              className="flex flex-col gap-1 rounded-[8px] border px-3 py-2 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--status-warn-soft)',
+                borderColor: 'var(--status-warn-border)',
+                color: 'var(--ink-primary)'
+              }}
+            >
+              <div className="font-semibold" style={{ color: 'var(--status-warn)' }}>
+                {t('v1:r6.activities.reverseImpactTitle')}
+              </div>
+              <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
+                {reverseTarget.quantityDeltaScaled !== null && reverseTarget.quantityDeltaScaled !== 0 ? (
+                  <span>
+                    {t('v1:r6.activities.reverseImpactShares')}:{' '}
+                    <MaskedValue
+                      value={`${reverseTarget.quantityDeltaScaled > 0 ? '-' : '+'}${fromScaledQty(
+                        Math.abs(reverseTarget.quantityDeltaScaled),
+                        true
+                      )}`}
+                    />
+                  </span>
+                ) : null}
+                {reverseTarget.netCashDeltaMinor !== null && reverseTarget.netCashDeltaMinor !== 0 ? (
+                  <span>
+                    {t('v1:r6.activities.reverseImpactCash')}:{' '}
+                    <MaskedValue
+                      value={formatMoney(-reverseTarget.netCashDeltaMinor, reverseTarget.currency, {
+                        showSign: true
+                      })}
+                    />
+                  </span>
+                ) : null}
               </div>
             </div>
 

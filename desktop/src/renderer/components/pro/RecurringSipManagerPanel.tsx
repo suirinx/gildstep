@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, CheckCircle2, Plus, RefreshCw, Target, Trash2 } from 'lucide-react'
-import { EXPANDED_QDII_FUND_CATALOG } from '@shared/engine/marketIntelligencePack'
+import { CheckCircle2, Plus, RefreshCw, Target, Trash2 } from 'lucide-react'
+import { toMinorUnits } from '@shared/engine/money'
 import type { RecurringSipPlanRecord } from '@shared/schemas/round5Contracts'
+import type { SipSettlementBatchSummaryDto } from '@shared/schemas/round5PreloadTypes'
 import type { CurrencyCode } from '@shared/types/domain'
 import { formatMoney } from '../../i18n'
 import { useAppStore } from '../../stores/useAppStore'
@@ -22,6 +23,7 @@ export function RecurringSipManagerPanel({
   const positions = useAppStore((s) => s.positions)
   const accounts = useAppStore((s) => s.accounts)
   const settings = useAppStore((s) => s.settings)
+  const openModal = useAppStore((s) => s.openModal)
   const storePrivacyBlur = useAppStore((s) => s.security.privacyBlur)
 
   const privacyBlur = privacyBlurOverride ?? storePrivacyBlur
@@ -32,18 +34,34 @@ export function RecurringSipManagerPanel({
   )
   const [loading, setLoading] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [selectedAssetId, setSelectedAssetId] = useState<string>(positions[0]?.assetId ?? 'asset-270042')
+  const [selectedAssetId, setSelectedAssetId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const prefillSym = window.sessionStorage.getItem('gildstep.sipPrefillSymbol')
+        if (prefillSym) {
+          const hit = positions.find(
+            (p) => p.asset.symbol.trim().toUpperCase() === prefillSym.trim().toUpperCase()
+          )
+          if (hit) return hit.assetId
+        }
+      } catch {
+        // ignore storage errors
+      }
+    }
+    return positions[0]?.assetId ?? ''
+  })
   const [amountMajor, setAmountMajor] = useState('500')
+  const [formError, setFormError] = useState<string | null>(null)
   const [frequency, setFrequency] = useState<
     'DAILY_TRADING_DAY' | 'weekly' | 'biweekly' | 'monthly'
   >('DAILY_TRADING_DAY')
   const [autoPostOnNav, setAutoPostOnNav] = useState(true)
-  const [settleMessage, setSettleMessage] = useState<string | null>(null)
+  const [lastSettlement, setLastSettlement] = useState<SipSettlementBatchSummaryDto | null>(null)
 
-  const catalogByCode = useMemo(
-    () => new Map(EXPANDED_QDII_FUND_CATALOG.map((c) => [c.fundCode.toUpperCase(), c])),
-    []
-  )
+  useEffect(() => {
+    if (selectedAssetId || positions.length === 0) return
+    setSelectedAssetId(positions[0].assetId)
+  }, [positions, selectedAssetId])
 
   const loadPlans = useCallback(async () => {
     const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
@@ -79,18 +97,37 @@ export function RecurringSipManagerPanel({
   }, [plans])
 
   const handleSavePlan = async () => {
-    const num = Number.parseFloat(amountMajor)
-    if (!Number.isFinite(num) || num <= 0) return
-    const amountMinor = Math.round(num * 100)
+    setFormError(null)
+    const matchedPos = positions.find((p) => p.assetId === selectedAssetId)
+    if (!matchedPos) {
+      setFormError(t('r6.sip.needHoldingFirst'))
+      return
+    }
+    const targetCurrency: CurrencyCode = matchedPos.asset.currency ?? baseCurrency
+    let amountMinor = 0
+    try {
+      amountMinor = toMinorUnits(amountMajor.trim(), targetCurrency)
+    } catch {
+      setFormError(t('r6.sip.invalidAmount'))
+      return
+    }
+    if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0) {
+      setFormError(t('r6.sip.invalidAmount'))
+      return
+    }
+    const accountId = matchedPos.asset.accountId || accounts[0]?.id
+    if (!accountId) {
+      setFormError(t('r6.sip.needHoldingFirst'))
+      return
+    }
     const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
-    const accountId = accounts[0]?.id ?? 'acc-default'
     const nextRunDate = new Date().toISOString().slice(0, 10)
     if (r5?.upsertSipPlan) {
       const res = await r5.upsertSipPlan({
-        assetId: selectedAssetId,
+        assetId: matchedPos.assetId,
         accountId,
         amountMinor,
-        currency: baseCurrency,
+        currency: targetCurrency,
         frequency,
         nextRunDate,
         active: true,
@@ -98,9 +135,11 @@ export function RecurringSipManagerPanel({
       })
       if (res && res.ok && res.data) {
         setPlans((prev) => [res.data, ...prev.filter((p) => p.id !== res.data.id)])
+        setCreating(false)
+      } else if (res && !res.ok) {
+        setFormError(res.message)
       }
     }
-    setCreating(false)
   }
 
   const handleDeletePlan = async (planId: string) => {
@@ -116,13 +155,13 @@ export function RecurringSipManagerPanel({
     if (!r5?.settleDueSipPlans) return
     const asOfDate = new Date().toISOString().slice(0, 10)
     const officialNavs = positions
-      .filter((p) => p.marketPriceScaled && p.marketPriceScaled > 0)
+      .filter((p) => p.marketPriceScaled && p.marketPriceScaled > 0 && (p.navDate || p.quoteAt))
       .map((p) => ({
         assetId: p.assetId,
-        navDate: asOfDate,
+        navDate: (p.navDate ?? p.quoteAt)!.slice(0, 10),
         navScaled: p.marketPriceScaled!,
         currency: p.asset.currency,
-        isOfficialNav: true,
+        isOfficialNav: p.asset.market === 'CN_OTC_FUND' || p.priceSource === 'eastmoney_otc_nav',
         dataQuality: 'CONFIRMED' as const
       }))
     const res = await r5.settleDueSipPlans({
@@ -130,14 +169,8 @@ export function RecurringSipManagerPanel({
       officialNavs,
       dryRun: false
     })
-    if (res && res.ok && res.data && typeof res.data === 'object') {
-      const d = res.data as { settledCount?: number; skippedCount?: number }
-      setSettleMessage(
-        t('r5b45.sip.settledResult', {
-          settled: d.settledCount ?? 0,
-          skipped: d.skippedCount ?? 0
-        })
-      )
+    if (res && res.ok && res.data) {
+      setLastSettlement(res.data)
       void loadPlans()
     }
   }
@@ -199,7 +232,7 @@ export function RecurringSipManagerPanel({
       </div>
 
       {/* 3 KPIs */}
-      <div className="grid grid-cols-3 gap-2.5">
+      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
         <div className="rounded-[8px] border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
           <div className="text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>{t('r5b45.sip.kpiDailyPlan')}</div>
           <div className="mt-1 font-mono text-[15px] font-semibold tabular-nums" style={{ color: 'var(--ink-primary)' }}>
@@ -220,70 +253,96 @@ export function RecurringSipManagerPanel({
         </div>
       </div>
 
-      {settleMessage ? (
+      {lastSettlement ? (
         <div data-testid="sip-settle-result" className="rounded-[6px] border px-3 py-1.5 text-[11.5px]" style={{ backgroundColor: 'var(--status-ok-soft)', borderColor: 'var(--status-ok-border)', color: 'var(--status-ok)' }}>
-          {settleMessage}
+          {t('r6.sip.settledBatchSummary', {
+            settled: String(lastSettlement.settledCount),
+            waiting: String(lastSettlement.waitingNavCount),
+            skipped: String(lastSettlement.skippedCount),
+            failed: String(lastSettlement.failedCount)
+          })}
         </div>
       ) : null}
 
       {creating ? (
-        <div data-testid="sip-create-form" className="grid grid-cols-1 gap-2.5 rounded-[8px] border p-3 sm:grid-cols-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-          <select
-            value={selectedAssetId}
-            onChange={(e) => setSelectedAssetId(e.target.value)}
-            className="fv-select !h-8 !text-[12px]"
+        positions.length === 0 ? (
+          <div
+            data-testid="sip-no-holdings-guard"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border p-3 text-[12px]"
+            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
           >
-            {positions.length > 0 ? (
-              positions.map((p) => (
+            <span>{t('r6.sip.needHoldingFirst')}</span>
+            <button
+              type="button"
+              onClick={() => openModal('find_fund', { initialTab: 'search' })}
+              className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+            >
+              <Plus size={12} />
+              <span>{t('r5b23.composition.findFundBtn')}</span>
+            </button>
+          </div>
+        ) : (
+          <div data-testid="sip-create-form" className="grid grid-cols-1 gap-2.5 rounded-[8px] border p-3 sm:grid-cols-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
+            <select
+              data-testid="sip-asset-select"
+              value={selectedAssetId}
+              onChange={(e) => setSelectedAssetId(e.target.value)}
+              className="fv-select !h-8 !text-[12px]"
+            >
+              {positions.map((p) => (
                 <option key={p.assetId} value={p.assetId}>
                   {p.asset.symbol} · {p.asset.name}
                 </option>
-              ))
-            ) : (
-              <option value="asset-270042">270042 · GF Nasdaq-100</option>
-            )}
-          </select>
+              ))}
+            </select>
 
-          <select
-            value={frequency}
-            onChange={(e) =>
-              setFrequency(e.target.value as 'DAILY_TRADING_DAY' | 'weekly' | 'biweekly' | 'monthly')
-            }
-            className="fv-select !h-8 !text-[12px]"
-          >
-            <option value="DAILY_TRADING_DAY">{t('r5b45.sip.freqDaily')}</option>
-            <option value="weekly">{t('r5b45.sip.freqWeekly')}</option>
-            <option value="biweekly">{t('r5b45.sip.freqBiweekly')}</option>
-            <option value="monthly">{t('r5b45.sip.freqMonthly')}</option>
-          </select>
+            <select
+              value={frequency}
+              onChange={(e) =>
+                setFrequency(e.target.value as 'DAILY_TRADING_DAY' | 'weekly' | 'biweekly' | 'monthly')
+              }
+              className="fv-select !h-8 !text-[12px]"
+            >
+              <option value="DAILY_TRADING_DAY">{t('r5b45.sip.freqDaily')}</option>
+              <option value="weekly">{t('r5b45.sip.freqWeekly')}</option>
+              <option value="biweekly">{t('r5b45.sip.freqBiweekly')}</option>
+              <option value="monthly">{t('r5b45.sip.freqMonthly')}</option>
+            </select>
 
-          <input
-            type={privacyBlur ? 'password' : 'number'}
-            data-testid="sip-amount-input"
-            value={amountMajor}
-            onChange={(e) => setAmountMajor(e.target.value)}
-            className="fv-input !h-8 !text-[12px]"
-          />
-
-          <label className="flex items-center gap-2 text-[12px] sm:col-span-2" style={{ color: 'var(--ink-primary)' }}>
             <input
-              type="checkbox"
-              checked={autoPostOnNav}
-              onChange={(e) => setAutoPostOnNav(e.target.checked)}
-              className="h-3.5 w-3.5 accent-[var(--accent)]"
+              type={privacyBlur ? 'password' : 'number'}
+              data-testid="sip-amount-input"
+              value={amountMajor}
+              onChange={(e) => setAmountMajor(e.target.value)}
+              className="fv-input !h-8 !text-[12px]"
             />
-            <span>{t('r5b45.sip.autoPostLabel')}</span>
-          </label>
 
-          <button
-            type="button"
-            data-testid="sip-save-plan-btn"
-            onClick={() => void handleSavePlan()}
-            className="fv-btn fv-btn-primary !h-8"
-          >
-            {t('r5b45.sip.savePlanBtn')}
-          </button>
-        </div>
+            <label className="flex items-center gap-2 text-[12px] sm:col-span-2" style={{ color: 'var(--ink-primary)' }}>
+              <input
+                type="checkbox"
+                checked={autoPostOnNav}
+                onChange={(e) => setAutoPostOnNav(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[var(--accent)]"
+              />
+              <span>{t('r5b45.sip.autoPostLabel')}</span>
+            </label>
+
+            <button
+              type="button"
+              data-testid="sip-save-plan-btn"
+              onClick={() => void handleSavePlan()}
+              className="fv-btn fv-btn-primary !h-8"
+            >
+              {t('r5b45.sip.savePlanBtn')}
+            </button>
+
+            {formError ? (
+              <div className="text-[11.5px] sm:col-span-3" style={{ color: 'var(--status-danger)' }}>
+                {formError}
+              </div>
+            ) : null}
+          </div>
+        )
       ) : null}
 
       {plans.length === 0 ? (
@@ -295,11 +354,6 @@ export function RecurringSipManagerPanel({
           {plans.map((plan) => {
             const matchedPos = positions.find((p) => p.assetId === plan.assetId)
             const sym = matchedPos?.asset.symbol.toUpperCase() ?? plan.assetId
-            const cat = catalogByCode.get(sym)
-            const overLimit =
-              cat?.defaultDailyLimitMinor != null &&
-              cat.defaultDailyLimitMinor > 0 &&
-              plan.amountMinor > cat.defaultDailyLimitMinor
 
             return (
               <div
@@ -319,16 +373,6 @@ export function RecurringSipManagerPanel({
                     Next: {plan.nextRunDate}
                     {plan.lastSettledNavDate ? ` · Settled: ${plan.lastSettledNavDate}` : ''}
                   </div>
-                  {overLimit ? (
-                    <div
-                      data-testid={`sip-quota-warn-${plan.id}`}
-                      className="mt-1 inline-flex items-center gap-1 text-[11px]"
-                      style={{ color: 'var(--status-warn)' }}
-                    >
-                      <AlertTriangle size={11.5} />
-                      <span>{t('r5b45.sip.quotaOverLimitWarn')}</span>
-                    </div>
-                  ) : null}
                 </div>
 
                 <div className="flex items-center gap-2 font-mono tabular-nums">

@@ -1,4 +1,5 @@
 import type { AssetClass, AssetRecord, CurrencyCode, Market } from '../../../shared/types/domain'
+import { EXPANDED_QDII_FUND_CATALOG } from '../../../shared/engine/marketIntelligencePack'
 
 export interface SymbolSearchItem {
   symbol: string
@@ -276,7 +277,8 @@ export function searchLocalSymbolCatalog(
   rawQuery: string,
   localAssets: readonly AssetRecord[],
   limit = 16,
-  locale: 'zh-CN' | 'en' = 'zh-CN'
+  locale: 'zh-CN' | 'en' = 'zh-CN',
+  opts?: { returnCatalogOnEmpty?: boolean; includeLocalHoldingsOnEmpty?: boolean }
 ): SymbolSearchItem[] {
   const q = rawQuery.trim()
   const qLower = q.toLowerCase()
@@ -313,11 +315,23 @@ export function searchLocalSymbolCatalog(
     }
   })
 
+  // Round 6 Addendum (#144): NEVER dump bare recommended catalog items on empty input!
+  if (!qLower) {
+    if (opts?.returnCatalogOnEmpty) {
+      // Explicit opt-in only
+    } else if (opts?.includeLocalHoldingsOnEmpty) {
+      return localItems.slice(0, limit)
+    } else {
+      return []
+    }
+  }
+
   const seenKeys = new Set(localItems.map((i) => `${i.market}:${i.symbol.toUpperCase()}`))
   const catalogItems: SymbolSearchItem[] = []
   for (const seed of LOCAL_SYMBOL_CATALOG) {
     const key = `${seed.market}:${seed.symbol.toUpperCase()}`
     if (seenKeys.has(key)) continue
+    seenKeys.add(key)
     const resolved = resolveCanonicalSearchItemName(
       {
         symbol: seed.symbol,
@@ -333,6 +347,26 @@ export function searchLocalSymbolCatalog(
       name: resolved.name,
       nameZh: resolved.nameZh,
       nameEn: resolved.nameEn,
+      isLocalHolding: false,
+      isOnlineResult: false
+    })
+  }
+  for (const fund of EXPANDED_QDII_FUND_CATALOG) {
+    const key = `CN_OTC_FUND:${fund.fundCode.toUpperCase()}`
+    if (seenKeys.has(key)) continue
+    seenKeys.add(key)
+    catalogItems.push({
+      symbol: fund.fundCode,
+      name: locale === 'en' ? fund.fundNameEn : fund.fundNameZh,
+      nameZh: fund.fundNameZh,
+      nameEn: fund.fundNameEn,
+      market: 'CN_OTC_FUND',
+      exchange: 'OTC',
+      assetClass: 'mutual_fund',
+      currency: fund.currency,
+      pinyinFull: `${fund.fundNameZh} ${fund.fundNameEn} ${fund.fundCompanyZh} ${fund.fundCompanyEn}`.toLowerCase(),
+      pinyinInitials: '',
+      searchAliases: [fund.fundCompanyZh, fund.fundCompanyEn, fund.proxySymbol],
       isLocalHolding: false,
       isOnlineResult: false
     })
@@ -553,13 +587,18 @@ export async function searchSymbolsUnified(options: {
   limit?: number
   timeoutMs?: number
   locale?: 'zh-CN' | 'en'
+  returnCatalogOnEmpty?: boolean
+  includeLocalHoldingsOnEmpty?: boolean
   fetcher?: typeof fetch
 }): Promise<SymbolSearchResponse> {
   const startedAt = Date.now()
   const query = options.query.trim()
   const limit = Math.max(1, Math.min(30, options.limit ?? 16))
   const locale = options.locale ?? 'zh-CN'
-  const localResults = searchLocalSymbolCatalog(query, options.localAssets, limit, locale)
+  const localResults = searchLocalSymbolCatalog(query, options.localAssets, limit, locale, {
+    returnCatalogOnEmpty: options.returnCatalogOnEmpty,
+    includeLocalHoldingsOnEmpty: options.includeLocalHoldingsOnEmpty
+  })
 
   if (!query || !options.allowOnline) {
     return {
@@ -576,7 +615,7 @@ export async function searchSymbolsUnified(options: {
   const fetcher = options.fetcher ?? globalThis.fetch
   const timeoutMs = options.timeoutMs ?? 2500
   const isLatinLikelyUs = /^[A-Za-z][A-Za-z0-9.\-]{0,9}$/.test(query)
-  const isSixDigitFundLike = /^\d{4,6}$/.test(query)
+  const isDigitFundLike = /^\d{2,6}$/.test(query)
   const hasHan = HAS_HAN_RE.test(query)
 
   const yahooPromise: Promise<SymbolSearchItem[]> | null = isLatinLikelyUs
@@ -584,7 +623,7 @@ export async function searchSymbolsUnified(options: {
     : null
   const eastmoneyPromise = fetchEastmoneySuggest(query, fetcher, timeoutMs)
   const fundPromise: Promise<SymbolSearchItem[]> | null =
-    isSixDigitFundLike || hasHan || /qdii|etf|fund/i.test(query)
+    isDigitFundLike || hasHan || /qdii|etf|fund|ndx|spx|sp500|nasdaq|gold/i.test(query)
       ? fetchEastmoneyFundSuggest(query, fetcher, timeoutMs)
       : null
 

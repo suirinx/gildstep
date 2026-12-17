@@ -132,6 +132,62 @@ function buildEasternEventTimes(
 }
 
 /**
+ * Parses Nasdaq earnings `marketCap` strings (e.g. "$3,450,000,000,000", "$125.4B", "$840M") into USD.
+ */
+export function parseNasdaqMarketCapUsd(raw: unknown): number | null {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw >= 0) return raw
+  if (typeof raw !== 'string') return null
+  const clean = raw.replace(/[$,\s]/g, '').toUpperCase()
+  if (!clean || clean === 'N/A' || clean === '--') return null
+  const m = clean.match(/^(\d+(?:\.\d+)?)([TBMK])?$/)
+  if (!m) return null
+  const num = Number.parseFloat(m[1])
+  if (!Number.isFinite(num) || num < 0) return null
+  const unit = m[2]
+  const mult = unit === 'T' ? 1e12 : unit === 'B' ? 1e9 : unit === 'M' ? 1e6 : unit === 'K' ? 1e3 : 1
+  return Math.round(num * mult)
+}
+
+/**
+ * Priority sorter for Market Calendar (Round 6):
+ * 1. Held-related (`isHeldRelated === true`, direct match first, then `heldFundCount` desc)
+ * 2. Watchlist-related (`matchedWatchlistFundCodes.length > 0`)
+ * 3. Major macro (`MACRO_FOMC` / `MACRO_CPI` / `MACRO_NFP` / high importance)
+ * 4. Major market-cap earnings descending (`marketCapUsd` desc, NEVER alphabetical AACG!)
+ * 5. Date ascending (`dateIso`), then id.
+ */
+export function sortCalendarEventsByPriority(
+  events: readonly EnrichedRealCalendarEvent[]
+): EnrichedRealCalendarEvent[] {
+  const rankOf = (ev: EnrichedRealCalendarEvent): number => {
+    if (ev.isHeldRelated) return 0
+    if (ev.matchedWatchlistFundCodes.length > 0) return 1
+    if (ev.kind === 'MACRO_FOMC' || ev.kind === 'MACRO_CPI' || ev.kind === 'MACRO_NFP' || ev.importance === 'high') {
+      return 2
+    }
+    if (ev.kind === 'EARNINGS') return 3
+    return 4
+  }
+
+  return [...events].sort((a, b) => {
+    const ra = rankOf(a)
+    const rb = rankOf(b)
+    if (ra !== rb) return ra - rb
+    if (ra === 0) {
+      if (a.matchedDirectly !== b.matchedDirectly) return a.matchedDirectly ? -1 : 1
+      if (b.heldFundCount !== a.heldFundCount) return b.heldFundCount - a.heldFundCount
+    }
+    if (a.kind === 'EARNINGS' && b.kind === 'EARNINGS') {
+      const capA = a.marketCapUsd ?? -1
+      const capB = b.marketCapUsd ?? -1
+      if (capB !== capA) return capB - capA
+    }
+    if (a.dateIso !== b.dateIso) return a.dateIso.localeCompare(b.dateIso)
+    return a.id.localeCompare(b.id)
+  })
+}
+
+/**
  * Parses official Federal Reserve FOMC calendar HTML into confirmed timed macro events.
  * Strictly ignores malformed or unparseable rows; NEVER invents `today + N` dates.
  */
@@ -181,6 +237,8 @@ export function parseFedFomcCalendarHtml(
         kind: 'MACRO_FOMC',
         verificationState: 'confirmed',
         isIcsEligible: true,
+        session: 'EXACT',
+        marketCapUsd: null,
         dateIso,
         startUtcIso: times.startUtcIso,
         endUtcIso: times.endUtcIso,
@@ -246,6 +304,8 @@ export function parseBlsCpiScheduleHtml(
       kind: 'MACRO_CPI',
       verificationState: 'confirmed',
       isIcsEligible: true,
+      session: 'EXACT',
+      marketCapUsd: null,
       dateIso,
       startUtcIso: times.startUtcIso,
       endUtcIso: times.endUtcIso,
@@ -510,6 +570,7 @@ export class RealCalendarService {
             symbol?: string
             name?: string
             time?: string
+            marketCap?: string | number
             epsForecast?: string
             fiscalQuarterEnding?: string
           }> | null
@@ -529,46 +590,57 @@ export class RealCalendarService {
         const rawTime = (row.time ?? '').toLowerCase()
         const isPre = rawTime.includes('pre-market')
         const isAfter = rawTime.includes('after-hours')
+        const session: 'BMO' | 'AMC' | 'TBD' = isPre ? 'BMO' : isAfter ? 'AMC' : 'TBD'
+        // Round 6 Truthfulness: NEVER fabricate exact 07:30 / 16:15 confirmed clock times from BMO/AMC!
+        // Mark BMO/AMC honestly as `estimated` with `isIcsEligible: false` and `startUtcIso: null`
+        // so unverified-clock events NEVER pollute exact-time ICS calendar exports!
         const verificationState: RealCalendarEventRecord['verificationState'] =
-          isPre || isAfter ? 'confirmed' : 'estimated'
+          isPre || isAfter ? 'estimated' : 'unverified'
+        const marketCapUsd = parseNasdaqMarketCapUsd(row.marketCap)
 
-        const times = isPre
-          ? buildEasternEventTimes(dateIso, 7, 30, 60)
+        const sessionZh = isPre ? '美股盘前 (BMO)' : isAfter ? '美股盘后 (AMC)' : '时段待定 (TBD)'
+        const sessionEn = isPre ? 'Pre-Market (BMO)' : isAfter ? 'After-Hours (AMC)' : 'Time TBD'
+        const originalTimeDisplay = isPre
+          ? `${dateIso} BMO (Pre-Market, exact time TBD)`
           : isAfter
-            ? buildEasternEventTimes(dateIso, 16, 15, 60)
-            : buildEasternEventTimes(dateIso, 9, 30, 60)
-
-        const sessionZh = isPre ? '美股盘前' : isAfter ? '美股盘后' : '时间待确认'
-        const sessionEn = isPre ? 'Pre-Market' : isAfter ? 'After-Hours' : 'Time Unconfirmed'
+            ? `${dateIso} AMC (After-Hours, exact time TBD)`
+            : `${dateIso} Time TBD`
+        const beijingTimeDisplay = isPre
+          ? `${dateIso} 美股盘前（具体时刻待公司公告）`
+          : isAfter
+            ? `${dateIso} 美股盘后（具体时刻待公司公告）`
+            : `${dateIso} 时间待确认`
         const epsNote = row.epsForecast ? ` · EPS Est ${row.epsForecast}` : ''
 
         baseEvents.push({
           id: `earnings-${dateIso}-${sym}`,
           kind: 'EARNINGS',
           verificationState,
-          isIcsEligible: verificationState === 'confirmed',
+          isIcsEligible: false,
+          session,
+          marketCapUsd,
           dateIso,
-          startUtcIso: times.startUtcIso,
-          endUtcIso: times.endUtcIso,
+          startUtcIso: null,
+          endUtcIso: null,
           symbol: sym,
           market: 'US',
           titleZh: `${name} (${sym}) 财报发布（${sessionZh}）`,
           titleEn: `${name} (${sym}) Earnings Release (${sessionEn})`,
-          descriptionZh: `报告期：${row.fiscalQuarterEnding ?? '近期财季'}${epsNote} · ${times.beijingTimeDisplay}`,
-          descriptionEn: `Period: ${row.fiscalQuarterEnding ?? 'Latest Quarter'}${epsNote} · ${times.originalTimeDisplay}`,
-          importance: 'medium',
+          descriptionZh: `报告期：${row.fiscalQuarterEnding ?? '近期财季'}${epsNote} · ${beijingTimeDisplay}`,
+          descriptionEn: `Period: ${row.fiscalQuarterEnding ?? 'Latest Quarter'}${epsNote} · ${originalTimeDisplay}`,
+          importance: marketCapUsd !== null && marketCapUsd >= 100_000_000_000 ? 'high' : 'medium',
           credibility: createCredibilityMetadata({
             source: 'nasdaq_earnings_calendar',
             sourceUrl: `https://www.nasdaq.com/market-activity/stocks/${encodeURIComponent(sym.toLowerCase())}/earnings`,
             fetchedAt,
             observedAt: fetchedAt,
             effectiveDate: dateIso,
-            dataQuality: verificationState === 'confirmed' ? 'CONFIRMED' : 'DELAYED',
-            methodology: 'nasdaq-public-earnings-calendar'
+            dataQuality: isPre || isAfter ? 'PARTIAL' : 'DELAYED',
+            methodology: 'nasdaq-public-earnings-session-only'
           }),
           originalTimezone: 'America/New_York',
-          originalTimeDisplay: times.originalTimeDisplay,
-          beijingTimeDisplay: times.beijingTimeDisplay,
+          originalTimeDisplay,
+          beijingTimeDisplay,
           isHeldRelated: false,
           matchedDirectly: false,
           matchedHeldFundCodes: [],
@@ -579,7 +651,7 @@ export class RealCalendarService {
         })
       }
 
-      const annotated = annotateCalendarPortfolioRelevance(baseEvents, scope)
+      const annotated = sortCalendarEventsByPriority(annotateCalendarPortfolioRelevance(baseEvents, scope))
       return {
         events: annotated,
         retryable: false,

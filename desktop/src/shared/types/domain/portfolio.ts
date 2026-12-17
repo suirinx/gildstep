@@ -1736,6 +1736,26 @@ export interface LookthroughExposureItem {
   indirectValueBaseMinor: number
   totalKnownValueBaseMinor: number
   contributors: LookthroughContributor[]
+  /** True when representing the remaining non-Top-10 constituents of a canonical passive index (`R6-29`). */
+  isIndexRemainder?: boolean
+  matchedIndexKey?: string
+}
+
+export interface UnifiedPassiveIndexExposure {
+  indexKey: string
+  benchmarkSymbol: string
+  indexNameZh: string
+  indexNameEn: string
+  totalValueBaseMinor: number
+  weightBps: number
+  weightPct: number
+  contributors: Array<{
+    symbol: string
+    name: string
+    trackingRatioBps: number
+    valueBaseMinor: number
+    weightBps: number
+  }>
 }
 
 export interface LookthroughResult {
@@ -1744,6 +1764,8 @@ export interface LookthroughResult {
   knownDisclosedBps: number
   unknownUndisclosedBps: number
   items: LookthroughExposureItem[]
+  /** Unified same-index passive ETF/feeder exposure groups (e.g. `513100 + QQQ + 270042` -> `NASDAQ_100`). */
+  unifiedIndexExposures?: UnifiedPassiveIndexExposure[]
   disclosuresUsed: Array<{
     fundSymbol: string
     fundName: string

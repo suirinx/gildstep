@@ -11,9 +11,15 @@ import type {
   LookthroughContributor,
   LookthroughExposureItem,
   LookthroughResult,
-  Market
+  Market,
+  UnifiedPassiveIndexExposure
 } from '../types/domain'
 import { isNonInvestmentAssetClass } from '../types/domain'
+import {
+  computeSameIndexFullOverlap,
+  resolvePassiveIndexEquivalence,
+  type CanonicalPassiveIndexKey
+} from './indexEquivalence'
 import { BPS_SCALE, BPS_SCALE_BIGINT, mulDivHalfEven, toSafeNumber } from './money'
 
 // ---------------------------------------------------------------------------
@@ -346,6 +352,7 @@ export function computeSingleLayerLookthrough(
       knownDisclosedBps: 0,
       unknownUndisclosedBps: 0,
       items: [],
+      unifiedIndexExposures: [],
       disclosuresUsed: [],
       staleOrMissingFunds: []
     }
@@ -358,13 +365,37 @@ export function computeSingleLayerLookthrough(
     directValueBig: bigint
     indirectValueBig: bigint
     contributors: LookthroughContributor[]
+    isIndexRemainder?: boolean
+    matchedIndexKey?: CanonicalPassiveIndexKey
   }
 
   const accByKey = new Map<string, ExposureAccumulator>()
   const disclosuresUsedMap = new Map<string, LookthroughResult['disclosuresUsed'][number]>()
   const staleOrMissingFunds: LookthroughResult['staleOrMissingFunds'] = []
+  const unifiedIndexAcc = new Map<
+    CanonicalPassiveIndexKey,
+    {
+      indexKey: CanonicalPassiveIndexKey
+      benchmarkSymbol: string
+      indexNameZh: string
+      indexNameEn: string
+      totalValueBig: bigint
+      contributors: Array<{
+        symbol: string
+        name: string
+        trackingRatioBps: number
+        valueBaseMinor: number
+        weightBps: number
+      }>
+    }
+  >()
 
-  const getOrCreateAcc = (key: string, symbol: string, name: string): ExposureAccumulator => {
+  const getOrCreateAcc = (
+    key: string,
+    symbol: string,
+    name: string,
+    extra?: { isIndexRemainder?: boolean; matchedIndexKey?: CanonicalPassiveIndexKey }
+  ): ExposureAccumulator => {
     let acc = accByKey.get(key)
     if (!acc) {
       acc = {
@@ -373,7 +404,9 @@ export function computeSingleLayerLookthrough(
         underlyingName: name,
         directValueBig: 0n,
         indirectValueBig: 0n,
-        contributors: []
+        contributors: [],
+        ...(extra?.isIndexRemainder ? { isIndexRemainder: true } : {}),
+        ...(extra?.matchedIndexKey ? { matchedIndexKey: extra.matchedIndexKey } : {})
       }
       accByKey.set(key, acc)
     }
@@ -385,8 +418,12 @@ export function computeSingleLayerLookthrough(
   for (const pos of eligiblePositions) {
     const posValBig = BigInt(pos.marketValueBaseMinor ?? 0)
     const fundFlag = isFundPosition(pos)
+    const passiveIndexEq = resolvePassiveIndexEquivalence({
+      symbol: pos.asset.symbol,
+      name: pos.asset.name
+    })
 
-    if (!fundFlag) {
+    if (!fundFlag && !passiveIndexEq) {
       const key = normalizeUnderlyingKey(pos.asset.symbol, pos.asset.market)
       const acc = getOrCreateAcc(key, pos.asset.symbol, pos.asset.name)
       acc.directValueBig += posValBig
@@ -404,9 +441,76 @@ export function computeSingleLayerLookthrough(
       continue
     }
 
+    const fundWeightInPortfolioBps = toSafeNumber(
+      mulDivHalfEven(posValBig, BPS_SCALE_BIGINT, totalPortfolioBig),
+      'fundPortfolioWeightBps'
+    )
+
+    // Register canonical passive index exposure group (`513100 + QQQ + 270042` -> unified `NASDAQ_100`)
+    let trackedIndexValBig = 0n
+    if (passiveIndexEq) {
+      trackedIndexValBig = mulDivHalfEven(
+        posValBig,
+        BigInt(passiveIndexEq.equityTrackingRatioBps),
+        BPS_SCALE_BIGINT
+      )
+      const trackedBpsInPortfolio = toSafeNumber(
+        mulDivHalfEven(trackedIndexValBig, BPS_SCALE_BIGINT, totalPortfolioBig),
+        'unifiedIndexContribBps'
+      )
+      let grp = unifiedIndexAcc.get(passiveIndexEq.indexKey)
+      if (!grp) {
+        grp = {
+          indexKey: passiveIndexEq.indexKey,
+          benchmarkSymbol: passiveIndexEq.benchmarkSymbol,
+          indexNameZh: passiveIndexEq.indexNameZh,
+          indexNameEn: passiveIndexEq.indexNameEn,
+          totalValueBig: 0n,
+          contributors: []
+        }
+        unifiedIndexAcc.set(passiveIndexEq.indexKey, grp)
+      }
+      grp.totalValueBig += trackedIndexValBig
+      grp.contributors.push({
+        symbol: pos.asset.symbol,
+        name: pos.asset.name,
+        trackingRatioBps: passiveIndexEq.equityTrackingRatioBps,
+        valueBaseMinor: toSafeNumber(trackedIndexValBig, 'unifiedIndexContribVal'),
+        weightBps: trackedBpsInPortfolio
+      })
+    }
+
     // Fund / ETF position: attempt single-layer look-through
     const disclosure = pickLatestDisclosureForFund(pos, disclosures)
     if (!disclosure || disclosure.holdings.length === 0) {
+      if (passiveIndexEq && trackedIndexValBig > 0n) {
+        // Round 6 R6-29: Passive index ETF/feeder has 100% (or ~95%) known full-index exposure
+        // even without a manually imported Top-10 CSV disclosure!
+        knownDisclosedValueBig += trackedIndexValBig
+        const remKey = `INDEX_REMAINDER::${passiveIndexEq.indexKey}`
+        const remName =
+          locale === 'en'
+            ? `${passiveIndexEq.indexNameEn} Constituents (Full Index Look-Through)`
+            : `同指数其余成分股（${passiveIndexEq.indexNameZh} · 完整指数穿透）`
+        const acc = getOrCreateAcc(remKey, passiveIndexEq.benchmarkSymbol, remName, {
+          isIndexRemainder: true,
+          matchedIndexKey: passiveIndexEq.indexKey
+        })
+        acc.indirectValueBig += trackedIndexValBig
+        acc.contributors.push({
+          sourceLabel: `${pos.asset.name} (${pos.asset.symbol})`,
+          kind: 'fund_indirect',
+          fundWeightInPortfolioBps,
+          underlyingWeightInFundBps: passiveIndexEq.equityTrackingRatioBps,
+          contributionBps: toSafeNumber(
+            mulDivHalfEven(trackedIndexValBig, BPS_SCALE_BIGINT, totalPortfolioBig),
+            'passiveIndexContribBps'
+          ),
+          valueBaseMinor: toSafeNumber(trackedIndexValBig, 'passiveIndexContribVal')
+        })
+        continue
+      }
+
       staleOrMissingFunds.push({
         assetId: pos.assetId,
         symbol: pos.asset.symbol,
@@ -439,13 +543,9 @@ export function computeSingleLayerLookthrough(
       })
     }
 
-    const fundWeightInPortfolioBps = toSafeNumber(
-      mulDivHalfEven(posValBig, BPS_SCALE_BIGINT, totalPortfolioBig),
-      'fundPortfolioWeightBps'
-    )
-
     // Distribute disclosed holdings strictly up to fund value (never double-counting fund itself)
     let remainingFundValBig = posValBig
+    let disclosedAllocatedBig = 0n
     for (const h of disclosure.holdings) {
       if (h.weightBps <= 0 || remainingFundValBig <= 0n) continue
       const rawIndirectValBig = mulDivHalfEven(posValBig, BigInt(h.weightBps), BPS_SCALE_BIGINT)
@@ -454,6 +554,7 @@ export function computeSingleLayerLookthrough(
       if (indirectValBig <= 0n) continue
 
       remainingFundValBig -= indirectValBig
+      disclosedAllocatedBig += indirectValBig
       knownDisclosedValueBig += indirectValBig
 
       const key = normalizeUnderlyingKey(h.underlyingSymbol, h.market)
@@ -473,8 +574,44 @@ export function computeSingleLayerLookthrough(
         valueBaseMinor: toSafeNumber(indirectValBig, 'indirectContribVal')
       })
     }
-    // Note: remainingFundValBig (undisclosed sleeve) intentionally stays out of knownDisclosedValueBig
-    // so it is preserved transparently in unknownUndisclosedBps!
+
+    // Round 6 R6-29: For passive index trackers (e.g. 513100/QQQ/270042/513500/VOO), attribute the
+    // remaining tracked index sleeve (`trackedIndexValBig - disclosedAllocatedBig`) transparently to
+    // "同指数其余成分股（完整指数穿透 · 非仅 Top 10）" instead of dumping ~58% into opaque `unknownUndisclosedBps`!
+    // Active funds (`passiveIndexEq === null`) keep their undisclosed sleeve in `unknownUndisclosedBps`!
+    if (passiveIndexEq && trackedIndexValBig > disclosedAllocatedBig) {
+      const remIndexBig = trackedIndexValBig - disclosedAllocatedBig
+      const clampedRemBig = remIndexBig <= remainingFundValBig ? remIndexBig : remainingFundValBig
+      if (clampedRemBig > 0n) {
+        knownDisclosedValueBig += clampedRemBig
+        const remKey = `INDEX_REMAINDER::${passiveIndexEq.indexKey}`
+        const remName =
+          locale === 'en'
+            ? `Remaining ${passiveIndexEq.indexNameEn} Constituents (Full Index Look-Through)`
+            : `同指数其余成分股（${passiveIndexEq.indexNameZh} · 完整指数穿透）`
+        const acc = getOrCreateAcc(remKey, passiveIndexEq.benchmarkSymbol, remName, {
+          isIndexRemainder: true,
+          matchedIndexKey: passiveIndexEq.indexKey
+        })
+        acc.indirectValueBig += clampedRemBig
+        const remFundBps = Math.max(
+          0,
+          passiveIndexEq.equityTrackingRatioBps -
+            toSafeNumber(mulDivHalfEven(disclosedAllocatedBig, BPS_SCALE_BIGINT, posValBig), 'disclosedFundBps')
+        )
+        acc.contributors.push({
+          sourceLabel: `${pos.asset.name} (${pos.asset.symbol})`,
+          kind: 'fund_indirect',
+          fundWeightInPortfolioBps,
+          underlyingWeightInFundBps: remFundBps,
+          contributionBps: toSafeNumber(
+            mulDivHalfEven(clampedRemBig, BPS_SCALE_BIGINT, totalPortfolioBig),
+            'indexRemContribBps'
+          ),
+          valueBaseMinor: toSafeNumber(clampedRemBig, 'indexRemContribVal')
+        })
+      }
+    }
   }
 
   const items: LookthroughExposureItem[] = []
@@ -503,16 +640,40 @@ export function computeSingleLayerLookthrough(
       directValueBaseMinor: toSafeNumber(acc.directValueBig, 'ltDirectVal'),
       indirectValueBaseMinor: toSafeNumber(acc.indirectValueBig, 'ltIndirectVal'),
       totalKnownValueBaseMinor: toSafeNumber(totalKnownValBig, 'ltTotalVal'),
-      contributors: acc.contributors
+      contributors: acc.contributors,
+      ...(acc.isIndexRemainder ? { isIndexRemainder: true } : {}),
+      ...(acc.matchedIndexKey ? { matchedIndexKey: acc.matchedIndexKey } : {})
     })
   }
 
   items.sort((a, b) => {
+    if (Boolean(a.isIndexRemainder) !== Boolean(b.isIndexRemainder)) {
+      return a.isIndexRemainder ? 1 : -1
+    }
     if (b.totalKnownValueBaseMinor !== a.totalKnownValueBaseMinor) {
       return b.totalKnownValueBaseMinor - a.totalKnownValueBaseMinor
     }
     return a.underlyingKey.localeCompare(b.underlyingKey)
   })
+
+  const unifiedIndexExposures: UnifiedPassiveIndexExposure[] = Array.from(unifiedIndexAcc.values())
+    .map((grp) => {
+      const weightBps = toSafeNumber(
+        mulDivHalfEven(grp.totalValueBig, BPS_SCALE_BIGINT, totalPortfolioBig),
+        'unifiedIndexWeightBps'
+      )
+      return {
+        indexKey: grp.indexKey,
+        benchmarkSymbol: grp.benchmarkSymbol,
+        indexNameZh: grp.indexNameZh,
+        indexNameEn: grp.indexNameEn,
+        totalValueBaseMinor: toSafeNumber(grp.totalValueBig, 'unifiedIndexTotalVal'),
+        weightBps,
+        weightPct: Math.round(weightBps) / 100,
+        contributors: grp.contributors
+      }
+    })
+    .sort((a, b) => b.totalValueBaseMinor - a.totalValueBaseMinor)
 
   // If cashBaseMinor was included in totalPortfolioBig, count cash as known non-undisclosed sleeve
   const totalKnownWithCashBig = knownDisclosedValueBig + BigInt(Math.max(0, cashBaseMinor))
@@ -530,6 +691,7 @@ export function computeSingleLayerLookthrough(
     knownDisclosedBps,
     unknownUndisclosedBps,
     items,
+    unifiedIndexExposures,
     disclosuresUsed: Array.from(disclosuresUsedMap.values()),
     staleOrMissingFunds
   }
@@ -934,9 +1096,15 @@ export interface FundPairOverlapEntry {
   fundNameA: string
   fundCodeB: string
   fundNameB: string
-  /** Exact pairwise overlap: sum(min(wA_bps, wB_bps)). */
+  /** Exact pairwise overlap: full passive index equivalence when same index (`R6-29`), else sum(min(wA_bps, wB_bps)). */
   overlapBps: number
   overlapPct: number
+  /** Canonical passive index key when both funds passively track the identical index (e.g. `513100` <-> `QQQ` = `'NASDAQ_100'`). */
+  matchedIndexKey?: CanonicalPassiveIndexKey | null
+  matchedIndexNameZh?: string | null
+  matchedIndexNameEn?: string | null
+  isFullIndexEquivalentMatch?: boolean
+  overlapBasis?: 'same_passive_index_full' | 'disclosed_holdings_only'
   sharedStockCount: number
   sharedStocks: SharedOverlapStock[]
   coverageABps: number
@@ -1021,22 +1189,35 @@ export function computeMultiFundOverlapMatrix(
           : x.underlyingKey.localeCompare(y.underlyingKey)
       )
 
-      const clampedOverlap = Math.min(BPS_SCALE, overlapBps)
-      const coverageNoticeBps = Math.min(a.coverageBps, b.coverageBps)
-      matrixBps[a.fundCode][b.fundCode] = clampedOverlap
-      matrixBps[b.fundCode][a.fundCode] = clampedOverlap
+      const disclosedOverlap = Math.min(BPS_SCALE, overlapBps)
+      const sameIndex = computeSameIndexFullOverlap(
+        { symbol: a.fundCode, name: a.fundName },
+        { symbol: b.fundCode, name: b.fundName }
+      )
+      const finalOverlap = sameIndex ? Math.max(disclosedOverlap, sameIndex.overlapBps) : disclosedOverlap
+      const effCoverageA = sameIndex ? Math.max(a.coverageBps, sameIndex.trackingRatioABps) : a.coverageBps
+      const effCoverageB = sameIndex ? Math.max(b.coverageBps, sameIndex.trackingRatioBBps) : b.coverageBps
+      const coverageNoticeBps = Math.min(effCoverageA, effCoverageB)
+
+      matrixBps[a.fundCode][b.fundCode] = finalOverlap
+      matrixBps[b.fundCode][a.fundCode] = finalOverlap
 
       pairs.push({
         fundCodeA: a.fundCode,
         fundNameA: a.fundName,
         fundCodeB: b.fundCode,
         fundNameB: b.fundName,
-        overlapBps: clampedOverlap,
-        overlapPct: bpsToPct(clampedOverlap),
+        overlapBps: finalOverlap,
+        overlapPct: bpsToPct(finalOverlap),
+        matchedIndexKey: sameIndex?.indexKey ?? null,
+        matchedIndexNameZh: sameIndex?.indexNameZh ?? null,
+        matchedIndexNameEn: sameIndex?.indexNameEn ?? null,
+        isFullIndexEquivalentMatch: Boolean(sameIndex),
+        overlapBasis: sameIndex ? 'same_passive_index_full' : 'disclosed_holdings_only',
         sharedStockCount: sharedStocks.length,
         sharedStocks,
-        coverageABps: a.coverageBps,
-        coverageBBps: b.coverageBps,
+        coverageABps: effCoverageA,
+        coverageBBps: effCoverageB,
         coverageNoticeBps,
         coverageNoticePct: bpsToPct(coverageNoticeBps)
       })

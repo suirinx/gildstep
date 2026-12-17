@@ -314,13 +314,17 @@ describe('Round 5 IPC Wiring, Live Market Feeds, Scheduler & Windows Tray', () =
       })
     }
 
-    registerRound5IpcHandlers({
+    const openedUrls: string[] = []
+    const round5Runtime = registerRound5IpcHandlers({
       register,
       getEngine: () => engine,
       getRepositories: () => null,
       writeGateBridge,
       guard,
       safeStorage: mockSafeStorage,
+      openExternalUrl: async (url) => {
+        openedUrls.push(url)
+      },
       nowProvider: () => new Date('2026-12-16T08:00:00Z')
     })
 
@@ -349,23 +353,34 @@ describe('Round 5 IPC Wiring, Live Market Feeds, Scheduler & Windows Tray', () =
       expect(bmRes.data.bookmarks).toEqual(['pm-fed-1'])
     }
 
-    // 2b. Social provider keys via OS safeStorage (zero raw key returned or written plaintext)
-    const rawSecret = 'sk-live-x-bearer-secret-998877'
-    const keyRes = await api.saveSocialProviderKeys({ xBearerToken: rawSecret })
-    expect(keyRes.ok).toBe(true)
-    if (keyRes.ok) {
-      expect(keyRes.data).toEqual({
-        xConfigured: true,
-        redditConfigured: false,
-        storageKind: 'os_safe_storage'
-      })
-      expect(JSON.stringify(keyRes)).not.toContain(rawSecret)
-    }
-    const rawPrefRow = engine.get<{ value_json: string }>(
-      "SELECT value_json FROM local_preferences WHERE key = 'round5:social_provider_keys_enc'"
+    // 2b. Safe allowlisted public URL opener + one-time legacy social key cleanup
+    const okOpen = await api.openPublicUrl('https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001067983')
+    expect(okOpen.ok).toBe(true)
+    expect(openedUrls).toEqual(['https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0001067983'])
+    const blockedOpen = await api.openPublicUrl('https://evil.example.com/phish')
+    expect(blockedOpen.ok).toBe(false)
+    const blockedHttp = await api.openPublicUrl('http://www.sec.gov/insecure')
+    expect(blockedHttp.ok).toBe(false)
+
+    // Seed legacy social key pref alongside an unrelated pref, then verify cleanup deletes ONLY the legacy key
+    engine.run(
+      `INSERT OR REPLACE INTO local_preferences (key, value_json, updated_at) VALUES (?, ?, ?)`,
+      'round5:social_provider_keys_enc',
+      JSON.stringify({ xEncB64: 'legacy-blob' }),
+      '2026-12-16T08:00:00Z'
     )
-    expect(rawPrefRow?.value_json).toBeTruthy()
-    expect(rawPrefRow!.value_json).not.toContain(rawSecret)
+    const cleanupRes = round5Runtime.cleanupLegacySocialKeys()
+    expect(cleanupRes.removed).toBe(true)
+    expect(
+      engine.get<{ value_json: string }>(
+        "SELECT value_json FROM local_preferences WHERE key = 'round5:social_provider_keys_enc'"
+      )
+    ).toBeUndefined()
+    expect(
+      engine.get<{ value_json: string }>(
+        "SELECT value_json FROM local_preferences WHERE key = 'round5:prediction_bookmarks'"
+      )
+    ).toBeDefined()
 
     // 2c. 13F Directory + Custom CIK + Subscription + Inbox Watcher
     const dir13f = await api.fetch13fDirectory()

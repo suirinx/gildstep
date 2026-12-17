@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Cloud,
@@ -15,9 +15,20 @@ import {
   type DisplayCurrencyCode,
   type ViewScope
 } from '@shared/types/domain'
+import type { UnifiedMarketQuoteSnapshot } from '@shared/engine/marketQuoteNormalizer'
 import { formatPercent, type AppLocale } from '@shared/i18n'
 import { useLedgerText, useSystemText } from '@renderer/i18n'
 import { useAppStore } from '../../stores/useAppStore'
+
+const PULSE_CODE_TO_CANONICAL_SYMBOL: Readonly<Record<string, string>> = {
+  CSI300: '000300.SS',
+  SP500: '^GSPC',
+  NDX100: '^NDX',
+  DJI: '^DJI',
+  HSI: '^HSI',
+  HSTECH: '^HSTECH',
+  N225: '^N225'
+}
 
 const TICKER_INDEX_ORDER = [
   'CSI300',
@@ -122,8 +133,32 @@ export function WorkspaceContextHeader() {
   const toggleAiDrawer = useAppStore((s) => s.toggleAiDrawer)
   const agentConfig = useAppStore((s) => s.agentConfig)
   const detectedAgentProviders = useAppStore((s) => s.detectedAgentProviders)
+  const accounts = useAppStore((s) => s.accounts)
+  const positions = useAppStore((s) => s.positions)
+  const security = useAppStore((s) => s.security)
+
+  const [liveIndexSnapshots, setLiveIndexSnapshots] = useState<
+    Record<string, UnifiedMarketQuoteSnapshot>
+  >({})
+
+  const loadLiveIndexSnapshots = useMemo(
+    () => async () => {
+      const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
+      if (!r5?.fetchCategorizedIndices) return
+      try {
+        const res = await r5.fetchCategorizedIndices()
+        if (res && res.ok && res.data?.snapshotsBySymbol) {
+          setLiveIndexSnapshots(res.data.snapshotsBySymbol)
+        }
+      } catch {
+        // Honest fallback: keep existing state
+      }
+    },
+    []
+  )
 
   const pulseLoadedRef = useRef(false)
+  const liveIdxLoadedRef = useRef(false)
   useEffect(() => {
     if (benchmarkPulse.length === 0 && !loadingBenchmarkPulse && !pulseLoadedRef.current) {
       pulseLoadedRef.current = true
@@ -131,12 +166,67 @@ export function WorkspaceContextHeader() {
     }
   }, [benchmarkPulse.length, loadingBenchmarkPulse, loadBenchmarkPulse])
 
+  useEffect(() => {
+    if (security.isLocked || security.lockConfigState === 'lock_config_corrupted') return
+    if (accounts.length === 0 && positions.length === 0) return
+    if (!liveIdxLoadedRef.current) {
+      liveIdxLoadedRef.current = true
+      void loadLiveIndexSnapshots()
+    }
+  }, [accounts.length, loadLiveIndexSnapshots, positions.length, security.isLocked, security.lockConfigState])
+
+  const enrichedBenchmarkPulse = useMemo<BenchmarkPulseItem[]>(() => {
+    const base = benchmarkPulse.map((item) => {
+      const canonicalSym =
+        PULSE_CODE_TO_CANONICAL_SYMBOL[item.code.trim().toUpperCase()] ??
+        item.symbol?.trim().toUpperCase()
+      const live = canonicalSym ? liveIndexSnapshots[canonicalSym] : undefined
+      if (item.changeBps === null && live && live.changeBps !== null) {
+        return {
+          ...item,
+          changeBps: live.changeBps,
+          latestDate: live.observedAt ? live.observedAt.slice(0, 10) : item.latestDate
+        }
+      }
+      return item
+    })
+    if (base.length > 0) return base
+
+    const fallbackSpecs = [
+      { code: 'CSI300', symbol: '000300.SS', name: t('v1:r6.indices.csi300') },
+      { code: 'SP500', symbol: '^GSPC', name: t('v1:r6.indices.sp500') }
+    ]
+    const synthesized: BenchmarkPulseItem[] = []
+    for (const spec of fallbackSpecs) {
+      const live = liveIndexSnapshots[spec.symbol]
+      if (!live) continue
+      synthesized.push({
+        id: `live-${spec.code}`,
+        code: spec.code,
+        name: spec.name,
+        symbol: spec.symbol,
+        market: spec.symbol === '000300.SS' ? 'CN_A' : 'US',
+        currency: spec.symbol === '000300.SS' ? 'CNY' : 'USD',
+        priceUnit: 'share',
+        latestDate: live.observedAt ? live.observedAt.slice(0, 10) : null,
+        latestValueScaled: null,
+        prevDate: null,
+        prevValueScaled: null,
+        changeBps: live.changeBps,
+        source: live.source,
+        isStale: live.dataQuality === 'CACHED' || live.dataQuality === 'DELAYED',
+        pointCount: live.price !== null ? 1 : 0
+      })
+    }
+    return synthesized
+  }, [benchmarkPulse, liveIndexSnapshots, t])
+
   const tickerIndices = useMemo(
-    () => pickWorkspaceIndices(benchmarkPulse, isSimpleMode),
-    [benchmarkPulse, isSimpleMode]
+    () => pickWorkspaceIndices(enrichedBenchmarkPulse, isSimpleMode),
+    [enrichedBenchmarkPulse, isSimpleMode]
   )
   const hiddenTickerCount = isSimpleMode
-    ? Math.max(0, benchmarkPulse.length - tickerIndices.length)
+    ? Math.max(0, enrichedBenchmarkPulse.length - tickerIndices.length)
     : 0
   const visibleGroups =
     viewScope === 'investment' ? groups.filter((g) => g.scope === 'investment') : groups
@@ -182,14 +272,14 @@ export function WorkspaceContextHeader() {
       role="region"
       aria-label={t('v1:workspaceHeader.ariaLabel')}
       data-testid="workspace-context-header"
-      className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b px-4 py-2 lg:px-6"
+      className="flex w-full max-w-full shrink-0 flex-wrap items-center justify-between gap-2 overflow-x-clip border-b px-3 py-2 lg:px-6"
       style={{
         backgroundColor: 'var(--bg-surface)',
         borderColor: 'var(--border-hairline)'
       }}
     >
       {/* Left: Honest Storage Badge + Live Quote Sync Status + Major Indices Strip */}
-      <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
         <button
           type="button"
           data-testid="titlebar-sync-badge"
@@ -237,7 +327,10 @@ export function WorkspaceContextHeader() {
           <button
             type="button"
             data-testid="workspace-refresh-quotes-btn"
-            onClick={() => void refreshQuotesNow()}
+            onClick={() => {
+              void refreshQuotesNow()
+              void loadLiveIndexSnapshots()
+            }}
             disabled={refreshingQuotes}
             aria-label={t('v1:workspaceHeader.refreshQuotes')}
             title={t('v1:workspaceHeader.refreshQuotes')}
@@ -255,7 +348,7 @@ export function WorkspaceContextHeader() {
         {tickerIndices.length > 0 ? (
           <div
             aria-label={t('ticker.label', { defaultValue: 'Global Market Indices' })}
-            className="hidden min-w-0 items-center gap-1 overflow-hidden border-l pl-2.5 md:flex"
+            className="hidden min-w-0 items-center gap-1 overflow-hidden border-l pl-2.5 xl:flex"
             style={{ borderColor: 'var(--border-hairline)' }}
           >
             {tickerIndices.map((idx, position) => {
@@ -334,7 +427,7 @@ export function WorkspaceContextHeader() {
       </div>
 
       {/* Right: Scope + Group Filter + Display Currency (+ Local AI button in Pro Mode) */}
-      <div className="flex shrink-0 items-center gap-2">
+      <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1.5">
         <div
           className="flex h-8 items-center rounded-full border px-1.5"
           style={{

@@ -17,7 +17,6 @@ import {
   Globe,
   Grid2x2,
   ImageDown,
-  Landmark,
   LayoutDashboard,
   Lock,
   Moon,
@@ -157,15 +156,6 @@ export function CommandPaletteModal() {
         run: () => setActiveView('market')
       },
       {
-        id: 'nav-quota',
-        kind: 'command',
-        group: t('commands.navigation'),
-        label: t('v1:nav.quota'),
-        keywords: 'quota qdii edu jijin limit subscription',
-        icon: Landmark,
-        run: () => setActiveView('quota')
-      },
-      {
         id: 'nav-tools',
         kind: 'command',
         group: t('commands.navigation'),
@@ -179,9 +169,9 @@ export function CommandPaletteModal() {
         kind: 'command',
         group: t('commands.navigation'),
         label: t('v1:r5b23.moreTools.itemFindFund'),
-        keywords: 'find fund zhao jijin direction company search ocr',
+        keywords: 'find fund search stock etf add holding ocr',
         icon: Search,
-        run: () => openModal('find_fund', { initialTab: 'direction' })
+        run: () => openModal('find_fund', { initialTab: 'search' })
       },
       {
         id: 'nav-composition',

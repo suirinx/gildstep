@@ -19,7 +19,6 @@ import {
   Eye,
   EyeOff,
   ImageDown,
-  Landmark,
   Layers,
   PieChart,
   Plus,
@@ -1636,15 +1635,6 @@ export function OverviewView({
           </button>
           <button
             type="button"
-            data-testid="overview-quick-quota"
-            onClick={() => setActiveView('quota')}
-            className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
-          >
-            <Landmark size={12.5} style={{ color: 'var(--accent)' }} />
-            <span>{t('v1:r5b23.overviewR5.quickQuota')}</span>
-          </button>
-          <button
-            type="button"
             data-testid="overview-quick-returns"
             onClick={() => navigateToViewTab('returns', 'calendar')}
             className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
@@ -1655,7 +1645,7 @@ export function OverviewView({
           <button
             type="button"
             data-testid="overview-quick-find-fund"
-            onClick={() => openModal('find_fund', { initialTab: 'direction' })}
+            onClick={() => openModal('find_fund', { initialTab: 'search' })}
             className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
           >
             <Search size={12.5} />
@@ -1714,7 +1704,7 @@ export function OverviewView({
         <button
           type="button"
           data-testid="overview-quick-add-fund-btn"
-          onClick={() => openModal('find_fund', { initialTab: 'direction' })}
+          onClick={() => openModal('find_fund', { initialTab: 'search' })}
           className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
         >
           <Plus size={12.5} strokeWidth={2} />

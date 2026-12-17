@@ -59,11 +59,14 @@ import { ValuationHistoryRepository } from '../src/main/db/repositories/valuatio
 import type { RepositoryWriteGate } from '../src/main/db/repositories'
 import type { SecurityGuard } from '../src/main/security/guard'
 import type { IpcRegisterFn } from '../src/main/ipc/registerIpc'
-import { registerRound5IpcHandlers } from '../src/main/ipc/registerRound5Ipc'
+import {
+  registerRound5IpcHandlers,
+  validateSafePublicExternalUrl
+} from '../src/main/ipc/registerRound5Ipc'
 import { createGildstepRound5Api, type IpcRendererLike } from '../src/preload/index'
 import { DisclosureDirectoryService } from '../src/main/services/intel/disclosureDirectoryService'
 import { annotateCalendarPortfolioRelevance } from '../src/main/services/intel/realCalendarService'
-import { SocialSentimentService } from '../src/main/services/intel/socialSentimentService'
+import { isMarketIntelHostAllowed } from '../src/main/services/sync/NetworkPolicies'
 import {
   evaluateAndSettleRecurringSipPlans,
   resolveNextTradingDayIso
@@ -1051,19 +1054,15 @@ describe('Round 5 — 15 Cross-Platform Audit Golden Vectors', () => {
     expect(() => assertNotificationPrivacySafe(osNotif)).not.toThrow()
     expect(`${osNotif.title} ${osNotif.body}`).not.toContain(PRIVACY_CANARY)
 
-    // 4. Console error log sanitizer & Social secret error scrubber
+    // 4. Console error log sanitizer & Safe public URL / policy boundary check
     const safeCode = classifySafeConsoleErrorCode(`TypeError: failed parsing balance ¥${PRIVACY_CANARY_FORMATTED}`)
     expect(safeCode).toBe('TYPE_ERROR')
     expect(safeCode).not.toContain(PRIVACY_CANARY)
 
-    const socialSvc = new SocialSentimentService({
-      fetchFn: async () => {
-        throw new Error(`Auth failed for token canary-${PRIVACY_CANARY}`)
-      }
-    })
-    const socialRes = await socialSvc.fetchLeaderboard({ xBearerToken: `canary-${PRIVACY_CANARY}` })
-    const xChannel = socialRes.channels.find((c) => c.channel === 'x')!
-    expect(xChannel.reasonEn).not.toContain(PRIVACY_CANARY)
-    expect(xChannel.reasonZh).not.toContain(PRIVACY_CANARY)
+    expect(() =>
+      validateSafePublicExternalUrl(`https://user:canary-${PRIVACY_CANARY}@www.sec.gov/edgar`)
+    ).toThrow()
+    expect(isMarketIntelHostAllowed('apewisdom.io')).toBe(false)
+    expect(isMarketIntelHostAllowed('api.x.com')).toBe(false)
   })
 })

@@ -1,8 +1,14 @@
-// Read-Only Polymarket Prediction Market Service (Round 5 Batches 3-5 Foundation).
+// Read-Only Polymarket Prediction Market Service (Round 5/6).
 // Strictly routes all outbound requests through `MarketIntelPolicy` (`gamma-api.polymarket.com`
 // and `clob.polymarket.com`).
 // Strictly read-only: ZERO wallet connection, ZERO order signing, ZERO trade execution.
-// Degrades honestly to `dataQuality: 'UNAVAILABLE'` with retryable reason on network failure.
+//
+// Round 6 Hardening (R6-10, R6-11):
+// - Strictly filters `closed === true || active === false` on BOTH multi-outcome AND single-market events.
+// - Extracts exact `'Yes'` outcome index & matching `clobTokenIds` even when `['No', 'Yes']` is reversed.
+// - Filters non-finance sports/entertainment out of the Finance Hot tab.
+// - Provides deterministic offline Chinese title/outcome templates preserving exact English (`questionEn`, `questionZh`).
+// - Fetches bookmarked event IDs independently by ID so bookmarks falling off Hot still render cleanly.
 
 import {
   createCredibilityMetadata,
@@ -22,6 +28,7 @@ export type PredictionPriceHistoryRange = '1D' | '1W' | '1M' | 'ALL'
 export interface PredictionMarketOutcomeView {
   tokenId: string | null
   label: string
+  labelZh?: string
   /** Implied probability in basis points (0..10000; 6250 = 62.50%). */
   probabilityBps: number
   priceUsd: number
@@ -32,10 +39,13 @@ export interface PredictionMarketOutcomeView {
 export interface PredictionMarketEventView {
   id: string
   slug: string
+  /** Original English question (kept for backwards compatibility; equals `questionEn`). */
   question: string
+  questionEn: string
+  questionZh: string
   category: PredictionMarketCategory
   endDateIso: string | null
-  /** Deterministic UTC+8 Beijing deadline string (e.g. '2026-12-31 08:00 (北京时间)'). */
+  /** Deterministic UTC+8 Beijing deadline string (e.g. '2026-12-31 08:00 (CST/UTC+8)'). */
   deadlineBeijing: string | null
   outcomes: PredictionMarketOutcomeView[]
   volume24hUsd: number | null
@@ -93,10 +103,42 @@ const CATEGORY_TAG_SLUGS: Readonly<Record<PredictionMarketCategory, readonly str
 }
 
 const CATEGORY_KEYWORDS: Readonly<Record<Exclude<PredictionMarketCategory, 'hot'>, readonly string[]>> = {
-  us_economy: ['fed', 'fomc', 'cpi', 'inflation', 'recession', 'gdp', 'rate cut', 'payroll', 'treasury', 'tariff'],
-  stocks_companies: ['stock', 's&p', 'nasdaq', 'earnings', 'ipo', 'market cap', 'apple', 'nvidia', 'tesla', 'amazon', 'microsoft', 'meta', 'alphabet', 'berkshire'],
-  tech: ['ai', 'openai', 'anthropic', 'nvidia', 'chip', 'semiconductor', 'quantum', 'spacex', 'starship', 'robot', 'iphone', 'llm', 'gpu']
+  us_economy: ['fed', 'fomc', 'cpi', 'inflation', 'recession', 'gdp', 'rate cut', 'interest rate', 'payroll', 'treasury', 'tariff', 'federal reserve'],
+  stocks_companies: ['stock', 's&p', 'nasdaq', 'earnings', 'ipo', 'market cap', 'apple', 'nvidia', 'tesla', 'amazon', 'microsoft', 'meta', 'alphabet', 'berkshire', 'largest company'],
+  tech: ['ai', 'openai', 'anthropic', 'nvidia', 'chip', 'semiconductor', 'quantum', 'spacex', 'starship', 'robot', 'iphone', 'llm', 'gpu', 'deepseek', 'gemini']
 }
+
+const SPORTS_OR_ENTERTAINMENT_TAG_SLUGS: ReadonlySet<string> = new Set([
+  'sports',
+  'nba',
+  'nfl',
+  'mlb',
+  'nhl',
+  'soccer',
+  'football',
+  'basketball',
+  'tennis',
+  'golf',
+  'ufc',
+  'mma',
+  'boxing',
+  'f1',
+  'formula-1',
+  'cricket',
+  'esports',
+  'pop-culture',
+  'entertainment',
+  'music',
+  'movies',
+  'awards',
+  'oscars',
+  'grammys',
+  'celebrities',
+  'tv'
+])
+
+const SPORTS_OR_ENTERTAINMENT_REGEX =
+  /\b(nba|nfl|mlb|nhl|ncaa|ufc|mma|fifa|uefa|premier league|champions league|la liga|serie a|bundesliga|world cup|super bowl|stanley cup|world series|wimbledon|us open tennis|grand slam|playoffs|mvp|finals|oscar|oscars|grammy|grammys|emmy|box office|album|taylor swift|eurovision|bachelor|survivor)\b|\bvs\.?\b/i
 
 const RANGE_TO_CLOB_INTERVAL: Readonly<Record<PredictionPriceHistoryRange, { interval: string; fidelity: number }>> = {
   '1D': { interval: '1d', fidelity: 15 },
@@ -120,6 +162,86 @@ export function formatUtcIsoToBeijingDeadline(isoTimestamp: string | null | unde
   const hh = String(shifted.getUTCHours()).padStart(2, '0')
   const min = String(shifted.getUTCMinutes()).padStart(2, '0')
   return `${yyyy}-${mm}-${dd} ${hh}:${min} (CST/UTC+8)`
+}
+
+/**
+ * Deterministic offline Chinese translator for common Fed/macro/US-equity/tech Polymarket questions,
+ * always preserving the authentic English title alongside it in `questionEn`.
+ */
+export function translatePolymarketQuestionToZh(questionEn: string): string {
+  const q = questionEn.trim()
+  if (!q) return ''
+  const lower = q.toLowerCase()
+
+  const fedMeetingMatch = q.match(/fed\s+decision\s+in\s+([A-Za-z]+)(?:\s+(20\d{2}))?/i)
+  if (fedMeetingMatch) {
+    return `美联储 ${fedMeetingMatch[2] ? `${fedMeetingMatch[2]}年` : ''}${fedMeetingMatch[1]} 议息会议利率决议`
+  }
+  const rateCutsYear = q.match(/how many fed rate cuts in (20\d{2})/i)
+  if (rateCutsYear) {
+    return `美联储 ${rateCutsYear[1]} 年全年降息次数预测`
+  }
+  if (/fed.*(rate cut|cut interest rates|cut rates)/i.test(q)) {
+    return `美联储降息预期：${q}`
+  }
+  if (/us recession|recession in (20\d{2})/i.test(lower)) {
+    const yr = q.match(/(20\d{2})/)?.[1]
+    return yr ? `美国 ${yr} 年是否陷入经济衰退` : `美国经济衰退概率预测`
+  }
+  if (/cpi|inflation/i.test(lower)) {
+    return `美国 CPI / 通胀数据预测：${q}`
+  }
+  if (/tariff/i.test(lower)) {
+    return `关税与贸易政策预测：${q}`
+  }
+  if (/largest company.*market cap/i.test(lower)) {
+    return `全球最高市值公司预测：${q}`
+  }
+  if (/s&p 500|spx/i.test(lower)) {
+    return `标普500指数走势预测：${q}`
+  }
+  if (/nasdaq|ndx/i.test(lower)) {
+    return `纳斯达克指数走势预测：${q}`
+  }
+  if (/nvidia|nvda/i.test(lower)) {
+    return `英伟达 (NVDA) 市场预期：${q}`
+  }
+  if (/apple|aapl/i.test(lower)) {
+    return `苹果 (AAPL) 市场预期：${q}`
+  }
+  if (/tesla|tsla/i.test(lower)) {
+    return `特斯拉 (TSLA) 市场预期：${q}`
+  }
+  if (/bitcoin|btc/i.test(lower)) {
+    return `比特币 (BTC) 价格预测：${q}`
+  }
+  if (/gold/i.test(lower)) {
+    return `黄金价格走势预测：${q}`
+  }
+  if (/artificial intelligence|\bai\b|llm|ai model|semiconductor|gpu/i.test(lower)) {
+    return `AI 行业前沿预测：${q}`
+  }
+  return q
+}
+
+export function translatePolymarketOutcomeToZh(label: string): string {
+  const clean = label.trim()
+  const lower = clean.toLowerCase()
+  if (lower === 'yes') return '是 (Yes)'
+  if (lower === 'no') return '否 (No)'
+  if (/no change|unchanged|hold/i.test(lower)) return '维持利率不变'
+  const bpsCut = clean.match(/(\d+)\s*\+?\s*bps?\s*(cut|decrease)/i)
+  if (bpsCut) return `降息 ${bpsCut[1]} 基点`
+  const bpsHike = clean.match(/(\d+)\s*\+?\s*bps?\s*(hike|increase)/i)
+  if (bpsHike) return `加息 ${bpsHike[1]} 基点`
+  return clean
+}
+
+function isSportsOrEntertainmentEvent(title: string, tagSlugs: readonly string[]): boolean {
+  if (tagSlugs.some((slug) => SPORTS_OR_ENTERTAINMENT_TAG_SLUGS.has(slug))) {
+    return true
+  }
+  return SPORTS_OR_ENTERTAINMENT_REGEX.test(title)
 }
 
 function parseJsonStringArray(raw: unknown): string[] {
@@ -193,6 +315,8 @@ interface RawGammaEvent {
   slug?: string
   title?: string
   endDate?: string
+  active?: boolean
+  closed?: boolean
   volume24hr?: unknown
   volume?: unknown
   liquidity?: unknown
@@ -204,46 +328,70 @@ interface RawGammaEvent {
   oneDayPriceChange?: unknown
 }
 
-function extractOutcomesFromEvent(raw: RawGammaEvent): PredictionMarketOutcomeView[] {
+/**
+ * Pure extractor for Polymarket outcomes (R6-10, R6-11):
+ * - Filters `closed === true || active === false` on BOTH multi-outcome AND single-market events.
+ * - Matches the exact `'Yes'` index (even when outcomes are reversed `['No', 'Yes']`) for both price AND `clobTokenIds`!
+ */
+export function extractOutcomesFromEvent(raw: RawGammaEvent): PredictionMarketOutcomeView[] {
+  if (raw.closed === true || raw.active === false) {
+    return []
+  }
+
   const outcomes: PredictionMarketOutcomeView[] = []
 
   if (Array.isArray(raw.markets) && raw.markets.length > 1) {
-    // Multi-outcome event (each sub-market represents a candidate outcome, Yes price = implied prob)
+    // Multi-outcome event: skip any closed or inactive sub-market (R6-10)
     for (const m of raw.markets) {
-      if (m.closed === true) continue
+      if (m.closed === true || m.active === false) continue
       const names = parseJsonStringArray(m.outcomes)
       const prices = parseJsonStringArray(m.outcomePrices)
       const tokenIds = parseJsonStringArray(m.clobTokenIds)
-      const yesIdx = Math.max(0, names.findIndex((n) => n.toLowerCase() === 'yes'))
+      const exactYesIdx = names.findIndex((n) => n.trim().toLowerCase() === 'yes')
+      const yesIdx = exactYesIdx >= 0 ? exactYesIdx : 0
       const priceUsd = toFiniteNumber(prices[yesIdx])
       if (priceUsd === null || priceUsd < 0 || priceUsd > 1.0001) continue
       const clampedPrice = Math.max(0, Math.min(1, priceUsd))
       const deltaRaw = toFiniteNumber(m.oneDayPriceChange)
+      const label = (m.groupItemTitle || m.question || names[yesIdx] || 'Outcome').trim()
       outcomes.push({
         tokenId: tokenIds[yesIdx] ?? null,
-        label: (m.groupItemTitle || m.question || names[yesIdx] || 'Outcome').trim(),
+        label,
+        labelZh: translatePolymarketOutcomeToZh(label),
         probabilityBps: Math.round(clampedPrice * 10_000),
         priceUsd: Math.round(clampedPrice * 10_000) / 10_000,
         change24hBps: deltaRaw !== null ? Math.round(deltaRaw * 10_000) : null
       })
     }
   } else {
-    // Binary or single-market event
-    const source = Array.isArray(raw.markets) && raw.markets.length === 1 ? raw.markets[0] : raw
+    // Binary or single-market event: strictly honor closed/active flags on the single market too (R6-10)!
+    const singleMarket = Array.isArray(raw.markets) && raw.markets.length === 1 ? raw.markets[0] : null
+    if (singleMarket && (singleMarket.closed === true || singleMarket.active === false)) {
+      return []
+    }
+    const source = singleMarket ?? raw
     const names = parseJsonStringArray(source.outcomes)
     const prices = parseJsonStringArray(source.outcomePrices)
     const tokenIds = parseJsonStringArray(source.clobTokenIds)
     const deltaRaw = toFiniteNumber(source.oneDayPriceChange)
+    const exactYesIdx = names.findIndex((n) => n.trim().toLowerCase() === 'yes')
+    const anchorIdx = exactYesIdx >= 0 ? exactYesIdx : 0
 
     for (let i = 0; i < names.length && i < prices.length; i += 1) {
       const priceUsd = toFiniteNumber(prices[i])
       if (priceUsd === null || priceUsd < 0 || priceUsd > 1.0001) continue
       const clampedPrice = Math.max(0, Math.min(1, priceUsd))
       const signedDelta =
-        deltaRaw !== null ? (i === 0 ? Math.round(deltaRaw * 10_000) : Math.round(-deltaRaw * 10_000)) : null
+        deltaRaw !== null
+          ? i === anchorIdx
+            ? Math.round(deltaRaw * 10_000)
+            : Math.round(-deltaRaw * 10_000)
+          : null
+      const label = names[i].trim()
       outcomes.push({
         tokenId: tokenIds[i] ?? null,
-        label: names[i].trim(),
+        label,
+        labelZh: translatePolymarketOutcomeToZh(label),
         probabilityBps: Math.round(clampedPrice * 10_000),
         priceUsd: Math.round(clampedPrice * 10_000) / 10_000,
         change24hBps: signedDelta
@@ -312,6 +460,109 @@ export class PredictionMarketService {
     }
   }
 
+  private mapRawEvent(
+    raw: RawGammaEvent,
+    requestedCategory: PredictionMarketCategory,
+    fetchedAt: string,
+    options?: { skipCategoryFilter?: boolean }
+  ): PredictionMarketEventView | null {
+    if (raw.closed === true || raw.active === false) return null
+    const id = String(raw.id ?? raw.slug ?? '').trim()
+    const slug = String(raw.slug ?? id).trim()
+    const questionEn = String(raw.title ?? raw.markets?.[0]?.question ?? '').trim()
+    if (!id || !slug || !questionEn) return null
+
+    const outcomes = extractOutcomesFromEvent(raw)
+    if (outcomes.length === 0) return null
+
+    const tagSlugs = (raw.tags ?? []).map((t) => (t.slug || t.label || '').toLowerCase()).filter(Boolean)
+
+    if (!options?.skipCategoryFilter) {
+      // Filter sports & entertainment out of Finance Hot tab
+      if (requestedCategory === 'hot' && isSportsOrEntertainmentEvent(questionEn, tagSlugs)) {
+        return null
+      }
+      if (requestedCategory !== 'hot') {
+        const lowerQ = questionEn.toLowerCase()
+        const matchesTag = CATEGORY_TAG_SLUGS[requestedCategory].some((s) => tagSlugs.includes(s))
+        const matchesKw = CATEGORY_KEYWORDS[requestedCategory].some((kw) => lowerQ.includes(kw))
+        if (tagSlugs.length > 0 && !matchesTag && !matchesKw) return null
+      }
+    }
+
+    const resolvedCat = classifyPolymarketCategory(questionEn, tagSlugs, requestedCategory)
+    const endDateIso = raw.endDate ?? raw.markets?.[0]?.endDate ?? raw.markets?.[0]?.endDateIso ?? null
+    const marketUrl = `https://polymarket.com/event/${encodeURIComponent(slug)}`
+    const isBookmarked = this.bookmarks.has(id) || this.bookmarks.has(slug)
+
+    return {
+      id,
+      slug,
+      question: questionEn,
+      questionEn,
+      questionZh: translatePolymarketQuestionToZh(questionEn),
+      category: resolvedCat,
+      endDateIso,
+      deadlineBeijing: formatUtcIsoToBeijingDeadline(endDateIso),
+      outcomes,
+      volume24hUsd: toFiniteNumber(raw.volume24hr ?? raw.markets?.[0]?.volume24hr),
+      totalVolumeUsd: toFiniteNumber(raw.volume ?? raw.markets?.[0]?.volumeNum ?? raw.markets?.[0]?.volume),
+      liquidityUsd: toFiniteNumber(raw.liquidity ?? raw.markets?.[0]?.liquidityNum ?? raw.markets?.[0]?.liquidity),
+      marketUrl,
+      isBookmarked,
+      credibility: createCredibilityMetadata({
+        source: 'polymarket_gamma_public',
+        sourceUrl: marketUrl,
+        fetchedAt,
+        observedAt: fetchedAt,
+        dataQuality: 'REALTIME_ESTIMATE',
+        currency: 'USD',
+        methodology: 'polymarket-read-only-orderbook-mid'
+      })
+    }
+  }
+
+  /**
+   * Fetches individual bookmarked events independently by event ID so bookmarked markets
+   * that fall out of the top Hot list remain accessible!
+   */
+  public async fetchBookmarkedEventsByIds(
+    eventIds: readonly string[],
+    options?: { signal?: AbortSignal }
+  ): Promise<PredictionMarketEventView[]> {
+    const fetchedAt = this.nowProvider().toISOString()
+    const cleanIds = Array.from(new Set(eventIds.map((id) => id.trim()).filter(Boolean))).slice(0, 25)
+    if (cleanIds.length === 0) return []
+
+    const resolved: PredictionMarketEventView[] = []
+    await Promise.all(
+      cleanIds.map(async (id) => {
+        try {
+          const url = `${POLYMARKET_GAMMA_BASE}/events?id=${encodeURIComponent(id)}`
+          const payload = await this.fetchJson<unknown>(url, options?.signal)
+          const rows: RawGammaEvent[] = Array.isArray(payload)
+            ? (payload as RawGammaEvent[])
+            : payload && typeof payload === 'object'
+              ? [payload as RawGammaEvent]
+              : []
+          for (const raw of rows) {
+            const rawId = String(raw.id ?? '').trim()
+            const rawSlug = String(raw.slug ?? '').trim()
+            if (rawId !== id && rawSlug !== id) continue
+            const mapped = this.mapRawEvent(raw, 'hot', fetchedAt, { skipCategoryFilter: true })
+            if (mapped) {
+              resolved.push({ ...mapped, isBookmarked: true })
+              break
+            }
+          }
+        } catch {
+          // Non-fatal for individual stale/deleted bookmark IDs
+        }
+      })
+    )
+    return resolved
+  }
+
   /**
    * Fetches read-only Polymarket events for one of the 4 categories (`hot`, `us_economy`,
    * `stocks_companies`, `tech`). Returns honest `UNAVAILABLE` on upstream/network failure.
@@ -328,7 +579,7 @@ export class PredictionMarketService {
       closed: 'false',
       order: 'volume24hr',
       ascending: 'false',
-      limit: String(category === 'hot' ? limit : Math.min(60, limit * 3))
+      limit: String(category === 'hot' ? Math.min(60, limit * 2) : Math.min(60, limit * 3))
     })
     const primaryTag = CATEGORY_TAG_SLUGS[category][0]
     if (primaryTag) {
@@ -346,56 +597,31 @@ export class PredictionMarketService {
           : []
 
       const events: PredictionMarketEventView[] = []
+      const seenIds = new Set<string>()
       for (const raw of rawList) {
-        const id = String(raw.id ?? raw.slug ?? '').trim()
-        const slug = String(raw.slug ?? id).trim()
-        const question = String(raw.title ?? raw.markets?.[0]?.question ?? '').trim()
-        if (!id || !slug || !question) continue
-
-        const outcomes = extractOutcomesFromEvent(raw)
-        if (outcomes.length === 0) continue
-
-        const tagSlugs = (raw.tags ?? []).map((t) => (t.slug || t.label || '').toLowerCase()).filter(Boolean)
-        const resolvedCat = classifyPolymarketCategory(question, tagSlugs, category)
-
-        // When filtering a focused category, keep events matching tag or keyword
-        if (category !== 'hot') {
-          const lowerQ = question.toLowerCase()
-          const matchesTag = CATEGORY_TAG_SLUGS[category].some((s) => tagSlugs.includes(s))
-          const matchesKw = CATEGORY_KEYWORDS[category].some((kw) => lowerQ.includes(kw))
-          if (tagSlugs.length > 0 && !matchesTag && !matchesKw) continue
-        }
-
-        const endDateIso = raw.endDate ?? raw.markets?.[0]?.endDate ?? raw.markets?.[0]?.endDateIso ?? null
-        const marketUrl = `https://polymarket.com/event/${encodeURIComponent(slug)}`
-        const isBookmarked = this.bookmarks.has(id) || this.bookmarks.has(slug)
-        if (options?.bookmarkedOnly && !isBookmarked) continue
-
-        events.push({
-          id,
-          slug,
-          question,
-          category: resolvedCat,
-          endDateIso,
-          deadlineBeijing: formatUtcIsoToBeijingDeadline(endDateIso),
-          outcomes,
-          volume24hUsd: toFiniteNumber(raw.volume24hr ?? raw.markets?.[0]?.volume24hr),
-          totalVolumeUsd: toFiniteNumber(raw.volume ?? raw.markets?.[0]?.volumeNum ?? raw.markets?.[0]?.volume),
-          liquidityUsd: toFiniteNumber(raw.liquidity ?? raw.markets?.[0]?.liquidityNum ?? raw.markets?.[0]?.liquidity),
-          marketUrl,
-          isBookmarked,
-          credibility: createCredibilityMetadata({
-            source: 'polymarket_gamma_public',
-            sourceUrl: marketUrl,
-            fetchedAt,
-            observedAt: fetchedAt,
-            dataQuality: 'REALTIME_ESTIMATE',
-            currency: 'USD',
-            methodology: 'polymarket-read-only-orderbook-mid'
-          })
-        })
-
+        const mapped = this.mapRawEvent(raw, category, fetchedAt)
+        if (!mapped) continue
+        if (options?.bookmarkedOnly && !mapped.isBookmarked) continue
+        if (seenIds.has(mapped.id)) continue
+        seenIds.add(mapped.id)
+        events.push(mapped)
         if (events.length >= limit) break
+      }
+
+      // If `bookmarkedOnly` requested, independently fetch any bookmarked IDs missing from the Hot feed!
+      if (options?.bookmarkedOnly && this.bookmarks.size > 0) {
+        const missingBookmarkIds = Array.from(this.bookmarks).filter((bid) => !seenIds.has(bid))
+        if (missingBookmarkIds.length > 0) {
+          const extraBookmarks = await this.fetchBookmarkedEventsByIds(missingBookmarkIds, {
+            signal: options?.signal
+          })
+          for (const ev of extraBookmarks) {
+            if (!seenIds.has(ev.id) && events.length < limit) {
+              seenIds.add(ev.id)
+              events.push(ev)
+            }
+          }
+        }
       }
 
       const bookmarkedCount = events.filter((e) => e.isBookmarked).length
@@ -405,7 +631,7 @@ export class PredictionMarketService {
           category,
           events: [],
           bookmarkedCount: 0,
-          retryable: true,
+          retryable: !options?.bookmarkedOnly,
           credibility: createUnavailableCredibility({
             source: 'polymarket_gamma_public',
             sourceUrl: requestUrl,

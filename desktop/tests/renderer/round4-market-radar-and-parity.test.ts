@@ -287,7 +287,7 @@ describe('Round 4 — MarketRadarPanel, G1–G9 Wave C Parity & Dual-Locale Hygi
   })
 
   it('3. renders QdiiQuotaBoardPanel G7 52-fund badge + recent quota alerts with 0 Han in en', () => {
-    const items: QdiiQuotaItem[] = EXPANDED_QDII_FUND_CATALOG.map((spec) => ({
+    const items: QdiiQuotaItem[] = EXPANDED_QDII_FUND_CATALOG.map((spec, idx) => ({
       fundCode: spec.fundCode,
       fundName: spec.fundNameZh,
       fundNameZh: spec.fundNameZh,
@@ -295,16 +295,16 @@ describe('Round 4 — MarketRadarPanel, G1–G9 Wave C Parity & Dual-Locale Hygi
       fundCompanyZh: spec.fundCompanyZh,
       fundCompanyEn: spec.fundCompanyEn,
       category: spec.category,
-      status: spec.defaultStatus,
-      dailyLimitMinor: spec.defaultDailyLimitMinor,
+      status: idx === 0 ? 'limited' : spec.defaultStatus,
+      dailyLimitMinor: idx === 0 ? 100_00 : spec.defaultDailyLimitMinor,
       currency: spec.currency,
       ytdReturnBps: spec.defaultYtdReturnBps,
       oneYearReturnBps: spec.defaultOneYearReturnBps,
-      limitChangedNoticeKey: spec.limitChangedNoticeKey,
+      limitChangedNoticeKey: idx === 0 ? 'quotaTightened' : spec.limitChangedNoticeKey,
       limitChangeNoticeZh: spec.limitChangeNoticeZh ?? null,
       limitChangeNoticeEn: spec.limitChangeNoticeEn ?? null,
       updatedDate: '2026-12-16',
-      isLive: false
+      isLive: idx === 0
     }))
 
     setRendererLocale('zh-CN')

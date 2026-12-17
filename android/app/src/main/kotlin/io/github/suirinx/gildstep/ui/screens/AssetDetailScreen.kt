@@ -419,6 +419,7 @@ fun AssetDetailScreen(
                         errorMessage = detail.chartError,
                         onSelectInterval = onSelectChartInterval,
                         onRefresh = onRefreshChart,
+                        privacyMasked = privacyMasked,
                     )
                 }
             }

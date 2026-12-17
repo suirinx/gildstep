@@ -58,6 +58,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -129,6 +131,7 @@ fun MarketHomeScreen(
     onOpenPredictions: () -> Unit,
     onOpenFindFund: () -> Unit,
     onOpenKline: (symbol: String, name: String, market: String, currency: String) -> Unit,
+    privacyMasked: Boolean = false,
 ) {
     val hubState by marketHubVm.uiState.collectAsStateWithLifecycle()
     val proState by proVm.uiState.collectAsStateWithLifecycle()
@@ -781,6 +784,7 @@ fun MarketHomeScreen(
                                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
                             }
                         },
+                        visualTransformation = if (privacyMasked) PasswordVisualTransformation() else VisualTransformation.None,
                         singleLine = true,
                         colors = gildstepFieldColors(),
                         modifier = Modifier
@@ -814,16 +818,24 @@ fun MarketHomeScreen(
                                 .heightIn(max = 260.dp),
                         ) {
                             LazyColumn {
-                                val dedupedWatchResults = proState.watchlistSearchResults
-                                    .distinctBy { "${it.market.trim().uppercase()}_${it.symbol.trim().uppercase()}" }
-                                    .take(10)
-                                itemsIndexed(dedupedWatchResults, key = { idx, res -> "${res.market}_${res.symbol}_$idx" }) { _, res ->
+                                val resultsVersion = proState.watchlistSearchResultsVersion
+                                val isResultsFresh = resultsVersion == proState.watchlistSearchQueryVersion
+                                val dedupedWatchResults = if (isResultsFresh) {
+                                    proState.watchlistSearchResults
+                                        .distinctBy { "${it.market.trim().uppercase()}_${it.symbol.trim().uppercase()}" }
+                                        .take(10)
+                                } else {
+                                    emptyList()
+                                }
+                                itemsIndexed(dedupedWatchResults, key = { idx, res -> "${res.market}_${res.symbol}_${resultsVersion}_$idx" }) { _, res ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clickable {
-                                                proVm.addWatchlistItem(res)
-                                                showAddWatchDialog = false
+                                            .clickable(enabled = isResultsFresh) {
+                                                if (proVm.uiState.value.watchlistSearchQueryVersion == resultsVersion) {
+                                                    proVm.addWatchlistItem(res)
+                                                    showAddWatchDialog = false
+                                                }
                                             }
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -831,14 +843,18 @@ fun MarketHomeScreen(
                                     ) {
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = res.displayName(isZh),
+                                                text = if (privacyMasked && res.isLocalHolding) "****" else res.displayName(isZh),
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                                 color = colors.inkPrimary,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                             Text(
-                                                text = "${res.symbol} · ${localizedMarketLabel(res.market, isZh)} · ${res.currency}",
+                                                text = if (privacyMasked && res.isLocalHolding) {
+                                                    "**** · ${localizedMarketLabel(res.market, isZh)} · ${res.currency}"
+                                                } else {
+                                                    "${res.symbol} · ${localizedMarketLabel(res.market, isZh)} · ${res.currency}"
+                                                },
                                                 style = GildstepType.tabularLabel,
                                                 color = colors.inkMuted,
                                             )

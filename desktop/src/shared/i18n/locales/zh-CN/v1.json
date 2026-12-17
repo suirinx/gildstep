@@ -2150,7 +2150,9 @@
     "calendar": {
       "empty7dTitle": "未来 7 天内暂无美股 Top 50 公司发布财报",
       "empty7dNextHint": "下一场最近财报：{{symbol}}（{{name}}）· {{date}}",
-      "windowBadge": "窗口 {{start}} ~ {{end}}"
+      "windowBadge": "窗口 {{start}} ~ {{end}}",
+      "partialCoverageTitle": "美股 Top 50 财报数据部分拉取成功（{{covered}}/{{total}}）",
+      "partialCoverageDesc": "存在 {{failed}} 个失败、{{timedOut}} 个超时数据源，暂无法断言未来 7 天无财报，请点击重试补齐。"
     },
     "kline": {
       "indKdj": "KDJ (9,3,3)",
@@ -2175,7 +2177,27 @@
       "approvalStopLabel": "止损触发价",
       "privacyBlockApprove": "隐私遮罩已开启：请先关闭顶部隐私模式，核实真实委托数量与价格后再执行实盘确认。",
       "ibkrConfirmRequiredTitle": "券商风控提示需再次确认",
-      "ibkrConfirmRequiredDesc": "回复编号 {{replyId}}：{{message}}"
+      "ibkrConfirmRequiredDesc": "回复编号 {{replyId}}：{{message}}",
+      "contractIdentityLabel": "合约身份",
+      "replaceDiffHeading": "改单前后对比（原委托 → 新委托）",
+      "replaceDiffOrig": "原委托",
+      "replaceDiffNew": "新委托",
+      "weightUnassessedBadge": "仓位影响未评估",
+      "weightReasonMissingFx": "缺少汇率，未估算仓位占比",
+      "weightReasonMissingVal": "缺少组合净值，未估算仓位占比",
+      "nonTradableAccountNotice": "{{count}} 个账户缺少券商交易哈希映射（不可下单），请重新授权或刷新券商连接。",
+      "nonTradableBadge": "不可下单 · 缺少哈希映射",
+      "cancelRequestedToast": "已向券商提交 {{symbol}} 撤单请求，等待回报确认",
+      "reconcileRequiredToast": "{{symbol}} 委托回报未完整确认，请先刷新工作委托核对",
+      "declinedToast": "已拒绝 {{symbol}} 券商风控二次确认，委托已中止",
+      "ibkrReplyModalTitle": "盈透证券 (IBKR) 风控二次确认",
+      "ibkrReplyModalDesc": "券商针对下方冻结委托返回了风控提示，请逐条审阅后再决定是否确认继续提交。",
+      "ibkrReplyStepBadge": "第 {{step}} 步确认",
+      "ibkrReplyMessagesHeading": "券商返回的风控提示",
+      "ibkrReplyCheckboxLabel": "我已完整阅读上述券商风控提示并核对冻结委托参数，确认继续向实盘提交。",
+      "ibkrReplyConfirmBtn": "确认并继续提交",
+      "ibkrReplyDeclineBtn": "拒绝并中止委托",
+      "ibkrReplyPrivacyBlock": "隐私遮罩已开启：风控提示与账户信息已隐藏，请先关闭隐私遮罩核实后再确认提交。"
     }
   }
 }

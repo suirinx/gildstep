@@ -1260,7 +1260,11 @@ export class Round5MarketFeedService {
               })
             } else {
               const existing = dailyQuoteMap.get(sym)!
-              if (existing.marketCapUsd === null && q.marketCapUsd !== null) {
+              if (
+                (existing.marketCapUsd === null || existing.marketCapUsd <= 0) &&
+                q.marketCapUsd !== null &&
+                q.marketCapUsd > 0
+              ) {
                 existing.marketCapUsd = q.marketCapUsd
               }
             }
@@ -1303,7 +1307,12 @@ export class Round5MarketFeedService {
           })
         }
       }
-      const missingForTencent = cleanSymbols.filter((s) => !dailyQuoteMap.has(s))
+      // Independently backfill missing/invalid marketCapUsd from Tencent even when Yahoo returned % change,
+      // while preserving Yahoo's original price, changeBps, and `yahoo_v7_quote` source attribution!
+      const missingForTencent = cleanSymbols.filter((s) => {
+        const existing = dailyQuoteMap.get(s)
+        return !existing || existing.marketCapUsd === null || existing.marketCapUsd <= 0
+      })
       if (missingForTencent.length > 0) {
         await fetchTencentBatch(missingForTencent)
       }

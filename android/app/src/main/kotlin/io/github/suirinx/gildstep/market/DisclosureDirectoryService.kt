@@ -161,7 +161,15 @@ data class PtrPdfParseResult(
     val ocrEngineUsed: Boolean = false,
     val ocrErrorDetail: String? = null,
     val pagesScanned: Int = 0,
-)
+    val totalPages: Int = 0,
+    val succeededPages: Int = 0,
+    val failedPages: Int = 0,
+    val truncated: Boolean = false,
+    val ocrStatus: String = "", // "" | "SUCCESS" | "PARTIAL_SUCCESS" | "FAILED" | "EMPTY"
+) {
+    val isPartialOcr: Boolean
+        get() = ocrStatus == "PARTIAL_SUCCESS" || truncated || (failedPages > 0 && succeededPages > 0)
+}
 
 @Serializable
 data class PtrPoliticianTrade(
@@ -175,6 +183,7 @@ data class PtrPoliticianTrade(
     val amountRangeRaw: String, // Raw disclosed band e.g. "$15,001 - $50,000"
     val txDateIso: String,
     val officialUrl: String,
+    val needsManualReview: Boolean = false,
 )
 
 data class PtrImportResult(
@@ -896,7 +905,7 @@ class DisclosureDirectoryService(
 
         val normalized = cleaned.replace("\r\n", "\n")
 
-        fun recordTrade(tickerRaw: String, amount: String, txType: String, txDateIso: String) {
+        fun recordTrade(tickerRaw: String, amount: String, txType: String, txDateIso: String, needsReview: Boolean) {
             val ticker = tickerRaw.uppercase(Locale.US).replace('-', '.')
             val dedupeKey = "$ticker|$txType|$txDateIso|$amount"
             if (!seenTradeKeys.add(dedupeKey)) return
@@ -912,81 +921,105 @@ class DisclosureDirectoryService(
                 amountRangeRaw = amount,
                 txDateIso = txDateIso,
                 officialUrl = pdfUrl,
+                needsManualReview = needsReview,
             )
         }
 
-        // Pass 1: Parenthesized / bracketed tickers `(NVDA)` / `[NVDA]` / `( NVDA )`
-        // Pre-filter non-ticker markers like `[ST]`, `[OP]`, `[GS]`, `(full)` BEFORE slicing windows so
-        // real PTR lines like `Goldman Sachs Group (GS) [ST] Purchase $100,001 - $250,000` keep `(GS)` as a real ticker
-        // while filtering the House PTR `[GS]` asset-type marker!
-        val matches = tickerRegex.findAll(normalized)
-            .filter { m ->
+        // P1 #23: Bind ticker, side, amount, and tradeDate strictly within logical row segments —
+        // NEVER borrow side/date across rows from another ticker, and NEVER fabricate tradeDate from filingDate!
+        val rawLines = normalized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
+        val rowSegments = mutableListOf<String>()
+        var li = 0
+        while (li < rawLines.size) {
+            val curLine = rawLines[li]
+            val curHasAmount = amountRegex.containsMatchIn(curLine)
+            val nextLine = rawLines.getOrNull(li + 1)
+            val nextStartsNewTicker = nextLine != null && tickerRegex.findAll(nextLine).any { m ->
                 val tok = m.groupValues[1].uppercase(Locale.US).replace('-', '.')
                 val isBracketed = m.value.trimStart().startsWith("[")
-                if (isBracketed && tok in NON_TICKER_BRACKET_ONLY_TOKENS) {
-                    false
-                } else {
-                    tok !in NON_TICKER_PAREN_TOKENS
-                }
+                !(isBracketed && tok in NON_TICKER_BRACKET_ONLY_TOKENS) && tok !in NON_TICKER_PAREN_TOKENS
             }
-            .toList()
-        matches.forEachIndexed { idx, match ->
-            val ticker = match.groupValues[1].uppercase(Locale.US).replace('-', '.')
-            val windowEnd = matches.getOrNull(idx + 1)?.range?.first ?: minOf(normalized.length, match.range.last + 260)
-            val afterStart = (match.range.last + 1).coerceAtMost(windowEnd)
-            val afterChunk = normalized.substring(afterStart, windowEnd)
-
-            val amountMatch = amountRegex.find(afterChunk) ?: return@forEachIndexed
-            // Require an explicit Purchase / Sale / Exchange / P / S token (never silently default unknown rows to Purchase!)
-            val rawTx = txRegex.find(afterChunk)?.groupValues?.getOrNull(1) ?: return@forEachIndexed
-            capturedAmountOffsets += (afterStart + amountMatch.range.first)
-            capturedAmountEnds += (afterStart + amountMatch.range.last + 1)
-            val amount = amountMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
-            val txType = when {
-                rawTx.startsWith("S", ignoreCase = true) -> "Sale"
-                rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
-                else -> "Purchase"
+            if (!curHasAmount && nextLine != null && !nextStartsNewTicker && amountRegex.containsMatchIn(nextLine)) {
+                rowSegments += "$curLine $nextLine"
+                li += 2
+            } else {
+                rowSegments += curLine
+                li += 1
             }
-            val dateRaw = dateRegex.find(afterChunk)?.groupValues?.getOrNull(1).orEmpty()
-            val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else fallbackDateIso
-
-            recordTrade(ticker, amount, txType, txDateIso)
         }
 
-        // Pass 2: OCR fallback for bare uppercase tickers adjacent to dollar bands & Purchase/Sale
-        // (e.g. scanned table rows where OCR dropped parentheses around `NVDA` or `AAPL`)
-        var prevAnyAmountEnd = 0
-        for (amtMatch in amountRegex.findAll(normalized)) {
-            val prevBound = maxOf(
-                prevAnyAmountEnd,
-                capturedAmountEnds.filter { it <= amtMatch.range.first }.maxOrNull() ?: 0,
-            )
-            prevAnyAmountEnd = amtMatch.range.last + 1
-            if (amtMatch.range.first in capturedAmountOffsets) continue
-            val winStart = maxOf(prevBound, amtMatch.range.first - 160)
-            val winEnd = minOf(normalized.length, amtMatch.range.last + 48)
-            val chunk = normalized.substring(winStart, winEnd)
-            val rawTx = txRegex.find(chunk)?.groupValues?.getOrNull(1) ?: continue
-            val txType = when {
-                rawTx.startsWith("S", ignoreCase = true) -> "Sale"
-                rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
-                else -> "Purchase"
-            }
-            val beforeAmount = normalized.substring(winStart, amtMatch.range.first)
-                .replace(Regex("\\[\\s*(?:ST|OP|OT|GS|JT|SP|DC)\\s*\\]", RegexOption.IGNORE_CASE), " ")
-            val candidateTicker = bareTickerRegex.findAll(beforeAmount)
-                .map { it.groupValues[1].uppercase(Locale.US) }
-                .filter { tok ->
-                    tok !in NON_TICKER_PAREN_TOKENS &&
-                        tok !in NON_TICKER_BRACKET_ONLY_TOKENS &&
-                        tok !in NON_TICKER_BARE_OCR_TOKENS
+        for (segment in rowSegments) {
+            val segCapturedAmountOffsets = mutableSetOf<Int>()
+            val segCapturedAmountEnds = mutableListOf<Int>()
+
+            // Pass 1: Parenthesized / bracketed tickers `(NVDA)` / `[NVDA]` / `( NVDA )` within the same logical row
+            val matches = tickerRegex.findAll(segment)
+                .filter { m ->
+                    val tok = m.groupValues[1].uppercase(Locale.US).replace('-', '.')
+                    val isBracketed = m.value.trimStart().startsWith("[")
+                    if (isBracketed && tok in NON_TICKER_BRACKET_ONLY_TOKENS) {
+                        false
+                    } else {
+                        tok !in NON_TICKER_PAREN_TOKENS
+                    }
                 }
-                .lastOrNull() ?: continue
-            val amount = amtMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
-            val dateRaw = dateRegex.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
-            val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else fallbackDateIso
-            capturedAmountEnds += (amtMatch.range.last + 1)
-            recordTrade(candidateTicker, amount, txType, txDateIso)
+                .toList()
+            matches.forEachIndexed { idx, match ->
+                val ticker = match.groupValues[1].uppercase(Locale.US).replace('-', '.')
+                val windowEnd = matches.getOrNull(idx + 1)?.range?.first ?: minOf(segment.length, match.range.last + 260)
+                val afterStart = (match.range.last + 1).coerceAtMost(windowEnd)
+                val afterChunk = segment.substring(afterStart, windowEnd)
+
+                val amountMatch = amountRegex.find(afterChunk) ?: return@forEachIndexed
+                // Require an explicit Purchase / Sale / Exchange / P / S token in THIS row segment
+                val rawTx = txRegex.find(afterChunk)?.groupValues?.getOrNull(1) ?: return@forEachIndexed
+                segCapturedAmountOffsets += (afterStart + amountMatch.range.first)
+                segCapturedAmountEnds += (afterStart + amountMatch.range.last + 1)
+                val amount = amountMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
+                val txType = when {
+                    rawTx.startsWith("S", ignoreCase = true) -> "Sale"
+                    rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
+                    else -> "Purchase"
+                }
+                val dateRaw = dateRegex.find(afterChunk)?.groupValues?.getOrNull(1).orEmpty()
+                val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else ""
+                recordTrade(ticker, amount, txType, txDateIso, needsReview = txDateIso.isBlank())
+            }
+
+            // Pass 2: OCR fallback for bare uppercase tickers strictly within the same row segment
+            var prevAnyAmountEnd = 0
+            for (amtMatch in amountRegex.findAll(segment)) {
+                val prevBound = maxOf(
+                    prevAnyAmountEnd,
+                    segCapturedAmountEnds.filter { it <= amtMatch.range.first }.maxOrNull() ?: 0,
+                )
+                prevAnyAmountEnd = amtMatch.range.last + 1
+                if (amtMatch.range.first in segCapturedAmountOffsets) continue
+                val winStart = maxOf(prevBound, amtMatch.range.first - 160)
+                val winEnd = minOf(segment.length, amtMatch.range.last + 48)
+                val chunk = segment.substring(winStart, winEnd)
+                val rawTx = txRegex.find(chunk)?.groupValues?.getOrNull(1) ?: continue
+                val txType = when {
+                    rawTx.startsWith("S", ignoreCase = true) -> "Sale"
+                    rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
+                    else -> "Purchase"
+                }
+                val beforeAmount = segment.substring(winStart, amtMatch.range.first)
+                    .replace(Regex("\\[\\s*(?:ST|OP|OT|GS|JT|SP|DC)\\s*\\]", RegexOption.IGNORE_CASE), " ")
+                val candidateTicker = bareTickerRegex.findAll(beforeAmount)
+                    .map { it.groupValues[1].uppercase(Locale.US) }
+                    .filter { tok ->
+                        tok !in NON_TICKER_PAREN_TOKENS &&
+                            tok !in NON_TICKER_BRACKET_ONLY_TOKENS &&
+                            tok !in NON_TICKER_BARE_OCR_TOKENS
+                    }
+                    .lastOrNull() ?: continue
+                val amount = amtMatch.value.replace(Regex("\\s*[–—~]\\s*"), " - ").replace(Regex("\\s+"), " ").trim()
+                val dateRaw = dateRegex.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
+                val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else ""
+                segCapturedAmountEnds += (amtMatch.range.last + 1)
+                recordTrade(candidateTicker, amount, txType, txDateIso, needsReview = txDateIso.isBlank())
+            }
         }
 
         val isScanned = cleaned.length < 40 || (trades.isEmpty() && !cleaned.contains("Transaction", ignoreCase = true) && !cleaned.contains("Asset", ignoreCase = true))

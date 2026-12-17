@@ -3168,6 +3168,16 @@ export const resolveLiveTradeApprovalSchema = z
   })
   .strict()
 
+export const resolveIbkrOrderReplySchema = z
+  .object({
+    approvalId: z.string().trim().min(1).max(128),
+    replyId: z.string().trim().min(1).max(128),
+    nonce: z.string().trim().min(1).max(256),
+    decision: z.enum(['confirm', 'decline']),
+    humanConfirmedCheckbox: z.boolean()
+  })
+  .strict()
+
 export const listBrokerLiveAuditSchema = z
   .object({
     limit: z.number().int().min(1).max(500).optional(),

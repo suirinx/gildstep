@@ -552,11 +552,11 @@ class PublicMarketChartService(
         val latest = bars.last()
         val metaPrePrice = data["prePrice"]?.jsonPrimitive?.doubleOrNull
             ?: data["preKPrice"]?.jsonPrimitive?.doubleOrNull
+        // P1 #20-Android: Never fabricate daily prevClose from intraday minute bars, W1/MO1 bars, or latest.open!
         val prevCloseScaled = when {
             interval == PublicChartInterval.D1 && bars.size >= 2 -> bars[bars.lastIndex - 1].close
             metaPrePrice != null && metaPrePrice > 0.0 -> doubleToPriceScaled(metaPrePrice)
-            bars.size >= 2 -> bars[bars.lastIndex - 1].close
-            else -> latest.open
+            else -> null
         }
         val changeBps = if (prevCloseScaled != null && prevCloseScaled > 0L) {
             MoneyMath.mulDivHalfEven(
@@ -577,6 +577,7 @@ class PublicMarketChartService(
             resolvedName
         }
 
+        val has52wCoverage = hasFull52WeekSpan(bars, interval)
         return PublicMarketChartSnapshot(
             symbol = symbol,
             displayName = finalName,
@@ -588,12 +589,12 @@ class PublicMarketChartService(
             lastPriceScaled = latest.close,
             prevCloseScaled = prevCloseScaled,
             changeBps = changeBps,
-            openScaled = latest.open,
-            highScaled = latest.high,
-            lowScaled = latest.low,
-            volume = latest.volume,
-            week52HighScaled = bars.maxOf { it.high },
-            week52LowScaled = bars.minOf { it.low },
+            openScaled = if (interval == PublicChartInterval.D1) latest.open else null,
+            highScaled = if (interval == PublicChartInterval.D1) latest.high else null,
+            lowScaled = if (interval == PublicChartInterval.D1) latest.low else null,
+            volume = if (interval == PublicChartInterval.D1) latest.volume else null,
+            week52HighScaled = if (has52wCoverage) bars.maxOf { it.high } else null,
+            week52LowScaled = if (has52wCoverage) bars.minOf { it.low } else null,
             bars = bars,
             fetchedAtUtc = fetchedAt.toString(),
         )
@@ -770,8 +771,8 @@ class PublicMarketChartService(
         val metaLow = meta["regularMarketDayLow"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-        // Never borrow yesterday's bar Open when displaying today's live DayHigh/DayLow
-        val openScaled = metaOpen ?: if (!isMetaNewerSession && lastBar != null &&
+        // P1 #20-Android: Never borrow yesterday's bar Open or intraday minute bars as daily OHLC / 52W!
+        val openScaled = metaOpen ?: if (!interval.isIntraday && interval == PublicChartInterval.D1 && !isMetaNewerSession && lastBar != null &&
             (metaHigh == null || lastBar.open <= metaHigh) &&
             (metaLow == null || lastBar.open >= metaLow)
         ) {
@@ -779,18 +780,19 @@ class PublicMarketChartService(
         } else {
             null
         }
-        val highScaled = metaHigh ?: lastBar?.high
-        val lowScaled = metaLow ?: lastBar?.low
+        val highScaled = metaHigh ?: if (interval == PublicChartInterval.D1) lastBar?.high else null
+        val lowScaled = metaLow ?: if (interval == PublicChartInterval.D1) lastBar?.low else null
         val volume = meta["regularMarketVolume"]?.jsonPrimitive?.longOrNull
-            ?: lastBar?.volume
+            ?: if (interval == PublicChartInterval.D1) lastBar?.volume else null
+        val has52wCoverage = hasFull52WeekSpan(bars, interval)
         val week52High = meta["fiftyTwoWeekHigh"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-            ?: bars.maxOfOrNull { it.high }
+            ?: if (has52wCoverage) bars.maxOfOrNull { it.high } else null
         val week52Low = meta["fiftyTwoWeekLow"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-            ?: bars.minOfOrNull { it.low }
+            ?: if (has52wCoverage) bars.minOfOrNull { it.low } else null
 
         val currency = meta["currency"]?.jsonPrimitive?.content?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
             ?: fallbackCurrency
@@ -1012,6 +1014,24 @@ class PublicMarketChartService(
         const val DEFAULT_YAHOO_BASE_URL = "https://query1.finance.yahoo.com"
         const val DEFAULT_EASTMONEY_FUND_API_BASE_URL = "https://api.fund.eastmoney.com"
         const val DEFAULT_TENCENT_KLINE_BASE_URL = "https://web.ifzq.gtimg.cn"
+
+        private const val MIN_52W_SPAN_MS = 300L * 86_400_000L
+
+        /**
+         * Returns true ONLY when the bar series actually spans ~52 weeks (never intraday minute
+         * bars and never short-span multi-day windows!), preventing fabricated 52W High/Low stats.
+         */
+        fun hasFull52WeekSpan(bars: List<PublicKlineBar>, interval: PublicChartInterval): Boolean {
+            if (interval.isIntraday || bars.size < 2) return false
+            val spanMs = bars.last().timestampMs - bars.first().timestampMs
+            if (spanMs >= MIN_52W_SPAN_MS) return true
+            return when (interval) {
+                PublicChartInterval.D1 -> bars.size >= 245
+                PublicChartInterval.W1 -> bars.size >= 48
+                PublicChartInterval.MO1 -> bars.size >= 11
+                else -> false
+            }
+        }
 
         private val MAJOR_INDEX_CHART_SPECS: Map<String, MajorIndexChartSpec> = mapOf(
             "000001.SH" to MajorIndexChartSpec("000001.SH", "1.000001", "000001.SS", "CNY", "Asia/Shanghai", true, tencentSymbol = "sh000001"),

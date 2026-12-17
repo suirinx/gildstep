@@ -4,7 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { BrokerLiveAccountSummary, BrokerPendingTradeApproval } from '../../src/shared/types/domain'
+import type {
+  BrokerLiveAccountSummary,
+  BrokerPendingTradeApproval,
+  PendingIbkrReplyChallenge
+} from '../../src/shared/types/domain'
 import {
   computeBrokerLiveAnalytics,
   convertMinorToBaseMinor,
@@ -13,7 +17,8 @@ import {
 import { BrokerSyncService } from '../../src/main/services/broker/brokerSyncService'
 import {
   IbkrClientPortalClient,
-  IbkrClientPortalError
+  IbkrClientPortalError,
+  parseIbkrMonetaryField
 } from '../../src/main/services/broker/ibkrClientPortalClient'
 import {
   SchwabFullTraderClient,
@@ -23,16 +28,28 @@ import {
   BROKER_LIVE_AUDIT_FILENAME,
   BrokerLiveError,
   BrokerLiveHubService,
+  computeTradeApprovalDigest,
   validateTradeOrderIntentStrict
 } from '../../src/main/services/broker/brokerLiveHubService'
+import { registerBrokerLiveIpcHandlers } from '../../src/main/ipc/registerBrokerLiveIpc'
+import { createFolioApi, type IpcRendererLike } from '../../src/preload/index'
 import { parseMcpBrokerTradeIntent } from '../../src/main/services/mcp/mcpWriteToolHandlers'
-import { parseTencentUsHeatmapBatch } from '../../src/main/services/quotes/round5MarketFeedService'
 import {
+  parseTencentUsHeatmapBatch,
+  Round5MarketFeedService
+} from '../../src/main/services/quotes/round5MarketFeedService'
+import {
+  buildTencentKlineCandidates,
   fetchPublicKline,
+  isKnownIndexSymbol,
   parseEastMoneyOtcFundNavResponse,
   parseEastMoneyPublicKlineResponse,
   parseYahooPublicKlineResponse
 } from '../../src/main/services/quotes/publicKlineService'
+import {
+  getMarketDateIsoInTimezone,
+  RealCalendarService
+} from '../../src/main/services/intel/realCalendarService'
 import type { SafeStorageLike } from '../../src/main/services/ocr/ocrService'
 
 const tempDirs: string[] = []
@@ -470,6 +487,13 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       getBaseCurrency: () => 'USD',
       getFxRatesToBase: () => ({ USD: 1 }), // Intentionally omit EUR!
       ibkrTransportImpl: async (req) => {
+        if (req.url.includes('/portfolio/accounts')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ accountId: 'U8362517', id: 'U8362517' }])
+          }
+        }
         if (req.url.includes('/secdef/search')) {
           secdefCalls += 1
           return {
@@ -500,6 +524,32 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         return { status: 200, ok: true, text: '[]' }
       },
       schwabFetchImpl: async (url) => {
+        if (url.includes('/trader/v1/accounts/accountNumbers')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([{ accountNumber: '11118362517', hashValue: 'SCHW_HASH_8362517' }])
+          }
+        }
+        if (url.includes('/trader/v1/accounts?fields=positions')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                {
+                  hashValue: 'SCHW_HASH_8362517',
+                  securitiesAccount: {
+                    accountNumber: '11118362517',
+                    type: 'INDIVIDUAL',
+                    currentBalances: { liquidationValue: 50000, cashBalance: 20000, buyingPower: 40000 },
+                    positions: []
+                  }
+                }
+              ])
+          }
+        }
         if (url.includes('/previewOrder')) {
           return {
             ok: true,
@@ -686,5 +736,933 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     expect(
       fs.readFileSync(portfolioRepoPath, 'utf-8').replace(/\r?\n$/, '').split(/\r?\n/).length
     ).toBe(3965)
+  })
+
+  // -------------------------------------------------------------------------
+  // Round 7.3 Final Remediation Wave — Comprehensive 13-Item Regression Suite
+  // -------------------------------------------------------------------------
+
+  it('R7.3-Final [P0 #1 & #2 & #5]: strict fresh CANCEL/REPLACE verification + originalOrder diff, IBKR US primary exchange/currency via secdef/info, and sessionVersion revocation', async () => {
+    // 1. P0 #2: IBKR resolveContract rejects sole LSE STK, SMART-only, and missing-currency contracts;
+    //    confirms NASDAQ/USD via /iserver/secdef/info when search omits exchange/currency.
+    const ibkr = new IbkrClientPortalClient({
+      baseUrl: 'https://127.0.0.1:5000',
+      transportImpl: async (req) => {
+        if (req.url.includes('/secdef/search?symbol=LSEONLY')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              { conid: 9001, symbol: 'LSEONLY', secType: 'STK', listingExchange: 'LSE', currency: 'GBP' }
+            ])
+          }
+        }
+        if (req.url.includes('/secdef/search?symbol=SMARTONLY')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              { conid: 9002, symbol: 'SMARTONLY', secType: 'STK', exchange: 'SMART', currency: 'USD' }
+            ])
+          }
+        }
+        if (req.url.includes('/secdef/info?conid=9002')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({ conid: 9002, exchange: 'SMART', currency: 'USD', instrument_type: 'STK' })
+          }
+        }
+        if (req.url.includes('/secdef/search?symbol=NOCURR')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ conid: 9003, symbol: 'NOCURR', secType: 'STK', listingExchange: 'NASDAQ' }])
+          }
+        }
+        if (req.url.includes('/secdef/info?conid=9003')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({ conid: 9003, listingExchange: 'NASDAQ', instrument_type: 'STK' })
+          }
+        }
+        if (req.url.includes('/secdef/search?symbol=INFOOK')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ conid: 265598, symbol: 'INFOOK', sections: [{ secType: 'STK' }] }])
+          }
+        }
+        if (req.url.includes('/secdef/info?conid=265598')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              conid: 265598,
+              listingExchange: 'NASDAQ',
+              currency: 'USD',
+              instrument_type: 'STK'
+            })
+          }
+        }
+        return { status: 200, ok: true, text: '[]' }
+      }
+    })
+
+    expect(await ibkr.resolveContract('LSEONLY', 'STK')).toBeNull()
+    expect(await ibkr.resolveContract('SMARTONLY', 'STK')).toBeNull()
+    expect(await ibkr.resolveContract('NOCURR', 'STK')).toBeNull()
+    const confirmed = await ibkr.resolveContract('INFOOK', 'STK')
+    expect(confirmed).toEqual({
+      conid: '265598',
+      symbol: 'INFOOK',
+      secType: 'STK',
+      exchange: 'NASDAQ',
+      currency: 'USD'
+    })
+
+    // 2. P0 #1 & P0 #5: Fresh working-order verification for CANCEL/REPLACE + originalOrder snapshot + sessionVersion revocation
+    const secDir = makeTempDir('gildstep-r73-final-p0-')
+    const syncSvc = new BrokerSyncService({
+      securityDir: secDir,
+      safeStorage: makeMockSafeStorage()
+    })
+    let liveOrdersPayload: Array<Record<string, unknown>> = []
+    const hub = new BrokerLiveHubService({
+      securityDir: secDir,
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async (req) => {
+        if (req.url.includes('/portfolio/accounts')) {
+          return { status: 200, ok: true, text: JSON.stringify([{ accountId: 'U100', id: 'U100' }]) }
+        }
+        if (req.url.includes('/iserver/account/orders') && req.method === 'GET') {
+          return { status: 200, ok: true, text: JSON.stringify({ orders: liveOrdersPayload }) }
+        }
+        if (req.url.includes('/secdef/search')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              { conid: 265598, symbol: 'AAPL', secType: 'STK', listingExchange: 'NASDAQ', currency: 'USD' }
+            ])
+          }
+        }
+        if (req.url.includes('/orders/whatif')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              amount: { amount: '1,977.60 USD', commission: '1.00 USD', total: '1,978.60 USD' },
+              initial: { change: '494.40 USD' },
+              equity: { change: '-1.00 USD' }
+            })
+          }
+        }
+        return { status: 200, ok: true, text: '{}' }
+      }
+    })
+    hub.setReadOnlyLock({ readOnlyLock: false })
+
+    // Empty working orders MUST reject CANCEL and REPLACE (never allow approval on empty cache!)
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'ibkr',
+        accountId: 'U100',
+        action: 'CANCEL',
+        orderId: '55001',
+        symbol: 'AAPL'
+      })
+    ).rejects.toThrow(/no active working orders/i)
+
+    // Populate a SELL working order on U100 for AAPL (conid 265598) and a FILLED order 55002
+    liveOrdersPayload = [
+      {
+        orderId: '55001',
+        acct: 'U100',
+        ticker: 'AAPL',
+        conid: 265598,
+        side: 'SELL',
+        orderType: 'LMT',
+        timeInForce: 'DAY',
+        totalSize: 10,
+        filledQuantity: 0,
+        remainingQuantity: 10,
+        price: 197.76,
+        status: 'Submitted'
+      },
+      {
+        orderId: '55002',
+        acct: 'U100',
+        ticker: 'AAPL',
+        conid: 265598,
+        side: 'SELL',
+        orderType: 'LMT',
+        timeInForce: 'DAY',
+        totalSize: 5,
+        filledQuantity: 5,
+        remainingQuantity: 0,
+        price: 200,
+        status: 'Filled'
+      }
+    ]
+
+    // Reject FILLED order, wrong symbol, wrong conid, conflicting side
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'ibkr',
+        accountId: 'U100',
+        action: 'CANCEL',
+        orderId: '55002',
+        symbol: 'AAPL'
+      })
+    ).rejects.toThrow(/non-modifiable status/i)
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'ibkr',
+        accountId: 'U100',
+        action: 'CANCEL',
+        orderId: '55001',
+        symbol: 'MSFT'
+      })
+    ).rejects.toThrow(/does not match requested symbol/i)
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'ibkr',
+        accountId: 'U100',
+        action: 'CANCEL',
+        orderId: '55001',
+        symbol: 'AAPL',
+        conid: '999999'
+      })
+    ).rejects.toThrow(/does not match requested conid/i)
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'ibkr',
+        accountId: 'U100',
+        action: 'REPLACE',
+        orderId: '55001',
+        symbol: 'AAPL',
+        side: 'BUY',
+        quantity: 8,
+        orderType: 'LMT',
+        limitPrice: 198
+      })
+    ).rejects.toThrow(/conflicts with existing working order side/i)
+
+    // REPLACE without explicit side adopts verified SELL side (NEVER defaults to BUY!) & attaches originalOrder snapshot
+    const replaceRes = await hub.requestLiveTradeApproval({
+      provider: 'ibkr',
+      accountId: 'U100',
+      action: 'REPLACE',
+      orderId: '55001',
+      symbol: 'AAPL',
+      quantity: 8,
+      orderType: 'LMT',
+      limitPrice: 198.5
+    })
+    expect(replaceRes.intent.side).toBe('SELL')
+    expect(replaceRes.originalOrder).toMatchObject({
+      orderId: '55001',
+      accountId: 'U100',
+      symbol: 'AAPL',
+      conid: '265598',
+      side: 'SELL',
+      quantity: 10,
+      limitPrice: 197.76
+    })
+    expect(hub.listPendingTradeApprovals()).toHaveLength(1)
+
+    // P0 #5: updateIbkrGatewayConfig bumps sessionVersion & immediately revokes pending approvals
+    const prevVersion = hub.getConnectionSessionVersion()
+    hub.updateIbkrGatewayConfig({ baseUrl: 'https://127.0.0.1:5001' })
+    expect(hub.getConnectionSessionVersion()).toBeGreaterThan(prevVersion)
+    expect(hub.listPendingTradeApprovals()).toHaveLength(0)
+
+    // Conflicting caller currency vs resolved contract currency ('USD') is rejected
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'ibkr',
+        accountId: 'U100',
+        action: 'BUY',
+        symbol: 'AAPL',
+        quantity: 5,
+        orderType: 'LMT',
+        limitPrice: 200,
+        currency: 'EUR'
+      })
+    ).rejects.toThrow(/conflicts with verified IBKR contract currency/i)
+  })
+
+  it('R7.3-Final [P1 #1, #2, #4, #26]: canonical digest field sensitivity, full IBKR reply challenge lifecycle via IPC/preload, official What-If parser & honest cancel status', async () => {
+    // 1. P1 #1: Mutating ANY single execution-critical field changes computeTradeApprovalDigest
+    const basePayload = {
+      provider: 'ibkr' as const,
+      accountId: 'U100',
+      action: 'BUY' as const,
+      orderId: '55001',
+      symbol: 'AAPL',
+      conid: '265598',
+      resolvedExchange: 'NASDAQ',
+      resolvedCurrency: 'USD' as const,
+      currency: 'USD' as const,
+      side: 'BUY' as const,
+      quantity: 10,
+      orderType: 'LMT' as const,
+      limitPrice: 197.76,
+      stopPrice: null,
+      tif: 'DAY' as const,
+      sessionVersion: 2
+    }
+    const baseDigest = computeTradeApprovalDigest(basePayload)
+    const mutations = [
+      { ...basePayload, provider: 'schwab' as const },
+      { ...basePayload, accountId: 'U200' },
+      { ...basePayload, action: 'SELL' as const },
+      { ...basePayload, orderId: '55002' },
+      { ...basePayload, symbol: 'MSFT' },
+      { ...basePayload, conid: '272093' },
+      { ...basePayload, resolvedExchange: 'NYSE' },
+      { ...basePayload, resolvedCurrency: 'HKD' as const },
+      { ...basePayload, currency: 'HKD' as const },
+      { ...basePayload, side: 'SELL' as const },
+      { ...basePayload, quantity: 11 },
+      { ...basePayload, orderType: 'MKT' as const },
+      { ...basePayload, limitPrice: 197.77 },
+      { ...basePayload, stopPrice: 195.0 },
+      { ...basePayload, tif: 'GTC' as const },
+      { ...basePayload, sessionVersion: 3 }
+    ]
+    for (const mutated of mutations) {
+      expect(computeTradeApprovalDigest(mutated)).not.toBe(baseDigest)
+    }
+
+    // 2. P1 #4: Official IBKR What-If string parser & fail-closed on empty/unparseable amount
+    expect(parseIbkrMonetaryField('1,977.60 USD')).toEqual({ value: 1977.6, unit: 'USD' })
+    expect(parseIbkrMonetaryField('-1.00 USD')).toEqual({ value: -1, unit: 'USD' })
+    expect(parseIbkrMonetaryField('100 shares')).toEqual({ value: 100, unit: 'shares' })
+    expect(parseIbkrMonetaryField('unparseable garbage')).toBeNull()
+
+    const secDir = makeTempDir('gildstep-r73-final-p1-')
+    const syncSvc = new BrokerSyncService({
+      securityDir: secDir,
+      safeStorage: makeMockSafeStorage()
+    })
+    let whatIfBody: Record<string, unknown> = {
+      amount: { amount: '1,977.60 USD', commission: '1.00 USD', total: '1,978.60 USD' },
+      equity: { change: '-1.00 USD' },
+      initial: { change: '494.40 USD' },
+      warn: 'Order exceeds size threshold'
+    }
+    let cancelResp: Record<string, unknown> = { order_id: '55001', msg: 'Request was submitted' }
+    let replyStepCalls = 0
+
+    const hub = new BrokerLiveHubService({
+      securityDir: secDir,
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      ibkrTransportImpl: async (req) => {
+        if (req.url.includes('/portfolio/accounts')) {
+          return { status: 200, ok: true, text: JSON.stringify([{ accountId: 'U100', id: 'U100' }]) }
+        }
+        if (req.url.includes('/secdef/search')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              { conid: 265598, symbol: 'AAPL', secType: 'STK', listingExchange: 'NASDAQ', currency: 'USD' }
+            ])
+          }
+        }
+        if (req.url.includes('/orders/whatif')) {
+          return { status: 200, ok: true, text: JSON.stringify(whatIfBody) }
+        }
+        if (req.url.endsWith('/iserver/account/U100/orders') && req.method === 'POST') {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              { id: 'reply-step-1', message: ['Price exceeds 3% collar', 'Confirm margin impact'] }
+            ])
+          }
+        }
+        if (req.url.includes('/iserver/reply/reply-step-1') && req.method === 'POST') {
+          replyStepCalls += 1
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([
+              { id: 'reply-step-2', message: ['Second chained confirmation warning'] }
+            ])
+          }
+        }
+        if (req.url.includes('/iserver/reply/reply-step-2') && req.method === 'POST') {
+          replyStepCalls += 1
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ order_id: '888999', order_status: 'Submitted' }])
+          }
+        }
+        if (req.url.includes('/iserver/account/orders') && req.method === 'GET') {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              orders: [
+                {
+                  orderId: '55001',
+                  acct: 'U100',
+                  ticker: 'AAPL',
+                  conid: 265598,
+                  side: 'SELL',
+                  orderType: 'LMT',
+                  timeInForce: 'DAY',
+                  totalSize: 10,
+                  filledQuantity: 0,
+                  remainingQuantity: 10,
+                  price: 197.76,
+                  status: 'Submitted'
+                }
+              ]
+            })
+          }
+        }
+        if (req.url.includes('/iserver/account/U100/order/55001') && req.method === 'DELETE') {
+          return { status: 200, ok: true, text: JSON.stringify(cancelResp) }
+        }
+        return { status: 200, ok: true, text: '{}' }
+      }
+    })
+    hub.setReadOnlyLock({ readOnlyLock: false })
+
+    // Official What-If payload parses exact monetary amounts & official `warn`
+    const previewOk = await hub.previewBrokerOrderWhatIf({
+      provider: 'ibkr',
+      accountId: 'U100',
+      action: 'SELL',
+      symbol: 'AAPL',
+      quantity: 10,
+      orderType: 'LMT',
+      limitPrice: 197.76
+    })
+    expect(previewOk.estimatedAmountMinor).toBe(197_760)
+    expect(previewOk.estimatedCommissionMinor).toBe(100)
+    expect(previewOk.estimatedTotalCostMinor).toBe(197_860)
+    expect(previewOk.warnings.some((w) => w.includes('Order exceeds size threshold'))).toBe(true)
+
+    // P1 #16: Missing portfolio valuation MUST produce null weights + unassessed status (NEVER 0%!)
+    expect(previewOk.currentPositionWeightPct).toBeNull()
+    expect(previewOk.postTradePositionWeightPct).toBeNull()
+    expect(previewOk.weightDeltaPct).toBeNull()
+    expect(previewOk.weightImpactStatus).toBe('unassessed')
+    expect(previewOk.weightImpactReasonCode).toBe('MISSING_PORTFOLIO_VALUATION')
+
+    // Empty amount: {} MUST fail preview honestly (never substitute 0 or hardcoded $1)
+    whatIfBody = { amount: {} }
+    await expect(
+      hub.previewBrokerOrderWhatIf({
+        provider: 'ibkr',
+        accountId: 'U100',
+        action: 'SELL',
+        symbol: 'AAPL',
+        quantity: 10,
+        orderType: 'LMT',
+        limitPrice: 197.76
+      })
+    ).rejects.toThrow(/missing or unparseable amount/i)
+
+    // Restore valid What-If & test full P1 #2 chained IBKR reply challenge via IPC + Preload!
+    whatIfBody = {
+      amount: { amount: '1,977.60 USD', commission: '1.00 USD', total: '1,978.60 USD' },
+      initial: { change: '494.40 USD' }
+    }
+    const handlers = new Map<string, (payload: unknown) => Promise<unknown> | unknown>()
+    registerBrokerLiveIpcHandlers({
+      register: (ch, _opts, fn) => handlers.set(ch, (p) => fn(p, {} as never)),
+      brokerLiveHubService: hub
+    })
+    const ipcRenderer: IpcRendererLike = {
+      invoke: async (ch, p) => {
+        try {
+          return { ok: true, data: await handlers.get(ch)!(p) }
+        } catch (err) {
+          return { ok: false, error: 'ERR', message: err instanceof Error ? err.message : String(err) }
+        }
+      },
+      on: () => {},
+      removeListener: () => {}
+    }
+    const api = createFolioApi(ipcRenderer)
+    const replyEvents: PendingIbkrReplyChallenge[][] = []
+    hub.onPendingIbkrRepliesUpdated((list) => replyEvents.push(list))
+
+    const approvals: BrokerPendingTradeApproval[] = []
+    hub.onTradeApprovalRequested((a) => approvals.push(a))
+
+    await hub.requestLiveTradeApproval({
+      provider: 'ibkr',
+      accountId: 'U100',
+      action: 'SELL',
+      symbol: 'AAPL',
+      quantity: 10,
+      orderType: 'LMT',
+      limitPrice: 197.76
+    })
+    const step0 = await hub.resolveLiveTradeApproval({
+      approvalId: approvals[0].approvalId,
+      nonce: approvals[0].nonce,
+      decision: 'approve',
+      humanConfirmedCheckbox: true
+    })
+    expect(step0.status).toBe('confirmation_required')
+    expect(step0.replyId).toBe('reply-step-1')
+    expect(step0.replyMessages).toEqual(['Price exceeds 3% collar', 'Confirm margin impact'])
+
+    // List pending replies via IPC/Preload
+    const listed1 = await api.listPendingIbkrReplies()
+    expect(listed1.ok).toBe(true)
+    const challenge1 = (listed1.ok ? listed1.data : [])[0]
+    expect(challenge1.replyId).toBe('reply-step-1')
+    expect(challenge1.stepNumber).toBe(1)
+
+    // Unlinked replyId or wrong nonce MUST be rejected
+    const badNonceRes = await api.resolveIbkrOrderReply({
+      approvalId: challenge1.approvalId,
+      replyId: challenge1.replyId,
+      nonce: '0'.repeat(64),
+      decision: 'confirm',
+      humanConfirmedCheckbox: true
+    })
+    expect(badNonceRes.ok).toBe(false)
+
+    // Confirm step 1 -> chains atomically to step 2 preserving frozen SELL order!
+    const step1Res = await api.resolveIbkrOrderReply({
+      approvalId: challenge1.approvalId,
+      replyId: challenge1.replyId,
+      nonce: challenge1.nonce,
+      decision: 'confirm',
+      humanConfirmedCheckbox: true
+    })
+    expect(step1Res.ok).toBe(true)
+    if (step1Res.ok) {
+      expect(step1Res.data.status).toBe('confirmation_required')
+      expect(step1Res.data.replyId).toBe('reply-step-2')
+      expect(step1Res.data.action).toBe('SELL') // NEVER hardcoded BUY!
+    }
+
+    const listed2 = await api.listPendingIbkrReplies()
+    const challenge2 = (listed2.ok ? listed2.data : [])[0]
+    expect(challenge2.replyId).toBe('reply-step-2')
+    expect(challenge2.stepNumber).toBe(2)
+
+    // Confirm step 2 -> executes with exact frozen SELL receipt!
+    const step2Res = await api.resolveIbkrOrderReply({
+      approvalId: challenge2.approvalId,
+      replyId: challenge2.replyId,
+      nonce: challenge2.nonce,
+      decision: 'confirm',
+      humanConfirmedCheckbox: true
+    })
+    expect(step2Res.ok).toBe(true)
+    if (step2Res.ok) {
+      expect(step2Res.data.status).toBe('approved_executed')
+      expect(step2Res.data.action).toBe('SELL')
+      expect(step2Res.data.symbol).toBe('AAPL')
+      expect(step2Res.data.accountId).toBe('U100')
+      expect(step2Res.data.brokerOrderId).toBe('888999')
+      expect(step2Res.data.digest).toBe(approvals[0].digest)
+    }
+    expect(replyStepCalls).toBe(2)
+    expect(hub.listPendingIbkrReplies()).toHaveLength(0)
+
+    // 3. P1 #26: Honest IBKR cancel status (CANCEL_REQUESTED vs UNKNOWN vs mismatched order_id)
+    const cancel1 = await hub.requestLiveTradeApproval({
+      provider: 'ibkr',
+      accountId: 'U100',
+      action: 'CANCEL',
+      orderId: '55001',
+      symbol: 'AAPL'
+    })
+    const cancelApproval1 = approvals[approvals.length - 1]
+    const cancelReceipt1 = await hub.resolveLiveTradeApproval({
+      approvalId: cancel1.approvalId,
+      nonce: cancelApproval1.nonce,
+      decision: 'approve',
+      humanConfirmedCheckbox: true
+    })
+    expect(cancelReceipt1.status).toBe('approved_cancel_requested')
+    expect(cancelReceipt1.brokerStatus).toBe('CANCEL_REQUESTED')
+
+    cancelResp = {}
+    const cancel2 = await hub.requestLiveTradeApproval({
+      provider: 'ibkr',
+      accountId: 'U100',
+      action: 'CANCEL',
+      orderId: '55001',
+      symbol: 'AAPL'
+    })
+    const cancelReceipt2 = await hub.resolveLiveTradeApproval({
+      approvalId: cancel2.approvalId,
+      nonce: approvals[approvals.length - 1].nonce,
+      decision: 'approve',
+      humanConfirmedCheckbox: true
+    })
+    expect(cancelReceipt2.status).toBe('unverified_reconcile_required')
+    expect(cancelReceipt2.brokerStatus).toBe('UNKNOWN')
+
+    cancelResp = { order_id: '99999', msg: 'Cancelled' }
+    const cancel3 = await hub.requestLiveTradeApproval({
+      provider: 'ibkr',
+      accountId: 'U100',
+      action: 'CANCEL',
+      orderId: '55001',
+      symbol: 'AAPL'
+    })
+    await expect(
+      hub.resolveLiveTradeApproval({
+        approvalId: cancel3.approvalId,
+        nonce: approvals[approvals.length - 1].nonce,
+        decision: 'approve',
+        humanConfirmedCheckbox: true
+      })
+    ).rejects.toThrow(/does not match requested order/i)
+  })
+
+  it('R7.3-Final [P1 #5, #7, #16 & P2 #1]: Schwab empty/code-only rejects, multi-account orders, unmapped account protection, and all 6 Privacy Canary 8362517 audit vectors', async () => {
+    const secDir = makeTempDir('gildstep-r73-final-schwab-')
+    const syncSvc = new BrokerSyncService({
+      securityDir: secDir,
+      safeStorage: makeMockSafeStorage()
+    })
+    syncSvc.updateConfig({
+      provider: 'schwab',
+      schwabClientId: 'cid',
+      schwabClientSecret: 'csec',
+      schwabAccessToken: 'atok',
+      schwabRefreshToken: 'rtok',
+      schwabAccountHash: 'HASH_PRIMARY_A'
+    })
+
+    let previewResponsePayload: unknown = {}
+    const fetchedOrderHashes: string[] = []
+    const hub = new BrokerLiveHubService({
+      securityDir: secDir,
+      brokerSyncService: syncSvc,
+      getActiveProfile: () => 'real',
+      getBaseCurrency: () => 'CNY',
+      getFxRatesToBase: () => ({ CNY: 1 }), // Missing USD->CNY FX!
+      schwabFetchImpl: async (url, init) => {
+        if (url.includes('/trader/v1/accounts/accountNumbers')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                { accountNumber: '11111111', hashValue: 'HASH_PRIMARY_A' },
+                { accountNumber: '22222222', hashValue: 'HASH_SECOND_B' }
+              ])
+          }
+        }
+        if (url.includes('/trader/v1/accounts?fields=positions')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                {
+                  securitiesAccount: {
+                    accountNumber: '11111111',
+                    type: 'MARGIN',
+                    currentBalances: { liquidationValue: 50000, cashBalance: 20000, buyingPower: 40000 },
+                    positions: []
+                  }
+                },
+                {
+                  securitiesAccount: {
+                    accountNumber: '22222222',
+                    type: 'IRA',
+                    currentBalances: { liquidationValue: 30000, cashBalance: 10000, buyingPower: 10000 },
+                    positions: []
+                  }
+                },
+                {
+                  securitiesAccount: {
+                    accountNumber: '33338362517',
+                    type: 'CASH',
+                    currentBalances: { liquidationValue: 15000, cashBalance: 15000, buyingPower: 15000 },
+                    positions: []
+                  }
+                }
+              ])
+          }
+        }
+        if (url.includes('/orders') && (!init?.method || init.method === 'GET')) {
+          const match = /\/accounts\/([^/]+)\/orders/.exec(url)
+          if (match) fetchedOrderHashes.push(decodeURIComponent(match[1]))
+          return {
+            ok: true,
+            status: 200,
+            text: async () =>
+              JSON.stringify([
+                {
+                  orderId: match?.[1] === 'HASH_PRIMARY_A' ? '8362517001' : '8362517002',
+                  status: 'WORKING',
+                  orderType: 'LIMIT',
+                  duration: 'DAY',
+                  quantity: 5,
+                  filledQuantity: 0,
+                  remainingQuantity: 5,
+                  price: 100,
+                  orderLegCollection: [{ instruction: 'BUY', instrument: { symbol: 'AAPL' } }]
+                }
+              ])
+          }
+        }
+        if (url.includes('/previewOrder')) {
+          return { ok: true, status: 200, text: async () => JSON.stringify(previewResponsePayload) }
+        }
+        if (url.includes('/orders') && init?.method === 'POST') {
+          return {
+            ok: false,
+            status: 500,
+            text: async () => JSON.stringify({ error: 'Broker failure canary 8362517 raw body' })
+          }
+        }
+        return { ok: true, status: 200, text: async () => '{}' }
+      }
+    })
+    hub.setReadOnlyLock({ readOnlyLock: false })
+
+    // P1 #7: Multi-account Schwab fetches working orders for ALL verified hashes, marks missing-hash account non-tradable
+    const snap = await hub.getBrokerLiveSnapshot({ providers: ['schwab'] })
+    expect(fetchedOrderHashes).toEqual(['HASH_PRIMARY_A', 'HASH_SECOND_B'])
+    expect(snap.workingOrders).toHaveLength(2)
+    expect(snap.workingOrders.map((o) => o.accountId)).toEqual(['HASH_PRIMARY_A', 'HASH_SECOND_B'])
+
+    const unmapped = snap.accounts.find((a) => a.tradable === false)
+    expect(unmapped).toBeDefined()
+    expect(unmapped?.reasonCode).toBe('MISSING_ACCOUNT_HASH_MAPPING')
+    expect(unmapped?.accountId).not.toBe('33338362517')
+    expect(unmapped?.accountHash).toBe('')
+
+    // Raw account number or unmapped account MUST be rejected on trading paths
+    await expect(
+      hub.previewBrokerOrderWhatIf({
+        provider: 'schwab',
+        accountId: '33338362517',
+        action: 'BUY',
+        symbol: 'AAPL',
+        quantity: 5,
+        orderType: 'LMT',
+        limitPrice: 200
+      })
+    ).rejects.toThrow(/verified tradable/i)
+
+    // P1 #5: Empty HTTP 200 preview object MUST fail honestly
+    previewResponsePayload = {}
+    await expect(
+      hub.previewBrokerOrderWhatIf({
+        provider: 'schwab',
+        accountId: 'HASH_PRIMARY_A',
+        action: 'BUY',
+        symbol: 'AAPL',
+        quantity: 5,
+        orderType: 'LMT',
+        limitPrice: 200
+      })
+    ).rejects.toThrow(/empty response payload/i)
+
+    // P1 #5: Code-only & unknown-shape rejects MUST block approval creation
+    previewResponsePayload = {
+      orderBalance: { orderValue: 1000 },
+      orderValidationResult: { rejects: [{ code: 'INSUFFICIENT_FUNDS' }, {}], warns: [{ message: 'Warn 1' }, { message: 'Warn 2' }] }
+    }
+    const rejectPreview = await hub.previewBrokerOrderWhatIf({
+      provider: 'schwab',
+      accountId: 'HASH_PRIMARY_A',
+      action: 'BUY',
+      symbol: 'AAPL',
+      quantity: 5,
+      orderType: 'LMT',
+      limitPrice: 200
+    })
+    expect(rejectPreview.rejects).toEqual(['INSUFFICIENT_FUNDS', 'SCHWAB_ORDER_REJECTED'])
+    expect(rejectPreview.warnings.slice(0, 2)).toEqual(['Warn 1', 'Warn 2'])
+    // P1 #16: Missing USD->CNY FX -> null weights + MISSING_FX_RATE
+    expect(rejectPreview.currentPositionWeightPct).toBeNull()
+    expect(rejectPreview.weightImpactStatus).toBe('unassessed')
+    expect(rejectPreview.weightImpactReasonCode).toBe('MISSING_FX_RATE')
+
+    await expect(
+      hub.requestLiveTradeApproval({
+        provider: 'schwab',
+        accountId: 'HASH_PRIMARY_A',
+        action: 'BUY',
+        symbol: 'AAPL',
+        quantity: 5,
+        orderType: 'LMT',
+        limitPrice: 200
+      })
+    ).rejects.toThrow(/INSUFFICIENT_FUNDS/i)
+
+    // P2 #1: 6-vector Privacy Canary `8362517` audit test (accountId, brokerOrderId, symbol, quantity, free text, broker error body)
+    previewResponsePayload = { orderBalance: { orderValue: 8362517 } }
+    const approvals: BrokerPendingTradeApproval[] = []
+    hub.onTradeApprovalRequested((a) => approvals.push(a))
+    const appr = await hub.requestLiveTradeApproval({
+      provider: 'schwab',
+      accountId: 'HASH_PRIMARY_A',
+      action: 'BUY',
+      symbol: 'SYM8362517',
+      quantity: 8362517,
+      orderType: 'LMT',
+      limitPrice: 1,
+      reason: 'Free text canary 8362517 note'
+    })
+    // Trigger failed dispatch whose HTTP 500 body contains canary `8362517`
+    await expect(
+      hub.resolveLiveTradeApproval({
+        approvalId: appr.approvalId,
+        nonce: approvals[0].nonce,
+        decision: 'approve',
+        humanConfirmedCheckbox: true
+      })
+    ).rejects.toThrow()
+
+    // Also test CANCEL with canary orderId `8362517001`
+    await hub.requestLiveTradeApproval({
+      provider: 'schwab',
+      accountId: 'HASH_PRIMARY_A',
+      action: 'CANCEL',
+      orderId: '8362517001',
+      symbol: 'AAPL',
+      reason: 'Cancel canary 8362517'
+    })
+
+    const rawAudit = fs.readFileSync(path.join(secDir, BROKER_LIVE_AUDIT_FILENAME), 'utf-8')
+    expect(rawAudit.length).toBeGreaterThan(0)
+    expect(rawAudit).not.toContain('8362517')
+    expect(rawAudit).not.toContain('8362517001')
+    expect(rawAudit).not.toContain('HASH_PRIMARY_A')
+    const parsedRecords = hub.listBrokerLiveAudit({ limit: 50 })
+    expect(parsedRecords.some((r) => r.brokerOrderId?.startsWith('ord_'))).toBe(true)
+    expect(parsedRecords.some((r) => r.accountId?.startsWith('acct_'))).toBe(true)
+  })
+
+  it('R7.3-Final [P1 #17, #21 & P2 #2]: CN_A:000001 Ping An Bank vs SSE Index, 1w/1mo summary honesty, Top50 NY timezone & DST boundaries, and Yahoo-first heatmap cap backfill', async () => {
+    // 1. P1 #17: Bare CN_A:000001 MUST resolve as Ping An Bank (sz000001, NOT sh000001 SSE index!)
+    expect(isKnownIndexSymbol('000001', 'CN_A')).toBe(false)
+    expect(buildTencentKlineCandidates('000001', 'CN_A')).toEqual(['sz000001'])
+    expect(isKnownIndexSymbol('000001', 'CN_A', { instrumentType: 'INDEX' })).toBe(true)
+    expect(buildTencentKlineCandidates('000001', 'CN_A', { instrumentType: 'INDEX' })).toEqual(['sh000001'])
+    expect(isKnownIndexSymbol('000001.SH', 'CN_A')).toBe(true)
+    expect(buildTencentKlineCandidates('000001.SH', 'CN_A')).toEqual(['sh000001'])
+
+    // 1w / 1mo bars with < 52W span MUST NOT fabricate daily prevClose/open or 52W high/low
+    const weekly = parseEastMoneyPublicKlineResponse(
+      {
+        data: {
+          klines: [
+            '2026-12-04,10.0,11.0,11.5,9.5,1000',
+            '2026-12-11,11.0,12.0,12.5,10.5,1200'
+          ]
+        }
+      },
+      '1w'
+    )
+    expect(weekly.quoteSummary.lastPriceScaled).toBe(12_000_000)
+    expect(weekly.quoteSummary.prevCloseScaled).toBeNull()
+    expect(weekly.quoteSummary.openScaled).toBeNull()
+    expect(weekly.quoteSummary.week52HighScaled).toBeNull()
+    expect(weekly.quoteSummary.week52LowScaled).toBeNull()
+
+    // 2. P1 #21: America/New_York date unification across HKT/UTC midnight & DST boundaries + coverage counts
+    // 2026-12-18 09:00+08:00 == 2026-12-18T01:00:00Z == 2026-12-17 20:00 EST (NY is still Dec 17!)
+    expect(getMarketDateIsoInTimezone(new Date('2026-12-18T01:00:00Z'))).toBe('2026-12-17')
+    // DST spring forward (2026-03-08): 2026-03-09T03:30:00Z == 2026-03-08 23:30 EDT
+    expect(getMarketDateIsoInTimezone(new Date('2026-03-09T03:30:00Z'))).toBe('2026-03-08')
+    // DST fall back (2026-11-01): 2026-11-02T04:30:00Z == 2026-11-01 23:30 EST
+    expect(getMarketDateIsoInTimezone(new Date('2026-11-02T04:30:00Z'))).toBe('2026-11-01')
+
+    const calSvc = new RealCalendarService({
+      nowProvider: () => new Date('2026-12-18T01:00:00Z'), // NY date = 2026-12-17!
+      fetchFn: async (url) => {
+        if (url.includes('/analyst/AAPL/earnings-date')) {
+          return new Response(
+            JSON.stringify({ data: { reportDate: 'Dec 17, 2026', announcement: 'Confirmed' } }),
+            { status: 200 }
+          )
+        }
+        if (url.includes('/analyst/MSFT/earnings-date')) {
+          const abortErr = new Error('timeout')
+          abortErr.name = 'AbortError'
+          throw abortErr
+        }
+        if (url.includes('/analyst/NVDA/earnings-date')) {
+          return new Response('server error', { status: 500 })
+        }
+        return new Response(JSON.stringify({ data: {} }), { status: 200 })
+      }
+    })
+    const top50 = await calSvc.fetchUsTop50NextEarnings({
+      symbols: [
+        { symbol: 'AAPL', name: 'Apple', marketCapRank: 1 },
+        { symbol: 'MSFT', name: 'Microsoft', marketCapRank: 2 },
+        { symbol: 'NVDA', name: 'NVIDIA', marketCapRank: 3 }
+      ]
+    })
+    expect(top50.marketDateNy).toBe('2026-12-17')
+    expect(top50.totalCount).toBe(3)
+    expect(top50.coveredCount).toBe(1)
+    expect(top50.within7DaysCount).toBe(1) // Dec 17 is >= NY today (Dec 17) even though UTC is already Dec 18!
+    expect(top50.failedCount).toBe(1)
+    expect(top50.timedOutCount).toBe(1)
+    expect(top50.rows[0].nextEarningsDate).toBe('2026-12-17')
+    expect(top50.rows[0].dateStatus).toBe('confirmed')
+
+    // 3. P2 #2: Yahoo-first mode backfills missing marketCapUsd from Tencent while preserving Yahoo price/changeBps/source
+    const tencentCols = Array.from({ length: 50 }, () => '')
+    tencentCols[3] = '199.00'
+    tencentCols[4] = '195.00'
+    tencentCols[32] = '2.05'
+    tencentCols[45] = '32000.00' // 3.2T USD
+    const feedSvc = new Round5MarketFeedService({
+      getMarketDataSourcePreference: () => 'yahoo',
+      quoteFetchFn: async (url) => {
+        if (url.includes('query1.finance.yahoo.com/v7/finance/quote')) {
+          return new Response(
+            JSON.stringify({
+              quoteResponse: {
+                result: [
+                  {
+                    symbol: 'AAPL',
+                    regularMarketPrice: 225.5,
+                    regularMarketChangePercent: 1.42,
+                    marketCap: null
+                  }
+                ]
+              }
+            }),
+            { status: 200 }
+          )
+        }
+        if (url.includes('qt.gtimg.cn')) {
+          return new Response(`v_usAAPL="${tencentCols.join('~')}";`, { status: 200 })
+        }
+        return new Response('{}', { status: 404 })
+      }
+    })
+    const heatmap = await feedSvc.fetchHeatmapWithMarketCap({
+      symbols: [
+        { symbol: 'AAPL', name: 'Apple', groupId: 'tech', groupLabel: 'Tech', instrumentKind: 'equity' }
+      ]
+    })
+    const aaplCell = heatmap.items.find((c) => c.symbol === 'AAPL')
+    expect(aaplCell).toBeDefined()
+    expect(aaplCell?.changeBps).toBe(142) // Preserved from Yahoo!
+    expect(aaplCell?.marketCapUsd).toBe(3_200_000_000_000) // Backfilled from Tencent!
+    expect(aaplCell?.quoteSource).toBe('yahoo_v7_quote') // Preserved Yahoo attribution!
   })
 })

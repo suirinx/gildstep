@@ -586,6 +586,9 @@ export function TransactionModal({
     market: Market
     currency: CurrencyCode
     assetId?: string
+    instrumentType?: string
+    exchange?: string
+    instrumentIdentityKey?: string
     candidateLastPriceScaled?: number | null
     explicitPriceScaled?: number | null
   }) => {
@@ -659,10 +662,27 @@ export function TransactionModal({
       loading: true
     })
 
+    const matchedAsset = params.assetId ? assets.find((a) => a.id === params.assetId) : undefined
+    const resolvedInstrumentType =
+      params.instrumentType ??
+      (matchedAsset?.assetClass
+        ? matchedAsset.assetClass
+        : params.market === 'CN_OTC_FUND'
+          ? 'fund'
+          : params.market === 'CN_ETF'
+            ? 'etf'
+            : params.market === 'CRYPTO'
+              ? 'crypto'
+              : 'stock')
+
     void fetchFn({
       symbol: params.symbol,
       market: params.market,
-      currency: params.currency
+      currency: params.currency,
+      instrumentType: resolvedInstrumentType,
+      exchange: params.exchange,
+      instrumentIdentityKey:
+        params.instrumentIdentityKey ?? `${params.market}:${params.symbol.trim().toUpperCase()}`
     })
       .then((res) => {
         if (seq !== liveQuoteSeqRef.current) return
@@ -673,6 +693,13 @@ export function TransactionModal({
           return
         }
         const live = res.data
+        // P1 #17: NEVER prefill an index point level (e.g. SSE 000001 index) into a stock/ETF/fund trade unit price!
+        if (live.isIndex === true) {
+          setLiveQuoteHint((prev) =>
+            prev?.priceScaled && prev.priceScaled > 0 ? { ...prev, loading: false } : null
+          )
+          return
+        }
         const livePrice = live.priceScaled
         setLiveQuoteHint(
           livePrice && livePrice > 0

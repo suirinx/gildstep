@@ -351,13 +351,15 @@ class GildstepAppContainer(
                     val lastScaled = ext?.lastPriceScaled?.takeIf { it > 0L }
                         ?: bars.lastOrNull()?.close
                         ?: return@PublicMarketChartService null
+                    // P1 #20-Android: Never fabricate daily prevClose/OHLC/52W from intraday minute bars or short-span windows!
                     val prevScaled = ext?.prevCloseScaled
-                        ?: bars.getOrNull(bars.lastIndex - 1)?.close
+                        ?: if (interval == PublicChartInterval.D1 && bars.size >= 2) bars[bars.lastIndex - 1].close else null
                     val changeBps = if (prevScaled != null && prevScaled > 0L) {
                         MoneyMath.mulDivHalfEven(lastScaled - prevScaled, MoneyMath.BPS_SCALE, prevScaled).toInt()
                     } else {
                         null
                     }
+                    val has52wCoverage = PublicMarketChartService.hasFull52WeekSpan(bars, interval)
                     PublicMarketChartSnapshot(
                         symbol = sym,
                         displayName = UsStockNamePolicy.resolveCanonicalUsName(sym, rawName = ext?.assetName ?: displayName),
@@ -369,12 +371,12 @@ class GildstepAppContainer(
                         lastPriceScaled = lastScaled,
                         prevCloseScaled = prevScaled,
                         changeBps = changeBps,
-                        openScaled = bars.lastOrNull()?.open,
-                        highScaled = bars.lastOrNull()?.high,
-                        lowScaled = bars.lastOrNull()?.low,
-                        volume = ext?.volume ?: bars.lastOrNull()?.volume,
-                        week52HighScaled = ext?.week52HighScaled ?: bars.maxOfOrNull { it.high },
-                        week52LowScaled = ext?.week52LowScaled ?: bars.minOfOrNull { it.low },
+                        openScaled = if (interval == PublicChartInterval.D1) bars.lastOrNull()?.open else null,
+                        highScaled = if (interval == PublicChartInterval.D1) bars.lastOrNull()?.high else null,
+                        lowScaled = if (interval == PublicChartInterval.D1) bars.lastOrNull()?.low else null,
+                        volume = ext?.volume ?: if (interval == PublicChartInterval.D1) bars.lastOrNull()?.volume else null,
+                        week52HighScaled = ext?.week52HighScaled ?: if (has52wCoverage) bars.maxOfOrNull { it.high } else null,
+                        week52LowScaled = ext?.week52LowScaled ?: if (has52wCoverage) bars.minOfOrNull { it.low } else null,
                         bars = bars,
                         fetchedAtUtc = hist.fetchedAtUtc,
                     )

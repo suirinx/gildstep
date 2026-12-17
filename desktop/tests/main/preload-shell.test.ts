@@ -841,6 +841,12 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
         [{ approvalId: 'appr-1', nonce: 'n1', decision: 'approve', humanConfirmedCheckbox: true }]
       ],
       ['listPendingTradeApprovals', IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_APPROVALS, []],
+      ['listPendingIbkrReplies', IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_REPLIES, []],
+      [
+        'resolveIbkrOrderReply',
+        IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY,
+        [{ approvalId: 'appr-1', replyId: 'reply-1', nonce: 'n1', decision: 'confirm', humanConfirmedCheckbox: true }]
+      ],
       ['listBrokerLiveAudit', IPC_CHANNELS.BROKER_LIVE_LIST_AUDIT, [{ limit: 20 }]],
       // v1.9.2 Mobile Companion Sync (.gsproj / .gsdraft / Zero-Secret QR) & SQLite Maintenance
       ['publishMobileProjectionNow', IPC_CHANNELS.SYNC_PUBLISH_MOBILE_PROJECTION, [{}]],
@@ -1082,6 +1088,11 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
         'onBrokerTradeApprovalRequested',
         IPC_EVENTS.BROKER_TRADE_APPROVAL_REQUESTED,
         { approvalId: 'bta-1', nonce: 'nonce-1', status: 'pending', source: 'ui', mode: 'demo' }
+      ],
+      [
+        'onBrokerIbkrRepliesUpdated',
+        IPC_EVENTS.BROKER_IBKR_REPLIES_UPDATED,
+        [{ approvalId: 'bta-1', replyId: 'reply-1', nonce: 'nonce-1', stepNumber: 1 }]
       ],
       [
         'onLanDraftReceived',

@@ -20,6 +20,9 @@ export const BROKER_LIVE_SLICE_ACTION_KEYS = [
   'requestLiveTradeApproval',
   'resolveLiveTradeApproval',
   'listPendingTradeApprovals',
+  'listPendingIbkrReplies',
+  'resolveIbkrOrderReply',
+  'setPendingIbkrReplies',
   'listBrokerLiveAudit',
   'pushPendingTradeApproval',
   'clearBrokerOrderWhatIfPreview',
@@ -198,9 +201,13 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
         void get().listBrokerLiveAudit()
         if (
           res.data.status === 'approved_executed' ||
+          res.data.status === 'approved_cancel_requested' ||
           res.data.status === 'approved_demo_simulated'
         ) {
           void get().getBrokerLiveSnapshot()
+        }
+        if (res.data.status === 'confirmation_required' || res.data.replyId) {
+          void get().listPendingIbkrReplies()
         }
       } else if (res && !res.ok) {
         set({ brokerLiveError: res.message })
@@ -214,6 +221,51 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
         invoke: (a) => a.listPendingTradeApprovals(),
         onSuccess: (pendingTradeApprovals) => set({ pendingTradeApprovals })
       }),
+
+    listPendingIbkrReplies: async () =>
+      runApi({
+        method: 'listPendingIbkrReplies',
+        invoke: (a) => a.listPendingIbkrReplies(),
+        onSuccess: (pendingIbkrReplies) => set({ pendingIbkrReplies })
+      }),
+
+    resolveIbkrOrderReply: async (input) => {
+      const startPurge = ctx.getLocalPurgeSeq()
+      const res = await runApi({
+        method: 'resolveIbkrOrderReply',
+        busyFlag: 'resolvingBrokerTradeApproval',
+        invoke: (a) => a.resolveIbkrOrderReply(input),
+        onSuccess: (receipt) =>
+          set((s) => ({
+            lastTradeExecutionReceipt: receipt,
+            pendingIbkrReplies: s.pendingIbkrReplies.filter(
+              (item) => !(item.approvalId === input.approvalId && item.replyId === input.replyId)
+            ),
+            brokerLiveError: null
+          }))
+      })
+      if (res?.ok && ctx.getLocalPurgeSeq() === startPurge && !isSecurityBlocked(get().security)) {
+        void get().listBrokerLiveAudit()
+        void get().listPendingIbkrReplies()
+        if (
+          res.data.status === 'approved_executed' ||
+          res.data.status === 'approved_cancel_requested'
+        ) {
+          void get().getBrokerLiveSnapshot()
+        }
+      } else if (res && !res.ok) {
+        set({ brokerLiveError: res.message })
+      }
+      return res
+    },
+
+    setPendingIbkrReplies: (replies) => {
+      if (isSecurityBlocked(get().security)) {
+        set({ pendingIbkrReplies: [] })
+        return
+      }
+      set({ pendingIbkrReplies: replies })
+    },
 
     listBrokerLiveAudit: async (input) =>
       runApi({

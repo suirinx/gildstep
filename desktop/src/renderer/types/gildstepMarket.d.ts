@@ -84,6 +84,8 @@ export interface GildstepSingleQuoteResult {
   isOfficialBroker: boolean
   observedAt: string | null
   fxToBaseMicros: number | null
+  isIndex?: boolean
+  canonicalSymbol?: string
 }
 
 export interface GildstepPublicKlineBar {
@@ -119,6 +121,8 @@ export interface GildstepPublicKlineResponse {
   quoteSummary: GildstepPublicKlineQuoteSummary
   bars: GildstepPublicKlineBar[]
   fetchedAt: string
+  isIndex?: boolean
+  canonicalSymbol?: string
 }
 
 export interface GildstepRadarIndexQuoteCard {
@@ -286,6 +290,9 @@ export interface GildstepMarketBridge {
     symbol: string
     market: Market
     currency?: CurrencyCode
+    instrumentType?: string
+    exchange?: string
+    instrumentIdentityKey?: string
   }) => Promise<IpcResult<GildstepSingleQuoteResult>>
   fetchPublicKline: (input: {
     symbol: string
@@ -293,6 +300,9 @@ export interface GildstepMarketBridge {
     interval: PublicKlineInterval
     limit?: number
     currency?: CurrencyCode
+    instrumentType?: string
+    exchange?: string
+    instrumentIdentityKey?: string
   }) => Promise<IpcResult<GildstepPublicKlineResponse>>
   getMarketRadarSnapshot: (input?: {
     sessionMode?: 'current' | 'last_close'

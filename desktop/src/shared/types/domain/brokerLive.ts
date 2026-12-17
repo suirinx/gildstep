@@ -121,6 +121,8 @@ export interface BrokerLiveAccountSummary {
   accountHash?: string
   /** False when the account lacks a verified per-account routing hash. */
   tradable?: boolean
+  /** Stable reason code when account is non-tradable (e.g. 'MISSING_ACCOUNT_HASH_MAPPING'). */
+  reasonCode?: string | null
 }
 
 export interface BrokerLivePosition {
@@ -466,9 +468,13 @@ export interface BrokerOrderWhatIfPreview {
   marginImpactMinor: number | null
   equityWithLoanChangeMinor: number | null
   buyingPowerAfterMinor: number | null
-  currentPositionWeightPct: number
-  postTradePositionWeightPct: number
-  weightDeltaPct: number
+  currentPositionWeightPct: number | null
+  postTradePositionWeightPct: number | null
+  weightDeltaPct: number | null
+  /** Explicit concentration assessment status so missing FX or valuation is never masked as 0%. */
+  weightImpactStatus?: 'assessed' | 'unassessed'
+  /** Machine-readable reason when weightImpactStatus === 'unassessed'. */
+  weightImpactReasonCode?: 'MISSING_FX_RATE' | 'MISSING_PORTFOLIO_VALUATION' | null
   warnings: string[]
   /** Hard broker preview rejections that MUST block creating an approvable order ticket. */
   rejects?: string[]
@@ -481,18 +487,39 @@ export interface BrokerOrderWhatIfPreview {
   source: 'ibkr_whatif' | 'schwab_preview' | 'demo_simulated' | 'local_estimate'
 }
 
+export interface BrokerOriginalOrderSnapshot {
+  orderId: string
+  accountId: string
+  symbol: string
+  conid: string | null
+  side: BrokerLiveOrderSide
+  quantity: number
+  remainingQuantity: number
+  orderType: BrokerLiveOrderType
+  limitPrice: number | null
+  stopPrice: number | null
+  tif: BrokerLiveOrderTif
+  currency: CurrencyCode
+  status: BrokerLiveOrderStatus
+}
+
 export interface BrokerTradeApprovalDigestPayload {
   provider: BrokerLiveProviderId
   accountId: string
   action: BrokerTradeAction
   orderId: string | null
   symbol: string
+  conid?: string | null
+  resolvedExchange?: string | null
+  resolvedCurrency?: CurrencyCode | null
+  currency?: CurrencyCode
   side: BrokerLiveOrderSide | null
   quantity: number | null
   orderType: BrokerLiveOrderType | null
   limitPrice: number | null
   stopPrice: number | null
   tif: BrokerLiveOrderTif | null
+  sessionVersion?: number
 }
 
 /**
@@ -507,6 +534,8 @@ export interface BrokerPendingTradeApproval {
   status: 'pending'
   source: BrokerTradeSource
   mode: 'demo' | 'real'
+  sessionVersion?: number
+  normalizedEndpoint?: string
   intent: BrokerTradeApprovalDigestPayload & {
     conid?: string | null
     resolvedExchange?: string | null
@@ -514,6 +543,8 @@ export interface BrokerPendingTradeApproval {
     currency: CurrencyCode
     reason?: string | null
   }
+  /** Verified snapshot of the target working order for CANCEL / REPLACE diffs. */
+  originalOrder?: BrokerOriginalOrderSnapshot | null
   preview: BrokerOrderWhatIfPreview
   requestedAt: string
   expiresAt: string
@@ -530,12 +561,43 @@ export interface RequestLiveTradeApprovalResult {
   digest: string
   source: BrokerTradeSource
   mode: 'demo' | 'real'
+  sessionVersion?: number
   requestedAt: string
   expiresAt: string
   ttlSeconds: number
   intent: BrokerPendingTradeApproval['intent']
+  originalOrder?: BrokerOriginalOrderSnapshot | null
   preview: BrokerOrderWhatIfPreview
   message: string
+}
+
+/**
+ * Stateful IBKR Client Portal `/iserver/reply/{replyId}` confirmation challenge bound
+ * strictly to the originating approval's frozen canonical order, account, session, and endpoint.
+ */
+export interface PendingIbkrReplyChallenge {
+  approvalId: string
+  replyId: string
+  nonce: string
+  digest: string
+  accountId: string
+  sessionVersion: number
+  normalizedEndpoint: string
+  replyMessages: string[]
+  intent: BrokerPendingTradeApproval['intent']
+  preview: BrokerOrderWhatIfPreview
+  createdAt: string
+  expiresAt: string
+  ttlSeconds: number
+  stepNumber: number
+}
+
+export interface ResolveIbkrOrderReplyInput {
+  approvalId: string
+  replyId: string
+  nonce: string
+  decision: 'confirm' | 'decline'
+  humanConfirmedCheckbox: boolean
 }
 
 export interface ResolveLiveTradeApprovalInput {
@@ -551,9 +613,11 @@ export interface BrokerLiveExecutionReceipt {
   approvalId: string
   status:
     | 'approved_executed'
+    | 'approved_cancel_requested'
     | 'approved_demo_simulated'
     | 'confirmation_required'
     | 'unverified_reconcile_required'
+    | 'declined'
     | 'rejected'
     | 'failed'
   mode: 'demo' | 'real'
@@ -567,10 +631,12 @@ export interface BrokerLiveExecutionReceipt {
   resolvedAt: string
   message: string
   demoSimulated: boolean
-  /** Explicit IBKR reply challenge ID requiring user confirmation via `confirmIbkrOrderReply`. */
+  /** Explicit IBKR reply challenge ID requiring user confirmation via `resolveIbkrOrderReply`. */
   replyId?: string | null
   /** Explicit IBKR risk warning text associated with `replyId`. */
   replyMessage?: string | null
+  /** Full list of IBKR risk warning messages associated with `replyId`. */
+  replyMessages?: string[]
 }
 
 export type BrokerLiveAuditEventType =

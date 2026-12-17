@@ -55,6 +55,8 @@ import {
   type BrokerOrderIntentInput,
   type BrokerOrderWhatIfPreview,
   type BrokerPendingTradeApproval,
+  type PendingIbkrReplyChallenge,
+  type ResolveIbkrOrderReplyInput,
   type BrokerTradeSource,
   type GetBrokerLiveQuotesInput,
   type GetBrokerLiveSnapshotInput,
@@ -1154,6 +1156,7 @@ export interface SensitiveDataSlice {
   brokerOptionChain: BrokerOptionChainSnapshot | null
   brokerOrderWhatIfPreview: BrokerOrderWhatIfPreview | null
   pendingTradeApprovals: BrokerPendingTradeApproval[]
+  pendingIbkrReplies: PendingIbkrReplyChallenge[]
   lastTradeExecutionReceipt: BrokerLiveExecutionReceipt | null
   brokerLiveAudit: BrokerLiveAuditRecord[]
   brokerLiveError: string | null
@@ -1315,6 +1318,7 @@ export const EMPTY_SENSITIVE_SLICE: SensitiveDataSlice = {
   brokerOptionChain: null,
   brokerOrderWhatIfPreview: null,
   pendingTradeApprovals: [],
+  pendingIbkrReplies: [],
   lastTradeExecutionReceipt: null,
   brokerLiveAudit: [],
   brokerLiveError: null,
@@ -1963,6 +1967,11 @@ export interface AppStoreActions {
     input: ResolveLiveTradeApprovalInput
   ) => Promise<IpcResult<BrokerLiveExecutionReceipt> | null>
   listPendingTradeApprovals: () => Promise<IpcResult<BrokerPendingTradeApproval[]> | null>
+  listPendingIbkrReplies: () => Promise<IpcResult<PendingIbkrReplyChallenge[]> | null>
+  resolveIbkrOrderReply: (
+    input: ResolveIbkrOrderReplyInput
+  ) => Promise<IpcResult<BrokerLiveExecutionReceipt> | null>
+  setPendingIbkrReplies: (replies: PendingIbkrReplyChallenge[]) => void
   listBrokerLiveAudit: (
     input?: ListBrokerLiveAuditInput
   ) => Promise<IpcResult<BrokerLiveAuditRecord[]> | null>

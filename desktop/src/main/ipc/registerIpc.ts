@@ -20,6 +20,7 @@ import {
   type MarketDataSourcePreference,
   type MarketRegimeSnapshot,
   type McpPendingApprovalRecord,
+  type PendingIbkrReplyChallenge,
   type ProfileId,
   type ProxyConfig,
   type QuoteRefreshResult,
@@ -259,6 +260,7 @@ export interface RendererEventBroadcaster {
   sendSchwabCallbackEvent?: (event: SchwabOAuthCallbackEvent) => void
   sendTrayAction?: (action: TrayActionType) => void
   sendBrokerTradeApprovalRequested?: (approval: BrokerPendingTradeApproval) => void
+  sendBrokerIbkrRepliesUpdated?: (replies: PendingIbkrReplyChallenge[]) => void
   sendLanDraftReceived?: (event: LanSyncDraftReceivedEvent) => void
 }
 
@@ -292,6 +294,8 @@ export function createWindowEventBroadcaster(
     sendTrayAction: (action) => emit(IPC_EVENTS.TRAY_ACTION, action),
     sendBrokerTradeApprovalRequested: (approval) =>
       emit(IPC_EVENTS.BROKER_TRADE_APPROVAL_REQUESTED, approval),
+    sendBrokerIbkrRepliesUpdated: (replies) =>
+      emit(IPC_EVENTS.BROKER_IBKR_REPLIES_UPDATED, replies),
     sendLanDraftReceived: (event) => emit(IPC_EVENTS.SYNC_LAN_DRAFT_RECEIVED, event)
   }
 }
@@ -1791,6 +1795,11 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       broadcaster.sendBrokerTradeApprovalRequested?.(approval)
     }
   })
+  const unsubBrokerIbkrReplies = brokerLiveHubService.onPendingIbkrRepliesUpdated?.((replies) => {
+    if (!guard.isLocked()) {
+      broadcaster.sendBrokerIbkrRepliesUpdated?.(replies)
+    }
+  })
 
   const registeredChannels: string[] = []
   const register: IpcRegisterFn = <T>(
@@ -2354,6 +2363,9 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     broadcaster,
     dialogs,
     localAgentService,
+    onBrokerSyncConfigUpdated: (provider) => {
+      brokerLiveHubService.revokeAllPendingApprovals(`broker_sync_config_updated_${provider}`)
+    },
     onSafeLog
   })
 
@@ -2789,6 +2801,7 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
       unsubAgentStream()
       unsubSchwabCallback()
       unsubBrokerTradeApproval()
+      unsubBrokerIbkrReplies?.()
       if (typeof ipcMain.removeHandler === 'function') {
         for (const channel of registeredChannels) {
           ipcMain.removeHandler(channel)

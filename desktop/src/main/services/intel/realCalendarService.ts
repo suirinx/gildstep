@@ -30,6 +30,33 @@ export const FED_FOMC_CALENDAR_URL = 'https://www.federalreserve.gov/monetarypol
 export const BLS_SCHEDULE_URL = 'https://www.bls.gov/schedule/news_release/cpi.htm' as const
 export const NASDAQ_EARNINGS_CALENDAR_BASE = 'https://api.nasdaq.com/api/calendar/earnings' as const
 export const TOP50_EARNINGS_CACHE_TTL_MS = 24 * 60 * 60 * 1000 // 24 hours
+export const US_MARKET_TIMEZONE = 'America/New_York' as const
+
+/**
+ * Formats an instant as a YYYY-MM-DD calendar date in the specified IANA timezone
+ * (defaulting to `America/New_York` for US equity market dates, properly respecting EST/EDT DST).
+ */
+export function getMarketDateIsoInTimezone(
+  date: Date,
+  timeZone: string = US_MARKET_TIMEZONE
+): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(date)
+  const year = parts.find((p) => p.type === 'year')?.value ?? String(date.getUTCFullYear())
+  const month = parts.find((p) => p.type === 'month')?.value ?? String(date.getUTCMonth() + 1).padStart(2, '0')
+  const day = parts.find((p) => p.type === 'day')?.value ?? String(date.getUTCDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
+function addIsoCalendarDays(isoDate: string, deltaDays: number): string {
+  const ms = Date.parse(`${isoDate}T00:00:00Z`)
+  if (!Number.isFinite(ms)) return isoDate
+  return new Date(ms + deltaDays * 86_400_000).toISOString().slice(0, 10)
+}
 
 const NASDAQ_BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
@@ -537,7 +564,11 @@ export class RealCalendarService {
   private readonly scopedFetch: PolicyFetchFn
   private readonly nowProvider: () => Date
   private readonly timeoutMs: number
-  private top50Cache: { data: UsTop50EarningsResponseDto; expiresAtMs: number } | null = null
+  private top50Cache: {
+    data: UsTop50EarningsResponseDto
+    expiresAtMs: number
+    marketDateNy: string
+  } | null = null
 
   constructor(options: RealCalendarServiceOptions = {}) {
     this.scopedFetch = createPolicyScopedFetch('MarketIntelPolicy', options.fetchFn)
@@ -885,10 +916,18 @@ export class RealCalendarService {
     const now = this.nowProvider()
     const nowMs = now.getTime()
     const fetchedAt = now.toISOString()
-    const todayIso = fetchedAt.slice(0, 10)
+    // Unify reference date, 7-day window, and cache key strictly to America/New_York market date!
+    const marketDateNy = getMarketDateIsoInTimezone(now, US_MARKET_TIMEZONE)
+    const windowEndNy = addIsoCalendarDays(marketDateNy, 6)
     const useDefaultList = !options?.symbols || options.symbols.length === 0
 
-    if (useDefaultList && !options?.forceRefresh && this.top50Cache && nowMs < this.top50Cache.expiresAtMs) {
+    if (
+      useDefaultList &&
+      !options?.forceRefresh &&
+      this.top50Cache &&
+      this.top50Cache.marketDateNy === marketDateNy &&
+      nowMs < this.top50Cache.expiresAtMs
+    ) {
       return {
         ...this.top50Cache.data,
         rows: this.top50Cache.data.rows.map((r) => ({ ...r }))
@@ -898,6 +937,8 @@ export class RealCalendarService {
     const targets = useDefaultList ? TOP_50_US_EARNINGS_SYMBOLS : options!.symbols!
     const rows: UsTop50EarningsRowDto[] = new Array(targets.length)
     let cursor = 0
+    let failedCount = 0
+    let timedOutCount = 0
     const workerCount = Math.min(8, Math.max(1, targets.length))
     const batchStartMs = Date.now()
     const PRIMARY_TIMEOUT_MS = 10_000
@@ -926,6 +967,7 @@ export class RealCalendarService {
         let fiscalQuarter: string | null = null
         let epsForecast: string | null = null
         let primaryTimedOut = false
+        let primaryFailed = false
 
         try {
           const text = await this.fetchText(
@@ -962,23 +1004,26 @@ export class RealCalendarService {
             epsForecast = String(d.epsForecast).trim()
           }
 
-          if (parsedCandidate && parsedCandidate >= todayIso) {
+          if (parsedCandidate && parsedCandidate >= marketDateNy) {
             nextEarningsDate = parsedCandidate
             const isEstimated =
               announcement.includes('*') ||
               reportText.includes('*') ||
               /estimated|algorithm|derived/i.test(`${announcement} ${reportText} ${d?.notificationText ?? ''}`)
             dateStatus = isEstimated ? 'estimated' : 'confirmed'
-          } else if (parsedCandidate && parsedCandidate < todayIso) {
+          } else if (parsedCandidate && parsedCandidate < marketDateNy) {
             lastReportDate = parsedCandidate
           }
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') {
             primaryTimedOut = true
+          } else {
+            primaryFailed = true
           }
           // Proceed to earnings-surprise fallback cleanly when primary did not time out
         }
 
+        let surpriseSucceeded = false
         // If upcoming date is missing and batch still within fast budget, query earnings-surprise for lastReportDate
         if (nextEarningsDate === null && !primaryTimedOut && Date.now() - batchStartMs < SURPRISE_BUDGET_MS) {
           try {
@@ -1003,6 +1048,7 @@ export class RealCalendarService {
             }
             const firstRow = json?.data?.earningsSurpriseTable?.rows?.[0]
             if (firstRow) {
+              surpriseSucceeded = true
               const reported = parseNasdaqDateToIso(firstRow.dateReported)
               if (reported) lastReportDate = reported
               if (!fiscalQuarter && firstRow.fiscalQtrEnd && String(firstRow.fiscalQtrEnd).trim()) {
@@ -1022,6 +1068,12 @@ export class RealCalendarService {
           }
         }
 
+        if (primaryTimedOut) {
+          timedOutCount += 1
+        } else if (primaryFailed && !surpriseSucceeded) {
+          failedCount += 1
+        }
+
         rows[idx] = {
           symbol: spec.symbol,
           name: spec.name,
@@ -1038,17 +1090,31 @@ export class RealCalendarService {
 
     await Promise.all(workers)
 
+    const totalCount = targets.length
+    const coveredCount = Math.max(0, totalCount - failedCount - timedOutCount)
     const confirmedCount = rows.filter((r) => r.dateStatus === 'confirmed').length
     const estimatedCount = rows.filter((r) => r.dateStatus === 'estimated').length
     const pendingCount = rows.filter((r) => r.dateStatus === 'pending_announcement').length
+    const within7DaysCount = rows.filter(
+      (r) =>
+        r.nextEarningsDate !== null &&
+        r.nextEarningsDate >= marketDateNy &&
+        r.nextEarningsDate <= windowEndNy
+    ).length
     const hasAnyKnownDate = rows.some((r) => r.nextEarningsDate !== null || r.lastReportDate !== null)
     const cachedUntil = new Date(nowMs + TOP50_EARNINGS_CACHE_TTL_MS).toISOString()
 
     const result: UsTop50EarningsResponseDto = {
       rows,
+      marketDateNy,
+      totalCount,
+      coveredCount,
+      within7DaysCount,
       confirmedCount,
       estimatedCount,
       pendingCount,
+      failedCount,
+      timedOutCount,
       fetchedAt,
       cachedUntil,
       credibility: hasAnyKnownDate
@@ -1057,8 +1123,11 @@ export class RealCalendarService {
             sourceUrl: 'https://www.nasdaq.com/market-activity/earnings',
             fetchedAt,
             observedAt: fetchedAt,
-            dataQuality: confirmedCount + estimatedCount > 0 ? 'CONFIRMED' : 'PARTIAL',
-            methodology: 'nasdaq-us-top50-next-earnings-v1'
+            dataQuality:
+              failedCount === 0 && timedOutCount === 0 && confirmedCount + estimatedCount > 0
+                ? 'CONFIRMED'
+                : 'PARTIAL',
+            methodology: 'nasdaq-us-top50-next-earnings-ny-v2'
           })
         : createUnavailableCredibility({
             source: 'nasdaq_analyst_earnings_date',
@@ -1073,7 +1142,8 @@ export class RealCalendarService {
     if (useDefaultList && hasAnyKnownDate) {
       this.top50Cache = {
         data: { ...result, rows: result.rows.map((r) => ({ ...r })) },
-        expiresAtMs: nowMs + TOP50_EARNINGS_CACHE_TTL_MS
+        expiresAtMs: nowMs + TOP50_EARNINGS_CACHE_TTL_MS,
+        marketDateNy
       }
     }
 

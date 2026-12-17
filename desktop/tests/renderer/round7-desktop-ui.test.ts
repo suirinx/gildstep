@@ -19,7 +19,10 @@ import {
   KlineOverlayChart,
   computeDynamicKdjYScale
 } from '../../src/renderer/components/dossier/KlineOverlayChart'
-import { PublicQuoteAndKlineWorkbench } from '../../src/renderer/components/wavec/PublicQuoteAndKlineWorkbench'
+import {
+  PublicQuoteAndKlineWorkbench,
+  doesPublicKlineResponseMatchTarget
+} from '../../src/renderer/components/wavec/PublicQuoteAndKlineWorkbench'
 import { FearGreedTrendPanel } from '../../src/renderer/components/market/FearGreedTrendPanel'
 import { SquarifiedHeatmapPanel } from '../../src/renderer/components/market/SquarifiedHeatmapPanel'
 import { FlashNews48hPanel } from '../../src/renderer/components/market/FlashNews48hPanel'
@@ -79,6 +82,7 @@ import {
 } from '../../src/shared/types/domain'
 import { getTodayIsoInTimezone } from '../../src/shared/engine/obligations'
 import { computeTechnicalIndicators } from '../../src/shared/engine/technicalIndicators'
+import { computeBrokerLiveAnalytics } from '../../src/shared/engine/brokerLiveAnalytics'
 import type {
   MarketDataSourceProbeResult,
   UsMarketSentimentCockpitDto
@@ -749,7 +753,7 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     const zhR73 = flatten((zh as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
     const enR73 = flatten((en as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
     expect(zhR73).toEqual(enR73)
-    expect(zhR73.length).toBeGreaterThanOrEqual(24)
+    expect(zhR73.length).toBeGreaterThanOrEqual(45)
   })
 
   it('Round 7.2: renders CreditCardModal manual notes, ObligationsView due-date banner/utilization/notes, OverviewView due-date strip, TransactionModal/AccountModal profile bridges, and enforces zero privacy-canary leak', () => {
@@ -1420,5 +1424,301 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
 
     // 5. Market cap formatting sanity (no 10x error)
     expect(formatMarketCap('en', 2.96e12, 'USD')).toBe('USD 2.96T')
+
+    // 6. Round 7.3 Final Wave: IBKR reply modal + canary privacy block + REPLACE diff + unassessed weight
+    const replaceApproval = {
+      ...stpLmtApproval,
+      approvalId: 'apr-replace-1',
+      intent: {
+        ...stpLmtApproval.intent,
+        action: 'REPLACE' as const,
+        side: 'BUY' as const,
+        orderId: '998877',
+        conid: '4815747',
+        resolvedExchange: 'NASDAQ',
+        resolvedCurrency: 'USD' as const
+      },
+      originalOrder: {
+        orderId: '998877',
+        accountId: 'U123456',
+        symbol: 'NVDA',
+        conid: '4815747',
+        side: 'BUY' as const,
+        quantity: 5,
+        remainingQuantity: 5,
+        orderType: 'LMT' as const,
+        limitPrice: 140.0,
+        stopPrice: null,
+        tif: 'DAY' as const,
+        currency: 'USD' as const,
+        status: 'working' as const
+      },
+      preview: {
+        ...stpLmtApproval.preview,
+        currentPositionWeightPct: null,
+        postTradePositionWeightPct: null,
+        weightDeltaPct: null,
+        weightImpactStatus: 'unassessed' as const,
+        weightImpactReasonCode: 'MISSING_FX_RATE' as const
+      }
+    }
+    setStoreForSsr({
+      pendingTradeApprovals: [replaceApproval as never],
+      pendingIbkrReplies: [],
+      security: { ...useAppStore.getState().security, privacyBlur: false }
+    })
+    const replaceHtml = renderWithI18n(
+      createElement(BrokerTradeApprovalModal, { nowMs: Date.parse('2026-12-17T08:00:10Z') })
+    )
+    expect(replaceHtml).toContain('data-testid="broker-approval-contract-identity"')
+    expect(replaceHtml).toContain('conid 4815747')
+    expect(replaceHtml).toContain('NASDAQ')
+    expect(replaceHtml).toContain('data-testid="broker-approval-replace-diff"')
+    expect(replaceHtml).toContain('data-testid="broker-approval-weight-unassessed"')
+
+    const replyChallenge = {
+      approvalId: 'apr-ibkr-reply-1',
+      replyId: `reply-${PRIVACY_CANARY}`,
+      nonce: 'reply-nonce-1',
+      digest: 'cafebabe1234',
+      accountId: `U${PRIVACY_CANARY}`,
+      sessionVersion: 2,
+      normalizedEndpoint: 'https://127.0.0.1:5000',
+      replyMessages: [`Order value exceeds limit ${PRIVACY_CANARY} USD`],
+      intent: {
+        ...stpLmtApproval.intent,
+        conid: '4815747',
+        resolvedExchange: 'NASDAQ',
+        resolvedCurrency: 'USD' as const
+      },
+      preview: stpLmtApproval.preview,
+      createdAt: '2026-12-17T08:00:00Z',
+      expiresAt: '2026-12-17T08:02:00Z',
+      ttlSeconds: 120,
+      stepNumber: 1
+    }
+    setStoreForSsr({
+      pendingTradeApprovals: [],
+      pendingIbkrReplies: [replyChallenge as never],
+      security: { ...useAppStore.getState().security, privacyBlur: false }
+    })
+    const replyVisibleHtml = renderWithI18n(
+      createElement(BrokerTradeApprovalModal, { nowMs: Date.parse('2026-12-17T08:00:10Z') })
+    )
+    expect(replyVisibleHtml).toContain('data-testid="ibkr-reply-challenge-modal"')
+    expect(replyVisibleHtml).toContain('data-testid="ibkr-reply-confirm-btn"')
+    expect(replyVisibleHtml).toContain('data-testid="ibkr-reply-decline-btn"')
+    expect(replyVisibleHtml).toContain(`Order value exceeds limit ${PRIVACY_CANARY} USD`)
+
+    setStoreForSsr({
+      pendingTradeApprovals: [],
+      pendingIbkrReplies: [replyChallenge as never],
+      security: { ...useAppStore.getState().security, privacyBlur: true }
+    })
+    const replyBlurredHtml = renderWithI18n(
+      createElement(BrokerTradeApprovalModal, { nowMs: Date.parse('2026-12-17T08:00:10Z') })
+    )
+    expect(replyBlurredHtml).toContain('data-testid="ibkr-reply-privacy-block-banner"')
+    expect(replyBlurredHtml).toContain('data-testid="ibkr-reply-confirm-btn" disabled=""')
+    expect(replyBlurredHtml).not.toContain(PRIVACY_CANARY)
+
+    // 7. PublicQuoteAndKlineWorkbench canonical match for 000300.SS / 000001.SS / HSTECH.HK & interval isolation
+    const makeMockResp = (symbol: string, market: 'CN_A' | 'HK', interval: '1d' | '15m', isIndex = true) =>
+      ({
+        symbol,
+        canonicalSymbol: symbol,
+        market,
+        interval,
+        currency: market === 'CN_A' ? 'CNY' : 'HKD',
+        source: 'tencent_qt',
+        isOfficialBroker: false,
+        isIndex,
+        quoteSummary: {
+          lastPriceScaled: null,
+          prevCloseScaled: null,
+          changePct: null,
+          openScaled: null,
+          highScaled: null,
+          lowScaled: null,
+          volume: null,
+          week52HighScaled: null,
+          week52LowScaled: null,
+          observedAt: null
+        },
+        bars: [],
+        fetchedAt: '2026-12-17T08:00:00Z'
+      }) as never
+    expect(
+      doesPublicKlineResponseMatchTarget(
+        makeMockResp('000300.SH', 'CN_A', '1d', true),
+        { symbol: '000300.SS', name: 'CSI 300', market: 'CN_A', currency: 'CNY', instrumentType: 'INDEX' },
+        '1d'
+      )
+    ).toBe(true)
+    expect(
+      doesPublicKlineResponseMatchTarget(
+        makeMockResp('sh000001', 'CN_A', '1d', true),
+        { symbol: '000001.SS', name: 'SSE', market: 'CN_A', currency: 'CNY', instrumentType: 'INDEX' },
+        '1d'
+      )
+    ).toBe(true)
+    expect(
+      doesPublicKlineResponseMatchTarget(
+        makeMockResp('HSTECH', 'HK', '1d', true),
+        { symbol: 'HSTECH.HK', name: 'HSTECH', market: 'HK', currency: 'HKD', instrumentType: 'INDEX' },
+        '1d'
+      )
+    ).toBe(true)
+    // Interval mismatch (1d bars under 15m pill) MUST return false so stale Daily bars never show on failed 15m switch!
+    expect(
+      doesPublicKlineResponseMatchTarget(
+        makeMockResp('000300.SH', 'CN_A', '1d', true),
+        { symbol: '000300.SS', name: 'CSI 300', market: 'CN_A', currency: 'CNY', instrumentType: 'INDEX' },
+        '15m'
+      )
+    ).toBe(false)
+    // Index response MUST NOT match Ping An Bank stock target
+    expect(
+      doesPublicKlineResponseMatchTarget(
+        makeMockResp('000001.SH', 'CN_A', '1d', true),
+        { symbol: '000001', name: 'Ping An Bank', market: 'CN_A', currency: 'CNY', instrumentType: 'stock' },
+        '1d'
+      )
+    ).toBe(false)
+
+    // 8. MarketCalendarRelatedPanel partial coverage vs full coverage + unified ICS export enablement
+    const partialTop50Dto = {
+      fetchedAt: `${todayIso}T08:00:00Z`,
+      source: 'yahoo',
+      marketDateNy: todayIso,
+      totalCount: 50,
+      coveredCount: 42,
+      within7DaysCount: 0,
+      pendingCount: 5,
+      failedCount: 5,
+      timedOutCount: 3,
+      credibility: { dataQuality: 'PARTIAL', source: 'yahoo', fetchedAt: `${todayIso}T08:00:00Z` },
+      rows: [{ ...sampleRows[4], nextEarningsDate: futureDate }]
+    } as never
+    const partialHtml = renderWithI18n(
+      createElement(MarketCalendarRelatedPanel, {
+        events: [],
+        directSymbols: [],
+        fundDisclosures: [],
+        initialCategory: 'top50',
+        initialTop50Earnings: partialTop50Dto
+      })
+    )
+    expect(partialHtml).toContain('data-testid="calendar-top50-partial-coverage-state"')
+    expect(partialHtml).not.toContain('data-testid="calendar-top50-empty-7d"')
+
+    const confirmedTop50Dto = {
+      fetchedAt: `${todayIso}T08:00:00Z`,
+      source: 'yahoo',
+      marketDateNy: todayIso,
+      totalCount: 50,
+      coveredCount: 50,
+      within7DaysCount: 1,
+      pendingCount: 0,
+      failedCount: 0,
+      timedOutCount: 0,
+      credibility: { dataQuality: 'CONFIRMED', source: 'yahoo', fetchedAt: `${todayIso}T08:00:00Z` },
+      rows: [{ ...sampleRows[1], nextEarningsDate: todayIso, dateStatus: 'confirmed' as const }]
+    } as never
+    const confirmedTop50Html = renderWithI18n(
+      createElement(MarketCalendarRelatedPanel, {
+        events: [],
+        directSymbols: [],
+        fundDisclosures: [],
+        initialCategory: 'top50',
+        initialTop50Earnings: confirmedTop50Dto
+      })
+    )
+    // Confirmed visible Top-50 event enables the unified ICS export button!
+    expect(confirmedTop50Html).toContain('data-testid="calendar-export-ics-btn" class=')
+
+    // 9. BrokerLiveHubPanel filters tradable === false accounts & handles nullable What-If weight
+    const testBrokerAccounts = [
+      {
+        provider: 'ibkr' as const,
+        accountId: 'U-TRADABLE-1',
+        accountAlias: 'IBKR Main',
+        accountType: 'MARGIN',
+        currency: 'USD' as const,
+        tradable: true,
+        netLiquidationMinor: 100_000_00,
+        cashBalanceMinor: 50_000_00,
+        buyingPowerMinor: 50_000_00,
+        excessLiquidityMinor: 50_000_00,
+        equityWithLoanMinor: 100_000_00,
+        initialMarginMinor: 0,
+        maintenanceMarginMinor: 0,
+        marginUtilizationPct: 0,
+        grossPositionValueMinor: 50_000_00,
+        unrealizedPnlMinor: 0,
+        realizedPnlMinor: 0,
+        positionCount: 0,
+        workingOrderCount: 0,
+        updatedAt: '2026-12-17T08:00:00Z'
+      },
+      {
+        provider: 'ibkr' as const,
+        accountId: 'unverified:ibkr_***9999',
+        accountAlias: 'IBKR Unmapped',
+        accountType: 'CASH',
+        currency: 'USD' as const,
+        tradable: false,
+        reasonCode: 'MISSING_ACCOUNT_HASH_MAPPING',
+        netLiquidationMinor: 0,
+        cashBalanceMinor: 0,
+        buyingPowerMinor: 0,
+        excessLiquidityMinor: 0,
+        equityWithLoanMinor: 0,
+        initialMarginMinor: 0,
+        maintenanceMarginMinor: 0,
+        marginUtilizationPct: 0,
+        grossPositionValueMinor: 0,
+        unrealizedPnlMinor: 0,
+        realizedPnlMinor: 0,
+        positionCount: 0,
+        workingOrderCount: 0,
+        updatedAt: '2026-12-17T08:00:00Z'
+      }
+    ]
+    const testAnalytics = computeBrokerLiveAnalytics({
+      baseCurrency: 'USD',
+      accounts: testBrokerAccounts,
+      positions: [],
+      optionPositions: [],
+      fxRatesToBase: { 'USD/USD': 1 }
+    })
+    setStoreForSsr({
+      security: { ...useAppStore.getState().security, privacyBlur: false },
+      brokerLiveSnapshot: {
+        mode: 'real' as const,
+        baseCurrency: 'USD' as const,
+        fetchedAt: '2026-12-17T08:00:00Z',
+        fxRatesUsed: { 'USD/USD': 1 },
+        providerStatuses: [],
+        accounts: testBrokerAccounts,
+        positions: [],
+        optionPositions: [],
+        workingOrders: [],
+        analytics: testAnalytics,
+        overlap: [],
+        optionsDte: [],
+        ledgerDiff: [],
+        warnings: []
+      },
+      brokerOrderWhatIfPreview: {
+        ...replaceApproval.preview,
+        estimatedTotalCostMinor: 145_600
+      } as never
+    })
+    const nonTradableHubHtml = renderWithI18n(createElement(BrokerLiveHubPanel))
+    expect(nonTradableHubHtml).toContain('U-TRADABLE-1')
+    expect(nonTradableHubHtml).not.toContain('unverified:ibkr_***9999')
+    expect(nonTradableHubHtml).toContain('data-testid="broker-non-tradable-accounts-notice"')
+    expect(nonTradableHubHtml).toContain('data-testid="broker-whatif-weight-unassessed"')
   })
 })

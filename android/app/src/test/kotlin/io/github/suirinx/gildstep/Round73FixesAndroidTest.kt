@@ -8,7 +8,9 @@ import io.github.suirinx.gildstep.domain.analytics.TechnicalIndicatorEngine
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.market.DisclosureDirectoryService
 import io.github.suirinx.gildstep.market.MarketRadarService
+import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.PublicKlineBar
+import io.github.suirinx.gildstep.market.PublicMarketChartService
 import io.github.suirinx.gildstep.market.PtrPdfParseResult
 import io.github.suirinx.gildstep.market.Round5MarketFeedService
 import io.github.suirinx.gildstep.market.SymbolSearchResult
@@ -440,5 +442,166 @@ class Round73FixesAndroidTest {
         assertTrue(klineText.contains("RSI(14)"))
         assertTrue(klineText.contains("KDJ(9,3,3)"))
         assertTrue(klineText.contains("equalWidth = true"))
+    }
+
+    // -------------------------------------------------------------------------
+    // Round 7.3 Final Hardening Regression Tests (P1 #20, #22, #23, #24, P2 #3, #4)
+    // -------------------------------------------------------------------------
+    @Test
+    fun intradayChartDoesNotFabricateDailyOr52WeekStats() {
+        val svc = PublicMarketChartService(validationOptions = PolicyValidationOptions(allowLoopbackForTest = true))
+        val emIntradayJson = """
+            {
+              "data": {
+                "name": "NVIDIA",
+                "klines": [
+                  "2026-03-10 09:35,120.00,121.00,122.00,119.50,100000",
+                  "2026-03-10 09:40,121.00,121.50,122.50,120.80,120000"
+                ]
+              }
+            }
+        """.trimIndent()
+        val snap = svc.parseEastMoneyKlineJson(
+            body = emIntradayJson,
+            symbol = "NVDA",
+            market = "US",
+            currency = "USD",
+            fallbackDisplayName = "NVIDIA",
+            interval = PublicChartInterval.M5,
+            timezone = "America/New_York",
+        )
+        assertNotNull(snap)
+        assertNull("Intraday bars must NEVER fabricate daily prevClose from prior 5m bar", snap!!.prevCloseScaled)
+        assertNull("Intraday bars must NEVER fabricate daily open from single 5m bar", snap.openScaled)
+        assertNull("Intraday bars must NEVER fabricate 52W High from 2 intraday bars", snap.week52HighScaled)
+        assertNull("Intraday bars must NEVER fabricate 52W Low from 2 intraday bars", snap.week52LowScaled)
+    }
+
+    @Test
+    fun top50EarningsNyTimezoneAndPartialCoverageHonesty() {
+        // 2026-03-11 02:00 UTC is 2026-03-11 10:00 HKT, STILL 2026-03-10 22:00 America/New_York!
+        val crossMidnightInstant = java.time.Instant.parse("2026-03-11T02:00:00Z")
+        val nyDate = MarketRadarService.usMarketToday(crossMidnightInstant)
+        assertEquals(LocalDate.of(2026, 3, 10), nyDate)
+
+        val partialCov = io.github.suirinx.gildstep.viewmodel.Top50EarningsCoverageSummary(
+            totalCount = 50,
+            coveredCount = 30,
+            pendingCount = 5,
+            failedCount = 10,
+            timedOutCount = 5,
+            referenceDateNyIso = nyDate.toString(),
+        )
+        assertFalse(partialCov.isFullyCovered)
+        val win = filterTop50Next7Days(emptyList(), todayDate = nyDate, coverage = partialCov)
+        assertTrue("Partial coverage must set isPartialCoverage=true and block verified-empty claim", win.isPartialCoverage)
+    }
+
+    @Test
+    fun ptrRowStrictBindingNoCrossRowBorrowNoFabricatedDateAndPartialOcr() {
+        val svc = DisclosureDirectoryService(allowLoopbackForTest = true)
+        val text = """
+            Apple Inc (AAPL) [ST] $15,001 - $50,000
+            Microsoft Corp (MSFT) [ST] Sale 03/01/2026 $50,001 - $100,000
+            NVIDIA Corp (NVDA) [ST] Purchase $100,001 - $250,000
+        """.trimIndent()
+        val parsed = svc.parsePtrExtractedText(
+            extractedText = text,
+            docId = "20099901",
+            pdfUrl = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20099901.pdf",
+            memberName = "Test Rep",
+            stateDst = "CA01",
+            fallbackDateIso = "2026-03-10",
+        )
+        // Row 1 (AAPL) has NO explicit Purchase/Sale token -> MUST NOT borrow "Sale" from Row 2 (MSFT)!
+        assertFalse("AAPL row without explicit side must NOT borrow Sale from MSFT", parsed.trades.any { it.ticker == "AAPL" })
+        val msft = parsed.trades.firstOrNull { it.ticker == "MSFT" }
+        assertNotNull(msft)
+        assertEquals("Sale", msft!!.txType)
+        assertEquals("2026-03-01", msft.txDateIso)
+        assertFalse(msft.needsManualReview)
+
+        // Row 3 (NVDA) has NO explicit trade date -> MUST NOT fabricate filingDate 2026-03-10!
+        val nvda = parsed.trades.firstOrNull { it.ticker == "NVDA" }
+        assertNotNull(nvda)
+        assertEquals("", nvda!!.txDateIso)
+        assertTrue("Missing tradeDate must flag needsManualReview=true", nvda.needsManualReview)
+
+        // Partial OCR metadata helper
+        val partialResult = PtrPdfParseResult(
+            docId = "20099902",
+            pdfUrl = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20099902.pdf",
+            trades = emptyList(),
+            activeDisclosedTickers = emptyList(),
+            isScannedPdf = true,
+            totalPages = 8,
+            succeededPages = 4,
+            failedPages = 1,
+            truncated = true,
+            ocrStatus = "PARTIAL_SUCCESS",
+        )
+        assertTrue(partialResult.isPartialOcr)
+    }
+
+    @Test
+    fun heatmapSyntheticBucketsExcludedFromKlineNavigation() {
+        val composition = io.github.suirinx.gildstep.domain.analytics.PortfolioCompositionEngine.PortfolioCompositionSnapshot(
+            baseCurrency = "USD",
+            totalValuedBaseMinor = 100_000L,
+            productCount = 3,
+            unvaluedHoldingCount = 0,
+            valuationCoverageBps = 10_000,
+            largestSingleName = "NVIDIA",
+            largestSingleWeightBps = 6_000,
+            top3ConcentrationBps = 10_000,
+            top5ConcentrationBps = 10_000,
+            byProductType = emptyList(),
+            byDirection = emptyList(),
+            byHolding = emptyList(),
+            byRegion = emptyList(),
+            byCurrency = emptyList(),
+            byLookthrough = listOf(
+                io.github.suirinx.gildstep.domain.analytics.PortfolioCompositionEngine.CompositionSlice(
+                    key = "US:NVDA",
+                    labelZh = "英伟达 (NVDA)",
+                    labelEn = "NVIDIA (NVDA)",
+                    valueBaseMinor = 60_000L,
+                    weightBps = 6_000,
+                    itemCount = 1,
+                ),
+                io.github.suirinx.gildstep.domain.analytics.PortfolioCompositionEngine.CompositionSlice(
+                    key = "__index_tail_ndx__",
+                    labelZh = "纳指剩余成份 (QQQ)",
+                    labelEn = "NDX Tail (QQQ)",
+                    valueBaseMinor = 25_000L,
+                    weightBps = 2_500,
+                    itemCount = 1,
+                ),
+                io.github.suirinx.gildstep.domain.analytics.PortfolioCompositionEngine.CompositionSlice(
+                    key = "__cash_buffer__",
+                    labelZh = "现金缓冲 (USD)",
+                    labelEn = "Cash Buffer (USD)",
+                    valueBaseMinor = 15_000L,
+                    weightBps = 1_500,
+                    itemCount = 1,
+                ),
+            ),
+        )
+        val tiles = io.github.suirinx.gildstep.ui.screens.market.UsHeatmapModelBuilder.buildMyHoldingsTiles(
+            composition = composition,
+            extendedQuotes = emptyMap(),
+            usTiles = emptyList(),
+            isZh = true,
+        )
+        val nvdaTile = tiles.firstOrNull { it.input.label == "NVDA" }
+        assertNotNull(nvdaTile)
+        assertEquals("US:NVDA", nvdaTile!!.input.id)
+        assertFalse("Real equity NVDA must not be synthetic", nvdaTile.isSyntheticBucket)
+        assertTrue("Real equity NVDA must allow K-line navigation", nvdaTile.canOpenKline)
+        assertEquals("US", nvdaTile.market)
+
+        val syntheticTiles = tiles.filter { it.isSyntheticBucket }
+        assertEquals("Both synthetic index tail and cash buffer must be flagged synthetic", 2, syntheticTiles.size)
+        assertTrue("Synthetic buckets must NEVER allow K-line navigation", syntheticTiles.all { !it.canOpenKline })
     }
 }

@@ -836,6 +836,37 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
       getActiveProfile: () => 'real',
       nowProvider: () => new Date(nowMs),
       ibkrTransportImpl: async (req) => {
+        if (req.url.includes('/portfolio/accounts')) {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify([{ accountId: 'U1', id: 'U1' }])
+          }
+        }
+        if (req.url.includes('/iserver/account/orders') && req.method === 'GET') {
+          return {
+            status: 200,
+            ok: true,
+            text: JSON.stringify({
+              orders: [
+                {
+                  orderId: '55001',
+                  acct: 'U1',
+                  ticker: 'AAPL',
+                  conid: 265598,
+                  side: 'BUY',
+                  orderType: 'LMT',
+                  timeInForce: 'DAY',
+                  totalSize: 10,
+                  filledQuantity: 0,
+                  remainingQuantity: 10,
+                  price: 220,
+                  status: 'Submitted'
+                }
+              ]
+            })
+          }
+        }
         if (req.url.includes('/secdef/search')) {
           return {
             status: 200,
@@ -929,12 +960,17 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
         action: 'BUY',
         orderId: null,
         symbol: 'AAPL',
+        conid: '265598',
+        resolvedExchange: 'NASDAQ',
+        resolvedCurrency: 'USD',
+        currency: 'USD',
         side: 'BUY',
         quantity: 10,
         orderType: 'LMT',
         limitPrice: 220,
         stopPrice: null,
-        tif: 'DAY'
+        tif: 'DAY',
+        sessionVersion: modalApproval.sessionVersion
       })
     )
 
@@ -1158,6 +1194,8 @@ describe('v1.9.1 Modular Broker Live IPC Registrar & Preload Bridge Parity', () 
       IPC_CHANNELS.BROKER_LIVE_REQUEST_TRADE_APPROVAL,
       IPC_CHANNELS.BROKER_LIVE_RESOLVE_TRADE_APPROVAL,
       IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_APPROVALS,
+      IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_REPLIES,
+      IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY,
       IPC_CHANNELS.BROKER_LIVE_LIST_AUDIT
     ]
     for (const ch of expectedBrokerLiveChannels) {

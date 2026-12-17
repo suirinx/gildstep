@@ -610,39 +610,96 @@ class MarketRadarService(
     }
 
     /**
-     * Round 7 Wave 1: Fetches next scheduled/estimated earnings dates for US Mega-Cap Top 50
-     * via `api.nasdaq.com/api/analyst/{SYM}/earnings-date` (+ `earnings-surprise` fallback),
-     * strictly labeling `官方排期` / `Zacks 预估` / `待公告` with ZERO fabricated dates!
+     * Round 7.3 (P1 #22-Android & P2 #4-Android): Fetches next scheduled/estimated earnings dates
+     * for US Mega-Cap Top 50 using `America/New_York` market date and returns explicit coverage counts
+     * (`totalCount`, `coveredCount`, `pendingCount`, `failedCount`, `timedOutCount`) so UI never
+     * falsely claims "no Top-50 earnings in 7 days" on partial fetch failure or timeout!
      */
-    suspend fun fetchTop50NextEarnings(
+    suspend fun fetchTop50NextEarningsWithCoverage(
         symbols: List<String> = TOP_50_US_EARNINGS_SYMBOLS,
         allowOnline: Boolean = true,
-        referenceDate: LocalDate = LocalDate.now(),
-    ): List<MarketCalendarEvent> = withContext(Dispatchers.IO) {
-        if (!allowOnline) return@withContext emptyList()
+        referenceDate: LocalDate = usMarketToday(),
+    ): Top50EarningsFetchResult = withContext(Dispatchers.IO) {
+        val distinctSymbols = symbols.map { it.trim().uppercase(Locale.US) }.filter { it.isNotEmpty() }.distinct()
+        if (!allowOnline) {
+            return@withContext Top50EarningsFetchResult(
+                events = emptyList(),
+                totalCount = distinctSymbols.size,
+                coveredCount = 0,
+                pendingCount = 0,
+                failedCount = distinctSymbols.size,
+                timedOutCount = 0,
+                referenceDateNy = referenceDate,
+            )
+        }
         val sem = Semaphore(10)
         val collected = mutableListOf<MarketCalendarEvent>()
+        var coveredCount = 0
+        var pendingCount = 0
+        var failedCount = 0
+        val lock = Any()
         withTimeoutOrNull(14_000L) {
             coroutineScope {
-                symbols.distinct().map { sym ->
+                distinctSymbols.map { sym ->
                     async {
                         sem.withPermit {
-                            val ev = runCatching { fetchSingleNasdaqNextEarnings(sym, referenceDate) }.getOrNull()
-                            if (ev != null) {
-                                synchronized(collected) { collected += ev }
+                            val outcome = runCatching {
+                                fetchSingleNasdaqNextEarningsOutcome(sym, referenceDate)
+                            }.getOrElse { SingleTop50FetchOutcome.Failed(sym) }
+                            synchronized(lock) {
+                                when (outcome) {
+                                    is SingleTop50FetchOutcome.Covered -> {
+                                        coveredCount += 1
+                                        collected += outcome.event
+                                    }
+                                    is SingleTop50FetchOutcome.PendingTbd -> {
+                                        pendingCount += 1
+                                        collected += outcome.event
+                                    }
+                                    is SingleTop50FetchOutcome.Failed -> {
+                                        failedCount += 1
+                                    }
+                                }
                             }
                         }
                     }
                 }.awaitAll()
             }
         }
-        collected.sortedWith(
+        val completed = coveredCount + pendingCount + failedCount
+        val timedOutCount = (distinctSymbols.size - completed).coerceAtLeast(0)
+        val sorted = collected.sortedWith(
             compareBy<MarketCalendarEvent> { if (it.dateIso == "TBD") "9999-12-31" else it.dateIso }
                 .thenBy { it.symbol.orEmpty() },
         )
+        Top50EarningsFetchResult(
+            events = sorted,
+            totalCount = distinctSymbols.size,
+            coveredCount = coveredCount,
+            pendingCount = pendingCount,
+            failedCount = failedCount,
+            timedOutCount = timedOutCount,
+            referenceDateNy = referenceDate,
+        )
     }
 
-    private fun fetchSingleNasdaqNextEarnings(symbol: String, referenceDate: LocalDate): MarketCalendarEvent? {
+    suspend fun fetchTop50NextEarnings(
+        symbols: List<String> = TOP_50_US_EARNINGS_SYMBOLS,
+        allowOnline: Boolean = true,
+        referenceDate: LocalDate = usMarketToday(),
+    ): List<MarketCalendarEvent> = fetchTop50NextEarningsWithCoverage(
+        symbols = symbols,
+        allowOnline = allowOnline,
+        referenceDate = referenceDate,
+    ).events
+
+    private sealed interface SingleTop50FetchOutcome {
+        data class Covered(val event: MarketCalendarEvent) : SingleTop50FetchOutcome
+        data class PendingTbd(val event: MarketCalendarEvent) : SingleTop50FetchOutcome
+        data class Failed(val symbol: String) : SingleTop50FetchOutcome
+    }
+
+    private fun fetchSingleNasdaqNextEarningsOutcome(symbol: String, referenceDate: LocalDate): SingleTop50FetchOutcome {
         val cleanSym = symbol.trim().uppercase(Locale.US)
         val nasdaqPathSym = cleanSym.replace('.', '/')
         val url = "${nasdaqCalendarBaseUrl.trimEnd('/')}/api/analyst/${URLEncoder.encode(nasdaqPathSym, "UTF-8")}/earnings-date"
@@ -655,13 +712,18 @@ class MarketRadarService(
             .header("Referer", "https://www.nasdaq.com/")
             .get()
             .build()
+        var primaryHttpOk = false
         val primary = runCatching {
             intelClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) null
-                else parseNasdaqAnalystEarningsDateJson(cleanSym, resp.body?.string().orEmpty(), referenceDate)
+                if (!resp.isSuccessful) {
+                    null
+                } else {
+                    primaryHttpOk = true
+                    parseNasdaqAnalystEarningsDateJson(cleanSym, resp.body?.string().orEmpty(), referenceDate)
+                }
             }
         }.getOrNull()
-        if (primary != null) return primary
+        if (primary != null) return SingleTop50FetchOutcome.Covered(primary)
 
         // Fallback: `/api/company/{SYM}/earnings-surprise`
         val fallbackUrl = "${nasdaqCalendarBaseUrl.trimEnd('/')}/api/company/${URLEncoder.encode(nasdaqPathSym, "UTF-8")}/earnings-surprise"
@@ -674,30 +736,41 @@ class MarketRadarService(
             .header("Referer", "https://www.nasdaq.com/")
             .get()
             .build()
+        var fallbackHttpOk = false
         val fallback = runCatching {
             intelClient.newCall(fbReq).execute().use { resp ->
-                if (!resp.isSuccessful) null
-                else parseNasdaqEarningsSurpriseJson(cleanSym, resp.body?.string().orEmpty())
+                if (!resp.isSuccessful) {
+                    null
+                } else {
+                    fallbackHttpOk = true
+                    parseNasdaqEarningsSurpriseJson(cleanSym, resp.body?.string().orEmpty())
+                }
             }
         }.getOrNull()
-        if (fallback != null) return fallback
+        if (fallback != null) return SingleTop50FetchOutcome.Covered(fallback)
+
+        if (!primaryHttpOk && !fallbackHttpOk) {
+            return SingleTop50FetchOutcome.Failed(cleanSym)
+        }
 
         val company = UsStockNamePolicy.resolveCanonicalUsName(cleanSym, rawName = cleanSym)
-        return MarketCalendarEvent(
-            id = "cal-top50-tbd-$cleanSym",
-            dateIso = "TBD",
-            kind = MarketCalendarEventKind.EARNINGS,
-            symbol = cleanSym,
-            titleZh = "$company ($cleanSym) 下季财报待公告",
-            titleEn = "$company ($cleanSym) Next Earnings TBD",
-            summaryZh = "公司尚未公布下一季度确切财报日期（待公告）。",
-            summaryEn = "Next earnings date not yet announced (TBD).",
-            market = "US",
-            verified = false,
-            dataQuality = DataQuality.UNAVAILABLE,
-            timeLabelZh = "待公告",
-            timeLabelEn = "TBD",
-            sourceLabel = "待公告",
+        return SingleTop50FetchOutcome.PendingTbd(
+            MarketCalendarEvent(
+                id = "cal-top50-tbd-$cleanSym",
+                dateIso = "TBD",
+                kind = MarketCalendarEventKind.EARNINGS,
+                symbol = cleanSym,
+                titleZh = "$company ($cleanSym) 下季财报待公告",
+                titleEn = "$company ($cleanSym) Next Earnings TBD",
+                summaryZh = "公司尚未公布下一季度确切财报日期（待公告）。",
+                summaryEn = "Next earnings date not yet announced (TBD).",
+                market = "US",
+                verified = false,
+                dataQuality = DataQuality.UNAVAILABLE,
+                timeLabelZh = "待公告",
+                timeLabelEn = "TBD",
+                sourceLabel = "待公告",
+            ),
         )
     }
 
@@ -1044,6 +1117,11 @@ class MarketRadarService(
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
 
+        val US_EASTERN_ZONE: ZoneId = ZoneId.of("America/New_York")
+
+        fun usMarketToday(nowInstant: Instant = Instant.now()): LocalDate =
+            nowInstant.atZone(US_EASTERN_ZONE).toLocalDate()
+
         // Synced 100% with Desktop `realCalendarService.ts:46-97` (AAPL #1 .. BKNG #50)
         val TOP_50_US_EARNINGS_SYMBOLS: List<String> = listOf(
             "AAPL", "MSFT", "NVDA", "AMZN", "GOOGL", "META", "BRK.B", "AVGO", "TSLA", "LLY",
@@ -1053,4 +1131,17 @@ class MarketRadarService(
             "QCOM", "GE", "IBM", "TXN", "ISRG", "PLTR", "INTU", "DIS", "UBER", "BKNG",
         )
     }
+}
+
+data class Top50EarningsFetchResult(
+    val events: List<MarketCalendarEvent>,
+    val totalCount: Int,
+    val coveredCount: Int,
+    val pendingCount: Int,
+    val failedCount: Int,
+    val timedOutCount: Int,
+    val referenceDateNy: LocalDate,
+) {
+    val isFullyCovered: Boolean
+        get() = totalCount > 0 && failedCount == 0 && timedOutCount == 0 && (coveredCount + pendingCount) >= totalCount
 }

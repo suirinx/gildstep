@@ -28,6 +28,43 @@ export interface PublicKlineTarget {
   market: Market
   currency: CurrencyCode
   assetId?: string
+  instrumentType?: string
+  exchange?: string
+  instrumentIdentityKey?: string
+}
+
+function stripSymbolVenueDecorators(raw: string): string {
+  return raw
+    .trim()
+    .toUpperCase()
+    .replace(/^\^/, '')
+    .replace(/^(SH|SZ|BJ)(?=\d{6}$)/, '')
+    .replace(/\.(SS|SH|SZ|BJ|HK|US)$/i, '')
+}
+
+export function doesPublicKlineResponseMatchTarget(
+  data: GildstepPublicKlineResponse | null,
+  target: PublicKlineTarget,
+  effectiveInterval: PublicKlineInterval
+): boolean {
+  if (!data) return false
+  if (data.interval !== effectiveInterval) return false
+  if (data.market !== target.market) return false
+
+  const targetIsIndex = target.instrumentType === 'INDEX' || target.symbol.trim().startsWith('^')
+  if (typeof data.isIndex === 'boolean' && data.isIndex !== targetIsIndex) {
+    return false
+  }
+
+  const targetRaw = target.symbol.trim().toUpperCase()
+  const respCandidates = [data.symbol, data.canonicalSymbol]
+    .filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+    .map((s) => s.trim().toUpperCase())
+
+  if (respCandidates.includes(targetRaw)) return true
+
+  const targetCore = stripSymbolVenueDecorators(targetRaw)
+  return respCandidates.some((cand) => stripSymbolVenueDecorators(cand) === targetCore)
 }
 
 export interface PublicQuoteAndKlineWorkbenchProps {
@@ -76,17 +113,17 @@ const PUBLIC_SUBCHART_OPTIONS: readonly { id: PublicSubChartMode; labelKey: stri
 const INDEX_CODE_TO_TARGET_SPEC: Readonly<
   Record<
     string,
-    { symbol: string; market: Market; currency: CurrencyCode }
+    { symbol: string; market: Market; currency: CurrencyCode; instrumentType?: string; exchange?: string }
   >
 > = {
-  CSI300: { symbol: '000300.SS', market: 'CN_A', currency: 'CNY' },
-  SSE: { symbol: '000001.SS', market: 'CN_A', currency: 'CNY' },
-  HSI: { symbol: '^HSI', market: 'HK', currency: 'HKD' },
-  HSTECH: { symbol: 'HSTECH.HK', market: 'HK', currency: 'HKD' },
-  SP500: { symbol: '^GSPC', market: 'US', currency: 'USD' },
-  NDX100: { symbol: '^NDX', market: 'US', currency: 'USD' },
-  N225: { symbol: '^N225', market: 'JP', currency: 'JPY' },
-  GOLD_INTL: { symbol: 'XAUUSD', market: 'GOLD_INTL', currency: 'USD' }
+  CSI300: { symbol: '000300.SS', market: 'CN_A', currency: 'CNY', instrumentType: 'INDEX', exchange: 'SH' },
+  SSE: { symbol: '000001.SS', market: 'CN_A', currency: 'CNY', instrumentType: 'INDEX', exchange: 'SH' },
+  HSI: { symbol: '^HSI', market: 'HK', currency: 'HKD', instrumentType: 'INDEX', exchange: 'HKEX' },
+  HSTECH: { symbol: 'HSTECH.HK', market: 'HK', currency: 'HKD', instrumentType: 'INDEX', exchange: 'HKEX' },
+  SP500: { symbol: '^GSPC', market: 'US', currency: 'USD', instrumentType: 'INDEX', exchange: 'INDEX' },
+  NDX100: { symbol: '^NDX', market: 'US', currency: 'USD', instrumentType: 'INDEX', exchange: 'INDEX' },
+  N225: { symbol: '^N225', market: 'JP', currency: 'JPY', instrumentType: 'INDEX', exchange: 'TSE' },
+  GOLD_INTL: { symbol: 'XAUUSD', market: 'GOLD_INTL', currency: 'USD', instrumentType: 'commodity' }
 }
 
 function formatNumberCompact(val: number | null | undefined, decimals = 2): string {
@@ -175,16 +212,16 @@ export function PublicQuoteAndKlineWorkbench({
 
   const benchmarkChips = useMemo<PublicKlineTarget[]>(
     () => [
-      { symbol: '000300', name: t('publicKline.benchmarkCsi300'), market: 'CN_A', currency: 'CNY' },
-      { symbol: '000001', name: t('publicKline.benchmarkSse'), market: 'CN_A', currency: 'CNY' },
-      { symbol: '^HSI', name: t('publicKline.benchmarkHsi'), market: 'HK', currency: 'HKD' },
-      { symbol: '^GSPC', name: t('publicKline.benchmarkSp500'), market: 'US', currency: 'USD' },
-      { symbol: '^NDX', name: t('publicKline.benchmarkNdx100'), market: 'US', currency: 'USD' },
-      { symbol: 'NVDA', name: 'NVIDIA Corp.', market: 'US', currency: 'USD' },
-      { symbol: 'AAPL', name: 'Apple Inc.', market: 'US', currency: 'USD' },
-      { symbol: '600519', name: t('publicKline.benchmarkMaotai'), market: 'CN_A', currency: 'CNY' },
-      { symbol: '510300', name: t('publicKline.benchmarkCsi300Etf'), market: 'CN_ETF', currency: 'CNY' },
-      { symbol: '00700', name: t('publicKline.benchmarkTencent'), market: 'HK', currency: 'HKD' }
+      { symbol: '000300.SS', name: t('publicKline.benchmarkCsi300'), market: 'CN_A', currency: 'CNY', instrumentType: 'INDEX', exchange: 'SH' },
+      { symbol: '000001.SS', name: t('publicKline.benchmarkSse'), market: 'CN_A', currency: 'CNY', instrumentType: 'INDEX', exchange: 'SH' },
+      { symbol: '^HSI', name: t('publicKline.benchmarkHsi'), market: 'HK', currency: 'HKD', instrumentType: 'INDEX', exchange: 'HKEX' },
+      { symbol: '^GSPC', name: t('publicKline.benchmarkSp500'), market: 'US', currency: 'USD', instrumentType: 'INDEX' },
+      { symbol: '^NDX', name: t('publicKline.benchmarkNdx100'), market: 'US', currency: 'USD', instrumentType: 'INDEX' },
+      { symbol: 'NVDA', name: 'NVIDIA Corp.', market: 'US', currency: 'USD', instrumentType: 'stock' },
+      { symbol: 'AAPL', name: 'Apple Inc.', market: 'US', currency: 'USD', instrumentType: 'stock' },
+      { symbol: '600519', name: t('publicKline.benchmarkMaotai'), market: 'CN_A', currency: 'CNY', instrumentType: 'stock' },
+      { symbol: '510300', name: t('publicKline.benchmarkCsi300Etf'), market: 'CN_ETF', currency: 'CNY', instrumentType: 'etf' },
+      { symbol: '00700', name: t('publicKline.benchmarkTencent'), market: 'HK', currency: 'HKD', instrumentType: 'stock' }
     ],
     [t]
   )
@@ -285,7 +322,9 @@ export function PublicQuoteAndKlineWorkbench({
         symbol: spec.symbol,
         name: label,
         market: spec.market,
-        currency: spec.currency
+        currency: spec.currency,
+        instrumentType: spec.instrumentType,
+        exchange: spec.exchange
       })
       setFocusGlobalIndexCode?.(null)
     }
@@ -311,11 +350,7 @@ export function PublicQuoteAndKlineWorkbench({
       setLoading(true)
       setHoverIdx(null)
       setData((prev) =>
-        prev &&
-        prev.symbol.trim().toUpperCase() === reqTarget.symbol.trim().toUpperCase() &&
-        prev.market === reqTarget.market
-          ? prev
-          : null
+        doesPublicKlineResponseMatchTarget(prev, reqTarget, reqInterval) ? prev : null
       )
       try {
         const res = await fetchFn({
@@ -323,11 +358,20 @@ export function PublicQuoteAndKlineWorkbench({
           market: reqTarget.market,
           interval: reqInterval,
           limit: 360,
-          currency: reqTarget.currency
+          currency: reqTarget.currency,
+          instrumentType: reqTarget.instrumentType,
+          exchange: reqTarget.exchange,
+          instrumentIdentityKey: reqTarget.instrumentIdentityKey
         })
         if (seq !== fetchSeqRef.current) return
         if (res && res.ok && res.data) {
           setData(res.data)
+        } else {
+          setData(null)
+        }
+      } catch {
+        if (seq === fetchSeqRef.current) {
+          setData(null)
         }
       } finally {
         if (seq === fetchSeqRef.current) {
@@ -376,13 +420,10 @@ export function PublicQuoteAndKlineWorkbench({
     }
   }
 
-  // Strictly guard against stale previous-symbol data leaking into quote summary or trade prefill
-  const activeData =
-    data &&
-    data.symbol.trim().toUpperCase() === target.symbol.trim().toUpperCase() &&
-    data.market === target.market
-      ? data
-      : null
+  // Strictly guard against stale previous-symbol OR previous-interval data leaking into chart or trade prefill
+  const activeData = doesPublicKlineResponseMatchTarget(data, target, effectiveInterval)
+    ? data
+    : null
 
   // Compute ALL technical indicators (MA5..MA250, BOLL, MACD, RSI, KDJ) on full 360D+ history BEFORE lookback/pan slicing!
   const allBars = activeData?.bars ?? []

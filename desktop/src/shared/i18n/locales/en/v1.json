@@ -2150,7 +2150,9 @@
     "calendar": {
       "empty7dTitle": "No US Top 50 earnings scheduled in the next 7 days",
       "empty7dNextHint": "Next upcoming Top 50 report: {{symbol}} ({{name}}) · {{date}}",
-      "windowBadge": "Window {{start}} to {{end}}"
+      "windowBadge": "Window {{start}} to {{end}}",
+      "partialCoverageTitle": "US Top 50 earnings partially loaded ({{covered}}/{{total}})",
+      "partialCoverageDesc": "{{failed}} failed and {{timedOut}} timed out; cannot confirm zero earnings in the next 7 days. Retry to refresh."
     },
     "kline": {
       "indKdj": "KDJ (9,3,3)",
@@ -2175,7 +2177,27 @@
       "approvalStopLabel": "Stop",
       "privacyBlockApprove": "Privacy Mask is active: disable Privacy Mask first to inspect actual order quantities and prices before approving a live order.",
       "ibkrConfirmRequiredTitle": "Broker Risk Prompt Requires Confirmation",
-      "ibkrConfirmRequiredDesc": "Reply ID {{replyId}}: {{message}}"
+      "ibkrConfirmRequiredDesc": "Reply ID {{replyId}}: {{message}}",
+      "contractIdentityLabel": "Contract Identity",
+      "replaceDiffHeading": "Replace Order Diff (Original → New)",
+      "replaceDiffOrig": "Original",
+      "replaceDiffNew": "Replacement",
+      "weightUnassessedBadge": "Weight Unassessed",
+      "weightReasonMissingFx": "Missing FX rate; weight impact not assessed",
+      "weightReasonMissingVal": "Missing portfolio valuation; weight impact not assessed",
+      "nonTradableAccountNotice": "{{count}} account(s) lack verified trading hash mapping (non-tradable). Re-authorize or refresh broker connection.",
+      "nonTradableBadge": "Non-Tradable · Missing Hash",
+      "cancelRequestedToast": "Cancel request submitted for {{symbol}}, awaiting broker confirmation",
+      "reconcileRequiredToast": "Order status for {{symbol}} requires reconciliation; refresh working orders",
+      "declinedToast": "Declined broker risk prompt for {{symbol}}; order aborted",
+      "ibkrReplyModalTitle": "IBKR Risk Prompt Confirmation",
+      "ibkrReplyModalDesc": "The broker returned risk prompt(s) for the frozen order below. Review carefully before confirming or declining.",
+      "ibkrReplyStepBadge": "Step {{step}}",
+      "ibkrReplyMessagesHeading": "Broker Risk Prompt Messages",
+      "ibkrReplyCheckboxLabel": "I have read the broker risk prompts above, verified the frozen order parameters, and explicitly confirm continuing live submission.",
+      "ibkrReplyConfirmBtn": "Confirm Reply & Submit",
+      "ibkrReplyDeclineBtn": "Decline / Abort",
+      "ibkrReplyPrivacyBlock": "Privacy Mask is active: risk prompts and account details are hidden. Disable Privacy Mask to review before confirming."
     }
   }
 }

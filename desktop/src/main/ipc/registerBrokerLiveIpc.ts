@@ -13,6 +13,7 @@ import type {
   BrokerPendingTradeApproval,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
+  PendingIbkrReplyChallenge,
   RequestLiveTradeApprovalResult
 } from '../../shared/types/domain'
 import { IPC_CHANNELS } from '../../shared/types/ipc'
@@ -23,6 +24,7 @@ import {
   getBrokerOptionChainSchema,
   listBrokerLiveAuditSchema,
   requestLiveTradeApprovalSchema,
+  resolveIbkrOrderReplySchema,
   resolveLiveTradeApprovalSchema,
   testIbkrGatewayConnectionSchema,
   updateIbkrGatewayConfigSchema
@@ -164,6 +166,23 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
     IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_APPROVALS,
     { allowWhenDbUnhealthy: true },
     (): BrokerPendingTradeApproval[] => brokerLiveHubService.listPendingTradeApprovals()
+  )
+
+  register(
+    IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_REPLIES,
+    { allowWhenDbUnhealthy: true },
+    (): PendingIbkrReplyChallenge[] => brokerLiveHubService.listPendingIbkrReplies()
+  )
+
+  register(
+    IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY,
+    {},
+    async (payload): Promise<BrokerLiveExecutionReceipt> => {
+      const parsed = resolveIbkrOrderReplySchema.parse(payload)
+      const res = await brokerLiveHubService.resolveIbkrOrderReply(parsed)
+      onSafeLog?.('broker_live_ibkr_reply_resolved', `${res.provider}_${res.status}`)
+      return res
+    }
   )
 
   register(

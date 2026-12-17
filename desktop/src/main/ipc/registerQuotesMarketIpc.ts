@@ -1240,6 +1240,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
       symbol?: unknown
       market?: unknown
       currency?: unknown
+      instrumentType?: unknown
+      exchange?: unknown
+      instrumentIdentityKey?: unknown
     }
     const rawSymbol = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 48) : ''
     const rawMarket = typeof body.market === 'string' ? body.market.trim() : ''
@@ -1250,6 +1253,18 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     const currency: CurrencyCode = (CURRENCIES as readonly string[]).includes(rawCurrency)
       ? (rawCurrency as CurrencyCode)
       : resolveDefaultMarketCurrency(market)
+    const instrumentType =
+      typeof body.instrumentType === 'string' && body.instrumentType.trim()
+        ? body.instrumentType.trim().slice(0, 24)
+        : undefined
+    const exchange =
+      typeof body.exchange === 'string' && body.exchange.trim()
+        ? body.exchange.trim().slice(0, 24)
+        : undefined
+    const instrumentIdentityKey =
+      typeof body.instrumentIdentityKey === 'string' && body.instrumentIdentityKey.trim()
+        ? body.instrumentIdentityKey.trim().slice(0, 128)
+        : undefined
     const repos = getRepositories()
     const settings = repos ? repos.portfolio.getSettings() : null
     const baseCurrency: CurrencyCode = settings?.baseCurrency ?? 'CNY'
@@ -1285,6 +1300,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         symbol: rawSymbol,
         market,
         currency,
+        instrumentType,
+        exchange,
+        instrumentIdentityKey,
         baseCurrency,
         existingFxRates,
         usMarketDataSource: settings?.usMarketDataSource ?? 'public'
@@ -1318,6 +1336,9 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
       interval?: unknown
       limit?: unknown
       currency?: unknown
+      instrumentType?: unknown
+      exchange?: unknown
+      instrumentIdentityKey?: unknown
     }
     const rawSymbol = typeof body.symbol === 'string' ? body.symbol.trim().slice(0, 48) : ''
     const rawMarket = typeof body.market === 'string' ? body.market.trim() : ''
@@ -1338,6 +1359,18 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
     const currency: CurrencyCode | undefined = (CURRENCIES as readonly string[]).includes(rawCurrency)
       ? (rawCurrency as CurrencyCode)
       : undefined
+    const instrumentType =
+      typeof body.instrumentType === 'string' && body.instrumentType.trim()
+        ? body.instrumentType.trim().slice(0, 24)
+        : undefined
+    const exchange =
+      typeof body.exchange === 'string' && body.exchange.trim()
+        ? body.exchange.trim().slice(0, 24)
+        : undefined
+    const instrumentIdentityKey =
+      typeof body.instrumentIdentityKey === 'string' && body.instrumentIdentityKey.trim()
+        ? body.instrumentIdentityKey.trim().slice(0, 128)
+        : undefined
 
     if (!rawSymbol) {
       throw new GuardIpcError('VALIDATION_ERROR', 'Symbol is required for fetchPublicKline')
@@ -1377,7 +1410,10 @@ export function registerQuotesMarketIpcHandlers(deps: RegisterQuotesMarketIpcDep
         market,
         interval,
         limit,
-        currency
+        currency,
+        instrumentType,
+        exchange,
+        instrumentIdentityKey
       },
       {
         sessionClient: quoteSessionClient,

@@ -178,6 +178,7 @@ export interface RegisterResearchAndExecutionIpcDeps {
   >
   dialogs: DesktopDialogsLike
   localAgentService: LocalAgentService
+  onBrokerSyncConfigUpdated?: (provider: string) => void
   onSafeLog?: (event: string, code?: string) => void
 }
 
@@ -1407,6 +1408,7 @@ export function registerResearchAndExecutionIpcHandlers(
   register(IPC_CHANNELS.BROKER_SYNC_UPDATE_CONFIG, { allowWhenDbUnhealthy: true }, (payload) => {
     const parsed = updateBrokerSyncConfigSchema.parse(payload)
     const status = brokerSyncService.updateConfig(parsed)
+    deps.onBrokerSyncConfigUpdated?.(parsed.provider)
     onSafeLog?.('broker_sync_config_updated', parsed.provider)
     return status
   })

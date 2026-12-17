@@ -12,8 +12,6 @@ import io.github.suirinx.gildstep.broker.BrokerOrderDraft
 import io.github.suirinx.gildstep.broker.BrokerOrderPreviewResult
 import io.github.suirinx.gildstep.broker.BrokerOrderReceipt
 import io.github.suirinx.gildstep.broker.BrokerOrderSide
-import io.github.suirinx.gildstep.broker.BrokerOrderTif
-import io.github.suirinx.gildstep.broker.BrokerOrderType
 import io.github.suirinx.gildstep.broker.BrokerPriceHistoryInterval
 import io.github.suirinx.gildstep.broker.BrokerPriceHistoryResponse
 import io.github.suirinx.gildstep.broker.BrokerProviderId
@@ -22,17 +20,21 @@ import io.github.suirinx.gildstep.broker.BrokerTransactionItem
 import io.github.suirinx.gildstep.broker.BrokerWorkingOrderItem
 import io.github.suirinx.gildstep.broker.IbkrAuthStatus
 import io.github.suirinx.gildstep.broker.IbkrLiveConfig
+import io.github.suirinx.gildstep.broker.PendingIbkrReply
 import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
+import io.github.suirinx.gildstep.market.PublicChartInterval
+import io.github.suirinx.gildstep.market.PublicMarketChartSnapshot
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.UsMarketDataSource
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,10 +52,29 @@ enum class BrokerConnectTab {
     QUOTES_AND_OPTIONS,
 }
 
+enum class BrokerTxFetchState {
+    NOT_LOADED,
+    LOADED,
+    FAILED,
+}
+
+data class BrokerSnapshotDeltaItem(
+    val accountId: String,
+    val symbol: String,
+    val market: String,
+    val currency: String,
+    val brokerQtyScaled: Long,
+    val localQtyScaled: Long,
+    val deltaQtyScaled: Long,
+)
+
 data class BrokerConnectUiState(
     val activeTab: BrokerConnectTab = BrokerConnectTab.SCHWAB,
     val isBusy: Boolean = false,
+    val isPreviewBusy: Boolean = false,
+    val isMarketDataBusy: Boolean = false,
     val brokerReadOnlyLock: Boolean = true,
+    val connectionSessionVersion: Long = 1L,
     val usMarketDataSource: UsMarketDataSource = UsMarketDataSource.PUBLIC,
     val schwabStatus: BrokerConnectionStatus = BrokerConnectionStatus(BrokerProviderId.SCHWAB, connected = false),
     val ibkrStatus: BrokerConnectionStatus = BrokerConnectionStatus(BrokerProviderId.IBKR_FLEX, connected = false),
@@ -61,32 +82,59 @@ data class BrokerConnectUiState(
     val ibkrLiveConfig: IbkrLiveConfig = IbkrLiveConfig(),
     val ibkrLiveConfigLoaded: Boolean = false,
     val probedGatewayCertSha256: String? = null,
+    val probedCertNeedsManualVerify: Boolean = false,
     val ibkrLiveAuthStatus: IbkrAuthStatus? = null,
     val schwabAccounts: List<BrokerAccountSnapshot> = emptyList(),
     val schwabWorkingOrders: List<BrokerWorkingOrderItem> = emptyList(),
     val schwabTransactions: List<BrokerTransactionItem> = emptyList(),
+    val schwabTxFetchState: BrokerTxFetchState = BrokerTxFetchState.NOT_LOADED,
     val ibkrAccount: BrokerAccountSnapshot? = null,
     val ibkrTransactions: List<BrokerTransactionItem> = emptyList(),
     val ibkrLiveAccounts: List<BrokerAccountSnapshot> = emptyList(),
     val ibkrLiveWorkingOrders: List<BrokerWorkingOrderItem> = emptyList(),
+    val partialSyncWarning: String? = null,
+    val snapshotImportPreview: List<BrokerSnapshotDeltaItem> = emptyList(),
     val orderDraft: BrokerOrderDraft = BrokerOrderDraft(),
     val orderPreview: BrokerOrderPreviewResult? = null,
     val lastOrderReceipt: BrokerOrderReceipt? = null,
-    val pendingIbkrReplyReceipt: BrokerOrderReceipt? = null,
+    val pendingIbkrReply: PendingIbkrReply? = null,
     val quoteQuerySymbol: String = "NVDA",
     val selectedInterval: BrokerPriceHistoryInterval = BrokerPriceHistoryInterval.D1,
     val extendedQuote: BrokerExtendedQuote? = null,
     val priceHistory: BrokerPriceHistoryResponse? = null,
+    val publicFallbackChartSnapshot: PublicMarketChartSnapshot? = null,
     val optionChain: BrokerOptionChainSnapshot? = null,
+    val quoteSectionStatus: String? = null,
+    val klineSectionStatus: String? = null,
+    val optionChainSectionStatus: String? = null,
     val statusCode: String? = null,
     val importedCount: Int = 0,
-)
+) {
+    /** Compatibility projection for UI checks reading reply metadata. */
+    val pendingIbkrReplyReceipt: BrokerOrderReceipt?
+        get() = pendingIbkrReply?.let { r ->
+            BrokerOrderReceipt(
+                provider = BrokerProviderId.IBKR_LIVE,
+                accountId = r.accountId,
+                orderId = r.replyId,
+                status = "CONFIRMATION_REQUIRED",
+                symbol = r.frozenDraft.symbol,
+                side = r.frozenDraft.side,
+                orderType = r.frozenDraft.orderType,
+                quantityDecimal = r.frozenDraft.quantityDecimal,
+                submittedAtUtc = "",
+                replyId = r.replyId,
+                replyMessage = r.replyMessages.joinToString("\n").takeIf { it.isNotBlank() },
+            )
+        }
+}
 
 /**
- * Task-scoped ViewModel for Native Android Broker Connections (T25 `1 + 2` Hybrid Architecture):
- * - Charles Schwab Official OAuth 2.0 Trader & Market Data API (`Order Limit = 0` read-only lock by default)
- * - Interactive Brokers Official Flex Web Service (2-step SendRequest -> GetStatement with 1019 retry)
- * - Live Extended Quotes, 1/5/15/30m & D/W/M K-Lines, Option Chain Greeks, and 1-tap Atomic Reconcile-Import.
+ * Task-scoped ViewModel for Native Android Broker Connections & Live Trading:
+ * - Monotonic `connectionSessionVersion` invalidating previews & pending replies on config/auth/lock change (P0 #5)
+ * - Immutable `PendingIbkrReply` preserving `frozenDraft` + `resolvedConid` across chained replies (P1 #3)
+ * - Dedicated cancellable `previewJob` & `marketDataJob` with `finally`-safe busy clearing (P1 #8, #21)
+ * - Broker-verified `FILLED` auto-booking + separate manual-fill booking + atomic single-TX SQLite dedupe (P1 #9, #10, #12)
  */
 class BrokerConnectViewModel(
     private val container: GildstepAppContainer,
@@ -94,8 +142,14 @@ class BrokerConnectViewModel(
 
     private val _uiState = MutableStateFlow(BrokerConnectUiState())
     val uiState: StateFlow<BrokerConnectUiState> = _uiState.asStateFlow()
+
+    private val connectionSessionVersion = AtomicLong(1L)
     private val previewRequestVersion = AtomicLong(0L)
-    private var activeSensitiveJob: Job? = null
+    private val marketDataRequestVersion = AtomicLong(0L)
+    private var previewJob: Job? = null
+    private var submitJob: Job? = null
+    private var marketDataJob: Job? = null
+    private var probeJob: Job? = null
 
     init {
         refreshConnectionStatuses()
@@ -103,34 +157,63 @@ class BrokerConnectViewModel(
             container.preferencesRepo.preferences.collectLatest { prefs ->
                 _uiState.update { cur ->
                     val lockChanged = cur.brokerReadOnlyLock != prefs.brokerReadOnlyLock
-                    cur.copy(
-                        brokerReadOnlyLock = prefs.brokerReadOnlyLock,
-                        usMarketDataSource = prefs.usMarketDataSource,
-                        orderPreview = if (lockChanged) null else cur.orderPreview,
-                        pendingIbkrReplyReceipt = if (lockChanged) null else cur.pendingIbkrReplyReceipt,
-                    )
+                    if (lockChanged) {
+                        val nextVer = connectionSessionVersion.incrementAndGet()
+                        previewRequestVersion.incrementAndGet()
+                        previewJob?.cancel()
+                        cur.copy(
+                            brokerReadOnlyLock = prefs.brokerReadOnlyLock,
+                            usMarketDataSource = prefs.usMarketDataSource,
+                            connectionSessionVersion = nextVer,
+                            isPreviewBusy = false,
+                            orderPreview = null,
+                            pendingIbkrReply = null,
+                        )
+                    } else {
+                        cur.copy(
+                            brokerReadOnlyLock = prefs.brokerReadOnlyLock,
+                            usMarketDataSource = prefs.usMarketDataSource,
+                        )
+                    }
                 }
             }
         }
     }
 
-    /**
-     * Called when the app transitions to locked state: revokes live order previews,
-     * pending IBKR risk-reply dialogs, and cancels in-flight sensitive jobs (P1-7).
-     */
-    fun revokeSensitiveStateOnLock() {
+    private fun advanceSessionAndRevokeTransient(clearProbedCert: Boolean = false): Long {
+        val nextSession = connectionSessionVersion.incrementAndGet()
         previewRequestVersion.incrementAndGet()
-        activeSensitiveJob?.cancel()
-        activeSensitiveJob = null
-        _uiState.update {
-            it.copy(
-                isBusy = false,
+        previewJob?.cancel()
+        previewJob = null
+        submitJob?.cancel()
+        submitJob = null
+        probeJob?.cancel()
+        probeJob = null
+        _uiState.update { cur ->
+            cur.copy(
+                connectionSessionVersion = nextSession,
+                isPreviewBusy = false,
                 orderPreview = null,
-                pendingIbkrReplyReceipt = null,
-                probedGatewayCertSha256 = null,
+                pendingIbkrReply = null,
+                probedGatewayCertSha256 = if (clearProbedCert) null else cur.probedGatewayCertSha256,
+                probedCertNeedsManualVerify = if (clearProbedCert) false else cur.probedCertNeedsManualVerify,
             )
         }
+        return nextSession
     }
+
+    /**
+     * Revokes live order previews, pending IBKR risk-reply challenges, and cancels all in-flight
+     * sensitive jobs immediately on app lock, screen exit, or auth change (P0 #5, P1 #19).
+     */
+    fun clearSensitiveTransientState() {
+        advanceSessionAndRevokeTransient(clearProbedCert = true)
+        marketDataJob?.cancel()
+        marketDataJob = null
+        _uiState.update { it.copy(isBusy = false, isPreviewBusy = false, isMarketDataBusy = false) }
+    }
+
+    fun revokeSensitiveStateOnLock() = clearSensitiveTransientState()
 
     fun selectTab(tab: BrokerConnectTab) {
         _uiState.update { it.copy(activeTab = tab) }
@@ -159,17 +242,16 @@ class BrokerConnectViewModel(
     }
 
     fun toggleReadOnlyLock(locked: Boolean) {
-        previewRequestVersion.incrementAndGet()
+        advanceSessionAndRevokeTransient()
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
             container.preferencesRepo.update { it.copy(brokerReadOnlyLock = locked) }
             container.notifyPreferencesChanged()
-            // P0-9: Immediately revoke any prior order preview & pending IBKR reply on ANY lock state transition
             _uiState.update {
                 it.copy(
                     brokerReadOnlyLock = locked,
                     orderPreview = null,
-                    pendingIbkrReplyReceipt = null,
+                    pendingIbkrReply = null,
                     statusCode = if (locked) "READ_ONLY_LOCK_ON" else "READ_ONLY_LOCK_OFF",
                 )
             }
@@ -177,48 +259,63 @@ class BrokerConnectViewModel(
     }
 
     fun probeIbkrGatewayCertSha256(gatewayUrl: String) {
-        activeSensitiveJob?.cancel()
-        activeSensitiveJob = viewModelScope.launch {
-            if (_uiState.value.isBusy) return@launch
-            _uiState.update { it.copy(isBusy = true, probedGatewayCertSha256 = null, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+        probeJob?.cancel()
+        probeJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isBusy = true,
+                    probedGatewayCertSha256 = null,
+                    probedCertNeedsManualVerify = false,
+                    statusCode = null,
+                )
+            }
+            try {
+                val sha256 = withContext(Dispatchers.IO) {
                     container.androidIbkrLiveClient.probeGatewayCertificateSha256(gatewayUrl)
                 }
-            }.onSuccess { sha256 ->
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         probedGatewayCertSha256 = sha256,
+                        probedCertNeedsManualVerify = true,
                         statusCode = "IBKR_GATEWAY_CERT_PROBED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
     fun saveIbkrLiveConfig(config: IbkrLiveConfig, privateKeyPem: String? = null) {
+        // P0 #5: Immediately advance session & revoke any prior orderPreview / pendingIbkrReply!
+        advanceSessionAndRevokeTransient(clearProbedCert = true)
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                val (status, savedCfg) = withContext(Dispatchers.IO) {
                     container.androidIbkrLiveClient.saveConfig(config, privateKeyPem)
                     container.androidIbkrLiveClient.getConnectionStatus() to container.androidIbkrLiveClient.loadConfig()
                 }
-            }.onSuccess { (status, savedCfg) ->
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         ibkrLiveStatus = status,
                         ibkrLiveConfig = savedCfg,
+                        orderPreview = null,
+                        pendingIbkrReply = null,
                         statusCode = "IBKR_LIVE_CONFIG_SAVED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -227,25 +324,27 @@ class BrokerConnectViewModel(
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val auth = container.androidIbkrLiveClient.checkAuthStatus()
-                    if (auth.authenticated) {
+            try {
+                val auth = withContext(Dispatchers.IO) {
+                    val a = container.androidIbkrLiveClient.checkAuthStatus()
+                    if (a.authenticated) {
                         container.androidIbkrLiveClient.tickle()
                     }
-                    auth
+                    a
                 }
-            }.onSuccess { auth ->
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
-                        ibkrLiveAuthStatus = auth,
                         ibkrLiveStatus = container.androidIbkrLiveClient.getConnectionStatus(),
+                        ibkrLiveAuthStatus = auth,
                         statusCode = if (auth.authenticated) "IBKR_LIVE_AUTH_OK" else "IBKR_AUTH_REQUIRED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -253,36 +352,45 @@ class BrokerConnectViewModel(
     fun refreshIbkrLiveAccountsAndOrders() {
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
-            _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
+            try {
+                val triple = withContext(Dispatchers.IO) {
                     val accounts = container.androidIbkrLiveClient.fetchAccountsAndPositions()
-                    val orders = runCatching { container.androidIbkrLiveClient.fetchLiveOrders() }.getOrDefault(emptyList())
-                    accounts to orders
+                    var ordersWarning: String? = null
+                    val orders = try {
+                        container.androidIbkrLiveClient.fetchLiveOrders()
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (err: Throwable) {
+                        ordersWarning = "IBKR_ORDERS_PARTIAL_SYNC_FAILED:${mapBrokerErrorCode(err)}"
+                        emptyList()
+                    }
+                    Triple(accounts, orders, ordersWarning)
                 }
-            }.onSuccess { (accounts, orders) ->
-                _uiState.update { cur ->
-                    val defaultAcct = cur.orderDraft.accountId.ifBlank { accounts.firstOrNull()?.accountId.orEmpty() }
-                    cur.copy(
-                        isBusy = false,
+                val (accounts, orders, warning) = triple
+                val truncatedWarning = if (accounts.any { it.positionsTruncated }) "IBKR_POSITIONS_TRUNCATED" else null
+                val combinedWarning = listOfNotNull(warning, truncatedWarning).joinToString("; ").takeIf { it.isNotBlank() }
+                _uiState.update {
+                    it.copy(
                         ibkrLiveStatus = container.androidIbkrLiveClient.getConnectionStatus(),
                         ibkrLiveAccounts = accounts,
                         ibkrLiveWorkingOrders = orders,
-                        orderDraft = if (cur.orderDraft.provider == BrokerProviderId.IBKR_LIVE) {
-                            cur.orderDraft.copy(accountId = defaultAcct)
-                        } else {
-                            cur.orderDraft
-                        },
-                        statusCode = "IBKR_LIVE_SYNCED",
+                        partialSyncWarning = combinedWarning,
+                        statusCode = if (combinedWarning != null) "IBKR_LIVE_PARTIAL_SYNC" else "IBKR_LIVE_SYNCED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
     fun disconnectIbkrLive() {
+        advanceSessionAndRevokeTransient(clearProbedCert = true)
         viewModelScope.launch {
             withContext(Dispatchers.IO) { container.androidIbkrLiveClient.disconnect() }
             _uiState.update {
@@ -292,7 +400,9 @@ class BrokerConnectViewModel(
                     ibkrLiveAuthStatus = null,
                     ibkrLiveAccounts = emptyList(),
                     ibkrLiveWorkingOrders = emptyList(),
-                    pendingIbkrReplyReceipt = null,
+                    orderPreview = null,
+                    pendingIbkrReply = null,
+                    partialSyncWarning = null,
                     statusCode = "IBKR_LIVE_DISCONNECTED",
                 )
             }
@@ -300,12 +410,16 @@ class BrokerConnectViewModel(
     }
 
     fun updateOrderDraft(transform: (BrokerOrderDraft) -> BrokerOrderDraft) {
+        // P1 #8: Cancel any in-flight preview and release preview busy immediately on draft edit!
         previewRequestVersion.incrementAndGet()
+        previewJob?.cancel()
+        previewJob = null
         _uiState.update { cur ->
             val nextDraft = transform(cur.orderDraft)
             cur.copy(
                 orderDraft = nextDraft,
                 orderPreview = null,
+                isPreviewBusy = false,
                 statusCode = null,
             )
         }
@@ -317,6 +431,8 @@ class BrokerConnectViewModel(
         provider: BrokerProviderId? = null,
     ) {
         previewRequestVersion.incrementAndGet()
+        previewJob?.cancel()
+        previewJob = null
         val cleanSym = UsStockNamePolicy.normalizeUsSymbol(symbol)
         _uiState.update { cur ->
             val targetProvider = provider ?: when {
@@ -340,11 +456,18 @@ class BrokerConnectViewModel(
                     side = side,
                 ),
                 orderPreview = null,
+                isPreviewBusy = false,
                 statusCode = null,
             )
         }
     }
 
+    /**
+     * Cancellable, version-owned order preview (P1 #8):
+     * - Cancels any superseded preview job cleanly.
+     * - Releases `isPreviewBusy` in `finally` whenever the owning request finishes or is superseded.
+     * - Binds `sessionVersion` and `endpointFingerprint` into the returned `BrokerOrderPreviewResult`.
+     */
     fun previewLiveOrder() {
         val snap = _uiState.value
         val draft = snap.orderDraft
@@ -367,38 +490,61 @@ class BrokerConnectViewModel(
         }
         val resolvedDraft = draft.copy(accountId = effectiveAcct, symbol = cleanSym)
         val reqVersion = previewRequestVersion.incrementAndGet()
-        activeSensitiveJob?.cancel()
-        activeSensitiveJob = viewModelScope.launch {
-            _uiState.update { it.copy(isBusy = true, orderDraft = resolvedDraft, orderPreview = null, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+        val reqSessionVer = connectionSessionVersion.get()
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isPreviewBusy = true,
+                    orderDraft = resolvedDraft,
+                    orderPreview = null,
+                    statusCode = null,
+                )
+            }
+            try {
+                val preview = withContext(Dispatchers.IO) {
                     when (resolvedDraft.provider) {
                         BrokerProviderId.SCHWAB -> container.schwabClient.previewOrder(effectiveAcct, resolvedDraft)
-                        BrokerProviderId.IBKR_LIVE -> container.androidIbkrLiveClient.previewOrderWhatIf(effectiveAcct, resolvedDraft)
+                            .copy(sessionVersion = reqSessionVer, endpointFingerprint = "SCHWAB|$effectiveAcct")
+                        BrokerProviderId.IBKR_LIVE -> container.androidIbkrLiveClient.previewOrderWhatIf(
+                            accountId = effectiveAcct,
+                            draft = resolvedDraft,
+                            sessionVersion = reqSessionVer,
+                        )
                         BrokerProviderId.IBKR_FLEX -> throw BrokerApiException("READ_ONLY_PROVIDER", "Flex Web Service is read-only")
                     }
                 }
-            }.onSuccess { preview ->
-                // P0-8: Ignore stale async preview responses superseded by newer edits/requests
-                if (previewRequestVersion.get() != reqVersion) return@onSuccess
-                val stamped = preview.copy(previewVersion = reqVersion)
+                if (previewRequestVersion.get() != reqVersion || connectionSessionVersion.get() != reqSessionVer) {
+                    return@launch
+                }
+                val stamped = preview.copy(previewVersion = reqVersion, sessionVersion = reqSessionVer)
                 _uiState.update { cur ->
                     cur.copy(
-                        isBusy = false,
                         orderDraft = stamped.frozenDraft ?: cur.orderDraft,
                         orderPreview = stamped,
                         statusCode = if (stamped.canSubmit && !stamped.hasBlockingError) "ORDER_PREVIEW_READY" else "ORDER_PREVIEW_BLOCKED",
                     )
                 }
-            }.onFailure { err ->
-                if (previewRequestVersion.get() != reqVersion) return@onFailure
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (previewRequestVersion.get() == reqVersion && connectionSessionVersion.get() == reqSessionVer) {
+                    _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+                }
+            } finally {
+                if (previewRequestVersion.get() == reqVersion) {
+                    _uiState.update { it.copy(isPreviewBusy = false) }
+                }
             }
         }
     }
 
-    fun submitLiveOrder() {
+    fun submitLiveOrder(privacyMasked: Boolean = false) {
         val snap = _uiState.value
+        if (privacyMasked) {
+            _uiState.update { it.copy(statusCode = "PRIVACY_MASK_BLOCKS_SUBMIT") }
+            return
+        }
         if (snap.brokerReadOnlyLock) {
             _uiState.update { it.copy(statusCode = "ORDER_LIMIT_ZERO_LOCKED") }
             return
@@ -412,113 +558,212 @@ class BrokerConnectViewModel(
             _uiState.update { it.copy(orderPreview = null, statusCode = "ORDER_PREVIEW_EXPIRED") }
             return
         }
+        val currentSess = connectionSessionVersion.get()
+        if (preview.sessionVersion != currentSess) {
+            _uiState.update { it.copy(orderPreview = null, statusCode = "SESSION_ENDPOINT_CHANGED") }
+            return
+        }
         val frozen = preview.frozenDraft
         if (frozen == null || frozen != snap.orderDraft) {
             _uiState.update { it.copy(orderPreview = null, statusCode = "ORDER_PREVIEW_STALE") }
             return
         }
-        // P0-8: Atomically revoke preview before submitting strictly with frozenDraft + frozen resolvedConid
+        if (frozen.provider == BrokerProviderId.IBKR_LIVE) {
+            val currentFp = container.androidIbkrLiveClient.currentEndpointFingerprint()
+            if (preview.endpointFingerprint.isNotBlank() && preview.endpointFingerprint != currentFp) {
+                _uiState.update { it.copy(orderPreview = null, statusCode = "SESSION_ENDPOINT_CHANGED") }
+                return
+            }
+        }
+
+        // Atomically revoke preview before dispatch
         previewRequestVersion.incrementAndGet()
-        activeSensitiveJob = viewModelScope.launch {
+        val submitSessionVer = currentSess
+        submitJob = viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, orderPreview = null, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                val receipt = withContext(Dispatchers.IO) {
                     when (frozen.provider) {
                         BrokerProviderId.SCHWAB -> container.schwabClient.placeOrder(frozen.accountId, frozen)
                         BrokerProviderId.IBKR_LIVE -> container.androidIbkrLiveClient.placeOrder(
                             accountId = frozen.accountId,
                             draft = frozen,
                             frozenConid = preview.resolvedConid,
+                            expectedEndpointFingerprint = preview.endpointFingerprint.takeIf { it.isNotBlank() },
                         )
                         BrokerProviderId.IBKR_FLEX -> throw BrokerApiException("READ_ONLY_PROVIDER", "Flex Web Service is read-only")
                     }
                 }
-            }.onSuccess { receipt ->
+                // P1 #3: Never revive revoked PendingIbkrReply if session changed mid-flight!
+                if (receipt.replyId != null && connectionSessionVersion.get() != submitSessionVer) {
+                    _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "SESSION_ENDPOINT_CHANGED") }
+                    return@launch
+                }
+                val nextReply = receipt.replyId?.let { rid ->
+                    PendingIbkrReply(
+                        replyId = rid,
+                        replyMessages = receipt.replyMessage?.lines()?.filter { it.isNotBlank() }.orEmpty(),
+                        frozenDraft = frozen,
+                        resolvedConid = preview.resolvedConid,
+                        resolvedExchange = preview.resolvedExchange,
+                        resolvedCurrency = preview.resolvedCurrency,
+                        accountId = frozen.accountId,
+                        sessionVersion = submitSessionVer,
+                        endpointFingerprint = preview.endpointFingerprint,
+                        expiresAtEpochMs = System.currentTimeMillis() + IBKR_REPLY_TTL_MS,
+                    )
+                }
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
-                        lastOrderReceipt = if (receipt.replyId == null) receipt else it.lastOrderReceipt,
-                        pendingIbkrReplyReceipt = if (receipt.replyId != null) receipt else null,
+                        lastOrderReceipt = if (nextReply == null) receipt else it.lastOrderReceipt,
+                        pendingIbkrReply = nextReply,
                         orderPreview = null,
                         statusCode = when {
-                            receipt.replyId != null -> "IBKR_REPLY_REQUIRED"
+                            nextReply != null -> "IBKR_REPLY_REQUIRED"
                             receipt.status == "UNVERIFIED_RECONCILE_REQUIRED" -> "UNVERIFIED_RECONCILE_REQUIRED"
                             else -> "ORDER_SUBMITTED"
                         },
                     )
                 }
-                if (receipt.replyId == null) {
+                if (nextReply == null) {
                     if (frozen.provider == BrokerProviderId.SCHWAB) refreshSchwabAccountsAndOrders()
                     else if (frozen.provider == BrokerProviderId.IBKR_LIVE) refreshIbkrLiveAccountsAndOrders()
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
-    fun confirmIbkrOrderReply(replyId: String) {
+    /**
+     * Atomically consumes the current immutable [PendingIbkrReply] (P1 #3):
+     * - Verifies `!privacyMasked`, `!brokerReadOnlyLock`, `!expired`, matching `replyId`,
+     *   matching `connectionSessionVersion`, and matching gateway `endpointFingerprint`.
+     * - Passes ONLY `reply.frozenDraft` (NEVER mutable `snap.orderDraft`!).
+     * - Supports chained multi-step replies preserving the EXACT SAME `frozenDraft` & `resolvedConid`.
+     */
+    fun confirmIbkrOrderReply(replyId: String, privacyMasked: Boolean = false) {
         val snap = _uiState.value
-        if (snap.brokerReadOnlyLock) {
-            _uiState.update { it.copy(statusCode = "ORDER_LIMIT_ZERO_LOCKED") }
+        if (privacyMasked) {
+            _uiState.update { it.copy(statusCode = "PRIVACY_MASK_BLOCKS_SUBMIT") }
             return
         }
-        viewModelScope.launch {
+        if (snap.brokerReadOnlyLock) {
+            _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "ORDER_LIMIT_ZERO_LOCKED") }
+            return
+        }
+        val pending = snap.pendingIbkrReply
+        if (pending == null || pending.replyId != replyId) {
+            _uiState.update { it.copy(statusCode = "IBKR_REPLY_EXPIRED_OR_INVALID") }
+            return
+        }
+        if (System.currentTimeMillis() > pending.expiresAtEpochMs) {
+            _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "IBKR_REPLY_EXPIRED_OR_INVALID") }
+            return
+        }
+        val currentSess = connectionSessionVersion.get()
+        if (pending.sessionVersion != currentSess) {
+            _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "SESSION_ENDPOINT_CHANGED") }
+            return
+        }
+        val currentFp = container.androidIbkrLiveClient.currentEndpointFingerprint()
+        if (pending.endpointFingerprint.isNotBlank() && pending.endpointFingerprint != currentFp) {
+            _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "SESSION_ENDPOINT_CHANGED") }
+            return
+        }
+
+        // Atomically consume pending challenge before dispatch
+        submitJob = viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
-            _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+            _uiState.update { it.copy(isBusy = true, pendingIbkrReply = null, statusCode = null) }
+            try {
+                val receipt = withContext(Dispatchers.IO) {
                     container.androidIbkrLiveClient.confirmOrderReply(
-                        replyId = replyId,
-                        accountId = snap.orderDraft.accountId,
-                        draft = snap.orderDraft,
+                        replyId = pending.replyId,
+                        accountId = pending.accountId,
+                        frozenDraft = pending.frozenDraft,
+                        expectedEndpointFingerprint = pending.endpointFingerprint.takeIf { it.isNotBlank() },
                     )
                 }
-            }.onSuccess { receipt ->
+                if (receipt.replyId != null && connectionSessionVersion.get() != pending.sessionVersion) {
+                    _uiState.update { it.copy(pendingIbkrReply = null, statusCode = "SESSION_ENDPOINT_CHANGED") }
+                    return@launch
+                }
+                val chainedReply = receipt.replyId?.let { nextRid ->
+                    pending.copy(
+                        replyId = nextRid,
+                        replyMessages = receipt.replyMessage?.lines()?.filter { it.isNotBlank() }.orEmpty(),
+                        expiresAtEpochMs = System.currentTimeMillis() + IBKR_REPLY_TTL_MS,
+                    )
+                }
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
-                        lastOrderReceipt = if (receipt.replyId == null) receipt else it.lastOrderReceipt,
-                        pendingIbkrReplyReceipt = if (receipt.replyId != null) receipt else null,
-                        statusCode = if (receipt.replyId != null) "IBKR_REPLY_REQUIRED" else "ORDER_SUBMITTED",
+                        lastOrderReceipt = if (chainedReply == null) receipt else it.lastOrderReceipt,
+                        pendingIbkrReply = chainedReply,
+                        statusCode = if (chainedReply != null) "IBKR_REPLY_REQUIRED" else "ORDER_SUBMITTED",
                     )
                 }
-                if (receipt.replyId == null) {
+                if (chainedReply == null) {
                     refreshIbkrLiveAccountsAndOrders()
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
     fun dismissPendingIbkrReply() {
-        _uiState.update { it.copy(pendingIbkrReplyReceipt = null) }
+        _uiState.update { it.copy(pendingIbkrReply = null) }
     }
 
-    fun cancelLiveOrder(provider: BrokerProviderId, accountId: String, orderId: String) {
+    fun cancelLiveOrder(
+        provider: BrokerProviderId,
+        accountId: String,
+        orderId: String,
+        privacyMasked: Boolean = false,
+    ) {
+        if (privacyMasked) {
+            _uiState.update { it.copy(statusCode = "PRIVACY_MASK_BLOCKS_SUBMIT") }
+            return
+        }
         if (_uiState.value.brokerReadOnlyLock) {
             _uiState.update { it.copy(statusCode = "ORDER_LIMIT_ZERO_LOCKED") }
+            return
+        }
+        val cleanAcct = accountId.trim()
+        if (cleanAcct.isEmpty()) {
+            _uiState.update { it.copy(statusCode = "INVALID_ACCOUNT_ID") }
             return
         }
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
+            try {
                 withContext(Dispatchers.IO) {
                     when (provider) {
-                        BrokerProviderId.SCHWAB -> container.schwabClient.cancelOrder(accountId, orderId)
-                        BrokerProviderId.IBKR_LIVE -> container.androidIbkrLiveClient.cancelOrder(accountId, orderId)
+                        BrokerProviderId.SCHWAB -> container.schwabClient.cancelOrder(cleanAcct, orderId)
+                        BrokerProviderId.IBKR_LIVE -> container.androidIbkrLiveClient.cancelOrder(cleanAcct, orderId)
                         BrokerProviderId.IBKR_FLEX -> throw BrokerApiException("READ_ONLY_PROVIDER", "Flex Web Service is read-only")
                     }
                 }
-            }.onSuccess {
-                _uiState.update { it.copy(isBusy = false, statusCode = "ORDER_CANCELLED") }
+                _uiState.update { it.copy(statusCode = "ORDER_CANCELLED") }
                 if (provider == BrokerProviderId.SCHWAB) refreshSchwabAccountsAndOrders()
                 else if (provider == BrokerProviderId.IBKR_LIVE) refreshIbkrLiveAccountsAndOrders()
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -531,112 +776,214 @@ class BrokerConnectViewModel(
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                val receipt = withContext(Dispatchers.IO) {
                     container.schwabClient.replaceOrder(accountHash, orderId, draft)
                 }
-            }.onSuccess { receipt ->
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         lastOrderReceipt = receipt,
                         statusCode = "ORDER_REPLACED",
                     )
                 }
                 refreshSchwabAccountsAndOrders()
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
-    private fun hasActiveBrokerOrderInDb(institutionCode: String, brokerOrderId: String): Boolean {
-        val cleanId = brokerOrderId.trim()
-        if (cleanId.isEmpty()) return false
-        val db = container.ledgerDbHelper.readableDatabase
-        return db.rawQuery(
-            "SELECT 1 FROM ledger_events WHERE institution_code = ? AND broker_order_id = ? AND materialized_status = 'active' LIMIT 1",
-            arrayOf(institutionCode, cleanId),
-        ).use { c -> c.moveToFirst() }
+    /**
+     * Resolves or creates a dedicated local broker account strictly by explicit `externalAccountRef`
+     * mapping (NEVER falls back to `institution.contains(...)` or first local account!) (P1 #10).
+     */
+    private suspend fun resolveOrCreateMappedBrokerAccount(
+        provider: BrokerProviderId,
+        externalAccountRef: String,
+        preferredName: String,
+        currency: String,
+    ): String {
+        val cleanRef = externalAccountRef.trim()
+        if (cleanRef.isEmpty()) {
+            throw BrokerApiException("INVALID_ACCOUNT_ID", "Explicit externalAccountRef is required for ledger booking")
+        }
+        val instCode = if (provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
+        val instLabel = if (provider == BrokerProviderId.SCHWAB) "Charles Schwab" else "Interactive Brokers"
+        val exactTag = "externalAccountRef:$instCode:$cleanRef"
+        val legacyTag = "externalAccountRef:$cleanRef"
+        val existing = container.accountRepo.listAccounts(includeArchived = false)
+        val matched = existing.firstOrNull { acc ->
+            val n = acc.notes.orEmpty()
+            n.contains(exactTag, ignoreCase = true) ||
+                (acc.institution.equals(instLabel, ignoreCase = true) && n.contains(legacyTag, ignoreCase = true))
+        }
+        if (matched != null) return matched.id
+        val suffix = if (cleanRef.length > 4) cleanRef.takeLast(4) else cleanRef
+        val displayName = preferredName.trim().ifBlank { "$instLabel ($suffix)" }
+        return container.accountRepo.createAccount(
+            name = displayName,
+            accountType = AccountType.BROKER,
+            defaultCurrency = currency.trim().ifBlank { "USD" },
+            institution = instLabel,
+            notes = exactTag,
+        ).id
     }
 
+    /**
+     * Automatic 1-click ledger booking strictly for broker-verified `FILLED` executions (P1 #9/#10):
+     * - REJECTS `SUBMITTED`, `WORKING`, `PENDING`, `CANCELLED`, or unverified receipts (`EXECUTION_NOT_FILLED`).
+     * - Deduplicates atomically inside ONE SQLite transaction by `(institution_code, external_account_ref, broker_order_id)`.
+     */
     internal suspend fun recordExecutedOrderToLedgerSync(
         receipt: BrokerOrderReceipt,
-        fillPriceDecimal: String,
     ): Boolean = withContext(Dispatchers.IO) {
-        val qtyScaled = when (val r = MoneyMath.parseScaledQty(receipt.quantityDecimal)) {
-            is MoneyParseResult.Ok -> r.value
-            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid quantity")
+        if (!receipt.isVerifiedFilledExecution) {
+            throw BrokerApiException(
+                errorCode = "EXECUTION_NOT_FILLED",
+                message = "Only broker-verified FILLED executions with verified fill qty & avg fill price can auto-book",
+            )
         }
-        val priceScaled = when (val r = MoneyMath.parseScaledPrice(fillPriceDecimal)) {
+        val execId = receipt.executionId?.trim()?.takeIf { it.isNotEmpty() } ?: receipt.orderId.trim()
+        val qtyScaled = when (val r = MoneyMath.parseScaledQty(receipt.filledQuantityDecimal!!)) {
             is MoneyParseResult.Ok -> r.value
-            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid fill price")
+            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid verified filled quantity")
         }
+        val priceScaled = when (val r = MoneyMath.parseScaledPrice(receipt.avgFillPriceDecimal!!)) {
+            is MoneyParseResult.Ok -> r.value
+            is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid verified average fill price")
+        }
+        val fillDate = receipt.fillDateIso?.trim()?.takeIf { it.length == 10 } ?: LocalDate.now().toString()
         val institutionCode = if (receipt.provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
-        val cleanOrderId = receipt.orderId.trim()
-        if (cleanOrderId.isNotEmpty() && hasActiveBrokerOrderInDb(institutionCode, cleanOrderId)) {
-            return@withContext false
-        }
-        val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
-        val institutionLabel = if (receipt.provider == BrokerProviderId.SCHWAB) "Charles Schwab" else "Interactive Brokers"
         val extRef = receipt.accountId.trim()
-        val extRefTag = if (extRef.isNotEmpty()) "externalAccountRef:$extRef" else ""
-        val existingAccounts = container.accountRepo.listAccounts(includeArchived = false)
-        // Match local account by externalAccountRef first, then by institution label
-        val targetAccount = (if (extRefTag.isNotEmpty()) {
-            existingAccounts.firstOrNull {
-                it.notes?.contains(extRefTag, ignoreCase = true) == true ||
-                    it.name.contains(extRef, ignoreCase = true)
-            }
-        } else null) ?: existingAccounts.firstOrNull {
-            it.institution.equals(institutionLabel, ignoreCase = true) ||
-                it.name.contains(institutionLabel, ignoreCase = true)
-        } ?: container.accountRepo.createAccount(
-            name = institutionLabel,
-            accountType = AccountType.BROKER,
-            defaultCurrency = "USD",
-            institution = institutionLabel,
-            notes = extRefTag.ifBlank { null },
+        val accountId = resolveOrCreateMappedBrokerAccount(
+            provider = receipt.provider,
+            externalAccountRef = extRef,
+            preferredName = "",
+            currency = "USD",
         )
-        // CRITICAL SQLITE FIX: schema-v1.sql CHECK(source IN ('manual','csv','ocr','nl','repayment','sync','system'))
-        container.ledgerRepo.writeOperationAndProject(
-            RecordEconomicEventInput(
-                accountId = targetAccount.id,
-                eventType = receipt.side.name,
-                businessDate = LocalDate.now().toString(),
-                currency = "USD",
-                symbol = receipt.symbol,
-                market = "US",
-                assetName = UsStockNamePolicy.resolveCanonicalUsName(receipt.symbol, rawName = receipt.symbol),
-                quantityScaled = qtyScaled,
-                unitPriceScaled = priceScaled,
-                grossAmountMinor = grossMinor,
-                note = "Live order #${cleanOrderId.ifBlank { "unverified" }}",
-                source = "sync",
-                institutionCode = institutionCode,
-                externalAccountRef = extRef.ifBlank { null },
-                brokerOrderId = cleanOrderId.ifBlank { null },
+        val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
+        val committed = container.ledgerRepo.writeBrokerBatchIdempotentInSingleTx(
+            listOf(
+                RecordEconomicEventInput(
+                    accountId = accountId,
+                    eventType = receipt.side.name,
+                    businessDate = fillDate,
+                    currency = "USD",
+                    symbol = receipt.symbol,
+                    market = "US",
+                    assetName = UsStockNamePolicy.resolveCanonicalUsName(receipt.symbol, rawName = receipt.symbol),
+                    quantityScaled = qtyScaled,
+                    unitPriceScaled = priceScaled,
+                    grossAmountMinor = grossMinor,
+                    feeMinor = receipt.feeMinor,
+                    note = "Verified broker fill #$execId",
+                    source = "sync",
+                    institutionCode = institutionCode,
+                    externalAccountRef = extRef,
+                    brokerOrderId = execId,
+                ),
             ),
         )
-        true
+        committed.isNotEmpty()
     }
 
-    fun recordExecutedOrderToLedger(receipt: BrokerOrderReceipt, fillPriceDecimal: String) {
+    /**
+     * Separate explicit manual-fill entry where the user reviews and enters actual filled quantity
+     * & fill price (clearly recorded with `source = "manual"` so it never masquerades as auto-verified fill) (P1 #9).
+     */
+    fun recordManualFillToLedger(
+        receipt: BrokerOrderReceipt,
+        manualQtyDecimal: String,
+        manualFillPriceDecimal: String,
+        fillDateIso: String = LocalDate.now().toString(),
+    ) {
         viewModelScope.launch {
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                recordExecutedOrderToLedgerSync(receipt, fillPriceDecimal)
-            }.onSuccess { inserted ->
+            try {
+                val inserted = withContext(Dispatchers.IO) {
+                    val qtyScaled = when (val r = MoneyMath.parseScaledQty(manualQtyDecimal)) {
+                        is MoneyParseResult.Ok -> r.value
+                        is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual quantity")
+                    }
+                    val priceScaled = when (val r = MoneyMath.parseScaledPrice(manualFillPriceDecimal)) {
+                        is MoneyParseResult.Ok -> r.value
+                        is MoneyParseResult.Err -> throw BrokerApiException("INVALID_ORDER", "Invalid manual fill price")
+                    }
+                    if (qtyScaled <= 0L || priceScaled <= 0L) {
+                        throw BrokerApiException("INVALID_ORDER", "Manual quantity and fill price must be positive")
+                    }
+                    val extRef = receipt.accountId.trim().ifBlank { "manual" }
+                    val instCode = if (receipt.provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
+                    val accountId = resolveOrCreateMappedBrokerAccount(
+                        provider = receipt.provider,
+                        externalAccountRef = extRef,
+                        preferredName = "",
+                        currency = "USD",
+                    )
+                    val grossMinor = MoneyMath.calcGrossMinor(qtyScaled, priceScaled, "USD")
+                    val orderRef = receipt.orderId.trim().takeIf { it.isNotEmpty() }
+                    val committed = container.ledgerRepo.writeBrokerBatchIdempotentInSingleTx(
+                        listOf(
+                            RecordEconomicEventInput(
+                                accountId = accountId,
+                                eventType = receipt.side.name,
+                                businessDate = fillDateIso.takeIf { it.length == 10 } ?: LocalDate.now().toString(),
+                                currency = "USD",
+                                symbol = receipt.symbol,
+                                market = "US",
+                                assetName = UsStockNamePolicy.resolveCanonicalUsName(receipt.symbol, rawName = receipt.symbol),
+                                quantityScaled = qtyScaled,
+                                unitPriceScaled = priceScaled,
+                                grossAmountMinor = grossMinor,
+                                note = "Manual fill entry" + (orderRef?.let { " (ref #$it)" }.orEmpty()),
+                                source = "manual",
+                                institutionCode = instCode,
+                                externalAccountRef = extRef,
+                                brokerOrderId = orderRef?.let { "manual-fill:$it" },
+                            ),
+                        ),
+                    )
+                    committed.isNotEmpty()
+                }
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         importedCount = if (inserted) 1 else 0,
                         statusCode = if (inserted) "ORDER_BOOKED_TO_LEDGER" else "ORDER_ALREADY_BOOKED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update { it.copy(isBusy = false, statusCode = mapBrokerErrorCode(err)) }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
+            }
+        }
+    }
+
+    fun recordVerifiedFilledOrderToLedger(receipt: BrokerOrderReceipt) {
+        viewModelScope.launch {
+            if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
+            _uiState.update { it.copy(isBusy = true, statusCode = null) }
+            try {
+                val inserted = recordExecutedOrderToLedgerSync(receipt)
+                _uiState.update {
+                    it.copy(
+                        importedCount = if (inserted) 1 else 0,
+                        statusCode = if (inserted) "ORDER_BOOKED_TO_LEDGER" else "ORDER_ALREADY_BOOKED",
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -674,11 +1021,13 @@ class BrokerConnectViewModel(
     }
 
     fun handleSchwabCallbackUri(rawCallbackOrCode: String) {
+        // P0 #5: Advance session & revoke any old previews on OAuth completion
+        advanceSessionAndRevokeTransient()
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                val status = withContext(Dispatchers.IO) {
                     val trimmed = rawCallbackOrCode.trim()
                     val code = if (trimmed.contains("://")) {
                         container.schwabClient.extractAuthCodeFromCallback(trimmed, requireStateMatch = true)
@@ -687,32 +1036,29 @@ class BrokerConnectViewModel(
                         trimmed.takeIf { it.length >= 6 }
                             ?: throw BrokerApiException("INVALID_CALLBACK", "Authorization code missing")
                     }
-                    val status = container.schwabClient.exchangeAuthorizationCode(code, AndroidSchwabClient.DEFAULT_REDIRECT_URI)
-                    // P0-6: Immediately map accountNumber -> hashValue after OAuth completion
+                    val st = container.schwabClient.exchangeAuthorizationCode(code, AndroidSchwabClient.DEFAULT_REDIRECT_URI)
                     runCatching { container.schwabClient.fetchAccountNumbers() }
-                    status
+                    st
                 }
-            }.onSuccess { status ->
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         schwabStatus = status,
                         statusCode = "SCHWAB_CONNECTED",
                     )
                 }
                 refreshSchwabAccountsAndOrders()
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusCode = mapBrokerErrorCode(err),
-                    )
-                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
     fun disconnectSchwab() {
+        advanceSessionAndRevokeTransient()
         viewModelScope.launch {
             withContext(Dispatchers.IO) { container.schwabClient.disconnect() }
             if (_uiState.value.usMarketDataSource == UsMarketDataSource.SCHWAB) {
@@ -725,118 +1071,258 @@ class BrokerConnectViewModel(
                     schwabAccounts = emptyList(),
                     schwabWorkingOrders = emptyList(),
                     schwabTransactions = emptyList(),
+                    schwabTxFetchState = BrokerTxFetchState.NOT_LOADED,
+                    partialSyncWarning = null,
                     statusCode = "SCHWAB_DISCONNECTED",
                 )
             }
         }
     }
 
+    /**
+     * Multi-account Schwab sync (P1 #10, #12):
+     * - Calls `fetchAccountNumbers()` BEFORE `fetchAccountsWithPositions()`.
+     * - Fetches working orders & transactions for EACH account with a verified non-blank `accountHash`,
+     *   tagging each transaction/order strictly with its owning account's `externalAccountRef`.
+     * - Tracks explicit `schwabTxFetchState` (`LOADED` vs `FAILED`) instead of turning failures into `emptyList()`.
+     */
     fun refreshSchwabAccountsAndOrders() {
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
-            _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    // P0-6: Always fetch accountNumbers BEFORE accounts+positions for per-account hash isolation
+            _uiState.update { it.copy(isBusy = true, statusCode = null, partialSyncWarning = null) }
+            try {
+                val res = withContext(Dispatchers.IO) {
                     container.schwabClient.fetchAccountNumbers()
                     val accounts = container.schwabClient.fetchAccountsWithPositions()
-                    val firstHash = accounts.firstOrNull { it.accountHash.isNotBlank() }?.accountHash.orEmpty()
                     val today = LocalDate.now()
-                    val startDate = today.minusDays(60).toString()
-                    val endDate = today.toString()
-                    val orders = if (firstHash.isNotBlank()) {
-                        runCatching {
-                            container.schwabClient.fetchWorkingOrders(firstHash, "${startDate}T00:00:00.000Z", "${endDate}T23:59:59.000Z")
-                        }.getOrDefault(emptyList())
-                    } else emptyList()
-                    val txs = if (firstHash.isNotBlank()) {
-                        runCatching {
-                            container.schwabClient.fetchTransactions(firstHash, "${startDate}T00:00:00.000Z", "${endDate}T23:59:59.000Z")
-                        }.getOrDefault(emptyList())
-                    } else emptyList()
-                    Triple(accounts, orders, txs)
+                    val startIso = "${today.minusDays(60)}T00:00:00.000Z"
+                    val endIso = "${today}T23:59:59.000Z"
+
+                    val allOrders = mutableListOf<BrokerWorkingOrderItem>()
+                    val allTxs = mutableListOf<BrokerTransactionItem>()
+                    var txFailedAny = false
+                    var ordersFailedAny = false
+                    val tradableAccounts = accounts.filter { it.accountHash.isNotBlank() }
+
+                    for (acct in tradableAccounts) {
+                        try {
+                            allOrders += container.schwabClient.fetchWorkingOrders(acct.accountHash, startIso, endIso)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            ordersFailedAny = true
+                        }
+                        try {
+                            val fetchedTxs = container.schwabClient.fetchTransactions(acct.accountHash, startIso, endIso)
+                            // Stamp owning accountHash/accountId strictly onto each tx
+                            allTxs += fetchedTxs.map { tx ->
+                                tx.copy(accountId = acct.accountHash)
+                            }
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (_: Throwable) {
+                            txFailedAny = true
+                        }
+                    }
+
+                    val txState = when {
+                        tradableAccounts.isEmpty() -> BrokerTxFetchState.NOT_LOADED
+                        txFailedAny -> BrokerTxFetchState.FAILED
+                        else -> BrokerTxFetchState.LOADED
+                    }
+                    val warning = buildList {
+                        if (accounts.any { it.accountHash.isBlank() }) add("SCHWAB_UNMAPPED_ACCOUNT_HASH")
+                        if (ordersFailedAny) add("SCHWAB_ORDERS_PARTIAL_SYNC_FAILED")
+                        if (txFailedAny) add("SCHWAB_TX_FETCH_FAILED")
+                    }.joinToString("; ").takeIf { it.isNotBlank() }
+
+                    QuadSyncResult(accounts, allOrders, allTxs, txState, warning)
                 }
-            }.onSuccess { (accounts, orders, txs) ->
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         schwabStatus = container.schwabClient.getConnectionStatus(),
-                        schwabAccounts = accounts,
-                        schwabWorkingOrders = orders,
-                        schwabTransactions = txs,
-                        statusCode = "SCHWAB_SYNCED",
+                        schwabAccounts = res.accounts,
+                        schwabWorkingOrders = res.orders,
+                        schwabTransactions = res.txs,
+                        schwabTxFetchState = res.txState,
+                        partialSyncWarning = res.warning,
+                        statusCode = if (res.warning != null) "SCHWAB_PARTIAL_SYNC" else "SCHWAB_SYNCED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusCode = mapBrokerErrorCode(err),
-                    )
-                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
 
+    private data class QuadSyncResult(
+        val accounts: List<BrokerAccountSnapshot>,
+        val orders: List<BrokerWorkingOrderItem>,
+        val txs: List<BrokerTransactionItem>,
+        val txState: BrokerTxFetchState,
+        val warning: String?,
+    )
+
+    /**
+     * Cancellable, version-owned broker quote/K-line/options loader (P1 #21-Android):
+     * - NEVER drops interval/symbol switches when a prior request is in-flight!
+     * - Reports independent per-section status (`quoteSectionStatus`, `klineSectionStatus`, `optionChainSectionStatus`).
+     * - On public-source fallback, invokes BOTH `marketQuoteService` AND `publicMarketChartService` so K-lines load!
+     */
     fun loadSchwabMarketData(
         symbol: String = _uiState.value.quoteQuerySymbol,
         interval: BrokerPriceHistoryInterval = _uiState.value.selectedInterval,
     ) {
         val norm = UsStockNamePolicy.normalizeUsSymbol(symbol)
         if (norm.isBlank()) return
-        _uiState.update { it.copy(quoteQuerySymbol = norm, selectedInterval = interval) }
-        viewModelScope.launch {
-            if (_uiState.value.isBusy) return@launch
-            _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+        val reqVersion = marketDataRequestVersion.incrementAndGet()
+        marketDataJob?.cancel()
+        _uiState.update {
+            it.copy(
+                quoteQuerySymbol = norm,
+                selectedInterval = interval,
+                isMarketDataBusy = true,
+                quoteSectionStatus = null,
+                klineSectionStatus = null,
+                optionChainSectionStatus = null,
+                statusCode = null,
+            )
+        }
+        marketDataJob = viewModelScope.launch {
+            try {
+                val bundle = withContext(Dispatchers.IO) {
                     if (container.schwabClient.isReadyForQuotes()) {
-                        val quote = runCatching { container.schwabClient.fetchExtendedQuotes(listOf(norm))[norm] }.getOrNull()
-                        val history = runCatching { container.schwabClient.fetchPriceHistory(norm, interval) }.getOrNull()
-                        val chain = runCatching { container.schwabClient.fetchOptionChain(norm, strikeCount = 6) }.getOrNull()
-                        if (quote != null) {
-                            return@withContext Triple(quote, history, chain)
+                        var qErr: String? = null
+                        val quote = try {
+                            container.schwabClient.fetchExtendedQuotes(listOf(norm))[norm]
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Throwable) {
+                            qErr = mapBrokerErrorCode(e)
+                            null
+                        }
+                        var kErr: String? = null
+                        val history = try {
+                            container.schwabClient.fetchPriceHistory(norm, interval)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Throwable) {
+                            kErr = mapBrokerErrorCode(e)
+                            null
+                        }
+                        var oErr: String? = null
+                        val chain = try {
+                            container.schwabClient.fetchOptionChain(norm, strikeCount = 6)
+                        } catch (ce: CancellationException) {
+                            throw ce
+                        } catch (e: Throwable) {
+                            oErr = mapBrokerErrorCode(e)
+                            null
+                        }
+                        if (quote != null || history != null) {
+                            return@withContext MarketDataBundle(
+                                quote = quote,
+                                history = history,
+                                publicChart = null,
+                                chain = chain,
+                                quoteStatus = if (quote != null) "OK" else (qErr ?: "UNAVAILABLE"),
+                                klineStatus = if (history != null && history.bars.isNotEmpty()) "OK" else (kErr ?: "UNAVAILABLE"),
+                                optionStatus = if (chain != null) "OK" else (oErr ?: "UNAVAILABLE"),
+                            )
                         }
                     }
-                    // P1-7: Fallback to public MarketQuoteService when Schwab is not connected
+
+                    // Public fallback: load BOTH live quote AND real PublicMarketChartService K-line bars!
                     val identity = InstrumentIdentityResolver.resolve(
                         symbol = norm,
                         market = "US",
                         currencyOverride = "USD",
                     )
-                    val pubQuote = container.marketQuoteService.fetchQuote(identity)
-                        ?: throw BrokerApiException("QUOTE_UNAVAILABLE", "No live quote available for $norm")
-                    val adapted = BrokerExtendedQuote(
-                        symbol = norm,
-                        assetName = UsStockNamePolicy.resolveCanonicalUsName(norm, rawName = norm),
-                        currency = pubQuote.currency,
-                        lastPriceScaled = pubQuote.priceScaled,
-                        prevCloseScaled = pubQuote.prevCloseScaled,
-                        marketTradeDate = pubQuote.marketTradeDate.ifBlank { LocalDate.now().toString() },
-                        fetchedAtUtc = pubQuote.observedAt?.ifBlank { Instant.now().toString() } ?: Instant.now().toString(),
+                    val pubQuote = runCatching { container.marketQuoteService.fetchQuote(identity) }.getOrNull()
+                    val adaptedQuote = pubQuote?.let { pq ->
+                        BrokerExtendedQuote(
+                            symbol = norm,
+                            assetName = UsStockNamePolicy.resolveCanonicalUsName(norm, rawName = norm),
+                            currency = pq.currency,
+                            lastPriceScaled = pq.priceScaled,
+                            prevCloseScaled = pq.prevCloseScaled,
+                            marketTradeDate = pq.marketTradeDate.ifBlank { LocalDate.now().toString() },
+                            fetchedAtUtc = pq.observedAt?.ifBlank { Instant.now().toString() } ?: Instant.now().toString(),
+                        )
+                    }
+                    val pubInterval = when (interval) {
+                        BrokerPriceHistoryInterval.M1, BrokerPriceHistoryInterval.M5 -> PublicChartInterval.M5
+                        BrokerPriceHistoryInterval.M15 -> PublicChartInterval.M15
+                        BrokerPriceHistoryInterval.M30 -> PublicChartInterval.M30
+                        BrokerPriceHistoryInterval.D1 -> PublicChartInterval.D1
+                        BrokerPriceHistoryInterval.W1 -> PublicChartInterval.W1
+                        BrokerPriceHistoryInterval.MO1 -> PublicChartInterval.MO1
+                    }
+                    val pubChart = runCatching {
+                        container.publicMarketChartService.fetchChart(
+                            symbol = norm,
+                            market = "US",
+                            interval = pubInterval,
+                        )
+                    }.getOrNull()
+                    if (adaptedQuote == null && (pubChart == null || pubChart.bars.isEmpty())) {
+                        throw BrokerApiException("QUOTE_UNAVAILABLE", "No live quote or chart available for $norm")
+                    }
+                    MarketDataBundle(
+                        quote = adaptedQuote,
+                        history = null,
+                        publicChart = pubChart,
+                        chain = null,
+                        quoteStatus = if (adaptedQuote != null) "PUBLIC_OK" else "UNAVAILABLE",
+                        klineStatus = if (pubChart != null && pubChart.bars.isNotEmpty()) "PUBLIC_OK" else "UNAVAILABLE",
+                        optionStatus = "SCHWAB_REQUIRED",
                     )
-                    Triple(adapted, null, null)
                 }
-            }.onSuccess { (quote, history, chain) ->
+
+                if (marketDataRequestVersion.get() != reqVersion) return@launch
+                val overallCode = when {
+                    bundle.quoteStatus.endsWith("OK") && bundle.klineStatus.endsWith("OK") -> "MARKET_DATA_LOADED"
+                    else -> "MARKET_DATA_PARTIAL"
+                }
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
-                        extendedQuote = quote,
-                        priceHistory = history,
-                        optionChain = chain,
-                        statusCode = "MARKET_DATA_LOADED",
+                        extendedQuote = bundle.quote,
+                        priceHistory = bundle.history,
+                        publicFallbackChartSnapshot = bundle.publicChart,
+                        optionChain = bundle.chain,
+                        quoteSectionStatus = bundle.quoteStatus,
+                        klineSectionStatus = bundle.klineStatus,
+                        optionChainSectionStatus = bundle.optionStatus,
+                        statusCode = overallCode,
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusCode = mapBrokerErrorCode(err),
-                    )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                if (marketDataRequestVersion.get() == reqVersion) {
+                    _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+                }
+            } finally {
+                if (marketDataRequestVersion.get() == reqVersion) {
+                    _uiState.update { it.copy(isMarketDataBusy = false) }
                 }
             }
         }
     }
+
+    private data class MarketDataBundle(
+        val quote: BrokerExtendedQuote?,
+        val history: BrokerPriceHistoryResponse?,
+        val publicChart: PublicMarketChartSnapshot?,
+        val chain: BrokerOptionChainSnapshot?,
+        val quoteStatus: String,
+        val klineStatus: String,
+        val optionStatus: String,
+    )
 
     fun saveAndFetchIbkrFlex(flexToken: String, queryId: String) {
         viewModelScope.launch {
@@ -846,28 +1332,25 @@ class BrokerConnectViewModel(
                 return@launch
             }
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
+            try {
+                val result = withContext(Dispatchers.IO) {
                     container.ibkrFlexClient.saveFlexCredentials(flexToken.trim(), queryId.trim())
                     container.ibkrFlexClient.fetchStatement()
                 }
-            }.onSuccess { result ->
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         ibkrStatus = container.ibkrFlexClient.getConnectionStatus(),
                         ibkrAccount = result.account,
                         ibkrTransactions = result.transactions,
                         statusCode = "IBKR_FLEX_LOADED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusCode = mapBrokerErrorCode(err),
-                    )
-                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -876,25 +1359,22 @@ class BrokerConnectViewModel(
         viewModelScope.launch {
             if (_uiState.value.isBusy) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) { container.ibkrFlexClient.fetchStatement() }
-            }.onSuccess { result ->
+            try {
+                val result = withContext(Dispatchers.IO) { container.ibkrFlexClient.fetchStatement() }
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         ibkrStatus = container.ibkrFlexClient.getConnectionStatus(),
                         ibkrAccount = result.account,
                         ibkrTransactions = result.transactions,
                         statusCode = "IBKR_FLEX_LOADED",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusCode = mapBrokerErrorCode(err),
-                    )
-                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -914,139 +1394,219 @@ class BrokerConnectViewModel(
     }
 
     /**
-     * 1-tap atomic reconcile-import of fetched Schwab or IBKR Flex positions & transactions
-     * directly into the local SQLite ledger (creating the broker account if absent).
+     * Computes delta preview for position-snapshot calibration before committing (P1 #12).
      */
-    fun importBrokerSnapshotToLedger(provider: BrokerProviderId) {
+    fun previewBrokerSnapshotCalibration(provider: BrokerProviderId) {
+        viewModelScope.launch {
+            val deltas = withContext(Dispatchers.IO) {
+                computeSnapshotDeltas(provider)
+            }
+            _uiState.update { it.copy(snapshotImportPreview = deltas) }
+        }
+    }
+
+    private suspend fun computeSnapshotDeltas(provider: BrokerProviderId): List<BrokerSnapshotDeltaItem> {
+        val accounts: List<BrokerAccountSnapshot> = when (provider) {
+            BrokerProviderId.SCHWAB -> _uiState.value.schwabAccounts.filter { it.accountHash.isNotBlank() }
+            BrokerProviderId.IBKR_FLEX -> listOfNotNull(_uiState.value.ibkrAccount)
+            BrokerProviderId.IBKR_LIVE -> _uiState.value.ibkrLiveAccounts
+        }
+        val allAssets = container.accountRepo.listAssets()
+        val allPositions = container.ledgerRepo.listAllPositionEntries()
+        val instCode = if (provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
+        val existingAccounts = container.accountRepo.listAccounts(includeArchived = false)
+        val out = mutableListOf<BrokerSnapshotDeltaItem>()
+
+        for (snap in accounts) {
+            val extRef = if (provider == BrokerProviderId.SCHWAB) snap.accountHash else snap.accountId
+            if (extRef.isBlank()) continue
+            val exactTag = "externalAccountRef:$instCode:$extRef"
+            val localAcctId = existingAccounts.firstOrNull { it.notes.orEmpty().contains(exactTag, ignoreCase = true) }?.id
+            for (pos in snap.positions) {
+                if (pos.quantityScaled == 0L) continue
+                val localQty = if (localAcctId != null) {
+                    val assetIds = allAssets
+                        .filter { it.accountId == localAcctId && it.symbol.equals(pos.symbol, ignoreCase = true) }
+                        .map { it.id }
+                        .toSet()
+                    allPositions.filter { it.assetId in assetIds }.sumOf { it.quantityDeltaScaled }
+                } else {
+                    0L
+                }
+                val delta = pos.quantityScaled - localQty
+                out += BrokerSnapshotDeltaItem(
+                    accountId = extRef,
+                    symbol = pos.symbol,
+                    market = pos.market.ifBlank { "US" },
+                    currency = pos.currency.ifBlank { "USD" },
+                    brokerQtyScaled = pos.quantityScaled,
+                    localQtyScaled = localQty,
+                    deltaQtyScaled = delta,
+                )
+            }
+        }
+        return out
+    }
+
+    /**
+     * Multi-account atomic reconcile-import (P1 #10, #12):
+     * - Distinguishes: (a) transactions fetched & empty, (b) transactions fetch FAILED (`TX_FETCH_FAILED`),
+     *   (c) explicit position snapshot calibration (`allowPositionSnapshot = true`).
+     * - Maps EACH account strictly by explicit `externalAccountRef` (NEVER first account / institution fallback!).
+     * - Commits the ENTIRE batch in ONE atomic SQLite WAL transaction with `(institution_code, external_account_ref, broker_order_id)` dedupe!
+     */
+    internal suspend fun importBrokerSnapshotToLedgerSync(
+        provider: BrokerProviderId,
+        allowPositionSnapshot: Boolean = false,
+    ): Int = withContext(Dispatchers.IO) {
+        val snapState = _uiState.value
+        val accounts: List<BrokerAccountSnapshot> = when (provider) {
+            BrokerProviderId.SCHWAB -> snapState.schwabAccounts.filter { it.accountHash.isNotBlank() }
+            BrokerProviderId.IBKR_FLEX -> listOfNotNull(snapState.ibkrAccount)
+            BrokerProviderId.IBKR_LIVE -> snapState.ibkrLiveAccounts
+        }
+        if (accounts.isEmpty()) {
+            throw BrokerApiException("NO_DATA", "No verified broker account snapshot loaded")
+        }
+        if (provider == BrokerProviderId.SCHWAB && snapState.schwabTxFetchState == BrokerTxFetchState.FAILED && !allowPositionSnapshot) {
+            throw BrokerApiException(
+                "TX_FETCH_FAILED",
+                "Schwab transaction fetch failed; refusing implicit position-snapshot fallback to prevent double counting",
+            )
+        }
+
+        val txs = when (provider) {
+            BrokerProviderId.SCHWAB -> snapState.schwabTransactions
+            BrokerProviderId.IBKR_FLEX -> snapState.ibkrTransactions
+            BrokerProviderId.IBKR_LIVE -> emptyList()
+        }
+        val institutionCode = if (provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
+        val today = LocalDate.now().toString()
+        val batchInputs = mutableListOf<RecordEconomicEventInput>()
+
+        if (txs.isNotEmpty() && !allowPositionSnapshot) {
+            val acctByRef = accounts.associateBy { if (provider == BrokerProviderId.SCHWAB) it.accountHash else it.accountId }
+            for (tx in txs) {
+                val extRef = tx.accountId.trim().ifBlank {
+                    val only = accounts.singleOrNull()
+                    if (only != null) (if (provider == BrokerProviderId.SCHWAB) only.accountHash else only.accountId) else ""
+                }
+                if (extRef.isEmpty()) continue
+                val snapAcct = acctByRef[extRef]
+                val localAcctId = resolveOrCreateMappedBrokerAccount(
+                    provider = provider,
+                    externalAccountRef = extRef,
+                    preferredName = snapAcct?.accountName.orEmpty(),
+                    currency = tx.currency.ifBlank { snapAcct?.currency ?: "USD" },
+                )
+                val resolvedName = if (tx.symbol != null && tx.assetType != "OPTION") {
+                    UsStockNamePolicy.resolveCanonicalDisplayName(
+                        symbol = tx.symbol,
+                        market = tx.market,
+                        nameZh = tx.assetName.orEmpty(),
+                        nameEn = tx.assetName.orEmpty(),
+                        localeIsZh = false,
+                    )
+                } else {
+                    tx.assetName ?: tx.symbol
+                }
+                batchInputs += RecordEconomicEventInput(
+                    accountId = localAcctId,
+                    eventType = tx.eventType,
+                    businessDate = tx.businessDate.ifBlank { today },
+                    currency = tx.currency.ifBlank { "USD" },
+                    symbol = tx.symbol,
+                    market = tx.market.ifBlank { "US" },
+                    assetName = resolvedName,
+                    assetType = if (tx.assetType.equals("OPTION", ignoreCase = true)) "option" else null,
+                    quantityScaled = tx.quantityScaled ?: 0L,
+                    unitPriceScaled = tx.unitPriceScaled ?: 0L,
+                    grossAmountMinor = tx.grossAmountMinor,
+                    feeMinor = tx.feeMinor,
+                    taxMinor = tx.taxMinor,
+                    note = tx.note,
+                    source = "sync",
+                    institutionCode = institutionCode,
+                    externalAccountRef = extRef,
+                    brokerOrderId = tx.externalId.trim().takeIf { it.isNotEmpty() },
+                )
+            }
+        } else if (allowPositionSnapshot) {
+            // Explicit idempotent position-snapshot delta calibration on business date
+            val deltas = computeSnapshotDeltas(provider)
+            val deltaByKey = deltas.associateBy { "${it.accountId}|${it.symbol.uppercase()}" }
+            for (snap in accounts) {
+                val extRef = if (provider == BrokerProviderId.SCHWAB) snap.accountHash else snap.accountId
+                if (extRef.isBlank()) continue
+                val localAcctId = resolveOrCreateMappedBrokerAccount(
+                    provider = provider,
+                    externalAccountRef = extRef,
+                    preferredName = snap.accountName,
+                    currency = snap.currency.ifBlank { "USD" },
+                )
+                for (pos in snap.positions) {
+                    val deltaItem = deltaByKey["$extRef|${pos.symbol.uppercase()}"] ?: continue
+                    if (deltaItem.deltaQtyScaled <= 0L) continue
+                    val isOption = pos.assetType.equals("OPTION", ignoreCase = true)
+                    val resolvedName = if (!isOption && UsStockNamePolicy.isUsMarket(pos.market)) {
+                        UsStockNamePolicy.resolveCanonicalUsName(pos.symbol, rawName = pos.assetName)
+                    } else {
+                        pos.assetName.ifBlank { pos.symbol }
+                    }
+                    val snapKey = "snap:${provider.name}:$extRef:$today:${pos.symbol.uppercase()}"
+                    val grossMinor = MoneyMath.calcGrossMinor(deltaItem.deltaQtyScaled, pos.averagePriceScaled, pos.currency.ifBlank { "USD" })
+                    batchInputs += RecordEconomicEventInput(
+                        accountId = localAcctId,
+                        eventType = "OPENING_POSITION",
+                        businessDate = today,
+                        currency = pos.currency.ifBlank { "USD" },
+                        symbol = pos.symbol,
+                        market = pos.market.ifBlank { "US" },
+                        assetName = resolvedName,
+                        assetType = if (isOption) "option" else null,
+                        quantityScaled = deltaItem.deltaQtyScaled,
+                        unitPriceScaled = pos.averagePriceScaled,
+                        grossAmountMinor = grossMinor,
+                        settleCashAutomatically = false,
+                        source = "sync",
+                        institutionCode = institutionCode,
+                        externalAccountRef = extRef,
+                        brokerOrderId = snapKey,
+                        note = "Snapshot calibration ($today)",
+                    )
+                }
+            }
+        } else {
+            // Transactions fetched cleanly and empty -> 0 transactions to import (do NOT silently double-count positions!)
+            return@withContext 0
+        }
+
+        if (batchInputs.isEmpty()) return@withContext 0
+        container.ledgerRepo.writeBrokerBatchIdempotentInSingleTx(batchInputs).size
+    }
+
+    fun importBrokerSnapshotToLedger(
+        provider: BrokerProviderId,
+        allowPositionSnapshot: Boolean = false,
+    ) {
         viewModelScope.launch {
             if (_uiState.value.isBusy || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isBusy = true, statusCode = null) }
-            runCatching {
-                withContext(Dispatchers.IO) {
-                    val snapshot = when (provider) {
-                        BrokerProviderId.SCHWAB -> _uiState.value.schwabAccounts.firstOrNull()
-                        BrokerProviderId.IBKR_FLEX -> _uiState.value.ibkrAccount
-                        BrokerProviderId.IBKR_LIVE -> _uiState.value.ibkrLiveAccounts.firstOrNull()
-                    } ?: throw BrokerApiException("NO_DATA", "No broker snapshot loaded")
-
-                    val txs = when (provider) {
-                        BrokerProviderId.SCHWAB -> _uiState.value.schwabTransactions
-                        BrokerProviderId.IBKR_FLEX -> _uiState.value.ibkrTransactions
-                        BrokerProviderId.IBKR_LIVE -> emptyList()
-                    }
-
-                    val existingAccounts = container.accountRepo.listAccounts(includeArchived = false)
-                    val institutionLabel = if (provider == BrokerProviderId.SCHWAB) "Charles Schwab" else "Interactive Brokers"
-                    val institutionCode = if (provider == BrokerProviderId.SCHWAB) "schwab" else "ibkr"
-                    val extRef = snapshot.accountId.trim()
-                    val extRefTag = if (extRef.isNotEmpty()) "externalAccountRef:$extRef" else ""
-                    val targetAccount = (if (extRefTag.isNotEmpty()) {
-                        existingAccounts.firstOrNull {
-                            it.notes?.contains(extRefTag, ignoreCase = true) == true ||
-                                it.name.equals(snapshot.accountName, ignoreCase = true)
-                        }
-                    } else null) ?: existingAccounts.firstOrNull {
-                        it.name.equals(snapshot.accountName, ignoreCase = true) ||
-                            it.institution.equals(institutionLabel, ignoreCase = true)
-                    } ?: container.accountRepo.createAccount(
-                        name = snapshot.accountName.ifBlank { institutionLabel },
-                        accountType = AccountType.BROKER,
-                        defaultCurrency = snapshot.currency.ifBlank { "USD" },
-                        institution = institutionLabel,
-                        notes = extRefTag.ifBlank { null },
-                    )
-
-                    val today = LocalDate.now().toString()
-                    var count = 0
-                    if (txs.isNotEmpty()) {
-                        for (tx in txs) {
-                            val extId = tx.externalId.trim()
-                            if (extId.isNotEmpty() && hasActiveBrokerOrderInDb(institutionCode, extId)) {
-                                continue
-                            }
-                            val resolvedName = if (tx.symbol != null && tx.assetType != "OPTION") {
-                                UsStockNamePolicy.resolveCanonicalDisplayName(
-                                    symbol = tx.symbol,
-                                    market = tx.market,
-                                    nameZh = tx.assetName.orEmpty(),
-                                    nameEn = tx.assetName.orEmpty(),
-                                    localeIsZh = false,
-                                )
-                            } else {
-                                tx.assetName ?: tx.symbol
-                            }
-                            container.ledgerRepo.writeOperationAndProject(
-                                RecordEconomicEventInput(
-                                    accountId = targetAccount.id,
-                                    eventType = tx.eventType,
-                                    businessDate = tx.businessDate.ifBlank { today },
-                                    currency = tx.currency.ifBlank { "USD" },
-                                    symbol = tx.symbol,
-                                    market = tx.market.ifBlank { "US" },
-                                    assetName = resolvedName,
-                                    assetType = if (tx.assetType.equals("OPTION", ignoreCase = true)) "option" else null,
-                                    quantityScaled = tx.quantityScaled ?: 0L,
-                                    unitPriceScaled = tx.unitPriceScaled ?: 0L,
-                                    grossAmountMinor = tx.grossAmountMinor,
-                                    feeMinor = tx.feeMinor,
-                                    taxMinor = tx.taxMinor,
-                                    note = tx.note,
-                                    source = "sync",
-                                    institutionCode = institutionCode,
-                                    externalAccountRef = extRef.ifBlank { null },
-                                    brokerOrderId = extId.ifBlank { null },
-                                ),
-                            )
-                            count += 1
-                        }
-                    } else {
-                        for (pos in snapshot.positions) {
-                            if (pos.quantityScaled == 0L) continue
-                            val isOption = pos.assetType.equals("OPTION", ignoreCase = true)
-                            val resolvedName = if (!isOption && UsStockNamePolicy.isUsMarket(pos.market)) {
-                                UsStockNamePolicy.resolveCanonicalUsName(pos.symbol, rawName = pos.assetName)
-                            } else {
-                                pos.assetName.ifBlank { pos.symbol }
-                            }
-                            container.ledgerRepo.writeOperationAndProject(
-                                RecordEconomicEventInput(
-                                    accountId = targetAccount.id,
-                                    eventType = "OPENING_POSITION",
-                                    businessDate = today,
-                                    currency = pos.currency.ifBlank { "USD" },
-                                    symbol = pos.symbol,
-                                    market = pos.market.ifBlank { "US" },
-                                    assetName = resolvedName,
-                                    assetType = if (isOption) "option" else null,
-                                    quantityScaled = pos.quantityScaled,
-                                    unitPriceScaled = pos.averagePriceScaled,
-                                    grossAmountMinor = pos.marketValueMinor ?: 0L,
-                                    settleCashAutomatically = false,
-                                    source = "sync",
-                                    institutionCode = institutionCode,
-                                    externalAccountRef = extRef.ifBlank { null },
-                                ),
-                            )
-                            count += 1
-                        }
-                    }
-                    count
-                }
-            }.onSuccess { imported ->
+            try {
+                val imported = importBrokerSnapshotToLedgerSync(provider, allowPositionSnapshot)
                 _uiState.update {
                     it.copy(
-                        isBusy = false,
                         importedCount = imported,
-                        statusCode = "IMPORT_OK",
+                        snapshotImportPreview = emptyList(),
+                        statusCode = if (imported > 0) "IMPORT_OK" else "IMPORT_NO_NEW_ITEMS",
                     )
                 }
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isBusy = false,
-                        statusCode = mapBrokerErrorCode(err),
-                    )
-                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusCode = mapBrokerErrorCode(err)) }
+            } finally {
+                _uiState.update { it.copy(isBusy = false) }
             }
         }
     }
@@ -1055,5 +1615,9 @@ class BrokerConnectViewModel(
         is BrokerReadOnlyLockedException -> "ORDER_LIMIT_ZERO_LOCKED"
         is BrokerApiException -> err.errorCode
         else -> "BROKER_REQUEST_FAILED"
+    }
+
+    companion object {
+        private const val IBKR_REPLY_TTL_MS = 120_000L
     }
 }

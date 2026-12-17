@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.market.MarketRadarService
 import io.github.suirinx.gildstep.domain.analytics.CongressTradeDisclosure
 import io.github.suirinx.gildstep.domain.analytics.CustomMultiFundOverlapResult
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
@@ -128,6 +129,18 @@ enum class HeatmapMetricMode {
     CUMULATIVE_RETURN,
 }
 
+data class Top50EarningsCoverageSummary(
+    val totalCount: Int,
+    val coveredCount: Int,
+    val pendingCount: Int,
+    val failedCount: Int,
+    val timedOutCount: Int,
+    val referenceDateNyIso: String,
+) {
+    val isFullyCovered: Boolean
+        get() = totalCount > 0 && failedCount == 0 && timedOutCount == 0 && (coveredCount + pendingCount) >= totalCount
+}
+
 data class MarketHubUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
@@ -166,10 +179,11 @@ data class MarketHubUiState(
     // 13F & Public Disclosures
     val institutional13F: List<Institutional13FEntry> = emptyList(),
     val publicDisclosures: List<PublicDisclosureEntry> = emptyList(),
-    // C11 + Round 7: Market Calendar with "与我相关" & US Top 50 Next Earnings
+    // C11 + Round 7.3: Market Calendar with "与我相关" & US Top 50 Next Earnings (NY Timezone + Honest Coverage)
     val onlyRelevantCalendar: Boolean = false,
     val calendarEvents: List<MatchedCalendarEvent> = emptyList(),
     val top50EarningsEvents: List<MatchedCalendarEvent> = emptyList(),
+    val top50EarningsCoverage: Top50EarningsCoverageSummary? = null,
     // T24: 3-Layer Bidirectional Real-Time Translated Newsflashes
     val realtimeTranslationEnabled: Boolean = true,
     val newsflashes: List<TranslatedNewsflashItem> = emptyList(),
@@ -513,14 +527,36 @@ class MarketHubViewModel(
         if (!allowOnline || _uiState.value.isLoadingTop50Earnings) return
         viewModelScope.launch {
             _uiState.update { it.copy(isLoadingTop50Earnings = true) }
-            val rawTop50 = runCatching {
-                container.marketRadarService.fetchTop50NextEarnings(allowOnline = true)
-            }.getOrDefault(emptyList())
-            val matchedTop50 = matchEventsToCurrentPortfolio(rawTop50)
+            val result = runCatching {
+                container.marketRadarService.fetchTop50NextEarningsWithCoverage(
+                    allowOnline = true,
+                    referenceDate = MarketRadarService.usMarketToday(),
+                )
+            }.getOrElse {
+                io.github.suirinx.gildstep.market.Top50EarningsFetchResult(
+                    events = emptyList(),
+                    totalCount = MarketRadarService.TOP_50_US_EARNINGS_SYMBOLS.size,
+                    coveredCount = 0,
+                    pendingCount = 0,
+                    failedCount = MarketRadarService.TOP_50_US_EARNINGS_SYMBOLS.size,
+                    timedOutCount = 0,
+                    referenceDateNy = MarketRadarService.usMarketToday(),
+                )
+            }
+            val matchedTop50 = matchEventsToCurrentPortfolio(result.events)
+            val coverageSummary = Top50EarningsCoverageSummary(
+                totalCount = result.totalCount,
+                coveredCount = result.coveredCount,
+                pendingCount = result.pendingCount,
+                failedCount = result.failedCount,
+                timedOutCount = result.timedOutCount,
+                referenceDateNyIso = result.referenceDateNy.toString(),
+            )
             _uiState.update { cur ->
                 cur.copy(
                     isLoadingTop50Earnings = false,
-                    top50EarningsEvents = if (matchedTop50.isNotEmpty()) matchedTop50 else cur.top50EarningsEvents,
+                    top50EarningsEvents = if (matchedTop50.isNotEmpty() || result.isFullyCovered) matchedTop50 else cur.top50EarningsEvents,
+                    top50EarningsCoverage = coverageSummary,
                 )
             }
         }

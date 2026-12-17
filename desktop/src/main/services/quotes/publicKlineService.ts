@@ -30,7 +30,13 @@ export const PUBLIC_KLINE_INTERVALS: readonly PublicKlineInterval[] = [
   '1mo'
 ] as const
 
-export interface PublicSingleQuoteInput {
+export interface InstrumentIdentityHints {
+  instrumentType?: string
+  exchange?: string
+  instrumentIdentityKey?: string
+}
+
+export interface PublicSingleQuoteInput extends InstrumentIdentityHints {
   symbol: string
   market: Market
   currency?: CurrencyCode
@@ -38,6 +44,8 @@ export interface PublicSingleQuoteInput {
 
 export interface PublicSingleQuoteResult {
   symbol: string
+  canonicalSymbol?: string
+  isIndex?: boolean
   market: Market
   currency: CurrencyCode
   priceScaled: number | null
@@ -78,7 +86,7 @@ export interface PublicKlineQuoteSummary {
   observedAt: string | null
 }
 
-export interface PublicKlineInput {
+export interface PublicKlineInput extends InstrumentIdentityHints {
   symbol: string
   market: Market
   interval: PublicKlineInterval
@@ -88,6 +96,8 @@ export interface PublicKlineInput {
 
 export interface PublicKlineResponse {
   symbol: string
+  canonicalSymbol?: string
+  isIndex?: boolean
   market: Market
   interval: PublicKlineInterval
   currency: CurrencyCode
@@ -155,6 +165,38 @@ const KNOWN_INDEX_TARGETS: Readonly<Record<string, IndexTargetSpec>> = {
   },
   '000001': {
     canonicalSymbol: '000001',
+    market: 'CN_A',
+    currency: 'CNY',
+    eastmoneySecid: '1.000001',
+    yahooSymbol: '000001.SS',
+    tencentSymbol: 'sh000001'
+  },
+  '000001.SS': {
+    canonicalSymbol: '000001.SH',
+    market: 'CN_A',
+    currency: 'CNY',
+    eastmoneySecid: '1.000001',
+    yahooSymbol: '000001.SS',
+    tencentSymbol: 'sh000001'
+  },
+  '000001.SH': {
+    canonicalSymbol: '000001.SH',
+    market: 'CN_A',
+    currency: 'CNY',
+    eastmoneySecid: '1.000001',
+    yahooSymbol: '000001.SS',
+    tencentSymbol: 'sh000001'
+  },
+  SH000001: {
+    canonicalSymbol: '000001.SH',
+    market: 'CN_A',
+    currency: 'CNY',
+    eastmoneySecid: '1.000001',
+    yahooSymbol: '000001.SS',
+    tencentSymbol: 'sh000001'
+  },
+  '^SSEC': {
+    canonicalSymbol: '000001.SH',
     market: 'CN_A',
     currency: 'CNY',
     eastmoneySecid: '1.000001',
@@ -384,23 +426,56 @@ export function resolveDefaultMarketCurrency(market: Market): CurrencyCode {
   }
 }
 
-export function isKnownIndexSymbol(symbol: string, market: Market): boolean {
+export function isKnownIndexSymbol(
+  symbol: string,
+  market: Market,
+  hints?: InstrumentIdentityHints
+): boolean {
   const upper = symbol.trim().toUpperCase()
   if (upper.startsWith('^')) return true
-  const spec = KNOWN_INDEX_TARGETS[upper]
-  if (!spec) return false
-  if (upper === '000001' && market !== 'CN_A') return false
-  return true
+  return resolveIndexTarget(symbol, market, hints) !== null
 }
 
-function resolveIndexTarget(symbol: string, market: Market): IndexTargetSpec | null {
+function resolveIndexTarget(
+  symbol: string,
+  market: Market,
+  hints?: InstrumentIdentityHints
+): IndexTargetSpec | null {
   const upper = symbol.trim().toUpperCase()
   const clean = upper.replace(/\.(SH|SS|SZ|HK|US)$/i, '')
-  // 000001.SZ is Ping An Bank (stock), NOT SSE index!
-  if (upper === '000001.SZ' || upper === 'SZ000001') return null
-  if (clean === '000001' && market === 'CN_A' && !upper.endsWith('.SH') && !upper.endsWith('.SS') && upper !== '000001' && upper !== 'SSE') {
+  const typeUpper = hints?.instrumentType?.trim().toUpperCase() ?? ''
+  const exchangeUpper = hints?.exchange?.trim().toUpperCase() ?? ''
+  const identityKeyUpper = hints?.instrumentIdentityKey?.trim().toUpperCase() ?? ''
+
+  // Explicit non-index instrument type (e.g. STOCK / ETF / FUND) must never be hijacked into an index
+  if (typeUpper && typeUpper !== 'INDEX' && !upper.startsWith('^')) {
     return null
   }
+  // 000001.SZ / SZ000001 / explicit SZ exchange is Ping An Bank (stock), NEVER SSE index!
+  if (upper === '000001.SZ' || upper === 'SZ000001' || (clean === '000001' && (exchangeUpper === 'SZ' || exchangeUpper === 'SZSE'))) {
+    return null
+  }
+
+  // Bare CN_A:000001 MUST resolve as Ping An Bank (stock) unless explicit index/SH identity is supplied!
+  if (clean === '000001' && market === 'CN_A') {
+    const hasExplicitSseIndexIdentity =
+      typeUpper === 'INDEX' ||
+      exchangeUpper === 'SH' ||
+      exchangeUpper === 'SSE' ||
+      identityKeyUpper.includes('INDEX') ||
+      identityKeyUpper.includes(':SH:000001') ||
+      identityKeyUpper.includes(':SSE:000001') ||
+      upper === '000001.SH' ||
+      upper === '000001.SS' ||
+      upper === 'SH000001' ||
+      upper === 'SSE' ||
+      upper === '^SSEC'
+    if (!hasExplicitSseIndexIdentity) {
+      return null
+    }
+    return KNOWN_INDEX_TARGETS.SSE
+  }
+
   const spec = KNOWN_INDEX_TARGETS[upper] ?? KNOWN_INDEX_TARGETS[clean] ?? null
   if (!spec) return null
   if ((clean === '000300' || clean === '000001' || clean === '399006' || clean === '000922') && market !== 'CN_A') {
@@ -466,6 +541,24 @@ function buildEmptyQuoteSummary(): PublicKlineQuoteSummary {
   }
 }
 
+function hasSufficient52WeekSpan(
+  bars: readonly PublicKlineBar[],
+  interval: PublicKlineInterval
+): boolean {
+  if (interval === '5m' || interval === '15m' || interval === '30m') return false
+  if (bars.length === 0) return false
+  if (interval === '1d' && bars.length >= 200) return true
+  if (interval === '1w' && bars.length >= 50) return true
+  if (interval === '1mo' && bars.length >= 12) return true
+  const firstMs = Date.parse(bars[0].timestamp)
+  const lastMs = Date.parse(bars[bars.length - 1].timestamp)
+  if (Number.isFinite(firstMs) && Number.isFinite(lastMs)) {
+    const spanDays = (lastMs - firstMs) / 86_400_000
+    if (spanDays >= 320) return true
+  }
+  return false
+}
+
 function buildQuoteSummaryFromBars(
   bars: readonly PublicKlineBar[],
   overrides?: Partial<{
@@ -479,15 +572,20 @@ function buildQuoteSummaryFromBars(
     week52Low: number | null
     observedAt: string | null
   }>,
-  options?: { isIntraday?: boolean }
+  options?: { isIntraday?: boolean; interval?: PublicKlineInterval }
 ): PublicKlineQuoteSummary {
-  const isIntraday = options?.isIntraday === true
+  const interval: PublicKlineInterval =
+    options?.interval ?? (options?.isIntraday ? '15m' : '1d')
+  const isIntraday =
+    options?.isIntraday ?? (interval === '5m' || interval === '15m' || interval === '30m')
+  const isDaily = interval === '1d' && !isIntraday
   const lastBar = bars.length > 0 ? bars[bars.length - 1] : null
   const prevBar = bars.length > 1 ? bars[bars.length - 2] : null
 
+  // Only compute 52W high/low when bar history actually covers ~52 weeks (NEVER from short slices or intraday bars!)
   let computedHigh: number | null = null
   let computedLow: number | null = null
-  if (!isIntraday) {
+  if (hasSufficient52WeekSpan(bars, interval)) {
     for (const bar of bars) {
       if (bar.high > 0 && (computedHigh === null || bar.high > computedHigh)) {
         computedHigh = bar.high
@@ -499,18 +597,18 @@ function buildQuoteSummaryFromBars(
   }
 
   const lastPrice = overrides?.lastPrice ?? lastBar?.close ?? null
-  // Do NOT fabricate daily prevClose/open/high/low/52W from intraday minute bars!
-  const prevClose = isIntraday
-    ? (overrides?.prevClose ?? null)
-    : (overrides?.prevClose ?? prevBar?.close ?? lastBar?.open ?? null)
+  // Do NOT fabricate daily prevClose/open/high/low from weekly, monthly, or intraday bars!
+  const prevClose = isDaily
+    ? (overrides?.prevClose ?? prevBar?.close ?? lastBar?.open ?? null)
+    : (overrides?.prevClose ?? null)
   const open =
     overrides && Object.prototype.hasOwnProperty.call(overrides, 'open')
       ? (overrides.open ?? null)
-      : isIntraday
-        ? null
-        : (lastBar?.open ?? null)
-  const high = isIntraday ? (overrides?.high ?? null) : (overrides?.high ?? lastBar?.high ?? null)
-  const low = isIntraday ? (overrides?.low ?? null) : (overrides?.low ?? lastBar?.low ?? null)
+      : isDaily
+        ? (lastBar?.open ?? null)
+        : null
+  const high = isDaily ? (overrides?.high ?? lastBar?.high ?? null) : (overrides?.high ?? null)
+  const low = isDaily ? (overrides?.low ?? lastBar?.low ?? null) : (overrides?.low ?? null)
   const volume = overrides?.volume ?? lastBar?.volume ?? null
   const week52High = overrides?.week52High ?? computedHigh
   const week52Low = overrides?.week52Low ?? computedLow
@@ -650,13 +748,16 @@ export function parseEastMoneyPublicKlineResponse(
   const quoteSummary = buildQuoteSummaryFromBars(
     trimmed,
     {
-      prevClose: isIntraday
-        ? preKPrice
-        : trimmed.length > 1
-          ? trimmed[trimmed.length - 2].close
-          : preKPrice
+      prevClose:
+        interval === '1d'
+          ? trimmed.length > 1
+            ? trimmed[trimmed.length - 2].close
+            : preKPrice
+          : isIntraday
+            ? preKPrice
+            : null
     },
-    { isIntraday }
+    { isIntraday, interval }
   )
   return { bars: trimmed, quoteSummary }
 }
@@ -822,7 +923,7 @@ export function parseYahooPublicKlineResponse(
       week52Low: safePositiveNumber(meta.fiftyTwoWeekLow),
       observedAt: metaObservedAt
     },
-    { isIntraday }
+    { isIntraday, interval }
   )
 
   return {
@@ -914,12 +1015,16 @@ export function parseEastMoneyOtcFundNavResponse(
   const trimmed = grouped.length > limit ? grouped.slice(grouped.length - limit) : grouped
   return {
     bars: trimmed,
-    quoteSummary: buildQuoteSummaryFromBars(trimmed)
+    quoteSummary: buildQuoteSummaryFromBars(trimmed, undefined, { interval })
   }
 }
 
-function buildYahooSymbolCandidates(symbol: string, market: Market): string[] {
-  const idx = resolveIndexTarget(symbol, market)
+function buildYahooSymbolCandidates(
+  symbol: string,
+  market: Market,
+  hints?: InstrumentIdentityHints
+): string[] {
+  const idx = resolveIndexTarget(symbol, market, hints)
   if (idx) {
     return idx.yahooSymbol ? [idx.yahooSymbol] : []
   }
@@ -944,8 +1049,12 @@ function buildYahooSymbolCandidates(symbol: string, market: Market): string[] {
   return []
 }
 
-function buildEastMoneySecidCandidates(symbol: string, market: Market): string[] {
-  const idx = resolveIndexTarget(symbol, market)
+function buildEastMoneySecidCandidates(
+  symbol: string,
+  market: Market,
+  hints?: InstrumentIdentityHints
+): string[] {
+  const idx = resolveIndexTarget(symbol, market, hints)
   if (idx) {
     return idx.eastmoneySecid ? [idx.eastmoneySecid] : []
   }
@@ -1065,8 +1174,12 @@ export interface TencentFqklinePayload {
   >
 }
 
-export function buildTencentKlineCandidates(symbol: string, market: Market): string[] {
-  const idx = resolveIndexTarget(symbol, market)
+export function buildTencentKlineCandidates(
+  symbol: string,
+  market: Market,
+  hints?: InstrumentIdentityHints
+): string[] {
+  const idx = resolveIndexTarget(symbol, market, hints)
   if (idx) {
     return idx.tencentSymbol ? [idx.tencentSymbol] : []
   }
@@ -1150,7 +1263,7 @@ export function parseTencentPublicKlineResponse(
 
   return {
     bars,
-    quoteSummary: buildQuoteSummaryFromBars(bars)
+    quoteSummary: buildQuoteSummaryFromBars(bars, undefined, { interval })
   }
 }
 
@@ -1227,7 +1340,13 @@ export async function fetchPublicKline(
 ): Promise<PublicKlineResponse> {
   const now = deps.nowProvider ? deps.nowProvider() : new Date()
   const fetchedAt = now.toISOString()
-  const idxSpec = resolveIndexTarget(input.symbol, input.market)
+  const hints: InstrumentIdentityHints = {
+    instrumentType: input.instrumentType,
+    exchange: input.exchange,
+    instrumentIdentityKey: input.instrumentIdentityKey
+  }
+  const idxSpec = resolveIndexTarget(input.symbol, input.market, hints)
+  const isIndex = idxSpec !== null
   const resolvedMarket = idxSpec?.market ?? input.market
   const resolvedCurrency = input.currency ?? idxSpec?.currency ?? resolveDefaultMarketCurrency(resolvedMarket)
   const canonical = idxSpec?.canonicalSymbol ?? canonicalizeSymbol(input.symbol, resolvedMarket)
@@ -1269,12 +1388,14 @@ export async function fetchPublicKline(
           })
         return {
           symbol: canonical,
+          canonicalSymbol: canonical,
+          isIndex: false,
           market: resolvedMarket,
           interval,
           currency: resolvedCurrency,
           source: activeUsSource === 'schwab' ? 'schwab_official' : 'ibkr_official',
           isOfficialBroker: true,
-          quoteSummary: buildQuoteSummaryFromBars(bars, undefined, { isIntraday }),
+          quoteSummary: buildQuoteSummaryFromBars(bars, undefined, { isIntraday, interval }),
           bars,
           fetchedAt
         }
@@ -1295,6 +1416,8 @@ export async function fetchPublicKline(
     if (otc) {
       return {
         symbol: canonical,
+        canonicalSymbol: canonical,
+        isIndex: false,
         market: resolvedMarket,
         interval,
         currency: 'CNY',
@@ -1307,6 +1430,8 @@ export async function fetchPublicKline(
     }
     return {
       symbol: canonical,
+      canonicalSymbol: canonical,
+      isIndex: false,
       market: resolvedMarket,
       interval,
       currency: 'CNY',
@@ -1336,9 +1461,9 @@ export async function fetchPublicKline(
             ? ['eastmoney', 'tencent', 'yahoo']
             : ['yahoo', 'tencent', 'eastmoney']
 
-  const emSecids = buildEastMoneySecidCandidates(input.symbol, resolvedMarket)
-  const tcSyms = buildTencentKlineCandidates(input.symbol, resolvedMarket)
-  const ySyms = buildYahooSymbolCandidates(input.symbol, resolvedMarket)
+  const emSecids = buildEastMoneySecidCandidates(input.symbol, resolvedMarket, hints)
+  const tcSyms = buildTencentKlineCandidates(input.symbol, resolvedMarket, hints)
+  const ySyms = buildYahooSymbolCandidates(input.symbol, resolvedMarket, hints)
 
   for (const provider of providerOrder) {
     if (provider === 'eastmoney' && emSecids.length > 0) {
@@ -1346,6 +1471,8 @@ export async function fetchPublicKline(
       if (em && em.bars.length > 0) {
         return {
           symbol: canonical,
+          canonicalSymbol: canonical,
+          isIndex,
           market: resolvedMarket,
           interval,
           currency: resolvedCurrency,
@@ -1361,6 +1488,8 @@ export async function fetchPublicKline(
       if (tc && tc.bars.length > 0) {
         return {
           symbol: canonical,
+          canonicalSymbol: canonical,
+          isIndex,
           market: resolvedMarket,
           interval,
           currency: resolvedCurrency,
@@ -1376,6 +1505,8 @@ export async function fetchPublicKline(
       if (yahoo && yahoo.bars.length > 0) {
         return {
           symbol: canonical,
+          canonicalSymbol: canonical,
+          isIndex,
           market: resolvedMarket,
           interval,
           currency: resolvedCurrency,
@@ -1391,6 +1522,8 @@ export async function fetchPublicKline(
 
   return {
     symbol: canonical,
+    canonicalSymbol: canonical,
+    isIndex,
     market: resolvedMarket,
     interval,
     currency: resolvedCurrency,

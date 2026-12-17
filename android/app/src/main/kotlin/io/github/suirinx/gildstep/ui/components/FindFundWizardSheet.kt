@@ -279,9 +279,10 @@ fun FindFundWizardSheet(
                                         "HK" -> "HKD"
                                         else -> "USD"
                                     }
+                                    val safeQueryLabel = if (privacyMasked) "****" else trimmed
                                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Text(
-                                            text = if (isZh) "未从公开目录匹配到 \"$trimmed\"，您仍可直接按代码录入持仓。" else "No directory matches for \"$trimmed\"; you can still add it directly by symbol.",
+                                            text = if (isZh) "未从公开目录匹配到 \"$safeQueryLabel\"，您仍可直接按代码录入持仓。" else "No directory matches for \"$safeQueryLabel\"; you can still add it directly by symbol.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.inkMuted,
                                         )
@@ -298,7 +299,7 @@ fun FindFundWizardSheet(
                                         ) {
                                             Icon(Icons.Rounded.Add, null)
                                             Spacer(modifier = Modifier.width(6.dp))
-                                            Text(if (isZh) "直接添加 $trimmed 到持仓" else "Add $trimmed Directly")
+                                            Text(if (isZh) "直接添加 $safeQueryLabel 到持仓" else "Add $safeQueryLabel Directly")
                                         }
                                     }
                                 }

@@ -428,6 +428,8 @@ describe('Round 2 Stream 3: Dual-Broker Full API Parity, Order Limit = 0 & Opt-I
               {
                 conid: 265598,
                 symbol: 'AAPL',
+                listingExchange: 'NASDAQ',
+                currency: 'USD',
                 sections: [{ secType: 'STK' }, { secType: 'OPT', months: 'JAN27;FEB27' }]
               }
             ])

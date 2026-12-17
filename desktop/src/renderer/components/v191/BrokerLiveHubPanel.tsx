@@ -518,9 +518,17 @@ export function BrokerLiveHubPanel() {
   const minorFactor = currencyMinorFactor(baseCurrency)
   const isDemoMode = activeProfile === 'demo' || snapshot?.mode === 'demo' || brokerLiveConfig?.mode === 'demo'
 
-  const accountsForTicketProvider = useMemo(() => {
+  const allAccountsForTicketProvider = useMemo(() => {
     return (snapshot?.accounts ?? []).filter((acct) => acct.provider === ticketProvider)
   }, [snapshot?.accounts, ticketProvider])
+
+  const accountsForTicketProvider = useMemo(() => {
+    return allAccountsForTicketProvider.filter((acct) => acct.tradable !== false)
+  }, [allAccountsForTicketProvider])
+
+  const nonTradableAccountsForTicketProvider = useMemo(() => {
+    return allAccountsForTicketProvider.filter((acct) => acct.tradable === false)
+  }, [allAccountsForTicketProvider])
 
   const effectiveTicketAccountId = useMemo(() => {
     if (
@@ -529,7 +537,7 @@ export function BrokerLiveHubPanel() {
     ) {
       return ticketAccountId
     }
-    return accountsForTicketProvider[0]?.accountId ?? ticketAccountId
+    return accountsForTicketProvider[0]?.accountId ?? ''
   }, [accountsForTicketProvider, ticketAccountId])
 
   const providerLabel = (provider: BrokerLiveProviderId): string => {
@@ -2809,6 +2817,32 @@ export function BrokerLiveHubPanel() {
                   ) : null}
                 </div>
 
+                {nonTradableAccountsForTicketProvider.length > 0 ? (
+                  <div
+                    data-testid="broker-non-tradable-accounts-notice"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-2.5 py-2 text-[11px]"
+                    style={{
+                      backgroundColor: 'var(--status-warn-soft, var(--bg-surface))',
+                      borderColor: 'var(--status-warn-border, var(--border-strong))',
+                      color: 'var(--ink-primary)'
+                    }}
+                  >
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <AlertTriangle size={12.5} strokeWidth={1.9} style={{ color: 'var(--status-warn)' }} />
+                      <span>
+                        {t('v1:r73.broker.nonTradableAccountNotice', {
+                          count: nonTradableAccountsForTicketProvider.length
+                        })}
+                      </span>
+                    </div>
+                    {nonTradableAccountsForTicketProvider.some(
+                      (a) => a.reasonCode === 'MISSING_ACCOUNT_HASH_MAPPING'
+                    ) ? (
+                      <Badge tone="warn">{t('v1:r73.broker.nonTradableBadge')}</Badge>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 <div className="grid grid-cols-2 gap-2.5">
                   <label className="flex flex-col gap-1 text-[11.5px]">
                     <span style={{ color: 'var(--ink-secondary)' }}>
@@ -3055,11 +3089,24 @@ export function BrokerLiveHubPanel() {
                         <span style={{ color: 'var(--ink-muted)' }}>
                           {t('brokerLive.whatIfWeight', { defaultValue: 'Weight' })}
                         </span>
-                        <span className="inline-flex items-center gap-0.5">
-                          {brokerOrderWhatIfPreview.currentPositionWeightPct.toFixed(1)}%
-                          <ArrowRight size={10} strokeWidth={1.9} />
-                          {brokerOrderWhatIfPreview.postTradePositionWeightPct.toFixed(1)}%
-                        </span>
+                        {brokerOrderWhatIfPreview.weightImpactStatus !== 'unassessed' &&
+                        brokerOrderWhatIfPreview.currentPositionWeightPct !== null &&
+                        brokerOrderWhatIfPreview.postTradePositionWeightPct !== null ? (
+                          <span className="inline-flex items-center gap-0.5">
+                            {brokerOrderWhatIfPreview.currentPositionWeightPct.toFixed(1)}%
+                            <ArrowRight size={10} strokeWidth={1.9} />
+                            {brokerOrderWhatIfPreview.postTradePositionWeightPct.toFixed(1)}%
+                          </span>
+                        ) : (
+                          <span
+                            data-testid="broker-whatif-weight-unassessed"
+                            className="inline-flex items-center gap-1"
+                            style={{ color: 'var(--status-warn)' }}
+                          >
+                            <span>--</span>
+                            <Badge tone="warn">{t('v1:r73.broker.weightUnassessedBadge')}</Badge>
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>

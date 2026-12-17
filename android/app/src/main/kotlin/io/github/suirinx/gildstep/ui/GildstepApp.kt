@@ -64,6 +64,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
@@ -259,7 +262,13 @@ fun GildstepApp(
         val needsOnboarding = currentBoot is VaultBootState.CleanNeedsOnboarding ||
             (currentBoot is VaultBootState.HealthyExisting && !currentBoot.onboardingCompleted && !prefs.onboardingCompleted)
         if (needsOnboarding) {
-            val onboardingVm = remember(container) { OnboardingViewModel(container) }
+            val onboardingStore = remember(container) { ViewModelStore() }
+            DisposableEffect(onboardingStore) {
+                onDispose { onboardingStore.clear() }
+            }
+            val onboardingVm = remember(onboardingStore) {
+                ViewModelProvider(onboardingStore, GildstepContainerViewModelFactory(container))[OnboardingViewModel::class.java]
+            }
             OnboardingScreen(
                 viewModel = onboardingVm,
                 recoveryGuard = container.recoveryGuard,
@@ -310,20 +319,25 @@ private fun GildstepMainNavigationShell(
     val configuration = LocalConfiguration.current
     val isTabletOrWide = configuration.screenWidthDp >= 600
 
-    // Core tab ViewModels instantiated once inside authenticated shell; secondary VMs remain lazy!
-    val overviewVm = remember(container) { OverviewViewModel(container) }
-    val holdingsVm = remember(container) { HoldingsViewModel(container) }
-    val ledgerVm = remember(container) { LedgerViewModel(container) }
-    val returnsVm = remember(container) { ReturnsViewModel(container) }
-    val quickRecordVm = remember(container) { QuickRecordViewModel(container) }
-    val marketHubVm = remember(container) { MarketHubViewModel(container) }
-    val round5ProVm = remember(container) { Round5ProViewModel(container) }
-    val settingsVm = remember(container) { SettingsViewModel(container) }
+    // P1 #19: Lifecycle-managed ViewModelStore cleared on DisposableEffect dispose (lock/sign-out/shell exit)
+    // so EVERY authenticated ViewModel has `onCleared()` invoked and its `viewModelScope` cancelled with zero leaks!
+    val authVmStore = remember(container) { ViewModelStore() }
+    val authVmFactory = remember(container) { GildstepContainerViewModelFactory(container) }
+    val authVmProvider = remember(authVmStore, authVmFactory) { ViewModelProvider(authVmStore, authVmFactory) }
 
-    val planVmLazy = remember(container) { lazy { PlanViewModel(container) } }
-    val importOcrVmLazy = remember(container) { lazy { ImportOcrViewModel(container) } }
-    val syncVmLazy = remember(container) { lazy { SyncViewModel(container) } }
-    val brokerConnectVmLazy = remember(container) { lazy { BrokerConnectViewModel(container) } }
+    val overviewVm = remember(authVmProvider) { authVmProvider[OverviewViewModel::class.java] }
+    val holdingsVm = remember(authVmProvider) { authVmProvider[HoldingsViewModel::class.java] }
+    val ledgerVm = remember(authVmProvider) { authVmProvider[LedgerViewModel::class.java] }
+    val returnsVm = remember(authVmProvider) { authVmProvider[ReturnsViewModel::class.java] }
+    val quickRecordVm = remember(authVmProvider) { authVmProvider[QuickRecordViewModel::class.java] }
+    val marketHubVm = remember(authVmProvider) { authVmProvider[MarketHubViewModel::class.java] }
+    val round5ProVm = remember(authVmProvider) { authVmProvider[Round5ProViewModel::class.java] }
+    val settingsVm = remember(authVmProvider) { authVmProvider[SettingsViewModel::class.java] }
+
+    val planVmLazy = remember(authVmProvider) { lazy { authVmProvider[PlanViewModel::class.java] } }
+    val importOcrVmLazy = remember(authVmProvider) { lazy { authVmProvider[ImportOcrViewModel::class.java] } }
+    val syncVmLazy = remember(authVmProvider) { lazy { authVmProvider[SyncViewModel::class.java] } }
+    val brokerConnectVmLazy = remember(authVmProvider) { lazy { authVmProvider[BrokerConnectViewModel::class.java] } }
     val pendingSchwabCallback by container.pendingSchwabCallbackUri.collectAsStateWithLifecycle()
     val lockStateInShell by container.lockManager.state.collectAsStateWithLifecycle()
 
@@ -332,11 +346,12 @@ private fun GildstepMainNavigationShell(
             brokerConnectVmLazy.value.revokeSensitiveStateOnLock()
         }
     }
-    DisposableEffect(Unit) {
+    DisposableEffect(authVmStore) {
         onDispose {
             if (brokerConnectVmLazy.isInitialized()) {
                 brokerConnectVmLazy.value.revokeSensitiveStateOnLock()
             }
+            authVmStore.clear()
         }
     }
 
@@ -622,6 +637,7 @@ private fun GildstepMainNavigationShell(
                             marketHubVm = marketHubVm,
                             proVm = round5ProVm,
                             hideTrendCharts = prefs.hideTrendCharts,
+                            privacyMasked = privacyMasked,
                             onOpenIndicesDirectory = {
                                 navController.navigate(GildstepRoutes.INDICES_DIRECTORY) { launchSingleTop = true }
                             },
@@ -650,7 +666,8 @@ private fun GildstepMainNavigationShell(
                                 showFindFundSheet = true
                             },
                             onOpenKline = { sym, name, market, cur ->
-                                marketHubVm.selectChartSymbol(sym, name, name, market, cur, switchToTab = true)
+                                val safeName = if (privacyMasked) sym else name
+                                marketHubVm.selectChartSymbol(sym, safeName, safeName, market, cur, switchToTab = true)
                                 marketHubVm.selectSection(MarketHubSection.QUOTES_AND_KLINE)
                                 navController.navigate(GildstepRoutes.MARKET_RESEARCH_DETAIL) { launchSingleTop = true }
                             },
@@ -718,7 +735,8 @@ private fun GildstepMainNavigationShell(
                             composition = marketHubState.portfolioComposition,
                             onBack = { navController.popBackStack() },
                             onOpenKline = { sym, name, mkt ->
-                                marketHubVm.selectChartSymbol(sym, name, name, mkt, "USD", switchToTab = true)
+                                val safeName = if (privacyMasked) sym else name
+                                marketHubVm.selectChartSymbol(sym, safeName, safeName, mkt, "USD", switchToTab = true)
                                 marketHubVm.selectSection(MarketHubSection.QUOTES_AND_KLINE)
                                 navController.navigate(GildstepRoutes.MARKET_RESEARCH_DETAIL) { launchSingleTop = true }
                             },
@@ -1253,5 +1271,31 @@ private fun GildstepMainNavigationShell(
                 overviewDeletingHolding = null
             },
         )
+    }
+}
+
+/**
+ * Factory scoping every authenticated ViewModel to a real `ViewModelStore` whose `clear()`
+ * cancels every `viewModelScope` deterministically on lock/sign-out/shell exit (P1 #19).
+ */
+internal class GildstepContainerViewModelFactory(
+    private val container: GildstepAppContainer,
+) : ViewModelProvider.Factory {
+    @Suppress("UNCHECKED_CAST")
+    override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
+        OnboardingViewModel::class.java -> OnboardingViewModel(container) as T
+        OverviewViewModel::class.java -> OverviewViewModel(container) as T
+        HoldingsViewModel::class.java -> HoldingsViewModel(container) as T
+        LedgerViewModel::class.java -> LedgerViewModel(container) as T
+        ReturnsViewModel::class.java -> ReturnsViewModel(container) as T
+        QuickRecordViewModel::class.java -> QuickRecordViewModel(container) as T
+        MarketHubViewModel::class.java -> MarketHubViewModel(container) as T
+        Round5ProViewModel::class.java -> Round5ProViewModel(container) as T
+        SettingsViewModel::class.java -> SettingsViewModel(container) as T
+        PlanViewModel::class.java -> PlanViewModel(container) as T
+        ImportOcrViewModel::class.java -> ImportOcrViewModel(container) as T
+        SyncViewModel::class.java -> SyncViewModel(container) as T
+        BrokerConnectViewModel::class.java -> BrokerConnectViewModel(container) as T
+        else -> throw IllegalArgumentException("Unsupported ViewModel class: ${modelClass.name}")
     }
 }

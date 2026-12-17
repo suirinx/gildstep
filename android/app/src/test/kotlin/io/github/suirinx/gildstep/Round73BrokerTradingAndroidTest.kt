@@ -30,7 +30,9 @@ import java.security.cert.CertificateException
 import java.security.cert.X509Certificate
 import java.util.Base64
 import java.util.UUID
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -428,7 +430,10 @@ class Round73BrokerTradingAndroidTest {
                         .setBody("""{"authenticated":true,"competing":false,"connected":true}""")
                     path.startsWith("/v1/api/iserver/secdef/search") -> MockResponse()
                         .setResponseCode(200)
-                        .setBody("""[{"conid":"265598","symbol":"AAPL","sections":[{"secType":"STK"}]}]""")
+                        .setBody("""[{"conid":"265598","symbol":"AAPL","description":"NASDAQ","currency":"USD","sections":[{"secType":"STK","exchange":"NASDAQ"}]}]""")
+                    path == "/v1/api/iserver/account/orders" -> MockResponse()
+                        .setResponseCode(200)
+                        .setBody("""{"orders":[{"orderId":"90045678","acct":"U1234567","ticker":"AAPL","side":"BUY","orderType":"LMT","status":"Submitted","totalSize":10,"filledQuantity":0}]}""")
                     path == "/v1/api/iserver/account/U1234567/orders/whatif" -> MockResponse()
                         .setResponseCode(200)
                         .setBody(
@@ -614,7 +619,7 @@ class Round73BrokerTradingAndroidTest {
     }
 
     @Test
-    fun astraRemediationStrictDecimalIbkrCancelAllMinusOneStpLmtAndOAuth2DirectGate(): Unit = runBlocking {
+    fun brokerRemediationStrictDecimalIbkrCancelAllMinusOneStpLmtAndOAuth2DirectGate(): Unit = runBlocking {
         // P0-7: Strict live order decimal parser rejects locale commas ("1,5"), spaces, zero, negatives, >4dp, overflow
         assertNull(BrokerParsingUtils.parseStrictOrderDecimal("1,5"))
         assertNull(BrokerParsingUtils.parseStrictOrderDecimal("1,000"))
@@ -863,7 +868,7 @@ class Round73BrokerTradingAndroidTest {
         assertEquals("UNVERIFIED_RECONCILE_REQUIRED", unverifiedReceipt.status)
         assertEquals("", unverifiedReceipt.orderId)
 
-        // CRITICAL SQLITE FIX: Real SQLite insert with `source = "sync"` + duplicate idempotency!
+        // P1 #9 + P1 #11 + SQLITE: SUBMITTED receipt MUST be rejected; verified FILLED succeeds and emits canonical op metadata!
         val suffix = UUID.randomUUID().toString().take(6)
         val container = GildstepAppContainer(
             appContext = context,
@@ -875,7 +880,7 @@ class Round73BrokerTradingAndroidTest {
         container.ledgerDbHelper.writableDatabase
         container.preferencesRepo.load()
         val vm = BrokerConnectViewModel(container)
-        val receipt = BrokerOrderReceipt(
+        val unverifiedSubmitted = BrokerOrderReceipt(
             provider = BrokerProviderId.SCHWAB,
             accountId = "HASH_A",
             orderId = "90012345",
@@ -886,8 +891,22 @@ class Round73BrokerTradingAndroidTest {
             quantityDecimal = "2",
             submittedAtUtc = "2026-03-10T15:00:00Z",
         )
-        val firstInserted = vm.recordExecutedOrderToLedgerSync(receipt, "220.50")
-        assertTrue("First live order ledger booking must succeed under schema-v1.sql CHECK(source='sync')", firstInserted)
+        try {
+            vm.recordExecutedOrderToLedgerSync(unverifiedSubmitted)
+            fail("Expected EXECUTION_NOT_FILLED when attempting to auto-book unverified SUBMITTED receipt")
+        } catch (e: BrokerApiException) {
+            assertEquals("EXECUTION_NOT_FILLED", e.errorCode)
+        }
+
+        val filledReceiptA = unverifiedSubmitted.copy(
+            status = "FILLED",
+            filledQuantityDecimal = "2",
+            avgFillPriceDecimal = "220.50",
+            fillDateIso = "2026-03-10",
+            executionId = "90012345",
+        )
+        val firstInserted = vm.recordExecutedOrderToLedgerSync(filledReceiptA)
+        assertTrue("First verified FILLED ledger booking must succeed under schema-v1.sql CHECK(source='sync')", firstInserted)
 
         // Verify persisted row directly in SQLite `ledger_events`
         val db = container.ledgerDbHelper.readableDatabase
@@ -902,15 +921,286 @@ class Round73BrokerTradingAndroidTest {
             assertEquals("90012345", c.getString(3))
         }
 
-        // Second booking of same orderId MUST be idempotent (returns false, zero duplicate row!)
-        val secondInserted = vm.recordExecutedOrderToLedgerSync(receipt, "220.50")
-        assertFalse("Duplicate broker_order_id must be skipped idempotently", secondInserted)
+        // P1 #11: Verify canonical `ledger_operations.payload_json` includes institutionCode, externalAccountRef, brokerOrderId!
         db.rawQuery(
-            "SELECT COUNT(*) FROM ledger_events WHERE broker_order_id = ? AND materialized_status = 'active'",
+            "SELECT payload_json FROM ledger_operations ORDER BY rowid DESC LIMIT 1",
+            emptyArray(),
+        ).use { c ->
+            assertTrue("Expected persisted ledger_operations row", c.moveToFirst())
+            val payloadJson = c.getString(0)
+            assertTrue("Canonical payload must include institutionCode", payloadJson.contains("\"institutionCode\":\"schwab\""))
+            assertTrue("Canonical payload must include externalAccountRef", payloadJson.contains("\"externalAccountRef\":\"HASH_A\""))
+            assertTrue("Canonical payload must include brokerOrderId", payloadJson.contains("\"brokerOrderId\":\"90012345\""))
+        }
+
+        // Second booking of same (inst, extAcct, brokerOrderId) MUST be idempotent (returns false, zero duplicate row!)
+        val secondInserted = vm.recordExecutedOrderToLedgerSync(filledReceiptA)
+        assertFalse("Duplicate broker_order_id on same account must be skipped idempotently", secondInserted)
+
+        // P1 #10: SAME brokerOrderId on a DIFFERENT account (HASH_B) MUST create a separate mapped account & book cleanly!
+        val filledReceiptB = filledReceiptA.copy(accountId = "HASH_B")
+        val secondAccountInserted = vm.recordExecutedOrderToLedgerSync(filledReceiptB)
+        assertTrue("Same brokerOrderId on distinct account HASH_B must NOT collide with HASH_A", secondAccountInserted)
+        db.rawQuery(
+            "SELECT COUNT(DISTINCT external_account_ref) FROM ledger_events WHERE broker_order_id = ? AND materialized_status = 'active'",
             arrayOf("90012345"),
         ).use { c ->
             assertTrue(c.moveToFirst())
-            assertEquals(1, c.getInt(0))
+            assertEquals(2, c.getInt(0))
         }
+        val mappedBrokerAccounts = container.accountRepo.listAccounts(includeArchived = false)
+            .filter { it.notes.orEmpty().contains("externalAccountRef:schwab:") }
+        assertEquals("Distinct Schwab external accounts HASH_A and HASH_B must map to 2 separate local accounts", 2, mappedBrokerAccounts.size)
+    }
+
+    @Test
+    fun ibkrStrictContractResolutionMultiAcctCancelWhatIfAndPagination(): Unit = runBlocking {
+        val (_, privateKeyPem) = generateTestRsaKeyPairPem()
+        var currentSearchResponse = ""
+        var currentSecdefInfoResponse = ""
+        var currentWhatIfResponse = ""
+        val deletedPaths = mutableListOf<String>()
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/oauth2/api/v1/token" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"access_token":"tok_r3","expires_in":3600}""")
+                    path.startsWith("/v1/api/iserver/secdef/search") -> MockResponse().setResponseCode(200)
+                        .setBody(currentSearchResponse)
+                    path.startsWith("/v1/api/iserver/secdef/info") -> MockResponse().setResponseCode(200)
+                        .setBody(currentSecdefInfoResponse)
+                    path == "/v1/api/iserver/account/U111111/orders/whatif" -> MockResponse().setResponseCode(200)
+                        .setBody(currentWhatIfResponse)
+                    path == "/v1/api/iserver/account/orders" -> MockResponse().setResponseCode(200)
+                        .setBody(
+                            """{"orders":[
+                                {"orderId":"10001","acct":"U111111","ticker":"AAPL","side":"BUY","orderType":"LMT","status":"Submitted","totalSize":5,"filledQuantity":0},
+                                {"orderId":"20002","acct":"U222222","ticker":"MSFT","side":"SELL","orderType":"LMT","status":"Submitted","totalSize":3,"filledQuantity":0}
+                            ]}""",
+                        )
+                    request.method == "DELETE" && path.startsWith("/v1/api/iserver/account/") -> {
+                        deletedPaths += path
+                        MockResponse().setResponseCode(200).setBody("""{"msg":"cancelled"}""")
+                    }
+                    path == "/v1/api/portfolio/accounts" -> MockResponse().setResponseCode(200)
+                        .setBody("""[{"accountId":"U111111","accountTitle":"IBKR Main","currency":"USD"}]""")
+                    path == "/v1/api/portfolio/U111111/summary" -> MockResponse().setResponseCode(200)
+                        // Intentionally omit buyingpower to verify honest nullable balance reporting (P1 #26)
+                        .setBody("""{"netliquidation":{"amount":50000.0},"totalcashvalue":{"amount":12000.0}}""")
+                    path == "/v1/api/portfolio/U111111/positions/0" -> MockResponse().setResponseCode(200)
+                        .setBody("""[{"contractDesc":"AAPL","position":10,"mktPrice":220.0,"mktValue":2200.0,"currency":"USD"}]""")
+                    path == "/v1/api/portfolio/U111111/positions/1" -> MockResponse().setResponseCode(200)
+                        .setBody("""[{"contractDesc":"NVDA","position":5,"mktPrice":130.0,"mktValue":650.0,"currency":"USD"}]""")
+                    path == "/v1/api/portfolio/U111111/positions/2" -> MockResponse().setResponseCode(200)
+                        .setBody("""[]""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val baseRoot = server.url("").toString().trimEnd('/')
+        val ibkr = AndroidIbkrLiveClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            oauthBaseUrl = "$baseRoot/v1/api",
+            oauthTokenUrl = "$baseRoot/oauth2/api/v1/token",
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            allowUnverifiedOAuth2ForTest = true,
+        )
+        ibkr.saveConfig(
+            IbkrLiveConfig(
+                mode = IbkrLiveConnectionMode.OAUTH2_DIRECT,
+                oauthClientId = "cid-r3",
+                oauthKeyId = "kid-r3",
+                accountId = "U111111",
+            ),
+            privateKeyPem = privateKeyPem,
+        )
+
+        // P0 #3: Sole non-US (LSE / GBP) candidate MUST fail closed with CONID_NOT_FOUND
+        currentSearchResponse = """[{"conid":"99999","symbol":"VOD","description":"LSE","currency":"GBP","sections":[{"secType":"STK","exchange":"LSE"}]}]"""
+        try {
+            ibkr.resolveContract("VOD")
+            fail("Expected CONID_NOT_FOUND for sole LSE GBP candidate")
+        } catch (e: BrokerApiException) {
+            assertEquals("CONID_NOT_FOUND", e.errorCode)
+        }
+
+        // P0 #3: Candidate missing currency/exchange falls back to /secdef/info; non-USD secdef/info still rejected!
+        currentSearchResponse = """[{"conid":"88888","symbol":"SHOP","sections":[{"secType":"STK"}]}]"""
+        currentSecdefInfoResponse = """[{"conid":88888,"symbol":"SHOP","secType":"STK","currency":"CAD","listingExchange":"TSX"}]"""
+        try {
+            ibkr.resolveContract("SHOP")
+            fail("Expected CONID_NOT_FOUND for CAD/TSX secdef/info result")
+        } catch (e: BrokerApiException) {
+            assertEquals("CONID_NOT_FOUND", e.errorCode)
+        }
+
+        // P0 #3: Valid US equity verified via /secdef/info succeeds with exact primary exchange & USD
+        currentSearchResponse = """[{"conid":"265598","symbol":"AAPL","sections":[{"secType":"STK"}]}]"""
+        currentSecdefInfoResponse = """[{"conid":265598,"symbol":"AAPL","secType":"STK","currency":"USD","listingExchange":"NASDAQ"}]"""
+        val resolved = ibkr.resolveContract("AAPL")
+        assertEquals(265598L, resolved.conid)
+        assertEquals("NASDAQ", resolved.exchange)
+        assertEquals("USD", resolved.currency)
+
+        // P0 #4: Multi-account cancel rejects wrong account ownership (U111111 trying to cancel U222222's order 20002)
+        try {
+            ibkr.cancelOrder("U111111", "20002")
+            fail("Expected ORDER_ACCOUNT_MISMATCH when cancelling another account's order")
+        } catch (e: BrokerApiException) {
+            assertEquals("ORDER_ACCOUNT_MISMATCH", e.errorCode)
+        }
+        assertTrue("Wrong-account cancel must never send DELETE", deletedPaths.isEmpty())
+
+        // Blank accountId also rejected before HTTP
+        try {
+            ibkr.cancelOrder("   ", "10001")
+            fail("Expected INVALID_ACCOUNT_ID for blank account")
+        } catch (e: BrokerApiException) {
+            assertEquals("INVALID_ACCOUNT_ID", e.errorCode)
+        }
+
+        // Matching accountId succeeds
+        ibkr.cancelOrder("U222222", "20002")
+        assertEquals(listOf("/v1/api/iserver/account/U222222/order/20002"), deletedPaths)
+
+        // P1 #6: Official IBKR What-If currency-formatted strings ("1,977.60 USD", "1.00 USD") + empty amount fail-closed
+        val draft = BrokerOrderDraft(
+            provider = BrokerProviderId.IBKR_LIVE,
+            accountId = "U111111",
+            symbol = "AAPL",
+            side = BrokerOrderSide.BUY,
+            orderType = BrokerOrderType.LIMIT,
+            quantityDecimal = "10",
+            limitPriceDecimal = "197.76",
+        )
+        currentWhatIfResponse = """{"amount":{"amount":"1,977.60 USD","commission":"1.00 USD","total":"1,978.60 USD"},"warning":"Outside RTH"}"""
+        val parsedWhatIf = ibkr.previewOrderWhatIf("U111111", draft)
+        assertTrue(parsedWhatIf.canSubmit)
+        assertFalse(parsedWhatIf.hasBlockingError)
+        assertEquals(1977.60, parsedWhatIf.orderAmountUsd!!, 0.01)
+        assertEquals(1.00, parsedWhatIf.commissionUsd!!, 0.01)
+        assertEquals(1978.60, parsedWhatIf.estimatedTotalUsd!!, 0.01)
+        assertTrue(parsedWhatIf.warnings.any { it.contains("Outside RTH") })
+
+        // Empty `amount: {}` MUST fail closed (`hasBlockingError = true`, `canSubmit = false`)
+        currentWhatIfResponse = """{"amount":{}}"""
+        val emptyWhatIf = ibkr.previewOrderWhatIf("U111111", draft)
+        assertTrue("Empty What-If amount must set hasBlockingError=true", emptyWhatIf.hasBlockingError)
+        assertFalse("Empty What-If amount must block submit", emptyWhatIf.canSubmit)
+
+        // P1 #14: PrivateGatewayDns rejects public IPs and accepts RFC1918/Tailscale/loopback
+        assertTrue(AndroidIbkrLiveClient.isAllowedGatewayInetAddress(java.net.InetAddress.getByName("127.0.0.1")))
+        assertTrue(AndroidIbkrLiveClient.isAllowedGatewayInetAddress(java.net.InetAddress.getByName("192.168.1.25")))
+        assertTrue(AndroidIbkrLiveClient.isAllowedGatewayInetAddress(java.net.InetAddress.getByName("100.64.10.2")))
+        assertFalse(AndroidIbkrLiveClient.isAllowedGatewayInetAddress(java.net.InetAddress.getByName("8.8.8.8")))
+        assertFalse(AndroidIbkrLiveClient.isAllowedGatewayInetAddress(java.net.InetAddress.getByName("1.1.1.1")))
+
+        // P1 #26: Multi-page positions pagination & honest nullable buying power (no fake 0 / cash overwrite!)
+        val accounts = ibkr.fetchAccountsAndPositions()
+        assertEquals(1, accounts.size)
+        val acc = accounts.single()
+        assertEquals(listOf("AAPL", "NVDA"), acc.positions.map { it.symbol })
+        assertTrue(acc.hasNetLiquidation)
+        assertTrue(acc.hasCashBalance)
+        assertFalse("Missing buyingpower must NOT be faked as cash or 0", acc.hasBuyingPower)
+        assertNull(acc.buyingPowerMinorOpt)
+    }
+
+    @Test
+    fun ibkrSessionRevocationAndChainedReplyFrozenDraftPreservation(): Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "r73s_$suffix.db",
+            cacheDbName = "r73sc_$suffix.db",
+            secretCipher = cipher,
+        )
+        container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val vm = BrokerConnectViewModel(container)
+        waitUntil { !vm.uiState.value.isBusy }
+
+        // P0 #5: Toggling read-only lock or disconnecting revokes sessionVersion cleanly
+        val v1 = vm.uiState.value.connectionSessionVersion
+        vm.disconnectIbkrLive()
+        waitUntil { !vm.uiState.value.isBusy && vm.uiState.value.connectionSessionVersion > v1 }
+        val v2 = vm.uiState.value.connectionSessionVersion
+        assertTrue("disconnectIbkrLive must increment connectionSessionVersion", v2 > v1)
+        assertNull(vm.uiState.value.orderPreview)
+        assertNull(vm.uiState.value.pendingIbkrReply)
+
+        // P1 #15: Privacy mask blocks submitLiveOrder, confirmIbkrOrderReply, and cancelLiveOrder at VM level
+        vm.toggleReadOnlyLock(false)
+        waitUntil { !vm.uiState.value.brokerReadOnlyLock }
+        vm.submitLiveOrder(privacyMasked = true)
+        assertEquals("PRIVACY_MASK_BLOCKS_SUBMIT", vm.uiState.value.statusCode)
+        vm.confirmIbkrOrderReply("reply-1", privacyMasked = true)
+        assertEquals("PRIVACY_MASK_BLOCKS_SUBMIT", vm.uiState.value.statusCode)
+        vm.cancelLiveOrder(BrokerProviderId.IBKR_LIVE, "U111111", "10001", privacyMasked = true)
+        assertEquals("PRIVACY_MASK_BLOCKS_SUBMIT", vm.uiState.value.statusCode)
+    }
+
+    @Test
+    fun vmStoreCleanupUncappedPtrPersistenceAndWatchlistSearchClear(): Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "r73u_$suffix.db",
+            cacheDbName = "r73uc_$suffix.db",
+            secretCipher = cipher,
+        )
+        container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+
+        // P1 #19: ViewModelStore.clear() deterministically cancels viewModelScope across lock/unlock cycles!
+        val store1 = androidx.lifecycle.ViewModelStore()
+        val factory = io.github.suirinx.gildstep.ui.GildstepContainerViewModelFactory(container)
+        val vm1 = androidx.lifecycle.ViewModelProvider(store1, factory)[io.github.suirinx.gildstep.viewmodel.Round5ProViewModel::class.java]
+        assertTrue(
+            "ViewModelScope should be active before store.clear()",
+            vm1.viewModelScope.coroutineContext.isActive,
+        )
+        store1.clear()
+        assertFalse(
+            "ViewModelScope MUST be cancelled after ViewModelStore.clear() on lock/sign-out",
+            vm1.viewModelScope.coroutineContext.isActive,
+        )
+
+        // P1 #25: saveImportedPtrTrades persists > 300 distinct records with ZERO silent truncation!
+        val trades350 = (1..350).map { i ->
+            io.github.suirinx.gildstep.market.PtrPoliticianTrade(
+                id = "ptr-$i",
+                personName = "Rep $i",
+                chamber = "House",
+                districtOrState = "CA01",
+                party = "—",
+                ticker = "NVDA",
+                txType = "Purchase",
+                amountRangeRaw = if (i % 2 == 0) "$15,001 - $50,000" else "$50,001 - $100,000",
+                txDateIso = "2026-03-01",
+                officialUrl = "https://disclosures-clerk.house.gov/",
+            )
+        }
+        val savedCount = container.preferencesRepo.saveImportedPtrTrades(trades350)
+        assertEquals(350, savedCount)
+        assertEquals(350, container.preferencesRepo.listImportedPtrTrades().size)
+
+        // P2 #6: Rapid watchlist search query transition clears stale candidates immediately & increments query version!
+        val store2 = androidx.lifecycle.ViewModelStore()
+        val proVm = androidx.lifecycle.ViewModelProvider(store2, factory)[io.github.suirinx.gildstep.viewmodel.Round5ProViewModel::class.java]
+        proVm.onWatchlistSearchQueryChanged("NV")
+        val qv1 = proVm.uiState.value.watchlistSearchQueryVersion
+        assertTrue(qv1 > 0L)
+        assertTrue(proVm.uiState.value.watchlistSearchResults.isEmpty())
+        proVm.onWatchlistSearchQueryChanged("NVDA")
+        val qv2 = proVm.uiState.value.watchlistSearchQueryVersion
+        assertTrue("Query version must strictly increase on rapid typing", qv2 > qv1)
+        assertTrue("Stale results MUST be cleared immediately when a new query starts", proVm.uiState.value.watchlistSearchResults.isEmpty())
+        store2.clear()
     }
 }

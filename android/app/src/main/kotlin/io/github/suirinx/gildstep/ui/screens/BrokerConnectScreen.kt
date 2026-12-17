@@ -172,6 +172,7 @@ fun BrokerConnectScreen(
             schwabCallbackText = ""
             ibkrFlexToken = ""
             ibkrOAuthPrivateKeyPem = ""
+            viewModel.clearSensitiveTransientState()
         }
     }
 
@@ -180,6 +181,7 @@ fun BrokerConnectScreen(
     var showSubmitConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var pendingCancelOrder by remember { mutableStateOf<Triple<BrokerProviderId, String, BrokerWorkingOrderItem>?>(null) }
     var bookingReceipt by remember { mutableStateOf<BrokerOrderReceipt?>(null) }
+    var bookingQtyText by rememberSaveable { mutableStateOf("") }
     var bookingFillPriceText by rememberSaveable { mutableStateOf("") }
 
     val typingSecret = schwabClientSecret.isNotEmpty() || ibkrFlexToken.isNotEmpty() || ibkrOAuthPrivateKeyPem.isNotEmpty()
@@ -229,7 +231,7 @@ fun BrokerConnectScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
-            if (state.isBusy) {
+            if (state.isBusy || state.isPreviewBusy || state.isMarketDataBusy) {
                 item {
                     LinearProgressIndicator(
                         modifier = Modifier.fillMaxWidth(),
@@ -336,6 +338,24 @@ fun BrokerConnectScreen(
                             text = localizedBrokerStatusMessage(code, state.importedCount, isZh),
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.accent,
+                            modifier = Modifier.padding(12.dp),
+                        )
+                    }
+                }
+            }
+
+            state.partialSyncWarning?.let { warnCode ->
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.statusWarnSoft,
+                        border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.55f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(
+                            text = localizedBrokerStatusMessage(warnCode, state.importedCount, isZh),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWarn,
                             modifier = Modifier.padding(12.dp),
                         )
                     }
@@ -527,16 +547,17 @@ fun BrokerConnectScreen(
                     }
 
                     if (state.schwabWorkingOrders.isNotEmpty()) {
-                        val firstHash = state.schwabAccounts.firstOrNull()?.accountHash.orEmpty()
                         item {
                             WorkingOrdersSectionCard(
                                 title = if (isZh) "嘉信在途委托" else "Schwab Working Orders",
                                 orders = state.schwabWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancel = !state.brokerReadOnlyLock && firstHash.isNotBlank(),
+                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
-                                    pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, firstHash, ord)
+                                    if (ord.accountId.isNotBlank()) {
+                                        pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, ord.accountId, ord)
+                                    }
                                 },
                             )
                         }
@@ -650,7 +671,14 @@ fun BrokerConnectScreen(
                             } else {
                                 OutlinedTextField(
                                     value = ibkrGatewayUrl,
-                                    onValueChange = { ibkrGatewayUrl = it; isConfigDirty = true },
+                                    onValueChange = { nextUrl ->
+                                        if (nextUrl != ibkrGatewayUrl) {
+                                            ibkrGatewayUrl = nextUrl
+                                            // P1 #13: Clear pinned SHA-256 immediately when target Gateway URL changes
+                                            ibkrPinnedCertSha256 = ""
+                                            isConfigDirty = true
+                                        }
+                                    },
                                     label = { Text(if (isZh) "Gateway HTTPS 地址（如 https://192.168.1.10:5000）" else "Gateway HTTPS URL") },
                                     singleLine = true,
                                     colors = gildstepFieldColors(),
@@ -700,6 +728,26 @@ fun BrokerConnectScreen(
                                         border = BorderStroke(1.dp, colors.accentBorder),
                                     ) {
                                         Text(if (isZh) "探测并填充当前网关 SHA-256 指纹" else "Probe Gateway SHA-256 Fingerprint", color = colors.accent)
+                                    }
+                                    if (state.probedCertNeedsManualVerify && ibkrPinnedCertSha256.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = colors.statusWarnSoft,
+                                            border = BorderStroke(1.dp, colors.statusWarn.copy(alpha = 0.55f)),
+                                            modifier = Modifier.fillMaxWidth(),
+                                        ) {
+                                            Text(
+                                                text = if (isZh) {
+                                                    "安全提示：该 SHA-256 指纹来自首次未验证网络探测。请在您的电脑/NAS 网关终端核对证书指纹完全一致后再点击「保存配置」。"
+                                                } else {
+                                                    "Security Warning: This SHA-256 fingerprint came from an unauthenticated network probe. Verify it against your local Gateway host before saving."
+                                                },
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = colors.statusWarn,
+                                                modifier = Modifier.padding(10.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -825,16 +873,17 @@ fun BrokerConnectScreen(
                     }
 
                     if (state.ibkrLiveWorkingOrders.isNotEmpty()) {
-                        val ibkrAcct = state.ibkrLiveAccounts.firstOrNull()?.accountId ?: state.ibkrLiveConfig.accountId
                         item {
                             WorkingOrdersSectionCard(
                                 title = if (isZh) "盈透在途委托" else "IBKR Working Orders",
                                 orders = state.ibkrLiveWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancel = !state.brokerReadOnlyLock && ibkrAcct.isNotBlank(),
+                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
-                                    pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ibkrAcct, ord)
+                                    if (ord.accountId.isNotBlank()) {
+                                        pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ord.accountId, ord)
+                                    }
                                 },
                             )
                         }
@@ -1178,7 +1227,7 @@ fun BrokerConnectScreen(
                             Spacer(modifier = Modifier.height(12.dp))
                             Button(
                                 onClick = { viewModel.previewLiveOrder() },
-                                enabled = !state.isBusy && draft.symbol.isNotBlank() && draft.quantityDecimal.isNotBlank(),
+                                enabled = !state.isBusy && !state.isPreviewBusy && draft.symbol.isNotBlank() && draft.quantityDecimal.isNotBlank(),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
@@ -1198,7 +1247,11 @@ fun BrokerConnectScreen(
                                 title = if (isZh) "委托预演结果" else "Order Preview Summary",
                                 borderColor = if (preview.canSubmit) colors.statusOk else colors.statusWarn,
                             ) {
-                                val notionalText = preview.estimatedTotalUsd?.let { v ->
+                                val orderAmountText = (preview.orderAmountUsd ?: preview.estimatedTotalUsd)?.let { v ->
+                                    if (privacyMasked) PrivacyFormatters.PRIVACY_MASK
+                                    else String.format(Locale.US, "$%,.2f", v)
+                                } ?: "--"
+                                val totalText = preview.estimatedTotalUsd?.let { v ->
                                     if (privacyMasked) PrivacyFormatters.PRIVACY_MASK
                                     else String.format(Locale.US, "$%,.2f", v)
                                 } ?: "--"
@@ -1220,11 +1273,11 @@ fun BrokerConnectScreen(
                                 }
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = if (isZh) "预估成交额：$notionalText" else "Estimated Notional: $notionalText",
+                                    text = if (isZh) "预估成交额：$orderAmountText · 预估总计：$totalText" else "Order Amount: $orderAmountText · Est. Total: $totalText",
                                     style = GildstepType.tabularLabel,
                                     color = colors.inkSecondary,
                                 )
-                                preview.commissionEstimate?.let { comm ->
+                                (preview.commissionEstimate ?: preview.commissionUsd?.let { String.format(Locale.US, "$%,.2f", it) })?.let { comm ->
                                     Text(
                                         text = if (isZh) {
                                             "预估佣金：${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else comm}"
@@ -1281,67 +1334,112 @@ fun BrokerConnectScreen(
                         }
                     }
 
-                    // Latest Submitted Order Receipt + 1-Tap Book to Local Ledger
+                    // Latest Submitted Order Receipt + Verified-Fill Auto-Book vs Explicit Manual Fill Entry (P1 #9)
                     state.lastOrderReceipt?.let { receipt ->
                         item {
+                            val maskedOrderRef = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "#${receipt.orderId}"
                             SectionCard(
                                 title = if (isZh) "最新委托回执" else "Latest Order Receipt",
-                                borderColor = colors.statusOk,
+                                borderColor = if (receipt.isVerifiedFilledExecution) colors.statusOk else colors.accentBorder,
                                 trailing = {
-                                    StatusPill(receipt.status, colors.statusOk, colors.statusOkSoft)
+                                    StatusPill(
+                                        receipt.status,
+                                        if (receipt.isVerifiedFilledExecution) colors.statusOk else colors.accent,
+                                        if (receipt.isVerifiedFilledExecution) colors.statusOkSoft else colors.accentSoft,
+                                    )
                                 },
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Icon(Icons.Rounded.CheckCircle, null, tint = colors.statusOk, modifier = Modifier.size(18.dp))
+                                    Icon(
+                                        Icons.Rounded.CheckCircle,
+                                        null,
+                                        tint = if (receipt.isVerifiedFilledExecution) colors.statusOk else colors.accent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
                                     Text(
-                                        text = "${receipt.symbol} · ${receipt.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.quantityDecimal} · #${receipt.orderId}",
+                                        text = "${receipt.symbol} · ${receipt.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.quantityDecimal} · $maskedOrderRef",
                                         style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.inkPrimary,
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(8.dp))
-                                OutlinedButton(
-                                    onClick = {
-                                        bookingFillPriceText = state.orderDraft.limitPriceDecimal.orEmpty()
-                                        bookingReceipt = receipt
-                                    },
-                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                    shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, colors.accentBorder),
-                                ) {
-                                    Text(if (isZh) "同步记入本机账本" else "Record to Local Ledger", color = colors.accent)
+                                Spacer(modifier = Modifier.height(6.dp))
+                                if (receipt.isVerifiedFilledExecution) {
+                                    Text(
+                                        text = if (isZh) {
+                                            "券商已确认成交：${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "${receipt.filledQuantityDecimal} 股 @ $${receipt.avgFillPriceDecimal}"}"
+                                        } else {
+                                            "Verified Fill: ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "${receipt.filledQuantityDecimal} @ $${receipt.avgFillPriceDecimal}"}"
+                                        },
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.statusOk,
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Button(
+                                        onClick = { viewModel.recordVerifiedFilledOrderToLedger(receipt) },
+                                        enabled = !state.isBusy,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                                    ) {
+                                        Text(if (isZh) "同步已成交记录至账本" else "Auto-Book Verified Fill")
+                                    }
+                                } else {
+                                    Text(
+                                        text = if (isZh) {
+                                            "该委托尚未返回券商最终成交均价，不会自动记账；如需提前记账请手动核对实际成交数量与单价。"
+                                        } else {
+                                            "Order is not yet confirmed FILLED by broker; auto-booking is disabled. Use manual fill entry once filled."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted,
+                                    )
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    OutlinedButton(
+                                        onClick = {
+                                            bookingQtyText = receipt.quantityDecimal
+                                            bookingFillPriceText = ""
+                                            bookingReceipt = receipt
+                                        },
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.accentBorder),
+                                    ) {
+                                        Text(if (isZh) "手动补录成交" else "Manual Fill Entry", color = colors.accent)
+                                    }
                                 }
                             }
                         }
                     }
 
-                    // Active Working Orders across Schwab & IBKR Live
+                    // Active Working Orders across Schwab & IBKR Live (P0 #4: strict per-order accountId)
                     if (state.schwabWorkingOrders.isNotEmpty()) {
-                        val firstHash = state.schwabAccounts.firstOrNull { it.accountHash.isNotBlank() }?.accountHash.orEmpty()
                         item {
                             WorkingOrdersSectionCard(
                                 title = if (isZh) "嘉信在途委托" else "Schwab Working Orders",
                                 orders = state.schwabWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancel = !state.brokerReadOnlyLock && firstHash.isNotBlank(),
+                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
-                                    pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, ord.accountId.ifBlank { firstHash }, ord)
+                                    if (ord.accountId.isNotBlank()) {
+                                        pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, ord.accountId, ord)
+                                    }
                                 },
                             )
                         }
                     }
                     if (state.ibkrLiveWorkingOrders.isNotEmpty()) {
-                        val ibkrAcct = state.ibkrLiveAccounts.firstOrNull()?.accountId ?: state.ibkrLiveConfig.accountId
                         item {
                             WorkingOrdersSectionCard(
                                 title = if (isZh) "盈透在途委托" else "IBKR Working Orders",
                                 orders = state.ibkrLiveWorkingOrders,
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
-                                canCancel = !state.brokerReadOnlyLock && ibkrAcct.isNotBlank(),
+                                canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
-                                    pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ord.accountId.ifBlank { ibkrAcct }, ord)
+                                    if (ord.accountId.isNotBlank()) {
+                                        pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ord.accountId, ord)
+                                    }
                                 },
                             )
                         }
@@ -1454,25 +1552,43 @@ fun BrokerConnectScreen(
                         }
                     }
 
-                    // Full Professional K-Line reusing `PublicQuoteKlineCard` (MA / BOLL / VOL / MACD / RSI / KDJ!)
-                    state.priceHistory?.takeIf { it.bars.isNotEmpty() }?.let { hist ->
+                    // Full Professional K-Line reusing `PublicQuoteKlineCard` (Schwab Official or Public Fallback)
+                    val hasBrokerChart = state.priceHistory?.bars?.isNotEmpty() == true
+                    if (hasBrokerChart || state.publicFallbackChartSnapshot != null) {
                         item {
-                            val adaptedSnapshot = remember(hist, state.extendedQuote) {
-                                adaptBrokerHistoryToPublicSnapshot(hist, state.extendedQuote)
+                            val activeChartSnapshot = remember(state.priceHistory, state.extendedQuote, state.publicFallbackChartSnapshot) {
+                                state.priceHistory?.takeIf { it.bars.isNotEmpty() }?.let { hist ->
+                                    adaptBrokerHistoryToPublicSnapshot(hist, state.extendedQuote)
+                                } ?: state.publicFallbackChartSnapshot
                             }
-                            PublicQuoteKlineCard(
-                                symbol = hist.symbol,
-                                displayName = state.extendedQuote?.assetName ?: hist.symbol,
-                                market = "US",
-                                currency = state.extendedQuote?.currency ?: "USD",
-                                interval = mapBrokerIntervalToPublic(hist.interval),
-                                snapshot = adaptedSnapshot,
-                                isLoading = state.isBusy,
-                                onSelectInterval = { pubInt ->
-                                    viewModel.loadSchwabMarketData(hist.symbol, mapPublicIntervalToBroker(pubInt))
-                                },
-                                onRefresh = { viewModel.loadSchwabMarketData(hist.symbol, hist.interval) },
-                            )
+                            if (activeChartSnapshot != null) {
+                                PublicQuoteKlineCard(
+                                    symbol = activeChartSnapshot.symbol,
+                                    displayName = activeChartSnapshot.displayName.ifBlank { activeChartSnapshot.symbol },
+                                    market = activeChartSnapshot.market,
+                                    currency = activeChartSnapshot.currency,
+                                    interval = activeChartSnapshot.interval,
+                                    snapshot = activeChartSnapshot,
+                                    isLoading = state.isMarketDataBusy,
+                                    onSelectInterval = { pubInt ->
+                                        viewModel.loadSchwabMarketData(activeChartSnapshot.symbol, mapPublicIntervalToBroker(pubInt))
+                                    },
+                                    onRefresh = { viewModel.loadSchwabMarketData(activeChartSnapshot.symbol, state.selectedInterval) },
+                                    privacyMasked = privacyMasked,
+                                )
+                            }
+                        }
+                    } else if (!state.klineSectionStatus.isNullOrBlank()) {
+                        item {
+                            SectionCard(
+                                title = if (isZh) "K线状态" else "K-Line Status",
+                            ) {
+                                Text(
+                                    text = localizedBrokerStatusMessage(state.klineSectionStatus!!, 0, isZh),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkMuted,
+                                )
+                            }
                         }
                     }
 
@@ -1607,7 +1723,7 @@ fun BrokerConnectScreen(
                 Button(
                     onClick = {
                         showSubmitConfirmDialog = false
-                        viewModel.submitLiveOrder()
+                        viewModel.submitLiveOrder(privacyMasked = privacyMasked)
                     },
                     enabled = !privacyMasked && !state.brokerReadOnlyLock && previewSnap != null && previewSnap.canSubmit && !previewSnap.hasBlockingError,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
@@ -1624,58 +1740,97 @@ fun BrokerConnectScreen(
         )
     }
 
-    // 3. Follow-Up IBKR `replyId` Risk Prompt Confirmation Dialog
-    state.pendingIbkrReplyReceipt?.let { replyReceipt ->
-        val replyId = replyReceipt.replyId
-        if (!replyId.isNullOrBlank()) {
-            AlertDialog(
-                onDismissRequest = { viewModel.dismissPendingIbkrReply() },
-                containerColor = colors.card,
-                icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn) },
-                title = { Text(if (isZh) "盈透风控确认提示" else "IBKR Order Confirmation Prompt", color = colors.inkPrimary) },
-                text = {
+    // 3. Follow-Up IBKR `replyId` Risk Prompt Confirmation Dialog (P1 #3 & #15: immutable frozenDraft + Privacy Mask block)
+    state.pendingIbkrReply?.let { pendingReply ->
+        val safeAcct = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else pendingReply.accountId
+        val safeQty = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else pendingReply.frozenDraft.quantityDecimal
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissPendingIbkrReply() },
+            containerColor = colors.card,
+            icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn) },
+            title = { Text(if (isZh) "盈透风控确认提示" else "IBKR Order Confirmation Prompt", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = replyReceipt.replyMessage ?: if (isZh) "盈透要求二次确认该笔委托，是否继续提交？" else "IBKR requires confirmation before routing this order.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.inkSecondary,
+                        text = "${pendingReply.frozenDraft.symbol} · ${pendingReply.frozenDraft.side.name} $safeQty · $safeAcct",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.inkPrimary,
                     )
-                },
-                confirmButton = {
-                    Button(
-                        onClick = { viewModel.confirmIbkrOrderReply(replyId) },
-                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                    ) {
-                        Text(if (isZh) "确认继续提交" else "Confirm & Route")
+                    if (privacyMasked) {
+                        Text(
+                            text = if (isZh) {
+                                "隐私脱敏模式已开启：盈透风控提示内容可能包含账户资金与委托金额，已自动隐藏。请关闭隐私脱敏核对后再确认继续提交。"
+                            } else {
+                                "Privacy Mask active: IBKR confirmation message is hidden to protect account/order figures. Disable Privacy Mask to review and confirm."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWarn,
+                        )
+                    } else {
+                        Text(
+                            text = pendingReply.replyMessages.joinToString("\n").ifBlank {
+                                if (isZh) "盈透要求二次确认该笔委托，是否继续提交？" else "IBKR requires confirmation before routing this order."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { viewModel.dismissPendingIbkrReply() }) {
-                        Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
-                    }
-                },
-            )
-        }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmIbkrOrderReply(pendingReply.replyId, privacyMasked = privacyMasked) },
+                    enabled = !privacyMasked && !state.brokerReadOnlyLock && !state.isBusy,
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(if (isZh) "确认继续提交" else "Confirm & Route")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissPendingIbkrReply() }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
     }
 
-    // 4. Cancel Working Order Confirmation Dialog
+    // 4. Cancel Working Order Confirmation Dialog (P0 #4 & P1 #15: broker, account, orderId, remaining qty + Privacy Mask block)
     pendingCancelOrder?.let { (provider, accountId, ord) ->
+        val providerLabel = if (provider == BrokerProviderId.SCHWAB) {
+            if (isZh) "嘉信理财 Schwab" else "Charles Schwab"
+        } else {
+            if (isZh) "盈透证券 IBKR" else "Interactive Brokers"
+        }
+        val remainingScaled = (ord.quantityScaled - ord.filledQuantityScaled).coerceAtLeast(0L)
+        val safeAcct = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else accountId
+        val safeOrderId = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else "#${ord.orderId}"
+        val safeRemaining = PrivacyFormatters.formatQuantityScaled(remainingScaled, privacyMasked)
         AlertDialog(
             onDismissRequest = { pendingCancelOrder = null },
             containerColor = colors.card,
             title = { Text(if (isZh) "确认撤销委托？" else "Cancel Working Order?", color = colors.inkPrimary) },
             text = {
-                Text(
-                    text = "${ord.symbol} · ${ord.side} · ${ord.orderType} (#${ord.orderId})",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.inkSecondary,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(if (isZh) "券商：$providerLabel" else "Broker: $providerLabel", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text(if (isZh) "账户：$safeAcct" else "Account: $safeAcct", style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary)
+                    Text("${ord.symbol} · ${ord.side} · ${ord.orderType} ($safeOrderId)", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    Text(if (isZh) "剩余未成交数量：$safeRemaining" else "Remaining Qty: $safeRemaining", style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                    if (privacyMasked) {
+                        Text(
+                            text = if (isZh) "隐私脱敏模式已开启：请关闭隐私脱敏核对委托编号与账户后再确认撤单。" else "Privacy Mask active: disable Privacy Mask to verify order ID and account before cancelling.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWarn,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         pendingCancelOrder = null
-                        viewModel.cancelLiveOrder(provider, accountId, ord.orderId)
+                        viewModel.cancelLiveOrder(provider, accountId, ord.orderId, privacyMasked = privacyMasked)
                     },
+                    enabled = !privacyMasked && !state.brokerReadOnlyLock && !state.isBusy && accountId.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
                 ) {
                     Text(if (isZh) "确认撤单" else "Cancel Order")
@@ -1689,23 +1844,33 @@ fun BrokerConnectScreen(
         )
     }
 
-    // 5. Optional 1-Tap Local Ledger Booking Dialog after Receipt
+    // 5. Explicit Manual Fill Entry Dialog (P1 #9: user enters actual filled qty & price; booked as source="manual")
     bookingReceipt?.let { receipt ->
         AlertDialog(
             onDismissRequest = { bookingReceipt = null },
             containerColor = colors.card,
-            title = { Text(if (isZh) "记入本机账本" else "Record to Local Ledger", color = colors.inkPrimary) },
+            title = { Text(if (isZh) "手动补录实际成交" else "Manual Fill Entry", color = colors.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "${receipt.symbol} · ${receipt.side.name} ${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else receipt.quantityDecimal}",
+                        text = "${receipt.symbol} · ${receipt.side.name}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.inkPrimary,
                     )
                     OutlinedTextField(
+                        value = bookingQtyText,
+                        onValueChange = { bookingQtyText = it },
+                        label = { Text(if (isZh) "实际成交数量（股）" else "Filled Quantity") },
+                        visualTransformation = sensitiveTransformation,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    OutlinedTextField(
                         value = bookingFillPriceText,
                         onValueChange = { bookingFillPriceText = it },
-                        label = { Text(if (isZh) "成交单价 (USD)" else "Fill Price (USD)") },
+                        label = { Text(if (isZh) "实际成交均价 (USD)" else "Actual Fill Price (USD)") },
                         visualTransformation = sensitiveTransformation,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -1718,10 +1883,12 @@ fun BrokerConnectScreen(
                 Button(
                     onClick = {
                         val r = receipt
+                        val qty = bookingQtyText
+                        val px = bookingFillPriceText
                         bookingReceipt = null
-                        viewModel.recordExecutedOrderToLedger(r, bookingFillPriceText)
+                        viewModel.recordManualFillToLedger(r, qty, px)
                     },
-                    enabled = bookingFillPriceText.isNotBlank(),
+                    enabled = bookingQtyText.isNotBlank() && bookingFillPriceText.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                 ) {
                     Text(stringResource(R.string.action_save))
@@ -1742,7 +1909,7 @@ private fun WorkingOrdersSectionCard(
     orders: List<BrokerWorkingOrderItem>,
     privacyMasked: Boolean,
     isZh: Boolean,
-    canCancel: Boolean,
+    canCancelOrder: (BrokerWorkingOrderItem) -> Boolean,
     onRequestCancel: (BrokerWorkingOrderItem) -> Unit,
 ) {
     val colors = GildstepThemeTokens.colors
@@ -1767,13 +1934,20 @@ private fun WorkingOrdersSectionCard(
                         style = GildstepType.tabularLabel,
                         color = colors.inkMuted,
                     )
+                    if (ord.isCancellable && ord.accountId.isBlank()) {
+                        Text(
+                            text = if (isZh) "缺少归属账户编号，请刷新委托后再撤单" else "Missing order account ID; refresh orders to cancel",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.statusWarn,
+                        )
+                    }
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     StatusPill(ord.status, colors.accent, colors.accentSoft)
-                    if (canCancel && ord.isCancellable) {
+                    if (ord.isCancellable && canCancelOrder(ord)) {
                         OutlinedButton(
                             onClick = { onRequestCancel(ord) },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -1810,23 +1984,33 @@ private fun BrokerAccountSummaryCard(
         ) {
             Column {
                 Text(if (isZh) "净清算价值" else "Net Liquidation", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
-                MaskedAmountText(
-                    amountMinor = account.netLiquidationMinor,
-                    currency = account.currency,
-                    privacyMasked = privacyMasked,
-                    style = GildstepType.tableNumber.copy(fontWeight = FontWeight.Bold),
-                    animated = false,
-                )
+                val nl = account.netLiquidationMinorOpt
+                if (nl != null) {
+                    MaskedAmountText(
+                        amountMinor = nl,
+                        currency = account.currency,
+                        privacyMasked = privacyMasked,
+                        style = GildstepType.tableNumber.copy(fontWeight = FontWeight.Bold),
+                        animated = false,
+                    )
+                } else {
+                    Text("--", style = GildstepType.tableNumber.copy(fontWeight = FontWeight.Bold), color = colors.inkMuted)
+                }
             }
             Column(horizontalAlignment = Alignment.End) {
                 Text(if (isZh) "可用购买力" else "Buying Power", style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
-                MaskedAmountText(
-                    amountMinor = account.buyingPowerMinor,
-                    currency = account.currency,
-                    privacyMasked = privacyMasked,
-                    style = GildstepType.tableNumber,
-                    animated = false,
-                )
+                val bp = account.buyingPowerMinorOpt
+                if (bp != null) {
+                    MaskedAmountText(
+                        amountMinor = bp,
+                        currency = account.currency,
+                        privacyMasked = privacyMasked,
+                        style = GildstepType.tableNumber,
+                        animated = false,
+                    )
+                } else {
+                    Text("--", style = GildstepType.tableNumber, color = colors.inkMuted)
+                }
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -1839,12 +2023,25 @@ private fun BrokerAccountSummaryCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.inkMuted,
             )
-            MaskedAmountText(
-                amountMinor = account.cashBalanceMinor,
-                currency = account.currency,
-                privacyMasked = privacyMasked,
-                style = GildstepType.tabularLabel,
-                animated = false,
+            val cb = account.cashBalanceMinorOpt
+            if (cb != null) {
+                MaskedAmountText(
+                    amountMinor = cb,
+                    currency = account.currency,
+                    privacyMasked = privacyMasked,
+                    style = GildstepType.tabularLabel,
+                    animated = false,
+                )
+            } else {
+                Text("--", style = GildstepType.tabularLabel, color = colors.inkMuted)
+            }
+        }
+        if (account.positionsTruncated) {
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = if (isZh) "提示：持仓页数过多已按安全上限截断，请以券商完整对账单为准。" else "Notice: Positions truncated at safe pagination cap; reconcile with full statement.",
+                style = MaterialTheme.typography.labelSmall,
+                color = colors.statusWarn,
             )
         }
         if (account.positions.isNotEmpty()) {
@@ -2002,5 +2199,18 @@ private fun localizedBrokerStatusMessage(code: String, importedCount: Int, isZh:
     "ORDER_LIMIT_ZERO_LOCKED", "READ_ONLY_LOCKED" -> if (isZh) "已由只读安全锁拦截（下单限额 = 0）。" else "Blocked by Read-Only Lock (Order Limit = 0)."
     "KEYSTORE_LOCKED" -> if (isZh) "硬件密钥库不可用，券商授权已锁定保护。" else "Hardware keystore unavailable; broker credentials locked."
     "MISSING_CREDENTIALS" -> if (isZh) "请先完整填写凭据信息。" else "Please enter required credentials first."
+    "PRIVACY_MASK_BLOCKS_SUBMIT" -> if (isZh) "隐私脱敏模式已开启，请关闭隐私脱敏核对后再确认交易操作。" else "Privacy Mask active; disable Privacy Mask before confirming."
+    "SESSION_ENDPOINT_CHANGED" -> if (isZh) "券商连接或网关配置已变更，原预演/确认提示已作废，请重新预演。" else "Broker session or endpoint changed; preview/reply invalidated."
+    "IBKR_REPLY_EXPIRED_OR_INVALID" -> if (isZh) "盈透二次确认提示已过期或失效，请重新预演并提交。" else "IBKR reply challenge expired or invalid; preview again."
+    "EXECUTION_NOT_FILLED" -> if (isZh) "该委托尚未确认成交，无法自动记账，请使用「手动补录成交」。" else "Order is not verified FILLED; use Manual Fill Entry."
+    "ORDER_ACCOUNT_MISMATCH" -> if (isZh) "委托归属账户校验不匹配，已拒绝撤单。" else "Order does not belong to target account; cancel rejected."
+    "INVALID_ACCOUNT_ID" -> if (isZh) "缺少有效的券商账户编号，请刷新账户后再试。" else "Valid broker account ID is required."
+    "SCHWAB_TX_FETCH_FAILED" -> if (isZh) "部分嘉信账户流水拉取失败，请重新刷新后再导入对账。" else "Schwab transaction history fetch failed; retry before importing."
+    "SCHWAB_NO_TXS_USE_SNAPSHOT" -> if (isZh) "未查询到近期成交流水，如需按当前持仓校准请手动确认快照校准。" else "No recent broker fills found; confirm snapshot calibration explicitly if desired."
+    "PARTIAL_SYNC_ORDERS_FAILED" -> if (isZh) "部分在途委托拉取失败，当前列表可能不完整，请稍后刷新。" else "Working orders partially failed to load; refresh to reconcile."
+    "PARTIAL_SYNC_POSITIONS_TRUNCATED" -> if (isZh) "部分账户持仓超过单次拉取页数上限，已截断提示。" else "Account positions reached pagination cap and were truncated."
+    "PARTIAL_SYNC_MISSING_ACCOUNT_HASH" -> if (isZh) "部分嘉信账户未返回有效账户 Hash，已跳过该账户流水拉取。" else "One or more Schwab accounts lacked a valid account hash."
+    "PUBLIC_FALLBACK_USED" -> if (isZh) "券商K线不可用，已自动切换公网免费源展示。" else "Broker K-line unavailable; showing public feed fallback."
+    "QUOTE_UNAVAILABLE", "KLINE_UNAVAILABLE", "OPTION_CHAIN_UNAVAILABLE" -> if (isZh) "该板块数据暂不可用，其余板块不受影响。" else "Section temporarily unavailable; other sections unaffected."
     else -> if (isZh) "券商连接请求未完成，请检查网络与授权后重试。" else "Broker request did not complete. Check credentials and retry."
 }

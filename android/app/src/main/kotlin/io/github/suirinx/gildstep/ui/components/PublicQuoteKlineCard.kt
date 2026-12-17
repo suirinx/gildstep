@@ -130,6 +130,7 @@ fun PublicQuoteKlineCard(
     onSelectInterval: (PublicChartInterval) -> Unit,
     onRefresh: () -> Unit,
     onQuickRecord: ((symbol: String, displayName: String, market: String, currency: String, livePriceText: String?) -> Unit)? = null,
+    privacyMasked: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val colors = GildstepThemeTokens.colors
@@ -174,9 +175,14 @@ fun PublicQuoteKlineCard(
         customZoomCount = 0
     }
 
-    val effectiveName = (matchedSnapshot?.displayName?.takeIf { it.isNotBlank() }
-        ?: displayName.takeIf { it.isNotBlank() }
-        ?: symbol)
+    // P1 #18: In Privacy Mask mode, never fall back to caller-supplied local/custom holding nicknames
+    val effectiveName = if (privacyMasked) {
+        matchedSnapshot?.displayName?.takeIf { it.isNotBlank() } ?: symbol
+    } else {
+        matchedSnapshot?.displayName?.takeIf { it.isNotBlank() }
+            ?: displayName.takeIf { it.isNotBlank() }
+            ?: symbol
+    }
 
     SectionCard(
         modifier = modifier.testTag("card_public_quote_kline"),

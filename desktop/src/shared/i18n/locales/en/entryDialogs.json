@@ -153,7 +153,7 @@
     "defaultAccountName": "Primary Personal Account",
     "defaultAccountInstitution": "Personal",
     "defaultAccountCreated": "Created default account \"{{name}}\"",
-    "noAccountHint": "No account yet. Create a default primary account in one click to continue recording.",
+    "noAccountHint": "No account yet. Click \"Create Default Account & Continue\" below to create your primary account first.",
     "createDefaultAccountBtn": "Create Default Account & Continue",
     "aiNl": {
       "example1": "Buy 20 AAPL at 240 USD yesterday; Deposit 10000 USD into Schwab",

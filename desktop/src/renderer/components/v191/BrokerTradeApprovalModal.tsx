@@ -12,7 +12,8 @@ import type {
   BrokerLiveOrderType,
   BrokerLiveProviderId,
   BrokerTradeAction,
-  BrokerTradeSource
+  BrokerTradeSource,
+  PendingIbkrReplyChallenge
 } from '@shared/types/domain'
 import { formatNumber } from '@shared/i18n'
 import { formatMoney, useSystemText } from '../../i18n'
@@ -55,49 +56,74 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
   const { t } = useTranslation('shell')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
+  const isLocked = useAppStore((s) => s.security.isLocked)
   const pendingTradeApprovals = useAppStore((s) => s.pendingTradeApprovals)
+  const pendingIbkrReplies = useAppStore((s) => s.pendingIbkrReplies)
   const resolvingBrokerTradeApproval = useAppStore((s) => s.resolvingBrokerTradeApproval)
   const pushPendingTradeApproval = useAppStore((s) => s.pushPendingTradeApproval)
   const resolveLiveTradeApproval = useAppStore((s) => s.resolveLiveTradeApproval)
+  const listPendingIbkrReplies = useAppStore((s) => s.listPendingIbkrReplies)
+  const resolveIbkrOrderReply = useAppStore((s) => s.resolveIbkrOrderReply)
+  const setPendingIbkrReplies = useAppStore((s) => s.setPendingIbkrReplies)
   const pushToast = useAppStore((s) => s.pushToast)
   const systemText = useSystemText()
 
   const [tickNowMs, setTickNowMs] = useState(() => nowMs ?? Date.now())
   const [confirmedApprovalId, setConfirmedApprovalId] = useState<string | null>(null)
+  const [confirmedReplyKey, setConfirmedReplyKey] = useState<string | null>(null)
   const [resolvingId, setResolvingId] = useState<string | null>(null)
 
-  // Subscribe cleanly to main-process Plan A approval push events while mounted
+  // Subscribe cleanly to main-process Plan A approval & IBKR reply push events while mounted
   useEffect(() => {
     const api = window.folioApi
-    if (!api || typeof api.onBrokerTradeApprovalRequested !== 'function') return
-    return api.onBrokerTradeApprovalRequested((approval) => {
-      pushPendingTradeApproval(approval)
-    })
-  }, [pushPendingTradeApproval])
+    if (!api) return
+    const unsubs: Array<() => void> = []
+    if (typeof api.onBrokerTradeApprovalRequested === 'function') {
+      unsubs.push(
+        api.onBrokerTradeApprovalRequested((approval) => {
+          pushPendingTradeApproval(approval)
+        })
+      )
+    }
+    if (typeof api.onBrokerIbkrRepliesUpdated === 'function') {
+      unsubs.push(
+        api.onBrokerIbkrRepliesUpdated((replies) => {
+          setPendingIbkrReplies(replies)
+        })
+      )
+    }
+    if (!isLocked && typeof api.listPendingIbkrReplies === 'function') {
+      void listPendingIbkrReplies()
+    }
+    return () => {
+      for (const fn of unsubs) fn()
+    }
+  }, [isLocked, listPendingIbkrReplies, pushPendingTradeApproval, setPendingIbkrReplies])
+
+  // Clear pending IBKR reply state immediately when vault locks
+  useEffect(() => {
+    if (isLocked) {
+      setPendingIbkrReplies([])
+      setConfirmedReplyKey(null)
+    }
+  }, [isLocked, setPendingIbkrReplies])
 
   const pending = pendingTradeApprovals.find((item) => item.status === 'pending') ?? null
+  const activeIbkrReply: PendingIbkrReplyChallenge | null =
+    !pending && pendingIbkrReplies.length > 0 ? pendingIbkrReplies[0] : null
 
   useEffect(() => {
-    if (nowMs !== undefined || !pending) return
+    if (nowMs !== undefined || (!pending && !activeIbkrReply)) return
     setTickNowMs(Date.now())
     const timer = window.setInterval(() => {
       setTickNowMs(Date.now())
     }, 1000)
     return () => window.clearInterval(timer)
-  }, [nowMs, pending])
+  }, [activeIbkrReply, nowMs, pending])
 
-  if (!pending) return null
+  if (!pending && !activeIbkrReply) return null
 
   const effectiveNow = nowMs ?? tickNowMs
-  const expiresAtMs = Date.parse(pending.expiresAt)
-  const remainingSeconds = Number.isFinite(expiresAtMs)
-    ? Math.max(0, Math.ceil((expiresAtMs - effectiveNow) / 1000))
-    : 0
-  const isExpired = remainingSeconds <= 0
-  const isResolving = resolvingBrokerTradeApproval || resolvingId === pending.approvalId
-  const humanConfirmed = confirmedApprovalId === pending.approvalId
-  const isDemo = pending.mode === 'demo'
-  const blockedByPrivacyMask = !isDemo && privacyBlur
 
   const originLabel = (source: BrokerTradeSource): string => {
     switch (source) {
@@ -145,13 +171,337 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
     }
   }
 
-  const formatUnitPrice = (price: number | null, currency: string): string => {
-    if (price === null || !Number.isFinite(price)) return '--'
+  const formatUnitPrice = (price: number | null | undefined, currency: string): string => {
+    if (price === null || price === undefined || !Number.isFinite(price)) return '--'
     return `${currency} ${formatNumber(locale, price, {
       minimumFractionDigits: 2,
       maximumFractionDigits: 4
     })}`
   }
+
+  // Interactive IBKR CONFIRMATION_REQUIRED Reply Challenge Modal
+  if (!pending && activeIbkrReply) {
+    const replyKey = `${activeIbkrReply.approvalId}:${activeIbkrReply.replyId}`
+    const replyExpiresMs = Date.parse(activeIbkrReply.expiresAt)
+    const replyRemainingSec = Number.isFinite(replyExpiresMs)
+      ? Math.max(0, Math.ceil((replyExpiresMs - effectiveNow) / 1000))
+      : 0
+    const replyExpired = replyRemainingSec <= 0
+    const replyResolving = resolvingBrokerTradeApproval || resolvingId === replyKey
+    const replyConfirmed = confirmedReplyKey === replyKey
+    const replyBlockedByPrivacy = privacyBlur
+    const replyCurrency = activeIbkrReply.intent.resolvedCurrency ?? activeIbkrReply.intent.currency
+    const replyPriceText =
+      activeIbkrReply.intent.orderType === 'STP_LMT' ||
+      (activeIbkrReply.intent.limitPrice !== null && activeIbkrReply.intent.stopPrice !== null)
+        ? `${t('v1:r73.broker.approvalLimitLabel')}: ${formatUnitPrice(activeIbkrReply.intent.limitPrice, replyCurrency)} · ${t('v1:r73.broker.approvalStopLabel')}: ${formatUnitPrice(activeIbkrReply.intent.stopPrice, replyCurrency)}`
+        : activeIbkrReply.intent.limitPrice !== null
+          ? formatUnitPrice(activeIbkrReply.intent.limitPrice, replyCurrency)
+          : activeIbkrReply.intent.stopPrice !== null
+            ? formatUnitPrice(activeIbkrReply.intent.stopPrice, replyCurrency)
+            : formatUnitPrice(activeIbkrReply.preview.estimatedPrice, replyCurrency)
+
+    const handleResolveIbkrReply = async (decision: 'confirm' | 'decline') => {
+      if (replyResolving) return
+      if (decision === 'confirm' && (!replyConfirmed || replyExpired || replyBlockedByPrivacy)) return
+      setResolvingId(replyKey)
+      try {
+        const res = await resolveIbkrOrderReply({
+          approvalId: activeIbkrReply.approvalId,
+          replyId: activeIbkrReply.replyId,
+          nonce: activeIbkrReply.nonce,
+          decision,
+          humanConfirmedCheckbox: decision === 'confirm' ? replyConfirmed : false
+        })
+        if (!res) return
+        if (!res.ok) {
+          if (res.error !== 'LOCKED') {
+            pushToast({
+              tone: 'danger',
+              title: t('brokerTradeApproval.resolveFailedTitle', {
+                defaultValue: 'Trade approval failed'
+              }),
+              description: privacyBlur
+                ? ipcErrorText(res.error, locale)
+                : res.message
+                  ? systemText(res.message)
+                  : ipcErrorText(res.error, locale)
+            })
+          }
+          return
+        }
+        setConfirmedReplyKey(null)
+        const receipt = res.data
+        if (receipt.status === 'declined' || receipt.status === 'rejected') {
+          pushToast({
+            tone: 'info',
+            title: t('v1:r73.broker.declinedToast', { symbol: receipt.symbol })
+          })
+        } else if (receipt.status === 'confirmation_required' || receipt.replyId) {
+          pushToast({
+            tone: 'warn',
+            title: t('v1:r73.broker.ibkrConfirmRequiredTitle'),
+            description: privacyBlur
+              ? undefined
+              : t('v1:r73.broker.ibkrConfirmRequiredDesc', {
+                  replyId: receipt.replyId ?? '--',
+                  message: systemText(receipt.replyMessage ?? receipt.message ?? '')
+                })
+          })
+        } else if (receipt.status === 'approved_cancel_requested') {
+          pushToast({
+            tone: 'ok',
+            title: t('v1:r73.broker.cancelRequestedToast', { symbol: receipt.symbol })
+          })
+        } else if (receipt.status === 'unverified_reconcile_required') {
+          pushToast({
+            tone: 'warn',
+            title: t('v1:r73.broker.reconcileRequiredToast', { symbol: receipt.symbol })
+          })
+        } else if (receipt.status === 'approved_executed') {
+          pushToast({
+            tone: 'ok',
+            title: t('brokerTradeApproval.executedToast', {
+              symbol: receipt.symbol,
+              defaultValue: 'Submitted live order for {{symbol}}'
+            }),
+            description:
+              !privacyBlur && receipt.brokerOrderId
+                ? t('brokerTradeApproval.brokerOrderIdMeta', {
+                    orderId: receipt.brokerOrderId,
+                    defaultValue: 'Broker Order ID: {{orderId}}'
+                  })
+                : undefined
+          })
+        }
+      } finally {
+        setResolvingId(null)
+      }
+    }
+
+    return (
+      <Dialog
+        open
+        onClose={() => {
+          if (!replyResolving) {
+            void handleResolveIbkrReply('decline')
+          }
+        }}
+        closeOnBackdrop={false}
+        widthClass="max-w-[580px]"
+        title={t('v1:r73.broker.ibkrReplyModalTitle')}
+        description={t('v1:r73.broker.ibkrReplyModalDesc')}
+        footer={
+          <div className="flex w-full flex-wrap items-center justify-between gap-2">
+            <span className="font-mono-num text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+              <MaskedValue value={`Reply #${activeIbkrReply.replyId}`} />
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="ibkr-reply-decline-btn"
+                disabled={replyResolving}
+                onClick={() => void handleResolveIbkrReply('decline')}
+                className="fv-btn"
+              >
+                <X size={13.5} strokeWidth={1.85} />
+                <span>{t('v1:r73.broker.ibkrReplyDeclineBtn')}</span>
+              </button>
+              <button
+                type="button"
+                data-testid="ibkr-reply-confirm-btn"
+                disabled={!replyConfirmed || replyResolving || replyExpired || replyBlockedByPrivacy}
+                onClick={() => void handleResolveIbkrReply('confirm')}
+                className="fv-btn fv-btn-danger"
+              >
+                <ShieldCheck size={13.5} strokeWidth={1.9} />
+                <span>{t('v1:r73.broker.ibkrReplyConfirmBtn')}</span>
+              </button>
+            </div>
+          </div>
+        }
+      >
+        <div
+          data-testid="ibkr-reply-challenge-modal"
+          data-approval-id={activeIbkrReply.approvalId}
+          data-step={activeIbkrReply.stepNumber}
+          className="flex flex-col gap-3.5"
+        >
+          <div
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3.5 py-2.5"
+            style={{
+              backgroundColor: replyExpired ? 'var(--status-danger-soft)' : 'var(--status-warn-soft)',
+              borderColor: replyExpired ? 'var(--status-danger-border)' : 'var(--status-warn-border)'
+            }}
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <ShieldAlert
+                size={15}
+                strokeWidth={1.9}
+                style={{ color: replyExpired ? 'var(--status-danger)' : 'var(--status-warn)' }}
+              />
+              <Badge tone="neutral">{brokerLabel('ibkr')}</Badge>
+              <Badge tone="warn">
+                {t('v1:r73.broker.ibkrReplyStepBadge', { step: activeIbkrReply.stepNumber })}
+              </Badge>
+              <Badge tone={actionTone(activeIbkrReply.intent.action)}>
+                {actionLabel(activeIbkrReply.intent.action)}
+              </Badge>
+            </div>
+            <span
+              data-testid="ibkr-reply-countdown"
+              className="inline-flex items-center gap-1 font-mono-num text-[11.5px] font-semibold"
+              style={{
+                color:
+                  replyExpired || replyRemainingSec <= 15
+                    ? 'var(--status-danger)'
+                    : 'var(--status-warn)'
+              }}
+            >
+              <Clock size={12} strokeWidth={1.9} />
+              <span>
+                {replyExpired
+                  ? t('brokerTradeApproval.expiredLabel', { defaultValue: 'Expired' })
+                  : t('brokerTradeApproval.countdownLabel', {
+                      seconds: replyRemainingSec,
+                      defaultValue: 'Expires in {{seconds}}s'
+                    })}
+              </span>
+            </span>
+          </div>
+
+          {/* Frozen Order Summary */}
+          <div
+            className="grid grid-cols-2 gap-px overflow-hidden rounded-[8px] border sm:grid-cols-3"
+            style={{
+              borderColor: 'var(--border-hairline)',
+              backgroundColor: 'var(--border-hairline)'
+            }}
+          >
+            <div className="px-3 py-2" style={{ backgroundColor: 'var(--bg-surface)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('brokerTradeApproval.fieldSymbol', { defaultValue: 'Symbol' })}
+              </div>
+              <div className="mt-0.5 font-mono-num text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {activeIbkrReply.intent.symbol}
+              </div>
+              {activeIbkrReply.intent.conid ? (
+                <div className="mt-0.5 font-mono-num text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                  conid {activeIbkrReply.intent.conid}
+                  {activeIbkrReply.intent.resolvedExchange ? ` · ${activeIbkrReply.intent.resolvedExchange}` : ''}
+                  {` · ${replyCurrency}`}
+                </div>
+              ) : null}
+            </div>
+            <div className="px-3 py-2" style={{ backgroundColor: 'var(--bg-surface)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('brokerTradeApproval.fieldAccount', { defaultValue: 'Account' })}
+              </div>
+              <div className="mt-0.5 font-mono-num text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                <MaskedValue value={activeIbkrReply.accountId} />
+              </div>
+            </div>
+            <div className="px-3 py-2" style={{ backgroundColor: 'var(--bg-surface)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('brokerTradeApproval.fieldQuantity', { defaultValue: 'Quantity' })}
+              </div>
+              <div className="mt-0.5 font-mono-num text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                <MaskedValue
+                  value={formatNumber(locale, activeIbkrReply.intent.quantity ?? activeIbkrReply.preview.quantity, {
+                    maximumFractionDigits: 4
+                  })}
+                />
+              </div>
+            </div>
+            <div className="px-3 py-2 sm:col-span-3" style={{ backgroundColor: 'var(--bg-surface)' }}>
+              <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {t('brokerTradeApproval.fieldPriceType', { defaultValue: 'Price / Order Type' })}
+              </div>
+              <div className="mt-0.5 font-mono-num text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
+                <MaskedValue value={replyPriceText} />
+                {activeIbkrReply.intent.orderType ? (
+                  <span className="ml-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    {orderTypeLabel(activeIbkrReply.intent.orderType)} · {activeIbkrReply.intent.tif ?? 'DAY'}
+                  </span>
+                ) : null}
+              </div>
+            </div>
+          </div>
+
+          {/* Broker Risk Prompt Messages (masked when privacyBlur is active) */}
+          <div
+            data-testid="ibkr-reply-messages-box"
+            className="space-y-1.5 rounded-[8px] border px-3.5 py-3 text-[12px]"
+            style={{
+              backgroundColor: 'var(--status-warn-soft)',
+              borderColor: 'var(--status-warn-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <div className="flex items-center gap-1.5 font-semibold" style={{ color: 'var(--status-warn)' }}>
+              <AlertTriangle size={13.5} strokeWidth={1.9} />
+              <span>{t('v1:r73.broker.ibkrReplyMessagesHeading')}</span>
+            </div>
+            <ul className="m-0 list-disc space-y-1 pl-4 text-[12px]">
+              {activeIbkrReply.replyMessages.map((msg, idx) => (
+                <li key={idx}>
+                  <MaskedValue value={systemText(msg)} />
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          {replyBlockedByPrivacy ? (
+            <div
+              role="alert"
+              data-testid="ibkr-reply-privacy-block-banner"
+              className="flex items-start gap-2 rounded-[8px] border px-3 py-2.5 text-[12px]"
+              style={{
+                backgroundColor: 'var(--status-danger-soft)',
+                borderColor: 'var(--status-danger-border)',
+                color: 'var(--status-danger)'
+              }}
+            >
+              <AlertTriangle size={14} strokeWidth={1.9} className="mt-0.5 shrink-0" />
+              <span>{t('v1:r73.broker.ibkrReplyPrivacyBlock')}</span>
+            </div>
+          ) : null}
+
+          <label
+            className="flex cursor-pointer items-start gap-2.5 rounded-[8px] border px-3.5 py-3 text-[12px]"
+            style={{
+              backgroundColor: replyConfirmed ? 'var(--status-danger-soft)' : 'var(--bg-surface)',
+              borderColor: replyConfirmed ? 'var(--status-danger-border)' : 'var(--border-strong)'
+            }}
+          >
+            <input
+              type="checkbox"
+              data-testid="ibkr-reply-checkbox"
+              checked={replyConfirmed}
+              disabled={replyResolving || replyExpired || replyBlockedByPrivacy}
+              onChange={(e) => setConfirmedReplyKey(e.target.checked ? replyKey : null)}
+              className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--status-danger)]"
+            />
+            <span className="leading-relaxed" style={{ color: 'var(--ink-primary)' }}>
+              {t('v1:r73.broker.ibkrReplyCheckboxLabel')}
+            </span>
+          </label>
+        </div>
+      </Dialog>
+    )
+  }
+
+  if (!pending) return null
+
+  const expiresAtMs = Date.parse(pending.expiresAt)
+  const remainingSeconds = Number.isFinite(expiresAtMs)
+    ? Math.max(0, Math.ceil((expiresAtMs - effectiveNow) / 1000))
+    : 0
+  const isExpired = remainingSeconds <= 0
+  const isResolving = resolvingBrokerTradeApproval || resolvingId === pending.approvalId
+  const humanConfirmed = confirmedApprovalId === pending.approvalId
+  const isDemo = pending.mode === 'demo'
+  const blockedByPrivacyMask = !isDemo && privacyBlur
 
   const preview = pending.preview
   const isDualStopLimit =
@@ -165,11 +515,27 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
         ? formatUnitPrice(preview.stopPrice, preview.currency)
         : formatUnitPrice(preview.estimatedPrice, preview.currency)
 
-  const weightDeltaSign = preview.weightDeltaPct > 0 ? '+' : ''
-  const weightDeltaFormatted = `${weightDeltaSign}${formatNumber(locale, preview.weightDeltaPct, {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
-  })}%`
+  const weightAssessed =
+    preview.weightImpactStatus !== 'unassessed' &&
+    preview.currentPositionWeightPct !== null &&
+    preview.postTradePositionWeightPct !== null &&
+    preview.weightDeltaPct !== null
+  const weightDeltaSign =
+    weightAssessed && preview.weightDeltaPct !== null && preview.weightDeltaPct > 0 ? '+' : ''
+  const weightDeltaFormatted =
+    weightAssessed && preview.weightDeltaPct !== null
+      ? `${weightDeltaSign}${formatNumber(locale, preview.weightDeltaPct, {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2
+        })}%`
+      : '--'
+  const weightUnassessedReasonText =
+    preview.weightImpactReasonCode === 'MISSING_FX_RATE'
+      ? t('v1:r73.broker.weightReasonMissingFx')
+      : t('v1:r73.broker.weightReasonMissingVal')
+  const resolvedConid = pending.intent.conid ?? preview.resolvedConid ?? null
+  const resolvedExchange = pending.intent.resolvedExchange ?? preview.resolvedExchange ?? null
+  const resolvedCurrency = pending.intent.resolvedCurrency ?? preview.resolvedCurrency ?? preview.currency
 
   const localizePreviewWarning = (warning: string): string => {
     const trimmed = warning.trim()
@@ -261,6 +627,21 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
                 replyId: receipt.replyId ?? '--',
                 message: systemText(receipt.replyMessage ?? receipt.message ?? '')
               })
+        })
+      } else if (normalizedStatus === 'declined') {
+        pushToast({
+          tone: 'info',
+          title: t('v1:r73.broker.declinedToast', { symbol: receipt.symbol })
+        })
+      } else if (normalizedStatus === 'approved_cancel_requested') {
+        pushToast({
+          tone: 'ok',
+          title: t('v1:r73.broker.cancelRequestedToast', { symbol: receipt.symbol })
+        })
+      } else if (normalizedStatus === 'unverified_reconcile_required') {
+        pushToast({
+          tone: 'warn',
+          title: t('v1:r73.broker.reconcileRequiredToast', { symbol: receipt.symbol })
         })
       } else if (normalizedStatus === 'approved_executed') {
         pushToast({
@@ -443,6 +824,17 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
             >
               {pending.intent.symbol}
             </div>
+            {resolvedConid || resolvedExchange ? (
+              <div
+                data-testid="broker-approval-contract-identity"
+                className="mt-0.5 font-mono-num text-[10.5px]"
+                style={{ color: 'var(--ink-muted)' }}
+              >
+                {resolvedConid ? `conid ${resolvedConid}` : t('v1:r73.broker.contractIdentityLabel')}
+                {resolvedExchange ? ` · ${resolvedExchange}` : ''}
+                {resolvedCurrency ? ` · ${resolvedCurrency}` : ''}
+              </div>
+            ) : null}
             {pending.intent.orderId ? (
               <div className="mt-0.5 font-mono-num text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
                 <MaskedValue value={`#${pending.intent.orderId}`} />
@@ -517,6 +909,84 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
           </div>
         </div>
 
+        {/* Replace Order Diff: Original Working Order vs Replacement Intent */}
+        {pending.intent.action === 'REPLACE' && pending.originalOrder ? (
+          <div
+            data-testid="broker-approval-replace-diff"
+            className="space-y-2 rounded-[8px] border px-3.5 py-3 text-[11.5px]"
+            style={{
+              backgroundColor: 'var(--status-warn-soft)',
+              borderColor: 'var(--status-warn-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <div className="font-semibold" style={{ color: 'var(--status-warn)' }}>
+              {t('v1:r73.broker.replaceDiffHeading')}
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+              <div
+                className="rounded-[6px] border px-2.5 py-2 font-mono-num"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="mb-1 text-[10.5px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
+                  {t('v1:r73.broker.replaceDiffOrig')}
+                </div>
+                <div>
+                  {pending.originalOrder.side} ·{' '}
+                  <MaskedValue
+                    value={formatNumber(locale, pending.originalOrder.quantity, {
+                      maximumFractionDigits: 4
+                    })}
+                  />{' '}
+                  · {orderTypeLabel(pending.originalOrder.orderType)} ({pending.originalOrder.tif})
+                </div>
+                <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
+                  {pending.originalOrder.limitPrice !== null ? (
+                    <span>
+                      {t('v1:r73.broker.approvalLimitLabel')}:{' '}
+                      <MaskedValue
+                        value={formatUnitPrice(
+                          pending.originalOrder.limitPrice,
+                          pending.originalOrder.currency
+                        )}
+                      />
+                    </span>
+                  ) : null}
+                  {pending.originalOrder.stopPrice !== null ? (
+                    <span className="ml-2">
+                      {t('v1:r73.broker.approvalStopLabel')}:{' '}
+                      <MaskedValue
+                        value={formatUnitPrice(
+                          pending.originalOrder.stopPrice,
+                          pending.originalOrder.currency
+                        )}
+                      />
+                    </span>
+                  ) : null}
+                </div>
+              </div>
+              <div
+                className="rounded-[6px] border px-2.5 py-2 font-mono-num"
+                style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--accent-border)' }}
+              >
+                <div className="mb-1 text-[10.5px] font-semibold" style={{ color: 'var(--accent)' }}>
+                  {t('v1:r73.broker.replaceDiffNew')}
+                </div>
+                <div>
+                  {pending.intent.side ?? pending.originalOrder.side} ·{' '}
+                  <MaskedValue
+                    value={formatNumber(locale, preview.quantity, { maximumFractionDigits: 4 })}
+                  />{' '}
+                  · {orderTypeLabel(preview.orderType)} ({preview.tif})
+                </div>
+                <div className="mt-0.5 text-[11px]" style={{ color: 'var(--ink-secondary)' }}>
+                  <MaskedValue value={priceDisplay} />
+                </div>
+              </div>
+            </div>
+          </div>
+        ) : null}
+
         {/* What-If Margin & Portfolio Weight Impact Panel */}
         <div
           className="space-y-2 rounded-[8px] border px-3.5 py-3 text-[12px]"
@@ -569,35 +1039,53 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
               </span>
             </div>
 
-            <div className="flex items-center justify-between gap-2 sm:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 sm:col-span-2">
               <span style={{ color: 'var(--ink-muted)' }}>
                 {t('brokerTradeApproval.weightChangeLabel', {
                   defaultValue: 'Post-Trade Portfolio Weight'
                 })}
               </span>
-              <span
-                className="inline-flex items-center gap-1.5 font-mono-num font-medium"
-                style={{ color: 'var(--ink-primary)' }}
-              >
-                <span>
-                  {formatNumber(locale, preview.currentPositionWeightPct, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2
-                  })}
-                  %
+              {weightAssessed &&
+              preview.currentPositionWeightPct !== null &&
+              preview.postTradePositionWeightPct !== null &&
+              preview.weightDeltaPct !== null ? (
+                <span
+                  className="inline-flex items-center gap-1.5 font-mono-num font-medium"
+                  style={{ color: 'var(--ink-primary)' }}
+                >
+                  <span>
+                    {formatNumber(locale, preview.currentPositionWeightPct, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2
+                    })}
+                    %
+                  </span>
+                  <ArrowRight size={11.5} strokeWidth={1.9} style={{ color: 'var(--ink-muted)' }} />
+                  <span>
+                    {formatNumber(locale, preview.postTradePositionWeightPct, {
+                      minimumFractionDigits: 2,
+                      maximumFractionDigits: 2
+                    })}
+                    %
+                  </span>
+                  <Badge tone={Math.abs(preview.weightDeltaPct) >= 5 ? 'warn' : 'neutral'}>
+                    {weightDeltaFormatted}
+                  </Badge>
                 </span>
-                <ArrowRight size={11.5} strokeWidth={1.9} style={{ color: 'var(--ink-muted)' }} />
-                <span>
-                  {formatNumber(locale, preview.postTradePositionWeightPct, {
-                    minimumFractionDigits: 2,
-                    maximumFractionDigits: 2
-                  })}
-                  %
+              ) : (
+                <span
+                  data-testid="broker-approval-weight-unassessed"
+                  className="inline-flex flex-wrap items-center gap-1.5"
+                >
+                  <span className="font-mono-num font-medium" style={{ color: 'var(--ink-muted)' }}>
+                    --
+                  </span>
+                  <Badge tone="warn">{t('v1:r73.broker.weightUnassessedBadge')}</Badge>
+                  <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                    {weightUnassessedReasonText}
+                  </span>
                 </span>
-                <Badge tone={Math.abs(preview.weightDeltaPct) >= 5 ? 'warn' : 'neutral'}>
-                  {weightDeltaFormatted}
-                </Badge>
-              </span>
+              )}
             </div>
           </div>
 

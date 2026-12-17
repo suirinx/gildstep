@@ -669,9 +669,16 @@ export interface UsTop50EarningsRowDto {
 
 export interface UsTop50EarningsResponseDto {
   rows: UsTop50EarningsRowDto[]
+  /** America/New_York trading date (YYYY-MM-DD) used for filtering, 7-day window, and cache key. */
+  marketDateNy?: string
+  totalCount?: number
+  coveredCount?: number
+  within7DaysCount?: number
   confirmedCount: number
   estimatedCount: number
   pendingCount: number
+  failedCount?: number
+  timedOutCount?: number
   fetchedAt: string
   cachedUntil: string | null
   credibility: DataCredibilityMetadata

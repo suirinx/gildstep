@@ -369,28 +369,37 @@ export function SymbolSearchCombobox({
                     color: 'var(--ink-primary)'
                   }}
                 >
-                  <div className="flex min-w-0 flex-col">
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-mono font-semibold">{item.symbol}</span>
-                      <span className="truncate font-medium">{item.name}</span>
-                      {item.isLocalHolding ? (
-                        <Badge tone="ok">{t('symbolSearch.heldBadge')}</Badge>
-                      ) : (
-                        <Badge tone="neutral">{t('symbolSearch.autoCreateBadge')}</Badge>
-                      )}
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <div
+                      className="flex min-w-0 items-center gap-1.5"
+                      title={`${item.symbol} · ${item.name}`}
+                      aria-label={`${item.symbol} ${item.name}`}
+                    >
+                      <span className="shrink-0 font-mono font-semibold">{item.symbol}</span>
+                      <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
                     </div>
-                    <div className="mt-0.5 flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                      <span>{item.exchange}</span>
-                      <span>·</span>
-                      <span>{item.currency}</span>
+                    <div
+                      className="flex flex-wrap items-center gap-1.5 text-[11px]"
+                      style={{ color: 'var(--ink-muted)' }}
+                    >
+                      <span className="shrink-0 whitespace-nowrap">
+                        {item.isLocalHolding ? (
+                          <Badge tone="ok">{t('symbolSearch.heldBadge')}</Badge>
+                        ) : (
+                          <Badge tone="neutral">{t('symbolSearch.autoCreateBadge')}</Badge>
+                        )}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap">{item.exchange}</span>
+                      <span aria-hidden="true">·</span>
+                      <span className="shrink-0 whitespace-nowrap">{item.currency}</span>
                       {item.categoryHint ? (
                         <>
-                          <span>·</span>
-                          <span>{item.categoryHint}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{item.categoryHint}</span>
                         </>
                       ) : null}
                       {item.isOnlineResult ? (
-                        <span className="inline-flex items-center gap-0.5" style={{ color: 'var(--accent)' }}>
+                        <span className="inline-flex shrink-0 items-center gap-0.5" style={{ color: 'var(--accent)' }}>
                           <Sparkles size={10} strokeWidth={1.9} />
                         </span>
                       ) : null}

@@ -63,6 +63,8 @@ data class BrokerOrderPreviewResult(
     val side: BrokerOrderSide,
     val orderType: BrokerOrderType,
     val quantityDecimal: String,
+    val orderAmountUsd: Double? = null,
+    val commissionUsd: Double? = null,
     val estimatedTotalUsd: Double? = null,
     val commissionEstimate: String? = null,
     val warnings: List<String> = emptyList(),
@@ -73,7 +75,23 @@ data class BrokerOrderPreviewResult(
     val resolvedCurrency: String? = null,
     val hasBlockingError: Boolean = false,
     val previewVersion: Long = 0L,
+    val sessionVersion: Long = 0L,
+    val endpointFingerprint: String = "",
     val expiresAtEpochMs: Long = 0L,
+)
+
+@Serializable
+data class PendingIbkrReply(
+    val replyId: String,
+    val replyMessages: List<String> = emptyList(),
+    val frozenDraft: BrokerOrderDraft,
+    val resolvedConid: Long? = null,
+    val resolvedExchange: String? = null,
+    val resolvedCurrency: String? = null,
+    val accountId: String,
+    val sessionVersion: Long,
+    val endpointFingerprint: String = "",
+    val expiresAtEpochMs: Long,
 )
 
 @Serializable
@@ -89,7 +107,27 @@ data class BrokerOrderReceipt(
     val submittedAtUtc: String,
     val replyId: String? = null,
     val replyMessage: String? = null,
-)
+    val filledQuantityDecimal: String? = null,
+    val avgFillPriceDecimal: String? = null,
+    val feeMinor: Long = 0L,
+    val fillDateIso: String? = null,
+    val executionId: String? = null,
+) {
+    /**
+     * Strictly true ONLY for broker-verified filled executions with non-blank ID,
+     * verified positive filled quantity, and verified positive average fill price (P1 #9).
+     */
+    val isVerifiedFilledExecution: Boolean
+        get() {
+            val st = status.trim().uppercase(Locale.US)
+            if (st !in setOf("FILLED", "EXECUTED")) return false
+            val id = executionId?.trim()?.takeIf { it.isNotEmpty() } ?: orderId.trim()
+            if (id.isEmpty()) return false
+            val fq = BrokerParsingUtils.parseStrictOrderDecimal(filledQuantityDecimal) ?: return false
+            val fp = BrokerParsingUtils.parseStrictOrderDecimal(avgFillPriceDecimal) ?: return false
+            return fq.signum() > 0 && fp.signum() > 0
+        }
+}
 
 @Serializable
 enum class IbkrLiveConnectionMode {
@@ -170,7 +208,15 @@ data class BrokerAccountSnapshot(
     val excessLiquidityMinor: Long = 0L,
     val positions: List<BrokerPositionItem> = emptyList(),
     val fetchedAtUtc: String,
-)
+    val hasNetLiquidation: Boolean = true,
+    val hasCashBalance: Boolean = true,
+    val hasBuyingPower: Boolean = true,
+    val positionsTruncated: Boolean = false,
+) {
+    val netLiquidationMinorOpt: Long? get() = if (hasNetLiquidation) netLiquidationMinor else null
+    val cashBalanceMinorOpt: Long? get() = if (hasCashBalance) cashBalanceMinor else null
+    val buyingPowerMinorOpt: Long? get() = if (hasBuyingPower) buyingPowerMinor else null
+}
 
 @Serializable
 data class BrokerTransactionItem(

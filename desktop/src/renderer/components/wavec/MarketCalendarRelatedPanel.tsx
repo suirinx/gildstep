@@ -288,7 +288,23 @@ export function filterTop50Next7Days(
   }
 }
 
-export type Top50WindowState = 'unavailable' | 'has_rows' | 'verified_empty_7d'
+export type Top50WindowState = 'unavailable' | 'partial_coverage' | 'has_rows' | 'verified_empty_7d'
+
+export function isTop50CoverageIncomplete(top50Data: UsTop50EarningsResponseDto | null): boolean {
+  if (!top50Data) return true
+  const failed = top50Data.failedCount ?? 0
+  const timedOut = top50Data.timedOutCount ?? 0
+  if (failed > 0 || timedOut > 0) return true
+  if (
+    typeof top50Data.totalCount === 'number' &&
+    top50Data.totalCount > 0 &&
+    typeof top50Data.coveredCount === 'number' &&
+    top50Data.coveredCount < top50Data.totalCount
+  ) {
+    return true
+  }
+  return false
+}
 
 export function classifyTop50WindowState(
   top50Data: UsTop50EarningsResponseDto | null,
@@ -297,8 +313,12 @@ export function classifyTop50WindowState(
 ): Top50WindowState {
   if (!top50Data || top50Error) return 'unavailable'
   if (top50Data.credibility?.dataQuality === 'UNAVAILABLE') return 'unavailable'
-  if (top50Data.rows.length === 0 || filtered.datedRowCount === 0) return 'unavailable'
-  return filtered.within7Days.length > 0 ? 'has_rows' : 'verified_empty_7d'
+  if (top50Data.rows.length === 0) return 'unavailable'
+  const incomplete = isTop50CoverageIncomplete(top50Data)
+  if (filtered.within7Days.length > 0) return 'has_rows'
+  if (incomplete) return 'partial_coverage'
+  if (filtered.datedRowCount === 0) return 'unavailable'
+  return 'verified_empty_7d'
 }
 
 export function MarketCalendarRelatedPanel({
@@ -327,12 +347,15 @@ export function MarketCalendarRelatedPanel({
   const top50AttemptedRef = useRef<boolean>(Boolean(initialTop50Earnings))
   const [agentBrief, setAgentBrief] = useState<AgentGenerateTop50EarningsBriefResult | null>(null)
   const [briefLoading, setBriefLoading] = useState(false)
-  const todayIso = getCurrentMarketDateIso()
+  const todayIso = top50Data?.marketDateNy && ISO_DATE_RE.test(top50Data.marketDateNy)
+    ? top50Data.marketDateNy
+    : getCurrentMarketDateIso()
   const top50Next7 = useMemo(
     () => filterTop50Next7Days(top50Data?.rows ?? [], todayIso),
     [top50Data, todayIso]
   )
   const top50WindowState = classifyTop50WindowState(top50Data, top50Next7, top50Error)
+  const top50HasPartialCoverage = isTop50CoverageIncomplete(top50Data)
 
   const canUseAgentBrief = Boolean(
     agentFeatureConfig.enhancementsEnabled && agentFeatureConfig.toggles.top50EarningsBrief
@@ -341,6 +364,7 @@ export function MarketCalendarRelatedPanel({
   const loadTop50 = useCallback(async (forceRefresh = false) => {
     top50AttemptedRef.current = true
     setTop50Error(null)
+    setAgentBrief(null)
     const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined
     if (!r5?.fetchUsTop50Earnings) {
       setTop50Error('BRIDGE_UNAVAILABLE')
@@ -379,13 +403,52 @@ export function MarketCalendarRelatedPanel({
     }
   }, [categoryFilter, loadTop50, top50Data, top50Loading])
 
+  const visibleTop50Rows = useMemo(() => {
+    const directSet = new Set(directSymbols.map(normalizeSymbol))
+    const disclosedSymbols = new Set<string>()
+    for (const fund of fundDisclosures) {
+      for (const h of fund.holdings) {
+        disclosedSymbols.add(normalizeSymbol(h.symbol))
+      }
+    }
+    return top50Next7.within7Days.filter((row) => {
+      if (todayOnly && row.nextEarningsDate !== todayIso) return false
+      if (relatedOnly) {
+        const key = normalizeSymbol(row.symbol)
+        if (!directSet.has(key) && !disclosedSymbols.has(key)) return false
+      }
+      return true
+    })
+  }, [directSymbols, fundDisclosures, relatedOnly, todayIso, todayOnly, top50Next7.within7Days])
+
+  const visibleTop50CalendarEvents = useMemo<MarketCalendarEventItem[]>(
+    () =>
+      visibleTop50Rows
+        .filter((row): row is UsTop50EarningsRowDto & { nextEarningsDate: string } =>
+          typeof row.nextEarningsDate === 'string' && ISO_DATE_RE.test(row.nextEarningsDate)
+        )
+        .map((row) => ({
+          id: `top50:${row.symbol}:${row.nextEarningsDate}`,
+          title: `${row.name} (${row.symbol}) Earnings`,
+          date: row.nextEarningsDate,
+          kind: 'earnings' as const,
+          market: 'US',
+          symbol: row.symbol,
+          source: top50Data?.credibility?.source ?? 'yahoo',
+          verified: row.dateStatus === 'confirmed',
+          isIcsEligible: row.dateStatus === 'confirmed',
+          dataQuality: row.dateStatus === 'confirmed' ? 'CONFIRMED' : 'REALTIME_ESTIMATE'
+        })),
+    [top50Data?.credibility?.source, visibleTop50Rows]
+  )
+
   const handleGenerateAgentBrief = async () => {
     const api = typeof window !== 'undefined' ? window.folioApi : undefined
-    if (!api?.generateTop50EarningsBrief || !top50Next7.within7Days.length) return
+    if (!api?.generateTop50EarningsBrief || !visibleTop50Rows.length) return
     setBriefLoading(true)
     try {
       const res = await api.generateTop50EarningsBrief({
-        entries: top50Next7.within7Days.map((r) => ({
+        entries: visibleTop50Rows.map((r) => ({
           symbol: r.symbol,
           name: r.name,
           marketCapRank: r.marketCapRank,
@@ -508,10 +571,13 @@ export function MarketCalendarRelatedPanel({
     }
   }
 
-  const exportableVerifiedEvents = useMemo(
-    () => visibleEntries.map((item) => item.event).filter(isCalendarEventVerifiedForExport),
-    [visibleEntries]
-  )
+  const exportableVerifiedEvents = useMemo(() => {
+    const sourceEvents =
+      categoryFilter === 'top50'
+        ? visibleTop50CalendarEvents
+        : visibleEntries.map((item) => item.event)
+    return sourceEvents.filter(isCalendarEventVerifiedForExport)
+  }, [categoryFilter, visibleEntries, visibleTop50CalendarEvents])
 
   const handleExportIcs = () => {
     if (exportableVerifiedEvents.length === 0) return
@@ -677,7 +743,7 @@ export function MarketCalendarRelatedPanel({
           <Badge tone="neutral">
             {t('v1:wavec.calendar.eventCount', {
               defaultValue: '{{count}} events',
-              count: String(visibleEntries.length)
+              count: String(categoryFilter === 'top50' ? visibleTop50Rows.length : visibleEntries.length)
             })}
           </Badge>
         </div>
@@ -766,7 +832,7 @@ export function MarketCalendarRelatedPanel({
                 <button
                   type="button"
                   data-testid="calendar-top50-agent-brief-btn"
-                  disabled={briefLoading || top50Next7.within7Days.length === 0}
+                  disabled={briefLoading || visibleTop50Rows.length === 0}
                   onClick={() => void handleGenerateAgentBrief()}
                   className="fv-btn !h-7 !px-2.5 !text-[11px]"
                   style={{
@@ -826,11 +892,43 @@ export function MarketCalendarRelatedPanel({
             </div>
           ) : null}
 
+          {top50WindowState === 'has_rows' && top50HasPartialCoverage && top50Data ? (
+            <div
+              data-testid="calendar-top50-partial-coverage-banner"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[11.5px]"
+              style={{
+                backgroundColor: 'var(--status-warn-soft)',
+                borderColor: 'var(--status-warn-border)',
+                color: 'var(--ink-primary)'
+              }}
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                <AlertTriangle size={13} strokeWidth={1.9} style={{ color: 'var(--status-warn)' }} />
+                <span>
+                  {t('v1:r73.calendar.partialCoverageTitle', {
+                    covered: top50Data.coveredCount ?? top50Data.rows.length,
+                    total: top50Data.totalCount ?? 50
+                  })}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="calendar-top50-partial-retry-btn"
+                disabled={top50Loading}
+                onClick={handleRetryTop50}
+                className="fv-btn !h-6 !px-2 !text-[11px]"
+              >
+                <RefreshCw size={11.5} strokeWidth={1.85} />
+                <span>{t('v1:truthP0.calendarRetryBtn')}</span>
+              </button>
+            </div>
+          ) : null}
+
           {top50Loading && !top50Data ? (
             <div className="py-6 text-center text-[12px]" style={{ color: 'var(--ink-muted)' }}>
               {t('v1:truthP0.calendarLoading')}
             </div>
-          ) : top50WindowState === 'has_rows' ? (
+          ) : top50WindowState === 'has_rows' && visibleTop50Rows.length > 0 ? (
             <div className="max-h-[420px] overflow-auto rounded-[8px] border" style={{ borderColor: 'var(--border-hairline)' }}>
               <table className="w-full border-collapse text-[11.5px]">
                 <thead>
@@ -845,7 +943,7 @@ export function MarketCalendarRelatedPanel({
                   </tr>
                 </thead>
                 <tbody className="divide-y font-mono tabular-nums" style={{ borderColor: 'var(--border-hairline)' }}>
-                  {top50Next7.within7Days.map((row: UsTop50EarningsRowDto) => (
+                  {visibleTop50Rows.map((row: UsTop50EarningsRowDto) => (
                     <tr key={row.symbol} data-testid={`top50-earnings-row-${row.symbol}`} className="fv-table-row">
                       <td className="px-2.5 py-1.5" style={{ color: 'var(--ink-muted)' }}>{row.marketCapRank}</td>
                       <td className="px-2.5 py-1.5 font-sans">
@@ -898,7 +996,40 @@ export function MarketCalendarRelatedPanel({
                 </tbody>
               </table>
             </div>
-          ) : top50WindowState === 'verified_empty_7d' ? (
+          ) : top50WindowState === 'partial_coverage' && top50Data ? (
+            <div
+              data-testid="calendar-top50-partial-coverage-state"
+              className="flex flex-col items-center gap-2 rounded-[8px] border px-4 py-6 text-center"
+              style={{
+                backgroundColor: 'var(--status-warn-soft)',
+                borderColor: 'var(--status-warn-border)'
+              }}
+            >
+              <AlertTriangle size={18} strokeWidth={1.85} style={{ color: 'var(--status-warn)' }} />
+              <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:r73.calendar.partialCoverageTitle', {
+                  covered: top50Data.coveredCount ?? top50Data.rows.length,
+                  total: top50Data.totalCount ?? 50
+                })}
+              </div>
+              <p className="m-0 max-w-[520px] text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                {t('v1:r73.calendar.partialCoverageDesc', {
+                  failed: top50Data.failedCount ?? 0,
+                  timedOut: top50Data.timedOutCount ?? 0
+                })}
+              </p>
+              <button
+                type="button"
+                data-testid="calendar-top50-partial-retry-btn"
+                disabled={top50Loading}
+                onClick={handleRetryTop50}
+                className="fv-btn !h-7 px-3 text-[12px]"
+              >
+                <RefreshCw size={12.5} strokeWidth={1.85} />
+                <span>{t('v1:truthP0.calendarRetryBtn')}</span>
+              </button>
+            </div>
+          ) : top50WindowState === 'verified_empty_7d' || top50WindowState === 'has_rows' ? (
             <div
               data-testid="calendar-top50-empty-7d"
               className="flex flex-col items-center gap-2 rounded-[8px] border px-4 py-6 text-center"

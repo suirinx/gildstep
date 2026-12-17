@@ -2106,6 +2106,9 @@ export class QuoteService {
     symbol: string
     market: Market
     currency?: CurrencyCode
+    instrumentType?: string
+    exchange?: string
+    instrumentIdentityKey?: string
     baseCurrency?: CurrencyCode
     existingFxRates?: readonly FxRateRecord[]
     usMarketDataSource?: UsMarketDataSource
@@ -2115,6 +2118,12 @@ export class QuoteService {
     const currency: CurrencyCode = input.currency ?? resolveDefaultMarketCurrency(market)
     const baseCurrency: CurrencyCode = input.baseCurrency ?? 'CNY'
     const symbolTrimmed = input.symbol.trim()
+    const identityHints = {
+      instrumentType: input.instrumentType,
+      exchange: input.exchange,
+      instrumentIdentityKey: input.instrumentIdentityKey
+    }
+    const resolvedIsIndex = isKnownIndexSymbol(symbolTrimmed, market, identityHints)
     const activeUsSource: UsMarketDataSource =
       input.usMarketDataSource ?? this.getUsMarketDataSource?.() ?? 'public'
     const priceUnit: PriceUnit =
@@ -2137,6 +2146,8 @@ export class QuoteService {
     const quotePromise = (async (): Promise<Omit<PublicSingleQuoteResult, 'fxToBaseMicros'>> => {
       const empty: Omit<PublicSingleQuoteResult, 'fxToBaseMicros'> = {
         symbol: symbolTrimmed.toUpperCase(),
+        canonicalSymbol: symbolTrimmed.toUpperCase(),
+        isIndex: resolvedIsIndex,
         market,
         currency,
         priceScaled: null,
@@ -2157,7 +2168,7 @@ export class QuoteService {
       // 1. Opt-in official broker quote for US equities/ETFs ONLY (graceful fallback to public)
       if (
         market === 'US' &&
-        !isKnownIndexSymbol(symbolTrimmed, market) &&
+        !resolvedIsIndex &&
         (activeUsSource === 'schwab' || activeUsSource === 'ibkr') &&
         this.usBrokerQuoteFetcher
       ) {
@@ -2184,6 +2195,8 @@ export class QuoteService {
                   : null
             return {
               symbol: symbolTrimmed.toUpperCase(),
+              canonicalSymbol: symbolTrimmed.toUpperCase(),
+              isIndex: false,
               market,
               currency,
               priceScaled,
@@ -2206,9 +2219,18 @@ export class QuoteService {
       }
 
       // 2. Index symbols -> resolve directly via public chart/K-line metadata
-      if (isKnownIndexSymbol(symbolTrimmed, market)) {
+      if (resolvedIsIndex) {
         const kline = await fetchPublicKline(
-          { symbol: symbolTrimmed, market, interval: '1d', limit: 30, currency },
+          {
+            symbol: symbolTrimmed,
+            market,
+            interval: '1d',
+            limit: 30,
+            currency,
+            instrumentType: input.instrumentType,
+            exchange: input.exchange,
+            instrumentIdentityKey: input.instrumentIdentityKey
+          },
           {
             sessionClient: this.sessionClient,
             usMarketDataSource: 'public',
@@ -2217,6 +2239,8 @@ export class QuoteService {
         )
         return {
           symbol: kline.symbol,
+          canonicalSymbol: kline.canonicalSymbol ?? kline.symbol,
+          isIndex: kline.isIndex ?? true,
           market: kline.market,
           currency: kline.currency,
           priceScaled: kline.quoteSummary.lastPriceScaled,
@@ -2308,6 +2332,8 @@ export class QuoteService {
                 : null
           return {
             symbol: candidate.canonicalSymbol || symbolTrimmed.toUpperCase(),
+            canonicalSymbol: candidate.canonicalSymbol || symbolTrimmed.toUpperCase(),
+            isIndex: false,
             market,
             currency: candidate.currency,
             priceScaled: candidate.officialPriceScaled,
@@ -2332,7 +2358,16 @@ export class QuoteService {
 
       // 4. Final fallback to public daily chart summary when adapters miss
       const klineFallback = await fetchPublicKline(
-        { symbol: symbolTrimmed, market, interval: '1d', limit: 30, currency },
+        {
+          symbol: symbolTrimmed,
+          market,
+          interval: '1d',
+          limit: 30,
+          currency,
+          instrumentType: input.instrumentType,
+          exchange: input.exchange,
+          instrumentIdentityKey: input.instrumentIdentityKey
+        },
         {
           sessionClient: this.sessionClient,
           usMarketDataSource: 'public',
@@ -2343,6 +2378,8 @@ export class QuoteService {
       if (klineFallback.quoteSummary.lastPriceScaled !== null) {
         return {
           symbol: klineFallback.symbol,
+          canonicalSymbol: klineFallback.canonicalSymbol ?? klineFallback.symbol,
+          isIndex: klineFallback.isIndex ?? false,
           market: klineFallback.market,
           currency: klineFallback.currency,
           priceScaled: klineFallback.quoteSummary.lastPriceScaled,

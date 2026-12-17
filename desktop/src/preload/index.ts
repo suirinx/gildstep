@@ -447,6 +447,8 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     resolveLiveTradeApproval: (input) =>
       invoke(IPC_CHANNELS.BROKER_LIVE_RESOLVE_TRADE_APPROVAL, input),
     listPendingTradeApprovals: () => invoke(IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_APPROVALS),
+    listPendingIbkrReplies: () => invoke(IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_REPLIES),
+    resolveIbkrOrderReply: (input) => invoke(IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY, input),
     listBrokerLiveAudit: (input) => invoke(IPC_CHANNELS.BROKER_LIVE_LIST_AUDIT, input),
 
     // v1.9.2 Mobile Companion Sync (.gsproj / .gsdraft / Zero-Secret QR) & SQLite Maintenance
@@ -531,6 +533,8 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     onTrayAction: (cb) => subscribeEvent(ipc, IPC_EVENTS.TRAY_ACTION, cb),
     onBrokerTradeApprovalRequested: (cb) =>
       subscribeEvent(ipc, IPC_EVENTS.BROKER_TRADE_APPROVAL_REQUESTED, cb),
+    onBrokerIbkrRepliesUpdated: (cb) =>
+      subscribeEvent(ipc, IPC_EVENTS.BROKER_IBKR_REPLIES_UPDATED, cb),
     onLanDraftReceived: (cb) => subscribeEvent(ipc, IPC_EVENTS.SYNC_LAN_DRAFT_RECEIVED, cb)
   }
 }
@@ -612,6 +616,9 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
       symbol: string
       market: string
       currency?: string
+      instrumentType?: string
+      exchange?: string
+      instrumentIdentityKey?: string
     }) => invoke<unknown>('gildstepMarket:fetchSingleQuote', input),
     fetchPublicKline: (input: {
       symbol: string
@@ -619,6 +626,9 @@ export function createGildstepMarketApi(ipc: IpcRendererLike) {
       interval: '5m' | '15m' | '30m' | '1d' | '1w' | '1mo'
       limit?: number
       currency?: string
+      instrumentType?: string
+      exchange?: string
+      instrumentIdentityKey?: string
     }) => invoke<unknown>('gildstepMarket:fetchPublicKline', input),
     getMarketRadarSnapshot: (input?: {
       sessionMode?: 'current' | 'last_close'

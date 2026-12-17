@@ -48,6 +48,7 @@ import io.github.suirinx.gildstep.notifications.LiveValuationNotificationManager
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
@@ -130,6 +131,8 @@ data class Round5ProUiState(
     val watchlistSearchQuery: String = "",
     val watchlistSearchResults: List<SymbolSearchResult> = emptyList(),
     val isSearchingWatchlist: Boolean = false,
+    val watchlistSearchQueryVersion: Long = 0L,
+    val watchlistSearchResultsVersion: Long = 0L,
     // Batch 6: On-Demand Single-Fund Detail Multi-Quarter Evolution + Single-Fund Quota
     val fundEvolutionByCode: Map<String, FundMultiQuarterEvolution> = emptyMap(),
     val singleFundQuotaByCode: Map<String, QdiiQuotaItem> = emptyMap(),
@@ -161,6 +164,8 @@ class Round5ProViewModel(
 
     private var watchlistSearchJob: Job? = null
     private val watchlistSearchVersion = AtomicLong(0L)
+    private val manualOcrDocVersions = ConcurrentHashMap<String, Long>()
+    private val ptrOcrTaskSeq = AtomicLong(0L)
 
     init {
         loadPersistedLocalState()
@@ -563,9 +568,11 @@ class Round5ProViewModel(
             }
             if (parsedMap.isNotEmpty()) {
                 _uiState.update { cur ->
-                    // Never overwrite a completed manual offline OCR result (`ocrEngineUsed == true`)
+                    // P1 #24: Never overwrite ANY manual offline OCR attempt (including download/render error or partial result)
                     val filteredMap = parsedMap.filterKeys { docId ->
-                        cur.parsedPtrByDocId[docId]?.ocrEngineUsed != true
+                        docId !in cur.ocrBusyDocIds &&
+                            !manualOcrDocVersions.containsKey(docId) &&
+                            cur.parsedPtrByDocId[docId]?.ocrAttempted != true
                     }
                     val extractedTrades = filteredMap.values.flatMap { it.trades }
                     val mergedPtr = (extractedTrades + cur.ptrTrades)
@@ -591,6 +598,8 @@ class Round5ProViewModel(
     fun runOfflineOcrOnScannedPtrPdf(filing: HouseClerkFilingRef) {
         if (filing.docId in _uiState.value.ocrBusyDocIds) return
         if (container.lockManager.isLocked) return
+        val taskVersion = ptrOcrTaskSeq.incrementAndGet()
+        manualOcrDocVersions[filing.docId] = taskVersion
         val job = viewModelScope.launch {
             _uiState.update { it.copy(ocrBusyDocIds = it.ocrBusyDocIds + filing.docId) }
             try {
@@ -615,6 +624,11 @@ class Round5ProViewModel(
                             ocrEngineUsed = false,
                             ocrErrorDetail = "DOWNLOAD_FAILED",
                             pagesScanned = 0,
+                            totalPages = 0,
+                            succeededPages = 0,
+                            failedPages = 0,
+                            truncated = false,
+                            ocrStatus = "FAILED",
                         )
                     }
 
@@ -625,6 +639,10 @@ class Round5ProViewModel(
                     val tmpFile = File(container.appContext.cacheDir, "ptr_${filing.docId}.pdf")
                     val ocrCombined = StringBuilder()
                     var pagesScanned = 0
+                    var totalPages = 0
+                    var succeededPages = 0
+                    var failedPages = 0
+                    var truncated = false
                     var ocrEngineUsed = false
                     var errorDetail: String? = null
 
@@ -632,7 +650,9 @@ class Round5ProViewModel(
                         tmpFile.writeBytes(pdfBytes)
                         ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                             PdfRenderer(pfd).use { renderer ->
-                                val maxPages = minOf(renderer.pageCount, 5)
+                                totalPages = renderer.pageCount
+                                val maxPages = minOf(totalPages, 5)
+                                truncated = totalPages > maxPages
                                 for (pageIdx in 0 until maxPages) {
                                     currentCoroutineContext().ensureActive()
                                     renderer.openPage(pageIdx).use { page ->
@@ -651,12 +671,14 @@ class Round5ProViewModel(
                                                 handedToOcr = true
                                                 // Bitmap recycled strictly AFTER ML Kit task settles (even on cancellation!)
                                                 val rec = container.ocrEngine.recognizeRawTextAndRecycle(bmp)
+                                                succeededPages += 1
                                                 if (rec.fullText.isNotBlank()) {
                                                     ocrCombined.append(rec.fullText).append('\n')
                                                 }
                                             } catch (ce: CancellationException) {
                                                 throw ce
                                             } catch (ocrErr: Throwable) {
+                                                failedPages += 1
                                                 if (errorDetail == null) {
                                                     errorDetail = "OCR_ENGINE_ERROR: ${ocrErr.message ?: ocrErr.javaClass.simpleName}"
                                                 }
@@ -696,7 +718,20 @@ class Round5ProViewModel(
                         stateDst = filing.stateDst,
                         fallbackDateIso = filing.filingDateIso,
                     )
-                    val finalError = if (combinedText.isNotBlank()) null else errorDetail
+                    // P1 #24: Report PARTIAL_SUCCESS honestly when some pages failed or PDF was truncated!
+                    val computedStatus = when {
+                        succeededPages > 0 && (failedPages > 0 || truncated) -> "PARTIAL_SUCCESS"
+                        succeededPages > 0 -> "SUCCESS"
+                        errorDetail != null -> "FAILED"
+                        combinedText.isNotBlank() -> "SUCCESS"
+                        else -> "EMPTY"
+                    }
+                    val finalError = when {
+                        failedPages > 0 -> errorDetail ?: "PARTIAL_PAGE_OCR_ERROR:$failedPages/$totalPages"
+                        truncated -> "PDF_TRUNCATED:$pagesScanned/$totalPages"
+                        combinedText.isBlank() -> errorDetail
+                        else -> null
+                    }
                     parsed.copy(
                         isScannedPdf = parsed.trades.isEmpty() && combinedText.isBlank(),
                         rawExtractedPreview = combinedText.take(1200),
@@ -704,8 +739,15 @@ class Round5ProViewModel(
                         ocrEngineUsed = ocrEngineUsed,
                         ocrErrorDetail = finalError,
                         pagesScanned = pagesScanned,
+                        totalPages = totalPages,
+                        succeededPages = succeededPages,
+                        failedPages = failedPages,
+                        truncated = truncated,
+                        ocrStatus = computedStatus,
                     )
                 }
+
+                if (manualOcrDocVersions[filing.docId] != taskVersion) return@launch
 
                 var mergedForPersist: List<PtrPoliticianTrade>? = null
                 _uiState.update { cur ->
@@ -715,6 +757,7 @@ class Round5ProViewModel(
                         mergedForPersist = mergedPtr
                     }
                     val statusTag = when {
+                        result.isPartialOcr -> "PTR_OCR_PARTIAL:${result.succeededPages}/${result.totalPages}"
                         result.trades.isNotEmpty() -> "PTR_OCR_OK:${result.trades.size}"
                         result.ocrErrorDetail != null -> "PTR_OCR_FAILED:${result.ocrErrorDetail}"
                         result.rawExtractedPreview.isNotBlank() -> "PTR_OCR_TEXT_ONLY"
@@ -727,7 +770,13 @@ class Round5ProViewModel(
                     )
                 }
                 mergedForPersist?.let { toSave ->
-                    runCatching { container.preferencesRepo.saveImportedPtrTrades(toSave) }
+                    try {
+                        container.preferencesRepo.saveImportedPtrTrades(toSave)
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (_: Throwable) {
+                        _uiState.update { it.copy(statusMessage = "PTR_PERSIST_FAILED") }
+                    }
                 }
             } finally {
                 // Outermost finally guarantees ocrBusyDocIds is ALWAYS cleared even on CancellationException!
@@ -773,9 +822,15 @@ class Round5ProViewModel(
         if (res.imported.isNotEmpty()) {
             viewModelScope.launch {
                 val merged = (res.imported + _uiState.value.ptrTrades)
-                    .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}" }
-                runCatching { container.preferencesRepo.saveImportedPtrTrades(merged) }
-                _uiState.update { it.copy(ptrTrades = merged, statusMessage = "PTR_IMPORTED:${res.imported.size}") }
+                    .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
+                try {
+                    container.preferencesRepo.saveImportedPtrTrades(merged)
+                    _uiState.update { it.copy(ptrTrades = merged, statusMessage = "PTR_IMPORTED:${res.imported.size}") }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Throwable) {
+                    _uiState.update { it.copy(statusMessage = "PTR_PERSIST_FAILED") }
+                }
             }
         }
         return res
@@ -832,16 +887,19 @@ class Round5ProViewModel(
         }
     }
 
-    // ---- Batch 6 & Addendum A1: Empty-Default Watchlist + Type-to-Match Live Stock & Fund Search ----
+    // ---- Batch 6 & Addendum A1: Empty-Default Watchlist + Type-to-Match Live Stock & Fund Search (P2 #6) ----
     fun onWatchlistSearchQueryChanged(query: String) {
         watchlistSearchJob?.cancel()
         val trimmed = query.trim()
         val reqVersion = watchlistSearchVersion.incrementAndGet()
+        // P2 #6: Always immediately clear stale candidates on new query start and stamp query version!
         _uiState.update {
             it.copy(
                 watchlistSearchQuery = query,
-                watchlistSearchResults = if (trimmed.isEmpty()) emptyList() else it.watchlistSearchResults,
+                watchlistSearchResults = emptyList(),
                 isSearchingWatchlist = trimmed.isNotEmpty(),
+                watchlistSearchQueryVersion = reqVersion,
+                watchlistSearchResultsVersion = if (trimmed.isEmpty()) reqVersion else 0L,
             )
         }
         if (trimmed.isEmpty()) return
@@ -859,7 +917,10 @@ class Round5ProViewModel(
             if (watchlistSearchVersion.get() != reqVersion) return@launch
             _uiState.update { cur ->
                 if (watchlistSearchVersion.get() == reqVersion && cur.watchlistSearchQuery.trim() == trimmed) {
-                    cur.copy(watchlistSearchResults = local)
+                    cur.copy(
+                        watchlistSearchResults = local,
+                        watchlistSearchResultsVersion = reqVersion,
+                    )
                 } else {
                     cur
                 }
@@ -878,14 +939,18 @@ class Round5ProViewModel(
                 val merged = container.symbolSearchService.mergeLocalAndOnlineResults(local, online, limit = 20)
                 _uiState.update { cur ->
                     if (watchlistSearchVersion.get() == reqVersion && cur.watchlistSearchQuery.trim() == trimmed) {
-                        cur.copy(watchlistSearchResults = merged, isSearchingWatchlist = false)
+                        cur.copy(
+                            watchlistSearchResults = merged,
+                            isSearchingWatchlist = false,
+                            watchlistSearchResultsVersion = reqVersion,
+                        )
                     } else {
                         cur
                     }
                 }
             } else {
                 if (watchlistSearchVersion.get() == reqVersion) {
-                    _uiState.update { it.copy(isSearchingWatchlist = false) }
+                    _uiState.update { it.copy(isSearchingWatchlist = false, watchlistSearchResultsVersion = reqVersion) }
                 }
             }
         }

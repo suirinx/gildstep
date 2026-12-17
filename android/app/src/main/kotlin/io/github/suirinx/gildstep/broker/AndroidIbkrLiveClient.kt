@@ -6,9 +6,13 @@ import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URI
+import java.net.UnknownHostException
 import java.security.KeyFactory
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -43,11 +47,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
+import okhttp3.Dns
 import okhttp3.FormBody
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.internal.tls.OkHostnameVerifier
 
 data class IbkrAuthStatus(
     val authenticated: Boolean,
@@ -69,20 +75,15 @@ data class ResolvedIbkrContract(
  * - **Mode A (`CLIENT_PORTAL_GATEWAY`)** *(Recommended for Retail Accounts)*:
  *   Connects strictly over HTTPS to a user-hosted local/LAN/Tailscale Client Portal Gateway
  *   (`localhost`, `127.0.0.1`, RFC1918 `10.x`/`172.16-31.x`/`192.168.x`, Tailscale
- *   `100.64-127.x`/`.ts.net`, `.local`). Public hosts, embedded creds, query/fragment, and bare
- *   `.local`/`.ts.net` are strictly rejected (`SSRF_BLOCKED`).
- *   Optional self-signed LAN TLS NEVER trusts arbitrary certs (P0-11): it REQUIRES an explicit
- *   64-hex SHA-256 leaf fingerprint (`pinnedCertSha256`) verified in constant time + hostname match.
+ *   `100.64-127.x`/`.ts.net`, `.local`). Enforces BOTH URL validation AND private-IP DNS resolution
+ *   verification (`PrivateGatewayDns`) before every socket connect (both live requests & cert probe).
+ *   Optional self-signed LAN TLS requires an explicit 64-hex SHA-256 leaf cert fingerprint verified
+ *   in constant time (`MessageDigest.isEqual`) PLUS real TLS SAN/hostname verification via
+ *   `OkHostnameVerifier.INSTANCE`.
  * - **Mode B (`OAUTH2_DIRECT`)** *(Institutional OAuth 2.0 SSO accounts)*:
- *   Connects strictly via HTTPS to `https://api.ibkr.com/v1/api`, encrypts `oauthClientId`,
- *   `oauthKeyId`, and RSA PKCS#8 private key PEM inside Android Keystore (`gildstep_ibkr_live_secrets`),
- *   and signs RS256 `private_key_jwt` assertions (`aud = "/token"`, `scope = "live"`).
- *   Live order mutations under `OAUTH2_DIRECT` fail closed (`OAUTH2_DIRECT_UNVERIFIED`) in production
- *   until institutional SSO session verification is enabled, guiding retail users to Client Portal
- *   Gateway (pinned cert), Schwab 100% Standalone, Flex, or IBKR Mobile (P1-1).
- *
- * All order mutations (`placeOrder`, `confirmOrderReply`, `cancelOrder`) are hard-gated by
- * [isReadOnlyLocked] at entry AND immediately before HTTP dispatch (P0-10).
+ *   Connects strictly via HTTPS to `https://api.ibkr.com/v1/api`, encrypts credentials in Android
+ *   Keystore (`gildstep_ibkr_live_secrets`), and signs RS256 `private_key_jwt` assertions
+ *   (`aud = "/token"`, `scope = "live"`). Production mutations fail closed (`OAUTH2_DIRECT_UNVERIFIED`).
  */
 class AndroidIbkrLiveClient(
     context: Context,
@@ -94,6 +95,7 @@ class AndroidIbkrLiveClient(
     private val policyOptions: PolicyValidationOptions = PolicyValidationOptions(),
     private val baseOkHttpClient: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.BROKER_API_POLICY),
     private val allowUnverifiedOAuth2ForTest: Boolean = false,
+    private val gatewayDns: Dns = PrivateGatewayDns,
 ) {
     private val prefs: SharedPreferences =
         (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -130,6 +132,23 @@ class AndroidIbkrLiveClient(
         )
     }
 
+    /**
+     * Normalized endpoint fingerprint bound into every frozen preview & pending reply
+     * so switching gateway URL, TLS pin, or mode immediately invalidates old approvals (P0 #5).
+     */
+    fun currentEndpointFingerprint(): String {
+        val cfg = loadConfig()
+        return when (cfg.mode) {
+            IbkrLiveConnectionMode.OAUTH2_DIRECT -> "OAUTH2|${oauthBaseUrl.trim().trimEnd('/')}|${cfg.oauthClientId}"
+            IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY -> {
+                val gw = runCatching {
+                    validateGatewayBaseUrl(cfg.gatewayBaseUrl, policyOptions.allowLoopbackForTest)
+                }.getOrDefault(cfg.gatewayBaseUrl.trim().trimEnd('/'))
+                "GW|$gw|${cfg.allowSelfSignedLanCert}|${normalizeSha256Hex(cfg.pinnedCertSha256).orEmpty()}"
+            }
+        }
+    }
+
     fun hasPrivateKeyConfigured(): Boolean {
         if (isKeystoreLocked()) return false
         return runCatching { !loadDecrypted(KEY_OAUTH_PRIVATE_KEY_PEM).isNullOrBlank() }.getOrDefault(false)
@@ -141,7 +160,7 @@ class AndroidIbkrLiveClient(
     ) {
         assertKeystoreUnlocked()
         var normalizedGateway = DEFAULT_GATEWAY_BASE_URL
-        var normalizedPin = normalizeSha256Hex(config.pinnedCertSha256).orEmpty()
+        val normalizedPin = normalizeSha256Hex(config.pinnedCertSha256).orEmpty()
 
         if (config.mode == IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY) {
             normalizedGateway = validateGatewayBaseUrl(config.gatewayBaseUrl, policyOptions.allowLoopbackForTest)
@@ -223,15 +242,27 @@ class AndroidIbkrLiveClient(
     }
 
     /**
-     * Connects to a strictly validated local/LAN/Tailscale HTTPS gateway solely to inspect its
-     * peer leaf X.509 certificate SHA-256 fingerprint so the user can review and explicitly pin it.
-     * Sends zero HTTP data and closes the socket immediately.
+     * Connects strictly via [gatewayDns] (validating every resolved IP is private/loopback/Tailscale)
+     * to inspect the peer leaf X.509 certificate SHA-256 fingerprint.
+     * Returned fingerprint is UNVERIFIED until the user compares it against their gateway console (P1 #13/#14).
      */
     suspend fun probeGatewayCertificateSha256(gatewayUrl: String): String = withContext(Dispatchers.IO) {
         val normalized = validateGatewayBaseUrl(gatewayUrl, allowLoopbackForTest = false)
         val uri = URI(normalized)
         val host = uri.host?.trim('[', ']').orEmpty()
         val port = if (uri.port > 0) uri.port else 443
+        val resolvedAddresses = try {
+            gatewayDns.lookup(host)
+        } catch (e: Exception) {
+            throw BrokerApiException(
+                errorCode = "SSRF_BLOCKED",
+                message = "Gateway host resolved to a disallowed public IP or failed DNS validation",
+                cause = e,
+            )
+        }
+        val targetAddr = resolvedAddresses.firstOrNull()
+            ?: throw BrokerApiException("SSRF_BLOCKED", "No private IP resolved for gateway host")
+
         var capturedSha256: String? = null
         val inspectorTm = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {
@@ -250,7 +281,7 @@ class AndroidIbkrLiveClient(
         sslCtx.init(null, arrayOf<TrustManager>(inspectorTm), SecureRandom())
         val socket = sslCtx.socketFactory.createSocket() as SSLSocket
         try {
-            socket.connect(InetSocketAddress(host, port), 8_000)
+            socket.connect(InetSocketAddress(targetAddr, port), 8_000)
             socket.soTimeout = 8_000
             socket.startHandshake()
         } finally {
@@ -283,6 +314,11 @@ class AndroidIbkrLiveClient(
         }.getOrDefault(false)
     }
 
+    /**
+     * Fetches IBKR accounts, honest nullable balance fields (no fake 0 / no cash->buyingPower overwrite),
+     * and paginated positions (`/portfolio/{acctId}/positions/{page}` from 0 until empty, cap 20 pages
+     * with duplicate-page guard) (P1 #26-Android).
+     */
     suspend fun fetchAccountsAndPositions(): List<BrokerAccountSnapshot> = withContext(Dispatchers.IO) {
         val rawAccounts = executeIbkrRequest("/portfolio/accounts", method = "GET", isMutation = false)
         val arr = parseJsonElement(rawAccounts, "portfolio_accounts") as? JsonArray ?: return@withContext emptyList()
@@ -300,7 +336,6 @@ class AndroidIbkrLiveClient(
                 ?: "IBKR $safeAcct"
             val currency = BrokerParsingUtils.normalizeCurrency(obj["currency"]?.jsonPrimitive?.contentOrNull, "USD")
 
-            // Surface summary & positions errors honestly (no silent empty fallback on auth/network failure)
             val summaryRaw = executeIbkrRequest(
                 "/portfolio/${BrokerParsingUtils.urlEncode(safeAcct)}/summary",
                 method = "GET",
@@ -310,26 +345,42 @@ class AndroidIbkrLiveClient(
 
             fun summaryMinorOrNull(vararg keys: String): Long? {
                 for (k in keys) {
-                    val amt = summaryObj?.get(k)?.jsonObject?.get("amount")?.jsonPrimitive?.contentOrNull
+                    val fieldObj = summaryObj?.get(k) as? JsonObject ?: continue
+                    val amt = fieldObj["amount"]?.jsonPrimitive?.contentOrNull
                     val parsed = BrokerParsingUtils.parseMinorUnits(amt, currency)
                     if (parsed != null) return parsed
                 }
                 return null
             }
 
-            val netLiq = summaryMinorOrNull("netliquidation", "netliquidationvalue") ?: 0L
-            val cashBal = summaryMinorOrNull("totalcashvalue", "settledcash") ?: 0L
-            // Preserve valid 0 or negative buyingPower instead of overwriting with cashBal
-            val buyingPower = summaryMinorOrNull("buyingpower", "availablefunds") ?: cashBal
+            val netLiqOpt = summaryMinorOrNull("netliquidation", "netliquidationvalue")
+            val cashBalOpt = summaryMinorOrNull("totalcashvalue", "settledcash")
+            // Do NOT overwrite missing buyingPower with cashBal!
+            val buyingPowerOpt = summaryMinorOrNull("buyingpower", "availablefunds")
             val maintReq = summaryMinorOrNull("maintmarginreq", "fullmaintmarginreq") ?: 0L
             val excessLiq = summaryMinorOrNull("excessliquidity", "availablefunds") ?: 0L
 
-            val posRaw = executeIbkrRequest(
-                "/portfolio/${BrokerParsingUtils.urlEncode(safeAcct)}/positions/0",
-                method = "GET",
-                isMutation = false,
-            )
-            val positions = parseIbkrPositions(posRaw, currency)
+            // Paginate `/portfolio/{acct}/positions/{page}` from 0 until empty array (cap 20 + duplicate-page guard)
+            val allPositions = mutableListOf<BrokerPositionItem>()
+            val seenPageSignatures = hashSetOf<String>()
+            var truncated = false
+            for (pageIdx in 0 until MAX_POSITION_PAGES) {
+                val posRaw = executeIbkrRequest(
+                    "/portfolio/${BrokerParsingUtils.urlEncode(safeAcct)}/positions/$pageIdx",
+                    method = "GET",
+                    isMutation = false,
+                )
+                val pageItems = parseIbkrPositions(posRaw, currency)
+                if (pageItems.isEmpty()) break
+                val pageSig = pageItems.joinToString("|") { "${it.symbol}:${it.quantityScaled}:${it.assetType}" }
+                if (!seenPageSignatures.add(pageSig)) {
+                    break
+                }
+                allPositions += pageItems
+                if (pageIdx == MAX_POSITION_PAGES - 1) {
+                    truncated = true
+                }
+            }
 
             if (out.isEmpty()) {
                 runCatching { saveEncrypted(KEY_ACCOUNT_ID, safeAcct) }
@@ -341,13 +392,17 @@ class AndroidIbkrLiveClient(
                 accountHash = safeAcct,
                 accountName = acctName,
                 currency = currency,
-                netLiquidationMinor = netLiq,
-                cashBalanceMinor = cashBal,
-                buyingPowerMinor = buyingPower,
+                netLiquidationMinor = netLiqOpt ?: 0L,
+                cashBalanceMinor = cashBalOpt ?: 0L,
+                buyingPowerMinor = buyingPowerOpt ?: 0L,
                 maintenanceRequirementMinor = maintReq,
                 excessLiquidityMinor = excessLiq,
-                positions = positions,
+                positions = allPositions,
                 fetchedAtUtc = fetchedAt,
+                hasNetLiquidation = netLiqOpt != null,
+                hasCashBalance = cashBalOpt != null,
+                hasBuyingPower = buyingPowerOpt != null,
+                positionsTruncated = truncated,
             )
         }
         out
@@ -361,7 +416,6 @@ class AndroidIbkrLiveClient(
             is JsonArray -> root
             else -> JsonArray(emptyList())
         }
-        val fallbackAcct = loadConfig().accountId
         val out = mutableListOf<BrokerWorkingOrderItem>()
         for (el in ordersArr) {
             val o = el as? JsonObject ?: continue
@@ -371,9 +425,10 @@ class AndroidIbkrLiveClient(
             val ticker = o["ticker"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
                 ?: o["symbol"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
                 ?: continue
-            val acctId = o["acct"]?.jsonPrimitive?.contentOrNull
-                ?: o["account"]?.jsonPrimitive?.contentOrNull
-                ?: fallbackAcct
+            // P0 #4: NEVER fallback missing order accountId to loadConfig().accountId!
+            val acctId = o["acct"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: o["account"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: ""
             val side = o["side"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US) ?: "BUY"
             val orderType = o["orderType"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
                 ?: o["origOrderType"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
@@ -408,9 +463,12 @@ class AndroidIbkrLiveClient(
     }
 
     /**
-     * Strictly resolves an IBKR US/USD equity contract (`STK`) without arbitrary first-conid fallback (P0-5).
-     * Throws `CONID_NOT_FOUND` if no exact `symbol + STK` match exists, or `CONID_AMBIGUOUS` if multiple
-     * distinct primary STK contracts match and cannot be uniquely disambiguated to a US/USD primary listing.
+     * Strictly resolves an IBKR US/USD equity contract (`STK`) with ZERO `USD`/`SMART` guessing (P0 #3):
+     * - Requires positive integer `conid > 0`, exact `symbol`, exact `secType == "STK"`,
+     *   verified US primary listing exchange (`NASDAQ`, `NYSE`, `ARCA`, `BATS`, `IEX`, `AMEX`, `ISLAND`),
+     *   and verified `currency == "USD"`.
+     * - When `/iserver/secdef/search` lacks `currency` or verified US primary exchange, queries
+     *   `/iserver/secdef/info?conid=...` to confirm. If still unverified, non-US, or ambiguous -> hard reject!
      */
     suspend fun resolveContract(symbol: String): ResolvedIbkrContract = withContext(Dispatchers.IO) {
         val clean = symbol.trim().uppercase(Locale.US)
@@ -423,54 +481,110 @@ class AndroidIbkrLiveClient(
         val arr = parseJsonElement(raw, "secdef_search") as? JsonArray
             ?: throw BrokerApiException("CONID_NOT_FOUND", "Unable to resolve IBKR contract for $clean")
 
-        val exactStkCandidates = mutableListOf<ResolvedIbkrContract>()
+        data class RawCandidate(
+            val conid: Long,
+            val symbol: String,
+            val exchange: String,
+            val currency: String,
+        )
+
+        val candidates = mutableListOf<RawCandidate>()
         for (el in arr) {
             val obj = el as? JsonObject ?: continue
             val sym = obj["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US) ?: continue
             if (sym != clean) continue
             val conid = obj["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: continue
+            if (conid <= 0L) continue
             val sections = obj["sections"] as? JsonArray
             val stkSection = sections?.mapNotNull { it as? JsonObject }?.firstOrNull { sec ->
                 sec["secType"]?.jsonPrimitive?.contentOrNull.equals("STK", ignoreCase = true)
             } ?: continue
-            val exchange = stkSection["exchange"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                ?: obj["description"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                ?: "SMART"
-            val currency = obj["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                ?: if (isUsExchange(exchange) || exchange == "SMART") "USD" else ""
-            exactStkCandidates += ResolvedIbkrContract(
-                conid = conid,
-                symbol = clean,
-                exchange = exchange,
-                currency = currency.ifBlank { "USD" },
-            )
+            // Extract explicit exchange and currency ONLY — NEVER infer USD or SMART!
+            val exchange = stkSection["exchange"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+                .ifBlank { obj["companyHeader"]?.jsonPrimitive?.contentOrNull?.substringAfterLast("-")?.trim()?.uppercase(Locale.US).orEmpty() }
+                .ifBlank { obj["description"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty() }
+            val currency = obj["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+            candidates += RawCandidate(conid = conid, symbol = clean, exchange = exchange, currency = currency)
         }
 
-        if (exactStkCandidates.isEmpty()) {
+        if (candidates.isEmpty()) {
             throw BrokerApiException("CONID_NOT_FOUND", "No exact STK contract found on IBKR for $clean")
         }
-        val distinct = exactStkCandidates.distinctBy { it.conid }
-        if (distinct.size == 1) {
-            val only = distinct.first()
-            if (only.currency.isNotEmpty() && !only.currency.equals("USD", ignoreCase = true)) {
-                throw BrokerApiException("CONID_NOT_FOUND", "Only non-USD STK contract found for $clean")
+
+        val distinct = candidates.distinctBy { it.conid }
+        val verifiedUs = mutableListOf<ResolvedIbkrContract>()
+
+        for (cand in distinct) {
+            var resolvedExchange = normalizeVerifiedUsPrimaryExchange(cand.exchange)
+            var resolvedCurrency = cand.currency.takeIf { it.isNotBlank() }
+
+            // If currency or primary US exchange is absent/unverified, inspect `/iserver/secdef/info?conid=...`
+            if (resolvedExchange == null || resolvedCurrency == null) {
+                val infoRaw = runCatching {
+                    executeIbkrRequest("/iserver/secdef/info?conid=${cand.conid}", method = "GET", isMutation = false)
+                }.getOrNull()
+                if (!infoRaw.isNullOrBlank()) {
+                    val infoRoot = runCatching { parseJsonElement(infoRaw, "secdef_info") }.getOrNull()
+                    val infoObj = when (infoRoot) {
+                        is JsonArray -> infoRoot.firstOrNull() as? JsonObject
+                        is JsonObject -> infoRoot
+                        else -> null
+                    }
+                    if (infoObj != null) {
+                        val infoSecType = infoObj["secType"]?.jsonPrimitive?.contentOrNull
+                            ?: infoObj["assetClass"]?.jsonPrimitive?.contentOrNull
+                            ?: infoObj["instrumentType"]?.jsonPrimitive?.contentOrNull
+                        if (!infoSecType.isNullOrBlank() && !infoSecType.equals("STK", ignoreCase = true)) {
+                            continue
+                        }
+                        val infoExch = infoObj["listingExchange"]?.jsonPrimitive?.contentOrNull
+                            ?: infoObj["validExchanges"]?.jsonPrimitive?.contentOrNull
+                            ?: infoObj["exchange"]?.jsonPrimitive?.contentOrNull
+                        val infoCur = infoObj["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                        if (resolvedExchange == null && !infoExch.isNullOrBlank()) {
+                            resolvedExchange = normalizeVerifiedUsPrimaryExchange(infoExch)
+                        }
+                        if (resolvedCurrency == null && !infoCur.isNullOrBlank()) {
+                            resolvedCurrency = infoCur
+                        }
+                    }
+                }
             }
-            return@withContext only
+
+            if (resolvedExchange != null && resolvedCurrency == "USD") {
+                verifiedUs += ResolvedIbkrContract(
+                    conid = cand.conid,
+                    symbol = clean,
+                    exchange = resolvedExchange,
+                    currency = "USD",
+                )
+            }
         }
-        val usCandidates = distinct.filter {
-            it.currency.equals("USD", ignoreCase = true) && isUsExchange(it.exchange)
+
+        when {
+            verifiedUs.isEmpty() -> throw BrokerApiException(
+                "CONID_NOT_FOUND",
+                "No verified US primary-exchange USD STK contract found on IBKR for $clean",
+            )
+            verifiedUs.size > 1 -> throw BrokerApiException(
+                "CONID_AMBIGUOUS",
+                "Multiple verified US USD STK contracts match $clean; refusing ambiguous conid",
+            )
+            else -> verifiedUs.first()
         }
-        if (usCandidates.size == 1) {
-            return@withContext usCandidates.first()
-        }
-        throw BrokerApiException("CONID_AMBIGUOUS", "Multiple IBKR STK contracts match $clean; refusing ambiguous conid")
     }
 
     suspend fun resolveConid(symbol: String): Long = resolveContract(symbol).conid
 
+    /**
+     * Parses official IBKR What-If preview response (`"1,977.60 USD"`, `"1.00 USD"`, `warn`/`warning`),
+     * strictly separating `orderAmountUsd`, `commissionUsd`, and `estimatedTotalUsd`, and failing closed
+     * (`hasBlockingError = true`, `canSubmit = false`) whenever `orderAmountUsd` is absent or unparseable (P1 #6).
+     */
     suspend fun previewOrderWhatIf(
         accountId: String,
         draft: BrokerOrderDraft,
+        sessionVersion: Long = 0L,
     ): BrokerOrderPreviewResult = withContext(Dispatchers.IO) {
         val safeAcct = BrokerParsingUtils.assertSafePathSegment(accountId, "accountId")
         val cleanSym = draft.symbol.trim().uppercase(Locale.US)
@@ -496,7 +610,7 @@ class AndroidIbkrLiveClient(
             stopPriceDecimal = canonicalStop,
         )
 
-        // P1-2: Pre-warm IBKR market data snapshot before what-if preview (required by Client Portal Web API)
+        // Pre-warm IBKR market data snapshot before what-if preview
         runCatching {
             executeIbkrRequest(
                 "/iserver/marketdata/snapshot?conids=${contract.conid}&fields=31",
@@ -516,16 +630,27 @@ class AndroidIbkrLiveClient(
             ?: throw BrokerApiException("PREVIEW_FAILED", "Empty what-if preview response")
         val errText = obj["error"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val amountObj = obj["amount"] as? JsonObject
-        val totalVal = amountObj?.get("total")?.jsonPrimitive?.contentOrNull
-            ?.let { BrokerParsingUtils.parseBigDecimal(it)?.toDouble() }
-            ?: amountObj?.get("amount")?.jsonPrimitive?.contentOrNull
-                ?.let { BrokerParsingUtils.parseBigDecimal(it)?.toDouble() }
-        val commStr = amountObj?.get("commission")?.jsonPrimitive?.contentOrNull
+        val rawOrderAmt = amountObj?.get("amount")?.jsonPrimitive?.contentOrNull
+        val rawCommission = amountObj?.get("commission")?.jsonPrimitive?.contentOrNull
+        val rawTotal = amountObj?.get("total")?.jsonPrimitive?.contentOrNull
+
+        val orderAmountUsd = parseIbkrFormattedAmount(rawOrderAmt)
+        val commissionUsd = parseIbkrFormattedAmount(rawCommission)
+        val totalCostUsd = parseIbkrFormattedAmount(rawTotal)
+            ?: if (orderAmountUsd != null) orderAmountUsd + (commissionUsd ?: 0.0) else null
+
         val cfg = loadConfig()
         val oauthBlocked = cfg.mode == IbkrLiveConnectionMode.OAUTH2_DIRECT && !allowUnverifiedOAuth2ForTest
+        val amountUnparseable = orderAmountUsd == null || orderAmountUsd <= 0.0
         val warnings = buildList {
-            obj["warn"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }?.let { add(it) }
+            obj["warn"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+            obj["warning"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { w ->
+                if (w !in this) add(w)
+            }
             if (errText.isNotEmpty()) add(errText)
+            if (amountUnparseable && errText.isEmpty()) {
+                add("IBKR what-if preview did not return a valid order notional amount.")
+            }
             if (oauthBlocked) {
                 add("IBKR OAuth 2.0 Direct live order submission requires institutional SSO verification. Use Client Portal Gateway (pinned cert) or Schwab.")
             }
@@ -533,7 +658,7 @@ class AndroidIbkrLiveClient(
                 add("Read-only safety lock (Order Limit = 0) is currently ON.")
             }
         }
-        val hasHardError = errText.isNotEmpty() || oauthBlocked || (amountObj == null && totalVal == null)
+        val hasHardError = errText.isNotEmpty() || oauthBlocked || amountUnparseable
         BrokerOrderPreviewResult(
             provider = BrokerProviderId.IBKR_LIVE,
             accountId = safeAcct,
@@ -541,8 +666,10 @@ class AndroidIbkrLiveClient(
             side = canonicalDraft.side,
             orderType = canonicalDraft.orderType,
             quantityDecimal = canonicalDraft.quantityDecimal,
-            estimatedTotalUsd = totalVal,
-            commissionEstimate = commStr,
+            orderAmountUsd = orderAmountUsd,
+            commissionUsd = commissionUsd,
+            estimatedTotalUsd = totalCostUsd,
+            commissionEstimate = rawCommission?.trim()?.takeIf { it.isNotEmpty() },
             warnings = warnings,
             canSubmit = !hasHardError && !isReadOnlyLocked(),
             frozenDraft = canonicalDraft,
@@ -550,6 +677,8 @@ class AndroidIbkrLiveClient(
             resolvedExchange = contract.exchange,
             resolvedCurrency = contract.currency,
             hasBlockingError = hasHardError,
+            sessionVersion = sessionVersion,
+            endpointFingerprint = currentEndpointFingerprint(),
             expiresAtEpochMs = System.currentTimeMillis() + PREVIEW_TTL_MS,
         )
     }
@@ -558,9 +687,11 @@ class AndroidIbkrLiveClient(
         accountId: String,
         draft: BrokerOrderDraft,
         frozenConid: Long? = null,
+        expectedEndpointFingerprint: String? = null,
     ): BrokerOrderReceipt {
         assertTradingUnlocked()
         assertLiveModeOrderSupported()
+        assertEndpointMatches(expectedEndpointFingerprint)
         return withContext(Dispatchers.IO) {
             val safeAcct = BrokerParsingUtils.assertSafePathSegment(accountId, "accountId")
             val cleanSym = draft.symbol.trim().uppercase(Locale.US)
@@ -578,11 +709,16 @@ class AndroidIbkrLiveClient(
 
     suspend fun confirmOrderReply(
         replyId: String,
-        accountId: String = loadConfig().accountId,
-        draft: BrokerOrderDraft? = null,
+        accountId: String,
+        frozenDraft: BrokerOrderDraft,
+        expectedEndpointFingerprint: String? = null,
     ): BrokerOrderReceipt {
         assertTradingUnlocked()
         assertLiveModeOrderSupported()
+        assertEndpointMatches(expectedEndpointFingerprint)
+        if (accountId.trim().isEmpty()) {
+            throw BrokerApiException("INVALID_ACCOUNT_ID", "Explicit accountId is required to confirm IBKR reply")
+        }
         return withContext(Dispatchers.IO) {
             val safeReply = BrokerParsingUtils.assertSafePathSegment(replyId, "replyId")
             val raw = executeIbkrRequest(
@@ -593,25 +729,50 @@ class AndroidIbkrLiveClient(
             )
             parseIbkrOrderSubmissionReceipt(
                 raw = raw,
-                accountId = accountId,
-                draft = draft ?: BrokerOrderDraft(provider = BrokerProviderId.IBKR_LIVE, accountId = accountId),
+                accountId = accountId.trim(),
+                draft = frozenDraft,
             )
         }
     }
 
-    suspend fun cancelOrder(accountId: String, orderId: String) {
+    suspend fun cancelOrder(
+        accountId: String,
+        orderId: String,
+        verifyOrderOwnership: Boolean = true,
+    ) {
         assertTradingUnlocked()
         assertLiveModeOrderSupported()
+        val cleanAcct = accountId.trim()
+        if (cleanAcct.isEmpty()) {
+            throw BrokerApiException(
+                errorCode = "INVALID_ACCOUNT_ID",
+                message = "Explicit non-blank accountId is required to cancel an IBKR order",
+            )
+        }
+        if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) {
+            throw BrokerApiException(
+                errorCode = "INVALID_ORDER_ID",
+                message = "Single-order cancellation requires a positive numeric order ID (reserved '-1' cancel-all is forbidden)",
+            )
+        }
         withContext(Dispatchers.IO) {
-            val safeAcct = BrokerParsingUtils.assertSafePathSegment(accountId, "accountId")
-            // P0-3: strictly reject IBKR reserved cancel-all `-1`, `0`, and non-numeric IDs
-            if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) {
-                throw BrokerApiException(
-                    errorCode = "INVALID_ORDER_ID",
-                    message = "Single-order cancellation requires a positive numeric order ID (reserved '-1' cancel-all is forbidden)",
-                )
-            }
+            val safeAcct = BrokerParsingUtils.assertSafePathSegment(cleanAcct, "accountId")
             val safeOrderId = orderId.trim()
+
+            // P0 #4: Re-verify order ownership against live orders when available before sending DELETE
+            if (verifyOrderOwnership) {
+                val liveOrders = runCatching { fetchLiveOrders() }.getOrNull()
+                if (liveOrders != null) {
+                    val matched = liveOrders.firstOrNull { it.orderId == safeOrderId }
+                    if (matched != null && matched.accountId.isNotBlank() && !matched.accountId.equals(safeAcct, ignoreCase = true)) {
+                        throw BrokerApiException(
+                            errorCode = "ORDER_ACCOUNT_MISMATCH",
+                            message = "Order #$safeOrderId belongs to a different IBKR account; cancel aborted",
+                        )
+                    }
+                }
+            }
+
             val raw = executeIbkrRequest(
                 "/iserver/account/${BrokerParsingUtils.urlEncode(safeAcct)}/order/${BrokerParsingUtils.urlEncode(safeOrderId)}",
                 method = "DELETE",
@@ -641,6 +802,15 @@ class AndroidIbkrLiveClient(
             throw BrokerApiException(
                 errorCode = "OAUTH2_DIRECT_UNVERIFIED",
                 message = "IBKR OAuth 2.0 Direct order submission requires institutional SSO verification; use Client Portal Gateway (pinned cert)",
+            )
+        }
+    }
+
+    private fun assertEndpointMatches(expectedEndpointFingerprint: String?) {
+        if (!expectedEndpointFingerprint.isNullOrBlank() && expectedEndpointFingerprint != currentEndpointFingerprint()) {
+            throw BrokerApiException(
+                errorCode = "SESSION_ENDPOINT_CHANGED",
+                message = "IBKR gateway endpoint or session configuration changed since preview; preview again",
             )
         }
     }
@@ -711,7 +881,6 @@ class AndroidIbkrLiveClient(
             else -> null
         } ?: throw BrokerApiException("INVALID_ORDER_RESPONSE", "Unexpected IBKR order response")
 
-        // P1-2: Check HTTP 200 business error FIRST and fail closed (never fabricate SUBMITTED/IBKR-PENDING)
         val errorMsg = firstObj["error"]?.jsonPrimitive?.contentOrNull?.trim()
         if (!errorMsg.isNullOrEmpty()) {
             throw BrokerApiException("IBKR_ORDER_REJECTED", errorMsg)
@@ -831,7 +1000,6 @@ class AndroidIbkrLiveClient(
             else -> reqBuilder.get()
         }
 
-        // P0-10: Final transport read-only lock & mode re-check immediately before HTTP dispatch
         if (isMutation) {
             assertTradingUnlocked()
             if (cfg.mode == IbkrLiveConnectionMode.OAUTH2_DIRECT && !allowUnverifiedOAuth2ForTest) {
@@ -911,9 +1079,11 @@ class AndroidIbkrLiveClient(
     }
 
     /**
-     * Derives & caches a gateway [OkHttpClient] from [baseOkHttpClient.newBuilder] (reusing shared
-     * connection pool & dispatcher). When [allowSelfSignedLanCert] is true, enforces strict pinned
-     * SHA-256 leaf certificate verification in constant time + strict hostname match (P0-11).
+     * Derives & caches a gateway [OkHttpClient] from [baseOkHttpClient.newBuilder] enforcing:
+     * - Private-IP DNS resolution guard ([gatewayDns]) rejecting any public IP before connect (P1 #14).
+     * - No proxy, no redirects.
+     * - When [allowSelfSignedLanCert] is true: exact 64-hex leaf cert SHA-256 pin (`MessageDigest.isEqual`)
+     *   PLUS real TLS SAN/hostname verification via `OkHostnameVerifier.INSTANCE` (P1 #13).
      */
     internal fun getOrCreateGatewayHttpClient(
         validatedGatewayUrl: String,
@@ -936,6 +1106,7 @@ class AndroidIbkrLiveClient(
                 .connectTimeout(10_000L, TimeUnit.MILLISECONDS)
                 .readTimeout(20_000L, TimeUnit.MILLISECONDS)
                 .writeTimeout(20_000L, TimeUnit.MILLISECONDS)
+                .dns(gatewayDns)
                 .proxy(Proxy.NO_PROXY)
                 .followRedirects(false)
                 .followSslRedirects(false)
@@ -947,8 +1118,10 @@ class AndroidIbkrLiveClient(
                 val sslCtx = SSLContext.getInstance("TLS")
                 sslCtx.init(null, arrayOf<TrustManager>(pinnedTm), SecureRandom())
                 builder.sslSocketFactory(sslCtx.socketFactory, pinnedTm)
-                builder.hostnameVerifier { hostname, _ ->
-                    hostname.equals(expectedHost, ignoreCase = true)
+                // Enforce BOTH expected host match AND real X.509 certificate SAN verification!
+                builder.hostnameVerifier { hostname, session ->
+                    hostname.equals(expectedHost, ignoreCase = true) &&
+                        OkHostnameVerifier.verify(hostname, session)
                 }
             }
             builder.build()
@@ -1000,13 +1173,103 @@ class AndroidIbkrLiveClient(
         const val DEFAULT_OAUTH_JWT_AUDIENCE = "/token"
         const val DEFAULT_GATEWAY_BASE_URL = "https://localhost:5000"
         private const val PREVIEW_TTL_MS = 120_000L
+        private const val MAX_POSITION_PAGES = 20
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val SHA256_HEX_RE = Regex("^[0-9a-f]{64}$")
-        private val US_EXCHANGES = setOf("NASDAQ", "NYSE", "ARCA", "AMEX", "BATS", "IEX", "ISLAND", "SMART")
+        private val IBKR_FORMATTED_AMOUNT_RE = Regex("^[-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?")
 
-        private fun isUsExchange(exchange: String): Boolean {
-            val upper = exchange.uppercase(Locale.US)
-            return US_EXCHANGES.any { upper == it || upper.contains(it) }
+        // Strict US primary listing exchanges ONLY — NEVER SMART alone! (P0 #3)
+        private val VERIFIED_US_PRIMARY_EXCHANGES = setOf(
+            "NASDAQ",
+            "NYSE",
+            "ARCA",
+            "NYSE ARCA",
+            "BATS",
+            "IEX",
+            "AMEX",
+            "ISLAND",
+        )
+
+        internal fun normalizeVerifiedUsPrimaryExchange(raw: String?): String? {
+            if (raw.isNullOrBlank()) return null
+            val tokens = raw.uppercase(Locale.US)
+                .split(',', ';', '/', '|')
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+            for (tok in tokens) {
+                if (tok in VERIFIED_US_PRIMARY_EXCHANGES) {
+                    return if (tok == "ISLAND") "NASDAQ" else tok
+                }
+            }
+            return null
+        }
+
+        /**
+         * Parses official IBKR What-If formatted numeric strings such as `"1,977.60 USD"`,
+         * `"1.00 USD"`, `"2250.00"`, or `"-5.50 USD"` into a finite `Double?` (P1 #6).
+         */
+        internal fun parseIbkrFormattedAmount(raw: String?): Double? {
+            if (raw.isNullOrBlank()) return null
+            val trimmed = raw.trim()
+            if (trimmed.equals("N/A", ignoreCase = true) || trimmed == "--") return null
+            val cleanedPrefix = trimmed.removePrefix("$").trim()
+            val match = IBKR_FORMATTED_AMOUNT_RE.find(cleanedPrefix) ?: return null
+            val numericStr = match.value.replace(",", "")
+            return numericStr.toDoubleOrNull()?.takeIf { it.isFinite() }
+        }
+
+        /**
+         * Checks if a resolved [InetAddress] is strictly loopback (`127/8`, `::1`),
+         * RFC1918 private LAN (`10/8`, `172.16/12`, `192.168/16`), link-local (`169.254/16`, `fe80::/10`),
+         * or Tailscale CGNAT/ULA (`100.64/10`, `fd7a:115c:a1e0::/48`) (P1 #14).
+         */
+        fun isAllowedGatewayInetAddress(addr: InetAddress): Boolean {
+            if (addr.isLoopbackAddress || addr.isLinkLocalAddress) return true
+            return when (addr) {
+                is Inet4Address -> {
+                    val b = addr.address
+                    val b0 = b[0].toInt() and 0xFF
+                    val b1 = b[1].toInt() and 0xFF
+                    b0 == 127 ||
+                        b0 == 10 ||
+                        (b0 == 172 && b1 in 16..31) ||
+                        (b0 == 192 && b1 == 168) ||
+                        (b0 == 169 && b1 == 254) ||
+                        (b0 == 100 && b1 in 64..127)
+                }
+                is Inet6Address -> {
+                    val b = addr.address
+                    val b0 = b[0].toInt() and 0xFF
+                    val b1 = b[1].toInt() and 0xFF
+                    val b2 = b[2].toInt() and 0xFF
+                    val b3 = b[3].toInt() and 0xFF
+                    val b4 = b[4].toInt() and 0xFF
+                    val b5 = b[5].toInt() and 0xFF
+                    // Tailscale ULA fd7a:115c:a1e0::/48
+                    b0 == 0xFD && b1 == 0x7A && b2 == 0x11 && b3 == 0x5C && b4 == 0xA1 && b5 == 0xE0
+                }
+                else -> false
+            }
+        }
+
+        /**
+         * Custom DNS resolver rejecting any gateway hostname that resolves to a public IP
+         * (prevents DNS rebinding or rogue `.local` / `.ts.net` pointing to public internet) (P1 #14).
+         */
+        val PrivateGatewayDns: Dns = createPrivateGatewayDns(Dns.SYSTEM)
+
+        internal fun createPrivateGatewayDns(delegate: Dns): Dns = object : Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                val resolved = delegate.lookup(hostname)
+                if (resolved.isEmpty()) {
+                    throw UnknownHostException("No addresses resolved for IBKR Gateway host")
+                }
+                val disallowed = resolved.filterNot { isAllowedGatewayInetAddress(it) }
+                if (disallowed.isNotEmpty()) {
+                    throw UnknownHostException("SSRF_BLOCKED: IBKR Gateway host resolved to non-private IP")
+                }
+                return resolved
+            }
         }
 
         fun normalizeSha256Hex(raw: String?): String? {
@@ -1055,15 +1318,6 @@ class AndroidIbkrLiveClient(
             }
         }
 
-        /**
-         * Strict SSRF guard for IBKR Client Portal Gateway endpoints (P0-11):
-         * - Requires `https://` (loopback `http://` permitted ONLY when `allowLoopbackForTest == true`).
-         * - Forbids embedded credentials, query strings, fragments, and wildcard hosts (`0.0.0.0`, `::`).
-         * - Strictly allows ONLY `localhost`/`127.0.0.1`/`::1`, RFC1918 private LAN (`10.x`, `172.16-31.x`,
-         *   `192.168.x`), Tailscale CGNAT (`100.64-127.x` / `fd7a:115c:a1e0::/48`), `<label>.local`, or `<label>.ts.net`.
-         * - Rejects bare `.local` / `.ts.net` without a non-empty host label before the suffix.
-         * - Returns strictly normalized `scheme://host[:port]` (zero path/query/creds persisted).
-         */
         fun validateGatewayBaseUrl(rawUrl: String, allowLoopbackForTest: Boolean = false): String {
             val trimmed = rawUrl.trim().trimEnd('/')
             val uri = try {
@@ -1131,10 +1385,6 @@ class AndroidIbkrLiveClient(
             }
         }
 
-        /**
-         * Pure standards-compliant RS256 `private_key_jwt` assertion builder using `java.security.Signature`.
-         * Uses `aud = "/token"` per IBKR OAuth 2.0 specification (P1-1).
-         */
         fun buildRs256ClientAssertion(
             clientId: String,
             keyId: String,

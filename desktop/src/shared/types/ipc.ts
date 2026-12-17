@@ -82,8 +82,10 @@ import type {
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   ListBrokerLiveAuditInput,
+  PendingIbkrReplyChallenge,
   RequestLiveTradeApprovalInput,
   RequestLiveTradeApprovalResult,
+  ResolveIbkrOrderReplyInput,
   ResolveLiveTradeApprovalInput,
   UpdateIbkrGatewayConfigInput,
   BuyAndHoldComparisonResult,
@@ -869,6 +871,8 @@ export const IPC_CHANNELS = {
   BROKER_LIVE_REQUEST_TRADE_APPROVAL: 'brokerLive:requestTradeApproval',
   BROKER_LIVE_RESOLVE_TRADE_APPROVAL: 'brokerLive:resolveTradeApproval',
   BROKER_LIVE_LIST_PENDING_APPROVALS: 'brokerLive:listPendingTradeApprovals',
+  BROKER_LIVE_LIST_PENDING_REPLIES: 'brokerLive:listPendingReplies',
+  BROKER_LIVE_RESOLVE_IBKR_REPLY: 'brokerLive:resolveIbkrReply',
   BROKER_LIVE_LIST_AUDIT: 'brokerLive:listAudit',
 
   // v1.9.2 Mobile Companion Sync (.gsproj / .gsdraft / Zero-Secret QR) & SQLite Maintenance
@@ -937,6 +941,7 @@ export const IPC_EVENTS = {
   TRAY_ACTION: 'tray:action',
   // v1.9.1 Plan A mandatory 2-step broker trade human confirmation push event
   BROKER_TRADE_APPROVAL_REQUESTED: 'broker:tradeApprovalRequested',
+  BROKER_IBKR_REPLIES_UPDATED: 'broker:ibkrRepliesUpdated',
   // v1.9.5 LAN Wi-Fi sync draft-received push notification (lands in human review inbox!)
   SYNC_LAN_DRAFT_RECEIVED: 'sync:lanDraftReceived'
 } as const
@@ -2037,8 +2042,10 @@ export type {
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   ListBrokerLiveAuditInput,
+  PendingIbkrReplyChallenge,
   RequestLiveTradeApprovalInput,
   RequestLiveTradeApprovalResult,
+  ResolveIbkrOrderReplyInput,
   ResolveLiveTradeApprovalInput,
   UpdateIbkrGatewayConfigInput,
   CandlestickPatternEvidence,
@@ -3884,6 +3891,10 @@ export interface FolioApi {
     input: ResolveLiveTradeApprovalInput
   ) => Promise<IpcResult<BrokerLiveExecutionReceipt>>
   listPendingTradeApprovals: () => Promise<IpcResult<BrokerPendingTradeApproval[]>>
+  listPendingIbkrReplies: () => Promise<IpcResult<PendingIbkrReplyChallenge[]>>
+  resolveIbkrOrderReply: (
+    input: ResolveIbkrOrderReplyInput
+  ) => Promise<IpcResult<BrokerLiveExecutionReceipt>>
   listBrokerLiveAudit: (
     input?: ListBrokerLiveAuditInput
   ) => Promise<IpcResult<BrokerLiveAuditRecord[]>>
@@ -3998,6 +4009,7 @@ export interface FolioApi {
   onSchwabCallbackEvent: (cb: (event: SchwabOAuthCallbackEvent) => void) => () => void
   onTrayAction: (cb: (action: TrayActionType) => void) => () => void
   onBrokerTradeApprovalRequested: (cb: (approval: BrokerPendingTradeApproval) => void) => () => void
+  onBrokerIbkrRepliesUpdated: (cb: (replies: PendingIbkrReplyChallenge[]) => void) => () => void
   onLanDraftReceived: (cb: (event: LanSyncDraftReceivedEvent) => void) => () => void
 }
 

@@ -537,7 +537,11 @@ fun DisclosuresDirectoryScreen(
                                         )
                                     }
                                     Text(
-                                        text = "${first.txDateIso} · ${first.ticker} · ${first.txType} · ${first.amountRangeRaw}",
+                                        text = if (privacyMasked) {
+                                            "${first.txDateIso} · ${first.ticker} · ${first.txType} · ****"
+                                        } else {
+                                            "${first.txDateIso} · ${first.ticker} · ${first.txType} · ${first.amountRangeRaw}"
+                                        },
                                         style = GildstepType.tabularLabel,
                                         color = colors.inkSecondary,
                                     )
@@ -976,7 +980,7 @@ fun DisclosuresDirectoryScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                         Text(
-                                            text = tr.amountRangeRaw,
+                                            text = if (privacyMasked) "****" else tr.amountRangeRaw,
                                             style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
                                             color = colors.accent,
                                         )
@@ -1061,7 +1065,7 @@ fun DisclosuresDirectoryScreen(
                                     Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(15.dp))
                                     Text(if (isZh) " 查看官方 PDF" else " Open PDF", maxLines = 1)
                                 }
-                                if (parsed == null || parsed.isScannedPdf || parsed.ocrErrorDetail != null || parsed.trades.isEmpty()) {
+                                if (parsed == null || parsed.isScannedPdf || parsed.ocrErrorDetail != null || parsed.trades.isEmpty() || parsed.isPartialOcr) {
                                     OutlinedButton(
                                         onClick = { viewModel.runOfflineOcrOnScannedPtrPdf(filing) },
                                         enabled = !isOcrBusy,
@@ -1142,7 +1146,11 @@ fun DisclosuresDirectoryScreen(
                                     Text(tr.txDateIso, style = GildstepType.tabularLabel, color = colors.inkMuted)
                                 }
                                 Text(
-                                    text = if (isZh) "申报金额区间：${tr.amountRangeRaw}" else "Disclosed Band: ${tr.amountRangeRaw}",
+                                    text = if (privacyMasked) {
+                                        if (isZh) "申报金额区间：****" else "Disclosed Band: ****"
+                                    } else {
+                                        if (isZh) "申报金额区间：${tr.amountRangeRaw}" else "Disclosed Band: ${tr.amountRangeRaw}"
+                                    },
                                     style = GildstepType.tabularLabel,
                                     color = colors.accent,
                                 )
@@ -1229,7 +1237,9 @@ fun DisclosuresDirectoryScreen(
                 TextButton(
                     onClick = {
                         val res = viewModel.importPtrDisclosuresStrict(ptrImportText)
-                        ptrFeedback = if (isZh) {
+                        ptrFeedback = if (privacyMasked) {
+                            if (isZh) "已完成导入处理（隐私模式下已隐藏明细统计）。" else "Import processed (details masked in Privacy mode)."
+                        } else if (isZh) {
                             "已导入 ${res.imported.size} 条有效记录" +
                                 (if (res.rejectedRowCount > 0) "（已拒绝 ${res.rejectedRowCount} 条字段不完整行）" else "")
                         } else {

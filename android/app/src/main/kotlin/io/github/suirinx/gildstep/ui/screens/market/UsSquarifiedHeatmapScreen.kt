@@ -98,6 +98,8 @@ object UsHeatmapModelBuilder {
         val market: String,
         val holdingWeightBps: Int? = null,
         val marketCapUsd: Double? = null,
+        val isSyntheticBucket: Boolean = false,
+        val canOpenKline: Boolean = true,
     )
 
     fun buildHotUsTiles(
@@ -193,6 +195,14 @@ object UsHeatmapModelBuilder {
         val capUsd: Double?,
     )
 
+    private val SYNTHETIC_BUCKET_PREFIXES = listOf("__index_tail_", "__cash_buffer__", "__other_", "__undisclosed__")
+    private val VALID_TICKER_RE = Regex("^[A-Z0-9]{1,8}(?:[.-][A-Z0-9]{1,3})?$")
+
+    internal fun isSyntheticCompositionKey(key: String): Boolean {
+        val lower = key.trim().lowercase(Locale.US)
+        return lower.startsWith("__") || SYNTHETIC_BUCKET_PREFIXES.any { lower.startsWith(it) }
+    }
+
     fun buildMyHoldingsTiles(
         composition: PortfolioCompositionEngine.PortfolioCompositionSnapshot?,
         extendedQuotes: Map<String, UsExtendedQuoteSnapshot>,
@@ -201,29 +211,52 @@ object UsHeatmapModelBuilder {
     ): List<NormalizedTile> {
         val tileBySym = usTiles.associateBy { it.symbol.uppercase() }
         val slices = composition?.byLookthrough.orEmpty()
-            .filter { it.key != "__other_exposure__" && it.key != "__undisclosed__" && it.valueBaseMinor > 0L }
+            .filter { it.valueBaseMinor > 0L }
         return slices.map { s ->
-            val sym = s.labelEn.substringAfterLast('(').substringBefore(')').ifBlank { s.key }.uppercase()
-            val ext = extendedQuotes[sym]
-            val t = tileBySym[sym]
+            val synthetic = isSyntheticCompositionKey(s.key)
+            // Extract structured symbol directly from canonical slice key (NEVER regex-scrape displayName!)
+            val rawKey = s.key.trim().uppercase(Locale.US)
+            val keyParts = rawKey.split(':')
+            val (sym, explicitMarket) = when {
+                synthetic -> rawKey to "NON_STANDARD"
+                keyParts.size >= 4 -> keyParts.last() to keyParts.first()
+                keyParts.size == 2 -> keyParts[1] to keyParts[0]
+                else -> rawKey to ""
+            }
+            val validNavigableTicker = !synthetic && VALID_TICKER_RE.matches(sym)
+            val ext = if (validNavigableTicker) extendedQuotes[sym] else null
+            val t = if (validNavigableTicker) tileBySym[sym] else null
             val realDailyChangeBps = ext?.regularChangeBps ?: t?.takeIf { it.isLive }?.changeBps
-            val inferredMarket = when {
+            val resolvedMarket = when {
+                explicitMarket.isNotEmpty() -> explicitMarket
+                synthetic -> "NON_STANDARD"
                 sym.all { it.isDigit() } && sym.length == 6 -> "CN_A"
                 sym.all { it.isDigit() } && sym.length == 5 -> "HK"
                 else -> "US"
             }
+            val tileLabel = if (synthetic) {
+                (if (isZh) s.labelZh else s.labelEn).take(10)
+            } else {
+                sym
+            }
             NormalizedTile(
                 input = SquarifiedTreemapLayout.TreemapInputItem(
-                    id = sym,
-                    label = sym,
-                    groupKey = if (isZh) "穿透重仓" else "Look-Through",
+                    id = s.key,
+                    label = tileLabel,
+                    groupKey = if (synthetic) {
+                        if (isZh) "汇总/现金项" else "Summary Bucket"
+                    } else {
+                        if (isZh) "穿透重仓" else "Look-Through"
+                    },
                     areaWeight = s.valueBaseMinor.toDouble(),
                     changeBps = realDailyChangeBps, // NEVER substitute holding weight % here!
                     subLabel = s.labelZh,
                 ),
                 displayName = if (isZh) s.labelZh else s.labelEn,
-                market = inferredMarket,
+                market = resolvedMarket,
                 holdingWeightBps = s.weightBps,
+                isSyntheticBucket = synthetic,
+                canOpenKline = validNavigableTicker,
             )
         }
     }
@@ -254,6 +287,7 @@ fun UsSquarifiedHeatmapScreen(
         mutableStateOf(HeatmapAreaMode.fromPrefKey(initialAreaModeKey))
     }
     var viewMode by rememberSaveable { mutableStateOf(HeatmapViewMode.TREEMAP) }
+    var bucketExplanationNote by remember { mutableStateOf<String?>(null) }
 
     val normalizedTiles = remember(areaMode, usTiles, extendedQuotes, composition, isZh) {
         when (areaMode) {
@@ -363,6 +397,18 @@ fun UsSquarifiedHeatmapScreen(
                 }
             }
 
+            if (bucketExplanationNote != null) {
+                item {
+                    SectionCard(borderColor = colors.accentBorder) {
+                        Text(
+                            text = bucketExplanationNote.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkSecondary,
+                        )
+                    }
+                }
+            }
+
             if (normalizedTiles.isEmpty()) {
                 item {
                     SectionCard {
@@ -379,15 +425,16 @@ fun UsSquarifiedHeatmapScreen(
                 }
             } else if (viewMode == HeatmapViewMode.TREEMAP) {
                 item {
+                    val weightedCount = normalizedTiles.count { !it.isSyntheticBucket }
                     val cardTitle = when {
                         areaMode == HeatmapAreaMode.BY_CHANGE_ABS ->
-                            if (isZh) "面积按涨跌幅强度加权（点击色块看 K 线）" else "Sized by Daily Move Magnitude (Tap for K-Line)"
+                            if (isZh) "面积按涨跌幅强度加权 · 共 $weightedCount 只（点击看 K 线）" else "Sized by Move % · $weightedCount stocks (Tap for K-Line)"
                         areaMode == HeatmapAreaMode.MY_HOLDINGS ->
-                            if (isZh) "面积按持仓/穿透占比加权（点击色块看 K 线）" else "Sized by Portfolio & Look-Through Weight"
+                            if (isZh) "面积按持仓/穿透占比加权 · 含 $weightedCount 项证券" else "Sized by Portfolio Weight · $weightedCount securities"
                         treemap.usedEqualWeightFallback ->
-                            if (isZh) "等面积热力图（点击色块看 K 线）" else "Equal-Area Heatmap (Tap for K-Line)"
+                            if (isZh) "等面积热力图 · 共 $weightedCount 只" else "Equal-Area Heatmap · $weightedCount stocks"
                         else ->
-                            if (isZh) "面积按真实美股市值加权（点击色块看 K 线）" else "Sized by Real Market Cap (Tap for K-Line)"
+                            if (isZh) "面积按真实美股市值加权 · 共 $weightedCount 只" else "Sized by Real Market Cap · $weightedCount stocks"
                     }
                     SectionCard(title = cardTitle) {
                         BoxWithConstraints(
@@ -424,7 +471,26 @@ fun UsSquarifiedHeatmapScreen(
                                         .background(tileBg)
                                         .border(0.75.dp, colors.border, RoundedCornerShape(6.dp))
                                         .clickable {
-                                            onOpenKline(rect.item.id, meta?.displayName ?: rect.item.label, meta?.market ?: "US")
+                                            if (meta?.isSyntheticBucket == true || meta?.canOpenKline == false) {
+                                                bucketExplanationNote = if (privacyMasked) {
+                                                    if (isZh) "该色块为组合汇总/现金缓冲项（隐私模式下已隐藏明细），无独立个股 K 线。" else "Summary/cash bucket (details hidden in Privacy mode); no individual K-line."
+                                                } else if (isZh) {
+                                                    "「${meta.displayName}」为组合汇总或现金/尾仓项，不含单一可交易个股 K 线。"
+                                                } else {
+                                                    "\"${meta.displayName}\" is a portfolio aggregate/cash bucket without a single-stock K-line."
+                                                }
+                                            } else if (privacyMasked && areaMode == HeatmapAreaMode.MY_HOLDINGS) {
+                                                // P1 #18: Never leak private holding metadata across navigation while privacyMasked is ON
+                                                bucketExplanationNote = if (isZh) {
+                                                    "隐私脱敏已开启：已屏蔽个人持仓热图跳转，关闭隐私脱敏后即可查看对应 K 线。"
+                                                } else {
+                                                    "Privacy Mask active: private holding K-line navigation is disabled until unmasked."
+                                                }
+                                            } else {
+                                                bucketExplanationNote = null
+                                                val safeName = if (privacyMasked) rect.item.label else (meta?.displayName ?: rect.item.label)
+                                                onOpenKline(rect.item.label, safeName, meta?.market ?: "US")
+                                            }
                                         }
                                         .padding(3.dp),
                                     contentAlignment = Alignment.Center,
@@ -466,7 +532,27 @@ fun UsSquarifiedHeatmapScreen(
                         border = BorderStroke(1.dp, colors.border),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clickable { onOpenKline(tile.input.id, tile.displayName, tile.market) },
+                            .clickable {
+                                if (tile.isSyntheticBucket || !tile.canOpenKline) {
+                                    bucketExplanationNote = if (privacyMasked) {
+                                        if (isZh) "该项为组合汇总/现金缓冲项（隐私模式下已隐藏明细）。" else "Summary/cash bucket (masked)."
+                                    } else if (isZh) {
+                                        "「${tile.displayName}」为组合汇总或现金/尾仓项，不含单一可交易个股 K 线。"
+                                    } else {
+                                        "\"${tile.displayName}\" is a portfolio aggregate/cash bucket without a single-stock K-line."
+                                    }
+                                } else if (privacyMasked && areaMode == HeatmapAreaMode.MY_HOLDINGS) {
+                                    bucketExplanationNote = if (isZh) {
+                                        "隐私脱敏已开启：已屏蔽个人持仓跳转，关闭隐私脱敏后即可查看对应 K 线。"
+                                    } else {
+                                        "Privacy Mask active: private holding K-line navigation is disabled."
+                                    }
+                                } else {
+                                    bucketExplanationNote = null
+                                    val safeName = if (privacyMasked) tile.input.label else tile.displayName
+                                    onOpenKline(tile.input.label, safeName, tile.market)
+                                }
+                            },
                     ) {
                         Row(
                             modifier = Modifier

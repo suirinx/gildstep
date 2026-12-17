@@ -702,6 +702,7 @@ fun MarketHubScreen(
                             onQuickRecord = { sym, name, mkt, cur, livePriceText ->
                                 onSelectSymbolForQuickRecord(sym, name, mkt, cur, livePriceText)
                             },
+                            privacyMasked = privacyMasked,
                         )
                     }
                 }
@@ -1647,12 +1648,18 @@ fun MarketHubScreen(
                             val todayDate = LocalDate.now()
                             val todayIso = todayDate.toString()
                             val cutoff48hIso = todayDate.plusDays(2).toString()
+                            // P1 #22-Android & P2 #4-Android: Always anchor US Top-50 7D window to America/New_York!
+                            val nyTodayDate = MarketRadarService.usMarketToday()
                             val top50Base = if (state.onlyRelevantCalendar) {
                                 state.top50EarningsEvents.filter { it.isRelevantToMe }
                             } else {
                                 state.top50EarningsEvents
                             }
-                            val top50Window = filterTop50Next7Days(top50Base, todayDate)
+                            val top50Window = filterTop50Next7Days(
+                                events = top50Base,
+                                todayDate = nyTodayDate,
+                                coverage = state.top50EarningsCoverage,
+                            )
                             val filteredCal = when (activeTab) {
                                 CalendarCategoryFilter.TOP_50_EARNINGS -> top50Window.within7Days
                                 CalendarCategoryFilter.MACRO_EVENTS -> {
@@ -1670,15 +1677,36 @@ fun MarketHubScreen(
                                 }
                             }
 
+                            if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && top50Window.isPartialCoverage && filteredCal.isNotEmpty()) {
+                                val cov = state.top50EarningsCoverage
+                                Text(
+                                    text = if (isZh) {
+                                        "部分拉取提示：已覆盖 ${(cov?.coveredCount ?: 0) + (cov?.pendingCount ?: 0)}/${cov?.totalCount ?: 50} 家（${cov?.failedCount ?: 0} 失败，${cov?.timedOutCount ?: 0} 超时），结果可能不完整。"
+                                    } else {
+                                        "Partial coverage: ${(cov?.coveredCount ?: 0) + (cov?.pendingCount ?: 0)}/${cov?.totalCount ?: 50} fetched (${cov?.failedCount ?: 0} failed, ${cov?.timedOutCount ?: 0} timed out)."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = colors.statusWarn,
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+
                             if (filteredCal.isEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    val cov = state.top50EarningsCoverage
                                     val emptyText = when {
-                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && state.top50EarningsEvents.isEmpty() ->
+                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && cov == null && state.top50EarningsEvents.isEmpty() ->
                                             if (isZh) "暂未加载近 7 日美股 Top 50 财报排期，点击下方按钮立即拉取。" else "US Top 50 (7D) earnings schedule not loaded yet."
+                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && top50Window.isPartialCoverage ->
+                                            if (isZh) {
+                                                "Top 50 财报部分拉取未完成（已覆盖 ${(cov?.coveredCount ?: 0) + (cov?.pendingCount ?: 0)}/${cov?.totalCount ?: 50} 家，${cov?.failedCount ?: 0} 失败，${cov?.timedOutCount ?: 0} 超时），未确认 7 日内无财报，请点击重试。"
+                                            } else {
+                                                "Incomplete Top 50 coverage (${(cov?.coveredCount ?: 0) + (cov?.pendingCount ?: 0)}/${cov?.totalCount ?: 50}; ${cov?.failedCount ?: 0} failed, ${cov?.timedOutCount ?: 0} timed out). Cannot confirm zero earnings in 7D."
+                                            }
                                         activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && top50Window.hasOnlyUnavailableOrTbd ->
                                             if (isZh) "Top 50 财报日期暂不可用或均处于待公告状态，请稍后点击刷新重试（未确认 7 日内无财报）。" else "Top 50 earnings dates unavailable or TBD only; retry refresh."
                                         activeTab == CalendarCategoryFilter.TOP_50_EARNINGS ->
-                                            if (isZh) "未来 7 天内暂无美股 Top 50 公司发布财报。" else "No US Top 50 companies scheduled to report within the next 7 days."
+                                            if (isZh) "未来 7 天内暂无美股 Top 50 公司发布财报（美东日期 ${nyTodayDate} 起 7 日）。" else "No US Top 50 companies scheduled to report in the next 7 days (NY date $nyTodayDate)."
                                         else ->
                                             if (isZh) "当前筛选条件下暂无近期财经与财报日历事件。" else "No calendar events matching current filters."
                                     }
@@ -2134,19 +2162,22 @@ internal data class Top50EarningsWindow(
     val within7Days: List<MatchedCalendarEvent>,
     val nextUpcoming: MatchedCalendarEvent?,
     val hasOnlyUnavailableOrTbd: Boolean = false,
+    val isPartialCoverage: Boolean = false,
 )
 
 private val ISO_DATE_10_REGEX = Regex("^\\d{4}-\\d{2}-\\d{2}$")
 
 /**
  * Round 7.3: Filters US Top-50 earnings events strictly to 7 calendar days `[today, today + 6]`
- * (`todayIso <= dateIso < today.plusDays(7)` — valid 10-char ISO date, sorted ascending by date
- * then Top-50 market-cap rank), surfaces the nearest upcoming Top-50 company from `today + 7`
- * onward, and distinguishes unavailable/TBD-only schedules from a verified empty 7-day window.
+ * anchored to `America/New_York` (`todayIso <= dateIso < today.plusDays(7)` — valid 10-char ISO date,
+ * sorted ascending by date then Top-50 market-cap rank), surfaces the nearest upcoming Top-50 company
+ * from `today + 7` onward, and distinguishes partial coverage / unavailable-only schedules from a
+ * verified empty 7-day window.
  */
 internal fun filterTop50Next7Days(
     events: List<MatchedCalendarEvent>,
-    todayDate: LocalDate = LocalDate.now(),
+    todayDate: LocalDate = MarketRadarService.usMarketToday(),
+    coverage: io.github.suirinx.gildstep.viewmodel.Top50EarningsCoverageSummary? = null,
 ): Top50EarningsWindow {
     val todayIso = todayDate.toString()
     val exclusiveEndIso = todayDate.plusDays(7).toString()
@@ -2174,9 +2205,11 @@ internal fun filterTop50Next7Days(
         .sortedWith(compareBy<MatchedCalendarEvent> { it.event.dateIso }.thenBy { rankOf(it) })
         .firstOrNull()
 
+    val isPartial = coverage != null && !coverage.isFullyCovered
     return Top50EarningsWindow(
         within7Days = within7Days,
         nextUpcoming = nextUpcoming,
         hasOnlyUnavailableOrTbd = events.isNotEmpty() && validDated.isEmpty(),
+        isPartialCoverage = isPartial,
     )
 }

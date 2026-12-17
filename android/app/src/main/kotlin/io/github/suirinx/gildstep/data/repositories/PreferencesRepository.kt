@@ -270,10 +270,19 @@ class PreferencesRepository(
         runCatching { json.decodeFromString(ListSerializer(PtrPoliticianTrade.serializer()), raw) }.getOrDefault(emptyList())
     }
 
-    suspend fun saveImportedPtrTrades(trades: List<PtrPoliticianTrade>) = withContext(Dispatchers.IO) {
+    /**
+     * Persists ALL deduplicated PTR trades with NO silent 300-row cap (P1 #25) using a unified
+     * dedupe key including `amountRangeRaw`, returning the exact persisted count and letting
+     * write errors propagate honestly.
+     */
+    suspend fun saveImportedPtrTrades(trades: List<PtrPoliticianTrade>): Int = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
-        setKeyValue(KEY_IMPORTED_PTR_TRADES, json.encodeToString(ListSerializer(PtrPoliticianTrade.serializer()), trades.take(300)))
+        val deduped = trades.distinctBy {
+            "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}"
+        }
+        setKeyValue(KEY_IMPORTED_PTR_TRADES, json.encodeToString(ListSerializer(PtrPoliticianTrade.serializer()), deduped))
         bumpRevision()
+        deduped.size
     }
 
     suspend fun listDisclosureInbox(): List<ProAlertsAndBriefEngine.DisclosureInboxItem> = withContext(Dispatchers.IO) {

@@ -496,7 +496,9 @@ export class SchwabFullTraderClient {
         ''
       const isTradable = verifiedHash.length > 0 && SAFE_SCHWAB_SEGMENT_PATTERN.test(verifiedHash)
       const accountHash = isTradable ? verifiedHash : ''
-      const accountRef = accountHash || accountNumber
+      const maskedSuffix = accountNumber.length > 4 ? accountNumber.slice(-4) : 'xxxx'
+      // NEVER expose raw accountNumber as accountId when verified accountHash mapping is absent
+      const accountRef = isTradable ? accountHash : `unverified:schwab_***${maskedSuffix}`
 
       if (isTradable) {
         resolvedAccountHashes.push(accountHash)
@@ -659,6 +661,7 @@ export class SchwabFullTraderClient {
         accountId: accountRef,
         accountHash,
         tradable: isTradable,
+        reasonCode: isTradable ? null : 'MISSING_ACCOUNT_HASH_MAPPING',
         accountAlias: maskedAlias,
         accountType: String(secAcct.type ?? 'INDIVIDUAL'),
         currency,
@@ -1084,12 +1087,19 @@ export class SchwabFullTraderClient {
       )
     }
 
-    const root = asRecord(res.data) ?? {}
-    const orderBalance = asRecord(root.orderBalance) ?? {}
+    const root = asRecord(res.data)
+    if (!root || Object.keys(root).length === 0) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        'Charles Schwab previewOrder returned an empty response payload'
+      )
+    }
+
+    const orderBalance = asRecord(root.orderBalance)
     const commissionAndFee = asRecord(root.commissionAndFee) ?? {}
     const commissionRec = asRecord(commissionAndFee.commission) ?? {}
     const feeRec = asRecord(commissionAndFee.fee) ?? {}
-    const orderStrategy = asRecord(root.orderStrategy) ?? {}
+    const orderStrategy = asRecord(root.orderStrategy)
     const orderValidation = asRecord(root.orderValidationResult) ?? {}
 
     const currency: CurrencyCode = intent.currency ?? 'USD'
@@ -1098,29 +1108,22 @@ export class SchwabFullTraderClient {
     const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
     const tif: BrokerLiveOrderTif = intent.tif ?? 'DAY'
 
-    const orderValueMajor =
-      toFiniteNumber(orderBalance.orderValue) ??
-      quantity * (intent.limitPrice ?? intent.stopPrice ?? 0)
-    const commissionMajor =
-      (toFiniteNumber(commissionRec.commissionLegs) ?? 0) +
-      (toFiniteNumber(feeRec.feeLegs) ?? 0) +
-      (toFiniteNumber(orderBalance.projectedCommission) ?? 0)
-    const marginChangeMajor = toFiniteNumber(orderBalance.projectedInitialMarginChange)
-    const buyingPowerAfterMajor = toFiniteNumber(orderBalance.projectedAvailableFund)
-    const estimatedPrice =
-      quantity > 0 && orderValueMajor > 0
-        ? Math.round((orderValueMajor / quantity) * 10_000) / 10_000
-        : toFiniteNumber(orderStrategy.price) ?? intent.limitPrice ?? intent.stopPrice ?? 0
-
     const warnings: string[] = []
     const rejects: string[] = []
-    for (const key of ['warns', 'alerts']) {
+    for (const key of ['warns', 'alerts', 'validationDetails']) {
       const list = orderValidation[key]
       if (Array.isArray(list)) {
         for (const item of list) {
           const rec = asRecord(item)
           if (typeof rec?.message === 'string' && rec.message.trim()) {
             warnings.push(rec.message.trim())
+          } else if (typeof item === 'string' && item.trim()) {
+            warnings.push(item.trim())
+          } else if (rec) {
+            const fallbackCode = String(
+              rec.code ?? rec.activityMessageId ?? rec.validationRuleName ?? ''
+            ).trim()
+            if (fallbackCode) warnings.push(fallbackCode)
           }
         }
       }
@@ -1132,9 +1135,45 @@ export class SchwabFullTraderClient {
           rejects.push(rec.message.trim())
         } else if (typeof item === 'string' && item.trim()) {
           rejects.push(item.trim())
+        } else {
+          const fallbackCode = String(
+            rec?.code ?? rec?.activityMessageId ?? rec?.validationRuleName ?? 'SCHWAB_ORDER_REJECTED'
+          ).trim()
+          rejects.push(fallbackCode || 'SCHWAB_ORDER_REJECTED')
         }
       }
     }
+
+    const parsedOrderValue = toFiniteNumber(orderBalance?.orderValue)
+    const parsedStrategyPrice = toFiniteNumber(orderStrategy?.price)
+    if (rejects.length === 0) {
+      if (!orderBalance && !orderStrategy) {
+        throw new SchwabFullTraderError(
+          'BROKER_API_ERROR',
+          'Charles Schwab previewOrder response missing both orderBalance and orderStrategy'
+        )
+      }
+      if (parsedOrderValue === null && (parsedStrategyPrice === null || quantity <= 0)) {
+        throw new SchwabFullTraderError(
+          'BROKER_API_ERROR',
+          'Charles Schwab previewOrder response missing valid orderValue and orderStrategy price'
+        )
+      }
+    }
+
+    const orderValueMajor =
+      parsedOrderValue ??
+      (parsedStrategyPrice !== null && quantity > 0 ? quantity * parsedStrategyPrice : 0)
+    const commissionMajor =
+      (toFiniteNumber(commissionRec.commissionLegs) ?? 0) +
+      (toFiniteNumber(feeRec.feeLegs) ?? 0) +
+      (toFiniteNumber(orderBalance?.projectedCommission) ?? 0)
+    const marginChangeMajor = toFiniteNumber(orderBalance?.projectedInitialMarginChange)
+    const buyingPowerAfterMajor = toFiniteNumber(orderBalance?.projectedAvailableFund)
+    const estimatedPrice =
+      quantity > 0 && orderValueMajor > 0
+        ? Math.round((orderValueMajor / quantity) * 10_000) / 10_000
+        : parsedStrategyPrice ?? intent.limitPrice ?? intent.stopPrice ?? 0
 
     return {
       provider: 'schwab',
@@ -1157,9 +1196,11 @@ export class SchwabFullTraderClient {
       equityWithLoanChangeMinor: null,
       buyingPowerAfterMinor:
         buyingPowerAfterMajor !== null ? toMinor(buyingPowerAfterMajor, currency) : null,
-      currentPositionWeightPct: 0,
-      postTradePositionWeightPct: 0,
-      weightDeltaPct: 0,
+      currentPositionWeightPct: null,
+      postTradePositionWeightPct: null,
+      weightDeltaPct: null,
+      weightImpactStatus: 'unassessed',
+      weightImpactReasonCode: null,
       warnings,
       rejects,
       previewedAt: this.nowProvider().toISOString(),

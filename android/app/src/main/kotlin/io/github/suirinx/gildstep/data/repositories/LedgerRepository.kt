@@ -233,6 +233,64 @@ class LedgerRepository(
     }
 
     /**
+     * Atomically deduplicates by `(institution_code, external_account_ref, broker_order_id)` and
+     * inserts an entire broker batch (verified filled order, synced transactions, or snapshot delta
+     * calibration) inside ONE SQLite WAL transaction — rolling back everything on any error (P1 #10/#12).
+     */
+    suspend fun writeBrokerBatchIdempotentInSingleTx(
+        inputs: List<RecordEconomicEventInput>,
+    ): List<CommittedOperationReceipt> = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        if (inputs.isEmpty()) return@withContext emptyList()
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
+
+        val committed = mutableListOf<CommittedOperationReceipt>()
+        db.beginTransaction()
+        try {
+            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
+            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) {
+                keyManager.activeKeyEpoch.coerceAtLeast(1).toString()
+            }.toIntOrNull() ?: 1).coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+            for (input in inputs) {
+                val inst = input.institutionCode?.trim().orEmpty()
+                val extAcct = input.externalAccountRef?.trim().orEmpty()
+                val orderId = input.brokerOrderId?.trim().orEmpty()
+                if (inst.isNotEmpty() && orderId.isNotEmpty()) {
+                    val exists = db.rawQuery(
+                        "SELECT 1 FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? AND materialized_status = 'active' LIMIT 1",
+                        arrayOf(inst, extAcct, orderId),
+                    ).use { c -> c.moveToFirst() }
+                    if (exists) continue
+                }
+                committed += writeOperationInTx(
+                    db = db,
+                    input = input,
+                    ledgerId = ledgerId,
+                    identity = identity,
+                    keyManager = keyManager,
+                    actorEpoch = actorEpoch,
+                    keyEpoch = keyEpoch,
+                    now = now,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        if (committed.isNotEmpty()) {
+            notifyChanged()
+        }
+        committed
+    }
+
+    /**
      * Atomically commits a backfilled historical trade AND calibrates the overlapping opening snapshot
      * (`holdings_snapshots`, `position_entries`, plus signed `CALIBRATION` operation + `GSOP1` outbox)
      * inside ONE SQLite WAL transaction so shares are NEVER double-counted (Review Focus #4).
@@ -1875,6 +1933,9 @@ class LedgerRepository(
             note = effectiveNote,
             pendingConfirmation = input.pendingConfirmation || effectiveWireOpType == "FUND_SUBSCRIBE_PENDING",
             cutoffWindow = normalizedCutoff,
+            institutionCode = input.institutionCode,
+            externalAccountRef = input.externalAccountRef,
+            brokerOrderId = input.brokerOrderId,
         )
         val payloadObj = json.parseToJsonElement(payloadCanonical).jsonObject
 
@@ -3287,6 +3348,9 @@ class LedgerRepository(
         note: String?,
         pendingConfirmation: Boolean = false,
         cutoffWindow: String? = null,
+        institutionCode: String? = null,
+        externalAccountRef: String? = null,
+        brokerOrderId: String? = null,
     ): String {
         val fields = linkedMapOf(
             "accountId" to escapeJson(accountId),
@@ -3313,6 +3377,16 @@ class LedgerRepository(
         }
         if (!cutoffWindow.isNullOrBlank()) {
             fields["cutoffWindow"] = escapeJson(cutoffWindow)
+        }
+        // P1 #11: Include exact camelCase broker identity fields matching Desktop MergeEngine.ts:251
+        if (!institutionCode.isNullOrBlank()) {
+            fields["institutionCode"] = escapeJson(institutionCode.trim())
+        }
+        if (!externalAccountRef.isNullOrBlank()) {
+            fields["externalAccountRef"] = escapeJson(externalAccountRef.trim())
+        }
+        if (!brokerOrderId.isNullOrBlank()) {
+            fields["brokerOrderId"] = escapeJson(brokerOrderId.trim())
         }
         return fields.entries.sortedBy { it.key }.joinToString(prefix = "{", postfix = "}") { (k, v) ->
             "\"$k\":$v"

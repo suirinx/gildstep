@@ -11,6 +11,9 @@ import io.github.suirinx.gildstep.model.TrustedDeviceRecord
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Typed repository for Operation Log v1 sync tables:
@@ -143,6 +146,37 @@ class SyncStateRepository(
 
     suspend fun resolveConflict(conflictId: String, decisionJson: String, resolutionOpId: String) = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
+        val db = dbHelper.writableDatabase
+        val broker = db.rawQuery(
+            "SELECT 1 FROM sync_conflicts WHERE conflict_id = ? AND conflict_kind = 'broker_order_mismatch'",
+            arrayOf(conflictId),
+        ).use { it.moveToFirst() }
+        val choice = if (broker) {
+            ((Json.parseToJsonElement(decisionJson) as? JsonObject)?.get("choice") as? JsonPrimitive)?.content
+        } else null
+        if (choice == "KEEP_LOCAL" || choice == "KEEP_REMOTE") {
+            // The application constructs its ledger repository lazily on the first ledger notification.
+            if (dbHelper.projectBrokerResolutionInTx == null) onMutated()
+            val project = checkNotNull(dbHelper.projectBrokerResolutionInTx)
+            db.beginTransaction()
+            try {
+                db.execSQL(
+                    "UPDATE staged_broker_decisions SET apply_status = 'pending' WHERE operation_id = ? AND entity_id = ?",
+                    arrayOf(resolutionOpId, conflictId),
+                )
+                db.execSQL(
+                    "INSERT INTO ledger_operations SELECT * FROM staged_broker_decisions WHERE operation_id = ? AND entity_id = ?",
+                    arrayOf(resolutionOpId, conflictId),
+                )
+                project(conflictId, resolutionOpId)
+                db.delete("staged_broker_decisions", "operation_id = ?", arrayOf(resolutionOpId))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            onMutated()
+            return@withContext
+        }
         val now = Instant.now().toString()
         val cv = ContentValues().apply {
             put("status", "resolved")

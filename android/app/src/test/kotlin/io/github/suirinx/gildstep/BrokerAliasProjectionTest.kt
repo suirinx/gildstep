@@ -6,6 +6,8 @@ import io.github.suirinx.gildstep.crypto.InMemorySecretCipher
 import io.github.suirinx.gildstep.data.repositories.LedgerRepository
 import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
 import io.github.suirinx.gildstep.model.TrustedDeviceRecord
+import io.github.suirinx.gildstep.sync.conflicts.ConflictResolutionChoice
+import io.github.suirinx.gildstep.sync.protocol.DeviceIdentityKeys
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import java.util.UUID
@@ -41,8 +43,13 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
         )
         peers += app
         app.preferencesRepo.load()
-        for (actor in listOf(a, b)) {
-            app.operationStore.registerTrustedDevice(
+        app.trust(a, b)
+        return app
+    }
+
+    private fun GildstepAppContainer.trust(vararg actors: DeviceIdentityKeys) {
+        for (actor in actors) {
+            operationStore.registerTrustedDevice(
                 TrustedDeviceRecord(
                     deviceId = actor.deviceId, ledgerId = ledger, displayName = "Peer", platform = if (actor == a) "android" else "windows",
                     ed25519PublicKeyB64 = SyncCrypto.b64Encode(actor.ed25519PublicKeyRaw),
@@ -51,7 +58,6 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
                 ),
             )
         }
-        return app
     }
 
     private fun buy(vararg aliases: String) = RecordEconomicEventInput(
@@ -65,7 +71,7 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
         ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(rows.map { mapping to it })
 
     private val GildstepAppContainer.db get() = ledgerDbHelper.writableDatabase
-    private fun SQLiteDatabase.number(sql: String): Long = rawQuery(sql, null).use {
+    private fun SQLiteDatabase.number(sql: String, vararg args: String): Long = rawQuery(sql, args).use {
         assertTrue(it.moveToFirst())
         it.getLong(0)
     }
@@ -113,6 +119,218 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
             assertEquals(1L, app.db.number("SELECT COUNT(*) FROM cash_entries"))
             assertEquals(3, app.book(buy("trade:TRD-9"), buy("exec:EX-9"), buy("tx:T9")).skippedActiveCount)
             assertBalances(app.db)
+        }
+    }
+
+    @Test
+    fun keepLocalReactivatesTheQuarantinedExecutionOnBothPeers(): Unit = runBlocking {
+        resolveBrokerMismatch(ConflictResolutionChoice.KEEP_LOCAL)
+    }
+
+    @Test
+    fun keepRemoteReplacesTheQuarantinedExecutionOnBothPeers(): Unit = runBlocking {
+        resolveBrokerMismatch(ConflictResolutionChoice.KEEP_REMOTE)
+    }
+
+    private suspend fun resolveBrokerMismatch(choice: ConflictResolutionChoice) {
+        val first = peer()
+        val second = peer()
+        val actor = first.getOrCreateLocalDeviceIdentity()
+        first.trust(actor)
+        second.trust(actor)
+        val local = operation(actor, "BUY", "local", payload("trade:L", "exec:E"))
+        val remote = operation(b, "BUY", "remote", buildJsonObject {
+            for ((key, value) in payload("exec:E", "tx:R")) put(key, value)
+            put("fee", "1.00")
+        })
+        val (winner, fee) = if (choice == ConflictResolutionChoice.KEEP_LOCAL) local to 0L else remote to 100L
+        for ((app, own, other) in listOf(Triple(first, local, remote), Triple(second, remote, local))) {
+            val engine = app.createMergeEngine(ledger)
+            engine.ingestOperations(listOf(own), "local")
+            assertBalances(app.db, cash = if (own == local) -100_000L else -100_100L)
+            val result = engine.ingestOperations(listOf(other), "lan")
+            assertEquals("broker_order_mismatch", result.evaluation.conflicts.single().conflictKind)
+            assertEquals(1L, app.db.number("SELECT COUNT(*) FROM ledger_events WHERE materialized_status = 'quarantined'"))
+            app.ledgerDbHelper.close()
+            val peerOnly = if (own == local) buy("tx:R").copy(feeMinor = 100L) else buy("trade:L")
+            val blocked = app.book(peerOnly)
+            assertTrue(blocked.committed.isEmpty())
+            assertEquals(1, blocked.reconcileConflictCount)
+            assertEquals(1, app.syncStateRepo.listOpenConflicts().size)
+            assertBalances(app.db, shares = 0, cash = 0)
+        }
+        val conflict = first.syncStateRepo.listOpenConflicts().single()
+        val receipt = first.createConflictResolver(ledger).resolveOneClick(conflict, choice, ledger, 1, actor)
+        val decision = first.operationStore.listAllOperations().single { "winningOpIds" in it.payload }
+        assertEquals(JsonArray(listOf(JsonPrimitive(winner.operationId))), decision.payload["winningOpIds"])
+        assertTrue(receipt.resolutionOperation.operationId in first.operationStore.listQueuedOutboxOperationIds())
+        assertTrue(decision.operationId in first.operationStore.listQueuedOutboxOperationIds())
+
+        suspend fun assertWinner(app: GildstepAppContainer) {
+            assertTrue(app.syncStateRepo.listOpenConflicts().isEmpty())
+            assertEquals(0L, app.db.number("SELECT COUNT(*) FROM ledger_operations WHERE apply_status != 'applied'"))
+            assertEquals(0L, app.db.number("SELECT COUNT(*) FROM sync_cursors WHERE pending_count != 0 OR applied_seq != validated_seq"))
+            assertEquals(1L, app.db.number("SELECT COUNT(*) FROM ledger_events WHERE event_type = 'BUY'"))
+            assertEquals(3L, app.db.number(
+                "SELECT COUNT(*) FROM broker_id_aliases a JOIN ledger_events e ON e.id = a.event_id " +
+                    "WHERE e.materialized_status = 'active' AND e.source_operation_id = ?", winner.operationId,
+            ))
+            assertBalances(app.db, cash = -100_000L - fee)
+        }
+        assertWinner(first)
+        first.ledgerDbHelper.close()
+        assertWinner(first)
+        repeat(2) {
+            for ((sender, receiver) in listOf(first to second, second to first)) {
+                val received = receiver.createMergeEngine(ledger)
+                    .ingestOperations(sender.operationStore.listAllOperations().reversed(), "lan")
+                assertTrue(received.rejectedOperationIds.isEmpty())
+                assertTrue(received.evaluation.conflicts.isEmpty())
+                assertEquals(100_000L + fee, received.evaluation.positionsByBucket.values.single().costBasisMinor)
+                assertWinner(receiver)
+                receiver.ledgerDbHelper.close()
+                assertWinner(receiver)
+            }
+        }
+        for (app in listOf(first, second)) {
+            val rows = listOf("trade:L", "exec:E", "tx:R").map { buy(it).copy(feeMinor = fee) }
+            assertEquals(3, app.book(*rows.toTypedArray()).skippedActiveCount)
+            assertBalances(app.db, cash = -100_000L - fee)
+        }
+    }
+
+    @Test
+    fun otherBrokerChoicesStillUseTheOriginalResolutionPath(): Unit = runBlocking {
+        for (choice in listOf(ConflictResolutionChoice.KEEP_BOTH, ConflictResolutionChoice.RECONCILE_SNAPSHOT)) {
+            val app = peer()
+            val left = operation(a, "BUY", "left", payload("trade:L"))
+            val right = operation(b, "BUY", "right", buildJsonObject {
+                for ((key, value) in payload("trade:L", "exec:E")) put(key, value)
+                put("fee", "1.00")
+            })
+            val conflict = app.createMergeEngine(ledger).ingestOperations(listOf(left, right), "lan").evaluation.conflicts.single()
+            val receipt = app.createConflictResolver(ledger).resolveOneClick(conflict, choice, ledger, 1, a)
+            assertTrue(app.syncStateRepo.listOpenConflicts().isEmpty())
+            val stored = app.operationStore.listAllOperations().single { it.opType == "CONFLICT_RESOLVE" }
+            assertEquals(receipt.resolutionOperation.operationHash, stored.operationHash)
+        }
+    }
+
+    @Test
+    fun failedReactivationRollsBackDecisionOutboxAndProjectionTogether(): Unit = runBlocking {
+        val app = peer()
+        val actor = app.getOrCreateLocalDeviceIdentity()
+        app.trust(actor)
+        val own = operation(actor, "BUY", "mine", payload("trade:L"))
+        val other = operation(b, "BUY", "theirs", buildJsonObject {
+            for ((key, value) in payload("trade:L", "exec:E")) put(key, value)
+            put("fee", "1.00")
+        })
+        val engine = app.createMergeEngine(ledger)
+        engine.ingestOperations(listOf(own), "local")
+        engine.ingestOperations(listOf(other), "lan")
+        val conflict = app.syncStateRepo.listOpenConflicts().single()
+        app.db.execSQL(
+            "CREATE TEMP TRIGGER fail_activation BEFORE UPDATE OF materialized_status ON ledger_events " +
+                "WHEN NEW.materialized_status = 'active' BEGIN SELECT RAISE(ABORT, 'interrupted'); END",
+        )
+        suspend fun resolve() = app.createConflictResolver(ledger).resolveOneClick(
+            conflict, ConflictResolutionChoice.KEEP_LOCAL, ledger, 1, actor,
+        )
+        assertTrue(runCatching { resolve() }.isFailure)
+        app.ledgerDbHelper.close()
+        assertEquals(conflict, app.syncStateRepo.listOpenConflicts().single())
+        assertEquals(2, app.operationStore.listAllOperations().size)
+        assertTrue(app.operationStore.listQueuedOutboxOperationIds().isEmpty())
+        assertBalances(app.db, shares = 0, cash = 0)
+        resolve()
+        assertTrue(app.syncStateRepo.listOpenConflicts().isEmpty())
+        assertBalances(app.db)
+    }
+
+    @Test
+    fun legacyClosedConflictRecoversOnFirstLedgerReadWithoutSync(): Unit = runBlocking {
+        val app = peer()
+        val engine = app.createMergeEngine(ledger)
+        val local = operation(a, "BUY", "local", payload("trade:L"))
+        val remote = operation(b, "BUY", "other", buildJsonObject {
+            for ((key, value) in payload("trade:L", "exec:E")) put(key, value)
+            put("fee", "1.00")
+        })
+        engine.ingestOperations(listOf(local), "local")
+        val conflict = engine.ingestOperations(listOf(remote), "lan").evaluation.conflicts.single()
+        val intent = operation(a, "CONFLICT_RESOLVE", conflict.conflictId, buildJsonObject {
+            put("conflictId", conflict.conflictId)
+            put("choice", "KEEP_LOCAL")
+        }, local, mapOf("${b.deviceId}:1" to 1L))
+        assertTrue(app.operationStore.insertOperationIfAbsent(intent))
+        app.operationStore.updateOperationApplyStatus(intent.operationId, "applied")
+        app.db.execSQL("UPDATE sync_conflicts SET status = 'resolved', resolution_op_id = ?", arrayOf(intent.operationId))
+        assertBalances(app.db, shares = 0, cash = 0)
+        app.ledgerDbHelper.close()
+        assertEquals("active", app.ledgerRepo.listAllEvents().single().materializedStatus)
+        assertBalances(app.db)
+        assertEquals(1, app.book(buy("exec:E")).skippedActiveCount)
+    }
+
+    @Test
+    fun lateCompatibleCopyCannotRestoreTheLoserAndContradictoryChoicesReopenReview(): Unit = runBlocking {
+        val app = peer()
+        val engine = app.createMergeEngine(ledger)
+        val local = operation(a, "BUY", "local", payload("trade:L"))
+        val remote = operation(b, "BUY", "remote", buildJsonObject {
+            for ((key, value) in payload("trade:L", "exec:E")) put(key, value)
+            put("fee", "1.00")
+        })
+        val late = operation(b, "BUY", "late", payload("exec:E"), remote)
+        fun selection(winner: String, loser: String) = buildJsonObject {
+            put("conflictId", "decision")
+            put("choice", "KEEP_LOCAL")
+            put("winningOpIds", JsonArray(listOf(JsonPrimitive(winner))))
+            put("conflictingOpIds", JsonArray(listOf(JsonPrimitive(winner), JsonPrimitive(loser))))
+            put("suppressedOpId", loser)
+        }
+        val chooseLocal = operation(a, "CONFLICT_RESOLVE", "decision", selection(local.operationId, remote.operationId),
+            local, mapOf("${b.deviceId}:1" to 1L))
+        val chooseRemote = operation(b, "CONFLICT_RESOLVE", "decision", selection(remote.operationId, local.operationId),
+            late, mapOf("${a.deviceId}:1" to 1L))
+        engine.ingestOperations(listOf(remote), "local")
+        assertBalances(app.db, cash = -100_100L)
+        engine.ingestOperations(listOf(late, chooseLocal, local), "lan")
+        assertBalances(app.db)
+        assertEquals(1L, app.db.number("SELECT COUNT(*) FROM ledger_events WHERE event_type = 'BUY'"))
+        assertTrue(app.syncStateRepo.listOpenConflicts().isEmpty())
+        repeat(2) {
+            engine.ingestOperations(listOf(chooseRemote), "lan")
+            app.ledgerDbHelper.close()
+            assertBalances(app.db, shares = 0, cash = 0)
+            assertEquals("broker_order_mismatch", app.syncStateRepo.listOpenConflicts().single().conflictKind)
+        }
+    }
+
+    @Test
+    fun explicitWinnerFromAnotherBucketFormatAppliesOnlyToItsExactMembers(): Unit = runBlocking {
+        val app = peer()
+        val mine = operation(a, "BUY", "mine", payload("trade:L"))
+        val theirs = operation(b, "BUY", "theirs", buildJsonObject {
+            for ((key, value) in payload("trade:L", "exec:E")) put(key, value)
+            put("fee", "1.00")
+        })
+        val decision = operation(b, "CONFLICT_RESOLVE", "alternate-bucket", buildJsonObject {
+            put("conflictId", "alternate-bucket")
+            put("action", "keep_local")
+            put("conflictingOpIds", JsonArray(listOf(JsonPrimitive(theirs.operationId), JsonPrimitive(mine.operationId))))
+            put("winningOpIds", JsonArray(listOf(JsonPrimitive(theirs.operationId))))
+        }, theirs, mapOf("${a.deviceId}:1" to 1L))
+        val engine = app.createMergeEngine(ledger)
+        engine.ingestOperations(listOf(mine), "local")
+        engine.ingestOperations(listOf(theirs), "lan")
+        assertEquals("broker_order_mismatch", app.syncStateRepo.listOpenConflicts().single().conflictKind)
+        repeat(2) {
+            assertTrue(engine.ingestOperations(listOf(decision), "lan").rejectedOperationIds.isEmpty())
+            assertTrue(app.syncStateRepo.listOpenConflicts().isEmpty())
+            app.ledgerDbHelper.close()
+            assertBalances(app.db, cash = -100_100L)
         }
     }
 

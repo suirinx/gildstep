@@ -497,7 +497,11 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
       throw new LedgerEngineError('VALIDATION_ERROR', 'FEE event requires non-negative fee or gross amount')
     }
     const totalFeeBaseMinor = convertMinorCurrency(totalFeeMinor, currency, baseCurrency, txFxRateMicros)
-    const event = makeEvent('FEE', seqInDay, null, input.note ?? null)
+    // A broker can report a withholding before its dividend. Preserve the tax
+    // identity in both the local posting and its operation even without a link.
+    const withholding = !!institutionCode && source === 'csv' && taxMinor > 0 && feeMinor === 0 &&
+      input.grossAmountMinor === 0
+    const event = makeEvent(withholding ? 'DIVIDEND_TAX_ADJUSTMENT' : 'FEE', seqInDay, null, input.note ?? null)
     const positionEntries: PositionEntryRecord[] = []
     if (asset) {
       positionEntries.push({
@@ -510,11 +514,11 @@ export function buildTradeEventPlan(params: BuildTradeEventPlanParams): LedgerWr
         quantityDeltaScaled: 0,
         unitPriceScaled: 0,
         grossAmountMinor: 0,
-        feeMinor: totalFeeMinor,
-        taxMinor: 0,
+        feeMinor: withholding ? 0 : totalFeeMinor,
+        taxMinor: withholding ? totalFeeMinor : 0,
         currency,
         txFxRateMicros,
-        baseAmountMinor: totalFeeBaseMinor,
+        baseAmountMinor: withholding ? -totalFeeBaseMinor : totalFeeBaseMinor,
         costBasisOverrideMinor: null,
         pendingStatus: 'settled'
       })

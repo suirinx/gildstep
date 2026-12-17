@@ -98,6 +98,10 @@ export class ConflictResolver implements IConflictResolver {
   }
 
   public resolveConflict(decision: ConflictResolutionDecision): ImmutableLedgerOperation {
+    return this.engine.transaction(() => this.resolveInTransaction(decision))
+  }
+
+  private resolveInTransaction(decision: ConflictResolutionDecision): ImmutableLedgerOperation {
     const existing = this.getConflictById(decision.conflictId)
     if (!existing) {
       throw new Error(`Conflict not found: ${decision.conflictId}`)
@@ -105,9 +109,31 @@ export class ConflictResolver implements IConflictResolver {
 
     const identity = this.getLocalIdentity()
     const businessDate = this.nowProvider().toISOString().slice(0, 10)
-    const normalizedWinning = decision.winningOpIds
+    let normalizedWinning = decision.winningOpIds
       ? [...new Set(decision.winningOpIds)].sort()
       : undefined
+    let suppressedOpId: string | undefined
+    const broker = existing.conflictKind === 'broker_order_mismatch' ||
+      existing.details.originalConflictKind === 'broker_order_mismatch'
+    const conflictingOpIds = broker
+      ? existing.conflictingOpIds.filter((id) => this.store.getOperationById(id)?.opType !== 'CONFLICT_RESOLVE')
+      : existing.conflictingOpIds
+    if (broker &&
+        (decision.action === 'keep_local' || decision.action === 'keep_remote')) {
+      if (!normalizedWinning?.length) {
+        normalizedWinning = conflictingOpIds.filter((id) => {
+          const op = this.store.getOperationById(id)
+          return op && (op.actorId === identity.deviceId) === (decision.action === 'keep_local')
+        })
+      }
+      if (normalizedWinning.length !== 1 || !conflictingOpIds.includes(normalizedWinning[0])) {
+        throw new Error('Select exactly one candidate for this broker conflict')
+      }
+      if (conflictingOpIds.length === 2) {
+        const [winner] = normalizedWinning
+        suppressedOpId = conflictingOpIds.find((id) => id !== winner)
+      }
+    }
 
     const resolveOp = this.store.createSignedLocalOperation({
       ledgerId: identity.ledgerId,
@@ -122,8 +148,9 @@ export class ConflictResolver implements IConflictResolver {
       payload: {
         conflictId: decision.conflictId,
         action: decision.action,
+        ...(suppressedOpId ? { suppressedOpId, choice: decision.action.toUpperCase() } : {}),
         ...(normalizedWinning ? { winningOpIds: normalizedWinning } : {}),
-        conflictingOpIds: existing.conflictingOpIds,
+        conflictingOpIds,
         note: decision.note ?? null
       }
     })

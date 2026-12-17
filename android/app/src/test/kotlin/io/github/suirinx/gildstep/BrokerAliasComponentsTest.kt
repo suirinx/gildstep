@@ -17,7 +17,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 abstract class BrokerAliasFixture {
-    protected val ledger = "ledger-${UUID.randomUUID()}"
+    protected val ledger = SyncCrypto.sha256Hex(SyncCrypto.randomBytes(32))
     protected val a = SyncCrypto.generateDeviceIdentityKeys()
     protected val b = SyncCrypto.generateDeviceIdentityKeys()
 

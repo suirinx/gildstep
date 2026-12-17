@@ -21,7 +21,12 @@ import https from 'node:https'
 import type net from 'node:net'
 import path from 'node:path'
 import { APP_USER_AGENT } from '../../appVersion'
-import { ensureBrokerIdAliasesTable } from './brokerAliasStorage'
+import {
+  ensureBrokerIdAliasesTable,
+  linkStandaloneWithholdings,
+  promoteBrokerWithholding,
+  reserveBrokerAliases
+} from './brokerAliasStorage'
 import {
   emitSyncedBrokerAliasesUpdateOp,
   emitSyncedDividendTaxAdjustmentOp,
@@ -3564,6 +3569,7 @@ export class BrokerSyncService {
       event_id: string
       econ_key: string
       external_tx_id: string | null
+      event_date: string
     }> = []
 
     // Pre-load atomically persisted namespaced authoritative aliases for active (non-reversed) events
@@ -3580,8 +3586,9 @@ export class BrokerSyncService {
         econ_key: string
         external_tx_id: string | null
         is_reversed: number
+        event_date: string
       }>(
-        `SELECT a.alias_key, a.event_id, a.econ_key, le.external_tx_id,
+        `SELECT a.alias_key, a.event_id, a.econ_key, le.external_tx_id, le.event_date,
                 le.id IN (
                   SELECT reverses_event_id FROM ledger_events
                   WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
@@ -3604,13 +3611,11 @@ export class BrokerSyncService {
           // treating a reversed event as an active duplicate.
           let prior = reversedByEvent.get(ar.event_id)
           if (!prior) {
-            prior = { econKey: ar.econ_key, aliases: [] }
+            prior = { aliases: [] }
             reversedByEvent.set(ar.event_id, prior)
           }
-          if (prior.econKey === ar.econ_key) {
-            prior.aliases.push(aliasKey)
-            reversedAliases.set(aliasKey, prior)
-          }
+          prior.aliases.push(aliasKey)
+          reversedAliases.set(aliasKey, prior)
           continue
         }
         loadedAliasRows.push({ ...ar, alias_key: aliasKey })
@@ -3772,8 +3777,40 @@ export class BrokerSyncService {
     for (const ar of loadedAliasRows) {
       authoritativeAliasMap.set(ar.alias_key, {
         eventId: ar.event_id,
+        businessDate: ar.event_date,
         primaryExternalTxId: ar.external_tx_id?.trim() ?? '',
         econKey: ar.econ_key || eventEconKeyById.get(ar.event_id) || null
+      })
+    }
+
+    // Pending links block every identifier while their owner is active. Reversal
+    // converts the same evidence to history, so the replacement inherits it.
+    if (engine.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='broker_pending_aliases'")) {
+      const pending = engine.all<{ event_id: string; alias_key: string }>(
+        `SELECT a.event_id, a.alias_key
+         FROM broker_pending_aliases a JOIN ledger_events e ON e.id = a.event_id
+         WHERE a.institution_code = ? AND a.external_account_ref IN (?, ?)`,
+        provider, canonicalExternalAccountRef, targetAccountId
+      )
+      for (const row of pending) {
+        authoritativeAliasMap.set(row.alias_key, {
+          eventId: row.event_id, primaryExternalTxId: '', econKey: null, pending: true
+        })
+      }
+    }
+
+    // Sync mismatches may have no local posting yet. Block even aliases that
+    // only occur on the remote candidate until the decision is committed.
+    for (const row of engine.all<{ conflict_id: string; alias_key: string; event_type: string }>(
+      `SELECT c.conflict_id, a.value AS alias_key, json_extract(c.details_json, '$.eventType') AS event_type
+       FROM sync_conflicts c, json_each(c.details_json, '$.brokerAliases') a
+       WHERE c.status != 'resolved' AND c.conflict_kind IN ('broker_order_mismatch', 'divergent_conflict_resolution')
+         AND json_extract(c.details_json, '$.institutionCode') = ?
+         AND json_extract(c.details_json, '$.externalAccountRef') IN (?, ?)`,
+      provider, canonicalExternalAccountRef, targetAccountId
+    )) {
+      authoritativeAliasMap.set(brokerAliasStorageKey(row.event_type, row.alias_key), {
+        eventId: row.conflict_id, primaryExternalTxId: '', econKey: null, pending: true, syncConflict: true
       })
     }
 
@@ -4286,7 +4323,7 @@ export class BrokerSyncService {
       // signed `EDIT_NON_ECONOMIC` alias-update op per enriched existing event!
       const enrichedExistingEvents = new Map<
         string,
-        { businessDate: string; externalAccountRef: string }
+        { businessDate: string; externalAccountRef: string; legacyWithholding: boolean }
       >()
 
       // Persist each complete compatible component once, even on an alias-only commit.
@@ -4294,9 +4331,29 @@ export class BrokerSyncService {
       for (const { index, tx } of bound.preview.transactions) {
         const component = components[index]
         const owner = component.owner
-        if (!owner || component.conflict || enrichedComponents.has(component)) continue
+        if (!owner || owner.withholdingReplay || enrichedComponents.has(component)) continue
         enrichedComponents.add(component)
         const externalAccountRef = tx.brokerAccountId?.trim() || canonicalExternalAccountRef
+        if (component.conflict) {
+          if (component.aliases.length < 2) continue
+          for (const { eventId, syncConflict } of component.owners.values()) {
+            if (syncConflict) continue
+            const confirmed = engine.all<{ alias_key: string }>(
+              'SELECT alias_key FROM broker_sync_id_aliases WHERE event_id = ? ORDER BY alias_key', eventId
+            ).map((row) => brokerAliasWireKey(row.alias_key))
+            const pending = [...new Set([...confirmed, ...component.aliases])].sort()
+            const keys = pending.map((key) => brokerAliasStorageKey(tx.eventType, key))
+            if (reserveBrokerAliases(engine, provider, externalAccountRef, eventId, keys) && syncOutboxWriter) {
+              emitSyncedBrokerAliasesUpdateOp({
+                writer: syncOutboxWriter, eventId, businessDate: tx.eventDate,
+                institutionCode: provider, externalAccountRef,
+                brokerAliases: confirmed, pendingBrokerAliases: pending
+              })
+            }
+          }
+          continue
+        }
+        if (component.legacyWithholding) promoteBrokerWithholding(engine, owner.eventId)
         const newlyAdded = persistAliasesInTx(
           externalAccountRef,
           owner.eventId,
@@ -4305,7 +4362,9 @@ export class BrokerSyncService {
           component.econKey
         )
         if (newlyAdded.length > 0) {
-          enrichedExistingEvents.set(owner.eventId, { businessDate: tx.eventDate, externalAccountRef })
+          enrichedExistingEvents.set(owner.eventId, {
+            businessDate: tx.eventDate, externalAccountRef, legacyWithholding: component.legacyWithholding
+          })
         }
       }
 
@@ -4476,7 +4535,7 @@ export class BrokerSyncService {
               })
             }
           } else {
-            // Standalone withholding tax without a linked dividend event: record as cash fee_tax leg
+            // Tax-only cash leg. Preserve the broker type until the dividend can be linked.
             withPendingBrokerSyncAliases(engine, completeAliases, () => {
               repos.portfolio.recordTrade(
                 {
@@ -4485,7 +4544,7 @@ export class BrokerSyncService {
                   accountId: targetAccountId,
                   assetId,
                   linkCashAccount: true,
-                  grossAmountMinor: taxAmountMinor,
+                  grossAmountMinor: 0,
                   feeMinor: 0,
                   taxMinor: taxAmountMinor,
                   currency: tx.currency,
@@ -4690,11 +4749,16 @@ export class BrokerSyncService {
               eventId: evId,
               institutionCode: provider,
               externalAccountRef: metaInfo.externalAccountRef,
-              brokerAliases: storedAliases
+              brokerAliases: storedAliases,
+              ...(metaInfo.legacyWithholding ? { brokerEventType: 'DIVIDEND_TAX_ADJUSTMENT' as const } : {})
             })
           }
         }
       }
+
+      if (bound.preview.transactions.some(({ tx }) =>
+        tx.eventType === 'DIVIDEND' || tx.eventType === 'DIVIDEND_TAX_ADJUSTMENT'
+      )) linkStandaloneWithholdings(engine)
 
       // Optional cash calibration inside the SAME atomic SQLite transaction.
       // Prohibited whenever required scopes are disabled, snapshot is incomplete/cross-account,

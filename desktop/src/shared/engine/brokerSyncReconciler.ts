@@ -40,6 +40,10 @@ export interface ExistingBrokerAliasTarget {
   eventId: string
   primaryExternalTxId: string
   econKey: string | null
+  pending?: boolean
+  syncConflict?: boolean
+  businessDate?: string
+  withholdingReplay?: boolean
 }
 
 export interface ReconcileBrokerSnapshotInput {
@@ -50,7 +54,7 @@ export interface ReconcileBrokerSnapshotInput {
   existingActiveExternalIds?: ReadonlySet<string>
   /** Namespaced alias key (`exec:`, `trade:`, `tx:`, `act:`, `raw:`) -> existing active event + economic key. */
   existingAuthoritativeAliasMap?: ReadonlyMap<string, ExistingBrokerAliasTarget>
-  /** A reversal releases ownership, while the original event still links its compatible IDs. */
+  /** A reversal releases ownership without breaking the identity of the execution. */
   reversedAliases?: ReadonlyMap<string, ReversedBrokerAliases>
   /** Fingerprints of existing ledger rows WITHOUT an authoritative same-channel external_tx_id (e.g., manual/unlinked entries). */
   existingUnlinkedFingerprints?: ReadonlySet<string>
@@ -163,7 +167,6 @@ export function brokerAliasWireKey(key: string): string {
 }
 
 export interface ReversedBrokerAliases {
-  econKey: string
   aliases: string[]
 }
 
@@ -171,6 +174,8 @@ interface BrokerAliasComponent {
   aliases: string[]
   econKey: string
   owner: ExistingBrokerAliasTarget | null
+  owners: Map<string, ExistingBrokerAliasTarget>
+  legacyWithholding: boolean
   conflict: boolean
 }
 
@@ -208,41 +213,75 @@ export function resolveBrokerAliasComponents(
       const key = brokerAliasStorageKey(tx.eventType, alias)
       keys.add(key)
       const prior = reversed?.get(key)
-      if (prior?.econKey === econKey && !expandedReversed.has(prior)) {
+      if (prior && !expandedReversed.has(prior)) {
         expandedReversed.add(prior)
         for (const priorKey of prior.aliases) keys.add(priorKey)
       }
     }
     const owners = new Set<ExistingBrokerAliasTarget>()
+    let legacyWithholding = false
     const linkOwner = (key: string): void => {
       const owner = active.get(key)
       if (!owner) return
-      owners.add(owner)
+      // Cash-only legacy postings sometimes lack a symbol. No other
+      // economic field may differ when matching a broker cash identifier.
+      const missingSymbol = tx.eventType === 'DIVIDEND_TAX_ADJUSTMENT' && key.startsWith('tx:') &&
+        owner.businessDate === tx.eventDate &&
+        owner.econKey === buildBrokerEconomicCompatibilityKey({ ...tx, symbol: null })
+      owners.add(missingSymbol ? { ...owner, econKey } : owner)
       connect(firstByOwner, owner.eventId, index)
     }
     for (const key of keys) {
       connect(firstByKey, key, index)
       linkOwner(key)
+      // Older peers encoded a standalone withholding as a cash fee. A broker
+      // cash transaction ID, unlike an execution ID, identifies one cash leg.
+      if (tx.eventType === 'DIVIDEND_TAX_ADJUSTMENT' && key.startsWith('tx:') && !active.has(key)) {
+        const prior = active.get(brokerAliasStorageKey('FEE', key))
+        if (prior && prior.businessDate === tx.eventDate) {
+          const charge = {
+            ...tx, eventType: 'FEE' as const, grossAmountMinor: 0, feeMinor: tx.taxMinor, taxMinor: 0
+          }
+          legacyWithholding = prior.econKey === buildBrokerEconomicCompatibilityKey(charge) ||
+            prior.econKey === buildBrokerEconomicCompatibilityKey({ ...charge, symbol: null })
+          owners.add(legacyWithholding ? { ...prior, econKey } : prior)
+          connect(firstByOwner, prior.eventId, index)
+        }
+      }
+      if (tx.eventType === 'FEE' && key.startsWith('FEE|tx:') && !active.has(key)) {
+        const prior = active.get(brokerAliasWireKey(key))
+        if (prior?.businessDate === tx.eventDate && prior.econKey?.startsWith('DIVIDEND_TAX_ADJUSTMENT|')) {
+          const taxMinor = tx.feeMinor + tx.taxMinor || tx.grossAmountMinor
+          const charge = { ...tx, eventType: 'DIVIDEND_TAX_ADJUSTMENT' as const, grossAmountMinor: 0, feeMinor: 0, taxMinor }
+          const matches = prior.econKey === buildBrokerEconomicCompatibilityKey(charge) ||
+            prior.econKey === buildBrokerEconomicCompatibilityKey({ ...charge, symbol: null })
+          owners.add(matches ? { ...prior, econKey, withholdingReplay: true } : prior)
+          connect(firstByOwner, prior.eventId, index)
+        }
+      }
     }
     // Legacy bare IDs may identify an owner but never create a new bare alias.
     if (keys.size) linkOwner(brokerAliasStorageKey(tx.eventType, `raw:${tx.externalId.trim()}`))
-    return { econKey, keys, owners }
+    return { econKey, keys, owners, legacyWithholding }
   })
 
   const components = new Map<number, BrokerAliasComponent>()
-  const result = rows.map(({ econKey, keys, owners }, index) => {
+  const result = rows.map(({ econKey, keys, owners, legacyWithholding }, index) => {
     const id = root(index)
     let component = components.get(id)
     if (!component) {
-      component = { aliases: [], econKey, owner: null, conflict: false }
+      component = { aliases: [], econKey, owner: null, owners: new Map(), legacyWithholding: false, conflict: false }
       components.set(id, component)
     }
     if (component.econKey !== econKey) component.conflict = true
+    if (legacyWithholding) component.legacyWithholding = true
     for (const key of keys) {
       if (firstByKey.get(key) === index) component.aliases.push(brokerAliasWireKey(key))
     }
     for (const owner of owners) {
+      component.owners.set(owner.eventId, owner)
       if (
+        owner.pending ||
         (owner.econKey !== null && owner.econKey !== econKey) ||
         (component.owner && component.owner.eventId !== owner.eventId)
       ) {
@@ -377,7 +416,7 @@ export function reconcileBrokerSnapshotPure(
 
     if (isDuplicate) {
       duplicateTransactionsCount += 1
-      if (component.owner && !seenComponents.has(component)) {
+      if (component.owner && !component.owner.withholdingReplay && !seenComponents.has(component)) {
         newAliasCount += component.aliases.filter(
           (key) => !active.has(brokerAliasStorageKey(tx.eventType, key))
         ).length

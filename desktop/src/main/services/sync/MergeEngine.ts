@@ -23,7 +23,12 @@ import {
   brokerAliasStorageKey,
   buildBrokerEconomicCompatibilityKey
 } from '../../../shared/engine/brokerSyncReconciler'
-import { ensureBrokerIdAliasesTable } from '../broker/brokerAliasStorage'
+import {
+  ensureBrokerIdAliasesTable,
+  linkStandaloneWithholdings,
+  promoteBrokerWithholding,
+  reserveBrokerAliases
+} from '../broker/brokerAliasStorage'
 import { buildInstrumentCanonicalKey, normalizeInstrumentSymbol } from '../../../shared/engine/checkin'
 import { sortOperationsDeterministically } from '../../../shared/engine/ordering'
 import {
@@ -43,6 +48,7 @@ import { META_KEYS } from '../../db/schema'
 import type { DeviceRegistry } from './DeviceRegistry'
 import type { OperationStore } from './OperationStore'
 import { validateIncomingOperation } from './OperationValidator'
+import { projectBrokerQuarantine } from './brokerQuarantine'
 import type {
   ConflictBucketType,
   ConflictKind,
@@ -303,6 +309,49 @@ function extractNormalizedBrokerAliasesFromPayload(payload: Record<string, unkno
   return Array.from(out).sort()
 }
 
+// Older standalone withholding operations omitted the tax classification. Rebuild
+// it only from a tax-only payload, a confirmed edit, or an exact cash-leg match.
+// Never mutate the operation store or treat a shared execution ID as a cash ID.
+function normalizeBrokerWithholdings(ordered: ImmutableLedgerOperation[]): ImmutableLedgerOperation[] {
+  const confirmed = new Set<string>()
+  const taxes = new Map<string, ImmutableLedgerOperation>()
+  const scope = (op: ImmutableLedgerOperation) =>
+    JSON.stringify([op.payload.institutionCode, op.payload.externalAccountRef])
+  const cashKeys = (op: ImmutableLedgerOperation, amount: bigint) =>
+    extractNormalizedBrokerAliasesFromPayload(op.payload).filter((a) => a.startsWith('tx:')).map((alias) =>
+      JSON.stringify([scope(op), alias, op.businessDate, op.payload.currency, String(amount)]))
+  for (const op of ordered) {
+    if (!op.payload.institutionCode || !op.payload.externalAccountRef) continue
+    if (op.opType === 'EDIT_NON_ECONOMIC' && op.payload.brokerEventType === 'DIVIDEND_TAX_ADJUSTMENT') {
+      confirmed.add(scope(op) + (op.payload.targetEntityId ?? op.entityId))
+    } else if (op.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+      const amount = parseMinor(op.payload, 'tax', parseOptionalCurrency(op.payload))
+      for (const key of cashKeys(op, amount)) taxes.set(key, op)
+    }
+  }
+  return ordered.map((op) => {
+    const p = op.payload
+    if (op.opType !== 'FEE' || !p.institutionCode || !p.externalAccountRef) return op
+    const cur = parseOptionalCurrency(p)
+    const tax = parseMinor(p, 'tax', cur)
+    const fee = parseMinor(p, 'fee', cur)
+    const gross = parseMinor(p, p.grossAmount == null ? 'amount' : 'grossAmount', cur)
+    const total = fee + tax || gross
+    if (total <= 0n) return op
+    const match = cashKeys(op, total).map((k) => taxes.get(k)).find((t) =>
+      t && (!p.symbol || !t.payload.symbol || p.symbol === t.payload.symbol))
+    if (!match && !confirmed.has(scope(op) + op.entityId) &&
+        !(tax > 0n && fee === 0n && (gross === tax || gross === 0n))) return op
+    return {
+      ...op, opType: 'DIVIDEND_TAX_ADJUSTMENT',
+      payload: {
+        ...p, grossAmount: '0', fee: '0', tax: toSafeNumber(total, 'withholding'),
+        ...(match ? { symbol: match.payload.symbol, instrumentIdentityKey: getPayloadInstrumentId(match) } : {})
+      }
+    }
+  })
+}
+
 function canonicalEconomicFingerprint(op: ImmutableLedgerOperation): string {
   const p = op.payload
   const cur = parseOptionalCurrency(p)
@@ -316,7 +365,7 @@ function canonicalEconomicFingerprint(op: ImmutableLedgerOperation): string {
   const unitPriceBig = parseUnitPriceScaled(p)
   return canonicalJsonStringify({
     opType: op.opType,
-    accountId: getPayloadAccountId(op),
+    accountId: p.externalAccountRef || getPayloadAccountId(op),
     instrumentId: getPayloadInstrumentId(op),
     businessDate: op.businessDate,
     quantity: (qtyBig < 0n ? -qtyBig : qtyBig).toString(),
@@ -333,7 +382,8 @@ function canonicalResolutionKey(decision: {
   winningOpIds?: readonly string[]
 }): string {
   return canonicalJsonStringify({
-    action: decision.action,
+    action: decision.winningOpIds?.length && ['keep_local', 'keep_remote'].includes(decision.action)
+      ? 'keep_specific_ops' : decision.action,
     winningOpIds: [...(decision.winningOpIds ?? [])].sort()
   })
 }
@@ -520,11 +570,12 @@ export function evaluateOperationLogState(
 
   const allOps = [...dedupMap.values()]
   const observed = buildCausalObservationVectors(allOps)
-  const orderedOps = sortOperationsDeterministically(allOps)
+  const orderedOps = normalizeBrokerWithholdings(sortOperationsDeterministically(allOps))
   const orderedOpIds = orderedOps.map((o) => o.operationId)
 
   // --- Step A: Index CONFLICT_RESOLVE decisions (including divergent resolution escalation!) ---
   const resolveOpsByConflictId = new Map<string, ImmutableLedgerOperation[]>()
+  const resolutionsByMember = new Map<string, ImmutableLedgerOperation[]>()
   for (const op of orderedOps) {
     if (op.opType === 'CONFLICT_RESOLVE') {
       const targetConflictId =
@@ -532,6 +583,13 @@ export function evaluateOperationLogState(
       const list = resolveOpsByConflictId.get(targetConflictId) ?? []
       list.push(op)
       resolveOpsByConflictId.set(targetConflictId, list)
+      if (Array.isArray(op.payload.conflictingOpIds)) {
+        for (const id of op.payload.conflictingOpIds.map(String)) {
+          const matches = resolutionsByMember.get(id) ?? []
+          matches.push(op)
+          resolutionsByMember.set(id, matches)
+        }
+      }
     }
   }
 
@@ -542,18 +600,28 @@ export function evaluateOperationLogState(
     divergentOps?: ImmutableLedgerOperation[]
   }
 
-  const resolvedDecisions = new Map<string, ResolvedConflictOutcome>()
-  for (const [conflictId, resOps] of resolveOpsByConflictId.entries()) {
+  const evaluateResolutions = (
+    conflictId: string, resOps: ImmutableLedgerOperation[], members?: string[]
+  ): ResolvedConflictOutcome | undefined => {
     const maximal = findMaximalOps(resOps, observed)
     const distinctDecisions = new Map<
       string,
       { op: ImmutableLedgerOperation; decision: ConflictResolutionDecision }
     >()
     for (const op of maximal) {
-      const action = String(op.payload.action ?? 'keep_specific_ops') as ConflictResolutionDecision['action']
-      const winningOpIds = Array.isArray(op.payload.winningOpIds)
+      const action = String(op.payload.action ?? op.payload.choice ?? 'keep_specific_ops')
+        .toLowerCase() as ConflictResolutionDecision['action']
+      let winningOpIds = Array.isArray(op.payload.winningOpIds)
         ? op.payload.winningOpIds.map(String).sort()
         : undefined
+      if (members && action !== 'keep_both') {
+        if (!winningOpIds?.length && (action === 'keep_local' || action === 'keep_remote')) {
+          // Legacy decisions are relative to the resolving actor, never the receiving device.
+          winningOpIds = members.filter((id) =>
+            (dedupMap.get(id)?.actorId === op.actorId) === (action === 'keep_local'))
+        }
+        if (winningOpIds?.length !== 1 || !members.includes(winningOpIds[0])) continue
+      }
       const decision: ConflictResolutionDecision = {
         conflictId,
         action,
@@ -569,18 +637,18 @@ export function evaluateOperationLogState(
 
     if (distinctDecisions.size === 1) {
       const chosen = [...distinctDecisions.values()][0]
-      resolvedDecisions.set(conflictId, {
+      return {
         status: 'resolved',
         resolutionOpId: chosen.op.operationId,
         decision: chosen.decision
-      })
+      }
     } else if (distinctDecisions.size > 1) {
-      resolvedDecisions.set(conflictId, {
+      return {
         status: 'escalated',
         resolutionOpId: null,
         decision: null,
         divergentOps: maximal
-      })
+      }
     }
   }
 
@@ -599,7 +667,30 @@ export function evaluateOperationLogState(
   }): { resolved: boolean; decision: ConflictResolutionDecision | null; conflictId: string } => {
     const sortedIds = [...new Set(input.conflictingOpIds)].sort()
     const conflictId = deterministicConflictId(input.conflictKind, input.bucketKey, sortedIds)
-    const resolution = resolvedDecisions.get(conflictId)
+    const broker = input.conflictKind === 'broker_order_mismatch'
+    // Bucket names differ by client. Match the complete reviewed set, and
+    // admit a late copy only when its economics agree with the chosen posting.
+    const direct = resolveOpsByConflictId.get(conflictId) ?? []
+    let candidates = direct
+    if (broker) {
+      candidates = direct.filter((o) => !Array.isArray(o.payload.conflictingOpIds))
+      const ids = new Set(sortedIds)
+      for (const op of new Set(sortedIds.flatMap((id) => resolutionsByMember.get(id) ?? []))) {
+        const reviewed = new Set((op.payload.conflictingOpIds as string[]).map(String))
+        if (reviewed.size < 2 || [...reviewed].some((id) => !ids.has(id))) continue
+        if (reviewed.size < ids.size) {
+          const winners = op.payload.winningOpIds
+          if (!Array.isArray(winners) || winners.length !== 1 || !reviewed.has(winners[0])) continue
+          const fingerprint = canonicalEconomicFingerprint(dedupMap.get(winners[0])!)
+          if (sortedIds.some((id) => !reviewed.has(id) &&
+            canonicalEconomicFingerprint(dedupMap.get(id)!) !== fingerprint)) continue
+        }
+        candidates.push(op)
+      }
+    }
+    const resolution = candidates.length
+      ? evaluateResolutions(conflictId, candidates, broker ? sortedIds : undefined)
+      : undefined
     const localImpacted = sortedIds.some((id) => prevApplied.has(id))
 
     if (resolution?.status === 'resolved' && resolution.decision) {
@@ -818,15 +909,27 @@ export function evaluateOperationLogState(
   >()
 
   // Pre-collect namespaced brokerAliases discovered via EDIT_NON_ECONOMIC ops per entityId
+  const pendingByEntity = new Map<string, Set<string>>()
   const extraAliasesByEntity = new Map<
     string,
     { institutionCode: string; externalAccountRef: string; aliases: Set<string> }
   >()
+  const originalByEntity = new Map(orderedOps.filter((op) => ECONOMIC_OP_TYPES.has(op.opType)).map((op) => [op.entityId, op]))
   for (const op of orderedOps) {
-    if (op.opType !== 'EDIT_NON_ECONOMIC') continue
+    if (op.opType !== 'EDIT_NON_ECONOMIC' || quarantinedOpIds.has(op.operationId)) continue
+    const targetId = String(op.payload.targetEntityId ?? op.entityId)
+    const original = originalByEntity.get(targetId)
+    if (!original || ['institutionCode', 'externalAccountRef'].some((field) =>
+      original.payload[field] && op.payload[field] && original.payload[field] !== op.payload[field]
+    )) continue
+    const pending = extractNormalizedBrokerAliasesFromPayload({ brokerAliases: op.payload.pendingBrokerAliases })
+    if (pending.length) {
+      const set = pendingByEntity.get(targetId) ?? new Set<string>()
+      for (const key of pending) set.add(key)
+      pendingByEntity.set(targetId, set)
+    }
     const aliases = extractNormalizedBrokerAliasesFromPayload(op.payload)
     if (aliases.length === 0) continue
-    const targetId = String(op.payload.targetEntityId ?? op.entityId)
     const inst = typeof op.payload.institutionCode === 'string' ? op.payload.institutionCode.trim() : ''
     const extAcc =
       typeof op.payload.externalAccountRef === 'string' ? op.payload.externalAccountRef.trim() : ''
@@ -866,7 +969,7 @@ export function evaluateOperationLogState(
 
     const keys = new Set<string>()
     if (mergedAliases.size > 0) {
-      for (const alias of mergedAliases) {
+      for (const alias of [...mergedAliases, ...(pendingByEntity.get(op.entityId) ?? [])]) {
         keys.add(`${effectiveInst}|${effectiveExtAcc}|${brokerAliasStorageKey(op.opType, alias)}`)
       }
       opRawAliases.set(op.operationId, {
@@ -947,7 +1050,7 @@ export function evaluateOperationLogState(
   }
 
   const components = new Map<string, ImmutableLedgerOperation[]>()
-  const aliasesByLifetimeEconomics = new Map<string, Set<string>>()
+  const historicalAliases = new Map<string, Set<string>>()
   for (const op of brokerEconOps) {
     const root = ufFind(op.operationId)
     const lifetimeKey = `${root}#${lifetimeByOp.get(op.operationId) ?? 0}`
@@ -955,13 +1058,13 @@ export function evaluateOperationLogState(
     list.push(op)
     components.set(lifetimeKey, list)
     // Older signed replacements may only contain one of the original execution IDs.
-    // Retain the other compatible aliases without coalescing the economic postings.
+    // Reversal separates postings, never the broker's identity graph.
     const meta = opRawAliases.get(op.operationId)
     if (meta && reversalsByRoot.has(root)) {
-      const key = `${root}#${canonicalEconomicFingerprint(op)}`
-      const aliases = aliasesByLifetimeEconomics.get(key) ?? new Set<string>()
+      const aliases = historicalAliases.get(root) ?? new Set<string>()
       for (const alias of meta.aliases) aliases.add(alias)
-      aliasesByLifetimeEconomics.set(key, aliases)
+      for (const key of pendingByEntity.get(op.entityId) ?? []) aliases.add(key)
+      historicalAliases.set(root, aliases)
       meta.aliases = aliases
     }
   }
@@ -993,9 +1096,20 @@ export function evaluateOperationLogState(
 
     const fingerprints = new Set(group.map(canonicalEconomicFingerprint))
     const primaryKey = (opBrokerKeys.get(group[0].operationId) ?? [''])[0]
-    if (fingerprints.size === 1) {
+    // A pending bridge can arrive after an offline peer posted the other ID.
+    // Keep the pre-existing owner and its review hold until it is reversed.
+    const anchors = group.filter((op) => pendingByEntity.has(op.entityId))
+    const confirmed = new Set(anchors.length === 1
+      ? extractNormalizedBrokerAliasesFromPayload(anchors[0].payload) : [])
+    const pendingOwner = anchors.length === 1 && !group.some((op) => op !== anchors[0] &&
+      extractNormalizedBrokerAliasesFromPayload(op.payload).some((alias) => confirmed.has(alias)))
+    if (fingerprints.size === 1 || pendingOwner) {
       // Rule #3: Same broker order/alias with identical economic content -> coalesce to single fact
-      const sortedByHash = [...group].sort((a, b) => a.operationHash.localeCompare(b.operationHash))
+      const priority = (op: ImmutableLedgerOperation) =>
+        pendingOwner && anchors[0] === op ? 0 :
+          op.opType === 'DIVIDEND_TAX_ADJUSTMENT' && op.payload.relatedEventId ? 1 : 2
+      const sortedByHash = [...group].sort((a, b) =>
+        priority(a) - priority(b) || a.operationHash.localeCompare(b.operationHash))
       const winner = sortedByHash[0]
       for (let i = 1; i < sortedByHash.length; i++) {
         supersededOpIds.add(sortedByHash[i].operationId)
@@ -1031,6 +1145,10 @@ export function evaluateOperationLogState(
         conflictingOpIds: group.map((o) => o.operationId),
         details: {
           brokerOrderKey: primaryKey,
+          brokerAliases: [...groupAliases].sort(),
+          institutionCode: groupInst,
+          externalAccountRef: groupExtAcc,
+          eventType: first.opType,
           candidates: group.map((o) => ({
             operationId: o.operationId,
             quantity: o.payload.quantity,
@@ -1044,6 +1162,11 @@ export function evaluateOperationLogState(
         const winners = new Set(res.decision.winningOpIds ?? [])
         const winningOps = group.filter((o) => winners.has(o.operationId))
         const singleWinnerEntityId = winningOps.length === 1 ? winningOps[0].entityId : null
+        if (singleWinnerEntityId && groupAliases.size && groupInst && groupExtAcc) {
+          brokerAliasesByEntity.set(singleWinnerEntityId, {
+            institutionCode: groupInst, externalAccountRef: groupExtAcc, aliases: [...groupAliases].sort()
+          })
+        }
         for (const o of group) {
           if (res.decision.action !== 'keep_both' && !winners.has(o.operationId)) {
             supersededOpIds.add(o.operationId)
@@ -2385,6 +2508,22 @@ export class MergeEngine implements IMergeEngine {
 
     // Persist conflicts & updated op apply_status inside one transaction
     this.engine.transaction(() => {
+      // A late bridge can replace an open two-member conflict with a larger
+      // one. Retire its obsolete projection without touching decision history.
+      const currentBroker = evaluated.conflicts.filter((c) => c.conflictKind === 'broker_order_mismatch')
+      if (currentBroker.length) {
+        const previous = this.engine.all<{ conflict_id: string; conflicting_op_ids_json: string }>(
+          `SELECT conflict_id, conflicting_op_ids_json FROM sync_conflicts
+           WHERE status = 'open' AND conflict_kind = 'broker_order_mismatch'`
+        )
+        for (const row of previous) {
+          const ids = JSON.parse(row.conflicting_op_ids_json) as string[]
+          if (ids.length && currentBroker.some((c) => c.conflictingOpIds.length > ids.length &&
+              ids.every((id) => c.conflictingOpIds.includes(id)))) {
+            this.engine.run('DELETE FROM sync_conflicts WHERE conflict_id = ?', row.conflict_id)
+          }
+        }
+      }
       for (const c of evaluated.conflicts) {
         this.engine.run(
           `INSERT INTO sync_conflicts (
@@ -2464,8 +2603,19 @@ export class MergeEngine implements IMergeEngine {
     )
     if (!hasLedgerEvents || Number(hasLedgerEvents.cnt) === 0) return
 
+    // Schema access and the legacy key migration must run once per replay,
+    // including replays containing many coalesced copies.
+    const hasBrokerAliases = evaluated.brokerAliasesByEntity.size > 0 ||
+      !!this.engine.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='broker_sync_id_aliases'")
+    if (hasBrokerAliases) ensureBrokerIdAliasesTable(this.engine)
     const opById = new Map<string, ImmutableLedgerOperation>()
-    for (const op of allOps) opById.set(op.operationId, op)
+    for (const op of allOps) {
+      const state = evaluated.transactionsByEntity.get(op.entityId)
+      if (op.opType === 'FEE' && state?.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+        if (hasBrokerAliases) promoteBrokerWithholding(this.engine, op.entityId)
+        opById.set(op.operationId, { ...op, opType: state.opType, payload: state.payload })
+      } else opById.set(op.operationId, op)
+    }
 
     const orderedEffective: ImmutableLedgerOperation[] = []
     const seenIds = new Set<string>()
@@ -2483,7 +2633,8 @@ export class MergeEngine implements IMergeEngine {
       seenIds.add(op.operationId)
     }
 
-    if (orderedEffective.length === 0) return
+    const quarantineDate = projectBrokerQuarantine(this.engine, evaluated)
+    if (orderedEffective.length === 0 && !quarantineDate) return
 
     const validCurrencySet = new Set<string>(CURRENCIES)
     const validMarketSet = new Set<string>(MARKETS)
@@ -2871,8 +3022,8 @@ export class MergeEngine implements IMergeEngine {
       }
     }
 
-    let materializedAny = false
-    let earliestMaterializedDate: string | null = null
+    let materializedAny = quarantineDate !== null
+    let earliestMaterializedDate: string | null = quarantineDate
 
     // Pass 1: Accounts
     for (const op of orderedEffective) {
@@ -2971,6 +3122,7 @@ export class MergeEngine implements IMergeEngine {
       'LEGACY_MATCHED',
       'TRANSFER_EXTERNAL',
       'DIVIDEND',
+      'DIVIDEND_TAX_ADJUSTMENT',
       'INTEREST',
       'DRIP',
       'SPLIT',
@@ -3685,7 +3837,7 @@ export class MergeEngine implements IMergeEngine {
           const totalOutlayMinor =
             op.opType === 'BUY' || op.opType === 'OPENING_POSITION' || op.opType === 'FUND_SUBSCRIBE_PENDING'
               ? computedGrossMinor + feeMinor + taxMinor
-              : computedGrossMinor
+              : op.opType === 'DIVIDEND_TAX_ADJUSTMENT' ? -taxMinor : computedGrossMinor
           const posBaseMinor =
             currency === baseCurrency
               ? totalOutlayMinor
@@ -3903,15 +4055,21 @@ export class MergeEngine implements IMergeEngine {
           canonicalWinnerId,
           loserEntityId
         )
-        const hasAliasTbl = this.engine.get<{ cnt: number }>(
-          `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name = 'broker_sync_id_aliases'`
-        )
-        if (hasAliasTbl && Number(hasAliasTbl.cnt) > 0) {
+        if (hasBrokerAliases) {
+          this.engine.run(
+            'UPDATE OR IGNORE broker_pending_aliases SET event_id = ? WHERE event_id = ?',
+            canonicalWinnerId, loserEntityId
+          )
           this.engine.run(
             'UPDATE broker_sync_id_aliases SET event_id = ? WHERE event_id = ?',
             canonicalWinnerId,
             loserEntityId
           )
+          if (evaluated.transactionsByEntity.get(canonicalWinnerId)?.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
+            this.engine.run(
+              "DELETE FROM broker_sync_id_aliases WHERE event_id = ? AND alias_key LIKE 'FEE|%'", canonicalWinnerId
+            )
+          }
         }
         this.engine.run('DELETE FROM cash_entries WHERE event_id = ?', loserEntityId)
         this.engine.run('DELETE FROM position_entries WHERE event_id = ?', loserEntityId)
@@ -3926,13 +4084,16 @@ export class MergeEngine implements IMergeEngine {
     // Pass 4c: Rebuild local `broker_sync_id_aliases` from signed sync operations so receiving
     // Desktop devices immediately know ALL namespaced aliases (`exec:`, `trade:`, `tx:`, `act:`).
     if (evaluated.brokerAliasesByEntity.size > 0) {
-      ensureBrokerIdAliasesTable(this.engine)
-      for (const [rawEntityId, aliasMeta] of evaluated.brokerAliasesByEntity.entries()) {
+      // Project tombstones first, then let the current lifetime claim the entire component.
+      const aliasEntries = [...evaluated.brokerAliasesByEntity.entries()].sort(([a], [b]) =>
+        Number(!!evaluated.transactionsByEntity.get(b)?.reversed) -
+        Number(!!evaluated.transactionsByEntity.get(a)?.reversed))
+      for (const [rawEntityId, aliasMeta] of aliasEntries) {
         const canonicalId = resolveCanonicalEventId(rawEntityId)
         const txState =
           evaluated.transactionsByEntity.get(canonicalId) ??
           evaluated.transactionsByEntity.get(rawEntityId)
-        if (!txState || txState.reversed || txState.quarantined) continue
+        if (!txState || txState.quarantined) continue
         const targetRow = resolveCanonicalLedgerEventRow(canonicalId)
         if (!targetRow) continue
         const p = txState.payload
@@ -3982,6 +4143,21 @@ export class MergeEngine implements IMergeEngine {
           )
         }
       }
+    }
+
+    for (const op of orderedEffective) {
+      if (op.opType !== 'EDIT_NON_ECONOMIC' || !op.payload.pendingBrokerAliases) continue
+      const id = resolveCanonicalEventId(String(op.payload.targetEntityId ?? op.entityId))
+      const tx = evaluated.transactionsByEntity.get(id)
+      const meta = evaluated.brokerAliasesByEntity.get(id)
+      if (!tx || tx.reversed || !meta || meta.institutionCode !== op.payload.institutionCode ||
+          meta.externalAccountRef !== op.payload.externalAccountRef || !resolveCanonicalLedgerEventRow(id)) continue
+      const pending = extractNormalizedBrokerAliasesFromPayload({ brokerAliases: op.payload.pendingBrokerAliases })
+      reserveBrokerAliases(this.engine, meta.institutionCode, meta.externalAccountRef, id,
+        pending.map((alias) => brokerAliasStorageKey(tx.opType, alias)))
+    }
+    if (orderedEffective.some((op) => op.opType === 'DIVIDEND_TAX_ADJUSTMENT')) {
+      linkStandaloneWithholdings(this.engine)
     }
 
     if (materializedAny) {

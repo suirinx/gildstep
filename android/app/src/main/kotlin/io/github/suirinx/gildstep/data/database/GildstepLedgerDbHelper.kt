@@ -73,6 +73,8 @@ class GildstepLedgerDbHelper(
     errorHandler,
 ) {
 
+    internal var projectBrokerResolutionInTx: ((String, String) -> Unit)? = null
+
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.enableWriteAheadLogging()
@@ -103,7 +105,31 @@ class GildstepLedgerDbHelper(
         if (!db.isReadOnly) {
             ensureDcaPlansSchemaCompatible(db)
             ensureBrokerAliases(db)
+            stageLocalBrokerDecisions(db)
         }
+    }
+
+    // The v1 resolver writes its local intent before calling the conflict repository.
+    // Keep that intent connection-local until the choice and its projection can commit
+    // together. Received operations enter as pending and never pass through this trigger.
+    private fun stageLocalBrokerDecisions(db: SQLiteDatabase) {
+        val columns = db.rawQuery("PRAGMA table_info(ledger_operations)", null).use { c ->
+            buildList { while (c.moveToNext()) add("NEW.\"" + c.getString(1).replace("\"", "\"\"") + "\"") }
+        }
+        db.execSQL("CREATE TEMP TABLE IF NOT EXISTS staged_broker_decisions AS SELECT * FROM ledger_operations WHERE 0")
+        db.execSQL(
+            """
+            CREATE TEMP TRIGGER IF NOT EXISTS stage_broker_decision BEFORE INSERT ON main.ledger_operations
+            WHEN NEW.op_type = 'CONFLICT_RESOLVE' AND NEW.entity_type = 'sync_conflict' AND NEW.apply_status = 'applied'
+                AND (instr(NEW.payload_json, '"choice":"KEEP_LOCAL"') > 0
+                     OR instr(NEW.payload_json, '"choice":"KEEP_REMOTE"') > 0)
+                AND EXISTS (SELECT 1 FROM sync_conflicts WHERE conflict_id = NEW.entity_id AND conflict_kind = 'broker_order_mismatch')
+            BEGIN
+                INSERT INTO staged_broker_decisions VALUES (${columns.joinToString()});
+                SELECT RAISE(IGNORE);
+            END
+            """.trimIndent(),
+        )
     }
 
     // Keep the original v1 table and wire aliases. Only the local lookup key is event-typed.
@@ -122,6 +148,20 @@ class GildstepLedgerDbHelper(
                 """.trimIndent(),
             )
             db.execSQL("CREATE INDEX IF NOT EXISTS idx_broker_alias_owner ON broker_id_aliases(event_id)")
+            // A contradictory bridge is evidence to review, never an additional posting.
+            // Multiple owners may be involved, so keep its claims separate from active IDs.
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS broker_pending_aliases (
+                    institution_code TEXT NOT NULL,
+                    external_account_ref TEXT NOT NULL,
+                    alias_key TEXT NOT NULL,
+                    event_id TEXT NOT NULL REFERENCES ledger_events(id) ON DELETE CASCADE,
+                    PRIMARY KEY (institution_code, external_account_ref, alias_key, event_id)
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_broker_pending_owner ON broker_pending_aliases(event_id)")
             db.execSQL(
                 """
                 CREATE TRIGGER IF NOT EXISTS delete_broker_aliases AFTER DELETE ON ledger_events

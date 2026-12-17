@@ -80,11 +80,13 @@ export function emitSyncedBrokerAliasesUpdateOp(params: {
   institutionCode: string
   externalAccountRef: string
   brokerAliases: readonly string[]
+  pendingBrokerAliases?: readonly string[]
+  brokerEventType?: 'DIVIDEND_TAX_ADJUSTMENT'
 }): void {
   const cleaned = [
     ...new Set(params.brokerAliases.map((a) => a.trim()).filter((a) => a.length > 0))
   ].sort()
-  if (cleaned.length === 0) return
+  if (cleaned.length === 0 && !params.pendingBrokerAliases?.length) return
   params.writer.emitOperation({
     businessDate: params.businessDate,
     opType: 'EDIT_NON_ECONOMIC',
@@ -94,7 +96,9 @@ export function emitSyncedBrokerAliasesUpdateOp(params: {
       targetEntityId: params.eventId,
       institutionCode: params.institutionCode,
       externalAccountRef: params.externalAccountRef,
-      brokerAliases: cleaned
+      brokerAliases: cleaned,
+      ...(params.pendingBrokerAliases?.length ? { pendingBrokerAliases: params.pendingBrokerAliases } : {}),
+      ...(params.brokerEventType ? { brokerEventType: params.brokerEventType } : {})
     }
   })
 }
@@ -508,7 +512,8 @@ export function emitSyncedWritePlan(params: {
       const absAmt = Math.abs(primaryCash.amountDeltaMinor)
       const amtStr = fromMinorUnits(absAmt, primaryCash.currency)
       payload.currency = primaryCash.currency
-      payload.grossAmount = amtStr
+      payload.grossAmount = ev.eventType === 'DIVIDEND_TAX_ADJUSTMENT' ? '0' : amtStr
+      if (ev.eventType === 'DIVIDEND_TAX_ADJUSTMENT') payload.tax = amtStr
       payload.amount = amtStr
       payload.txFxRate = fromFxMicros(primaryCash.txFxRateMicros)
       payload.linkCashAccount = true

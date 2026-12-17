@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
+import io.github.suirinx.gildstep.domain.analytics.CreditCardCycleSnapshot
+import io.github.suirinx.gildstep.domain.analytics.CreditCardReminderEngine
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinatorState
@@ -64,6 +66,8 @@ data class HoldingsUiState(
     val timeMachineDate: String? = null, // null = live today; YYYY-MM-DD = historical replay
     val earliestEventDate: String? = null,
     val accounts: List<AccountRecord> = emptyList(),
+    val creditCardSnapshots: List<CreditCardCycleSnapshot> = emptyList(),
+    val creditCardFeatureEnabled: Boolean = true,
     val portfolioGroups: List<PortfolioGroupRecord> = emptyList(),
     val selectedAccountFilterId: String? = null, // null = all active accounts
     val groups: List<AssetClassHoldingGroup> = emptyList(),
@@ -249,6 +253,7 @@ class HoldingsViewModel(
         currency: String = _uiState.value.baseCurrency,
         trackingMode: TrackingMode = AccountRepository.defaultTrackingModeFor(accountType),
         includeInInvestment: Boolean = accountType != AccountType.CREDIT_CARD,
+        notes: String? = null,
     ) {
         viewModelScope.launch {
             if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
@@ -260,6 +265,7 @@ class HoldingsViewModel(
                     defaultCurrency = currency,
                     defaultTrackingMode = trackingMode,
                     includeInInvestment = includeInInvestment,
+                    notes = notes,
                 )
             }
         }
@@ -272,6 +278,7 @@ class HoldingsViewModel(
         currency: String? = null,
         trackingMode: TrackingMode? = null,
         includeInInvestment: Boolean? = null,
+        notes: String? = null,
     ) {
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
@@ -283,6 +290,7 @@ class HoldingsViewModel(
                     defaultCurrency = currency,
                     defaultTrackingMode = trackingMode,
                     includeInInvestment = includeInInvestment,
+                    notes = notes,
                 )
             }
         }
@@ -475,6 +483,19 @@ class HoldingsViewModel(
                 }
                 .sortedByDescending { it.subtotalBaseMinor ?: Long.MIN_VALUE }
 
+            val usedByCard = CreditCardReminderEngine.computeCardUsedBalancesMinor(
+                accounts = accounts,
+                events = events,
+                cashEntries = cash,
+                todayIso = targetDate,
+                fxSnapshots = fx,
+            )
+            val creditCardSnapshots = CreditCardReminderEngine.evaluateSnapshots(
+                accounts = accounts,
+                usedBalanceByAccountId = usedByCard,
+                today = runCatching { LocalDate.parse(targetDate) }.getOrDefault(LocalDate.now()),
+            )
+
             // Keep selectedDetail fresh if an asset detail screen is currently open
             val refreshedDetail = cur.selectedDetail?.let { existing ->
                 val latestHolding = summary.holdings.firstOrNull { it.assetId == existing.holding.assetId }
@@ -488,6 +509,8 @@ class HoldingsViewModel(
                 timeMachineDate = replayDate,
                 earliestEventDate = earliestEventDate,
                 accounts = accounts,
+                creditCardSnapshots = creditCardSnapshots,
+                creditCardFeatureEnabled = prefs.creditCardFeatureEnabled,
                 portfolioGroups = portfolioGroups,
                 selectedAccountFilterId = filterAccId?.takeIf { id -> accounts.any { it.id == id } },
                 groups = groups,

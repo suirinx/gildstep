@@ -6,6 +6,7 @@ import { formatDate, formatMoney } from '@shared/i18n'
 import {
   AlertTriangle,
   ArrowUpRight,
+  Bell,
   CalendarCheck2,
   CheckCircle2,
   CreditCard,
@@ -15,7 +16,9 @@ import {
   RefreshCw,
   Repeat,
   RotateCcw,
-  Wallet
+  StickyNote,
+  Wallet,
+  X
 } from 'lucide-react'
 import type {
   CardStatementRecord,
@@ -37,6 +40,14 @@ import { Badge, type BadgeTone } from '../components/common/Badge'
 import { EmptyState } from '../components/common/EmptyState'
 import { MaskedValue } from '../components/common/MaskedValue'
 import { IncomeCalendarPanel } from '../components/income/IncomeCalendarPanel'
+import {
+  CC_DUE_DISMISSED_EVENT,
+  buildCardDueDismissKey,
+  computeCardDueReminderItems,
+  filterVisibleDueReminderItems,
+  loadDismissedCardDueKeys,
+  persistDismissedCardDueKeys
+} from '../components/modals/creditCardUiHelpers'
 import { GoalsAndLimitsPanel } from '../components/v19/GoalsAndLimitsPanel'
 import { useAppStore } from '../stores/useAppStore'
 
@@ -73,7 +84,10 @@ const ROW_ACCENT_BTN_STYLE = {
   color: 'var(--accent)'
 } as const
 
-export function ObligationsView({ displayCurrency }: ViewSlotProps) {
+export function ObligationsView({
+  displayCurrency,
+  initialCardTab = 'statements'
+}: ViewSlotProps & { initialCardTab?: CardSectionTab }) {
   const { t } = useTranslation('obligations')
   const locale = useAppStore((s) => s.localeState.resolvedLocale)
   const ledgerText = useLedgerText()
@@ -111,7 +125,7 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
     else if (pendingViewTab.tab === 'bills' || pendingViewTab.tab === 'overview') setTopTab('bills')
     consumePendingViewTab()
   }, [consumePendingViewTab, pendingViewTab])
-  const [cardTab, setCardTab] = useState<CardSectionTab>('statements')
+  const [cardTab, setCardTab] = useState<CardSectionTab>(initialCardTab)
   const [recurringTab, setRecurringTab] = useState<RecurringSectionTab>('instances')
   const [statementsRemaining, setStatementsRemaining] = useState<StatementRemainingInfo[]>([])
   const [payments, setPayments] = useState<RepaymentPaymentRecord[]>([])
@@ -265,6 +279,76 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
   const shortfalls = cashMetrics?.accountShortfalls ?? []
   const missingCashFx = cashMetrics?.missingFxCurrencies ?? []
 
+  const cardReminderItems = useMemo(
+    () =>
+      computeCardDueReminderItems({
+        cards,
+        statements,
+        statementsRemaining,
+        todayIso
+      }),
+    [cards, statements, statementsRemaining, todayIso]
+  )
+
+  const cardReminderById = useMemo(
+    () => new Map(cardReminderItems.map((item) => [item.card.id, item])),
+    [cardReminderItems]
+  )
+
+  const creditCardFeatureEnabled = settings?.creditCardFeatureEnabled ?? true
+  const creditCardRemindersEnabled =
+    creditCardFeatureEnabled && (settings?.creditCardRemindersEnabled ?? true)
+
+  const [dismissedCardDueKeys, setDismissedCardDueKeys] = useState<Set<string>>(() =>
+    loadDismissedCardDueKeys()
+  )
+  useEffect(() => {
+    const syncDismissed = () => setDismissedCardDueKeys(loadDismissedCardDueKeys())
+    if (typeof window === 'undefined') return
+    window.addEventListener(CC_DUE_DISMISSED_EVENT, syncDismissed)
+    return () => window.removeEventListener(CC_DUE_DISMISSED_EVENT, syncDismissed)
+  }, [])
+
+  const dueSoonCards = useMemo(() => {
+    if (!creditCardRemindersEnabled) return []
+    const eligible = cardReminderItems.filter(
+      (item) => item.hasOverdueStatement || item.isDueWithinWindow
+    )
+    return filterVisibleDueReminderItems(eligible, dismissedCardDueKeys)
+  }, [cardReminderItems, creditCardRemindersEnabled, dismissedCardDueKeys])
+
+  const handleDismissObligationsCardBanner = () => {
+    const keys = dueSoonCards.map((item) =>
+      buildCardDueDismissKey(item.card.id, item.cycle.dueDate)
+    )
+    setDismissedCardDueKeys(persistDismissedCardDueKeys(keys))
+  }
+
+  const formatDueCountdownBadge = (item: (typeof cardReminderItems)[number]): {
+    tone: BadgeTone
+    label: string
+  } => {
+    if (item.hasOverdueStatement) {
+      return { tone: 'danger', label: t('v1:r72.creditCard.dueOverdueBadge') }
+    }
+    if (item.isCyclePaid) {
+      return { tone: 'ok', label: t('v1:r72.creditCard.duePaidBadge') }
+    }
+    if (item.cycle.daysUntilDue === 0) {
+      return { tone: 'danger', label: t('v1:r72.creditCard.dueTodayBadge') }
+    }
+    if (item.cycle.daysUntilDue <= item.maxRemindDay) {
+      return {
+        tone: 'warn',
+        label: t('v1:r72.creditCard.dueInDaysBadge', { days: item.cycle.daysUntilDue })
+      }
+    }
+    return {
+      tone: 'neutral',
+      label: t('v1:r72.creditCard.dueInDaysBadge', { days: item.cycle.daysUntilDue })
+    }
+  }
+
   return (
     <div className="fv-page-container flex flex-col gap-5 px-4 py-5 lg:px-6 2xl:px-8">
       {/* Top-Level Segmented View Switcher (Obligations vs Income Calendar & YoC) */}
@@ -356,14 +440,17 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
               <Wallet size={13} strokeWidth={1.75} />
               <span>{t('repay')}</span>
             </button>
-            <button
-              type="button"
-              onClick={() => openModal('credit_card', { tab: 'card' })}
-              className="fv-btn fv-btn-primary"
-            >
-              <Plus size={14} strokeWidth={2} />
-              <span>{t('add')}</span>
-            </button>
+            {creditCardFeatureEnabled ? (
+              <button
+                type="button"
+                data-testid="obligations-add-card-btn"
+                onClick={() => openModal('credit_card', { tab: 'card' })}
+                className="fv-btn fv-btn-primary"
+              >
+                <Plus size={14} strokeWidth={2} />
+                <span>{t('add')}</span>
+              </button>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -374,6 +461,102 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
         <GoalsAndLimitsPanel />
       ) : (
         <>
+
+      {/* Round 7.2: Prominent In-App Credit Card Due-Date Reminder Banner (privacy-safe) */}
+      {dueSoonCards.length > 0 ? (
+        <section
+          role="status"
+          data-testid="obligations-cc-due-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[10px] border px-4 py-3"
+          style={{
+            backgroundColor: dueSoonCards.some((c) => c.hasOverdueStatement || c.cycle.daysUntilDue === 0)
+              ? 'var(--status-danger-soft)'
+              : 'var(--status-warn-soft)',
+            borderColor: dueSoonCards.some((c) => c.hasOverdueStatement || c.cycle.daysUntilDue === 0)
+              ? 'var(--status-danger-border)'
+              : 'var(--status-warn-border)'
+          }}
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <Bell
+              size={15}
+              strokeWidth={1.9}
+              className="mt-0.5 shrink-0"
+              style={{
+                color: dueSoonCards.some((c) => c.hasOverdueStatement || c.cycle.daysUntilDue === 0)
+                  ? 'var(--status-danger)'
+                  : 'var(--status-warn)'
+              }}
+            />
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:r72.creditCard.dueBannerTitle', { count: dueSoonCards.length })}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11.5px]">
+                {dueSoonCards.map((item) => {
+                  const countdown = formatDueCountdownBadge(item)
+                  return (
+                    <span
+                      key={item.card.id}
+                      data-testid={`obligations-due-pill-${item.card.id}`}
+                      className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-hairline)',
+                        color: 'var(--ink-primary)'
+                      }}
+                    >
+                      <span className="font-medium">
+                        <MaskedValue value={ledgerText(item.card.cardName)} />
+                      </span>
+                      <span className="font-mono-num text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {formatDate(locale, item.cycle.dueDate)}
+                      </span>
+                      <Badge tone={countdown.tone}>{countdown.label}</Badge>
+                    </span>
+                  )
+                })}
+              </div>
+            </div>
+          </div>
+
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="obligations-due-banner-repay-btn"
+              onClick={() =>
+                openModal('quick_transaction', {
+                  entryMode: 'credit_card',
+                  accountId: dueSoonCards[0]?.card.accountId
+                })
+              }
+              className="fv-btn fv-btn-primary !h-7 !px-2.5 !text-[11.5px]"
+            >
+              <Wallet size={12} strokeWidth={1.9} />
+              <span>{t('v1:r72.creditCard.dueBannerRepayBtn')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="obligations-due-banner-cards-btn"
+              onClick={() => setCardTab('cards')}
+              className="fv-btn !h-7 !px-2.5 !text-[11.5px]"
+            >
+              <CreditCard size={12} strokeWidth={1.9} />
+              <span>{t('v1:r72.creditCard.dueBannerViewCardsBtn')}</span>
+            </button>
+            <button
+              type="button"
+              data-testid="obligations-cc-due-dismiss-btn"
+              onClick={handleDismissObligationsCardBanner}
+              aria-label={t('v1:r72.creditCard.dismissBannerAria')}
+              title={t('v1:r72.creditCard.dismissBannerTooltip')}
+              className="fv-icon-btn !h-7 !w-7 shrink-0"
+            >
+              <X size={13} strokeWidth={2} />
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {/* Unified Hairline-Divided KPI Strip (Matches OverviewView architectural density) */}
       <section
@@ -549,8 +732,9 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
         </section>
       ) : null}
 
-      {/* Section A: 3-Layer Credit Cards */}
-      <section className="fv-panel overflow-hidden">
+      {/* Section A: 3-Layer Credit Cards (hidden cleanly when creditCardFeatureEnabled === false; data preserved) */}
+      {creditCardFeatureEnabled ? (
+      <section data-testid="obligations-credit-cards-section" className="fv-panel overflow-hidden">
         <div
           className="flex flex-wrap items-center justify-between gap-2 border-b px-5 py-3.5"
           style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-surface)' }}
@@ -793,14 +977,20 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
               {cards.map((card) => {
                 const defaultCash = accountMap.get(card.defaultCashAccountId)
                 const cardShortfall = shortfallByAcctCurrency.get(`${card.defaultCashAccountId}:${card.currency}`) ?? 0
+                const metrics = cardReminderById.get(card.id)
+                const countdown = metrics ? formatDueCountdownBadge(metrics) : null
+                const usedMinor = metrics?.usedMinor ?? 0
+                const availableMinor = metrics?.availableMinor ?? card.creditLimitMinor
+                const utilizationPct = metrics?.utilizationPct ?? 0
                 return (
                   <div
                     key={card.id}
+                    data-testid={`obligation-card-item-${card.id}`}
                     className="flex flex-col justify-between gap-3 rounded-[10px] border p-4"
                     style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
                   >
                     <div className="flex items-start justify-between gap-2">
-                      <div>
+                      <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="text-[13.5px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
                             <MaskedValue value={ledgerText(card.cardName)} />
@@ -808,6 +998,11 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
                           <span className="font-mono-num text-[11.5px] tracking-normal" style={{ color: 'var(--ink-muted)' }}>
                             <MaskedValue value={`•••• ${card.last4}`} maskedText="••••" />
                           </span>
+                          {countdown ? (
+                            <span data-testid={`obligation-card-countdown-${card.id}`}>
+                              <Badge tone={countdown.tone}>{countdown.label}</Badge>
+                            </span>
+                          ) : null}
                           <Badge tone={card.repayMode === 'auto_debit' ? (cardShortfall > 0 ? 'danger' : 'ok') : 'neutral'}>
                             {card.repayMode === 'auto_debit'
                               ? cardShortfall > 0
@@ -817,16 +1012,22 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
                           </Badge>
                         </div>
                         <div className="mt-1 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-                          {ledgerText(card.issuer)} · {t('cards.statementDay', { day: card.statementDay })} ·{' '}
+                          <MaskedValue value={ledgerText(card.issuer)} /> · {t('cards.statementDay', { day: card.statementDay })} ·{' '}
                           {card.dueDayType === 'fixed_day'
                             ? t('cards.dueDay', { day: card.dueDayValue })
                             : t('cards.after', { days: card.dueDayValue })}
+                          {metrics ? (
+                            <span className="ml-1.5 font-mono-num">
+                              · {t('v1:r72.creditCard.nextDueLabel', { date: formatDate(locale, metrics.cycle.dueDate) })}
+                            </span>
+                          ) : null}
                         </div>
                       </div>
                       <button
                         type="button"
+                        data-testid={`obligation-card-edit-btn-${card.id}`}
                         onClick={() => openModal('credit_card', { tab: 'card', card })}
-                        className="fv-icon-btn"
+                        className="fv-icon-btn shrink-0"
                         aria-label={privacyBlur ? t('cards.edit') : t('cards.editLabel', { name: ledgerText(card.cardName) })}
                         title={t('cards.edit')}
                       >
@@ -834,28 +1035,104 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
                       </button>
                     </div>
 
+                    {/* Credit Limit / Used / Available & Utilization Progress Bar */}
+                    <div
+                      data-testid={`obligation-card-utilization-${card.id}`}
+                      className="flex flex-col gap-1.5 rounded-[8px] border px-3 py-2.5 text-[11.5px]"
+                      style={{
+                        backgroundColor: 'var(--bg-surface)',
+                        borderColor: 'var(--border-hairline)'
+                      }}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 tabular-nums">
+                        <span style={{ color: 'var(--ink-secondary)' }}>
+                          {t('v1:r72.creditCard.usedLabel')}{' '}
+                          <strong className="font-mono-num" style={{ color: 'var(--ink-primary)' }}>
+                            <MaskedValue value={formatMoney(locale, usedMinor, card.currency)} />
+                          </strong>
+                        </span>
+                        <span style={{ color: 'var(--ink-secondary)' }}>
+                          {t('v1:r72.creditCard.availableLabel')}{' '}
+                          <strong className="font-mono-num" style={{ color: 'var(--status-ok)' }}>
+                            <MaskedValue value={formatMoney(locale, availableMinor, card.currency)} />
+                          </strong>
+                        </span>
+                        <span style={{ color: 'var(--ink-muted)' }}>
+                          {t('cards.limit')}{' '}
+                          <strong className="font-mono-num" style={{ color: 'var(--ink-primary)' }}>
+                            <MaskedValue value={formatMoney(locale, card.creditLimitMinor, card.currency)} />
+                          </strong>
+                        </span>
+                      </div>
+                      <div
+                        className="h-1.5 w-full overflow-hidden rounded-full"
+                        style={{ backgroundColor: 'var(--bg-subtle)' }}
+                      >
+                        <div
+                          className="h-full rounded-full transition-all"
+                          style={{
+                            width: privacyBlur ? '0%' : `${utilizationPct}%`,
+                            backgroundColor:
+                              utilizationPct >= 80
+                                ? 'var(--status-danger)'
+                                : utilizationPct >= 50
+                                  ? 'var(--status-warn)'
+                                  : 'var(--accent)'
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    {/* User Manual Notes */}
+                    {card.notes && card.notes.trim().length > 0 ? (
+                      <div
+                        data-testid={`obligation-card-notes-${card.id}`}
+                        className="flex items-start gap-1.5 rounded-[6px] border px-2.5 py-2 text-[11.5px]"
+                        style={{
+                          backgroundColor: 'var(--bg-surface)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--ink-secondary)'
+                        }}
+                      >
+                        <StickyNote size={12.5} strokeWidth={1.8} className="mt-0.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                        <span className="min-w-0 break-words leading-snug">
+                          <MaskedValue value={card.notes.trim()} />
+                        </span>
+                      </div>
+                    ) : null}
+
                     <div
                       className="flex flex-wrap items-center justify-between gap-2 border-t pt-2.5 text-[12px]"
                       style={{ borderColor: 'var(--border-hairline)' }}
                     >
-                      <span style={{ color: 'var(--ink-secondary)' }}>
-                        {t('cards.limit')}
-                        <strong className="ml-1 font-mono-num" style={{ color: 'var(--ink-primary)' }}>
-                          <MaskedValue value={formatMoney(locale, card.creditLimitMinor, card.currency)} />
-                        </strong>
-                      </span>
-                      <span style={{ color: 'var(--ink-muted)' }}>
+                      <span className="text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
                         <MaskedValue
                           value={t('cards.paymentAccount', { account: ledgerText(defaultCash?.name ?? card.defaultCashAccountId) })}
                         />
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => openModal('credit_card', { tab: 'statement', defaultCardId: card.id })}
-                        className="fv-btn !h-6 !px-2 !text-[11.5px]"
-                      >
-                        {t('statement.add')}
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`obligation-card-record-btn-${card.id}`}
+                          onClick={() =>
+                            openModal('quick_transaction', {
+                              entryMode: 'credit_card',
+                              accountId: card.accountId
+                            })
+                          }
+                          className="fv-btn !h-6 !px-2 !text-[11px]"
+                          style={ROW_ACCENT_BTN_STYLE}
+                        >
+                          {t('v1:r72.creditCard.recordActivityBtn')}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openModal('credit_card', { tab: 'statement', defaultCardId: card.id })}
+                          className="fv-btn !h-6 !px-2 !text-[11px]"
+                        >
+                          {t('statement.add')}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )
@@ -954,6 +1231,7 @@ export function ObligationsView({ displayCurrency }: ViewSlotProps) {
           )
         ) : null}
       </section>
+      ) : null}
 
       {/* Section B: Recurring Obligations (dca, fixed_maturity, other_mandatory ONLY) */}
       <section className="fv-panel overflow-hidden">

@@ -365,13 +365,17 @@ function scanDueObligationReminders(
   // Ensure current/next monthly instances exist before scanning
   repos.obligations.ensureMonthlyInstances(todayIso)
 
+  const ccToggles = repos.settingsAlerts.getCreditCardToggleSettings()
+
   // Invariant: Honor each card's calendarTz & remindTimeHhmm (active cards & rules only)
   return scanDueObligationRemindersPure({
     cards: repos.obligations.listCards({ includeInactive: false }),
     statementsWithRemaining: repos.obligations.listStatementsWithRemaining({ asOfDate: todayIso }),
     recurringObligations: repos.obligations.listRecurringObligations({ includeInactive: false }),
     obligationInstances: repos.obligations.listObligationInstances(),
-    nowIso
+    nowIso,
+    creditCardFeatureEnabled: ccToggles.creditCardFeatureEnabled,
+    creditCardRemindersEnabled: ccToggles.creditCardRemindersEnabled
   })
 }
 
@@ -807,7 +811,10 @@ if (isStep0Probe) {
         const repos = ipcRuntime?.getRepositories()
         if (repos && guard.getDbHealth() === 'healthy') {
           try {
-            return repos.portfolio.getSettings()
+            return {
+              ...repos.portfolio.getSettings(),
+              ...repos.settingsAlerts.getCreditCardToggleSettings()
+            }
           } catch {
             return DEFAULT_APP_SETTINGS
           }
@@ -905,6 +912,7 @@ if (isStep0Probe) {
         },
         onScanDueReminders: async (nowIso) =>
           scanDueObligationReminders(ipcRuntime?.getRepositories() ?? null, nowIso),
+        getCreditCardReminderSettings: () => readCurrentSettings(),
         onEvaluateAlerts: async () => {
           if (!ipcRuntime) return []
           await guard.runWrite(() => ipcRuntime!.evaluateAlertsAndNotify())

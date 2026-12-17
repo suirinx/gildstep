@@ -18,14 +18,41 @@ import { computeTechnicalIndicators } from '../src/shared/engine/technicalIndica
 import { PRICE_SCALE, QTY_SCALE } from '../src/shared/engine/money'
 import {
   AGENT_FEATURE_TOGGLE_KEYS,
-  MARKET_DATA_SOURCE_PREFERENCES
+  DEFAULT_APP_SETTINGS,
+  MARKET_DATA_SOURCE_PREFERENCES,
+  type CreditCardRecord,
+  type ObligationInstanceRecord,
+  type RecurringObligationRecord,
+  type StatementRemainingInfo
 } from '../src/shared/types/domain'
 import { IPC_CHANNELS } from '../src/shared/types/ipc'
+import {
+  updateSettingsSchema,
+  upsertCardSchema,
+  upsertCreditCardSchema
+} from '../src/shared/schemas/ipc'
+import { computeNextCardCycleDates } from '../src/shared/engine/obligations'
 import { ROUND5_IPC_CHANNELS } from '../src/shared/schemas/round5PreloadTypes'
 import { createFolioApi, createGildstepRound5Api, type IpcRendererLike } from '../src/preload/index'
 import { SqliteEngine } from '../src/main/db/engine'
-import { initializeFreshDatabase } from '../src/main/db/migrations'
-import { PortfolioRepository, PortfolioMaintenanceRepository } from '../src/main/db/repositories'
+import {
+  ensureCreditCardNotesColumn,
+  initializeFreshDatabase,
+  runMigrationsIfNeededSync
+} from '../src/main/db/migrations'
+import {
+  ObligationsRepository,
+  PortfolioRepository,
+  PortfolioMaintenanceRepository,
+  SettingsAlertsRepository,
+  readCreditCardToggleSettings
+} from '../src/main/db/repositories'
+import {
+  BackgroundScheduler,
+  InMemoryReminderDedupeStore,
+  scanDueObligationRemindersPure
+} from '../src/main/services/scheduler'
+import { PrivacyNotifier } from '../src/main/services/notifier'
 import {
   buildTencentKlineCandidates,
   fetchPublicKline,
@@ -1214,5 +1241,702 @@ describe('Round 7 Wave 1 Backend Verification Suite', () => {
     expect(doesForm4PersonMatch('Musk Elon', 'Elon Musk')).toBe(true)
     expect(doesForm4PersonMatch('DIMON JAMES', 'Jamie Dimon')).toBe(true)
     expect(doesForm4PersonMatch('Random Director', 'Jensen Huang')).toBe(false)
+  })
+
+  // -------------------------------------------------------------------------
+  // 10. Round 7.2: Credit Card Manual Notes (`credit_cards.notes`) + Migration + Timely Card-Level Reminders
+  // -------------------------------------------------------------------------
+  it('R7.2a: idempotently migrates legacy DB missing credit_cards.notes, persists Chinese/English manual notes, and keeps portfolioRepo.ts frozen at 3,965 lines', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gildstep-r72-notes-'))
+    tempDirs.push(tmpDir)
+    const dbPath = path.join(tmpDir, 'legacy.db')
+    const preMigrationDir = path.join(tmpDir, 'pre-migration')
+    fs.mkdirSync(preMigrationDir, { recursive: true })
+
+    const engine = new SqliteEngine(dbPath)
+    engines.push(engine)
+    initializeFreshDatabase(engine, {
+      profile: 'real',
+      baseCurrency: 'CNY',
+      nowIso: '2026-12-17T08:00:00.000Z'
+    })
+
+    const portfolioRepo = new PortfolioRepository(engine)
+    const cashAcc = portfolioRepo.upsertAccount({
+      name: '招行储蓄卡',
+      institution: '招商银行',
+      accountType: 'bank',
+      defaultCurrency: 'CNY',
+      isLiquidCash: true,
+      includeInInvestment: false,
+      groupId: 'grp-family-assets'
+    })
+    const cardAcc = portfolioRepo.upsertAccount({
+      name: '招行经典白账户',
+      institution: '招商银行',
+      accountType: 'credit_card',
+      defaultCurrency: 'CNY',
+      isLiquidCash: false,
+      includeInInvestment: false,
+      groupId: 'grp-family-assets'
+    })
+
+    // Simulate a pre-Round 7.2 user database whose `credit_cards` table lacks `notes`
+    engine.exec('PRAGMA foreign_keys = OFF')
+    engine.exec('DROP TABLE credit_cards')
+    engine.exec(`CREATE TABLE credit_cards (
+      id TEXT PRIMARY KEY,
+      account_id TEXT NOT NULL REFERENCES accounts(id),
+      card_name TEXT NOT NULL,
+      issuer TEXT NOT NULL,
+      last4 TEXT NOT NULL CHECK (length(last4) = 4),
+      credit_limit_minor INTEGER NOT NULL CHECK (credit_limit_minor > 0),
+      currency TEXT NOT NULL,
+      calendar_tz TEXT NOT NULL DEFAULT 'Asia/Shanghai',
+      statement_day INTEGER NOT NULL CHECK (statement_day BETWEEN 1 AND 31),
+      due_day_type TEXT NOT NULL CHECK (due_day_type IN ('fixed_day', 'days_after_statement')),
+      due_day_value INTEGER NOT NULL CHECK (due_day_value BETWEEN 1 AND 60),
+      due_month_offset TEXT NOT NULL CHECK (due_month_offset IN ('same_month', 'next_month', 'auto')),
+      default_cash_account_id TEXT NOT NULL REFERENCES accounts(id),
+      repay_mode TEXT NOT NULL CHECK (repay_mode IN ('manual', 'auto_debit')),
+      remind_days_json TEXT NOT NULL DEFAULT '[3,1,0]',
+      remind_time_hhmm TEXT NOT NULL DEFAULT '09:00',
+      active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+    );`)
+    engine.run(
+      `INSERT INTO credit_cards (
+        id, account_id, card_name, issuer, last4, credit_limit_minor, currency,
+        calendar_tz, statement_day, due_day_type, due_day_value, due_month_offset,
+        default_cash_account_id, repay_mode, remind_days_json, remind_time_hhmm, active
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      'card-legacy-1',
+      cardAcc.id,
+      '旧库招行卡',
+      '招商银行',
+      '6688',
+      8_000_000,
+      'CNY',
+      'Asia/Shanghai',
+      5,
+      'fixed_day',
+      23,
+      'same_month',
+      cashAcc.id,
+      'manual',
+      '[3,1,0]',
+      '09:00',
+      1
+    )
+    engine.exec('PRAGMA foreign_keys = ON')
+
+    const colsBefore = engine
+      .all<{ name: string }>('PRAGMA table_info("credit_cards")')
+      .map((c) => c.name)
+    expect(colsBefore).not.toContain('notes')
+
+    // Startup/restore migration adds `notes` idempotently without disturbing existing rows
+    runMigrationsIfNeededSync(engine, { preMigrationDir })
+    const colsAfterFirst = engine
+      .all<{ name: string }>('PRAGMA table_info("credit_cards")')
+      .map((c) => c.name)
+    expect(colsAfterFirst).toContain('notes')
+
+    // Re-running migration helper & runner is a safe no-op
+    expect(ensureCreditCardNotesColumn(engine)).toBe(false)
+    expect(() => runMigrationsIfNeededSync(engine, { preMigrationDir })).not.toThrow()
+
+    const obligationsRepo = new ObligationsRepository(engine)
+    const legacyCard = obligationsRepo.getCard('card-legacy-1')
+    expect(legacyCard).not.toBeNull()
+    expect(legacyCard?.notes).toBeNull()
+
+    // Schema accepts Chinese/English notes up to 500 chars and trims whitespace
+    expect(upsertCreditCardSchema).toBe(upsertCardSchema)
+    const parsedCreate = upsertCardSchema.parse({
+      accountId: cardAcc.id,
+      cardName: '中信万事达世界卡',
+      issuer: '中信银行',
+      last4: '9527',
+      creditLimitMinor: 12_000_000,
+      currency: 'CNY',
+      statementDay: 18,
+      dueDayType: 'fixed_day',
+      dueDayValue: 7,
+      dueMonthOffset: 'auto',
+      defaultCashAccountId: cashAcc.id,
+      repayMode: 'manual',
+      remindDays: [3, 1, 0],
+      remindTimeHhmm: '09:00',
+      notes: '  主力海淘返现卡 · 刷满6笔免年费  '
+    })
+    expect(parsedCreate.notes).toBe('主力海淘返现卡 · 刷满6笔免年费')
+    expect(() =>
+      upsertCardSchema.parse({
+        ...parsedCreate,
+        notes: 'x'.repeat(501)
+      })
+    ).toThrow()
+
+    // Round-trip persistence: insert Chinese notes -> preserve when omitted -> update English notes -> clear with null
+    const created = obligationsRepo.upsertCard(parsedCreate)
+    expect(created.notes).toBe('主力海淘返现卡 · 刷满6笔免年费')
+    expect(obligationsRepo.getCard(created.id)?.notes).toBe('主力海淘返现卡 · 刷满6笔免年费')
+    expect(obligationsRepo.listCards().find((c) => c.id === created.id)?.notes).toBe(
+      '主力海淘返现卡 · 刷满6笔免年费'
+    )
+
+    const { notes: _omitted, ...withoutNotes } = parsedCreate
+    const preserved = obligationsRepo.upsertCard({ ...withoutNotes, id: created.id })
+    expect(preserved.notes).toBe('主力海淘返现卡 · 刷满6笔免年费')
+
+    const updatedEn = obligationsRepo.upsertCard({
+      ...parsedCreate,
+      id: created.id,
+      notes: 'Primary travel rewards card — 3x dining & lounges'
+    })
+    expect(updatedEn.notes).toBe('Primary travel rewards card — 3x dining & lounges')
+
+    const cleared = obligationsRepo.upsertCard({
+      ...parsedCreate,
+      id: created.id,
+      notes: null
+    })
+    expect(cleared.notes).toBeNull()
+
+    // Frozen boundary check: portfolioRepo.ts MUST remain untouched at exact 3,965 lines
+    const portfolioRepoPath = path.resolve(
+      __dirname,
+      '../src/main/db/repositories/portfolioRepo.ts'
+    )
+    const portfolioRepoLineCount = fs
+      .readFileSync(portfolioRepoPath, 'utf8')
+      .replace(/\r?\n$/, '')
+      .split(/\r?\n/).length
+    expect(portfolioRepoLineCount).toBe(3965)
+  })
+
+  it('R7.2b: computes next card cycle dates (clamping + cross-month + days_after_statement) and fires privacy-safe card-level due reminders at T-3/T-1/T-0 with statement dedupe', async () => {
+    // 1. Same-month fixed day
+    const sameMonth = computeNextCardCycleDates(
+      {
+        statementDay: 5,
+        dueDayType: 'fixed_day',
+        dueDayValue: 23,
+        dueMonthOffset: 'same_month'
+      },
+      '2026-12-20'
+    )
+    expect(sameMonth).toEqual({
+      cycleKey: '2026-12',
+      statementDate: '2026-12-05',
+      dueDate: '2026-12-23',
+      daysUntilDue: 3
+    })
+
+    // 2. Cross-month 'auto' across year boundary (Dec 25 statement -> Jan 15 due)
+    const crossYear = computeNextCardCycleDates(
+      {
+        statementDay: 25,
+        dueDayType: 'fixed_day',
+        dueDayValue: 15,
+        dueMonthOffset: 'auto'
+      },
+      '2026-01-12'
+    )
+    expect(crossYear).toEqual({
+      cycleKey: '2025-12',
+      statementDate: '2025-12-25',
+      dueDate: '2026-01-15',
+      daysUntilDue: 3
+    })
+
+    // 3. `days_after_statement` crossing 2 calendar months (Dec 25 + 55d = Feb 18)
+    const grace55 = computeNextCardCycleDates(
+      {
+        statementDay: 25,
+        dueDayType: 'days_after_statement',
+        dueDayValue: 55,
+        dueMonthOffset: 'auto'
+      },
+      '2026-02-15'
+    )
+    expect(grace55).toEqual({
+      cycleKey: '2025-12',
+      statementDate: '2025-12-25',
+      dueDate: '2026-02-18',
+      daysUntilDue: 3
+    })
+
+    // 4. Month-end clamping: non-leap Feb 28 (2026) and leap Feb 29 (2028)
+    expect(
+      computeNextCardCycleDates(
+        {
+          statementDay: 10,
+          dueDayType: 'fixed_day',
+          dueDayValue: 31,
+          dueMonthOffset: 'same_month'
+        },
+        '2026-02-25'
+      )
+    ).toEqual({
+      cycleKey: '2026-02',
+      statementDate: '2026-02-10',
+      dueDate: '2026-02-28',
+      daysUntilDue: 3
+    })
+    expect(
+      computeNextCardCycleDates(
+        {
+          statementDay: 10,
+          dueDayType: 'fixed_day',
+          dueDayValue: 31,
+          dueMonthOffset: 'same_month'
+        },
+        '2028-02-26'
+      )
+    ).toEqual({
+      cycleKey: '2028-02',
+      statementDate: '2028-02-10',
+      dueDate: '2028-02-29',
+      daysUntilDue: 3
+    })
+
+    // 5. Card-level due-date reminders at T-3, T-1, T-0 (even with ZERO manual statement rows!)
+    const activeCard: CreditCardRecord = {
+      id: 'card-r72',
+      accountId: 'acc-card-r72',
+      cardName: '隐私测试卡 8362517',
+      issuer: '招商银行',
+      last4: '2517',
+      creditLimitMinor: 8_362_517,
+      currency: 'CNY',
+      calendarTz: 'Asia/Shanghai',
+      statementDay: 5,
+      dueDayType: 'fixed_day',
+      dueDayValue: 15,
+      dueMonthOffset: 'same_month',
+      defaultCashAccountId: 'acc-cash-r72',
+      repayMode: 'manual',
+      remindDaysJson: '[3,1,0]',
+      remindTimeHhmm: '09:00',
+      active: true,
+      notes: '额度 8362517 元 · 手打备注测试'
+    }
+
+    // Before 09:00 Asia/Shanghai (00:59 UTC = 08:59 CST) on T-3 -> MUST NOT fire
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-12T00:59:00.000Z'
+      })
+    ).toHaveLength(0)
+
+    // T-3 at 09:05 CST (01:05 UTC) -> fires card_cycle reminder
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-12T01:05:00.000Z'
+      })
+    ).toEqual([
+      {
+        targetKey: 'card_cycle:card-r72:2026-12',
+        triggerKey: '2026-12-15:T-3',
+        category: 'obligation_due'
+      }
+    ])
+
+    // T-2 (not in [3,1,0]) -> silent
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-13T01:05:00.000Z'
+      })
+    ).toHaveLength(0)
+
+    // T-1 at 09:00 CST (01:00 UTC) -> fires card_cycle reminder
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-14T01:00:00.000Z'
+      })
+    ).toEqual([
+      {
+        targetKey: 'card_cycle:card-r72:2026-12',
+        triggerKey: '2026-12-15:T-1',
+        category: 'obligation_due'
+      }
+    ])
+
+    // T-0 (due day itself!) at 09:00 CST -> fires card_cycle reminder
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-15T01:00:00.000Z'
+      })
+    ).toEqual([
+      {
+        targetKey: 'card_cycle:card-r72:2026-12',
+        triggerKey: '2026-12-15:T-0',
+        category: 'obligation_due'
+      }
+    ])
+
+    // Inactive card or explicitly empty remindDaysJson ('[]') -> never fires
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [
+          { ...activeCard, id: 'card-inactive', active: false },
+          { ...activeCard, id: 'card-muted', remindDaysJson: '[]' }
+        ],
+        statementsWithRemaining: [],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-15T01:00:00.000Z'
+      })
+    ).toHaveLength(0)
+
+    // 6. Deduplication: paid statement for 2026-12 suppresses card-level reminder completely
+    const paidStmt: StatementRemainingInfo = {
+      statementId: 'stmt-paid-12',
+      cardId: 'card-r72',
+      cycleKey: '2026-12',
+      dueDate: '2026-12-15',
+      currency: 'CNY',
+      linkedCashAccountId: 'acc-cash-r72',
+      priorBalanceCarriedMinor: 0,
+      newChargesMinor: 200_000,
+      adjustmentsMinor: 0,
+      statementTotalMinor: 200_000,
+      allocatedPaidMinor: 200_000,
+      remainingMinor: 0,
+      isOverdue: false,
+      status: 'paid'
+    }
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [paidStmt],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-14T01:05:00.000Z'
+      })
+    ).toHaveLength(0)
+
+    // Deduplication: unpaid statement for 2026-12 fires ONLY the statement reminder (zero double-notify!)
+    const unpaidStmt: StatementRemainingInfo = {
+      ...paidStmt,
+      statementId: 'stmt-unpaid-12',
+      allocatedPaidMinor: 0,
+      remainingMinor: 200_000,
+      status: 'billed'
+    }
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [unpaidStmt],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-14T01:05:00.000Z'
+      })
+    ).toEqual([
+      {
+        targetKey: 'card_statement:stmt-unpaid-12',
+        triggerKey: '2026-12-15:T-1',
+        category: 'obligation_due'
+      }
+    ])
+
+    // Previous cycle's paid statement (2026-11) does NOT suppress upcoming 2026-12 card-level reminder
+    const prevCyclePaidStmt: StatementRemainingInfo = {
+      ...paidStmt,
+      statementId: 'stmt-paid-11',
+      cycleKey: '2026-11',
+      dueDate: '2026-11-15'
+    }
+    expect(
+      scanDueObligationRemindersPure({
+        cards: [activeCard],
+        statementsWithRemaining: [prevCyclePaidStmt],
+        recurringObligations: [],
+        obligationInstances: [],
+        nowIso: '2026-12-14T01:05:00.000Z'
+      })
+    ).toEqual([
+      {
+        targetKey: 'card_cycle:card-r72:2026-12',
+        triggerKey: '2026-12-15:T-1',
+        category: 'obligation_due'
+      }
+    ])
+
+    // 7. End-to-end BackgroundScheduler + PrivacyNotifier: Privacy Canary `8362517` ZERO-LEAK!
+    const shownNotifications: Array<{ title: string; body: string }> = []
+    const notifier = new PrivacyNotifier({
+      getActiveProfile: () => 'real',
+      notificationFactory: {
+        isSupported: () => true,
+        create: (opts) => ({
+          show: () => {
+            shownNotifications.push({ title: opts.title, body: opts.body })
+          }
+        })
+      }
+    })
+    const scheduler = new BackgroundScheduler({
+      guard: {
+        getDbHealth: () => 'healthy',
+        getWriteGate: () => 'open',
+        isLocked: () => false
+      },
+      notifier,
+      dedupeStore: new InMemoryReminderDedupeStore(),
+      onRefreshQuotes: async () => undefined,
+      onScanDueReminders: async (nowIso) =>
+        scanDueObligationRemindersPure({
+          cards: [activeCard],
+          statementsWithRemaining: [],
+          recurringObligations: [],
+          obligationInstances: [],
+          nowIso
+        }),
+      nowProvider: () => Date.parse('2026-12-15T01:05:00.000Z')
+    })
+
+    const firstTick = await scheduler.runCatchUpScan()
+    expect(firstTick).toEqual({ skipped: false, dispatchedCount: 1 })
+    expect(shownNotifications).toHaveLength(1)
+    const combinedPayload = `${shownNotifications[0].title} ${shownNotifications[0].body}`
+    expect(combinedPayload).not.toContain('8362517')
+    expect(combinedPayload).not.toMatch(/[¥￥$€£₩]|CNY|USD|8,362/)
+
+    // Second tick at same due day deduplicates cleanly via ReminderDedupeStore
+    const secondTick = await scheduler.runCatchUpScan()
+    expect(secondTick).toEqual({ skipped: false, dispatchedCount: 0 })
+    expect(shownNotifications).toHaveLength(1)
+  })
+
+  it('R7.2c: persists creditCardFeatureEnabled & creditCardRemindersEnabled in app_meta and gates credit card reminders without touching non-card recurring obligations', async () => {
+    // 1. Defaults & Zod validation
+    expect(DEFAULT_APP_SETTINGS.creditCardFeatureEnabled).toBe(true)
+    expect(DEFAULT_APP_SETTINGS.creditCardRemindersEnabled).toBe(true)
+    expect(
+      updateSettingsSchema.parse({
+        creditCardFeatureEnabled: false,
+        creditCardRemindersEnabled: false
+      })
+    ).toEqual({
+      creditCardFeatureEnabled: false,
+      creditCardRemindersEnabled: false
+    })
+
+    // 2. Real SQLite persistence across unrelated portfolioRepo.updateSettings & DB reopen
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gildstep-r72b-toggles-'))
+    tempDirs.push(tmpDir)
+    const dbPath = path.join(tmpDir, 'toggles.db')
+
+    const engine1 = new SqliteEngine(dbPath)
+    initializeFreshDatabase(engine1, {
+      profile: 'real',
+      baseCurrency: 'CNY',
+      nowIso: '2026-12-17T08:00:00.000Z'
+    })
+    const portfolio1 = new PortfolioRepository(engine1)
+    const settingsAlerts1 = new SettingsAlertsRepository(engine1)
+
+    expect(settingsAlerts1.getCreditCardToggleSettings()).toEqual({
+      creditCardFeatureEnabled: true,
+      creditCardRemindersEnabled: true
+    })
+
+    expect(
+      settingsAlerts1.setCreditCardToggleSettings({
+        creditCardFeatureEnabled: true,
+        creditCardRemindersEnabled: false
+      })
+    ).toEqual({
+      creditCardFeatureEnabled: true,
+      creditCardRemindersEnabled: false
+    })
+
+    // Unrelated updateSettings on frozen portfolioRepo.ts MUST NOT clobber persisted toggles
+    portfolio1.updateSettings({ theme: 'dark' })
+    expect(settingsAlerts1.getCreditCardToggleSettings()).toEqual({
+      creditCardFeatureEnabled: true,
+      creditCardRemindersEnabled: false
+    })
+
+    settingsAlerts1.setCreditCardToggleSettings({ creditCardFeatureEnabled: false })
+    engine1.close()
+
+    const engine2 = new SqliteEngine(dbPath)
+    engines.push(engine2)
+    expect(readCreditCardToggleSettings(engine2)).toEqual({
+      creditCardFeatureEnabled: false,
+      creditCardRemindersEnabled: false
+    })
+
+    // 3. Scheduler gating in `scanDueObligationRemindersPure`
+    const card: CreditCardRecord = {
+      id: 'card-toggle-1',
+      accountId: 'acc-card-toggle',
+      cardName: '招商银行全币种卡',
+      issuer: '招商银行',
+      last4: '1234',
+      creditLimitMinor: 5_000_000,
+      currency: 'CNY',
+      calendarTz: 'Asia/Shanghai',
+      statementDay: 5,
+      dueDayType: 'fixed_day',
+      dueDayValue: 15,
+      dueMonthOffset: 'same_month',
+      defaultCashAccountId: 'acc-cash-toggle',
+      repayMode: 'manual',
+      remindDaysJson: '[3,1,0]',
+      remindTimeHhmm: '09:00',
+      active: true,
+      notes: '主用卡'
+    }
+    const card2: CreditCardRecord = {
+      ...card,
+      id: 'card-toggle-2',
+      cardName: '中信卡片',
+      last4: '5678'
+    }
+    const unpaidStmt: StatementRemainingInfo = {
+      statementId: 'stmt-toggle-1',
+      cardId: 'card-toggle-1',
+      cycleKey: '2026-12',
+      dueDate: '2026-12-15',
+      currency: 'CNY',
+      linkedCashAccountId: 'acc-cash-toggle',
+      priorBalanceCarriedMinor: 0,
+      newChargesMinor: 150_000,
+      adjustmentsMinor: 0,
+      statementTotalMinor: 150_000,
+      allocatedPaidMinor: 0,
+      remainingMinor: 150_000,
+      isOverdue: false,
+      status: 'billed'
+    }
+    const recurringRule: RecurringObligationRecord = {
+      id: 'rec-rent',
+      name: '房租定投',
+      kind: 'other_mandatory',
+      targetAssetId: null,
+      linkedCashAccountId: 'acc-cash-toggle',
+      amountMinor: 300_000,
+      currency: 'CNY',
+      dayOfMonth: 15,
+      repayMode: 'manual',
+      remindDaysJson: '[3,1,0]',
+      remindTimeHhmm: '09:00',
+      active: true
+    }
+    const recurringInstance: ObligationInstanceRecord = {
+      id: 'inst-rent-2026-12',
+      obligationId: 'rec-rent',
+      cycleKey: '2026-12',
+      dueDate: '2026-12-15',
+      expectedAmountMinor: 300_000,
+      currency: 'CNY',
+      linkedCashAccountIdSnapshot: 'acc-cash-toggle',
+      status: 'due'
+    }
+
+    const baseScanInput = {
+      cards: [card, card2],
+      statementsWithRemaining: [unpaidStmt],
+      recurringObligations: [recurringRule],
+      obligationInstances: [recurringInstance],
+      nowIso: '2026-12-14T01:05:00.000Z' // 09:05 Asia/Shanghai (T-1)
+    }
+
+    // Both enabled (default) -> emits card_statement + card_cycle + non-card obligation_instance
+    const allEnabled = scanDueObligationRemindersPure(baseScanInput)
+    expect(allEnabled.map((c) => c.targetKey)).toEqual([
+      'card_statement:stmt-toggle-1',
+      'card_cycle:card-toggle-2:2026-12',
+      'obligation_instance:inst-rent-2026-12'
+    ])
+
+    // creditCardFeatureEnabled = false -> 0 credit card reminders; non-card recurring untouched!
+    const featureOff = scanDueObligationRemindersPure({
+      ...baseScanInput,
+      creditCardFeatureEnabled: false,
+      creditCardRemindersEnabled: true
+    })
+    expect(featureOff.map((c) => c.targetKey)).toEqual(['obligation_instance:inst-rent-2026-12'])
+
+    // creditCardRemindersEnabled = false -> 0 credit card reminders; non-card recurring untouched!
+    const remindersOff = scanDueObligationRemindersPure({
+      ...baseScanInput,
+      creditCardFeatureEnabled: true,
+      creditCardRemindersEnabled: false
+    })
+    expect(remindersOff.map((c) => c.targetKey)).toEqual(['obligation_instance:inst-rent-2026-12'])
+
+    // 4. Defense-in-depth in BackgroundScheduler: filters `card_statement:*` & `card_cycle:*` when disabled
+    const dispatchedKeys: string[] = []
+    const trackingDedupe = {
+      hasDispatched: () => false,
+      recordDispatched: (targetKey: string) => {
+        dispatchedKeys.push(targetKey)
+      }
+    }
+    const notifier = new PrivacyNotifier({
+      getActiveProfile: () => 'real',
+      notificationFactory: {
+        isSupported: () => true,
+        create: () => ({ show: () => undefined })
+      }
+    })
+    const scheduler = new BackgroundScheduler({
+      guard: {
+        getDbHealth: () => 'healthy',
+        getWriteGate: () => 'open',
+        isLocked: () => false
+      },
+      notifier,
+      dedupeStore: trackingDedupe,
+      onRefreshQuotes: async () => undefined,
+      // Intentionally return all 3 unfiltered items to verify BackgroundScheduler's own gate!
+      onScanDueReminders: async () => allEnabled,
+      getCreditCardReminderSettings: () => ({
+        creditCardFeatureEnabled: true,
+        creditCardRemindersEnabled: false
+      }),
+      nowProvider: () => Date.parse('2026-12-14T01:05:00.000Z')
+    })
+
+    const res = await scheduler.runCatchUpScan()
+    expect(res).toEqual({ skipped: false, dispatchedCount: 1 })
+    expect(dispatchedKeys).toEqual(['obligation_instance:inst-rent-2026-12'])
+
+    // Frozen boundary check: portfolioRepo.ts untouched at exact 3,965 lines
+    const portfolioRepoPath = path.resolve(
+      __dirname,
+      '../src/main/db/repositories/portfolioRepo.ts'
+    )
+    expect(
+      fs
+        .readFileSync(portfolioRepoPath, 'utf8')
+        .replace(/\r?\n$/, '')
+        .split(/\r?\n/).length
+    ).toBe(3965)
   })
 })

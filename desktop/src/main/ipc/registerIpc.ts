@@ -78,8 +78,10 @@ import {
   PortfolioMaintenanceRepository,
   buildAgentContextPackWithScopeMeta,
   createRepositories,
+  readCreditCardToggleSettings,
   setBackupDrillReader,
   summarizeContextPack,
+  writeCreditCardToggleSettings,
   type DomainRepositories,
   type RepositoryWriteGate
 } from '../db/repositories'
@@ -1447,7 +1449,13 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
 
     // Security invariant (Spec §5.3): NEVER return settings/proxy/financial metadata while locked!
     if (!security.isLocked && dbHealth.state === 'healthy' && repositories) {
-      settings = repositories.portfolio.getSettings()
+      const ccToggles =
+        repositories.settingsAlerts?.getCreditCardToggleSettings?.() ??
+        readCreditCardToggleSettings(profileManager.getCurrentEngine())
+      settings = {
+        ...repositories.portfolio.getSettings(),
+        ...ccToggles
+      }
     }
 
     return {
@@ -1907,7 +1915,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
   })
 
   register(IPC_CHANNELS.APP_GET_SETTINGS, {}, () => {
-    const settings = requireRepos().portfolio.getSettings()
+    const repos = requireRepos()
+    const settings = repos.portfolio.getSettings()
     let valuationTimezone = settings.valuationTimezone
     if (!valuationTimezone) {
       const engine = profileManager.getCurrentEngine()
@@ -1926,9 +1935,13 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         }
       }
     }
+    const ccToggles =
+      repos.settingsAlerts?.getCreditCardToggleSettings?.() ??
+      readCreditCardToggleSettings(profileManager.getCurrentEngine())
     return {
       ...settings,
-      valuationTimezone: valuationTimezone || 'Asia/Shanghai'
+      valuationTimezone: valuationTimezone || 'Asia/Shanghai',
+      ...ccToggles
     }
   })
 
@@ -1957,7 +1970,8 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         Math.round(parsed.quoteRefreshIntervalSec / 60)
       )
     }
-    const updated = requireRepos().portfolio.updateSettings(effectivePatch)
+    const repos = requireRepos()
+    const updated = repos.portfolio.updateSettings(effectivePatch)
     if (parsed.valuationTimezone !== undefined) {
       try {
         const engine = profileManager.getCurrentEngine()
@@ -1972,6 +1986,23 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
         // Non-fatal mirror write
       }
     }
+    const ccPatch =
+      parsed.creditCardFeatureEnabled !== undefined ||
+      parsed.creditCardRemindersEnabled !== undefined
+        ? {
+            creditCardFeatureEnabled: parsed.creditCardFeatureEnabled,
+            creditCardRemindersEnabled: parsed.creditCardRemindersEnabled
+          }
+        : null
+    const ccToggles = ccPatch
+      ? repos.settingsAlerts?.setCreditCardToggleSettings?.(ccPatch) ??
+        writeCreditCardToggleSettings(
+          profileManager.getCurrentEngine(),
+          ccPatch,
+          nowProvider().toISOString()
+        )
+      : repos.settingsAlerts?.getCreditCardToggleSettings?.() ??
+        readCreditCardToggleSettings(profileManager.getCurrentEngine())
     if (parsed.proxy) {
       await applyProxyAcrossAllSessions(updated.proxy, { throwOnFailure: true })
     }
@@ -1981,7 +2012,10 @@ export function registerIpcHandlers(deps: RegisterIpcDependencies): RegisteredIp
     if (parsed.brokerReadOnlyLock !== undefined) {
       brokerLiveHubService.setReadOnlyLock({ readOnlyLock: parsed.brokerReadOnlyLock })
     }
-    return updated
+    return {
+      ...updated,
+      ...ccToggles
+    }
   })
 
   register(

@@ -63,8 +63,17 @@ class LiveValuationNotificationManager(
             description = "Local QDII quota, drawdown hysteresis, disclosure updates, and morning daily brief"
             lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
         }
+        val creditCardDueChannel = NotificationChannel(
+            CHANNEL_CREDIT_CARD_DUE,
+            "信用卡还款提醒 / Credit Card Due Reminders",
+            NotificationManager.IMPORTANCE_HIGH,
+        ).apply {
+            description = "Offline-capable local credit card payment due-date reminders (lock-screen redacted)"
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PRIVATE
+        }
         nm.createNotificationChannel(ongoingChannel)
         nm.createNotificationChannel(alertsChannel)
+        nm.createNotificationChannel(creditCardDueChannel)
     }
 
     fun syncOngoingNotification(
@@ -179,14 +188,78 @@ class LiveValuationNotificationManager(
         }
     }
 
+    fun postCreditCardDueReminder(
+        notificationId: Int = NOTIFICATION_ID_CREDIT_CARD_DUE,
+        title: String,
+        body: String,
+        isZh: Boolean,
+        bannerDismissKey: String? = null,
+    ) {
+        if (!hasNotificationPermission()) return
+        ensureChannels()
+        val tapIntent = Intent(appContext, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            appContext,
+            notificationId,
+            tapIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val dismissIntent = Intent(appContext, CreditCardNotificationDismissReceiver::class.java).apply {
+            action = CreditCardNotificationDismissReceiver.ACTION_DISMISS_CREDIT_CARD_REMINDER
+            putExtra(CreditCardNotificationDismissReceiver.EXTRA_NOTIFICATION_ID, notificationId)
+            if (!bannerDismissKey.isNullOrBlank()) {
+                putExtra(CreditCardNotificationDismissReceiver.EXTRA_BANNER_DISMISS_KEY, bannerDismissKey)
+            }
+        }
+        val dismissPendingIntent = PendingIntent.getBroadcast(
+            appContext,
+            notificationId + 50_000,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val publicNotification = NotificationCompat.Builder(appContext, CHANNEL_CREDIT_CARD_DUE)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(if (isZh) "星阶 · 信用卡还款提醒" else "Gildstep · Payment Reminder")
+            .setContentText(if (isZh) "您有即将到期的信用卡账单，解锁后查看详情。" else "You have an upcoming credit card due date. Unlock to view.")
+            .build()
+
+        val notification = NotificationCompat.Builder(appContext, CHANNEL_CREDIT_CARD_DUE)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setOngoing(false)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(publicNotification)
+            .setContentIntent(pendingIntent)
+            .addAction(
+                0,
+                if (isZh) "已还/忽略" else "Paid / Dismiss",
+                dismissPendingIntent,
+            )
+            .build()
+
+        try {
+            NotificationManagerCompat.from(appContext).notify(notificationId, notification)
+        } catch (_: SecurityException) {
+            // Permission revoked at runtime; fail closed silently.
+        }
+    }
+
     companion object {
         const val CHANNEL_LIVE_VALUATION = "gildstep_live_valuation_v1"
         const val CHANNEL_PRO_ALERTS = "gildstep_pro_alerts_v1"
+        const val CHANNEL_CREDIT_CARD_DUE = "gildstep_credit_card_due_v1"
         const val NOTIFICATION_ID_ONGOING = 41001
         const val NOTIFICATION_ID_QUOTA = 41002
         const val NOTIFICATION_ID_DRAWDOWN = 41003
         const val NOTIFICATION_ID_DISCLOSURE = 41004
         const val NOTIFICATION_ID_DAILY_BRIEF = 41005
+        const val NOTIFICATION_ID_CREDIT_CARD_DUE = 41006
         private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
 
         /**

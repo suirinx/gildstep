@@ -93,6 +93,18 @@ function getTableColumns(engine: SqliteEngine, tableName: string): Set<string> {
   )
 }
 
+/**
+ * Idempotently adds the optional manual `notes TEXT` column to `credit_cards` on existing
+ * databases without requiring a destructive table rebuild.
+ */
+export function ensureCreditCardNotesColumn(engine: SqliteEngine): boolean {
+  if (engine.isFrozenReadOnly()) return false
+  const cols = getTableColumns(engine, 'credit_cards')
+  if (cols.size === 0 || cols.has('notes')) return false
+  engine.exec('ALTER TABLE credit_cards ADD COLUMN notes TEXT')
+  return true
+}
+
 export function seedBuiltinBenchmarks(engine: SqliteEngine): void {
   const insertBenchmark = engine.prepare(
     `INSERT OR IGNORE INTO benchmark_definitions (
@@ -750,6 +762,9 @@ export const BUILTIN_MIGRATIONS: readonly MigrationStep[] = [
         engine.exec("ALTER TABLE ledger_events ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'")
       }
 
+      // 2b. Idempotently ensure credit_cards.notes exists for manual user card notes
+      ensureCreditCardNotesColumn(engine)
+
       // 3. Idempotently rebuild agent_analysis_reports if provider CHECK lacks 'ollama'
       const reportMetaRow = engine.get<{ sql: string | null }>(
         "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'agent_analysis_reports'"
@@ -925,6 +940,7 @@ export function runMigrationsIfNeededSync(
       for (const stmt of REALTIME_TRANSLATION_CACHE_DDL_STATEMENTS) {
         engine.exec(stmt)
       }
+      ensureCreditCardNotesColumn(engine)
     }
     return {
       migrated: false,
@@ -1012,6 +1028,13 @@ export function runMigrationsIfNeededSync(
     }
 
     currentVersion = step.toVersion
+  }
+
+  if (!engine.isFrozenReadOnly()) {
+    for (const stmt of REALTIME_TRANSLATION_CACHE_DDL_STATEMENTS) {
+      engine.exec(stmt)
+    }
+    ensureCreditCardNotesColumn(engine)
   }
 
   return {

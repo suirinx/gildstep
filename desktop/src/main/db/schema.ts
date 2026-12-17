@@ -16,6 +16,8 @@ export const META_KEYS = {
   PROFILE: 'profile',
   BASE_CURRENCY: 'base_currency',
   SETTINGS: 'settings',
+  CREDIT_CARD_FEATURE_ENABLED: 'credit_card_feature_enabled',
+  CREDIT_CARD_REMINDERS_ENABLED: 'credit_card_reminders_enabled',
   CREATED_AT: 'created_at',
   LEDGER_GENERATION: 'ledger_generation'
 } as const
@@ -974,7 +976,8 @@ export const SCHEMA_V1_DDL_STATEMENTS: readonly string[] = [
     repay_mode TEXT NOT NULL CHECK (repay_mode IN ('manual', 'auto_debit')),
     remind_days_json TEXT NOT NULL DEFAULT '[3,1,0]',
     remind_time_hhmm TEXT NOT NULL DEFAULT '09:00',
-    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1))
+    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+    notes TEXT
   );`,
 
   `CREATE TABLE IF NOT EXISTS credit_card_statements (

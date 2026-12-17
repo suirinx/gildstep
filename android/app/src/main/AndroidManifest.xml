@@ -84,6 +84,11 @@
                 android:resource="@xml/gildstep_widget_info" />
         </receiver>
 
+        <!-- Internal 1-tap dismissal action for Credit Card Due-Date notifications -->
+        <receiver
+            android:name=".notifications.CreditCardNotificationDismissReceiver"
+            android:exported="false" />
+
     </application>
 
 </manifest>

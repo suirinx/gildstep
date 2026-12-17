@@ -570,6 +570,7 @@ export interface CardRow {
   remind_days_json: string
   remind_time_hhmm: string
   active: number
+  notes?: string | null
 }
 
 export interface StatementRow {
@@ -1080,6 +1081,29 @@ export function mapRebalanceTargetRow(r: RebalanceTargetRow): RebalanceTargetRec
     driftThresholdBps: r.drift_threshold_bps,
     minTradeMinor: r.min_trade_minor,
     updatedAt: r.updated_at
+  }
+}
+
+export function mapCardRow(r: CardRow): CreditCardRecord {
+  return {
+    id: r.id,
+    accountId: r.account_id,
+    cardName: r.card_name,
+    issuer: r.issuer,
+    last4: r.last4,
+    creditLimitMinor: r.credit_limit_minor,
+    currency: r.currency,
+    calendarTz: r.calendar_tz,
+    statementDay: r.statement_day,
+    dueDayType: r.due_day_type,
+    dueDayValue: r.due_day_value,
+    dueMonthOffset: r.due_month_offset,
+    defaultCashAccountId: r.default_cash_account_id,
+    repayMode: r.repay_mode,
+    remindDaysJson: r.remind_days_json,
+    remindTimeHhmm: r.remind_time_hhmm,
+    active: Number(r.active) === 1,
+    notes: r.notes ?? null
   }
 }
 

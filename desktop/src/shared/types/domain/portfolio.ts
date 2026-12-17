@@ -505,6 +505,7 @@ export interface CreditCardRecord {
   remindDaysJson: string // JSON number[] e.g. '[3, 1, 0]'
   remindTimeHhmm: string // '09:00'
   active: boolean
+  notes?: string | null
 }
 
 export interface CardStatementRecord {

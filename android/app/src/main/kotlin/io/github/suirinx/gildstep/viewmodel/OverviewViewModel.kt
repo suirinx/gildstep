@@ -2,6 +2,8 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.domain.analytics.CreditCardCycleSnapshot
+import io.github.suirinx.gildstep.domain.analytics.CreditCardReminderEngine
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.DailyValuationPoint
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
@@ -53,6 +55,9 @@ data class OverviewUiState(
     val baseCurrency: String = "CNY",
     val summary: PortfolioValuationSummary? = null,
     val accounts: List<AccountRecord> = emptyList(),
+    val creditCardSnapshots: List<CreditCardCycleSnapshot> = emptyList(),
+    val urgentCreditCardSnapshots: List<CreditCardCycleSnapshot> = emptyList(),
+    val creditCardFeatureEnabled: Boolean = true,
     val obligations: List<ObligationRecord> = emptyList(),
     val allHoldings: List<ComputedHolding> = emptyList(),
     val topHoldings: List<ComputedHolding> = emptyList(),
@@ -151,6 +156,7 @@ class OverviewViewModel(
         type: AccountType = AccountType.BROKER,
         currency: String = _uiState.value.baseCurrency,
         trackingMode: TrackingMode = io.github.suirinx.gildstep.data.repositories.AccountRepository.defaultTrackingModeFor(type),
+        notes: String? = null,
     ) {
         viewModelScope.launch {
             if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
@@ -161,8 +167,39 @@ class OverviewViewModel(
                     accountType = type,
                     defaultCurrency = currency,
                     defaultTrackingMode = trackingMode,
+                    notes = notes,
                 )
             }
+        }
+    }
+
+    fun updateCreditCardAccount(
+        accountId: String,
+        name: String,
+        institution: String,
+        currency: String,
+        encodedNotes: String,
+    ) {
+        viewModelScope.launch {
+            if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.updateAccount(
+                    accountId = accountId,
+                    name = name.trim(),
+                    institution = institution.trim(),
+                    defaultCurrency = currency.trim().uppercase(),
+                    notes = encodedNotes,
+                )
+            }
+        }
+    }
+
+    fun dismissCreditCardDueBanners(snapshots: List<CreditCardCycleSnapshot>) {
+        val keys = snapshots.mapNotNull { CreditCardReminderEngine.bannerDismissKey(it) }
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching { container.preferencesRepo.dismissCreditCardBannerKeys(keys) }
         }
     }
 
@@ -314,6 +351,26 @@ class OverviewViewModel(
                 .sortedByDescending { it.marketValueBaseMinor ?: it.costBasisBaseMinor ?: 0L }
             val topHoldings = sortedHoldings.take(5)
 
+            val usedByCard = CreditCardReminderEngine.computeCardUsedBalancesMinor(
+                accounts = accounts,
+                events = events,
+                cashEntries = cash,
+                todayIso = today,
+                fxSnapshots = fx,
+            )
+            val creditCardSnapshots = CreditCardReminderEngine.evaluateSnapshots(
+                accounts = accounts,
+                usedBalanceByAccountId = usedByCard,
+                today = todayLocal,
+            )
+            val dismissedBannerKeys = container.preferencesRepo.loadDismissedCreditCardBannerKeys()
+            val urgentCreditCardSnapshots = CreditCardReminderEngine.filterUrgentBanners(
+                snapshots = creditCardSnapshots,
+                featureEnabled = prefs.creditCardFeatureEnabled,
+                remindersEnabled = prefs.creditCardRemindersEnabled,
+                dismissedBannerKeys = dismissedBannerKeys,
+            )
+
             OverviewUiState(
                 isLoading = false,
                 isRefreshingQuotes = cur.isRefreshingQuotes,
@@ -324,6 +381,9 @@ class OverviewViewModel(
                 baseCurrency = baseCurrency,
                 summary = summary,
                 accounts = accounts,
+                creditCardSnapshots = creditCardSnapshots,
+                urgentCreditCardSnapshots = urgentCreditCardSnapshots,
+                creditCardFeatureEnabled = prefs.creditCardFeatureEnabled,
                 obligations = obligations,
                 allHoldings = sortedHoldings,
                 topHoldings = topHoldings,

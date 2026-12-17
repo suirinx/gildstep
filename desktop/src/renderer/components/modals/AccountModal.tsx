@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, Trash2 } from 'lucide-react'
+import { AlertTriangle, CreditCard, Trash2 } from 'lucide-react'
 import {
   ACCOUNT_TYPES,
   CURRENCIES,
@@ -29,20 +29,29 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
   const { t } = useTranslation('holdings')
   const ledgerText = useLedgerText()
   const groups = useAppStore((s) => s.groups)
+  const creditCardFeatureEnabled = useAppStore((s) => s.settings?.creditCardFeatureEnabled ?? true)
   const privacyBlur = useAppStore((s) => s.security.privacyBlur)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const loadWorkbenchData = useAppStore((s) => s.loadWorkbenchData)
+  const openModal = useAppStore((s) => s.openModal)
   const pushToast = useAppStore((s) => s.pushToast)
 
-  const [accName, setAccName] = useState('')
-  const [accInstitution, setAccInstitution] = useState('')
-  const [accType, setAccType] = useState<AccountType>('broker')
-  const [accCurrency, setAccCurrency] = useState<CurrencyCode>('CNY')
-  const [accGroupId, setAccGroupId] = useState('')
-  const [accLiquid, setAccLiquid] = useState(true)
-  const [accIncludeInv, setAccIncludeInv] = useState(true)
-  const [defaultTrackingMode, setDefaultTrackingMode] =
-    useState<AccountTrackingMode>('transactions_full')
+  const [accName, setAccName] = useState(() => editingAccount?.name ?? '')
+  const [accInstitution, setAccInstitution] = useState(() => editingAccount?.institution ?? '')
+  const [accType, setAccType] = useState<AccountType>(() => editingAccount?.accountType ?? 'broker')
+  const [accCurrency, setAccCurrency] = useState<CurrencyCode>(
+    () => editingAccount?.defaultCurrency ?? 'CNY'
+  )
+  const [accGroupId, setAccGroupId] = useState(() => editingAccount?.groupId ?? '')
+  const [accLiquid, setAccLiquid] = useState(() => editingAccount?.isLiquidCash ?? true)
+  const [accIncludeInv, setAccIncludeInv] = useState(
+    () => editingAccount?.includeInInvestment ?? true
+  )
+  const [defaultTrackingMode, setDefaultTrackingMode] = useState<AccountTrackingMode>(
+    () =>
+      editingAccount?.defaultTrackingMode ??
+      (editingAccount ? recommendTrackingModeForAccountType(editingAccount.accountType) : 'transactions_full')
+  )
   const [savingAcc, setSavingAcc] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
   const [deleteMode, setDeleteMode] = useState<'archive' | 'hard_delete'>('archive')
@@ -309,7 +318,9 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
               onChange={(e) => handleAccountTypeChange(e.target.value as AccountType)}
               className="fv-select"
             >
-              {ACCOUNT_TYPES.map((type) => (
+              {ACCOUNT_TYPES.filter(
+                (type) => creditCardFeatureEnabled || type !== 'credit_card' || editingAccount?.accountType === 'credit_card'
+              ).map((type) => (
                 <option key={type} value={type}>
                   {t(`accountType.${type}`)}
                 </option>
@@ -359,6 +370,37 @@ export function AccountModal({ open, onClose, onCreated, editingAccount = null }
             </select>
           </div>
         </div>
+
+        {creditCardFeatureEnabled && accType === 'credit_card' ? (
+          <div
+            data-testid="account-cc-profile-hint"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[11.5px]"
+            style={{
+              backgroundColor: 'var(--accent-soft)',
+              borderColor: 'var(--accent-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <CreditCard size={13.5} strokeWidth={1.85} className="shrink-0" style={{ color: 'var(--accent)' }} />
+              <span>{t('v1:r72.creditCard.accountProfileHint')}</span>
+            </div>
+            <button
+              type="button"
+              data-testid="account-open-card-profile-btn"
+              onClick={() => {
+                onClose()
+                openModal('credit_card', {
+                  tab: 'card',
+                  defaultAccountId: editingAccount?.id
+                })
+              }}
+              className="fv-btn !h-6 shrink-0 !px-2 !text-[11px]"
+            >
+              {t('v1:r72.creditCard.configureCardProfileBtn')}
+            </button>
+          </div>
+        ) : null}
 
         <TrackingModeCards
           compact

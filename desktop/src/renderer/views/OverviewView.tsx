@@ -30,7 +30,8 @@ import {
   TrendingDown,
   TrendingUp,
   Upload,
-  Wallet
+  Wallet,
+  X
 } from 'lucide-react'
 import {
   Area,
@@ -62,6 +63,14 @@ import { Badge } from '../components/common/Badge'
 import { EmptyState } from '../components/common/EmptyState'
 import { MaskedValue, maskAmountText } from '../components/common/MaskedValue'
 import { TodayFocusPanel } from '../components/overview/TodayFocusPanel'
+import {
+  CC_DUE_DISMISSED_EVENT,
+  buildCardDueDismissKey,
+  computeCardDueReminderItems,
+  filterVisibleDueReminderItems,
+  loadDismissedCardDueKeys,
+  persistDismissedCardDueKeys
+} from '../components/modals/creditCardUiHelpers'
 import { ReturnCalendarPanel } from '../components/v194/ReturnCalendarPanel'
 import { RiskExposureBar } from '../components/v7/RiskExposureBar'
 import { DEFAULT_OVERVIEW_MODULE_ORDER } from '../stores/slices/sharedTypes'
@@ -639,6 +648,38 @@ export function OverviewView({
     () => (cashMetrics?.accountShortfalls ?? []).filter((s) => s.shortfallMinor > 0),
     [cashMetrics?.accountShortfalls]
   )
+
+  const creditCardFeatureEnabled = settings?.creditCardFeatureEnabled ?? true
+  const creditCardRemindersEnabled =
+    creditCardFeatureEnabled && (settings?.creditCardRemindersEnabled ?? true)
+  const [dismissedCardDueKeys, setDismissedCardDueKeys] = useState<Set<string>>(() =>
+    loadDismissedCardDueKeys()
+  )
+  useEffect(() => {
+    const syncDismissed = () => setDismissedCardDueKeys(loadDismissedCardDueKeys())
+    if (typeof window === 'undefined') return
+    window.addEventListener(CC_DUE_DISMISSED_EVENT, syncDismissed)
+    return () => window.removeEventListener(CC_DUE_DISMISSED_EVENT, syncDismissed)
+  }, [])
+
+  const dueCreditCardReminders = useMemo(() => {
+    if (!creditCardRemindersEnabled) return []
+    const todayIso = getTodayIsoInTimezone(new Date(), 'Asia/Shanghai')
+    const eligible = computeCardDueReminderItems({
+      cards,
+      statements,
+      statementsRemaining: statementsWithRemaining,
+      todayIso
+    }).filter((item) => item.hasOverdueStatement || item.cycle.daysUntilDue <= 3 || item.isDueWithinWindow)
+    return filterVisibleDueReminderItems(eligible, dismissedCardDueKeys)
+  }, [cards, creditCardRemindersEnabled, dismissedCardDueKeys, statements, statementsWithRemaining])
+
+  const handleDismissOverviewCardBanner = () => {
+    const keys = dueCreditCardReminders.map((item) =>
+      buildCardDueDismissKey(item.card.id, item.cycle.dueDate)
+    )
+    setDismissedCardDueKeys(persistDismissedCardDueKeys(keys))
+  }
 
   const accountNameById = useMemo(() => {
     const m = new Map<string, string>()
@@ -3884,6 +3925,92 @@ export function OverviewView({
             <span>{t('ov.reviewShortfalls')}</span>
             <ArrowRight size={12.5} strokeWidth={1.85} />
           </button>
+        </section>
+      ) : null}
+
+      {/* Round 7.2: Sleek In-App Credit Card Due-Date Reminder Strip (strictly privacy-safe) */}
+      {dueCreditCardReminders.length > 0 ? (
+        <section
+          role="status"
+          data-testid="overview-cc-due-banner"
+          className="flex flex-wrap items-center justify-between gap-2.5 rounded-[10px] border px-4 py-2 text-[12px]"
+          style={{
+            backgroundColor: dueCreditCardReminders.some(
+              (item) => item.hasOverdueStatement || item.cycle.daysUntilDue === 0
+            )
+              ? 'var(--status-danger-soft)'
+              : 'var(--status-warn-soft)',
+            borderColor: dueCreditCardReminders.some(
+              (item) => item.hasOverdueStatement || item.cycle.daysUntilDue === 0
+            )
+              ? 'var(--status-danger-border)'
+              : 'var(--status-warn-border)',
+            color: 'var(--ink-primary)'
+          }}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <CreditCard
+              size={14}
+              strokeWidth={1.9}
+              style={{
+                color: dueCreditCardReminders.some(
+                  (item) => item.hasOverdueStatement || item.cycle.daysUntilDue === 0
+                )
+                  ? 'var(--status-danger)'
+                  : 'var(--status-warn)'
+              }}
+            />
+            <span className="font-semibold">
+              {t('v1:r72.creditCard.dueBannerTitle', { count: dueCreditCardReminders.length })}
+            </span>
+            {dueCreditCardReminders.slice(0, 3).map((item) => (
+              <span
+                key={item.card.id}
+                data-testid={`overview-cc-due-pill-${item.card.id}`}
+                className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px]"
+                style={{
+                  backgroundColor: 'var(--bg-surface)',
+                  borderColor: 'var(--border-hairline)'
+                }}
+              >
+                <MaskedValue value={ledgerText(item.card.cardName)} />
+                <Badge
+                  tone={
+                    item.hasOverdueStatement || item.cycle.daysUntilDue === 0
+                      ? 'danger'
+                      : 'warn'
+                  }
+                >
+                  {item.hasOverdueStatement
+                    ? t('v1:r72.creditCard.dueOverdueBadge')
+                    : item.cycle.daysUntilDue === 0
+                      ? t('v1:r72.creditCard.dueTodayBadge')
+                      : t('v1:r72.creditCard.dueInDaysBadge', { days: item.cycle.daysUntilDue })}
+                </Badge>
+              </span>
+            ))}
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              data-testid="overview-cc-due-jump-btn"
+              onClick={() => navigateToViewTab('plan', 'obligations')}
+              className="fv-btn !h-7 shrink-0 !px-2.5 !text-[11.5px]"
+            >
+              <span>{t('v1:r72.creditCard.overviewJumpObligationsBtn')}</span>
+              <ArrowRight size={12} strokeWidth={1.85} />
+            </button>
+            <button
+              type="button"
+              data-testid="overview-cc-due-dismiss-btn"
+              onClick={handleDismissOverviewCardBanner}
+              aria-label={t('v1:r72.creditCard.dismissBannerAria')}
+              title={t('v1:r72.creditCard.dismissBannerTooltip')}
+              className="fv-icon-btn !h-7 !w-7 shrink-0"
+            >
+              <X size={13} strokeWidth={2} />
+            </button>
+          </div>
         </section>
       ) : null}
 

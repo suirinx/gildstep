@@ -2114,5 +2114,36 @@
         "morningBriefSynthesisDesc": "Synthesize daily holdings context and calendar events into a readable brief."
       }
     }
+  },
+  "r72": {
+    "creditCard": {
+      "notesLabel": "Manual Notes (Optional)",
+      "notesPlaceholder": "e.g. Primary travel card, 6 swipes/yr fee waiver, auto-debit from main bank…",
+      "dueOverdueBadge": "Overdue",
+      "duePaidBadge": "Paid",
+      "dueTodayBadge": "Due Today!",
+      "dueInDaysBadge": "Due in {{days}}d",
+      "dueBannerTitle": "{{count}} credit card(s) due soon or overdue",
+      "dueBannerRepayBtn": "Record Repayment",
+      "dueBannerViewCardsBtn": "View Cards",
+      "nextDueLabel": "Next due {{date}}",
+      "usedLabel": "Used",
+      "availableLabel": "Available",
+      "recordActivityBtn": "Charge / Repay",
+      "overviewJumpObligationsBtn": "View Bills",
+      "missingProfileHint": "Billing day, due date, credit limit, and reminders are not configured for this account yet.",
+      "configureCardProfileBtn": "Configure Card",
+      "memoLabel": "Manual Note (Optional)",
+      "accountProfileHint": "Configure billing day, due date, credit limit, reminders, and manual notes for this card.",
+      "dismissBannerAria": "Dismiss credit card due-date reminder banner",
+      "dismissBannerTooltip": "Dismiss for this billing cycle",
+      "settingsSectionTitle": "Credit Card Features & Due-Date Reminders",
+      "settingsFeatureLabel": "Enable Credit Card Features",
+      "settingsFeatureDesc": "When turned off, hides credit card bills, card profiles, bookkeeping tab, and reminders without deleting any existing data.",
+      "settingsRemindersLabel": "Enable Credit Card Due-Date Reminders",
+      "settingsRemindersDesc": "When turned off, keeps all credit card management and bookkeeping intact while suppressing in-app banners and OS notifications.",
+      "settingsFeatureSaved": "Credit card feature preference saved",
+      "settingsRemindersSaved": "Credit card due-date reminder preference saved"
+    }
   }
 }

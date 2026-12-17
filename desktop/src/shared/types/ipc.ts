@@ -968,6 +968,8 @@ export interface UpdateSettingsInput {
   realtimeTranslationEnabled?: boolean
   usMarketDataSource?: AppSettings['usMarketDataSource']
   brokerReadOnlyLock?: boolean
+  creditCardFeatureEnabled?: boolean
+  creditCardRemindersEnabled?: boolean
 }
 
 export interface UpsertGroupInput {
@@ -1132,7 +1134,10 @@ export interface UpsertCardInput {
   remindDays: number[]
   remindTimeHhmm: string
   active?: boolean
+  notes?: string | null
 }
+
+export type UpsertCreditCardInput = UpsertCardInput
 
 export interface UpsertStatementInput {
   id?: string

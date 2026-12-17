@@ -429,7 +429,9 @@ export function TransactionModal({
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const loadWorkbenchData = useAppStore((s) => s.loadWorkbenchData)
   const loadObligationsData = useAppStore((s) => s.loadObligationsData)
+  const cards = useAppStore((s) => s.cards)
   const statements = useAppStore((s) => s.statements)
+  const openModal = useAppStore((s) => s.openModal)
   const agentFeatureConfig = useAppStore((s) => s.agentFeatureConfig)
   const refreshQuotesNow = useAppStore((s) => s.refreshQuotesNow)
   const pushToast = useAppStore((s) => s.pushToast)
@@ -445,8 +447,13 @@ export function TransactionModal({
     else closeModal()
   }
   const baseCurrency = settings?.baseCurrency ?? 'CNY'
+  const creditCardFeatureEnabled = settings?.creditCardFeatureEnabled ?? true
 
-  const [entryMode, setEntryMode] = useState<'manual' | 'ai_nl' | 'credit_card'>(initialEntryMode)
+  const [entryMode, setEntryMode] = useState<'manual' | 'ai_nl' | 'credit_card'>(() =>
+    !creditCardFeatureEnabled && initialEntryMode === 'credit_card' ? 'manual' : initialEntryMode
+  )
+  const effectiveEntryMode: 'manual' | 'ai_nl' | 'credit_card' =
+    !creditCardFeatureEnabled && entryMode === 'credit_card' ? 'manual' : entryMode
   const [nlInput, setNlInput] = useState('')
   const [nlParsing, setNlParsing] = useState(false)
   const [nlAgentParsing, setNlAgentParsing] = useState(false)
@@ -461,7 +468,7 @@ export function TransactionModal({
     [accounts]
   )
   const [ccKind, setCcKind] = useState<'charge' | 'repayment'>('charge')
-  const [ccAccountId, setCcAccountId] = useState('')
+  const [ccAccountId, setCcAccountId] = useState(() => creditCardAccounts[0]?.id ?? '')
   const [ccFromCashAccountId, setCcFromCashAccountId] = useState('')
   const [ccAmountStr, setCcAmountStr] = useState('')
   const [ccCurrency, setCcCurrency] = useState<CurrencyCode>(baseCurrency)
@@ -727,17 +734,30 @@ export function TransactionModal({
     if (!isOpen || wasOpen) return
 
     setFormError(null)
-    setEntryMode(initialEntryMode)
+    const payloadEntryMode =
+      modalPayload?.entryMode === 'credit_card' ||
+      modalPayload?.entryMode === 'ai_nl' ||
+      modalPayload?.entryMode === 'manual'
+        ? modalPayload.entryMode
+        : initialEntryMode
+    setEntryMode(payloadEntryMode)
     setNlInput('')
     setNlParseError(null)
     setNlDrafts([])
     setNlWarnings([])
     setNlUnmatchedLines([])
+    const preAccountId = typeof modalPayload?.accountId === 'string' ? modalPayload.accountId : ''
+    const resolvedCcAccount =
+      creditCardAccounts.find((a) => a.id === preAccountId) ??
+      accounts.find((a) => a.id === preAccountId) ??
+      creditCardAccounts[0] ??
+      accounts[0] ??
+      null
     setCcKind('charge')
-    setCcAccountId(creditCardAccounts[0]?.id ?? accounts[0]?.id ?? '')
+    setCcAccountId(resolvedCcAccount?.id ?? '')
     setCcFromCashAccountId(liquidAccounts[0]?.id ?? accounts[0]?.id ?? '')
     setCcAmountStr('')
-    setCcCurrency(creditCardAccounts[0]?.defaultCurrency ?? baseCurrency)
+    setCcCurrency(resolvedCcAccount?.defaultCurrency ?? baseCurrency)
     setCcDate(todayIso())
     setCcStatementId('')
     setCcNote('')
@@ -745,7 +765,6 @@ export function TransactionModal({
     const preAssetId =
       transactionPrefill?.assetId ??
       (typeof modalPayload?.assetId === 'string' ? modalPayload.assetId : '')
-    const preAccountId = typeof modalPayload?.accountId === 'string' ? modalPayload.accountId : ''
     const matchedBySymbol =
       !preAssetId && transactionPrefill?.symbol
         ? assets.find(
@@ -1911,7 +1930,7 @@ export function TransactionModal({
           <button type="button" onClick={handleClose} className="fv-btn">
             {t('trade.cancel')}
           </button>
-          {entryMode === 'manual' ? (
+          {effectiveEntryMode === 'manual' ? (
             <button
               type="submit"
               form="record-trade-form"
@@ -1920,7 +1939,7 @@ export function TransactionModal({
             >
               {submitting ? t('trade.submitting') : t('trade.submit')}
             </button>
-          ) : entryMode === 'credit_card' ? (
+          ) : effectiveEntryMode === 'credit_card' ? (
             <button
               type="submit"
               form="record-credit-card-form"
@@ -1948,8 +1967,8 @@ export function TransactionModal({
             type="button"
             role="tab"
             data-testid="trade-mode-manual"
-            aria-selected={entryMode === 'manual'}
-            data-active={entryMode === 'manual' ? 'true' : 'false'}
+            aria-selected={effectiveEntryMode === 'manual'}
+            data-active={effectiveEntryMode === 'manual' ? 'true' : 'false'}
             onClick={() => setEntryMode('manual')}
             className="fv-segmented-btn"
           >
@@ -1959,35 +1978,37 @@ export function TransactionModal({
             type="button"
             role="tab"
             data-testid="trade-mode-ai-nl"
-            aria-selected={entryMode === 'ai_nl'}
-            data-active={entryMode === 'ai_nl' ? 'true' : 'false'}
+            aria-selected={effectiveEntryMode === 'ai_nl'}
+            data-active={effectiveEntryMode === 'ai_nl' ? 'true' : 'false'}
             onClick={() => setEntryMode('ai_nl')}
             className="fv-segmented-btn"
           >
             <Sparkles size={12} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
             <span>{t('trade.modeAiNlTab', { defaultValue: 'AI 1-Sentence Entry' })}</span>
           </button>
-          <button
-            type="button"
-            role="tab"
-            data-testid="trade-mode-credit-card"
-            aria-selected={entryMode === 'credit_card'}
-            data-active={entryMode === 'credit_card' ? 'true' : 'false'}
-            onClick={() => setEntryMode('credit_card')}
-            className="fv-segmented-btn"
-          >
-            <CreditCard size={12} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
-            <span>{t('v1:r7.creditCard.tabLabel')}</span>
-          </button>
+          {creditCardFeatureEnabled ? (
+            <button
+              type="button"
+              role="tab"
+              data-testid="trade-mode-credit-card"
+              aria-selected={effectiveEntryMode === 'credit_card'}
+              data-active={effectiveEntryMode === 'credit_card' ? 'true' : 'false'}
+              onClick={() => setEntryMode('credit_card')}
+              className="fv-segmented-btn"
+            >
+              <CreditCard size={12} strokeWidth={1.9} style={{ color: 'var(--accent)' }} />
+              <span>{t('v1:r7.creditCard.tabLabel')}</span>
+            </button>
+          ) : null}
         </div>
-        {entryMode === 'ai_nl' ? (
+        {effectiveEntryMode === 'ai_nl' ? (
           <span className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
             {t('trade.aiNl.offlineBadge', { defaultValue: '100% local deterministic parser · 0 cloud calls' })}
           </span>
         ) : null}
       </div>
 
-      {entryMode === 'ai_nl' ? (
+      {effectiveEntryMode === 'ai_nl' ? (
         <div data-testid="trade-ai-nl-panel" className="flex flex-col gap-3">
           <div className="flex flex-col gap-1.5">
             <label
@@ -2159,7 +2180,7 @@ export function TransactionModal({
             }}
           />
         </div>
-      ) : entryMode === 'credit_card' ? (
+      ) : effectiveEntryMode === 'credit_card' ? (
         <form
           id="record-credit-card-form"
           data-testid="credit-card-activity-form"
@@ -2264,6 +2285,41 @@ export function TransactionModal({
             </div>
           </div>
 
+          {(() => {
+            const effectiveCcAcctId = ccAccountId || creditCardAccounts[0]?.id || accounts[0]?.id || ''
+            const hasCardProfile = effectiveCcAcctId
+              ? cards.some((c) => c.accountId === effectiveCcAcctId)
+              : false
+            if (!effectiveCcAcctId || hasCardProfile) return null
+            return (
+              <div
+                data-testid="tx-cc-missing-profile-banner"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border px-3 py-2 text-[11.5px]"
+                style={{
+                  backgroundColor: 'var(--accent-soft)',
+                  borderColor: 'var(--accent-border)',
+                  color: 'var(--ink-primary)'
+                }}
+              >
+                <span>{t('v1:r72.creditCard.missingProfileHint')}</span>
+                <button
+                  type="button"
+                  data-testid="tx-cc-open-card-modal-btn"
+                  onClick={() => {
+                    forceClose()
+                    openModal('credit_card', {
+                      tab: 'card',
+                      defaultAccountId: effectiveCcAcctId
+                    })
+                  }}
+                  className="fv-btn !h-6 shrink-0 !px-2 !text-[11px]"
+                >
+                  {t('v1:r72.creditCard.configureCardProfileBtn')}
+                </button>
+              </div>
+            )
+          })()}
+
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="sm:col-span-2">
               <MaskedNumberInput
@@ -2354,10 +2410,11 @@ export function TransactionModal({
               className="text-[12px] font-medium"
               style={{ color: 'var(--ink-secondary)' }}
             >
-              {t('trade.note')}
+              {t('v1:r72.creditCard.memoLabel')}
             </label>
             <input
               id="cc-note-input"
+              data-testid="credit-card-note-input"
               type={privacyBlur ? 'password' : 'text'}
               disabled={privacyBlur}
               value={privacyBlur && ccNote ? '••••••' : ccNote}

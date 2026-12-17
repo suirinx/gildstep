@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -391,6 +392,18 @@ class SettingsViewModel(
         }
     }
 
+    fun setCreditCardFeatureEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(creditCardFeatureEnabled = enabled) }
+        }
+    }
+
+    fun setCreditCardRemindersEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(creditCardRemindersEnabled = enabled) }
+        }
+    }
+
     // A05: Full Multi-Account CRUD
     fun createAccount(
         name: String,
@@ -399,6 +412,7 @@ class SettingsViewModel(
         defaultCurrency: String = _uiState.value.preferences.baseCurrency,
         defaultTrackingMode: TrackingMode = AccountRepository.defaultTrackingModeFor(accountType),
         includeInInvestment: Boolean = accountType != AccountType.CREDIT_CARD,
+        notes: String? = null,
     ) {
         viewModelScope.launch {
             if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
@@ -410,11 +424,12 @@ class SettingsViewModel(
                     defaultCurrency = defaultCurrency.trim().uppercase(),
                     defaultTrackingMode = defaultTrackingMode,
                     includeInInvestment = includeInInvestment,
+                    notes = notes,
                 )
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(statusMessage = "ACCOUNT_CREATED")
+                _uiState.update { it.copy(statusMessage = "ACCOUNT_CREATED") }
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(statusMessage = err.message)
+                _uiState.update { it.copy(statusMessage = err.message) }
             }
         }
     }
@@ -426,6 +441,7 @@ class SettingsViewModel(
         defaultCurrency: String,
         defaultTrackingMode: TrackingMode,
         includeInInvestment: Boolean,
+        notes: String? = null,
     ) {
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
@@ -437,11 +453,12 @@ class SettingsViewModel(
                     defaultCurrency = defaultCurrency.trim().uppercase(),
                     defaultTrackingMode = defaultTrackingMode,
                     includeInInvestment = includeInInvestment,
+                    notes = notes,
                 )
             }.onSuccess {
-                _uiState.value = _uiState.value.copy(statusMessage = "ACCOUNT_UPDATED")
+                _uiState.update { it.copy(statusMessage = "ACCOUNT_UPDATED") }
             }.onFailure { err ->
-                _uiState.value = _uiState.value.copy(statusMessage = err.message)
+                _uiState.update { it.copy(statusMessage = err.message) }
             }
         }
     }

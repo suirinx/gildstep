@@ -205,7 +205,9 @@ export const updateSettingsSchema = z.object({
   valuationTimezone: z.string().min(1).max(64).optional(),
   realtimeTranslationEnabled: z.boolean().optional(),
   usMarketDataSource: z.enum(US_MARKET_DATA_SOURCES).optional(),
-  brokerReadOnlyLock: z.boolean().optional()
+  brokerReadOnlyLock: z.boolean().optional(),
+  creditCardFeatureEnabled: z.boolean().optional(),
+  creditCardRemindersEnabled: z.boolean().optional()
 })
 
 export const localePreferenceSchema = z.enum(['system', 'en', 'zh-CN'])
@@ -596,8 +598,11 @@ export const upsertCardSchema = z.object({
   repayMode: z.enum(REPAY_MODES),
   remindDays: z.array(z.number().int().min(0).max(30)).max(10),
   remindTimeHhmm: hhmmSchema,
-  active: z.boolean().optional().default(true)
+  active: z.boolean().optional().default(true),
+  notes: z.string().trim().max(500).nullable().optional()
 })
+
+export const upsertCreditCardSchema = upsertCardSchema
 
 export const listStatementsWithRemainingSchema = z
   .object({

@@ -3,7 +3,10 @@ package io.github.suirinx.gildstep.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.data.database.VaultBootState
+import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.domain.analytics.AutoSipSettlementEngine
+import io.github.suirinx.gildstep.domain.analytics.CreditCardCycleSnapshot
+import io.github.suirinx.gildstep.domain.analytics.CreditCardReminderEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestResult
@@ -16,6 +19,7 @@ import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AssetRecord
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
 import io.github.suirinx.gildstep.model.DcaPlanHistoryEntry
@@ -61,6 +65,9 @@ data class PlanUiState(
     val dueSettlementCandidates: List<AutoSipSettlementEngine.AutoSipSettlementCandidate> = emptyList(),
     val assetsById: Map<String, AssetRecord> = emptyMap(),
     val accounts: List<AccountRecord> = emptyList(),
+    val creditCardSnapshots: List<CreditCardCycleSnapshot> = emptyList(),
+    val urgentCreditCardSnapshots: List<CreditCardCycleSnapshot> = emptyList(),
+    val creditCardFeatureEnabled: Boolean = true,
     val quotaByFundCode: Map<String, QdiiQuotaItem> = emptyMap(),
     val obligations: List<ObligationRecord> = emptyList(),
     val rebalanceTargets: List<RebalanceTargetRecord> = emptyList(),
@@ -638,6 +645,68 @@ class PlanViewModel(
         }
     }
 
+    fun createCreditCardAccount(
+        name: String,
+        institution: String,
+        currency: String,
+        encodedNotes: String,
+    ) {
+        viewModelScope.launch {
+            if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.createAccount(
+                    name = name.trim(),
+                    institution = institution.trim(),
+                    accountType = AccountType.CREDIT_CARD,
+                    defaultCurrency = currency.trim().uppercase(),
+                    defaultTrackingMode = AccountRepository.defaultTrackingModeFor(AccountType.CREDIT_CARD),
+                    includeInInvestment = false,
+                    notes = encodedNotes,
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(statusMessage = "CREDIT_CARD_CREATED") }
+                manualTrigger.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = err.message) }
+            }
+        }
+    }
+
+    fun updateCreditCardAccount(
+        accountId: String,
+        name: String,
+        institution: String,
+        currency: String,
+        encodedNotes: String,
+    ) {
+        viewModelScope.launch {
+            if (name.isBlank() || container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.updateAccount(
+                    accountId = accountId,
+                    name = name.trim(),
+                    institution = institution.trim(),
+                    defaultCurrency = currency.trim().uppercase(),
+                    notes = encodedNotes,
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(statusMessage = "CREDIT_CARD_UPDATED") }
+                manualTrigger.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = err.message) }
+            }
+        }
+    }
+
+    fun dismissCreditCardDueBanners(snapshots: List<CreditCardCycleSnapshot>) {
+        val keys = snapshots.mapNotNull { CreditCardReminderEngine.bannerDismissKey(it) }
+        if (keys.isEmpty()) return
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching { container.preferencesRepo.dismissCreditCardBannerKeys(keys) }
+        }
+    }
+
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
     }
@@ -677,6 +746,9 @@ class PlanViewModel(
         val dueSettlementCandidates: List<AutoSipSettlementEngine.AutoSipSettlementCandidate>?,
         val assetsById: Map<String, AssetRecord>?,
         val accounts: List<AccountRecord>?,
+        val creditCardSnapshots: List<CreditCardCycleSnapshot>?,
+        val urgentCreditCardSnapshots: List<CreditCardCycleSnapshot>?,
+        val creditCardFeatureEnabled: Boolean = true,
         val quotaByFundCode: Map<String, QdiiQuotaItem>?,
         val obligations: List<ObligationRecord>?,
         val rebalanceTargets: List<RebalanceTargetRecord>?,
@@ -725,6 +797,8 @@ class PlanViewModel(
                     dueSettlementCandidates = null,
                     assetsById = null,
                     accounts = null,
+                    creditCardSnapshots = null,
+                    urgentCreditCardSnapshots = null,
                     quotaByFundCode = null,
                     obligations = null,
                     rebalanceTargets = null,
@@ -802,6 +876,27 @@ class PlanViewModel(
             val staleFxPairs = report.checks.firstOrNull { it.id == HealthCheckId.STALE_FX }?.affectedIds.orEmpty()
             val localBackups = container.recoveryGuard.listAutomaticBackups()
 
+            val todayLocal = LocalDate.now()
+            val usedByCard = CreditCardReminderEngine.computeCardUsedBalancesMinor(
+                accounts = accounts,
+                events = events,
+                cashEntries = cash,
+                todayIso = todayIso,
+                fxSnapshots = fx,
+            )
+            val creditCardSnapshots = CreditCardReminderEngine.evaluateSnapshots(
+                accounts = accounts,
+                usedBalanceByAccountId = usedByCard,
+                today = todayLocal,
+            )
+            val dismissedBannerKeys = container.preferencesRepo.loadDismissedCreditCardBannerKeys()
+            val urgentCreditCardSnapshots = CreditCardReminderEngine.filterUrgentBanners(
+                snapshots = creditCardSnapshots,
+                featureEnabled = prefs.creditCardFeatureEnabled,
+                remindersEnabled = prefs.creditCardRemindersEnabled,
+                dismissedBannerKeys = dismissedBannerKeys,
+            )
+
             PlanComputedSnapshot(
                 baseCurrency = prefs.baseCurrency,
                 goals = container.ledgerRepo.listGoals(),
@@ -811,6 +906,9 @@ class PlanViewModel(
                 dueSettlementCandidates = dueCandidates,
                 assetsById = assetsById,
                 accounts = accounts,
+                creditCardSnapshots = creditCardSnapshots,
+                urgentCreditCardSnapshots = urgentCreditCardSnapshots,
+                creditCardFeatureEnabled = prefs.creditCardFeatureEnabled,
                 quotaByFundCode = quotaByFundCode,
                 obligations = container.ledgerRepo.listObligations(includeInactive = true),
                 rebalanceTargets = container.ledgerRepo.listRebalanceTargets(),
@@ -833,6 +931,9 @@ class PlanViewModel(
                 dueSettlementCandidates = computed.dueSettlementCandidates ?: current.dueSettlementCandidates,
                 assetsById = computed.assetsById ?: current.assetsById,
                 accounts = computed.accounts ?: current.accounts,
+                creditCardSnapshots = computed.creditCardSnapshots ?: current.creditCardSnapshots,
+                urgentCreditCardSnapshots = computed.urgentCreditCardSnapshots ?: current.urgentCreditCardSnapshots,
+                creditCardFeatureEnabled = computed.creditCardFeatureEnabled,
                 quotaByFundCode = computed.quotaByFundCode ?: current.quotaByFundCode,
                 obligations = computed.obligations ?: current.obligations,
                 rebalanceTargets = computed.rebalanceTargets ?: current.rebalanceTargets,

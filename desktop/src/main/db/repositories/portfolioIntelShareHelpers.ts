@@ -941,7 +941,8 @@ export function buildEmergencyKitDataHelper(
       repayMode: r.repay_mode,
       remindDaysJson: r.remind_days_json,
       remindTimeHhmm: r.remind_time_hhmm,
-      active: Number(r.active) === 1
+      active: Number(r.active) === 1,
+      notes: r.notes ?? null
     }))
   const recurringObligations: RecurringObligationRecord[] = deps.engine
     .all<RecurringRow>(

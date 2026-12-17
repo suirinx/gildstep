@@ -19,7 +19,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
@@ -68,12 +70,17 @@ import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.CreditCardProfileCodec
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.GildstepConstants
 import io.github.suirinx.gildstep.model.PortfolioGroupRecord
+import io.github.suirinx.gildstep.ui.components.CreditCardEditorDialog
+import io.github.suirinx.gildstep.ui.components.CreditCardFormFieldsState
+import io.github.suirinx.gildstep.ui.components.CreditCardMetaFieldsSection
+import io.github.suirinx.gildstep.ui.components.CreditCardSummaryCard
 import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
@@ -104,6 +111,7 @@ fun HoldingsScreen(
     privacyMasked: Boolean,
     onSelectHolding: (ComputedHolding) -> Unit,
     onOpenAddHolding: () -> Unit = {},
+    onOpenQuickRecordForCard: (eventType: String, creditCardAccountId: String) -> Unit = { _, _ -> },
     listState: LazyListState = rememberLazyListState(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -122,6 +130,8 @@ fun HoldingsScreen(
     var newAccInst by rememberSaveable { mutableStateOf("") }
     var newAccType by rememberSaveable { mutableStateOf(AccountType.BROKER) }
     var newAccCurrency by rememberSaveable { mutableStateOf(state.baseCurrency) }
+    var newAccCardFields by remember { mutableStateOf(CreditCardFormFieldsState()) }
+    var editingCreditCardAccount by remember { mutableStateOf<AccountRecord?>(null) }
 
     var editingHolding by remember { mutableStateOf<ComputedHolding?>(null) }
     var deletingHolding by remember { mutableStateOf<ComputedHolding?>(null) }
@@ -350,7 +360,39 @@ fun HoldingsScreen(
                 )
             }
 
-            if (!state.isLoading && state.groups.isEmpty()) {
+            // Round 7.2: Rich Credit Card Info Cards (when feature enabled and active credit cards match filter)
+            val visibleCreditCards = if (state.creditCardFeatureEnabled) {
+                state.creditCardSnapshots.filter { card ->
+                    state.selectedAccountFilterId == null || state.selectedAccountFilterId == card.accountId
+                }
+            } else {
+                emptyList()
+            }
+            if (visibleCreditCards.isNotEmpty()) {
+                item(key = "section_holdings_credit_cards") {
+                    SectionCard(
+                        title = if (isZh) "信用卡额度与账单提醒 (${visibleCreditCards.size})" else "Credit Cards (${visibleCreditCards.size})",
+                        borderColor = colors.accentBorder,
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            visibleCreditCards.forEach { cardSnap ->
+                                CreditCardSummaryCard(
+                                    snapshot = cardSnap,
+                                    privacyMasked = privacyMasked,
+                                    isZh = isZh,
+                                    onRecordSpend = { onOpenQuickRecordForCard("CREDIT_CARD_SPEND", cardSnap.accountId) },
+                                    onRecordRepay = { onOpenQuickRecordForCard("CREDIT_CARD_REPAY", cardSnap.accountId) },
+                                    onEditCard = {
+                                        editingCreditCardAccount = state.accounts.firstOrNull { it.id == cardSnap.accountId }
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!state.isLoading && state.groups.isEmpty() && visibleCreditCards.isEmpty()) {
                 item {
                     SectionCard {
                         val replayDate = state.timeMachineDate
@@ -587,7 +629,12 @@ fun HoldingsScreen(
             containerColor = colors.card,
             title = { Text(if (isZh) "新建账户" else "Create Account", color = colors.inkPrimary) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
                     OutlinedTextField(
                         value = newAccName,
                         onValueChange = { newAccName = it },
@@ -599,14 +646,19 @@ fun HoldingsScreen(
                     OutlinedTextField(
                         value = newAccInst,
                         onValueChange = { newAccInst = it },
-                        label = { Text(if (isZh) "所属机构（可选）" else "Institution (Optional)") },
+                        label = { Text(if (isZh) "所属机构 / 发卡行（可选）" else "Institution / Issuer (Optional)") },
                         singleLine = true,
                         colors = gildstepFieldColors(),
                         modifier = Modifier.fillMaxWidth(),
                     )
+                    val createAccountTypes = if (state.creditCardFeatureEnabled) {
+                        listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE, AccountType.CREDIT_CARD)
+                    } else {
+                        listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE)
+                    }
                     SegmentedPillBar(
-                        items = listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE, AccountType.CREDIT_CARD),
-                        selectedItem = newAccType,
+                        items = createAccountTypes,
+                        selectedItem = if (newAccType in createAccountTypes) newAccType else AccountType.BROKER,
                         onSelect = { newAccType = it },
                         labelProvider = { localizedAccountType(it, isZh) },
                     )
@@ -616,20 +668,41 @@ fun HoldingsScreen(
                         onSelect = { newAccCurrency = it },
                         labelProvider = { it },
                     )
+                    if (newAccType == AccountType.CREDIT_CARD) {
+                        CreditCardMetaFieldsSection(
+                            fields = newAccCardFields,
+                            onFieldsChange = { newAccCardFields = it },
+                            isZh = isZh,
+                            privacyMasked = privacyMasked,
+                            showIssuerField = false,
+                        )
+                    }
                 }
             },
             confirmButton = {
                 Button(
                     onClick = {
                         if (newAccName.isNotBlank()) {
+                            val encodedNotes = if (newAccType == AccountType.CREDIT_CARD) {
+                                CreditCardProfileCodec.encode(
+                                    newAccCardFields.toProfileMeta(
+                                        currency = newAccCurrency,
+                                        fallbackIssuer = newAccInst,
+                                    ),
+                                )
+                            } else {
+                                null
+                            }
                             viewModel.createAccount(
                                 name = newAccName,
                                 institution = newAccInst,
                                 accountType = newAccType,
                                 currency = newAccCurrency,
+                                notes = encodedNotes,
                             )
                             newAccName = ""
                             newAccInst = ""
+                            newAccCardFields = CreditCardFormFieldsState()
                             showCreateAccountDialog = false
                         }
                     },
@@ -643,6 +716,28 @@ fun HoldingsScreen(
                 TextButton(onClick = { showCreateAccountDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
+            },
+        )
+    }
+
+    // Edit Credit Card Dialog
+    editingCreditCardAccount?.let { cardAcc ->
+        CreditCardEditorDialog(
+            title = if (isZh) "编辑信用卡" else "Edit Credit Card",
+            initialAccount = cardAcc,
+            defaultCurrency = cardAcc.defaultCurrency,
+            isZh = isZh,
+            privacyMasked = privacyMasked,
+            onDismiss = { editingCreditCardAccount = null },
+            onSave = { name, inst, currency, encodedNotes ->
+                viewModel.renameOrUpdateAccount(
+                    accountId = cardAcc.id,
+                    name = name,
+                    institution = inst,
+                    currency = currency,
+                    notes = encodedNotes,
+                )
+                editingCreditCardAccount = null
             },
         )
     }
@@ -672,6 +767,17 @@ fun HoldingsScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("${acc.name} (${acc.defaultCurrency})", style = MaterialTheme.typography.bodyMedium, color = colors.inkPrimary)
                                     Text(localizedAccountType(acc.accountType, isZh), style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                                }
+                                if (acc.accountType == AccountType.CREDIT_CARD) {
+                                    IconButton(
+                                        onClick = {
+                                            showManageAccountsDialog = false
+                                            editingCreditCardAccount = acc
+                                        },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = if (isZh) "编辑卡片" else "Edit card", tint = colors.accent, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                                 TextButton(onClick = { viewModel.archiveAccount(acc.id, true) }) {
                                     Text(if (isZh) "归档" else "Archive", color = colors.inkSecondary)

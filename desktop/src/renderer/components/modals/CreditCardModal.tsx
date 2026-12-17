@@ -45,6 +45,7 @@ export interface CreditCardModalPayload {
   statement?: CardStatementRecord
   obligation?: RecurringObligationRecord
   defaultCardId?: string
+  defaultAccountId?: string
 }
 
 export interface CreditCardModalProps {
@@ -89,6 +90,7 @@ export function CreditCardModal({
   const accounts = useAppStore((s) => s.accounts)
   const assets = useAppStore((s) => s.assets)
   const cards = useAppStore((s) => s.cards)
+  const privacyBlur = useAppStore((s) => s.security.privacyBlur)
   const runEpochGuarded = useAppStore((s) => s.runEpochGuarded)
   const loadObligationsData = useAppStore((s) => s.loadObligationsData)
   const loadOverview = useAppStore((s) => s.loadOverview)
@@ -137,22 +139,45 @@ export function CreditCardModal({
   useEffect(() => setFormError(null), [locale])
 
   // Card profile state
-  const [cardId, setCardId] = useState<string | undefined>(undefined)
-  const [cardAccountId, setCardAccountId] = useState('')
-  const [cardName, setCardName] = useState('')
-  const [issuer, setIssuer] = useState('')
-  const [last4, setLast4] = useState('')
-  const [creditLimitText, setCreditLimitText] = useState('50000')
-  const [cardCurrency, setCardCurrency] = useState<CurrencyCode>('CNY')
-  const [statementDay, setStatementDay] = useState('25')
-  const [dueDayType, setDueDayType] = useState<DueDayType>('fixed_day')
-  const [dueDayValue, setDueDayValue] = useState('13')
-  const [dueMonthOffset, setDueMonthOffset] = useState<DueMonthOffset>('next_month')
-  const [defaultCashAccountId, setDefaultCashAccountId] = useState('')
-  const [cardRepayMode, setCardRepayMode] = useState<RepayMode>('manual')
-  const [cardRemindDays, setCardRemindDays] = useState('3, 1, 0')
-  const [cardRemindTime, setCardRemindTime] = useState('09:00')
-  const [cardActive, setCardActive] = useState(true)
+  const [cardId, setCardId] = useState<string | undefined>(() => payload?.card?.id)
+  const [cardAccountId, setCardAccountId] = useState(
+    () => payload?.card?.accountId ?? payload?.defaultAccountId ?? ''
+  )
+  const [cardName, setCardName] = useState(() => payload?.card?.cardName ?? '')
+  const [issuer, setIssuer] = useState(() => payload?.card?.issuer ?? '')
+  const [last4, setLast4] = useState(() => payload?.card?.last4 ?? '')
+  const [creditLimitText, setCreditLimitText] = useState(() =>
+    payload?.card ? fromMinorUnits(payload.card.creditLimitMinor, payload.card.currency) : '50000'
+  )
+  const [cardCurrency, setCardCurrency] = useState<CurrencyCode>(
+    () => payload?.card?.currency ?? 'CNY'
+  )
+  const [statementDay, setStatementDay] = useState(() =>
+    payload?.card ? String(payload.card.statementDay) : '25'
+  )
+  const [dueDayType, setDueDayType] = useState<DueDayType>(
+    () => payload?.card?.dueDayType ?? 'fixed_day'
+  )
+  const [dueDayValue, setDueDayValue] = useState(() =>
+    payload?.card ? String(payload.card.dueDayValue) : '13'
+  )
+  const [dueMonthOffset, setDueMonthOffset] = useState<DueMonthOffset>(
+    () => payload?.card?.dueMonthOffset ?? 'next_month'
+  )
+  const [defaultCashAccountId, setDefaultCashAccountId] = useState(
+    () => payload?.card?.defaultCashAccountId ?? ''
+  )
+  const [cardRepayMode, setCardRepayMode] = useState<RepayMode>(
+    () => payload?.card?.repayMode ?? 'manual'
+  )
+  const [cardRemindDays, setCardRemindDays] = useState(() =>
+    payload?.card ? parseRemindDaysJson(payload.card.remindDaysJson) : '3, 1, 0'
+  )
+  const [cardRemindTime, setCardRemindTime] = useState(
+    () => payload?.card?.remindTimeHhmm ?? '09:00'
+  )
+  const [cardNotes, setCardNotes] = useState(() => payload?.card?.notes ?? '')
+  const [cardActive, setCardActive] = useState(() => payload?.card?.active ?? true)
 
   // Statement state
   const [stmtId, setStmtId] = useState<string | undefined>(undefined)
@@ -221,10 +246,11 @@ export function CreditCardModal({
       setCardRepayMode(c.repayMode)
       setCardRemindDays(parseRemindDaysJson(c.remindDaysJson))
       setCardRemindTime(c.remindTimeHhmm)
+      setCardNotes(c.notes ?? '')
       setCardActive(c.active)
     } else {
       setCardId(undefined)
-      setCardAccountId(fallbackCardAcctId)
+      setCardAccountId(payload?.defaultAccountId || fallbackCardAcctId)
       setCardName('')
       setIssuer('')
       setLast4('')
@@ -238,6 +264,7 @@ export function CreditCardModal({
       setCardRepayMode('manual')
       setCardRemindDays('3, 1, 0')
       setCardRemindTime('09:00')
+      setCardNotes('')
       setCardActive(true)
     }
 
@@ -431,6 +458,7 @@ export function CreditCardModal({
               repayMode: cardRepayMode,
               remindDays: parseRemindDays(cardRemindDays),
               remindTimeHhmm: cardRemindTime,
+              notes: cardNotes.trim() || null,
               active: cardActive
             }),
           () => {
@@ -622,7 +650,14 @@ export function CreditCardModal({
                 <input
                   id="cc-name"
                   required
-                  value={cardName === payload?.card?.cardName ? ledgerText(cardName) : cardName}
+                  disabled={privacyBlur}
+                  value={
+                    privacyBlur && cardName
+                      ? '••••••'
+                      : cardName === payload?.card?.cardName
+                        ? ledgerText(cardName)
+                        : cardName
+                  }
                   onChange={(e) => setCardName(e.target.value)}
                   placeholder={t('card.nameHint')}
                   className="fv-input"
@@ -635,7 +670,14 @@ export function CreditCardModal({
                 <input
                   id="cc-issuer"
                   required
-                  value={issuer === payload?.card?.issuer ? ledgerText(issuer) : issuer}
+                  disabled={privacyBlur}
+                  value={
+                    privacyBlur && issuer
+                      ? '••••••'
+                      : issuer === payload?.card?.issuer
+                        ? ledgerText(issuer)
+                        : issuer
+                  }
                   onChange={(e) => setIssuer(e.target.value)}
                   placeholder={t('card.issuerHint')}
                   className="fv-input"
@@ -652,7 +694,8 @@ export function CreditCardModal({
                   id="cc-last4"
                   required
                   maxLength={4}
-                  value={last4}
+                  disabled={privacyBlur}
+                  value={privacyBlur && last4 ? '••••' : last4}
                   onChange={(e) => setLast4(e.target.value.replace(/\D/g, '').slice(0, 4))}
                   placeholder="8888"
                   className="fv-input font-mono-num"
@@ -698,7 +741,9 @@ export function CreditCardModal({
                 >
                   {selectableCardAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {ledgerText(a.name)} ({ledgerText(a.institution)})
+                      {privacyBlur
+                        ? `•••••• (${a.defaultCurrency})`
+                        : `${ledgerText(a.name)} (${ledgerText(a.institution)})`}
                     </option>
                   ))}
                 </select>
@@ -716,7 +761,7 @@ export function CreditCardModal({
                 >
                   {selectableCashAccounts.map((a) => (
                     <option key={a.id} value={a.id}>
-                      {ledgerText(a.name)} ({a.defaultCurrency})
+                      {privacyBlur ? `•••••• (${a.defaultCurrency})` : `${ledgerText(a.name)} (${a.defaultCurrency})`}
                     </option>
                   ))}
                 </select>
@@ -852,6 +897,32 @@ export function CreditCardModal({
                   className="fv-input font-mono-num"
                 />
               </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="cc-notes"
+                  className="text-[12px] font-medium"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {t('v1:r72.creditCard.notesLabel')}
+                </label>
+                <span className="font-mono-num text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                  {cardNotes.length}/500
+                </span>
+              </div>
+              <textarea
+                id="cc-notes"
+                data-testid="cc-notes-input"
+                rows={2}
+                maxLength={500}
+                disabled={privacyBlur}
+                value={privacyBlur && cardNotes ? '••••••' : cardNotes}
+                onChange={(e) => setCardNotes(e.target.value)}
+                placeholder={t('v1:r72.creditCard.notesPlaceholder')}
+                className="fv-input !h-auto resize-y py-1.5 text-[12px]"
+              />
             </div>
 
             <label className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
@@ -1177,6 +1248,32 @@ export function CreditCardModal({
                   className="fv-input font-mono-num"
                 />
               </div>
+            </div>
+
+            <div className="flex flex-col gap-1">
+              <div className="flex items-center justify-between gap-2">
+                <label
+                  htmlFor="cc-notes"
+                  className="text-[12px] font-medium"
+                  style={{ color: 'var(--ink-secondary)' }}
+                >
+                  {t('v1:r72.creditCard.notesLabel')}
+                </label>
+                <span className="font-mono-num text-[10.5px]" style={{ color: 'var(--ink-muted)' }}>
+                  {cardNotes.length}/500
+                </span>
+              </div>
+              <textarea
+                id="cc-notes"
+                data-testid="cc-notes-input"
+                rows={2}
+                maxLength={500}
+                disabled={privacyBlur}
+                value={privacyBlur && cardNotes ? '••••••' : cardNotes}
+                onChange={(e) => setCardNotes(e.target.value)}
+                placeholder={t('v1:r72.creditCard.notesPlaceholder')}
+                className="fv-input !h-auto resize-y py-1.5 text-[12px]"
+              />
             </div>
 
             <label className="flex items-center gap-2 text-[12px]" style={{ color: 'var(--ink-secondary)' }}>

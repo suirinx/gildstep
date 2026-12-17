@@ -79,6 +79,7 @@ interface CardRow {
   remind_days_json: string
   remind_time_hhmm: string
   active: number
+  notes?: string | null
 }
 
 interface StatementRow {
@@ -228,7 +229,8 @@ function mapCardRow(r: CardRow): CreditCardRecord {
     repayMode: r.repay_mode,
     remindDaysJson: r.remind_days_json,
     remindTimeHhmm: r.remind_time_hhmm,
-    active: Number(r.active) === 1
+    active: Number(r.active) === 1,
+    notes: r.notes ?? null
   }
 }
 
@@ -541,6 +543,11 @@ export class ObligationsRepository {
     return rows.map(mapCardRow)
   }
 
+  public getCard(id: string): CreditCardRecord | null {
+    const row = this.engine.get<CardRow>('SELECT * FROM credit_cards WHERE id = ?', id)
+    return row ? mapCardRow(row) : null
+  }
+
   public upsertCard(input: UpsertCardInput): CreditCardRecord {
     return runAtomicWrite(this.engine, this.writeGate, () => {
       const existing = input.id
@@ -549,8 +556,18 @@ export class ObligationsRepository {
       const remindDaysJson = JSON.stringify(input.remindDays)
       const calendarTz = input.calendarTz ?? 'Asia/Shanghai'
       const active = input.active ?? true
+      const normalizeNotes = (
+        value: string | null | undefined,
+        fallback: string | null
+      ): string | null => {
+        if (value === undefined) return fallback
+        if (value === null) return null
+        const trimmed = value.trim()
+        return trimmed.length > 0 ? trimmed : null
+      }
 
       if (existing) {
+        const nextNotes = normalizeNotes(input.notes, existing.notes ?? null)
         this.engine.run(
           `UPDATE credit_cards
            SET account_id = ?,
@@ -568,7 +585,8 @@ export class ObligationsRepository {
                repay_mode = ?,
                remind_days_json = ?,
                remind_time_hhmm = ?,
-               active = ?
+               active = ?,
+               notes = ?
            WHERE id = ?`,
           input.accountId,
           input.cardName,
@@ -586,6 +604,7 @@ export class ObligationsRepository {
           remindDaysJson,
           input.remindTimeHhmm,
           active ? 1 : 0,
+          nextNotes,
           existing.id
         )
         return mapCardRow(
@@ -594,12 +613,13 @@ export class ObligationsRepository {
       }
 
       const id = input.id ?? this.idGenerator()
+      const nextNotes = normalizeNotes(input.notes, null)
       this.engine.run(
         `INSERT INTO credit_cards (
           id, account_id, card_name, issuer, last4, credit_limit_minor, currency,
           calendar_tz, statement_day, due_day_type, due_day_value, due_month_offset,
-          default_cash_account_id, repay_mode, remind_days_json, remind_time_hhmm, active
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          default_cash_account_id, repay_mode, remind_days_json, remind_time_hhmm, active, notes
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         id,
         input.accountId,
         input.cardName,
@@ -616,7 +636,8 @@ export class ObligationsRepository {
         input.repayMode,
         remindDaysJson,
         input.remindTimeHhmm,
-        active ? 1 : 0
+        active ? 1 : 0,
+        nextNotes
       )
       return mapCardRow(this.engine.get<CardRow>('SELECT * FROM credit_cards WHERE id = ?', id)!)
     })

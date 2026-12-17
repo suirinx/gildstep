@@ -159,6 +159,9 @@ data class UserPreferences(
     val watchedQuotaFundCodes: List<String> = emptyList(),
     val pinnedMoreTools: List<String> = emptyList(),
     val calibratedFundCodes: List<String> = emptyList(),
+    // Round 7.2b: Granular Credit Card Feature & Due-Date Reminder Toggles (data preserved when off!)
+    val creditCardFeatureEnabled: Boolean = true,
+    val creditCardRemindersEnabled: Boolean = true,
 ) {
     companion object {
         val DEFAULT_OVERVIEW_SECTIONS: List<String> = listOf(

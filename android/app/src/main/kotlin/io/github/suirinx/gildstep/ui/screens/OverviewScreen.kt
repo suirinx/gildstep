@@ -17,7 +17,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Add
@@ -76,9 +78,12 @@ import io.github.suirinx.gildstep.domain.analytics.QdiiReferenceEstimate
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.PortfolioValuationSummary
 import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
-import io.github.suirinx.gildstep.model.AccountType
+import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.ui.components.AssetCurveCard
+import io.github.suirinx.gildstep.ui.components.CreditCardDueReminderBanner
+import io.github.suirinx.gildstep.ui.components.CreditCardEditorDialog
+import io.github.suirinx.gildstep.ui.components.CreditCardSummaryCard
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.QuoteFreshnessStrip
@@ -135,6 +140,7 @@ fun OverviewScreen(
     onSelectHolding: (ComputedHolding) -> Unit = {},
     onEditHolding: ((ComputedHolding) -> Unit)? = null,
     onDeleteHolding: ((ComputedHolding) -> Unit)? = null,
+    onOpenQuickRecordForCard: (eventType: String, creditCardAccountId: String) -> Unit = { ev, _ -> onOpenQuickRecord(ev) },
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -143,6 +149,7 @@ fun OverviewScreen(
     var holdingFilter by rememberSaveable { mutableStateOf(ValuationHoldingFilter.ALL) }
     var holdingSort by rememberSaveable { mutableStateOf(ValuationHoldingSort.BY_VALUE) }
     var activeTileSheet by rememberSaveable { mutableStateOf<NetWorthTileSheet?>(null) }
+    var editingCreditCardAccount by remember { mutableStateOf<AccountRecord?>(null) }
     val estimateByCode = qdiiEstimates.associateBy { it.fundCode.trim().uppercase() }
 
     val lastRefreshFormatted = state.quoteCoordinatorState.lastRefreshAtUtc?.let { iso ->
@@ -258,6 +265,22 @@ fun OverviewScreen(
                     isZh = isZh,
                     onRefreshClick = { viewModel.refreshLiveQuotes() },
                 )
+            }
+
+            // Round 7.2: In-App Credit Card Due-Date Reminder Banner (`<= 3 days` or overdue, click-to-dismiss)
+            if (state.creditCardFeatureEnabled && state.urgentCreditCardSnapshots.isNotEmpty()) {
+                item(key = "banner_overview_cc_due") {
+                    CreditCardDueReminderBanner(
+                        urgentCards = state.urgentCreditCardSnapshots,
+                        privacyMasked = privacyMasked,
+                        isZh = isZh,
+                        onRepayCard = { snap -> onOpenQuickRecordForCard("CREDIT_CARD_REPAY", snap.accountId) },
+                        onEditCard = { snap ->
+                            editingCreditCardAccount = state.accounts.firstOrNull { it.id == snap.accountId }
+                        },
+                        onDismiss = { viewModel.dismissCreditCardDueBanners(state.urgentCreditCardSnapshots) },
+                    )
+                }
             }
 
             val summary = state.summary
@@ -786,6 +809,7 @@ fun OverviewScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -914,21 +938,29 @@ fun OverviewScreen(
                             autoResize = true,
                         )
                         HorizontalDivider(color = colors.border)
-                        val cardAccIds = state.accounts.filter { it.accountType == AccountType.CREDIT_CARD }.map { it.id }.toSet()
-                        val cardDebts = sheetSummary.cashBuckets.filter { it.accountId in cardAccIds && it.balanceNativeMinor < 0L }
-                        if (cardDebts.isNotEmpty()) {
+                        if (state.creditCardFeatureEnabled && state.creditCardSnapshots.isNotEmpty()) {
                             Text(
-                                text = if (isZh) "信用卡未结欠款" else "Unpaid Credit Card Balances",
+                                text = if (isZh) "信用卡额度与还款明细 (${state.creditCardSnapshots.size})" else "Credit Cards (${state.creditCardSnapshots.size})",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = colors.inkMuted,
                             )
-                            cardDebts.forEach { bucket ->
-                                BreakdownRow(
-                                    label = "${bucket.accountName} (${bucket.currency})",
-                                    amountMinor = kotlin.math.abs(bucket.balanceNativeMinor),
-                                    currency = bucket.currency,
+                            state.creditCardSnapshots.forEach { cardSnap ->
+                                CreditCardSummaryCard(
+                                    snapshot = cardSnap,
                                     privacyMasked = privacyMasked,
-                                    highlightColor = colors.statusWarn,
+                                    isZh = isZh,
+                                    onRecordSpend = {
+                                        activeTileSheet = null
+                                        onOpenQuickRecordForCard("CREDIT_CARD_SPEND", cardSnap.accountId)
+                                    },
+                                    onRecordRepay = {
+                                        activeTileSheet = null
+                                        onOpenQuickRecordForCard("CREDIT_CARD_REPAY", cardSnap.accountId)
+                                    },
+                                    onEditCard = {
+                                        activeTileSheet = null
+                                        editingCreditCardAccount = state.accounts.firstOrNull { it.id == cardSnap.accountId }
+                                    },
                                 )
                             }
                         }
@@ -947,35 +979,58 @@ fun OverviewScreen(
                                 )
                             }
                         }
-                        if (cardDebts.isEmpty() && state.obligations.isEmpty()) {
+                        if ((!state.creditCardFeatureEnabled || state.creditCardSnapshots.isEmpty()) && state.obligations.isEmpty()) {
                             Text(
-                                text = if (isZh) "当前暂无信用卡欠款或固定账单负债。" else "No credit card debt or recurring bills recorded.",
+                                text = if (isZh) "当前暂无待付负债账单。" else "No recurring debt obligations recorded.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkMuted,
                             )
                         }
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Button(
-                            onClick = {
-                                activeTileSheet = null
-                                onOpenQuickRecord("CREDIT_CARD_REPAY")
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("btn_sheet_quick_repay_card"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                        ) {
-                            Icon(Icons.Rounded.CreditCard, null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(if (isZh) "记一笔信用卡还款" else "Record Credit Card Repayment")
+                        if (state.creditCardFeatureEnabled) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Button(
+                                onClick = {
+                                    activeTileSheet = null
+                                    onOpenQuickRecord("CREDIT_CARD_REPAY")
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("btn_sheet_quick_repay_card"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                            ) {
+                                Icon(Icons.Rounded.CreditCard, null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(if (isZh) "记一笔信用卡还款" else "Record Credit Card Repayment")
+                            }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(16.dp))
             }
         }
+    }
+
+    editingCreditCardAccount?.let { cardAcc ->
+        CreditCardEditorDialog(
+            title = if (isZh) "编辑信用卡" else "Edit Credit Card",
+            initialAccount = cardAcc,
+            defaultCurrency = cardAcc.defaultCurrency,
+            isZh = isZh,
+            privacyMasked = privacyMasked,
+            onDismiss = { editingCreditCardAccount = null },
+            onSave = { name, inst, currency, encodedNotes ->
+                viewModel.updateCreditCardAccount(
+                    accountId = cardAcc.id,
+                    name = name,
+                    institution = inst,
+                    currency = currency,
+                    encodedNotes = encodedNotes,
+                )
+                editingCreditCardAccount = null
+            },
+        )
     }
 }
 

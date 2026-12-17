@@ -2114,5 +2114,36 @@
         "morningBriefSynthesisDesc": "汇总持仓变动与日程生成可读简报。"
       }
     }
+  },
+  "r72": {
+    "creditCard": {
+      "notesLabel": "手打备注（可选）",
+      "notesPlaceholder": "如：主刷海外消费、免年费需年刷 6 次、绑定储蓄卡自动扣款…",
+      "dueOverdueBadge": "已逾期",
+      "duePaidBadge": "本期已还",
+      "dueTodayBadge": "今日还款日！",
+      "dueInDaysBadge": "距还款日 {{days}} 天",
+      "dueBannerTitle": "{{count}} 张信用卡临近或已到还款日",
+      "dueBannerRepayBtn": "去记还款",
+      "dueBannerViewCardsBtn": "查看卡片",
+      "nextDueLabel": "下个还款日 {{date}}",
+      "usedLabel": "已用额度",
+      "availableLabel": "可用额度",
+      "recordActivityBtn": "记消费 / 还款",
+      "overviewJumpObligationsBtn": "查看账单",
+      "missingProfileHint": "该账户尚未配置账单日、还款日、信用额度与到期提醒。",
+      "configureCardProfileBtn": "配置卡片信息",
+      "memoLabel": "手打备注（可选）",
+      "accountProfileHint": "信用卡账户支持配置账单日、还款日、信用额度、到期提醒与手打备注。",
+      "dismissBannerAria": "关闭信用卡还款提醒横幅",
+      "dismissBannerTooltip": "本账期不再提醒",
+      "settingsSectionTitle": "信用卡功能与到期提醒",
+      "settingsFeatureLabel": "启用信用卡功能",
+      "settingsFeatureDesc": "关闭后隐藏信用卡账单、卡片管理、记账入口与还款提醒；不会删除任何已有账本数据，重新开启立即恢复。",
+      "settingsRemindersLabel": "开启信用卡还款日提醒",
+      "settingsRemindersDesc": "关闭后保留全部信用卡管理与记账功能，但停止展示应用内到期横幅及系统到期通知。",
+      "settingsFeatureSaved": "信用卡功能显示偏好已保存",
+      "settingsRemindersSaved": "信用卡还款日提醒设置已保存"
+    }
   }
 }

@@ -17,8 +17,10 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
@@ -64,6 +66,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
+import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.CreditCardProfileCodec
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
@@ -76,6 +80,8 @@ import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.model.UsMarketDataSource
 import io.github.suirinx.gildstep.model.UserPreferences
 import io.github.suirinx.gildstep.ui.components.ClearAllLedgerHistoryDialog
+import io.github.suirinx.gildstep.ui.components.CreditCardFormFieldsState
+import io.github.suirinx.gildstep.ui.components.CreditCardMetaFieldsSection
 import io.github.suirinx.gildstep.ui.components.LiveThemePreviewGrid
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -491,6 +497,36 @@ fun SettingsScreen(
                 }
             }
 
+            // 4b. Round 7.2b: Credit Card Feature & Due-Date Reminders Toggles (never deletes user data)
+            item {
+                SectionCard(title = if (isZh) "信用卡功能与到期提醒" else "Credit Card Features & Reminders") {
+                    SettingToggleRow(
+                        title = if (isZh) "启用信用卡功能" else "Enable Credit Card Features",
+                        checked = prefs.creditCardFeatureEnabled,
+                        onCheckedChange = { viewModel.setCreditCardFeatureEnabled(it) },
+                        switchTestTag = "switch_settings_cc_feature",
+                    )
+                    if (prefs.creditCardFeatureEnabled) {
+                        SettingToggleRow(
+                            title = if (isZh) "开启信用卡还款日提醒（本地通知与首页横幅）" else "Enable Credit Card Due-Date Reminders",
+                            checked = prefs.creditCardRemindersEnabled,
+                            onCheckedChange = { viewModel.setCreditCardRemindersEnabled(it) },
+                            switchTestTag = "switch_settings_cc_reminders",
+                        )
+                    } else {
+                        Text(
+                            text = if (isZh) {
+                                "关闭后仅隐藏信用卡管理入口与提醒，您已有的信用卡账户与历史流水会完整保留，随时可重新开启。"
+                            } else {
+                                "Disabling only hides credit card UI & reminders; existing accounts and history stay intact and can be re-enabled anytime."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.inkMuted,
+                        )
+                    }
+                }
+            }
+
             // 5. A05: Full Multi-Account CRUD & Tracking Modes
             item {
                 SectionCard(
@@ -532,6 +568,24 @@ fun SettingsScreen(
                                             acc.institution.takeIf { it.isNotBlank() },
                                         ).joinToString(" · ")
                                         Text(sub, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
+                                        if (acc.accountType == AccountType.CREDIT_CARD) {
+                                            val ccMeta = CreditCardProfileCodec.decode(acc.notes, acc.defaultCurrency, acc.institution)
+                                            val cardBrief = listOfNotNull(
+                                                ccMeta.billingDay?.let { if (isZh) "账单日 ${it}日" else "Bill D$it" },
+                                                ccMeta.dueDay?.let { if (isZh) "还款日 ${it}日" else "Due D$it" },
+                                                ccMeta.last4.takeIf { it.length == 4 }?.let { if (isZh) "尾号 $it" else "••$it" },
+                                                ccMeta.memo.takeIf { it.isNotBlank() }?.let {
+                                                    PrivacyFormatters.maskSensitiveText(it, prefs.privacyDefaultMasked)
+                                                },
+                                            ).joinToString(" · ")
+                                            if (cardBrief.isNotBlank()) {
+                                                Text(
+                                                    text = cardBrief,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = colors.accent,
+                                                )
+                                            }
+                                        }
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         IconButton(onClick = { editingAccount = acc }, modifier = Modifier.size(40.dp)) {
@@ -674,10 +728,13 @@ fun SettingsScreen(
             initialCurrency = prefs.baseCurrency,
             initialTrackingMode = TrackingMode.TRANSACTIONS_FULL,
             initialIncludeInInvestment = true,
+            initialNotes = null,
             isCreate = true,
             isZh = isZh,
+            privacyMasked = prefs.privacyDefaultMasked,
+            creditCardFeatureEnabled = prefs.creditCardFeatureEnabled,
             onDismiss = { showCreateAccountDialog = false },
-            onSave = { name, inst, type, currency, mode, includeInv ->
+            onSave = { name, inst, type, currency, mode, includeInv, notes ->
                 viewModel.createAccount(
                     name = name,
                     institution = inst,
@@ -685,6 +742,7 @@ fun SettingsScreen(
                     defaultCurrency = currency,
                     defaultTrackingMode = mode,
                     includeInInvestment = includeInv,
+                    notes = notes,
                 )
                 showCreateAccountDialog = false
             },
@@ -701,10 +759,13 @@ fun SettingsScreen(
             initialCurrency = acc.defaultCurrency,
             initialTrackingMode = acc.defaultTrackingMode,
             initialIncludeInInvestment = acc.includeInInvestment,
+            initialNotes = acc.notes,
             isCreate = false,
             isZh = isZh,
+            privacyMasked = prefs.privacyDefaultMasked,
+            creditCardFeatureEnabled = prefs.creditCardFeatureEnabled,
             onDismiss = { editingAccount = null },
-            onSave = { name, inst, _, currency, mode, includeInv ->
+            onSave = { name, inst, _, currency, mode, includeInv, notes ->
                 viewModel.updateAccountDetails(
                     accountId = acc.id,
                     name = name,
@@ -712,6 +773,7 @@ fun SettingsScreen(
                     defaultCurrency = currency,
                     defaultTrackingMode = mode,
                     includeInInvestment = includeInv,
+                    notes = notes,
                 )
                 editingAccount = null
             },
@@ -802,10 +864,13 @@ private fun AccountEditorDialog(
     initialCurrency: String,
     initialTrackingMode: TrackingMode,
     initialIncludeInInvestment: Boolean,
+    initialNotes: String?,
     isCreate: Boolean,
     isZh: Boolean,
+    privacyMasked: Boolean,
+    creditCardFeatureEnabled: Boolean = true,
     onDismiss: () -> Unit,
-    onSave: (String, String, AccountType, String, TrackingMode, Boolean) -> Unit,
+    onSave: (String, String, AccountType, String, TrackingMode, Boolean, String?) -> Unit,
 ) {
     val colors = GildstepThemeTokens.colors
     var name by rememberSaveable { mutableStateOf(initialName) }
@@ -814,13 +879,30 @@ private fun AccountEditorDialog(
     var currency by rememberSaveable { mutableStateOf(initialCurrency) }
     var trackingMode by rememberSaveable { mutableStateOf(initialTrackingMode) }
     var includeInv by rememberSaveable { mutableStateOf(initialIncludeInInvestment) }
+    var cardFields by remember(initialNotes, initialCurrency, initialInstitution) {
+        mutableStateOf(
+            if (initialType == AccountType.CREDIT_CARD) {
+                CreditCardFormFieldsState.fromMeta(
+                    CreditCardProfileCodec.decode(initialNotes, initialCurrency, initialInstitution),
+                    initialCurrency,
+                )
+            } else {
+                CreditCardFormFieldsState()
+            },
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = colors.card,
         title = { Text(title, color = colors.inkPrimary) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -832,16 +914,27 @@ private fun AccountEditorDialog(
                 OutlinedTextField(
                     value = institution,
                     onValueChange = { institution = it },
-                    label = { Text(if (isZh) "所属机构（可选）" else "Institution (Optional)") },
+                    label = { Text(if (isZh) "所属机构 / 发卡行（可选）" else "Institution / Issuer (Optional)") },
                     singleLine = true,
                     colors = gildstepFieldColors(),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 if (isCreate) {
+                    val accountTypeChoices = if (creditCardFeatureEnabled) {
+                        listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE, AccountType.CREDIT_CARD)
+                    } else {
+                        listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE)
+                    }
                     SegmentedPillBar(
-                        items = listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE, AccountType.CREDIT_CARD),
+                        items = accountTypeChoices,
                         selectedItem = type,
-                        onSelect = { type = it },
+                        onSelect = { nextType ->
+                            type = nextType
+                            if (nextType == AccountType.CREDIT_CARD) {
+                                includeInv = false
+                                trackingMode = TrackingMode.BALANCE_ONLY
+                            }
+                        },
                         labelProvider = { localizedAccountType(it, isZh) },
                     )
                 }
@@ -851,28 +944,51 @@ private fun AccountEditorDialog(
                     onSelect = { currency = it },
                     labelProvider = { it },
                 )
-                SegmentedPillBar(
-                    items = TrackingMode.entries,
-                    selectedItem = trackingMode,
-                    onSelect = { trackingMode = it },
-                    labelProvider = { mode ->
-                        when (mode) {
-                            TrackingMode.BALANCE_ONLY -> if (isZh) "仅余额" else "Balance"
-                            TrackingMode.HOLDINGS_SNAPSHOT -> if (isZh) "持仓快照" else "Snapshot"
-                            TrackingMode.TRANSACTIONS_FULL -> if (isZh) "完整流水" else "Full Tx"
-                        }
-                    },
-                )
-                SettingToggleRow(
-                    title = if (isZh) "计入「投资资产」口径" else "Include in Investment Scope",
-                    checked = includeInv,
-                    onCheckedChange = { includeInv = it },
-                )
+                if (type == AccountType.CREDIT_CARD) {
+                    CreditCardMetaFieldsSection(
+                        fields = cardFields,
+                        onFieldsChange = { cardFields = it },
+                        isZh = isZh,
+                        privacyMasked = privacyMasked,
+                        showIssuerField = false,
+                    )
+                } else {
+                    SegmentedPillBar(
+                        items = TrackingMode.entries,
+                        selectedItem = trackingMode,
+                        onSelect = { trackingMode = it },
+                        labelProvider = { mode ->
+                            when (mode) {
+                                TrackingMode.BALANCE_ONLY -> if (isZh) "仅余额" else "Balance"
+                                TrackingMode.HOLDINGS_SNAPSHOT -> if (isZh) "持仓快照" else "Snapshot"
+                                TrackingMode.TRANSACTIONS_FULL -> if (isZh) "完整流水" else "Full Tx"
+                            }
+                        },
+                    )
+                    SettingToggleRow(
+                        title = if (isZh) "计入「投资资产」口径" else "Include in Investment Scope",
+                        checked = includeInv,
+                        onCheckedChange = { includeInv = it },
+                    )
+                }
             }
         },
         confirmButton = {
             Button(
-                onClick = { onSave(name, institution, type, currency, trackingMode, includeInv) },
+                onClick = {
+                    val encodedNotes = if (type == AccountType.CREDIT_CARD) {
+                        val meta = cardFields.toProfileMeta(currency = currency, fallbackIssuer = institution)
+                        CreditCardProfileCodec.encode(meta)
+                    } else {
+                        initialNotes
+                    }
+                    val resolvedInst = if (type == AccountType.CREDIT_CARD) {
+                        institution.trim().ifEmpty { cardFields.issuer.trim() }
+                    } else {
+                        institution
+                    }
+                    onSave(name, resolvedInst, type, currency, trackingMode, includeInv, encodedNotes)
+                },
                 enabled = name.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
             ) {
@@ -892,6 +1008,7 @@ private fun SettingToggleRow(
     title: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
+    switchTestTag: String? = null,
 ) {
     val colors = GildstepThemeTokens.colors
     Row(
@@ -907,6 +1024,10 @@ private fun SettingToggleRow(
             color = colors.inkPrimary,
             modifier = Modifier.weight(1f),
         )
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = if (switchTestTag != null) Modifier.testTag(switchTestTag) else Modifier,
+        )
     }
 }

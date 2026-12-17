@@ -158,6 +158,10 @@ export interface StatementCycleDates {
   dueDate: string
 }
 
+export interface NextCardCycleDates extends StatementCycleDates {
+  daysUntilDue: number
+}
+
 export function computeStatementDates(
   card: Pick<CreditCardRecord, 'statementDay' | 'dueDayType' | 'dueDayValue' | 'dueMonthOffset' | 'calendarTz'>,
   cycleYear: number,
@@ -199,6 +203,49 @@ export function computeStatementDates(
   }
 
   return { cycleKey, statementDate, dueDate }
+}
+
+/**
+ * Computes the active/upcoming billing cycle's statementDate & dueDate relative to `todayIso`
+ * (the earliest cycle whose `dueDate >= todayIso`). Supports `fixed_day` (`same_month`,
+ * `next_month`, `auto`), `days_after_statement` (up to 60 days across 2 calendar months),
+ * year rollovers, and month-end clamping (e.g. day 31 in Feb -> Feb 28 / leap Feb 29).
+ */
+export function computeNextCardCycleDates(
+  card: Pick<
+    CreditCardRecord,
+    'statementDay' | 'dueDayType' | 'dueDayValue' | 'dueMonthOffset'
+  > & { calendarTz?: string },
+  todayIso: string
+): NextCardCycleDates {
+  const { year, month } = parseIsoDate(todayIso)
+  const normalizedCard = {
+    statementDay: card.statementDay,
+    dueDayType: card.dueDayType,
+    dueDayValue: card.dueDayValue,
+    dueMonthOffset: card.dueMonthOffset,
+    calendarTz: card.calendarTz ?? 'Asia/Shanghai'
+  }
+
+  const candidates: StatementCycleDates[] = []
+  for (let delta = -3; delta <= 2; delta += 1) {
+    const idx = year * 12 + (month - 1) + delta
+    const cYear = Math.floor(idx / 12)
+    const cMonth = (idx % 12) + 1
+    if (cYear < 1970 || cYear > 2200) continue
+    candidates.push(computeStatementDates(normalizedCard, cYear, cMonth))
+  }
+
+  candidates.sort((a, b) => {
+    if (a.dueDate !== b.dueDate) return a.dueDate.localeCompare(b.dueDate)
+    return a.cycleKey.localeCompare(b.cycleKey)
+  })
+
+  const next = candidates.find((c) => c.dueDate >= todayIso) ?? candidates[candidates.length - 1]
+  return {
+    ...next,
+    daysUntilDue: diffDaysIso(todayIso, next.dueDate)
+  }
 }
 
 export function computeRecurringDueDate(

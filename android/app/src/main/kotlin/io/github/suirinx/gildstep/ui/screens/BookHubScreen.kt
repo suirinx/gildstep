@@ -54,6 +54,7 @@ fun BookHubScreen(
     hideTrendCharts: Boolean,
     onSelectHolding: (ComputedHolding) -> Unit,
     onOpenAddHolding: () -> Unit,
+    onOpenQuickRecordForCard: (eventType: String, creditCardAccountId: String) -> Unit = { _, _ -> },
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -122,6 +123,7 @@ fun BookHubScreen(
                     privacyMasked = privacyMasked,
                     onSelectHolding = onSelectHolding,
                     onOpenAddHolding = onOpenAddHolding,
+                    onOpenQuickRecordForCard = onOpenQuickRecordForCard,
                     listState = holdingsListState,
                 )
 

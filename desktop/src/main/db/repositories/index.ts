@@ -28,7 +28,10 @@ export {
 } from './agentContextBuilder'
 export {
   SettingsAlertsRepository,
+  readCreditCardToggleSettings,
+  writeCreditCardToggleSettings,
   runAtomicWrite,
+  type CreditCardToggleSettings,
   type RepositoryOptions,
   type RepositoryWriteGate
 } from './settingsAlertsRepo'

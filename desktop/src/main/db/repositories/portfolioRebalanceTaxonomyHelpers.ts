@@ -112,7 +112,8 @@ function loadObligationTablesForReserves(
     repayMode: r.repay_mode,
     remindDaysJson: r.remind_days_json,
     remindTimeHhmm: r.remind_time_hhmm,
-    active: Number(r.active) === 1
+    active: Number(r.active) === 1,
+    notes: r.notes ?? null
   }))
   const statements = engine
     .all<StatementRow>('SELECT * FROM credit_card_statements')

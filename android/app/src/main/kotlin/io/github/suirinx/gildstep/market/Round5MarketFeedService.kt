@@ -366,8 +366,7 @@ class Round5MarketFeedService(
                 errorEn = "Offline mode; connect to load monthly returns matrix.",
             )
         }
-        val enc = YahooQuoteNormalizer.encodeYahooPathSymbol(querySymbol)
-        val url = "$yahooBaseUrl/v8/finance/chart/$enc?range=max&interval=1mo"
+        val url = buildMonthlyMatrixUrl(querySymbol)
         val raw = runCatching { fetchText(url, NetworkPolicyId.MARKET_QUOTE_POLICY, quoteClient) }.getOrElse { err ->
             return@withContext XndxMonthlyMatrixSnapshot(
                 symbol = querySymbol,
@@ -382,6 +381,20 @@ class Round5MarketFeedService(
             )
         }
         buildMonthlyMatrixFromYahooJson(querySymbol, titleZh, titleEn, methodology, raw)
+    }
+
+    /**
+     * Round 6.1 Live-Audit Fix:
+     * Yahoo Finance silently downgrades `range=max&interval=1mo` to 3-month quarterly bars on `^NDX`.
+     * Explicit `period1=473385600` (1985-01-01 UTC) .. `period2=now` with `interval=1mo&includeAdjustedClose=true`
+     * returns true 1-month bars across the full history (496+ consecutive monthly bars).
+     */
+    internal fun buildMonthlyMatrixUrl(
+        querySymbol: String,
+        period2EpochSec: Long = Instant.now().epochSecond,
+    ): String {
+        val enc = YahooQuoteNormalizer.encodeYahooPathSymbol(querySymbol)
+        return "$yahooBaseUrl/v8/finance/chart/$enc?period1=$MONTHLY_MATRIX_START_EPOCH_SEC&period2=$period2EpochSec&interval=1mo&includeAdjustedClose=true"
     }
 
     fun buildMonthlyMatrixFromYahooJson(
@@ -777,6 +790,9 @@ class Round5MarketFeedService(
         private const val CHROME_USER_AGENT =
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
+        /** 1985-01-01T00:00:00Z — avoids Yahoo `range=max` quarterly 3-month bar downgrade on `^NDX`. */
+        const val MONTHLY_MATRIX_START_EPOCH_SEC = 473_385_600L
+
         val CORE_7_DRAWDOWN_CODES: List<String> = listOf("NDX", "SPX", "DJI", "CSI300", "HSI", "HSTECH", "N225")
 
         val DEFAULT_INDEX_DIRECTORY: List<CategorizedIndexItem> = listOf(
@@ -800,7 +816,7 @@ class Round5MarketFeedService(
             // Global
             CategorizedIndexItem("CSI300", "000300.SS", "沪深 300", "CSI 300", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "CN"),
             CategorizedIndexItem("HSI", "^HSI", "恒生指数", "Hang Seng Index", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "HK"),
-            CategorizedIndexItem("HSTECH", "^HSTECH", "恒生科技", "Hang Seng Tech", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "HK"),
+            CategorizedIndexItem("HSTECH", "HSTECH.HK", "恒生科技", "Hang Seng Tech", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "HK"),
             CategorizedIndexItem("N225", "^N225", "日经 225", "Nikkei 225", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "JP"),
             CategorizedIndexItem("DAX", "^GDAXI", "德国 DAX", "DAX 40", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "EU"),
             CategorizedIndexItem("FTSE", "^FTSE", "英国富时 100", "FTSE 100", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "EU"),

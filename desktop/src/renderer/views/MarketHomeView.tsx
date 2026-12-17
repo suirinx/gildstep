@@ -310,6 +310,7 @@ export function MarketHomeView({
   const openInstrumentDossier = useAppStore((s) => s.openInstrumentDossier)
   const pendingViewTab = useAppStore((s) => s.pendingViewTab)
   const consumePendingViewTab = useAppStore((s) => s.consumePendingViewTab)
+  const setLiveIndexSnapshots = useAppStore((s) => s.setLiveIndexSnapshots)
 
   const [activeTool, setActiveTool] = useState<MarketHomeToolId | null>(() => {
     if (initialTool) return initialTool
@@ -379,7 +380,12 @@ export function MarketHomeView({
         (async () => {
           if (r5?.fetchCategorizedIndices) {
             const res = await r5.fetchCategorizedIndices()
-            if (res && res.ok && res.data) setCategorizedIndices(res.data)
+            if (res && res.ok && res.data) {
+              setCategorizedIndices(res.data)
+              if (res.data.snapshotsBySymbol) {
+                setLiveIndexSnapshots(res.data.snapshotsBySymbol)
+              }
+            }
           }
         })(),
         (async () => {
@@ -409,7 +415,7 @@ export function MarketHomeView({
     } finally {
       setLoadingRadar(false)
     }
-  }, [])
+  }, [setLiveIndexSnapshots])
 
   const loadCalendar = useCallback(async () => {
     const r5 = typeof window !== 'undefined' ? window.gildstepRound5 : undefined

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Cloud,
@@ -15,7 +15,6 @@ import {
   type DisplayCurrencyCode,
   type ViewScope
 } from '@shared/types/domain'
-import type { UnifiedMarketQuoteSnapshot } from '@shared/engine/marketQuoteNormalizer'
 import { formatPercent, type AppLocale } from '@shared/i18n'
 import { useLedgerText, useSystemText } from '@renderer/i18n'
 import { useAppStore } from '../../stores/useAppStore'
@@ -136,10 +135,8 @@ export function WorkspaceContextHeader() {
   const accounts = useAppStore((s) => s.accounts)
   const positions = useAppStore((s) => s.positions)
   const security = useAppStore((s) => s.security)
-
-  const [liveIndexSnapshots, setLiveIndexSnapshots] = useState<
-    Record<string, UnifiedMarketQuoteSnapshot>
-  >({})
+  const liveIndexSnapshots = useAppStore((s) => s.liveIndexSnapshots)
+  const setLiveIndexSnapshots = useAppStore((s) => s.setLiveIndexSnapshots)
 
   const loadLiveIndexSnapshots = useMemo(
     () => async () => {
@@ -154,7 +151,7 @@ export function WorkspaceContextHeader() {
         // Honest fallback: keep existing state
       }
     },
-    []
+    [setLiveIndexSnapshots]
   )
 
   const pulseLoadedRef = useRef(false)
@@ -181,7 +178,7 @@ export function WorkspaceContextHeader() {
         PULSE_CODE_TO_CANONICAL_SYMBOL[item.code.trim().toUpperCase()] ??
         item.symbol?.trim().toUpperCase()
       const live = canonicalSym ? liveIndexSnapshots[canonicalSym] : undefined
-      if (item.changeBps === null && live && live.changeBps !== null) {
+      if (live && live.changeBps !== null) {
         return {
           ...item,
           changeBps: live.changeBps,

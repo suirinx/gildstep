@@ -1,4 +1,4 @@
-import { APP_USER_AGENT, PROJECT_USER_AGENT } from '../../appVersion'
+import { APP_USER_AGENT, SEC_EDGAR_USER_AGENT } from '../../appVersion'
 import {
   assertSafeXmlNoDtd,
   normalizeHttpsUrl,
@@ -1758,7 +1758,7 @@ export class SymbolCatalystService {
         const res = await this.fetchGuarded('https://www.sec.gov/files/company_tickers.json', {
           headers: {
             Accept: 'application/json',
-            'User-Agent': PROJECT_USER_AGENT
+            'User-Agent': SEC_EDGAR_USER_AGENT
           },
           maxBytes: MAX_SEC_TICKERS_RESPONSE_BYTES,
           signal
@@ -1844,7 +1844,7 @@ export class SymbolCatalystService {
       res = await this.fetchGuarded(url, {
         headers: {
           Accept: 'application/json',
-          'User-Agent': PROJECT_USER_AGENT
+          'User-Agent': SEC_EDGAR_USER_AGENT
         },
         signal
       })

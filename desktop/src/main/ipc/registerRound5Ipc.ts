@@ -159,6 +159,12 @@ export function cleanupLegacySocialProviderKeys(
   }
 }
 
+function shiftIsoDateDays(isoDate: string, deltaDays: number): string {
+  const ms = Date.parse(`${isoDate.slice(0, 10)}T00:00:00Z`)
+  if (!Number.isFinite(ms)) return isoDate
+  return new Date(ms + deltaDays * 86_400_000).toISOString().slice(0, 10)
+}
+
 function getBeijingDateAndHhmm(now: Date): { isoDate: string; hhmm: string } {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Shanghai',
@@ -986,10 +992,13 @@ export function registerRound5IpcHandlers(deps: RegisterRound5IpcDeps): Round5Ip
         }
       })
 
+    const defaultFromDateIso = parsed?.fromDateIso ?? shiftIsoDateDays(todayIso, -7)
+    const defaultToDateIso = parsed?.toDateIso ?? shiftIsoDateDays(todayIso, 180)
+
     const [macro, earnings] = await Promise.all([
       calendarService.fetchPublicMacroCalendar({
-        fromDateIso: parsed?.fromDateIso,
-        toDateIso: parsed?.toDateIso
+        fromDateIso: defaultFromDateIso,
+        toDateIso: defaultToDateIso
       }),
       calendarService.fetchPublicEarningsCalendar(todayIso, {
         heldDirectSymbols,

@@ -33,6 +33,7 @@ export const PORTFOLIO_SLICE_ACTION_KEYS = [
   'openAssetReviewDrawer',
   'closeAssetReviewDrawer',
   'loadBenchmarkPulse',
+  'setLiveIndexSnapshots',
   'loadIncomeCalendar',
   'createIncomeAnnouncement',
   'deleteIncomeAnnouncement',
@@ -849,6 +850,11 @@ export function createPortfolioSlice(ctx: StoreSliceContext): PortfolioSliceActi
         invoke: (a) => a.getBenchmarkPulse(),
         onSuccess: (benchmarkPulse) => set({ benchmarkPulse })
       }),
+
+    setLiveIndexSnapshots: (snapshots) =>
+      set((state) => ({
+        liveIndexSnapshots: { ...state.liveIndexSnapshots, ...snapshots }
+      })),
 
     loadIncomeCalendar: async (input) => {
       const { viewScope, groupScopeKey } = get()

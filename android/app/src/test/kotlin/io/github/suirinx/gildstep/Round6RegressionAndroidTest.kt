@@ -222,6 +222,20 @@ class Round6RegressionAndroidTest {
     fun r6_05_06_07_monthlyMatrixHonestXndxGapPreservationAndWindowScopedStats() {
         val svc = Round5MarketFeedService()
 
+        // Round 6.1 Live-Audit Fix: Monthly matrix URL MUST use explicit period1=473385600..period2 (NEVER range=max!)
+        val ndxUrl = svc.buildMonthlyMatrixUrl("^NDX", period2EpochSec = 1797465600L)
+        assertFalse("Monthly matrix must NEVER send range=max (causes 3-month quarterly downgrade on Yahoo)", ndxUrl.contains("range=max"))
+        assertTrue(ndxUrl.contains("/v8/finance/chart/%5ENDX?"))
+        assertTrue(ndxUrl.contains("period1=473385600"))
+        assertTrue(ndxUrl.contains("period2=1797465600"))
+        assertTrue(ndxUrl.contains("interval=1mo"))
+        assertTrue(ndxUrl.contains("includeAdjustedClose=true"))
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_QUOTE_POLICY, ndxUrl)
+
+        // Round 6.1 Live-Audit Fix: Hang Seng Tech queries live Yahoo ticker HSTECH.HK (keeps canonical code HSTECH!)
+        val hstechEntry = Round5MarketFeedService.DEFAULT_INDEX_DIRECTORY.first { it.code == "HSTECH" }
+        assertEquals("HSTECH.HK", hstechEntry.yahooSymbol)
+
         // R6-05: ^XNDX with only 1 bar -> UNAVAILABLE (never substituted with ^NDX/QQQ!)
         val oneBarJson = """{"chart":{"result":[{"timestamp":[1735603200],"indicators":{"adjclose":[{"adjclose":[100.0]}]}}]}}"""
         val unavail = svc.buildMonthlyMatrixFromYahooJson(

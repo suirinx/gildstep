@@ -11,8 +11,84 @@ export type FindFundWizardTab = 'search' | 'ocr'
 export interface FindFundWizardModalProps {
   forceOpen?: boolean
   initialTab?: FindFundWizardTab | 'direction' | 'company'
+  initialQuery?: string
+  initialResults?: readonly GildstepSymbolSearchItem[]
   onCloseOverride?: () => void
   onLaunchOcr?: () => void
+}
+
+const CN_EXCHANGE_ETF_RE = /^(?:(?:51|56|58)\d{4}|159\d{3})$/
+const CN_LOF_DUAL_RE = /^(?:16|50)\d{4}$/
+const CN_6DIGIT_RE = /^(\d{6})(?:\.(?:SS|SZ|SH|BJ))?$/i
+
+function normalizeSearchBaseCode(symbol: string): string {
+  const clean = symbol.trim().toUpperCase()
+  const cnMatch = CN_6DIGIT_RE.exec(clean)
+  return cnMatch ? cnMatch[1] : clean
+}
+
+function candidateRank(item: GildstepSymbolSearchItem, preferEtf: boolean): number {
+  let score = 0
+  if (preferEtf && item.market === 'CN_ETF') score += 100
+  if (item.isLocalHolding) score += 40
+  if (!item.symbol.includes('.')) score += 10
+  if (!item.isOnlineResult) score += 5
+  return score
+}
+
+/**
+ * Deduplicates symbol search rows for the Add Holding wizard:
+ * - Pure CN exchange ETFs (`51xxxx`/`56xxxx`/`58xxxx`/`159xxx`) collapse into ONE `CN_ETF` row
+ *   so duplicate `CN_A`/`CN_OTC_FUND`/`.SS` rows never clutter the list.
+ * - Dual-traded CN LOFs (`16xxxx`/`50xxxx`) retain distinct `CN_ETF` + `CN_OTC_FUND` rows when both exist.
+ * - All other symbols collapse identical `(baseCode, market)` duplicates cleanly.
+ */
+export function dedupeFindAssetResults(
+  items: readonly GildstepSymbolSearchItem[]
+): GildstepSymbolSearchItem[] {
+  const byKey = new Map<string, GildstepSymbolSearchItem>()
+  const order: string[] = []
+
+  for (const item of items) {
+    const baseCode = normalizeSearchBaseCode(item.symbol)
+    const isPureEtf = CN_EXCHANGE_ETF_RE.test(baseCode)
+    const isDualLof = CN_LOF_DUAL_RE.test(baseCode)
+
+    // Collapse pure CN ETFs across markets into one canonical row; keep dual-traded LOF ETF vs OTC distinct
+    const dedupeKey = isPureEtf
+      ? `CN_PURE_ETF:${baseCode}`
+      : isDualLof && (item.market === 'CN_ETF' || item.market === 'CN_OTC_FUND')
+        ? `CN_LOF:${baseCode}:${item.market}`
+        : `${baseCode}:${item.market}`
+
+    const existing = byKey.get(dedupeKey)
+    if (!existing) {
+      byKey.set(dedupeKey, item)
+      order.push(dedupeKey)
+    } else if (candidateRank(item, isPureEtf) > candidateRank(existing, isPureEtf)) {
+      byKey.set(dedupeKey, item)
+    }
+  }
+
+  // If a dual-traded LOF already has CN_ETF or CN_OTC_FUND, drop any spurious CN_A row for the same code
+  const lofHasRealMarket = new Set<string>()
+  for (const key of order) {
+    if (key.startsWith('CN_LOF:')) {
+      lofHasRealMarket.add(key.split(':')[1])
+    }
+  }
+
+  const out: GildstepSymbolSearchItem[] = []
+  for (const key of order) {
+    const item = byKey.get(key)
+    if (!item) continue
+    const baseCode = normalizeSearchBaseCode(item.symbol)
+    if (CN_LOF_DUAL_RE.test(baseCode) && item.market === 'CN_A' && lofHasRealMarket.has(baseCode)) {
+      continue
+    }
+    out.push(item)
+  }
+  return out
 }
 
 function normalizeWizardTab(raw: unknown): FindFundWizardTab {
@@ -22,6 +98,8 @@ function normalizeWizardTab(raw: unknown): FindFundWizardTab {
 export function FindFundWizardModal({
   forceOpen = false,
   initialTab,
+  initialQuery = '',
+  initialResults,
   onCloseOverride,
   onLaunchOcr
 }: FindFundWizardModalProps) {
@@ -41,8 +119,10 @@ export function FindFundWizardModal({
   const [activeTab, setActiveTab] = useState<FindFundWizardTab>(() =>
     normalizeWizardTab(initialTab ?? modalPayload?.initialTab)
   )
-  const [searchQuery, setSearchQuery] = useState('')
-  const [results, setResults] = useState<GildstepSymbolSearchItem[]>([])
+  const [searchQuery, setSearchQuery] = useState(initialQuery)
+  const [results, setResults] = useState<GildstepSymbolSearchItem[]>(() =>
+    initialResults ? dedupeFindAssetResults(initialResults) : []
+  )
   const [searching, setSearching] = useState(false)
   const [addedWatchSymbols, setAddedWatchSymbols] = useState<string[]>([])
   const seqRef = useRef(0)
@@ -81,7 +161,7 @@ export function FindFundWizardModal({
         .then((res) => {
           if (seq !== seqRef.current) return
           if (res && res.ok && res.data && Array.isArray(res.data.merged)) {
-            setResults(res.data.merged)
+            setResults(dedupeFindAssetResults(res.data.merged))
           } else {
             setResults([])
           }
@@ -284,7 +364,9 @@ export function FindFundWizardModal({
                           <span className="truncate text-[13px] font-medium" style={{ color: 'var(--ink-primary)' }}>
                             {item.name}
                           </span>
-                          <Badge tone="neutral">{item.market}</Badge>
+                          <Badge tone="neutral">
+                            {t(`r6.marketLabels.${item.market}`, { defaultValue: item.market })}
+                          </Badge>
                           <Badge tone="neutral">{item.currency}</Badge>
                           {item.isLocalHolding ? (
                             <Badge tone="accent">{t('r5b23.marketHome.watchlistHeldBadge')}</Badge>

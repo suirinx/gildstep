@@ -2,7 +2,7 @@
 // Congress PTR Directory & Disclosure Update Watcher Service (Round 5 Batches 3-5 Foundation).
 //
 // Strictly routes all SEC EDGAR & official public disclosure fetches through `MarketIntelPolicy`
-// with compliant `SEC_USER_AGENT` (`PROJECT_USER_AGENT`) and XXE protection (`assertSafeXmlNoDtd`).
+// with compliant `SEC_EDGAR_USER_AGENT` (contact email required by SEC fair-access policy) and XXE protection (`assertSafeXmlNoDtd`).
 // Strictly reuses `parseSec13fInfoTableXml` / `assertSafeXmlNoDtd` from `shared/engine/intel.ts`.
 
 import {
@@ -16,7 +16,7 @@ import {
   stripHtmlToPlainText
 } from '../../../shared/engine/intel'
 import { normalizeUnderlyingKey } from '../../../shared/engine/lookthrough'
-import { PROJECT_USER_AGENT } from '../../appVersion'
+import { SEC_EDGAR_USER_AGENT } from '../../appVersion'
 import type { FundDisclosureRepository } from '../../db/repositories/fundDisclosureRepo'
 import { createPolicyScopedFetch, type PolicyFetchFn } from '../sync/NetworkPolicies'
 
@@ -937,7 +937,7 @@ export class DisclosureDirectoryService {
         method: 'GET',
         headers: {
           Accept: accept,
-          'User-Agent': PROJECT_USER_AGENT
+          'User-Agent': SEC_EDGAR_USER_AGENT
         },
         signal: controller.signal
       })

@@ -405,8 +405,20 @@ export function SymbolSearchCombobox({
               )
             })
           ) : (
-            <div className="px-2.5 py-2 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
-              {searchingOnline ? t('symbolSearch.searching') : t('symbolSearch.noResults')}
+            <div
+              data-testid={
+                !searchingOnline && query.trim().length === 0
+                  ? 'symbol-search-empty-prompt'
+                  : 'symbol-search-no-results'
+              }
+              className="px-2.5 py-2 text-[12px]"
+              style={{ color: 'var(--ink-muted)' }}
+            >
+              {searchingOnline
+                ? t('symbolSearch.searching')
+                : query.trim().length === 0
+                  ? t('r6.findAsset.searchPrompt')
+                  : t('symbolSearch.noResults')}
             </div>
           )}
 

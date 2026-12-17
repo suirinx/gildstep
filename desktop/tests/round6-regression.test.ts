@@ -6,6 +6,7 @@ import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { SEC_EDGAR_USER_AGENT } from '../src/main/appVersion'
 import { SqliteEngine } from '../src/main/db/engine'
 import { initializeFreshDatabase } from '../src/main/db/migrations'
 import { createRepositories, type RepositoryWriteGate } from '../src/main/db/repositories'
@@ -1307,5 +1308,159 @@ describe('Round 6 Wave 1 Backend Regression Suite (R6-01 .. R6-29)', () => {
         { x: 0, y: 0, width: 1280, height: 680 }
       )
     ).toBeNull()
+  })
+
+  it('R6-31 (#155): Live-audit fixes — Yahoo monthly period1/range (no range=max), SEC EDGAR contact email UA, HSTECH.HK live ticker & Calendar [-7d, +180d] default window', async () => {
+    // 1. Yahoo Monthly Matrix NEVER sends `range=max` (uses period1/period2 on ALL and range=5y/10y/20y)
+    const matrixUrls: string[] = []
+    const feedSvc = new Round5MarketFeedService({
+      quoteFetchFn: async (url: string) => {
+        matrixUrls.push(url)
+        if (url.includes('HSTECH.HK')) {
+          return jsonResponse({
+            chart: {
+              result: [
+                {
+                  meta: {
+                    currency: 'HKD',
+                    regularMarketPrice: 3544.35,
+                    regularMarketPreviousClose: 3500.0,
+                    fiftyTwoWeekHigh: 3584.49,
+                    regularMarketTime: 1797400000
+                  }
+                }
+              ]
+            }
+          })
+        }
+        return jsonResponse({
+          chart: {
+            result: [
+              {
+                timestamp: [1735689600, 1738368000, 1740787200],
+                indicators: { quote: [{ close: [20000, 20400, 20808] }] }
+              }
+            ]
+          }
+        })
+      },
+      intelFetchFn: async () => new Response('down', { status: 503 }),
+      nowProvider: () => new Date('2026-12-16T10:00:00Z')
+    })
+
+    await feedSvc.fetchXndxMatrix({ primarySymbol: '^NDX', window: 'ALL', includeComparisons: false })
+    await feedSvc.fetchXndxMatrix({ primarySymbol: '^NDX', window: '5Y', includeComparisons: false })
+    await feedSvc.fetchXndxMatrix({ primarySymbol: '^NDX', window: '10Y', includeComparisons: false })
+    await feedSvc.fetchXndxMatrix({ primarySymbol: '^NDX', window: '20Y', includeComparisons: false })
+
+    expect(matrixUrls.every((u) => !u.includes('range=max'))).toBe(true)
+    expect(matrixUrls[0]).toContain('interval=1mo&period1=473385600&period2=')
+    expect(matrixUrls[1]).toContain('interval=1mo&range=5y&includeAdjustedClose=true')
+    expect(matrixUrls[2]).toContain('interval=1mo&range=10y&includeAdjustedClose=true')
+    expect(matrixUrls[3]).toContain('interval=1mo&range=20y&includeAdjustedClose=true')
+
+    // 2. SEC EDGAR User-Agent carries contact email & is sent on SEC requests
+    expect(SEC_EDGAR_USER_AGENT).toContain('@gildstep.local')
+    let observedSecUa = ''
+    const secSvc = new DisclosureDirectoryService({
+      fetchFn: async (_url: string, init?: RequestInit) => {
+        const hdrs = (init?.headers ?? {}) as Record<string, string>
+        observedSecUa = hdrs['User-Agent'] ?? hdrs['user-agent'] ?? ''
+        return new Response('forbidden-test', { status: 503 })
+      }
+    })
+    await secSvc.fetch13fInstitutionQuarterlyDiff('0001067983')
+    expect(observedSecUa).toBe(SEC_EDGAR_USER_AGENT)
+
+    // 3. ^HSTECH queries HSTECH.HK on Yahoo while preserving canonical ^HSTECH key in DTO & snapshotsBySymbol
+    matrixUrls.length = 0
+    const idxBundle = await feedSvc.fetchCategorizedIndices()
+    expect(matrixUrls.some((u) => u.includes('/HSTECH.HK?'))).toBe(true)
+    expect(matrixUrls.some((u) => u.includes('%5EHSTECH'))).toBe(false)
+    const hstechRow = idxBundle.categories.global.find((r) => r.symbol === '^HSTECH')!
+    expect(hstechRow.price).toBe(3544.35)
+    expect(hstechRow.fiftyTwoWeekHigh).toBe(3584.49)
+    expect(idxBundle.snapshotsBySymbol['^HSTECH']?.price).toBe(3544.35)
+
+    // 4. CALENDAR_FETCH_WITH_RELEVANCE defaults omitted window to [today - 7d, today + 180d] (excludes ancient 2021-2025 FOMC!)
+    const engine = new SqliteEngine(':memory:')
+    engines.push(engine)
+    initializeFreshDatabase(engine, { profile: 'real', baseCurrency: 'CNY' })
+    const observedMacroRanges: Array<{ fromDateIso?: string; toDateIso?: string }> = []
+    const stubCalendar = {
+      fetchPublicMacroCalendar: async (opts?: { fromDateIso?: string; toDateIso?: string }) => {
+        observedMacroRanges.push(opts ?? {})
+        return {
+          events: [],
+          retryable: false,
+          credibility: {
+            source: 'federal_reserve_official',
+            sourceUrl: null,
+            observedAt: '2026-12-16T10:00:00Z',
+            publishedAt: null,
+            fetchedAt: '2026-12-16T10:00:00Z',
+            effectiveDate: '2026-12-16',
+            firstAvailableAt: '2026-12-16T10:00:00Z',
+            dataQuality: 'CONFIRMED' as const,
+            coverageBps: null,
+            currency: null,
+            methodology: 'test',
+            modelVersion: null,
+            unavailableReasonCode: null,
+            unavailableReasonZh: null,
+            unavailableReasonEn: null
+          }
+        }
+      },
+      fetchPublicEarningsCalendar: async () => ({
+        events: [],
+        retryable: false,
+        credibility: {
+          source: 'nasdaq_earnings_calendar',
+          sourceUrl: null,
+          observedAt: '2026-12-16T10:00:00Z',
+          publishedAt: null,
+          fetchedAt: '2026-12-16T10:00:00Z',
+          effectiveDate: '2026-12-16',
+          firstAvailableAt: '2026-12-16T10:00:00Z',
+          dataQuality: 'CONFIRMED' as const,
+          coverageBps: null,
+          currency: null,
+          methodology: 'test',
+          modelVersion: null,
+          unavailableReasonCode: null,
+          unavailableReasonZh: null,
+          unavailableReasonEn: null
+        }
+      })
+    } as unknown as RealCalendarService
+
+    const handlers = new Map<string, (payload: unknown) => Promise<unknown>>()
+    const register: IpcRegisterFn = (channel, _opts, handler) => {
+      handlers.set(channel, async (payload) => ({
+        ok: true,
+        data: await handler(payload, { profile: 'real', ledgerGeneration: 1 } as never)
+      }))
+    }
+    registerRound5IpcHandlers({
+      register,
+      getEngine: () => engine,
+      getRepositories: () => null,
+      writeGateBridge: createOpenWriteGate(),
+      guard: { isPrivacyBlurred: () => false } as unknown as SecurityGuard,
+      realCalendarService: stubCalendar,
+      nowProvider: () => new Date('2026-12-16T10:00:00Z')
+    })
+    const api = createGildstepRound5Api({
+      invoke: async (ch, p) => handlers.get(ch)!(p),
+      on: () => undefined,
+      removeListener: () => undefined
+    })
+    await api.fetchCalendarWithRelevance({})
+    expect(observedMacroRanges).toHaveLength(1)
+    expect(observedMacroRanges[0]).toEqual({
+      fromDateIso: '2026-12-09',
+      toDateIso: '2027-06-14'
+    })
   })
 })

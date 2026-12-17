@@ -1597,7 +1597,22 @@
       "title": "搜索与添加持仓",
       "subtitle": "输入股票、ETF 或基金代码/名称实时匹配全市场标的，或通过离线截图识别导入",
       "searchPlaceholder": "输入股票、ETF 或基金代码、名称或拼音（如 NVDA、513100、270042）",
-      "emptyPrompt": "输入股票、ETF 或基金的代码、名称或拼音，下方将实时匹配对应标的"
+      "emptyPrompt": "输入股票、ETF 或基金的代码、名称或拼音，下方将实时匹配对应标的",
+      "searchPrompt": "输入股票、ETF 或基金代码、名称或拼音实时匹配"
+    },
+    "marketLabels": {
+      "CN_A": "A股",
+      "CN_ETF": "ETF",
+      "CN_OTC_FUND": "场外基金",
+      "HK": "港股",
+      "US": "美股",
+      "JP": "日股",
+      "KR": "韩股",
+      "CASH_FI": "现金/固收",
+      "GOLD_CN": "国内黄金",
+      "GOLD_INTL": "国际黄金",
+      "CRYPTO": "加密资产",
+      "NON_STANDARD": "其他资产"
     },
     "lookthrough": {
       "unifiedIndexTitle": "同跟踪指数完全匹配 · 合并暴露",

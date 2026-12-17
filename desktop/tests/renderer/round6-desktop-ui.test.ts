@@ -22,7 +22,10 @@ import { FearGreedTrendPanel } from '../../src/renderer/components/market/FearGr
 import { DisclosuresDirectoryPanel } from '../../src/renderer/components/market/DisclosuresDirectoryPanel'
 import { PredictionMarketsPanel } from '../../src/renderer/components/market/PredictionMarketsPanel'
 import { PublicQuoteAndKlineWorkbench } from '../../src/renderer/components/wavec/PublicQuoteAndKlineWorkbench'
-import { FindFundWizardModal } from '../../src/renderer/components/modals/FindFundWizardModal'
+import {
+  FindFundWizardModal,
+  dedupeFindAssetResults
+} from '../../src/renderer/components/modals/FindFundWizardModal'
 import { PortfolioCompositionPanel } from '../../src/renderer/components/holdings/PortfolioCompositionPanel'
 import { FundOverlapAndDiscoveryPanel } from '../../src/renderer/components/wavec/FundOverlapAndDiscoveryPanel'
 import { ProAlertsAndBriefPanels } from '../../src/renderer/components/pro/ProAlertsAndBriefPanels'
@@ -479,5 +482,96 @@ describe('Round 6 Desktop UI Overhaul & Addendum #1/#2/#3 Gates', () => {
 
     expect(shellEn).toContain('max-w-full')
     expect(/[\u4E00-\u9FFF]/.test(shellEn)).toBe(false)
+  })
+
+  it('10. Round 6.1 live-audit fixes: shared Zustand liveIndexSnapshots populates header on zero-account workspace & FindFundWizardModal dedupes 513100 with localized market badges', () => {
+    // 1. Zero-account workspace receives live index snapshots populated by MarketHomeView / refresh
+    setStoreForSsr({
+      accounts: [],
+      positions: [],
+      benchmarkPulse: [],
+      liveIndexSnapshots: {
+        '000300.SS': {
+          symbol: '000300.SS',
+          nameZh: '沪深300',
+          nameEn: 'CSI 300',
+          currency: 'CNY',
+          price: 3985.2,
+          prevClose: 3950.0,
+          changePct: 0.89,
+          changeBps: 89,
+          fiftyTwoWeekHigh: 4200,
+          drawdownFrom52wHighBps: -511,
+          marketState: 'CLOSED',
+          observedAt: '2026-12-16T07:00:00Z',
+          fetchedAt: '2026-12-16T07:05:00Z',
+          source: 'yahoo',
+          dataQuality: 'CONFIRMED'
+        },
+        '^GSPC': {
+          symbol: '^GSPC',
+          nameZh: '标普500',
+          nameEn: 'S&P 500',
+          currency: 'USD',
+          price: 6050.5,
+          prevClose: 6000.0,
+          changePct: 0.84,
+          changeBps: 84,
+          fiftyTwoWeekHigh: 6100,
+          drawdownFrom52wHighBps: -81,
+          marketState: 'REGULAR',
+          observedAt: '2026-12-16T15:30:00Z',
+          fetchedAt: '2026-12-16T15:31:00Z',
+          source: 'yahoo',
+          dataQuality: 'CONFIRMED'
+        }
+      }
+    })
+    const headerHtml = renderWithI18n(createElement(WorkspaceContextHeader))
+    expect(headerHtml).toContain('+0.89%')
+    expect(headerHtml).toContain('+0.84%')
+
+    // 2. Deduplication collapses 513100 duplicates into 1 CN_ETF row while keeping genuine dual-traded 161116 LOF ETF + OTC
+    const rawItems = [
+      { symbol: '513100', name: '国泰纳斯达克100ETF', market: 'CN_A' as const, exchange: 'SSE', assetClass: 'equity_cn' as const, currency: 'CNY' as const, pinyinFull: '', pinyinInitials: '', isLocalHolding: false, isOnlineResult: true },
+      { symbol: '513100', name: '国泰纳斯达克100ETF', market: 'CN_ETF' as const, exchange: 'SSE', assetClass: 'etf' as const, currency: 'CNY' as const, pinyinFull: '', pinyinInitials: '', isLocalHolding: false, isOnlineResult: false },
+      { symbol: '513100.SS', name: '国泰纳斯达克100ETF', market: 'CN_OTC_FUND' as const, exchange: 'OTC', assetClass: 'mutual_fund' as const, currency: 'CNY' as const, pinyinFull: '', pinyinInitials: '', isLocalHolding: false, isOnlineResult: true },
+      { symbol: '161116', name: '易方达黄金主题LOF', market: 'CN_ETF' as const, exchange: 'SZSE', assetClass: 'etf' as const, currency: 'CNY' as const, pinyinFull: '', pinyinInitials: '', isLocalHolding: false, isOnlineResult: false },
+      { symbol: '161116', name: '易方达黄金主题LOF', market: 'CN_OTC_FUND' as const, exchange: 'OTC', assetClass: 'mutual_fund' as const, currency: 'CNY' as const, pinyinFull: '', pinyinInitials: '', isLocalHolding: false, isOnlineResult: false },
+      { symbol: '161116', name: '易方达黄金主题LOF', market: 'CN_A' as const, exchange: 'SZSE', assetClass: 'equity_cn' as const, currency: 'CNY' as const, pinyinFull: '', pinyinInitials: '', isLocalHolding: false, isOnlineResult: true }
+    ]
+    const deduped = dedupeFindAssetResults(rawItems)
+    expect(deduped.filter((i) => i.symbol.startsWith('513100'))).toHaveLength(1)
+    expect(deduped.find((i) => i.symbol.startsWith('513100'))?.market).toBe('CN_ETF')
+    expect(deduped.filter((i) => i.symbol === '161116').map((i) => i.market)).toEqual(['CN_ETF', 'CN_OTC_FUND'])
+
+    // Localized market badges in zh-CN & en (zero raw CN_ETF / CN_OTC_FUND enum keys!)
+    const zhModalHtml = renderWithI18n(
+      createElement(FindFundWizardModal, {
+        forceOpen: true,
+        initialTab: 'search',
+        initialQuery: '513100',
+        initialResults: rawItems
+      })
+    )
+    expect(zhModalHtml).toContain('>ETF<')
+    expect(zhModalHtml).toContain('>场外基金<')
+    expect(zhModalHtml).not.toContain('>CN_ETF<')
+    expect(zhModalHtml).not.toContain('>CN_A<')
+    expect(zhModalHtml).not.toContain('>CN_OTC_FUND<')
+
+    setRendererLocale('en')
+    const enModalHtml = renderWithI18n(
+      createElement(FindFundWizardModal, {
+        forceOpen: true,
+        initialTab: 'search',
+        initialQuery: '513100',
+        initialResults: rawItems.map((i) => ({ ...i, name: i.symbol === '161116' ? 'E Fund Gold LOF' : 'Guotai Nasdaq-100 ETF' }))
+      })
+    )
+    expect(enModalHtml).toContain('>CN ETF<')
+    expect(enModalHtml).toContain('>OTC Fund<')
+    expect(enModalHtml).not.toContain('>CN_ETF<')
+    expect(/[\u4E00-\u9FFF]/.test(enModalHtml)).toBe(false)
   })
 })

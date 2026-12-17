@@ -1,4 +1,4 @@
-import { APP_USER_AGENT, PROJECT_USER_AGENT } from '../../appVersion'
+import { APP_USER_AGENT, SEC_EDGAR_USER_AGENT } from '../../appVersion'
 import dns from 'node:dns'
 import {
   DEFAULT_APP_SETTINGS,
@@ -27,7 +27,7 @@ export const MAX_SEC_13F_BYTES = 10 * 1024 * 1024 // 10 MiB
 export const MAX_INTEL_REDIRECTS = 2
 export const DEFAULT_INTEL_TIMEOUT_MS = 10_000
 export const DEFAULT_SEC_MIN_INTERVAL_MS = 1_000
-export const SEC_USER_AGENT = PROJECT_USER_AGENT
+export const SEC_USER_AGENT = SEC_EDGAR_USER_AGENT
 export const GENERIC_INTEL_USER_AGENT = `${APP_USER_AGENT} (Local Desktop Reader)` as const
 const FORBIDDEN_PAUSE_MS = 24 * 60 * 60 * 1000 // 24h pause on HTTP 403
 

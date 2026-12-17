@@ -926,7 +926,7 @@ export class Round5MarketFeedService {
    * - Defaults to `^NDX` (complete multi-decade history on Yahoo Finance).
    * - Supports `QQQ` via Yahoo `adjclose` explicitly tagged `ETF_ADJUSTED_TOTAL_RETURN` (NEVER relabeled as `^XNDX`!).
    * - Returns honest insufficient-data notice for `^XNDX` when < 2 valid bars exist (R6-05).
-   * - Uses `range=max` on `ALL` (never hardcodes `20y`), preserves blank gaps (R6-06), and recomputes all stats on selected window (R6-07).
+   * - Uses explicit `range=5y|10y|20y` or `period1=473385600&period2=<nowSec>` on `ALL` (NEVER `range=max` which Yahoo silently downgrades to 3-month quarterly bars!), preserves blank gaps (R6-06), and recomputes all stats on selected window (R6-07).
    */
   public async fetchXndxMatrix(options?: {
     primarySymbol?: MonthlyMatrixBenchmarkSymbol
@@ -940,7 +940,15 @@ export class Round5MarketFeedService {
     const primarySymbol: MonthlyMatrixBenchmarkSymbol = options?.primarySymbol ?? '^NDX'
     const window: MonthlyMatrixWindow = options?.window ?? 'ALL'
     const windowYears = resolveMatrixWindowYears(window)
-    const yahooRange = window === 'ALL' ? 'max' : window === '20Y' ? 'max' : 'max'
+    const nowEpochSec = Math.floor(now.getTime() / 1000)
+    const rangeQueryParam =
+      window === '5Y'
+        ? 'range=5y'
+        : window === '10Y'
+          ? 'range=10y'
+          : window === '20Y'
+            ? 'range=20y'
+            : `period1=473385600&period2=${nowEpochSec}`
 
     const fetchSingleMatrix = async (sym: MonthlyMatrixBenchmarkSymbol): Promise<XndxMatrixEntry> => {
       const methodology: IndexReturnMethodology =
@@ -949,7 +957,7 @@ export class Round5MarketFeedService {
           : sym === 'QQQ'
             ? 'ETF_ADJUSTED_TOTAL_RETURN'
             : 'PRICE_RETURN'
-      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeYahooChartSymbolOnce(sym)}?interval=1mo&range=${yahooRange}&includeAdjustedClose=true`
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeYahooChartSymbolOnce(sym)}?interval=1mo&${rangeQueryParam}&includeAdjustedClose=true`
       try {
         const res = await this.fetchWithPolicy('quote', url, 'application/json', options?.signal)
         if (!res.ok) throw new Error(`Yahoo monthly chart HTTP ${res.status}`)
@@ -1302,7 +1310,9 @@ export class Round5MarketFeedService {
         const idx = cursor
         cursor += 1
         const spec = CATEGORIZED_MARKET_INDEX_DIRECTORY[idx]
-        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeYahooChartSymbolOnce(spec.symbol)}?interval=1d&range=5d`
+        // Round 6.1 live fix: Yahoo Finance 404s on `^HSTECH` while `HSTECH.HK` serves live Hang Seng Tech quotes
+        const yahooQuerySymbol = spec.symbol === '^HSTECH' ? 'HSTECH.HK' : spec.symbol
+        const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeYahooChartSymbolOnce(yahooQuerySymbol)}?interval=1d&range=5d`
         try {
           const res = await this.fetchWithPolicy('quote', url, 'application/json', options?.signal)
           if (!res.ok) throw new Error(`HTTP ${res.status}`)

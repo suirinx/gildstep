@@ -1,4 +1,5 @@
 import type { LocalePreference, LocaleState } from '@shared/i18n/types'
+import type { UnifiedMarketQuoteSnapshot } from '@shared/engine/marketQuoteNormalizer'
 import { tShared } from '@shared/i18n'
 import { setRendererLocale } from '../../i18n/instance'
 import {
@@ -1048,6 +1049,7 @@ export interface SensitiveDataSlice {
   marketIntelInitialTab: MarketIntelTabId | null
   // v0.10.0 Global Index Pulse, Single-Instrument Dossier & System Doctor
   benchmarkPulse: BenchmarkPulseItem[]
+  liveIndexSnapshots: Record<string, UnifiedMarketQuoteSnapshot>
   instrumentDossierRequest: InstrumentDossierRequest | null
   instrumentDossierData: InstrumentDossierData | null
   dataCapability: DataCapabilityOverview | null
@@ -1231,6 +1233,7 @@ export const EMPTY_SENSITIVE_SLICE: SensitiveDataSlice = {
   pendingAgentFocusSymbol: null,
   marketIntelInitialTab: null,
   benchmarkPulse: [],
+  liveIndexSnapshots: {},
   instrumentDossierRequest: null,
   instrumentDossierData: null,
   dataCapability: null,
@@ -1630,6 +1633,7 @@ export interface AppStoreActions {
   closeAssetReviewDrawer: () => void
   // v0.10.0 Global Index Pulse, Single-Instrument Research Dossier & System Doctor
   loadBenchmarkPulse: () => Promise<IpcResult<BenchmarkPulseItem[]> | null>
+  setLiveIndexSnapshots: (snapshots: Record<string, UnifiedMarketQuoteSnapshot>) => void
   openInstrumentDossier: (
     request: InstrumentDossierRequest
   ) => Promise<IpcResult<InstrumentDossierData> | null>

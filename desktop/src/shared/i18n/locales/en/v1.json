@@ -1597,7 +1597,22 @@
       "title": "Search & Add Holding",
       "subtitle": "Match any global stock, ETF, or fund live as you type, or import offline via screenshot OCR",
       "searchPlaceholder": "Type stock, ETF, or fund symbol/name (e.g. NVDA, 513100, 270042)",
-      "emptyPrompt": "Type a stock, ETF, or fund symbol or name to see live market matches below"
+      "emptyPrompt": "Type a stock, ETF, or fund symbol or name to see live market matches below",
+      "searchPrompt": "Type a stock, ETF, or fund symbol or name to match live"
+    },
+    "marketLabels": {
+      "CN_A": "CN A-Share",
+      "CN_ETF": "CN ETF",
+      "CN_OTC_FUND": "OTC Fund",
+      "HK": "HK",
+      "US": "US",
+      "JP": "JP",
+      "KR": "KR",
+      "CASH_FI": "Cash / FI",
+      "GOLD_CN": "CN Gold",
+      "GOLD_INTL": "Intl Gold",
+      "CRYPTO": "Crypto",
+      "NON_STANDARD": "Other"
     },
     "lookthrough": {
       "unifiedIndexTitle": "Same-Index Full Match · Unified Exposure",

@@ -55,6 +55,7 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -81,6 +82,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isUnspecified
+import androidx.compose.ui.unit.sp
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.model.SyncBadgeStatus
@@ -189,6 +192,7 @@ fun MaskedAmountText(
     color: Color = GildstepThemeTokens.colors.inkPrimary,
     maxLines: Int = 1,
     animated: Boolean = true,
+    autoResize: Boolean = false,
 ) {
     val formatted = PrivacyFormatters.formatMinorCurrency(
         amountMinor = amountMinor,
@@ -196,7 +200,26 @@ fun MaskedAmountText(
         privacyMasked = privacyMasked,
         signed = signed,
     )
-    if (animated) {
+    if (autoResize) {
+        val baseSize = if (style.fontSize.isUnspecified) 16.sp else style.fontSize
+        val minSize = 10.sp
+        var scaledFontSize by remember(formatted, baseSize) { mutableStateOf(baseSize) }
+        Text(
+            text = formatted,
+            modifier = modifier,
+            style = style.copy(fontSize = scaledFontSize, fontFeatureSettings = "tnum"),
+            color = color,
+            maxLines = maxLines,
+            softWrap = false,
+            overflow = TextOverflow.Clip,
+            onTextLayout = { result ->
+                if (result.hasVisualOverflow && scaledFontSize > minSize) {
+                    val next = (scaledFontSize.value * 0.88f).coerceAtLeast(minSize.value).sp
+                    if (next != scaledFontSize) scaledFontSize = next
+                }
+            },
+        )
+    } else if (animated) {
         AnimatedContent(
             targetState = formatted,
             transitionSpec = {
@@ -423,13 +446,14 @@ fun <T> SegmentedPillBar(
     fillMaxWidth: Boolean = true,
 ) {
     val colors = GildstepThemeTokens.colors
+    val equalWidthMode = fillMaxWidth && items.size in 2..3
     Row(
         modifier = modifier
             .then(if (fillMaxWidth) Modifier.fillMaxWidth() else Modifier)
             .clip(RoundedCornerShape(12.dp))
             .background(colors.elevated)
             .border(1.dp, colors.border, RoundedCornerShape(12.dp))
-            .horizontalScroll(rememberScrollState())
+            .then(if (equalWidthMode) Modifier else Modifier.horizontalScroll(rememberScrollState()))
             .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -437,7 +461,8 @@ fun <T> SegmentedPillBar(
         items.forEach { item ->
             val selected = item == selectedItem
             val pillModifier = Modifier
-                .heightIn(min = 48.dp)
+                .then(if (equalWidthMode) Modifier.weight(1f) else Modifier)
+                .heightIn(min = 44.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(if (selected) colors.card else Color.Transparent)
                 .then(
@@ -445,7 +470,7 @@ fun <T> SegmentedPillBar(
                 )
                 .then(if (itemTestTag != null) Modifier.testTag(itemTestTag(item)) else Modifier)
                 .clickable(role = Role.Tab) { onSelect(item) }
-                .padding(horizontal = 14.dp, vertical = 10.dp)
+                .padding(horizontal = if (equalWidthMode) 10.dp else 14.dp, vertical = 9.dp)
 
             Box(
                 modifier = pillModifier,
@@ -467,6 +492,8 @@ fun <T> SegmentedPillBar(
 
 /**
  * Top-bar plain-language sync badge (zero jargon like `r12` or `revision`).
+ * In compact mode (TopAppBar), displays a sleek minimal status dot/chip when offline/synced
+ * and surfaces pending/conflict counts only when actionable.
  */
 @Composable
 fun SyncBadgeChip(
@@ -474,6 +501,7 @@ fun SyncBadgeChip(
     pendingCount: Int,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    compact: Boolean = false,
 ) {
     val colors = GildstepThemeTokens.colors
     val cd = stringResource(R.string.cd_sync_status)
@@ -522,26 +550,55 @@ fun SyncBadgeChip(
         )
     }
 
+    val compactLabel: String? = if (!compact) {
+        label
+    } else {
+        when {
+            status == SyncBadgeStatus.PENDING_CHANGES && pendingCount > 0 -> "$pendingCount"
+            status == SyncBadgeStatus.CONFLICT -> "!"
+            status == SyncBadgeStatus.ERROR -> "!"
+            status == SyncBadgeStatus.KEYSTORE_LOCKED -> null
+            status == SyncBadgeStatus.SYNCING -> null
+            else -> null
+        }
+    }
+
     Row(
         modifier = modifier
-            .heightIn(min = 36.dp)
+            .heightIn(min = 34.dp)
             .clip(RoundedCornerShape(999.dp))
             .background(bg)
             .border(1.dp, fg.copy(alpha = 0.28f), RoundedCornerShape(999.dp))
-            .semantics { contentDescription = cd }
+            .semantics { contentDescription = "$cd: $label" }
             .clickable(onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 6.dp),
+            .padding(horizontal = if (compact && compactLabel == null) 9.dp else 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
-        Text(
-            text = label,
-            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
-            color = fg,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .clip(CircleShape)
+                .background(
+                    when (status) {
+                        SyncBadgeStatus.SYNCED -> colors.statusOk
+                        SyncBadgeStatus.CONFLICT, SyncBadgeStatus.KEYSTORE_LOCKED -> colors.statusWarn
+                        SyncBadgeStatus.ERROR -> colors.statusDanger
+                        SyncBadgeStatus.PENDING_CHANGES, SyncBadgeStatus.SYNCING -> colors.accent
+                        SyncBadgeStatus.OFFLINE_LOCAL -> colors.inkMuted
+                    },
+                ),
         )
+        Icon(imageVector = icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+        if (!compactLabel.isNullOrBlank()) {
+            Text(
+                text = compactLabel,
+                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                color = fg,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
     }
 }
 

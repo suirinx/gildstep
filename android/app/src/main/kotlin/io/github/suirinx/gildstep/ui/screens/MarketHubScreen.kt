@@ -115,8 +115,11 @@ import io.github.suirinx.gildstep.viewmodel.HeatmapMetricMode
 import io.github.suirinx.gildstep.viewmodel.HeatmapViewMode
 import io.github.suirinx.gildstep.viewmodel.MarketHubSection
 import io.github.suirinx.gildstep.viewmodel.MarketHubViewModel
+import io.github.suirinx.gildstep.viewmodel.Round5ProViewModel
+import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
@@ -137,8 +140,11 @@ fun MarketHubScreen(
     onOpenBrokerConnect: () -> Unit = {},
     embeddedInMainTabs: Boolean = false,
     onOpenFindFund: () -> Unit = {},
+    proViewModel: Round5ProViewModel? = null,
+    onOpenDisclosuresDirectory: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val proState = proViewModel?.uiState?.collectAsStateWithLifecycle()?.value
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val isZh = isChineseLocale()
@@ -273,6 +279,42 @@ fun MarketHubScreen(
 
             when (state.activeSection) {
                 MarketHubSection.INDICES_AND_HEATMAP -> {
+                    // Round 7: When opened via `热门板块`, hoist Hot Concept Themes right to the top!
+                    if (state.focusHotConcepts && state.hotConceptThemes.isNotEmpty()) {
+                        item {
+                            HotConceptThemesCard(
+                                themes = state.hotConceptThemes,
+                                isZh = isZh,
+                                onTapConstituent = { sym, officialName ->
+                                    viewModel.selectChartSymbol(
+                                        symbol = sym,
+                                        nameZh = officialName,
+                                        nameEn = officialName,
+                                        market = "US",
+                                        currency = "USD",
+                                        switchToTab = true,
+                                    )
+                                },
+                            )
+                        }
+                    }
+
+                    // Loading skeletons while progressive concurrent fetches arrive
+                    if (state.isLoadingIndices && state.majorIndices.isEmpty()) {
+                        item {
+                            SectionCard(title = if (isZh) "正在拉取全球核心指数…" else "Loading Major Indices…") {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+                            }
+                        }
+                    }
+                    if (state.isLoadingHeatmap && state.usHeatmapTiles.isEmpty()) {
+                        item {
+                            SectionCard(title = if (isZh) "正在拉取美股行业热力图与热门板块…" else "Loading US Heatmap & Hot Sectors…") {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+                            }
+                        }
+                    }
+
                     // 5-Market Exchange Session & Holiday Strip
                     if (state.marketStatuses.isNotEmpty()) {
                         item {
@@ -439,7 +481,7 @@ fun MarketHubScreen(
                     }
 
                     // Round 4 G4: 10 Hot US Concept Themes + Nasdaq-100 / S&P 500 Monthly Returns Matrix
-                    if (state.hotConceptThemes.isNotEmpty()) {
+                    if (!state.focusHotConcepts && state.hotConceptThemes.isNotEmpty()) {
                         item {
                             HotConceptThemesCard(
                                 themes = state.hotConceptThemes,
@@ -664,25 +706,27 @@ fun MarketHubScreen(
                 MarketHubSection.LIVE_NEWS -> {
                     item {
                         SectionCard(
-                            title = if (isZh) "全球市场实时快讯" else "Global Live Market Wire",
+                            title = if (isZh) "近 48 小时 7×24 实时快讯 (${state.newsflashes.size})" else "Last 48h Global Live Wire (${state.newsflashes.size})",
                             subtitle = if (isZh) {
                                 if (state.realtimeTranslationEnabled) {
-                                    "已启用实时双向同步翻译（美股官方英文名与代码原样保留，绝不上传个人账本数据）。"
+                                    "新浪财经 · 东方财富 · Yahoo 实时汇总，已启用双向同步翻译（绝不上传个人账本数据）。"
                                 } else {
                                     "已在设置中暂停联网翻译，仅展示本地金融模板与原文。"
                                 }
                             } else {
                                 if (state.realtimeTranslationEnabled) {
-                                    "Real-time bidirectional translation active (US stock official names & tickers preserved verbatim; zero ledger data sent)."
+                                    "Sina · EastMoney · Yahoo live 48h wire with bidirectional translation (zero ledger data sent)."
                                 } else {
                                     "Online translation paused in Settings; showing offline templates and original text."
                                 }
                             },
                             borderColor = colors.accentBorder,
                         ) {
-                            if (state.newsflashes.isEmpty()) {
+                            if (state.isLoadingNews && state.newsflashes.isEmpty()) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+                            } else if (state.newsflashes.isEmpty()) {
                                 Text(
-                                    text = if (isZh) "暂无最新快讯，点击右上角刷新获取公开市场快讯。" else "No live headlines yet. Tap refresh to fetch public market wire.",
+                                    text = if (isZh) "近 48 小时暂无实时快讯，点击右上角刷新获取公开市场快讯。" else "No live 48h headlines yet. Tap refresh to fetch public market wire.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkMuted,
                                 )
@@ -697,10 +741,12 @@ fun MarketHubScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Text(
-                                                text = news.displaySourceName(isZh),
-                                                style = MaterialTheme.typography.labelSmall,
+                                                text = "${news.displaySourceName(isZh)} · ${formatHubNewsLocalTime(news.publishedAtUtc)}",
+                                                style = GildstepType.tabularLabel,
                                                 color = colors.inkMuted,
                                                 modifier = Modifier.weight(1f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
                                             )
                                             when (news.titleStatus) {
                                                 TranslationStatus.UNTRANSLATED -> StatusPill(
@@ -1359,29 +1405,30 @@ fun MarketHubScreen(
                 }
 
                 MarketHubSection.DISCLOSURES_13F -> {
-                    // Round 4 G6: 3 Sub-Pills (Institutional 13F | US Congress | Insider Form 4) + Relevance Toggle
+                    // Round 7 Wave 1: Eliminate non-clickable static lists — delegate directly to live clickable 13F / Form 4 / PTR directory!
                     item {
                         SectionCard(
-                            title = if (isZh) "机构 13F · 国会议员 · 高管披露" else "13F · US Congress · Insider Form 4",
-                            trailing = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                ) {
-                                    Text(
-                                        text = if (isZh) "与我相关" else "Relevant",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.accent,
-                                    )
-                                    Switch(
-                                        checked = state.onlyRelevantDisclosures,
-                                        onCheckedChange = { viewModel.toggleOnlyRelevantDisclosures() },
-                                    )
-                                }
+                            title = if (isZh) "实时持仓披露中心（13F · 高管 Form 4 · 议员 PTR）" else "Live Disclosures Hub (13F · Form 4 · Congress PTR)",
+                            subtitle = if (isZh) {
+                                "点击任意机构、高管或议员即可直达实时可交互持仓/交易详情与官方 SEC / 众议院原文。"
+                            } else {
+                                "Tap any institution, executive, or Congress member for live interactive filings & official links."
                             },
                             borderColor = colors.accentBorder,
                             modifier = Modifier.testTag("card_unified_disclosures"),
                         ) {
+                            Button(
+                                onClick = onOpenDisclosuresDirectory,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 46.dp)
+                                    .testTag("btn_hub_open_live_disclosures"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                            ) {
+                                Text(if (isZh) "打开完整实时披露目录 (13F / Form 4 / 议员 PTR)" else "Open Full Live Disclosures Directory")
+                            }
+                            Spacer(modifier = Modifier.height(10.dp))
                             SegmentedPillBar(
                                 items = DisclosureSubTab.entries,
                                 selectedItem = state.activeDisclosureSubTab,
@@ -1389,8 +1436,8 @@ fun MarketHubScreen(
                                 labelProvider = { tab ->
                                     when (tab) {
                                         DisclosureSubTab.INSTITUTIONAL_13F -> if (isZh) "机构 13F" else "13F Filings"
-                                        DisclosureSubTab.CONGRESS -> if (isZh) "国会议员申报" else "US Congress"
-                                        DisclosureSubTab.INSIDER_FORM4 -> if (isZh) "高管 Form 4" else "Insider Form 4"
+                                        DisclosureSubTab.INSIDER_FORM4 -> if (isZh) "高管 Form 4" else "Form 4"
+                                        DisclosureSubTab.CONGRESS -> if (isZh) "国会议员 PTR" else "Congress PTR"
                                     }
                                 },
                             )
@@ -1398,224 +1445,134 @@ fun MarketHubScreen(
 
                             when (state.activeDisclosureSubTab) {
                                 DisclosureSubTab.INSTITUTIONAL_13F -> {
-                                    val list = if (state.onlyRelevantDisclosures) {
-                                        state.institutional13FPositions.filter {
-                                            FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol) in state.portfolioRelevantSymbols
-                                        }
-                                    } else {
-                                        state.institutional13FPositions
-                                    }
-                                    if (list.isEmpty()) {
-                                        Text(
-                                            text = if (isZh) "当前持仓暂未匹配到公开 13F 机构持仓记录。" else "No 13F filings matching your current portfolio.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkMuted,
-                                        )
-                                    } else {
-                                        val maxW = list.maxOfOrNull { it.weightBps }?.coerceAtLeast(100) ?: 2600
-                                        list.forEachIndexed { idx, pos ->
-                                            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
-                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Text(
-                                                        text = "${pos.displayInstitution(isZh)} · ${pos.companyName} (${pos.symbol})",
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        color = colors.inkPrimary,
-                                                        modifier = Modifier.weight(1f),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                        if (pos.qoqWeightDeltaBps != 0) {
-                                                            Text(
-                                                                text = MarketRadarAnalytics.formatPptDelta(pos.qoqWeightDeltaBps),
-                                                                style = GildstepType.tabularLabel,
-                                                                color = colors.pnlColor(pos.qoqWeightDeltaBps),
-                                                            )
-                                                        }
-                                                        StatusPill(
-                                                            text = String.format(Locale.US, "%.2f%%", pos.weightBps / 100.0),
-                                                            color = colors.accent,
-                                                            backgroundColor = colors.accentSoft,
-                                                        )
-                                                    }
+                                    val insts = proState?.institutions13F
+                                        ?: io.github.suirinx.gildstep.market.DisclosureDirectoryService.FLAGSHIP_22_13F
+                                    insts.forEachIndexed { idx, inst ->
+                                        if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    proViewModel?.inspect13FInstitution(inst)
+                                                    onOpenDisclosuresDirectory()
                                                 }
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(4.dp)
-                                                        .clip(RoundedCornerShape(2.dp))
-                                                        .background(colors.elevated),
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth((pos.weightBps.toFloat() / maxW.toFloat()).coerceIn(0.04f, 1f))
-                                                            .height(4.dp)
-                                                            .clip(RoundedCornerShape(2.dp))
-                                                            .background(colors.accent),
-                                                    )
-                                                }
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
-                                                    text = pos.displaySummary(isZh),
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = colors.inkSecondary,
+                                                    text = if (isZh) inst.nameZh else inst.nameEn,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.inkPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
                                                 )
                                                 Text(
-                                                    text = "${pos.filingQuarter} · ${pos.filingDate} · ${pos.displaySource(isZh)}",
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    text = "${if (isZh) inst.managerZh else inst.managerEn} · CIK ${inst.cik}",
+                                                    style = GildstepType.tabularLabel,
                                                     color = colors.inkMuted,
                                                 )
                                             }
-                                        }
-                                    }
-                                }
-
-                                DisclosureSubTab.CONGRESS -> {
-                                    val list = if (state.onlyRelevantDisclosures) {
-                                        state.congressTrades.filter {
-                                            FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol) in state.portfolioRelevantSymbols
-                                        }
-                                    } else {
-                                        state.congressTrades
-                                    }
-                                    if (list.isEmpty()) {
-                                        Text(
-                                            text = if (isZh) "当前持仓暂未匹配到美国国会议员公开申报。" else "No US Congress disclosures matching your current portfolio.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkMuted,
-                                        )
-                                    } else {
-                                        list.forEachIndexed { idx, tr ->
-                                            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
-                                            val isBuy = tr.tradeType.equals("buy", ignoreCase = true)
-                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
-                                                    Text(
-                                                        text = "${tr.displayRepresentative(isZh)} · ${tr.companyName} (${tr.symbol})",
-                                                        style = MaterialTheme.typography.titleSmall,
-                                                        color = colors.inkPrimary,
-                                                        modifier = Modifier.weight(1f),
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                    )
-                                                    StatusPill(
-                                                        text = tr.displayTradeType(isZh),
-                                                        color = if (isBuy) colors.statusOk else colors.statusDanger,
-                                                        backgroundColor = if (isBuy) colors.statusOkSoft else colors.statusDangerSoft,
-                                                    )
-                                                }
-                                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                                    StatusPill(tr.amountRangeLabel, colors.accent, colors.accentSoft)
-                                                    StatusPill(tr.displayOwnerTag(isZh), colors.inkSecondary, colors.elevated)
-                                                    if (tr.isDerivative) {
-                                                        StatusPill(if (isZh) "期权/衍生品" else "Option/Deriv", colors.statusWarn, colors.statusWarnSoft)
-                                                    }
-                                                }
-                                                Text(
-                                                    text = "${tr.displayChamberParty(isZh)} · ${tr.tradeDate} (${if (isZh) "披露" else "Filed"} ${tr.disclosedDate}) · ${tr.displaySource(isZh)}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.inkMuted,
-                                                )
-                                            }
+                                            StatusPill(
+                                                text = if (isZh) "查季报 >" else "Inspect >",
+                                                color = colors.accent,
+                                                backgroundColor = colors.accentSoft,
+                                            )
                                         }
                                     }
                                 }
 
                                 DisclosureSubTab.INSIDER_FORM4 -> {
-                                    val list = if (state.onlyRelevantDisclosures) {
-                                        state.insiderForm4Disclosures.filter {
-                                            FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.symbol) in state.portfolioRelevantSymbols
+                                    val execs = proState?.form4Directory
+                                        ?: io.github.suirinx.gildstep.market.DisclosureDirectoryService.DEFAULT_FORM4_DIRECTORY
+                                    execs.forEachIndexed { idx, grp ->
+                                        if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    proViewModel?.inspectForm4Executive(grp)
+                                                    onOpenDisclosuresDirectory()
+                                                }
+                                                .padding(vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                Text(
+                                                    text = grp.personName,
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = colors.inkPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                                Text(
+                                                    text = "${grp.companySymbol} · ${grp.companyName} · ${grp.roleTitle}",
+                                                    style = GildstepType.tabularLabel,
+                                                    color = colors.inkMuted,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                            StatusPill(
+                                                text = if (isZh) "实时 XML >" else "Live XML >",
+                                                color = colors.accent,
+                                                backgroundColor = colors.accentSoft,
+                                            )
                                         }
-                                    } else {
-                                        state.insiderForm4Disclosures
                                     }
-                                    if (list.isEmpty()) {
+                                }
+
+                                DisclosureSubTab.CONGRESS -> {
+                                    val ptrList = proState?.ptrTrades.orEmpty()
+                                    if (ptrList.isEmpty()) {
                                         Text(
-                                            text = if (isZh) "当前持仓暂未匹配到公司高管 Form 4 披露。" else "No corporate insider Form 4 filings matching your portfolio.",
+                                            text = if (isZh) {
+                                                "点击上方「打开完整实时披露目录」即可同步美国众议院 2026 官方 PTR 申报索引、电子 PDF 自动解析或扫描件离线 OCR。"
+                                            } else {
+                                                "Tap above to open live 2026 U.S. House Clerk PTR filings, electronic PDF parser, and offline OCR."
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
-                                            color = colors.inkMuted,
+                                            color = colors.inkSecondary,
                                         )
                                     } else {
-                                        list.forEachIndexed { idx, ins ->
+                                        ptrList.groupBy { it.personName }.entries.take(15).forEachIndexed { idx, (person, trades) ->
                                             if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
-                                            val isBuy = ins.tradeType.equals("buy", ignoreCase = true)
-                                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                ) {
+                                            val first = trades.first()
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .clickable { onOpenDisclosuresDirectory() }
+                                                    .padding(vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = "${ins.insiderName} · ${ins.companyName} (${ins.symbol})",
+                                                        text = "$person (${first.party} · ${first.chamber})",
                                                         style = MaterialTheme.typography.titleSmall,
                                                         color = colors.inkPrimary,
-                                                        modifier = Modifier.weight(1f),
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
-                                                    StatusPill(
-                                                        text = ins.displayTradeType(isZh),
-                                                        color = if (isBuy) colors.statusOk else colors.statusDanger,
-                                                        backgroundColor = if (isBuy) colors.statusOkSoft else colors.statusDangerSoft,
+                                                    Text(
+                                                        text = "${first.txDateIso} · ${first.ticker} · ${first.amountRangeRaw}",
+                                                        style = GildstepType.tabularLabel,
+                                                        color = colors.inkMuted,
                                                     )
                                                 }
-                                                Text(
-                                                    text = "${ins.displayRole(isZh)} · ${String.format(Locale.US, "%,d", ins.shares)} ${if (isZh) "股" else "shs"} · \$${String.format(Locale.US, "%,d", ins.valueUsd)}",
-                                                    style = GildstepType.tabularLabel,
-                                                    color = colors.inkSecondary,
-                                                )
-                                                Text(
-                                                    text = "${ins.tradeDate} · ${ins.displaySource(isZh)}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = colors.inkMuted,
+                                                StatusPill(
+                                                    text = if (isZh) "${trades.size} 笔 >" else "${trades.size} >",
+                                                    color = colors.accent,
+                                                    backgroundColor = colors.accentSoft,
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    item {
-                        SectionCard(title = if (isZh) "交易所与基金公开公告" else "Public Market & Fund Disclosures") {
-                            state.publicDisclosures.forEachIndexed { idx, d ->
-                                if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
-                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Text(
-                                            text = if (isZh) d.titleZh else d.titleEn,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.inkPrimary,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        StatusPill(
-                                            text = if (isZh) d.categoryZh else d.categoryEn,
-                                            color = colors.sageAccent,
-                                            backgroundColor = colors.elevated,
-                                        )
-                                    }
-                                    Text(
-                                        text = if (isZh) d.summaryZh else d.summaryEn,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.inkSecondary,
-                                    )
-                                    Text(
-                                        text = "${d.dateIso} · ${d.displayEntityName(isZh)} (${d.symbol}) · ${d.displaySourceName(isZh)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.inkMuted,
-                                    )
                                 }
                             }
                         }
@@ -1625,7 +1582,7 @@ fun MarketHubScreen(
                 MarketHubSection.CALENDAR -> {
                     item {
                         SectionCard(
-                            title = if (isZh) "全球财经与财报日历" else "Global Market Calendar",
+                            title = if (isZh) "全球财经与美股 Top 50 财报日历" else "Global Calendar & US Top 50 Earnings",
                             trailing = {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1643,65 +1600,84 @@ fun MarketHubScreen(
                                 }
                             },
                         ) {
-                            // Round 4 G9: 3-Tab Category Filter + Today Jump Pill
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                SegmentedPillBar(
-                                    items = CalendarCategoryFilter.entries,
-                                    selectedItem = state.calendarCategoryFilter,
-                                    onSelect = { viewModel.setCalendarCategoryFilter(it) },
-                                    labelProvider = { f ->
-                                        when (f) {
-                                            CalendarCategoryFilter.ALL -> if (isZh) "全部" else "All"
-                                            CalendarCategoryFilter.MACRO_EVENTS -> if (isZh) "经济事件" else "Macro"
-                                            CalendarCategoryFilter.EARNINGS -> if (isZh) "公司财报" else "Earnings"
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = if (state.calendarOnlyTodayOrUpcoming) colors.accentSoft else colors.elevated,
-                                    border = BorderStroke(
-                                        1.dp,
-                                        if (state.calendarOnlyTodayOrUpcoming) colors.accentBorder else colors.border,
-                                    ),
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { viewModel.toggleCalendarOnlyTodayOrUpcoming() },
-                                ) {
-                                    Text(
-                                        text = if (isZh) "今天" else "Today",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = if (state.calendarOnlyTodayOrUpcoming) colors.accent else colors.inkSecondary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                    )
-                                }
+                            // Round 7 Wave 1: 3 Primary Calendar Sub-Tabs (`48h 近期 | 宏观日程 | 美股 Top 50 财报`)
+                            val primaryTabs = listOf(
+                                CalendarCategoryFilter.RECENT_48H,
+                                CalendarCategoryFilter.MACRO_EVENTS,
+                                CalendarCategoryFilter.TOP_50_EARNINGS,
+                            )
+                            val activeTab = if (state.calendarCategoryFilter in primaryTabs) {
+                                state.calendarCategoryFilter
+                            } else {
+                                CalendarCategoryFilter.RECENT_48H
                             }
+                            SegmentedPillBar(
+                                items = primaryTabs,
+                                selectedItem = activeTab,
+                                onSelect = { viewModel.setCalendarCategoryFilter(it) },
+                                labelProvider = { f ->
+                                    when (f) {
+                                        CalendarCategoryFilter.RECENT_48H -> if (isZh) "48h 近期" else "Next 48h"
+                                        CalendarCategoryFilter.MACRO_EVENTS -> if (isZh) "宏观日程" else "Macro"
+                                        CalendarCategoryFilter.TOP_50_EARNINGS -> if (isZh) "美股 Top 50 财报" else "US Top 50"
+                                        else -> ""
+                                    }
+                                },
+                                modifier = Modifier.testTag("pills_calendar_subtabs"),
+                            )
                             Spacer(modifier = Modifier.height(10.dp))
 
-                            val todayIso = LocalDate.now().toString()
-                            val filteredCal = state.calendarEvents.filter { matched ->
-                                val matchCat = when (state.calendarCategoryFilter) {
-                                    CalendarCategoryFilter.ALL -> true
-                                    CalendarCategoryFilter.MACRO_EVENTS ->
-                                        matched.event.kind == MarketCalendarEventKind.MACRO || matched.event.kind == MarketCalendarEventKind.HOLIDAY
-                                    CalendarCategoryFilter.EARNINGS ->
-                                        matched.event.kind == MarketCalendarEventKind.EARNINGS || matched.event.kind == MarketCalendarEventKind.DIVIDEND
+                            if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && state.isLoadingTop50Earnings) {
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+
+                            val todayDate = LocalDate.now()
+                            val todayIso = todayDate.toString()
+                            val cutoff48hIso = todayDate.plusDays(2).toString()
+                            val filteredCal = when (activeTab) {
+                                CalendarCategoryFilter.TOP_50_EARNINGS -> {
+                                    if (state.onlyRelevantCalendar) {
+                                        state.top50EarningsEvents.filter { it.isRelevantToMe }
+                                    } else {
+                                        state.top50EarningsEvents
+                                    }
                                 }
-                                val matchDate = !state.calendarOnlyTodayOrUpcoming || matched.event.dateIso >= todayIso
-                                matchCat && matchDate
+                                CalendarCategoryFilter.MACRO_EVENTS -> {
+                                    state.calendarEvents.filter { matched ->
+                                        matched.event.kind == MarketCalendarEventKind.MACRO ||
+                                            matched.event.kind == MarketCalendarEventKind.HOLIDAY
+                                    }
+                                }
+                                else -> {
+                                    state.calendarEvents.filter { matched ->
+                                        matched.event.dateIso in todayIso..cutoff48hIso
+                                    }.ifEmpty {
+                                        state.calendarEvents.filter { it.event.dateIso >= todayIso }.take(20)
+                                    }
+                                }
                             }
 
                             if (filteredCal.isEmpty()) {
-                                Text(
-                                    text = if (isZh) "当前筛选条件下暂无近期财经与财报日历事件。" else "No calendar events matching current filters.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkMuted,
-                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS) {
+                                            if (isZh) "暂未加载美股 Top 50 财报排期，点击下方按钮立即拉取。" else "US Top 50 earnings schedule not loaded yet."
+                                        } else {
+                                            if (isZh) "当前筛选条件下暂无近期财经与财报日历事件。" else "No calendar events matching current filters."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted,
+                                    )
+                                    if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS) {
+                                        OutlinedButton(
+                                            onClick = { viewModel.refreshTop50Earnings() },
+                                            enabled = !state.isLoadingTop50Earnings,
+                                        ) {
+                                            Text(if (isZh) "刷新美股 Top 50 财报排期" else "Refresh US Top 50 Earnings")
+                                        }
+                                    }
+                                }
                             } else {
                                 filteredCal.forEachIndexed { idx, matched ->
                                     if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
@@ -1730,7 +1706,9 @@ fun MarketHubScreen(
                                                     color = colors.inkMuted,
                                                 )
                                             }
-                                            val canExportCalendar = ev.verified && ev.dataQuality != DataQuality.UNAVAILABLE
+                                            val canExportCalendar = ev.dateIso.length == 10 &&
+                                                ev.dateIso != "TBD" &&
+                                                ev.dataQuality != DataQuality.UNAVAILABLE
                                             OutlinedButton(
                                                 onClick = {
                                                     if (canExportCalendar) {
@@ -1764,6 +1742,18 @@ fun MarketHubScreen(
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.inkSecondary,
                                         )
+                                        if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS) {
+                                            val (badgeFg, badgeBg) = when (ev.sourceLabel) {
+                                                "官方排期" -> colors.statusOk to colors.statusOkSoft
+                                                "Zacks 预估" -> colors.accent to colors.accentSoft
+                                                else -> colors.inkMuted to colors.elevated
+                                            }
+                                            StatusPill(
+                                                text = if (isZh) ev.sourceLabel.ifBlank { "待公告" } else (ev.timeLabelEn ?: "TBD"),
+                                                color = badgeFg,
+                                                backgroundColor = badgeBg,
+                                            )
+                                        }
                                         if (matched.isRelevantToMe) {
                                             FlowRow(
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2020,8 +2010,10 @@ private fun calendarKindLabel(kind: MarketCalendarEventKind, isZh: Boolean): Str
 }
 
 internal fun buildSystemCalendarInsertIntent(event: MarketCalendarEvent, isZh: Boolean): Intent {
-    val (startMillis, endMillis) = if (event.startEpochMs != null && event.endEpochMs != null && event.endEpochMs > event.startEpochMs) {
-        event.startEpochMs to event.endEpochMs
+    val startOpt = event.startEpochMs
+    val endOpt = event.endEpochMs
+    val (startMillis, endMillis, allDay) = if (startOpt != null && endOpt != null && endOpt > startOpt) {
+        Triple(startOpt, endOpt, false)
     } else {
         val zone = when (event.market.uppercase()) {
             "US" -> ZoneId.of("America/New_York")
@@ -2030,19 +2022,26 @@ internal fun buildSystemCalendarInsertIntent(event: MarketCalendarEvent, isZh: B
             else -> ZoneId.of("Asia/Shanghai")
         }
         val start = runCatching {
-            LocalDate.parse(event.dateIso).atTime(9, 30).atZone(zone).toInstant().toEpochMilli()
+            LocalDate.parse(event.dateIso).atStartOfDay(zone).toInstant().toEpochMilli()
         }.getOrDefault(System.currentTimeMillis())
-        start to (start + 3_600_000L)
+        Triple(start, start + 86_400_000L, true)
     }
     return Intent(Intent.ACTION_INSERT).apply {
         data = CalendarContract.Events.CONTENT_URI
         putExtra(CalendarContract.Events.TITLE, if (isZh) event.titleZh else event.titleEn)
         putExtra(CalendarContract.Events.DESCRIPTION, if (isZh) event.summaryZh else event.summaryEn)
-        putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, false)
+        putExtra(CalendarContract.EXTRA_EVENT_ALL_DAY, allDay)
         putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, startMillis)
         putExtra(CalendarContract.EXTRA_EVENT_END_TIME, endMillis)
     }
 }
+
+private val HUB_NEWS_TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
+
+private fun formatHubNewsLocalTime(isoUtc: String): String =
+    runCatching {
+        Instant.parse(isoUtc).atZone(ZoneId.systemDefault()).format(HUB_NEWS_TIME_FMT)
+    }.getOrElse { isoUtc.take(16).replace('T', ' ') }
 
 internal fun compactExchangeSessionPillLabel(status: MarketHolidayStatus, isZh: Boolean): String {
     if (isZh) {

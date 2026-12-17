@@ -1,7 +1,9 @@
 package io.github.suirinx.gildstep.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -21,9 +23,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddAlert
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -58,8 +65,12 @@ import io.github.suirinx.gildstep.market.FundMultiQuarterEvolution
 import io.github.suirinx.gildstep.market.FundTopHoldingsDisclosure
 import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
+import io.github.suirinx.gildstep.model.AccountRecord
+import io.github.suirinx.gildstep.model.ActivityPageItem
 import io.github.suirinx.gildstep.model.DcaPlanRecord
 import io.github.suirinx.gildstep.model.PersistedValuationDeviation
+import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
+import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.FundDetailExtendedSections
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
@@ -103,6 +114,10 @@ fun AssetDetailScreen(
     onRefreshQuota: (String) -> Unit = {},
     onOpenSipManager: () -> Unit = {},
     onOpenCalibration: () -> Unit = {},
+    accounts: List<AccountRecord> = emptyList(),
+    onEditHoldingPosition: ((sharesScaled: Long, avgCostScaled: Long, accountId: String, customName: String) -> Unit)? = null,
+    onDeleteHoldingPosition: ((purgeAll: Boolean) -> Unit)? = null,
+    onClickRelatedLedgerItem: ((ActivityPageItem) -> Unit)? = null,
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -110,6 +125,9 @@ fun AssetDetailScreen(
     var showAlertDialog by rememberSaveable { mutableStateOf(false) }
     var alertKind by rememberSaveable { mutableStateOf("price_above") }
     var alertPriceText by rememberSaveable { mutableStateOf("") }
+    var overflowExpanded by rememberSaveable { mutableStateOf(false) }
+    var showEditHoldingDialog by rememberSaveable { mutableStateOf(false) }
+    var showDeleteHoldingDialog by rememberSaveable { mutableStateOf(false) }
 
     Scaffold(
         modifier = Modifier
@@ -165,6 +183,50 @@ fun AssetDetailScreen(
                             style = GildstepType.tabularLabel,
                             color = colors.inkMuted,
                         )
+                    }
+                },
+                actions = {
+                    if (onEditHoldingPosition != null || onDeleteHoldingPosition != null) {
+                        Box {
+                            IconButton(
+                                onClick = { overflowExpanded = true },
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("btn_asset_detail_more"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.MoreVert,
+                                    contentDescription = if (isZh) "持仓操作" else "Holding actions",
+                                    tint = colors.inkPrimary,
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = overflowExpanded,
+                                onDismissRequest = { overflowExpanded = false },
+                                containerColor = colors.elevated,
+                            ) {
+                                if (onEditHoldingPosition != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isZh) "编辑持仓" else "Edit Holding", color = colors.inkPrimary) },
+                                        leadingIcon = { Icon(Icons.Rounded.Edit, null, tint = colors.accent) },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            showEditHoldingDialog = true
+                                        },
+                                    )
+                                }
+                                if (onDeleteHoldingPosition != null) {
+                                    DropdownMenuItem(
+                                        text = { Text(if (isZh) "删除持仓" else "Delete Holding", color = colors.statusDanger) },
+                                        leadingIcon = { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) },
+                                        onClick = {
+                                            overflowExpanded = false
+                                            showDeleteHoldingDialog = true
+                                        },
+                                    )
+                                }
+                            }
+                        }
                     }
                 },
             )
@@ -273,16 +335,49 @@ fun AssetDetailScreen(
                         }
                     }
                     Spacer(modifier = Modifier.height(8.dp))
-                    OutlinedButton(
-                        onClick = { onQuickAction("CALIBRATE_SHARES") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 44.dp),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.accentBorder),
-                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(if (isZh) "校准总份额（不扣减现金）" else "Calibrate Total Shares (Zero Cash Impact)")
+                        OutlinedButton(
+                            onClick = { onQuickAction("CALIBRATE_SHARES") },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 44.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                        ) {
+                            Text(if (isZh) "校准总份额" else "Calibrate", maxLines = 1)
+                        }
+                        if (onEditHoldingPosition != null) {
+                            OutlinedButton(
+                                onClick = { showEditHoldingDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .testTag("btn_asset_detail_edit_holding"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.borderStrong),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.inkPrimary),
+                            ) {
+                                Text(if (isZh) "编辑持仓" else "Edit Holding", maxLines = 1)
+                            }
+                        }
+                        if (onDeleteHoldingPosition != null) {
+                            OutlinedButton(
+                                onClick = { showDeleteHoldingDialog = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                                    .testTag("btn_asset_detail_delete_holding"),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.5f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
+                            ) {
+                                Text(if (isZh) "删除持仓" else "Delete", maxLines = 1)
+                            }
+                        }
                     }
                 }
             }
@@ -408,7 +503,14 @@ fun AssetDetailScreen(
             }
 
             items(detail.relatedEvents, key = { it.event.id }) { item ->
-                SectionCard(contentPadding = PaddingValues(12.dp)) {
+                SectionCard(
+                    modifier = if (onClickRelatedLedgerItem != null) {
+                        Modifier.clickable { onClickRelatedLedgerItem(item) }
+                    } else {
+                        Modifier
+                    },
+                    contentPadding = PaddingValues(12.dp),
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -421,7 +523,11 @@ fun AssetDetailScreen(
                                 color = colors.inkPrimary,
                             )
                             Text(
-                                text = item.accountName,
+                                text = if (onClickRelatedLedgerItem != null) {
+                                    "${item.accountName} · ${if (isZh) "点击编辑或冲销" else "Tap to edit or reverse"}"
+                                } else {
+                                    item.accountName
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkMuted,
                             )
@@ -487,6 +593,32 @@ fun AssetDetailScreen(
                 TextButton(onClick = { showAlertDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
+            },
+        )
+    }
+
+    if (showEditHoldingDialog && onEditHoldingPosition != null) {
+        EditHoldingPositionDialog(
+            holding = holding,
+            accounts = accounts,
+            privacyMasked = privacyMasked,
+            isZh = isZh,
+            onDismiss = { showEditHoldingDialog = false },
+            onSave = { sharesScaled, avgCostScaled, accId, customName ->
+                onEditHoldingPosition(sharesScaled, avgCostScaled, accId, customName)
+                showEditHoldingDialog = false
+            },
+        )
+    }
+
+    if (showDeleteHoldingDialog && onDeleteHoldingPosition != null) {
+        DeleteHoldingPositionDialog(
+            holding = holding,
+            isZh = isZh,
+            onDismiss = { showDeleteHoldingDialog = false },
+            onConfirmDelete = { purgeAll ->
+                onDeleteHoldingPosition(purgeAll)
+                showDeleteHoldingDialog = false
             },
         )
     }

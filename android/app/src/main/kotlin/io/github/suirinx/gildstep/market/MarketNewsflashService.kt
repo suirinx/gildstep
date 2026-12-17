@@ -10,9 +10,13 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -21,7 +25,7 @@ import okhttp3.Request
 import org.w3c.dom.Element
 
 /**
- * Raw public market newsflash or RSS headline prior to locale translation (T24).
+ * Raw public market newsflash or RSS headline prior to locale translation (T24 + Round 7 Wave 1).
  */
 @Serializable
 data class RawMarketNewsflashItem(
@@ -38,52 +42,132 @@ data class RawMarketNewsflashItem(
 )
 
 /**
- * Public read-only financial newsflash & US market RSS fetcher strictly governed by
- * [NetworkPolicyId.MARKET_DATA_POLICY]:
+ * Round 7 Wave 1: Real 48-Hour Public Financial Newsflash Aggregator strictly governed by
+ * [NetworkPolicyId.MARKET_INTEL_POLICY]:
+ * - Sina Finance Live 7×24 (`zhibo.sina.com.cn/api/zhibo/feed?zhibo_id=152`, paginated pages 1..3)
  * - EastMoney 7×24 Chinese fast news (`np-listapi.eastmoney.com`)
  * - Yahoo Finance US market headline RSS (`feeds.finance.yahoo.com`)
- * - Graceful deterministic offline curated fallback (mix of English US/SEC headlines & Chinese macro/QDII flashes)
- *   so bidirectional translation + "查看原文 / Original" always work seamlessly offline or online.
  *
- * Strictly ZERO user portfolio, ledger, or account identifiers are ever transmitted.
+ * Truthfulness Redlines:
+ * - Strictly filters ALL items to the **last 48 hours** (`publishedAt >= now - 48h`).
+ * - ZERO static fake-timestamp fallback articles! When offline or all sources fail, returns `emptyList()`.
+ * - Strictly ZERO user portfolio, ledger, or account identifiers are ever transmitted.
  */
 class MarketNewsflashService(
     private val eastMoneyNewsBaseUrl: String = DEFAULT_EASTMONEY_NEWS_BASE_URL,
     private val yahooRssBaseUrl: String = DEFAULT_YAHOO_RSS_BASE_URL,
+    private val sinaLiveBaseUrl: String = DEFAULT_SINA_LIVE_BASE_URL,
     private val validationOptions: PolicyValidationOptions = PolicyValidationOptions(),
-    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_INTEL_POLICY, 5_000L, 6_000L),
+    private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_INTEL_POLICY, 6_000L, 7_000L),
     private val nowProvider: () -> Instant = { Instant.now() },
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     suspend fun fetchNewsflashes(
         allowOnline: Boolean = true,
-        limit: Int = 12,
+        limit: Int = 40,
+        windowHours: Long = DEFAULT_WINDOW_HOURS,
     ): List<RawMarketNewsflashItem> {
-        if (!allowOnline) return curatedFallbackNewsflashes(nowProvider()).take(limit)
+        if (!allowOnline) return emptyList()
 
         return withContext(Dispatchers.IO) {
-            val collected = mutableListOf<RawMarketNewsflashItem>()
-            collected += runCatching { fetchEastMoney724() }.getOrDefault(emptyList())
-            collected += runCatching { fetchYahooUsRss() }.getOrDefault(emptyList())
-            if (collected.isEmpty()) {
-                curatedFallbackNewsflashes(nowProvider()).take(limit)
-            } else {
-                // Live newsflashes ALWAYS take top priority; curated fallbacks only fill remaining slots
-                val liveSorted = collected.distinctBy { it.id }.sortedByDescending { it.publishedAtUtc }
-                val liveIds = liveSorted.map { it.id }.toSet()
-                val padding = curatedFallbackNewsflashes(nowProvider()).filter { it.id !in liveIds }
-                (liveSorted + padding).take(limit)
+            val nowUtc = nowProvider()
+            val cutoff = nowUtc.minusSeconds(windowHours.coerceAtLeast(1L) * 3_600L)
+
+            val collected = coroutineScope {
+                val sinaDef = async { runCatching { fetchSinaLive724(pages = 3) }.getOrDefault(emptyList()) }
+                val emDef = async { runCatching { fetchEastMoney724() }.getOrDefault(emptyList()) }
+                val yahooDef = async { runCatching { fetchYahooUsRss() }.getOrDefault(emptyList()) }
+                listOf(sinaDef, emDef, yahooDef).awaitAll().flatten()
             }
+
+            filterLastWindow(collected, cutoff, nowUtc)
+                .distinctBy { it.id }
+                .distinctBy { "${it.sourceLanguage}:${it.title.trim().take(36)}" }
+                .sortedByDescending { it.publishedAtUtc }
+                .take(limit.coerceAtLeast(1))
         }
     }
 
+    internal fun filterLastWindow(
+        items: List<RawMarketNewsflashItem>,
+        cutoffUtc: Instant,
+        nowUtc: Instant = nowProvider(),
+    ): List<RawMarketNewsflashItem> = items.filter { item ->
+        val ts = runCatching { Instant.parse(item.publishedAtUtc) }.getOrNull() ?: return@filter false
+        !ts.isBefore(cutoffUtc) && !ts.isAfter(nowUtc.plusSeconds(300L))
+    }
+
+    private fun fetchSinaLive724(pages: Int = 3): List<RawMarketNewsflashItem> {
+        val out = mutableListOf<RawMarketNewsflashItem>()
+        val cutoff = nowProvider().minusSeconds(DEFAULT_WINDOW_HOURS * 3_600L)
+        for (page in 1..pages.coerceIn(1, 4)) {
+            val url = "${sinaLiveBaseUrl.trimEnd('/')}/api/zhibo/feed?page=$page&page_size=25&zhibo_id=152"
+            NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", CHROME_UA)
+                .header("Referer", "https://finance.sina.com.cn/7x24/")
+                .get()
+                .build()
+            val batch = client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                parseSinaLive724Json(resp.body?.string().orEmpty())
+            }
+            if (batch.isEmpty()) break
+            out += batch
+            val oldest = batch.mapNotNull { runCatching { Instant.parse(it.publishedAtUtc) }.getOrNull() }.minOrNull()
+            if (oldest != null && oldest.isBefore(cutoff)) break
+        }
+        return out
+    }
+
+    internal fun parseSinaLive724Json(body: String): List<RawMarketNewsflashItem> {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return emptyList()
+        val list = root["result"]?.jsonObject
+            ?.get("data")?.jsonObject
+            ?.get("feed")?.jsonObject
+            ?.get("list")?.jsonArray ?: return emptyList()
+
+        val out = mutableListOf<RawMarketNewsflashItem>()
+        for (el in list) {
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
+            val rawId = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val richText = stripHtmlTags(obj["rich_text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            if (richText.isBlank()) continue
+            val createTime = obj["create_time"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val isoTime = parseBeijingTimestamp(createTime) ?: continue
+            val docUrl = obj["docurl"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.startsWith("http") }
+
+            val bracketTitle = Regex("^【([^】]{4,80})】").find(richText)?.groupValues?.getOrNull(1)?.trim()
+            val title = bracketTitle ?: richText.take(64).let { if (richText.length > 64) "$it…" else it }
+            val summary = if (bracketTitle != null) {
+                richText.removePrefix("【$bracketTitle】").trim().ifBlank { richText }
+            } else {
+                richText
+            }
+            out += RawMarketNewsflashItem(
+                id = "sina724:${rawId.ifBlank { title.hashCode().toString() }}",
+                title = title,
+                summary = summary,
+                sourceLanguage = "zh",
+                sourceNameZh = "新浪财经 7×24 快讯",
+                sourceNameEn = "Sina Finance 7x24 Wire",
+                publishedAtUtc = isoTime,
+                relatedSymbols = extractKnownTickers("$title $summary"),
+                url = docUrl,
+                isLive = true,
+            )
+        }
+        return out
+    }
+
     private fun fetchEastMoney724(): List<RawMarketNewsflashItem> {
-        val url = "${eastMoneyNewsBaseUrl.trimEnd('/')}/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=8&req_trace=1"
+        val url = "${eastMoneyNewsBaseUrl.trimEnd('/')}/comm/web/getFastNewsList?client=web&biz=web_724&fastColumn=102&sortEnd=&pageSize=30&req_trace=1"
         NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0")
+            .header("User-Agent", CHROME_UA)
             .get()
             .build()
         return client.newCall(req).execute().use { resp ->
@@ -93,11 +177,11 @@ class MarketNewsflashService(
     }
 
     private fun fetchYahooUsRss(): List<RawMarketNewsflashItem> {
-        val url = "${yahooRssBaseUrl.trimEnd('/')}/rss/2.0/headline?s=NVDA,AAPL,MSFT,SPY,QQQ&region=US&lang=en-US"
+        val url = "${yahooRssBaseUrl.trimEnd('/')}/rss/2.0/headline?s=NVDA,AAPL,MSFT,AMZN,GOOGL,META,TSLA,SPY,QQQ&region=US&lang=en-US"
         NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
         val req = Request.Builder()
             .url(url)
-            .header("User-Agent", "Mozilla/5.0")
+            .header("User-Agent", CHROME_UA)
             .get()
             .build()
         return client.newCall(req).execute().use { resp ->
@@ -113,13 +197,13 @@ class MarketNewsflashService(
         val out = mutableListOf<RawMarketNewsflashItem>()
         for (el in list) {
             val obj = runCatching { el.jsonObject }.getOrNull() ?: continue
-            val code = obj["code"]?.jsonPrimitive?.content?.trim().orEmpty()
-            val title = obj["title"]?.jsonPrimitive?.content?.trim().orEmpty()
-            val summary = obj["summary"]?.jsonPrimitive?.content?.trim().orEmpty()
-            val showTime = obj["showTime"]?.jsonPrimitive?.content?.trim().orEmpty()
+            val code = obj["code"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val title = obj["title"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val summary = obj["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val showTime = obj["showTime"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val effectiveTitle = title.ifBlank { summary.take(80) }
             if (effectiveTitle.isBlank()) continue
-            val isoTime = parseEastMoneyShowTime(showTime) ?: nowProvider().toString()
+            val isoTime = parseBeijingTimestamp(showTime) ?: continue
             out += RawMarketNewsflashItem(
                 id = "em724:${code.ifBlank { effectiveTitle.hashCode().toString() }}",
                 title = effectiveTitle,
@@ -155,9 +239,13 @@ class MarketNewsflashService(
                 val guid = childText(elem, "guid").trim().ifBlank { "item-$i-${title.hashCode()}" }
                 val link = childText(elem, "link").trim().ifBlank { null }
                 val pubDateRaw = childText(elem, "pubDate").trim()
-                val isoTime = runCatching {
-                    ZonedDateTime.parse(pubDateRaw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toString()
-                }.getOrElse { nowProvider().toString() }
+                val isoTime = if (pubDateRaw.isNotBlank()) {
+                    runCatching {
+                        ZonedDateTime.parse(pubDateRaw, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toString()
+                    }.getOrNull() ?: continue
+                } else {
+                    nowProvider().toString()
+                }
                 out += RawMarketNewsflashItem(
                     id = "yahoo:$guid",
                     title = title,
@@ -184,15 +272,19 @@ class MarketNewsflashService(
     private fun stripHtmlTags(raw: String): String =
         raw.replace(Regex("<[^>]+>"), " ").replace(Regex("\\s+"), " ").trim()
 
-    private fun parseEastMoneyShowTime(raw: String): String? {
+    private fun parseBeijingTimestamp(raw: String): String? {
         if (raw.length < 16) return null
-        // Format: "2026-12-16 14:30:05" (Asia/Shanghai)
-        val normalized = raw.replace(" ", "T") + "+08:00"
+        val normalized = raw.trim().replace(" ", "T").let { s ->
+            if (s.length == 16) "$s:00+08:00" else "$s+08:00"
+        }
         return runCatching { ZonedDateTime.parse(normalized).toInstant().toString() }.getOrNull()
     }
 
     private fun extractKnownTickers(text: String): List<String> {
-        val candidates = listOf("NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "QQQ", "SPY", "VOO", "600519", "00700")
+        val candidates = listOf(
+            "NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "AMD", "TSM",
+            "PLTR", "QQQ", "SPY", "VOO", "600519", "00700",
+        )
         val upper = text.uppercase(Locale.ROOT)
         return candidates.filter { sym ->
             Regex("""(?<![A-Z0-9])${Regex.escape(sym)}(?![A-Z0-9])""").containsMatchIn(upper)
@@ -200,65 +292,11 @@ class MarketNewsflashService(
     }
 
     companion object {
+        const val DEFAULT_WINDOW_HOURS: Long = 48L
         const val DEFAULT_EASTMONEY_NEWS_BASE_URL = "https://np-listapi.eastmoney.com"
         const val DEFAULT_YAHOO_RSS_BASE_URL = "https://feeds.finance.yahoo.com"
-
-        fun curatedFallbackNewsflashes(nowUtc: Instant = Instant.now()): List<RawMarketNewsflashItem> = listOf(
-            RawMarketNewsflashItem(
-                id = "curated:us:sec8k-nvda",
-                title = "NVIDIA Corp. (NVDA) Form 8-K Item 2.02: Quarterly Financial Results Filed",
-                summary = "NVIDIA Corp. filed Form 8-K with SEC reporting quarterly data center revenue and gross margin guidance.",
-                sourceLanguage = "en",
-                sourceNameZh = "SEC 公开公告摘要",
-                sourceNameEn = "SEC Filing Wire",
-                publishedAtUtc = nowUtc.minusSeconds(300).toString(),
-                relatedSymbols = listOf("NVDA", "QQQ", "SPY"),
-                isLive = false,
-            ),
-            RawMarketNewsflashItem(
-                id = "curated:us:div-aapl",
-                title = "Apple Inc. (AAPL) Quarterly Cash Dividend Ex-Date Notice",
-                summary = "Apple Inc. confirmed quarterly cash dividend schedule for common shareholders with no changes to buyback authorization.",
-                sourceLanguage = "en",
-                sourceNameZh = "美股市场快讯",
-                sourceNameEn = "Yahoo Finance US Wire",
-                publishedAtUtc = nowUtc.minusSeconds(900).toString(),
-                relatedSymbols = listOf("AAPL", "QQQ", "VOO"),
-                isLive = false,
-            ),
-            RawMarketNewsflashItem(
-                id = "curated:zh:qdii-quota",
-                title = "多家公募基金调整纳指100与标普500相关QDII单日申购限额，赎回业务正常办理",
-                summary = "受外汇投资额度统筹安排影响，部分QDII联接基金维持单日单账户100元至1000元限额，投资者可关注场内ETF溢价率变化。",
-                sourceLanguage = "zh",
-                sourceNameZh = "东方财富 7×24 快讯",
-                sourceNameEn = "EastMoney 7x24 Wire",
-                publishedAtUtc = nowUtc.minusSeconds(1500).toString(),
-                relatedSymbols = listOf("016532", "270042", "050025", "513100"),
-                isLive = false,
-            ),
-            RawMarketNewsflashItem(
-                id = "curated:zh:lpr-macro",
-                title = "全国银行间同业拆借中心公布最新贷款市场报价利率（LPR），1年期与5年期保持平稳",
-                summary = "央行公开市场流动性维持合理充裕，高股息红利板块与核心宽基ETF资金流入延续。",
-                sourceLanguage = "zh",
-                sourceNameZh = "东方财富 7×24 快讯",
-                sourceNameEn = "EastMoney 7x24 Wire",
-                publishedAtUtc = nowUtc.minusSeconds(2400).toString(),
-                relatedSymbols = listOf("510300", "510880", "600519"),
-                isLive = false,
-            ),
-            RawMarketNewsflashItem(
-                id = "curated:us:msft-10q",
-                title = "Microsoft Corp. (MSFT) Form 10-Q: Cloud Segment Margin Expands",
-                summary = "Microsoft Corp. published Form 10-Q detailing intelligent cloud growth and capital expenditure trajectory.",
-                sourceLanguage = "en",
-                sourceNameZh = "SEC 公开公告摘要",
-                sourceNameEn = "SEC Filing Wire",
-                publishedAtUtc = nowUtc.minusSeconds(3600).toString(),
-                relatedSymbols = listOf("MSFT", "QQQ", "SPY"),
-                isLive = false,
-            ),
-        )
+        const val DEFAULT_SINA_LIVE_BASE_URL = "https://zhibo.sina.com.cn"
+        private const val CHROME_UA =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     }
 }

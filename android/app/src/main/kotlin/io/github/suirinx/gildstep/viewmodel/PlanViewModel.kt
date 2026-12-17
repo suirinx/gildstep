@@ -7,6 +7,7 @@ import io.github.suirinx.gildstep.domain.analytics.AutoSipSettlementEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestEngine
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.analytics.DcaBacktestResult
+import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.DataHealthEngine
 import io.github.suirinx.gildstep.domain.ledger.DataHealthReport
 import io.github.suirinx.gildstep.domain.ledger.HealthCheckId
@@ -19,10 +20,14 @@ import io.github.suirinx.gildstep.model.AssetRecord
 import io.github.suirinx.gildstep.model.AutoBackupTrigger
 import io.github.suirinx.gildstep.model.DcaPlanHistoryEntry
 import io.github.suirinx.gildstep.model.DcaPlanRecord
+import io.github.suirinx.gildstep.model.FxSnapshotRecord
 import io.github.suirinx.gildstep.model.GoalRecord
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.model.ObligationRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
+import io.github.suirinx.gildstep.model.QuoteSnapshotRecord
 import io.github.suirinx.gildstep.model.RebalanceTargetRecord
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
@@ -61,6 +66,12 @@ data class PlanUiState(
     val rebalanceTargets: List<RebalanceTargetRecord> = emptyList(),
     val healthReport: DataHealthReport? = null,
     val dismissedHealthIds: Set<HealthCheckId> = emptySet(),
+    val missingPriceHoldings: List<ComputedHolding> = emptyList(),
+    val missingCostHoldings: List<ComputedHolding> = emptyList(),
+    val staleFxPairs: List<String> = emptyList(),
+    val localAutoBackups: List<File> = emptyList(),
+    val dbIntegrityDetail: String? = null,
+    val activeDataSourcePreference: MarketDataSourcePreference = MarketDataSourcePreference.AUTO,
     // Wave C + P0-04: Real Historical DCA Backtest UI state (zero synthetic waveforms)
     val dcaPresetId: String = "nasdaq100",
     val dcaWindowYears: Int = 3,
@@ -402,21 +413,233 @@ class PlanViewModel(
     }
 
     /**
-     * B18: Real 1-tap repair for Missing Market Prices & Stale/Missing FX Rates directly from Data Health Center!
+     * Round 7 Wave 2: Real awaiting 1-tap repair for Missing Market Prices & Stale/Missing FX Rates
+     * directly from Data Health Center — genuinely awaits completion and surfaces exact counts!
      */
     fun repairQuotesAndFxNow() {
         viewModelScope.launch {
             if (_uiState.value.isRepairing || container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.update { it.copy(isRepairing = true, statusMessage = null) }
             runCatching {
-                container.marketQuoteCoordinator.refreshNow(force = true)
-            }.onSuccess {
-                _uiState.update { it.copy(isRepairing = false, statusMessage = "QUOTES_REFRESHED") }
+                container.marketQuoteCoordinator.refreshNowAndAwait(force = true)
+            }.onSuccess { outcome ->
+                val msg = when {
+                    outcome.errorMessage != null -> "ERROR:${outcome.errorMessage}"
+                    else -> "QUOTES_REFRESHED:${outcome.refreshedQuotesCount}:${outcome.failedInstrumentIds.size}:${outcome.refreshedFxCount}"
+                }
+                _uiState.update { it.copy(isRepairing = false, statusMessage = msg) }
                 manualTrigger.value += 1L
             }.onFailure { err ->
-                _uiState.update { it.copy(isRepairing = false, statusMessage = err.message) }
+                _uiState.update { it.copy(isRepairing = false, statusMessage = "ERROR:${err.message ?: "Refresh failed"}") }
             }
         }
+    }
+
+    fun switchDataSourceAndRetryQuotes() {
+        viewModelScope.launch {
+            if (_uiState.value.isRepairing || container.recoveryGuard.isWriteBlocked) return@launch
+            val order = MarketDataSourcePreference.entries
+            val curPref = container.preferencesRepo.preferences.value.marketDataSourcePreference
+            val nextPref = order[(order.indexOf(curPref) + 1) % order.size]
+            container.preferencesRepo.update { it.copy(marketDataSourcePreference = nextPref) }
+            container.notifyPreferencesChanged()
+            _uiState.update { it.copy(activeDataSourcePreference = nextPref) }
+            repairQuotesAndFxNow()
+        }
+    }
+
+    fun saveManualQuotePrice(holding: ComputedHolding, priceText: String) {
+        val parsed = MoneyMath.parseScaledPrice(priceText)
+        if (parsed !is MoneyParseResult.Ok || parsed.value <= 0L) {
+            _uiState.update { it.copy(statusMessage = "ERROR:INVALID_PRICE") }
+            return
+        }
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            val nowIso = Instant.now().toString()
+            val todayIso = LocalDate.now().toString()
+            runCatching {
+                container.ledgerRepo.upsertQuoteSnapshot(
+                    QuoteSnapshotRecord(
+                        instrumentId = holding.instrumentId,
+                        source = "manual",
+                        originalSymbol = holding.symbol,
+                        market = holding.market,
+                        currency = holding.currency,
+                        priceUnit = "share",
+                        priceScaled = parsed.value,
+                        prevCloseScaled = holding.prevClosePriceScaled ?: parsed.value,
+                        changeBps = 0,
+                        priceType = "manual",
+                        marketTradeDate = todayIso,
+                        observedAt = nowIso,
+                        firstAvailableAt = nowIso,
+                        fetchedAt = nowIso,
+                        quality = "manual",
+                    ),
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(statusMessage = "MANUAL_PRICE_SAVED:${holding.symbol}") }
+                manualTrigger.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ERROR:${err.message ?: "Save failed"}") }
+            }
+        }
+    }
+
+    fun saveManualFxRate(pair: String, rateText: String) {
+        val parsed = MoneyMath.parseFxMicros(rateText)
+        if (parsed !is MoneyParseResult.Ok || parsed.value <= 0L) {
+            _uiState.update { it.copy(statusMessage = "ERROR:INVALID_FX") }
+            return
+        }
+        val parts = pair.uppercase().split("/")
+        if (parts.size != 2) return
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            val nowIso = Instant.now().toString()
+            runCatching {
+                container.ledgerRepo.upsertFxSnapshot(
+                    FxSnapshotRecord(
+                        pair = "${parts[0]}/${parts[1]}",
+                        fromCurrency = parts[0],
+                        toCurrency = parts[1],
+                        rateMicros = parsed.value,
+                        source = "manual",
+                        isCnhOffshore = false,
+                        referenceType = "manual",
+                        observedAt = nowIso,
+                        firstAvailableAt = nowIso,
+                        fetchedAt = nowIso,
+                        quality = "manual",
+                    ),
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(statusMessage = "MANUAL_FX_SAVED:$pair") }
+                manualTrigger.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ERROR:${err.message ?: "Save FX failed"}") }
+            }
+        }
+    }
+
+    fun repairMissingCostBasis(holding: ComputedHolding, avgCostText: String) {
+        val parsed = MoneyMath.parseScaledPrice(avgCostText)
+        if (parsed !is MoneyParseResult.Ok || parsed.value <= 0L) {
+            _uiState.update { it.copy(statusMessage = "ERROR:INVALID_COST") }
+            return
+        }
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.ledgerRepo.editHoldingPosition(
+                    assetId = holding.assetId,
+                    targetSharesScaled = holding.quantityScaled,
+                    avgCostScaled = parsed.value,
+                    accountId = holding.accountId,
+                    customName = holding.name,
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(statusMessage = "COST_BASIS_SAVED:${holding.symbol}") }
+                manualTrigger.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ERROR:${err.message ?: "Save cost failed"}") }
+            }
+        }
+    }
+
+    fun runDatabaseIntegrityCheck() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRepairing = true) }
+            val result = runCatching { container.recoveryGuard.inspectAtStartup() }.getOrNull()
+            val detail = when (result) {
+                is VaultBootState.HealthyExisting -> "INTEGRITY_OK:${result.accountCount}:${result.eventCount}"
+                is VaultBootState.CleanNeedsOnboarding -> "INTEGRITY_OK:0:0"
+                is VaultBootState.CorruptedReadOnly -> "INTEGRITY_FAIL:${result.detailMessage}"
+                null -> "INTEGRITY_FAIL:Check unavailable"
+            }
+            _uiState.update { it.copy(isRepairing = false, dbIntegrityDetail = detail, statusMessage = detail) }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun restoreFromLocalBackup(file: File) {
+        viewModelScope.launch {
+            if (_uiState.value.isRepairing) return@launch
+            _uiState.update { it.copy(isRepairing = true) }
+            runCatching {
+                require(file.name.endsWith(".sqlite.bak")) { "Encrypted .gsbackup requires recovery passphrase in Recovery screen" }
+                container.recoveryGuard.restoreFromVerifiedStagingFile(file)
+            }.onSuccess {
+                container.ledgerRepo.notifyChanged()
+                _uiState.update { it.copy(isRepairing = false, statusMessage = "BACKUP_RESTORED:${file.name}") }
+                manualTrigger.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(isRepairing = false, statusMessage = "ERROR:${err.message ?: "Restore failed"}") }
+            }
+        }
+    }
+
+    fun saveObligation(
+        existingId: String? = null,
+        name: String,
+        kind: String,
+        linkedCashAccountId: String,
+        amountMinor: Long,
+        currency: String,
+        dayOfMonth: Int,
+        repayMode: String = "manual",
+    ) {
+        if (name.isBlank() || linkedCashAccountId.isBlank() || amountMinor <= 0L) return
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            val now = Instant.now().toString()
+            val prev = existingId?.let { id -> _uiState.value.obligations.firstOrNull { it.id == id } }
+            val normalizedKind = kind.takeIf { it in setOf("dca", "fixed_maturity", "credit_card_bill", "other_mandatory") } ?: "other_mandatory"
+            val normalizedRepayMode = repayMode.takeIf { it in setOf("manual", "auto_debit") } ?: "manual"
+            container.ledgerRepo.upsertObligation(
+                ObligationRecord(
+                    id = prev?.id ?: "ob-${UUID.randomUUID().toString().take(10)}",
+                    name = name.trim(),
+                    kind = normalizedKind,
+                    targetAssetId = prev?.targetAssetId,
+                    linkedCashAccountId = linkedCashAccountId,
+                    amountMinor = amountMinor,
+                    currency = currency.uppercase(),
+                    dayOfMonth = dayOfMonth.coerceIn(1, 31),
+                    repayMode = normalizedRepayMode,
+                    active = prev?.active ?: true,
+                    createdAt = prev?.createdAt ?: now,
+                    updatedAt = now,
+                ),
+            )
+            _uiState.update { it.copy(statusMessage = if (prev == null) "OBLIGATION_CREATED" else "OBLIGATION_UPDATED") }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun toggleObligationActive(obligation: ObligationRecord) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            container.ledgerRepo.setObligationActive(obligation.id, !obligation.active)
+            _uiState.update {
+                it.copy(statusMessage = if (obligation.active) "OBLIGATION_PAID" else "OBLIGATION_REACTIVATED")
+            }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun deleteObligation(obligationId: String) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            container.ledgerRepo.deleteObligation(obligationId)
+            _uiState.update { it.copy(statusMessage = "OBLIGATION_DELETED") }
+            manualTrigger.value += 1L
+        }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
     }
 
     fun runManualLocalBackupNow() {
@@ -458,6 +681,11 @@ class PlanViewModel(
         val obligations: List<ObligationRecord>?,
         val rebalanceTargets: List<RebalanceTargetRecord>?,
         val healthReport: DataHealthReport,
+        val missingPriceHoldings: List<ComputedHolding> = emptyList(),
+        val missingCostHoldings: List<ComputedHolding> = emptyList(),
+        val staleFxPairs: List<String> = emptyList(),
+        val localAutoBackups: List<File> = emptyList(),
+        val activeDataSourcePreference: MarketDataSourcePreference = MarketDataSourcePreference.AUTO,
     )
 
     private suspend fun computeAndEmit() {
@@ -501,6 +729,7 @@ class PlanViewModel(
                     obligations = null,
                     rebalanceTargets = null,
                     healthReport = report,
+                    localAutoBackups = container.recoveryGuard.listAutomaticBackups(),
                 )
             }
 
@@ -568,6 +797,11 @@ class PlanViewModel(
                 todayIso = todayIso,
             )
 
+            val missingPriceHoldings = summary.holdings.filter { it.missingPrice && it.quantityScaled > 0L }
+            val missingCostHoldings = summary.holdings.filter { it.quantityScaled > 0L && it.costBasisNativeMinor <= 0L && it.assetClass != "cash" }
+            val staleFxPairs = report.checks.firstOrNull { it.id == HealthCheckId.STALE_FX }?.affectedIds.orEmpty()
+            val localBackups = container.recoveryGuard.listAutomaticBackups()
+
             PlanComputedSnapshot(
                 baseCurrency = prefs.baseCurrency,
                 goals = container.ledgerRepo.listGoals(),
@@ -578,9 +812,14 @@ class PlanViewModel(
                 assetsById = assetsById,
                 accounts = accounts,
                 quotaByFundCode = quotaByFundCode,
-                obligations = container.ledgerRepo.listObligations(),
+                obligations = container.ledgerRepo.listObligations(includeInactive = true),
                 rebalanceTargets = container.ledgerRepo.listRebalanceTargets(),
                 healthReport = report,
+                missingPriceHoldings = missingPriceHoldings,
+                missingCostHoldings = missingCostHoldings,
+                staleFxPairs = staleFxPairs,
+                localAutoBackups = localBackups,
+                activeDataSourcePreference = prefs.marketDataSourcePreference,
             )
         }
         _uiState.update { current ->
@@ -598,6 +837,11 @@ class PlanViewModel(
                 obligations = computed.obligations ?: current.obligations,
                 rebalanceTargets = computed.rebalanceTargets ?: current.rebalanceTargets,
                 healthReport = computed.healthReport,
+                missingPriceHoldings = computed.missingPriceHoldings,
+                missingCostHoldings = computed.missingCostHoldings,
+                staleFxPairs = computed.staleFxPairs,
+                localAutoBackups = computed.localAutoBackups,
+                activeDataSourcePreference = computed.activeDataSourcePreference,
             )
         }
     }

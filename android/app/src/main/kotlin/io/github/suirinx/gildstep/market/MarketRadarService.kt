@@ -589,7 +589,7 @@ class MarketRadarService(
 
         val onlineEarnings = withContext(Dispatchers.IO) {
             val collected = mutableListOf<MarketCalendarEvent>()
-            val datesToQuery = (0L..4L).map { referenceDate.plusDays(it) }
+            val datesToQuery = (0L..2L).map { referenceDate.plusDays(it) }
             withTimeoutOrNull(4_500L) {
                 coroutineScope {
                     datesToQuery.map { date ->
@@ -606,6 +606,194 @@ class MarketRadarService(
         return (officialBase + onlineEarnings)
             .distinctBy { it.id }
             .sortedBy { it.dateIso }
+    }
+
+    /**
+     * Round 7 Wave 1: Fetches next scheduled/estimated earnings dates for US Mega-Cap Top 50
+     * via `api.nasdaq.com/api/analyst/{SYM}/earnings-date` (+ `earnings-surprise` fallback),
+     * strictly labeling `官方排期` / `Zacks 预估` / `待公告` with ZERO fabricated dates!
+     */
+    suspend fun fetchTop50NextEarnings(
+        symbols: List<String> = TOP_50_US_EARNINGS_SYMBOLS,
+        allowOnline: Boolean = true,
+        referenceDate: LocalDate = LocalDate.now(),
+    ): List<MarketCalendarEvent> = withContext(Dispatchers.IO) {
+        if (!allowOnline) return@withContext emptyList()
+        val sem = Semaphore(5)
+        val collected = mutableListOf<MarketCalendarEvent>()
+        withTimeoutOrNull(14_000L) {
+            coroutineScope {
+                symbols.distinct().map { sym ->
+                    async {
+                        sem.withPermit {
+                            val ev = runCatching { fetchSingleNasdaqNextEarnings(sym, referenceDate) }.getOrNull()
+                            if (ev != null) {
+                                synchronized(collected) { collected += ev }
+                            }
+                        }
+                    }
+                }.awaitAll()
+            }
+        }
+        collected.sortedWith(
+            compareBy<MarketCalendarEvent> { if (it.dateIso == "TBD") "9999-12-31" else it.dateIso }
+                .thenBy { it.symbol.orEmpty() },
+        )
+    }
+
+    private fun fetchSingleNasdaqNextEarnings(symbol: String, referenceDate: LocalDate): MarketCalendarEvent? {
+        val cleanSym = symbol.trim().uppercase(Locale.US)
+        val nasdaqPathSym = cleanSym.replace('.', '/')
+        val url = "${nasdaqCalendarBaseUrl.trimEnd('/')}/api/analyst/${URLEncoder.encode(nasdaqPathSym, "UTF-8")}/earnings-date"
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, url, validationOptions)
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        val primary = runCatching {
+            intelClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else parseNasdaqAnalystEarningsDateJson(cleanSym, resp.body?.string().orEmpty(), referenceDate)
+            }
+        }.getOrNull()
+        if (primary != null) return primary
+
+        // Fallback: `/api/company/{SYM}/earnings-surprise`
+        val fallbackUrl = "${nasdaqCalendarBaseUrl.trimEnd('/')}/api/company/${URLEncoder.encode(nasdaqPathSym, "UTF-8")}/earnings-surprise"
+        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, fallbackUrl, validationOptions)
+        val fbReq = Request.Builder()
+            .url(fallbackUrl)
+            .header("User-Agent", BROWSER_USER_AGENT)
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return runCatching {
+            intelClient.newCall(fbReq).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else parseNasdaqEarningsSurpriseJson(cleanSym, resp.body?.string().orEmpty())
+            }
+        }.getOrNull()
+    }
+
+    internal fun parseNasdaqAnalystEarningsDateJson(
+        symbol: String,
+        body: String,
+        referenceDate: LocalDate = LocalDate.now(),
+    ): MarketCalendarEvent? {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+        val data = root["data"]?.jsonObject ?: return null
+        val announcement = data["announcement"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val notification = data["notification"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val combined = "$announcement $notification"
+        val company = UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = symbol)
+
+        val parsedDate = parseNasdaqHumanDate(announcement) ?: parseNasdaqHumanDate(notification)
+        val isZacksEstimated = announcement.contains("*") ||
+            combined.contains("zacks", ignoreCase = true) ||
+            combined.contains("derived from an algorithm", ignoreCase = true) ||
+            combined.contains("estimated", ignoreCase = true)
+
+        if (parsedDate == null) {
+            return MarketCalendarEvent(
+                id = "cal-top50-tbd-$symbol",
+                dateIso = "TBD",
+                kind = MarketCalendarEventKind.EARNINGS,
+                symbol = symbol,
+                titleZh = "$company ($symbol) 下季财报",
+                titleEn = "$company ($symbol) Next Earnings",
+                summaryZh = "公司尚未公布下一季度确切财报日期（待公告）。",
+                summaryEn = "Next earnings date not yet announced (TBD).",
+                market = "US",
+                verified = false,
+                dataQuality = DataQuality.UNAVAILABLE,
+                timeLabelZh = "待公告",
+                timeLabelEn = "TBD",
+                sourceLabel = "待公告",
+            )
+        }
+
+        val dateIso = parsedDate.toString()
+        val (badgeZh, badgeEn, isOfficial) = if (isZacksEstimated) {
+            Triple("Zacks 预估", "Zacks Estimate", false)
+        } else {
+            Triple("官方排期", "Official Schedule", true)
+        }
+        return MarketCalendarEvent(
+            id = "cal-top50-$dateIso-$symbol",
+            dateIso = dateIso,
+            kind = MarketCalendarEventKind.EARNINGS,
+            symbol = symbol,
+            titleZh = "$company ($symbol) 财报发布",
+            titleEn = "$company ($symbol) Earnings Release",
+            summaryZh = if (isOfficial) {
+                "Nasdaq 官方确认财报排期：$dateIso。"
+            } else {
+                "基于 Zacks 历史规律预估的下次财报日期：$dateIso（以公司正式公告为准）。"
+            },
+            summaryEn = if (isOfficial) {
+                "Official Nasdaq earnings schedule: $dateIso."
+            } else {
+                "Zacks estimated next earnings date: $dateIso (subject to official confirmation)."
+            },
+            market = "US",
+            verified = isOfficial,
+            dataQuality = if (isOfficial) DataQuality.CONFIRMED else DataQuality.REALTIME_ESTIMATE,
+            startEpochMs = null,
+            endEpochMs = null,
+            timeLabelZh = badgeZh,
+            timeLabelEn = badgeEn,
+            sourceLabel = badgeZh,
+        )
+    }
+
+    internal fun parseNasdaqEarningsSurpriseJson(symbol: String, body: String): MarketCalendarEvent? {
+        val root = runCatching { json.parseToJsonElement(body).jsonObject }.getOrNull() ?: return null
+        val rows = root["data"]?.jsonObject?.get("earningsSurpriseTable")?.jsonObject?.get("rows")?.jsonArray
+            ?: return null
+        val latest = rows.firstOrNull()?.let { runCatching { it.jsonObject }.getOrNull() } ?: return null
+        val reported = latest["dateReported"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val eps = latest["eps"]?.jsonPrimitive?.content?.trim().orEmpty()
+        val company = UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = symbol)
+        return MarketCalendarEvent(
+            id = "cal-top50-tbd-$symbol",
+            dateIso = "TBD",
+            kind = MarketCalendarEventKind.EARNINGS,
+            symbol = symbol,
+            titleZh = "$company ($symbol) 下季财报待公告",
+            titleEn = "$company ($symbol) Next Earnings TBD",
+            summaryZh = if (reported.isNotBlank()) "上期财报公布日 $reported（EPS $eps），下期排期待公告。" else "下期财报日期待公告。",
+            summaryEn = if (reported.isNotBlank()) "Last reported $reported (EPS $eps); next schedule TBD." else "Next earnings date TBD.",
+            market = "US",
+            verified = false,
+            dataQuality = DataQuality.UNAVAILABLE,
+            timeLabelZh = "待公告",
+            timeLabelEn = "TBD",
+            sourceLabel = "待公告",
+        )
+    }
+
+    internal fun parseNasdaqHumanDate(text: String): LocalDate? {
+        if (text.isBlank()) return null
+        // Match ISO YYYY-MM-DD
+        Regex("\\b(\\d{4}-\\d{2}-\\d{2})\\b").find(text)?.let { m ->
+            runCatching { LocalDate.parse(m.groupValues[1]) }.getOrNull()?.let { return it }
+        }
+        // Match "May 28, 2026" or "April 30, 2026" or "Feb 04, 2026"
+        Regex("\\b([A-Za-z]{3,9})\\s+(\\d{1,2}),\\s*(\\d{4})\\b").find(text)?.let { m ->
+            val raw = "${m.groupValues[1]} ${m.groupValues[2]}, ${m.groupValues[3]}"
+            for (pat in listOf("MMM d, yyyy", "MMMM d, yyyy")) {
+                runCatching { LocalDate.parse(raw, DateTimeFormatter.ofPattern(pat, Locale.US)) }.getOrNull()?.let { return it }
+            }
+        }
+        // Match "MM/DD/YYYY"
+        Regex("\\b(\\d{1,2})/(\\d{1,2})/(\\d{4})\\b").find(text)?.let { m ->
+            runCatching {
+                LocalDate.of(m.groupValues[3].toInt(), m.groupValues[1].toInt(), m.groupValues[2].toInt())
+            }.getOrNull()?.let { return it }
+        }
+        return null
     }
 
     private fun fetchNasdaqEarningsForDate(date: LocalDate): List<MarketCalendarEvent> {
@@ -836,5 +1024,13 @@ class MarketRadarService(
         private const val KEY_MANUAL_DISCLOSURES_JSON = "overrides_json"
         private const val BROWSER_USER_AGENT =
             "Mozilla/5.0 (Linux; Android 15; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+
+        val TOP_50_US_EARNINGS_SYMBOLS: List<String> = listOf(
+            "NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "BRK.B", "LLY",
+            "JPM", "V", "WMT", "UNH", "XOM", "MA", "ORCL", "COST", "NFLX", "AMD",
+            "TSM", "PLTR", "CRM", "ADBE", "QCOM", "INTC", "CSCO", "TXN", "AMAT", "MU",
+            "NOW", "UBER", "ABNB", "SHOP", "PYPL", "SQ", "COIN", "SNOW", "PANW", "CRWD",
+            "BAC", "GS", "MS", "BLK", "C", "JNJ", "PFE", "MRK", "ABBV", "DIS",
+        )
     }
 }

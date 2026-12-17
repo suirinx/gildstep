@@ -16,6 +16,17 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class QuoteRefreshOutcome(
+    val refreshedQuotesCount: Int,
+    val failedInstrumentIds: List<String>,
+    val refreshedFxCount: Int,
+    val unavailableFxPairs: List<String>,
+    val completedAtUtc: String,
+    val skippedDueToLockOrDebounce: Boolean = false,
+    val errorMessage: String? = null,
+)
 
 data class MarketQuoteCoordinatorState(
     val isRefreshing: Boolean = false,
@@ -89,6 +100,51 @@ class MarketQuoteCoordinator(
         triggerRefreshNow(force = force)
     }
 
+    /**
+     * Round 7 Wave 2: Suspending quote & FX refresh that genuinely awaits network completion
+     * and returns exact refreshed/failed counts for Data Health Center repair workflows.
+     */
+    suspend fun refreshNowAndAwait(force: Boolean = true): QuoteRefreshOutcome = withContext(Dispatchers.IO) {
+        if (isBlockedOrLocked()) {
+            return@withContext QuoteRefreshOutcome(
+                refreshedQuotesCount = 0,
+                failedInstrumentIds = emptyList(),
+                refreshedFxCount = 0,
+                unavailableFxPairs = emptyList(),
+                completedAtUtc = nowProvider().toString(),
+                skippedDueToLockOrDebounce = true,
+            )
+        }
+        val nowMs = nowProvider().toEpochMilli()
+        if (!force && (nowMs - lastRefreshEpochMs) < MIN_DEBOUNCE_MS) {
+            return@withContext QuoteRefreshOutcome(
+                refreshedQuotesCount = _state.value.lastFetchedQuotesCount,
+                failedInstrumentIds = emptyList(),
+                refreshedFxCount = _state.value.lastFetchedFxCount,
+                unavailableFxPairs = emptyList(),
+                completedAtUtc = _state.value.lastUpdatedAtUtc ?: nowProvider().toString(),
+                skippedDueToLockOrDebounce = true,
+            )
+        }
+        // If a background refresh is already in flight, wait up to 4s for its slot when force=true
+        var attempts = 0
+        while (!refreshingGuard.compareAndSet(false, true)) {
+            if (!force || attempts >= 40) {
+                return@withContext QuoteRefreshOutcome(
+                    refreshedQuotesCount = _state.value.lastFetchedQuotesCount,
+                    failedInstrumentIds = emptyList(),
+                    refreshedFxCount = _state.value.lastFetchedFxCount,
+                    unavailableFxPairs = emptyList(),
+                    completedAtUtc = _state.value.lastUpdatedAtUtc ?: nowProvider().toString(),
+                    skippedDueToLockOrDebounce = true,
+                )
+            }
+            delay(100L)
+            attempts += 1
+        }
+        executeRefreshLocked()
+    }
+
     fun triggerRefreshNow(force: Boolean = true) {
         if (isBlockedOrLocked()) return
         val nowMs = nowProvider().toEpochMilli()
@@ -96,32 +152,51 @@ class MarketQuoteCoordinator(
         if (!refreshingGuard.compareAndSet(false, true)) return
 
         scope.launch(Dispatchers.IO) {
-            _state.value = _state.value.copy(isRefreshing = true, lastError = null)
-            try {
-                val markets = runCatching { getHeldMarkets() }.getOrDefault(emptySet())
-                val anyOpen = isAnyHeldMarketOpen(markets, nowProvider())
-                val report = refreshAllQuotesFn()
-                lastRefreshEpochMs = nowProvider().toEpochMilli()
-                val fetchedAny = report.fetchedQuotes.isNotEmpty() || report.fetchedFx.isNotEmpty()
-                val hadAttempts = fetchedAny || report.failedInstrumentIds.isNotEmpty() || report.unavailableFxPairs.isNotEmpty()
-                _state.value = MarketQuoteCoordinatorState(
-                    isRefreshing = false,
-                    lastUpdatedAtUtc = if (fetchedAny) report.completedAtUtc else _state.value.lastUpdatedAtUtc,
-                    lastFetchedQuotesCount = report.fetchedQuotes.size,
-                    lastFetchedFxCount = report.fetchedFx.size,
-                    anyMarketOpen = anyOpen,
-                    isOfflineOrCached = hadAttempts && !fetchedAny,
-                    lastError = null,
-                )
-            } catch (e: Exception) {
-                _state.value = _state.value.copy(
-                    isRefreshing = false,
-                    isOfflineOrCached = true,
-                    lastError = e.message,
-                )
-            } finally {
-                refreshingGuard.set(false)
-            }
+            executeRefreshLocked()
+        }
+    }
+
+    private suspend fun executeRefreshLocked(): QuoteRefreshOutcome {
+        _state.value = _state.value.copy(isRefreshing = true, lastError = null)
+        return try {
+            val markets = runCatching { getHeldMarkets() }.getOrDefault(emptySet())
+            val anyOpen = isAnyHeldMarketOpen(markets, nowProvider())
+            val report = refreshAllQuotesFn()
+            lastRefreshEpochMs = nowProvider().toEpochMilli()
+            val fetchedAny = report.fetchedQuotes.isNotEmpty() || report.fetchedFx.isNotEmpty()
+            val hadAttempts = fetchedAny || report.failedInstrumentIds.isNotEmpty() || report.unavailableFxPairs.isNotEmpty()
+            _state.value = MarketQuoteCoordinatorState(
+                isRefreshing = false,
+                lastUpdatedAtUtc = if (fetchedAny) report.completedAtUtc else _state.value.lastUpdatedAtUtc,
+                lastFetchedQuotesCount = report.fetchedQuotes.size,
+                lastFetchedFxCount = report.fetchedFx.size,
+                anyMarketOpen = anyOpen,
+                isOfflineOrCached = hadAttempts && !fetchedAny,
+                lastError = null,
+            )
+            QuoteRefreshOutcome(
+                refreshedQuotesCount = report.fetchedQuotes.size,
+                failedInstrumentIds = report.failedInstrumentIds,
+                refreshedFxCount = report.fetchedFx.size,
+                unavailableFxPairs = report.unavailableFxPairs,
+                completedAtUtc = report.completedAtUtc,
+            )
+        } catch (e: Exception) {
+            _state.value = _state.value.copy(
+                isRefreshing = false,
+                isOfflineOrCached = true,
+                lastError = e.message,
+            )
+            QuoteRefreshOutcome(
+                refreshedQuotesCount = 0,
+                failedInstrumentIds = emptyList(),
+                refreshedFxCount = 0,
+                unavailableFxPairs = emptyList(),
+                completedAtUtc = nowProvider().toString(),
+                errorMessage = e.message ?: e::class.simpleName,
+            )
+        } finally {
+            refreshingGuard.set(false)
         }
     }
 

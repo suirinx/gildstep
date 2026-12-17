@@ -56,6 +56,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -70,7 +71,10 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.data.database.VaultBootState
+import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.model.AppLocale
+import io.github.suirinx.gildstep.ui.components.DeleteHoldingPositionDialog
+import io.github.suirinx.gildstep.ui.components.EditHoldingPositionDialog
 import io.github.suirinx.gildstep.ui.components.FailClosedLockOverlay
 import io.github.suirinx.gildstep.ui.components.FindFundWizardSheet
 import io.github.suirinx.gildstep.ui.components.GildstepBrandMark
@@ -95,8 +99,10 @@ import io.github.suirinx.gildstep.ui.screens.QrScannerScreen
 import io.github.suirinx.gildstep.ui.screens.QuickRecordSheet
 import io.github.suirinx.gildstep.ui.screens.RecoveryScreen
 import io.github.suirinx.gildstep.ui.screens.SettingsScreen
+import io.github.suirinx.gildstep.ui.screens.StrategyRebalanceScreen
 import io.github.suirinx.gildstep.ui.screens.SyncSettingsScreen
 import io.github.suirinx.gildstep.ui.screens.UiCustomizationScreen
+import io.github.suirinx.gildstep.ui.screens.UserManualScreen
 import io.github.suirinx.gildstep.ui.screens.ValuationCalibrationScreen
 import io.github.suirinx.gildstep.ui.screens.market.DisclosuresDirectoryScreen
 import io.github.suirinx.gildstep.ui.screens.market.MarketHomeScreen
@@ -158,6 +164,8 @@ private object GildstepRoutes {
     const val PORTFOLIO_RISK_BACKTEST = "portfolio_risk_backtest"
     const val PRO_ALERTS_BRIEF = "pro_alerts_brief/{tab}"
     const val PLAN = "plan"
+    const val STRATEGY_REBALANCE = "strategy_rebalance"
+    const val USER_MANUAL = "user_manual"
 
     fun proAlertsBrief(tab: String = "drawdown"): String = "pro_alerts_brief/$tab"
     const val DATA_HEALTH = "data_health"
@@ -326,6 +334,9 @@ private fun GildstepMainNavigationShell(
     var showQuickRecordSheet by rememberSaveable { mutableStateOf(false) }
     var showFindFundSheet by rememberSaveable { mutableStateOf(false) }
     var activeBookSegment by rememberSaveable { mutableStateOf(BookSegment.HOLDINGS) }
+    var overviewEditingHolding by remember { mutableStateOf<ComputedHolding?>(null) }
+    var overviewDeletingHolding by remember { mutableStateOf<ComputedHolding?>(null) }
+    val topBarScrollBehavior = TopAppBarDefaults.enterAlwaysScrollBehavior()
 
     val visiblePrimaryTabs = remember(prefs.hiddenBottomTabs) {
         val hidden = prefs.hiddenBottomTabs.map { it.lowercase() }.toSet()
@@ -424,15 +435,20 @@ private fun GildstepMainNavigationShell(
         Scaffold(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.canvas),
+                .background(colors.canvas)
+                .then(
+                    if (isTopLevelRoute) Modifier.nestedScroll(topBarScrollBehavior.nestedScrollConnection) else Modifier,
+                ),
             containerColor = colors.canvas,
             contentWindowInsets = if (isTopLevelRoute) WindowInsets.safeDrawing else WindowInsets(0, 0, 0, 0),
             topBar = {
                 if (isTopLevelRoute) {
-                    // Round 5 Batch 2: Clean zero-clutter TopAppBar (ONLY Brand + Sync pill + Privacy Eye; ZERO MoreVert!)
+                    // Round 7 Wave 2: Collapsible compact TopAppBar + minimal Sync status dot/chip
                     TopAppBar(
+                        scrollBehavior = topBarScrollBehavior,
                         colors = TopAppBarDefaults.topAppBarColors(
                             containerColor = colors.canvas,
+                            scrolledContainerColor = colors.canvas,
                             titleContentColor = colors.inkPrimary,
                         ),
                         title = {
@@ -440,7 +456,7 @@ private fun GildstepMainNavigationShell(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                GildstepBrandMark(size = 28.dp)
+                                GildstepBrandMark(size = 26.dp)
                                 Text(
                                     text = stringResource(R.string.app_name),
                                     style = MaterialTheme.typography.titleMedium,
@@ -455,6 +471,7 @@ private fun GildstepMainNavigationShell(
                                 status = overviewState.syncBadge,
                                 pendingCount = overviewState.pendingOutboxCount,
                                 onClick = { navController.navigate(GildstepRoutes.SYNC) { launchSingleTop = true } },
+                                compact = true,
                                 modifier = Modifier.testTag("btn_top_sync_badge"),
                             )
                             Spacer(modifier = Modifier.width(4.dp))
@@ -576,6 +593,8 @@ private fun GildstepMainNavigationShell(
                                 holdingsVm.openAssetDetail(h)
                                 navController.navigate(GildstepRoutes.ASSET_DETAIL) { launchSingleTop = true }
                             },
+                            onEditHolding = { h -> overviewEditingHolding = h },
+                            onDeleteHolding = { h -> overviewDeletingHolding = h },
                         )
                     }
 
@@ -594,7 +613,7 @@ private fun GildstepMainNavigationShell(
                                 navController.navigate(GildstepRoutes.US_HEATMAP) { launchSingleTop = true }
                             },
                             onOpenHotConcepts = {
-                                marketHubVm.selectSection(MarketHubSection.INDICES_AND_HEATMAP)
+                                marketHubVm.openHotConcepts()
                                 navController.navigate(GildstepRoutes.MARKET_RESEARCH_DETAIL) { launchSingleTop = true }
                             },
                             onOpenCalendar = {
@@ -647,6 +666,10 @@ private fun GildstepMainNavigationShell(
                                 round5ProVm.onWatchlistSearchQueryChanged("")
                                 showFindFundSheet = true
                             },
+                            proViewModel = round5ProVm,
+                            onOpenDisclosuresDirectory = {
+                                navController.navigate(GildstepRoutes.DISCLOSURES_DIRECTORY) { launchSingleTop = true }
+                            },
                         )
                     }
 
@@ -680,6 +703,8 @@ private fun GildstepMainNavigationShell(
                                 marketHubVm.selectSection(MarketHubSection.QUOTES_AND_KLINE)
                                 navController.navigate(GildstepRoutes.MARKET_RESEARCH_DETAIL) { launchSingleTop = true }
                             },
+                            initialAreaModeKey = round5ProState.preferredHeatmapAreaMode,
+                            onSelectAreaMode = { modeKey -> round5ProVm.setPreferredHeatmapAreaMode(modeKey) },
                         )
                     }
 
@@ -773,6 +798,8 @@ private fun GildstepMainNavigationShell(
                             onOpenDataHealth = { navController.navigate(GildstepRoutes.DATA_HEALTH) { launchSingleTop = true } },
                             onOpenSync = { navController.navigate(GildstepRoutes.SYNC) { launchSingleTop = true } },
                             onOpenConflicts = { navController.navigate(GildstepRoutes.CONFLICTS) { launchSingleTop = true } },
+                            onOpenStrategyRebalance = { navController.navigate(GildstepRoutes.STRATEGY_REBALANCE) { launchSingleTop = true } },
+                            onOpenUserManual = { navController.navigate(GildstepRoutes.USER_MANUAL) { launchSingleTop = true } },
                         )
                     }
 
@@ -872,13 +899,35 @@ private fun GildstepMainNavigationShell(
                                 onOpenCompareFunds = { code ->
                                     marketHubVm.toggleOverlapFundSelection(code)
                                     marketHubVm.selectSection(MarketHubSection.FUND_OVERLAP_AND_DISCOVERY)
-                                    navController.popBackStack()
-                                    navigateToPrimaryTab(PrimaryTab.MARKET)
+                                    navController.navigate(GildstepRoutes.MARKET_RESEARCH_DETAIL) { launchSingleTop = true }
                                 },
                                 onToggleQuotaWatch = { code -> marketHubVm.toggleQuotaAlert(code) },
                                 onRefreshQuota = { code -> round5ProVm.loadSingleFundQuota(code) },
                                 onOpenSipManager = { navController.navigate(GildstepRoutes.PLAN) { launchSingleTop = true } },
                                 onOpenCalibration = { navController.navigate(GildstepRoutes.VALUATION_CALIBRATION) { launchSingleTop = true } },
+                                accounts = holdingsState.accounts,
+                                onEditHoldingPosition = { sharesScaled, avgCostScaled, accId, customName ->
+                                    holdingsVm.editHoldingPosition(
+                                        assetId = selectedDetail.holding.assetId,
+                                        targetSharesScaled = sharesScaled,
+                                        avgCostScaled = avgCostScaled,
+                                        accountId = accId,
+                                        customName = customName,
+                                    )
+                                },
+                                onDeleteHoldingPosition = { purgeAll ->
+                                    holdingsVm.deleteHoldingPosition(
+                                        assetId = selectedDetail.holding.assetId,
+                                        purgeAll = purgeAll,
+                                        closePriceScaled = selectedDetail.holding.marketPriceScaled,
+                                        onCompleted = { navController.popBackStack() },
+                                    )
+                                },
+                                onClickRelatedLedgerItem = { ledgerItem ->
+                                    ledgerVm.selectItem(ledgerItem)
+                                    navController.popBackStack()
+                                    openBookAt(BookSegment.LEDGER)
+                                },
                             )
                         }
                     }
@@ -889,6 +938,26 @@ private fun GildstepMainNavigationShell(
                             privacyMasked = privacyMasked,
                             onBack = { navController.popBackStack() },
                             onOpenDataHealth = { navController.navigate(GildstepRoutes.DATA_HEALTH) { launchSingleTop = true } },
+                            onOpenStrategyRebalance = { navController.navigate(GildstepRoutes.STRATEGY_REBALANCE) { launchSingleTop = true } },
+                        )
+                    }
+
+                    composable(GildstepRoutes.STRATEGY_REBALANCE) {
+                        StrategyRebalanceScreen(
+                            container = container,
+                            overviewViewModel = overviewVm,
+                            privacyMasked = privacyMasked,
+                            onBack = { navController.popBackStack() },
+                        )
+                    }
+
+                    composable(GildstepRoutes.USER_MANUAL) {
+                        UserManualScreen(
+                            onBack = { navController.popBackStack() },
+                            onReplayOnboarding = {
+                                navController.popBackStack()
+                                settingsVm.replayOnboardingGuide()
+                            },
                         )
                     }
 
@@ -904,6 +973,15 @@ private fun GildstepMainNavigationShell(
                                 openBookAt(BookSegment.HOLDINGS)
                             },
                             onOpenLedger = {
+                                navController.popBackStack()
+                                openBookAt(BookSegment.LEDGER)
+                            },
+                            onOpenLedgerFiltered = { label, eventType, affectedIds ->
+                                ledgerVm.applyHealthFilter(
+                                    filterLabel = label,
+                                    eventType = eventType,
+                                    affectedEventOrSymbolIds = affectedIds,
+                                )
                                 navController.popBackStack()
                                 openBookAt(BookSegment.LEDGER)
                             },
@@ -974,6 +1052,9 @@ private fun GildstepMainNavigationShell(
                             onSensitiveScreenChanged = { container.setSensitiveScreenActive(it) },
                             onOpenBrokerConnect = {
                                 navController.navigate(GildstepRoutes.BROKER_CONNECT) { launchSingleTop = true }
+                            },
+                            onOpenUserManual = {
+                                navController.navigate(GildstepRoutes.USER_MANUAL) { launchSingleTop = true }
                             },
                         )
                     }
@@ -1102,5 +1183,41 @@ private fun GildstepMainNavigationShell(
                 )
             }
         }
+    }
+
+    overviewEditingHolding?.let { h ->
+        EditHoldingPositionDialog(
+            holding = h,
+            accounts = holdingsState.accounts,
+            privacyMasked = privacyMasked,
+            isZh = isChineseLocale(),
+            onDismiss = { overviewEditingHolding = null },
+            onSave = { sharesScaled, avgCostScaled, accId, customName ->
+                holdingsVm.editHoldingPosition(
+                    assetId = h.assetId,
+                    targetSharesScaled = sharesScaled,
+                    avgCostScaled = avgCostScaled,
+                    accountId = accId,
+                    customName = customName,
+                )
+                overviewEditingHolding = null
+            },
+        )
+    }
+
+    overviewDeletingHolding?.let { h ->
+        DeleteHoldingPositionDialog(
+            holding = h,
+            isZh = isChineseLocale(),
+            onDismiss = { overviewDeletingHolding = null },
+            onConfirmDelete = { purgeAll ->
+                holdingsVm.deleteHoldingPosition(
+                    assetId = h.assetId,
+                    purgeAll = purgeAll,
+                    closePriceScaled = h.marketPriceScaled,
+                )
+                overviewDeletingHolding = null
+            },
+        )
     }
 }

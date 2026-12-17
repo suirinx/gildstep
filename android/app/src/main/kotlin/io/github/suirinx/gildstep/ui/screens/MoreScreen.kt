@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.EventRepeat
 import androidx.compose.material.icons.rounded.HealthAndSafety
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Search
@@ -89,6 +90,8 @@ fun MoreScreen(
     onOpenDataHealth: () -> Unit,
     onOpenSync: () -> Unit,
     onOpenConflicts: () -> Unit,
+    onOpenStrategyRebalance: () -> Unit = onOpenPlanAutoSip,
+    onOpenUserManual: () -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
@@ -272,8 +275,16 @@ fun MoreScreen(
             SectionCard(title = if (isZh) "个人资产管理" else "Personal Wealth") {
                 MoreActionRow(
                     icon = Icons.Rounded.Balance,
-                    title = if (isZh) "目标、再平衡、固定账单与应急交接" else "Goals, Rebalance & Obligations",
-                    subtitle = if (isZh) "财务目标进度、目标配置偏离度与固定负债" else "Savings goals, drift targets & fixed obligations",
+                    title = if (isZh) "策略配比与再平衡（单标的 / 双模式）" else "Target Strategy & Dual-Mode Rebalance",
+                    subtitle = if (isZh) "自定义单标的或资产大类目标比例，全量调仓或纯补仓只买不卖" else "Holding/class targets, index merge, full or buy-only rebalance",
+                    onClick = onOpenStrategyRebalance,
+                    testTag = "more_item_strategy_rebalance",
+                )
+                HorizontalDivider(color = colors.border)
+                MoreActionRow(
+                    icon = Icons.Rounded.EventRepeat,
+                    title = if (isZh) "目标、固定账单与定投计划" else "Goals, Fixed Bills & Auto-SIP",
+                    subtitle = if (isZh) "策略配比、再平衡、固定账单与定投目标" else "Strategy targets, rebalance, fixed bills & SIP goals",
                     onClick = onOpenPlanAutoSip,
                     testTag = "more_item_personal_wealth",
                 )
@@ -311,9 +322,17 @@ fun MoreScreen(
             }
         }
 
-        // Group 7: 关于 (About)
+        // Group 7: 关于与指南 (About & User Manual)
         item {
-            SectionCard(title = if (isZh) "关于星阶" else "About Gildstep") {
+            SectionCard(title = if (isZh) "关于与使用指南" else "About & User Manual") {
+                MoreActionRow(
+                    icon = Icons.Rounded.MenuBook,
+                    title = if (isZh) "星阶使用指南（6 章操作手册）" else "Gildstep User Manual",
+                    subtitle = if (isZh) "账本口径、信用卡记账、再平衡与安全恢复速查" else "Scopes, credit cards, rebalance & recovery guide",
+                    onClick = onOpenUserManual,
+                    testTag = "more_item_user_manual",
+                )
+                HorizontalDivider(color = colors.border)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

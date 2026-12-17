@@ -23,8 +23,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountBalance
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,6 +47,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -59,30 +63,37 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
+import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
 import io.github.suirinx.gildstep.model.GildstepConstants
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.model.UsMarketDataSource
+import io.github.suirinx.gildstep.model.UserPreferences
+import io.github.suirinx.gildstep.ui.components.ClearAllLedgerHistoryDialog
 import io.github.suirinx.gildstep.ui.components.LiveThemePreviewGrid
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
+import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
 import io.github.suirinx.gildstep.ui.localizedAccountType
+import io.github.suirinx.gildstep.ui.localizedMarketDataSourcePreference
 import io.github.suirinx.gildstep.ui.localizedOverviewSection
 import io.github.suirinx.gildstep.ui.localizedThemeMode
 import io.github.suirinx.gildstep.ui.localizedThemePreset
 import io.github.suirinx.gildstep.ui.localizedUsMarketDataSource
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
+import io.github.suirinx.gildstep.ui.theme.GildstepType
 import io.github.suirinx.gildstep.viewmodel.SettingsViewModel
 
 private val REFRESH_INTERVAL_OPTIONS = listOf(15, 30, 60, 120)
-private val OVERVIEW_CUSTOM_SECTIONS = listOf("curve", "investable_cash", "top_holdings", "recent_activity")
+private val OVERVIEW_CUSTOM_SECTIONS = (UserPreferences.DEFAULT_OVERVIEW_SECTIONS + "curve").distinct()
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -93,6 +104,7 @@ fun SettingsScreen(
     onLockNow: () -> Unit,
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
     onOpenBrokerConnect: () -> Unit = {},
+    onOpenUserManual: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val prefs = state.preferences
@@ -104,6 +116,20 @@ fun SettingsScreen(
     var showCreateAccountDialog by rememberSaveable { mutableStateOf(false) }
     var showUnlockBrokerConfirm by rememberSaveable { mutableStateOf(false) }
     var editingAccount by remember { mutableStateOf<AccountRecord?>(null) }
+    var deletingAccount by remember { mutableStateOf<AccountRecord?>(null) }
+    var deletingAccountCounts by remember { mutableStateOf<AccountLinkedCounts?>(null) }
+    var deletingAccountStep by rememberSaveable { mutableStateOf(1) }
+    var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(deletingAccount?.id) {
+        val acc = deletingAccount
+        if (acc != null) {
+            deletingAccountCounts = viewModel.countLinkedRecordsForAccount(acc.id)
+        } else {
+            deletingAccountCounts = null
+            deletingAccountStep = 1
+        }
+    }
 
     // A02: Enforce FLAG_SECURE only while user is actively typing a new PIN
     DisposableEffect(newPin.isNotEmpty()) {
@@ -220,7 +246,63 @@ fun SettingsScreen(
                         checked = prefs.qdiiEstimateEnabled,
                         onCheckedChange = { viewModel.setQdiiEstimateEnabled(it) },
                     )
-                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
+                    Text(
+                        text = if (isZh) "数据源切换与连通性测速" else "Market Data Source & Connectivity Probe",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    SegmentedPillBar(
+                        items = MarketDataSourcePreference.entries,
+                        selectedItem = prefs.marketDataSourcePreference,
+                        onSelect = { viewModel.setMarketDataSourcePreference(it) },
+                        labelProvider = { localizedMarketDataSourcePreference(it, isZh) },
+                        modifier = Modifier.testTag("pills_settings_data_source"),
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { viewModel.runMarketSourceProbes() },
+                        enabled = !state.isProbingSources,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .testTag("btn_settings_probe_sources"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        if (state.isProbingSources) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                            Spacer(modifier = Modifier.width(8.dp))
+                        }
+                        Text(if (isZh) "一键检测 6 大数据源连通与延迟" else "Probe All 6 Public Sources & Latency")
+                    }
+                    if (state.marketSourceProbes.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            state.marketSourceProbes.forEach { probe ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (isZh) probe.labelZh else probe.labelEn,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StatusPill(
+                                        text = if (isZh) probe.detailZh else probe.detailEn,
+                                        color = if (probe.ok) colors.statusOk else colors.statusDanger,
+                                        backgroundColor = if (probe.ok) colors.statusOkSoft else colors.statusDangerSoft,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
                     Text(
                         text = if (isZh) "美股行情数据源（普通持仓默认公网免费源）" else "US Market Data Source (Public by Default)",
                         style = MaterialTheme.typography.labelSmall,
@@ -372,10 +454,16 @@ fun SettingsScreen(
 
                     state.statusMessage?.let { msg ->
                         Spacer(modifier = Modifier.height(8.dp))
-                        val displayMsg = when (msg) {
-                            "PIN_CONFIGURED" -> if (isZh) "本机安全密码已保存。" else "Local PIN saved."
-                            "ACCOUNT_CREATED" -> if (isZh) "已新建账户。" else "Account created."
-                            "ACCOUNT_UPDATED" -> if (isZh) "账户信息已更新。" else "Account updated."
+                        val displayMsg = when {
+                            msg == "PIN_CONFIGURED" -> if (isZh) "本机安全密码已保存。" else "Local PIN saved."
+                            msg == "ACCOUNT_CREATED" -> if (isZh) "已新建账户。" else "Account created."
+                            msg == "ACCOUNT_UPDATED" -> if (isZh) "账户信息已更新。" else "Account updated."
+                            msg == "ACCOUNT_DELETED" -> if (isZh) "已自动备份并删除账户。" else "Backed up and deleted account."
+                            msg.startsWith("CLEARED:") -> {
+                                val parts = msg.split(":")
+                                val cnt = parts.getOrNull(1) ?: "0"
+                                if (isZh) "已自动备份并清空 $cnt 条历史记录。" else "Backed up and cleared $cnt entries."
+                            }
                             else -> msg
                         }
                         Text(text = displayMsg, style = MaterialTheme.typography.bodySmall, color = colors.accent)
@@ -446,8 +534,11 @@ fun SettingsScreen(
                                         Text(sub, style = MaterialTheme.typography.bodySmall, color = colors.inkMuted)
                                     }
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        IconButton(onClick = { editingAccount = acc }, modifier = Modifier.size(44.dp)) {
+                                        IconButton(onClick = { editingAccount = acc }, modifier = Modifier.size(40.dp)) {
                                             Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                        }
+                                        IconButton(onClick = { deletingAccount = acc }, modifier = Modifier.size(40.dp)) {
+                                            Icon(Icons.Rounded.Delete, contentDescription = if (isZh) "删除账户" else "Delete account", tint = colors.statusDanger, modifier = Modifier.size(18.dp))
                                         }
                                         Switch(
                                             checked = !acc.archived,
@@ -473,18 +564,48 @@ fun SettingsScreen(
                 }
             }
 
-            // 6. Local Auto Backups Count & Clean Footer
+            // 6. Data Management, User Manual & Local Auto Backups
             item {
-                SectionCard(title = stringResource(R.string.settings_backups)) {
+                SectionCard(title = if (isZh) "数据管理与使用指南" else "Data Management & User Manual") {
                     Text(
                         text = if (isZh) {
-                            "已保留本地自动快照：${state.autoBackupCount} 份"
+                            "已保留本地自动快照：${state.autoBackupCount} 份 · 当前有效流水 ${state.activeEventCount} 笔"
                         } else {
-                            "Retained automatic snapshots: ${state.autoBackupCount}"
+                            "Retained automatic snapshots: ${state.autoBackupCount} · Active entries: ${state.activeEventCount}"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = onOpenUserManual,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_settings_user_manual"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        Icon(Icons.Rounded.MenuBook, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isZh) "查看星阶使用指南（6 章操作手册）" else "Open User Manual (6 Chapters)")
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    OutlinedButton(
+                        onClick = { showClearAllDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_settings_clear_all"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.55f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.statusDanger),
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isZh) "一键清空历史流水（两步确认+自动备份）" else "Clear All Ledger History (2-Step + Auto Backup)")
+                    }
                 }
             }
 
@@ -593,6 +714,80 @@ fun SettingsScreen(
                     includeInInvestment = includeInv,
                 )
                 editingAccount = null
+            },
+        )
+    }
+
+    deletingAccount?.let { acc ->
+        val counts = deletingAccountCounts
+        AlertDialog(
+            onDismissRequest = { deletingAccount = null },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = if (deletingAccountStep == 1) {
+                        if (isZh) "删除账户 · ${acc.name}" else "Delete Account · ${acc.name}"
+                    } else {
+                        if (isZh) "二次确认：永久删除账户" else "Final Confirmation: Delete Account"
+                    },
+                    color = colors.statusDanger,
+                )
+            },
+            text = {
+                Text(
+                    text = if (deletingAccountStep == 1) {
+                        if (isZh) {
+                            "该账户包含 ${counts?.assetCount ?: 0} 项持仓、${counts?.eventCount ?: 0} 笔交易流水。删除前系统会自动创建本地快照。"
+                        } else {
+                            "This account has ${counts?.assetCount ?: 0} holding(s) and ${counts?.eventCount ?: 0} ledger entries. An automatic backup is created first."
+                        }
+                    } else {
+                        if (isZh) {
+                            "确认永久删除账户「${acc.name}」及其全部关联记录？"
+                        } else {
+                            "Permanently delete ${acc.name} and all linked records?"
+                        }
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.inkSecondary,
+                )
+            },
+            confirmButton = {
+                if (deletingAccountStep == 1) {
+                    Button(
+                        onClick = { deletingAccountStep = 2 },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
+                    ) {
+                        Text(if (isZh) "下一步" else "Next")
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            viewModel.deleteAccountCascade(acc.id, hardDelete = true)
+                            deletingAccount = null
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
+                    ) {
+                        Text(if (isZh) "确认删除" else "Delete")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { if (deletingAccountStep == 2) deletingAccountStep = 1 else deletingAccount = null }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    if (showClearAllDialog) {
+        ClearAllLedgerHistoryDialog(
+            activeEventCount = state.activeEventCount,
+            isZh = isZh,
+            onDismiss = { showClearAllDialog = false },
+            onConfirmClear = { keepAccounts ->
+                showClearAllDialog = false
+                viewModel.clearAllLedgerHistory(keepAccounts = keepAccounts)
             },
         )
     }

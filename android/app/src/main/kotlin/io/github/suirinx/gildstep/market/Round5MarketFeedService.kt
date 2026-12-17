@@ -5,12 +5,16 @@ import io.github.suirinx.gildstep.domain.analytics.DisclosedStockPosition
 import io.github.suirinx.gildstep.domain.analytics.FearGreedSnapshot
 import io.github.suirinx.gildstep.domain.analytics.FearGreedSubFactor
 import io.github.suirinx.gildstep.domain.analytics.FearGreedZone
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
+import java.net.URLEncoder
+import java.nio.charset.Charset
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -136,6 +140,48 @@ data class FearGreedTrendResult(
     val fetchedAtUtc: String? = null,
 )
 
+enum class UsSentimentDimensionId(
+    val key: String,
+    val labelZh: String,
+    val labelEn: String,
+) {
+    CNN_FEAR_GREED("cnn_fng", "CNN 恐贪", "CNN F&G"),
+    VIX("vix", "VIX 恐慌", "VIX"),
+    VIX_TERM("vix_term", "VIX期限结构", "VIX/VIX3M"),
+    SKEW("skew", "SKEW 尾部风险", "SKEW"),
+    CREDIT_RISK("credit_risk", "信用偏好 HYG/TLT", "HYG/TLT"),
+    US10Y("us10y", "10Y 美债", "US 10Y"),
+    SPX_MA200("spx_ma200", "标普200日偏离", "SPX vs 200D"),
+    CRYPTO_FNG("crypto_fng", "加密恐贪", "Crypto F&G"),
+}
+
+data class SentimentCurvePoint(
+    val dateIso: String,
+    val value: Double,
+    val rating: String = "",
+)
+
+data class UsSentimentDimensionSnapshot(
+    val id: UsSentimentDimensionId,
+    val currentValue: Double?,
+    val unitLabel: String = "",
+    val prevValue: Double? = null,
+    val changePct: Double? = null,
+    val percentile1Y: Int? = null, // 0..100 rank within 1Y window
+    val statusZh: String,
+    val statusEn: String,
+    val tone: String = "neutral", // "positive" | "neutral" | "warn" | "danger"
+    val sourceLabelZh: String,
+    val sourceLabelEn: String,
+    val points: List<SentimentCurvePoint>,
+    val isBackwardationWarning: Boolean = false,
+    val cnnSnapshot: FearGreedSnapshot? = null,
+    val dataQuality: DataQuality,
+    val errorZh: String? = null,
+    val errorEn: String? = null,
+    val fetchedAtUtc: String? = null,
+)
+
 data class FundMultiQuarterEvolution(
     val fundCode: String,
     val quarters: List<FundTopHoldingsDisclosure>, // latest first
@@ -161,6 +207,10 @@ class Round5MarketFeedService(
     private val yahooBaseUrl: String = "https://query1.finance.yahoo.com",
     private val cnnBaseUrl: String = "https://production.dataviz.cnn.io",
     private val eastmoneyF10BaseUrl: String = "https://fundf10.eastmoney.com",
+    private val tencentQuoteBaseUrl: String = "https://qt.gtimg.cn",
+    private val eastMoneyHisBaseUrl: String = "https://push2his.eastmoney.com",
+    private val alternativeMeBaseUrl: String = "https://api.alternative.me",
+    private val getMarketDataSourcePreference: () -> MarketDataSourcePreference = { MarketDataSourcePreference.AUTO },
     private val allowLoopbackForTest: Boolean = false,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -170,26 +220,134 @@ class Round5MarketFeedService(
         symbols: List<String>,
         allowOnline: Boolean = true,
     ): Map<String, UsExtendedQuoteSnapshot> = withContext(Dispatchers.IO) {
-        val clean = symbols.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(28)
+        val clean = symbols.map { it.trim().uppercase() }.filter { it.isNotBlank() }.distinct().take(40)
         if (!allowOnline || clean.isEmpty()) return@withContext emptyMap()
-        val sem = Semaphore(4)
+        val nowUtc = Instant.now()
         val out = linkedMapOf<String, UsExtendedQuoteSnapshot>()
+
+        // 1. Fast single-batch Tencent US quote fetch -> yields real-time price, daily % AND real `marketCapUsd`!
+        val tencentMap = runCatching { fetchTencentUsExtendedBatch(clean, nowUtc) }.getOrDefault(emptyMap())
+        out.putAll(tencentMap)
+
+        // 2. Enrich with Yahoo extended pre/post session prices + fallback for any symbol missing from Tencent
+        val pref = getMarketDataSourcePreference()
+        val yahooTargets = if (pref == MarketDataSourcePreference.TENCENT) {
+            // Still fetch top 4 for pre/post/overnight strip + any symbol Tencent missed
+            (clean.filter { it !in out } + listOf("QQQ", "SPY", "NVDA", "AAPL").filter { it in clean }).distinct()
+        } else {
+            clean
+        }
+        val sem = Semaphore(4)
         coroutineScope {
-            clean.map { sym ->
+            yahooTargets.map { sym ->
                 async {
                     sem.withPermit {
                         val enc = YahooQuoteNormalizer.encodeYahooPathSymbol(sym)
                         val url = "$yahooBaseUrl/v8/finance/chart/$enc?range=5d&interval=1d&includePrePost=true"
                         val raw = runCatching { fetchText(url, NetworkPolicyId.MARKET_QUOTE_POLICY, quoteClient) }.getOrNull()
-                        val parsed = raw?.let { runCatching { parseYahooExtendedChartMeta(sym, it) }.getOrNull() }
+                        val parsed = raw?.let { runCatching { parseYahooExtendedChartMeta(sym, it, nowUtc) }.getOrNull() }
                         if (parsed != null) {
-                            synchronized(out) { out[sym] = parsed }
+                            synchronized(out) {
+                                val existing = out[sym]
+                                out[sym] = if (existing != null) {
+                                    // Preserve real marketCapUsd from Tencent when Yahoo chart meta omits marketCap!
+                                    parsed.copy(
+                                        marketCapUsd = parsed.marketCapUsd ?: existing.marketCapUsd,
+                                        regularPrice = parsed.regularPrice ?: existing.regularPrice,
+                                        regularChangeBps = parsed.regularChangeBps ?: existing.regularChangeBps,
+                                        prevClosePrice = parsed.prevClosePrice ?: existing.prevClosePrice,
+                                    )
+                                } else {
+                                    parsed
+                                }
+                            }
                         }
                     }
                 }
             }.awaitAll()
         }
         out
+    }
+
+    internal fun fetchTencentUsExtendedBatch(
+        symbols: List<String>,
+        nowUtc: Instant = Instant.now(),
+    ): Map<String, UsExtendedQuoteSnapshot> {
+        if (symbols.isEmpty()) return emptyMap()
+        val out = linkedMapOf<String, UsExtendedQuoteSnapshot>()
+        for (chunk in symbols.chunked(30)) {
+            val q = chunk.joinToString(",") { sym -> "us${sym.trim().uppercase(Locale.US)}" }
+            val url = "${tencentQuoteBaseUrl.trimEnd('/')}/q=$q"
+            NetworkPolicies.assertOutboundUrl(
+                policy = NetworkPolicyId.MARKET_QUOTE_POLICY,
+                rawUrl = url,
+                options = PolicyValidationOptions(allowLoopbackForTest = allowLoopbackForTest),
+            )
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", CHROME_USER_AGENT)
+                .get()
+                .build()
+            quoteClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val bytes = resp.body?.bytes() ?: return@use
+                val text = runCatching { String(bytes, Charset.forName("GB18030")) }.getOrElse { String(bytes, Charsets.UTF_8) }
+                out.putAll(parseTencentUsExtendedBatchBody(text, nowUtc))
+            }
+        }
+        return out
+    }
+
+    internal fun parseTencentUsExtendedBatchBody(
+        body: String,
+        nowUtc: Instant = Instant.now(),
+    ): Map<String, UsExtendedQuoteSnapshot> {
+        val out = linkedMapOf<String, UsExtendedQuoteSnapshot>()
+        val session = YahooQuoteNormalizer.resolveExchangeSessionState(
+            market = "US",
+            providerMarketState = null,
+            nowUtc = nowUtc,
+            fetchSucceeded = true,
+        )
+        for (line in body.lines()) {
+            val eqIdx = line.indexOf('=')
+            if (eqIdx <= 0) continue
+            val rawPayload = line.substring(eqIdx + 1).trim().trimEnd(';').trim('"')
+            if (rawPayload.isEmpty()) continue
+            val cols = rawPayload.split('~')
+            if (cols.size < 33) continue
+            val rawCode = cols[2].trim().uppercase(Locale.US)
+            val cleanSym = if (rawCode.startsWith("BRK.")) rawCode else rawCode.substringBefore('.')
+            if (cleanSym.isBlank()) continue
+            val price = cols[3].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val prevClose = cols[4].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val pct = cols[32].trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+            val changeBps = when {
+                pct != null -> (pct * 100.0).roundToInt()
+                prevClose != null -> (((price - prevClose) / prevClose) * 10_000.0).roundToInt()
+                else -> null
+            }
+            // Tencent US field 45 reports total market cap in billions of USD (e.g. "3450.12" -> $3.45T)
+            val rawCap = cols.getOrNull(45)?.trim()?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val capUsd = rawCap?.let { v -> if (v < 1_000_000.0) v * 1_000_000_000.0 else v }
+            out[cleanSym] = UsExtendedQuoteSnapshot(
+                symbol = cleanSym,
+                regularPrice = price,
+                prevClosePrice = prevClose,
+                regularChangeBps = changeBps,
+                preMarketPrice = null,
+                preMarketChangeBps = null,
+                postMarketPrice = null,
+                postMarketChangeBps = null,
+                sessionState = session,
+                degradedFromOvernight = false,
+                marketCapUsd = capUsd,
+                observedAtUtc = nowUtc.toString(),
+                fetchedAtUtc = nowUtc.toString(),
+                dataQuality = DataQuality.CONFIRMED,
+            )
+        }
+        return out
     }
 
     fun parseYahooExtendedChartMeta(
@@ -266,23 +424,217 @@ class Round5MarketFeedService(
     private suspend fun fetchIndicesConcurrently(targets: List<CategorizedIndexItem>): List<CategorizedIndexItem> {
         val sem = Semaphore(4)
         val nowUtc = Instant.now()
+        val pref = getMarketDataSourcePreference()
+
+        // Optional batch Tencent quote pre-fetch for mapped indices (blazing fast single call!)
+        val tencentCodes = targets.mapNotNull { INDEX_TENCENT_CODE_BY_KEY[it.code.uppercase()] }.distinct()
+        val tencentBatch = if (tencentCodes.isNotEmpty() && (pref == MarketDataSourcePreference.TENCENT || pref == MarketDataSourcePreference.AUTO)) {
+            runCatching { fetchTencentIndexBatch(tencentCodes, nowUtc) }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+
         return coroutineScope {
             targets.map { base ->
                 async {
                     sem.withPermit {
-                        val enc = YahooQuoteNormalizer.encodeYahooPathSymbol(base.yahooSymbol)
-                        val url = "$yahooBaseUrl/v8/finance/chart/$enc?range=1y&interval=1d"
-                        val raw = runCatching { fetchText(url, NetworkPolicyId.MARKET_QUOTE_POLICY, quoteClient) }.getOrNull()
-                        if (raw == null) {
-                            base.copy(sessionState = ExtendedSessionState.UNKNOWN, fetchedAtUtc = nowUtc.toString())
-                        } else {
-                            parseCategorizedIndexFromChart(base, raw, nowUtc)
-                                ?: base.copy(sessionState = ExtendedSessionState.UNKNOWN, fetchedAtUtc = nowUtc.toString())
-                        }
+                        fetchSingleIndexMultiSource(base, pref, tencentBatch, nowUtc)
                     }
                 }
             }.awaitAll()
         }
+    }
+
+    private fun fetchSingleIndexMultiSource(
+        base: CategorizedIndexItem,
+        pref: MarketDataSourcePreference,
+        tencentBatch: Map<String, TencentIndexQuote>,
+        nowUtc: Instant,
+    ): CategorizedIndexItem {
+        val codeKey = base.code.uppercase()
+        val isCnOrHstech = codeKey in setOf("CSI300", "HSTECH")
+        val order = when (pref) {
+            MarketDataSourcePreference.TENCENT -> listOf("tencent", "eastmoney", "yahoo")
+            MarketDataSourcePreference.EASTMONEY -> listOf("eastmoney", "tencent", "yahoo")
+            MarketDataSourcePreference.YAHOO -> listOf("yahoo", "tencent", "eastmoney")
+            MarketDataSourcePreference.AUTO -> if (isCnOrHstech) {
+                listOf("eastmoney", "tencent", "yahoo")
+            } else {
+                listOf("yahoo", "tencent", "eastmoney")
+            }
+        }
+
+        for (src in order) {
+            val resolved: CategorizedIndexItem? = when (src) {
+                "yahoo" -> {
+                    val enc = YahooQuoteNormalizer.encodeYahooPathSymbol(base.yahooSymbol)
+                    val url = "$yahooBaseUrl/v8/finance/chart/$enc?range=1y&interval=1d"
+                    val raw = runCatching { fetchText(url, NetworkPolicyId.MARKET_QUOTE_POLICY, quoteClient) }.getOrNull()
+                    raw?.let { runCatching { parseCategorizedIndexFromChart(base, it, nowUtc) }.getOrNull() }
+                }
+                "eastmoney" -> {
+                    val secid = INDEX_EASTMONEY_SECID_BY_KEY[codeKey]
+                    if (secid != null) {
+                        runCatching { fetchEastMoneyIndex1Y(base, secid, nowUtc) }.getOrNull()
+                    } else null
+                }
+                "tencent" -> {
+                    val tcSym = INDEX_TENCENT_CODE_BY_KEY[codeKey]
+                    val hit = tcSym?.let { tencentBatch[it.lowercase()] }
+                        ?: tcSym?.let { runCatching { fetchTencentIndexBatch(listOf(it), nowUtc)[it.lowercase()] }.getOrNull() }
+                    hit?.let { q ->
+                        val session = YahooQuoteNormalizer.resolveExchangeSessionState(
+                            market = base.market,
+                            providerMarketState = null,
+                            nowUtc = nowUtc,
+                            fetchSucceeded = true,
+                        )
+                        val high52 = q.high52w?.takeIf { it > 0.0 }
+                        base.copy(
+                            lastPrice = q.lastPrice,
+                            prevClose = q.prevClose,
+                            changeBps = q.changeBps,
+                            high52w = high52,
+                            drawdown52wBps = YahooQuoteNormalizer.computeDrawdownBps(q.lastPrice, high52),
+                            peak52wVerified = high52 != null,
+                            sessionState = session,
+                            observedAtUtc = nowUtc.toString(),
+                            fetchedAtUtc = nowUtc.toString(),
+                            dataQuality = DataQuality.CONFIRMED,
+                        )
+                    }
+                }
+                else -> null
+            }
+            if (resolved != null && resolved.dataQuality == DataQuality.CONFIRMED && resolved.lastPrice != null) {
+                return resolved
+            }
+        }
+        return base.copy(sessionState = ExtendedSessionState.UNKNOWN, fetchedAtUtc = nowUtc.toString())
+    }
+
+    internal data class TencentIndexQuote(
+        val tencentSym: String,
+        val lastPrice: Double,
+        val prevClose: Double?,
+        val changeBps: Int?,
+        val high52w: Double? = null,
+    )
+
+    internal fun fetchTencentIndexBatch(
+        tencentSymbols: List<String>,
+        nowUtc: Instant = Instant.now(),
+    ): Map<String, TencentIndexQuote> {
+        if (tencentSymbols.isEmpty()) return emptyMap()
+        val url = "${tencentQuoteBaseUrl.trimEnd('/')}/q=${tencentSymbols.joinToString(",")}"
+        NetworkPolicies.assertOutboundUrl(
+            policy = NetworkPolicyId.MARKET_QUOTE_POLICY,
+            rawUrl = url,
+            options = PolicyValidationOptions(allowLoopbackForTest = allowLoopbackForTest),
+        )
+        val req = Request.Builder().url(url).header("User-Agent", CHROME_USER_AGENT).get().build()
+        return quoteClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return emptyMap()
+            val bytes = resp.body?.bytes() ?: return emptyMap()
+            val text = runCatching { String(bytes, Charset.forName("GB18030")) }.getOrElse { String(bytes, Charsets.UTF_8) }
+            parseTencentIndexBatchBody(text)
+        }
+    }
+
+    internal fun parseTencentIndexBatchBody(body: String): Map<String, TencentIndexQuote> {
+        val out = linkedMapOf<String, TencentIndexQuote>()
+        for (line in body.lines()) {
+            val eqIdx = line.indexOf('=')
+            if (eqIdx <= 0) continue
+            val keyPart = line.substring(0, eqIdx).substringAfter("v_").trim().lowercase(Locale.US)
+            val rawPayload = line.substring(eqIdx + 1).trim().trimEnd(';').trim('"')
+            if (keyPart.isEmpty() || rawPayload.isEmpty()) continue
+            val cols = rawPayload.split('~')
+            if (cols.size < 33) continue
+            val price = cols[3].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val prevClose = cols[4].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+            val pct = cols[32].trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+            val changeBps = when {
+                pct != null -> (pct * 100.0).roundToInt()
+                prevClose != null -> (((price - prevClose) / prevClose) * 10_000.0).roundToInt()
+                else -> null
+            }
+            out[keyPart] = TencentIndexQuote(
+                tencentSym = keyPart,
+                lastPrice = price,
+                prevClose = prevClose,
+                changeBps = changeBps,
+                high52w = null,
+            )
+        }
+        return out
+    }
+
+    private fun fetchEastMoneyIndex1Y(
+        base: CategorizedIndexItem,
+        secid: String,
+        nowUtc: Instant,
+    ): CategorizedIndexItem? {
+        val url = "${eastMoneyHisBaseUrl.trimEnd('/')}/api/qt/stock/kline/get" +
+            "?secid=${URLEncoder.encode(secid, "UTF-8")}&klt=101&fqt=1&beg=0&end=20500101&lmt=260" +
+            "&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56"
+        NetworkPolicies.assertOutboundUrl(
+            policy = NetworkPolicyId.MARKET_QUOTE_POLICY,
+            rawUrl = url,
+            options = PolicyValidationOptions(allowLoopbackForTest = allowLoopbackForTest),
+        )
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", CHROME_USER_AGENT)
+            .header("Referer", "https://quote.eastmoney.com/")
+            .get()
+            .build()
+        val body = quoteClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            resp.body?.string().orEmpty()
+        }
+        return parseEastMoneyIndex1YJson(base, body, nowUtc)
+    }
+
+    internal fun parseEastMoneyIndex1YJson(
+        base: CategorizedIndexItem,
+        rawJson: String,
+        nowUtc: Instant = Instant.now(),
+    ): CategorizedIndexItem? {
+        val data = json.parseToJsonElement(rawJson).jsonObject["data"]?.jsonObject ?: return null
+        val klines = data["klines"]?.jsonArray ?: return null
+        val closes = mutableListOf<Double>()
+        val highs = mutableListOf<Double>()
+        for (el in klines) {
+            val cols = el.jsonPrimitive.content.split(',')
+            if (cols.size < 5) continue
+            val close = cols[2].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val high = cols[3].trim().toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 } ?: close
+            closes += close
+            highs += maxOf(high, close)
+        }
+        if (closes.isEmpty()) return null
+        val last = closes.last()
+        val prev = if (closes.size >= 2) closes[closes.lastIndex - 1] else null
+        val high52w = if (highs.size >= 180) highs.maxOrNull() else null
+        val session = YahooQuoteNormalizer.resolveExchangeSessionState(
+            market = base.market,
+            providerMarketState = null,
+            nowUtc = nowUtc,
+            fetchSucceeded = true,
+        )
+        return base.copy(
+            lastPrice = last,
+            prevClose = prev,
+            changeBps = YahooQuoteNormalizer.computeChangeBps(last, prev),
+            high52w = high52w,
+            drawdown52wBps = YahooQuoteNormalizer.computeDrawdownBps(last, high52w),
+            peak52wVerified = high52w != null,
+            sessionState = session,
+            observedAtUtc = nowUtc.toString(),
+            fetchedAtUtc = nowUtc.toString(),
+            dataQuality = DataQuality.CONFIRMED,
+        )
     }
 
     internal fun parseCategorizedIndexFromChart(
@@ -646,6 +998,418 @@ class Round5MarketFeedService(
     }
 
     /**
+     * Round 7 Wave 1: 8-Dimension US Market Sentiment Cockpit!
+     * Concurrently fetches CNN Fear & Greed, VIX, VIX/VIX3M Term Structure (Backwardation > 1.0),
+     * SKEW Tail Risk, Credit Risk Appetite (HYG/TLT), US 10Y Yield (^TNX), S&P 500 vs 200D SMA Deviation,
+     * and Crypto Fear & Greed (alternative.me) with per-card graceful degradation!
+     */
+    suspend fun fetchUsSentimentCockpit(
+        allowOnline: Boolean = true,
+    ): Map<UsSentimentDimensionId, UsSentimentDimensionSnapshot> = withContext(Dispatchers.IO) {
+        val nowIso = Instant.now().toString()
+        if (!allowOnline) {
+            return@withContext UsSentimentDimensionId.entries.associateWith { id ->
+                unavailableSentiment(
+                    id = id,
+                    zh = "当前为离线状态，联网后点击刷新即可查看。",
+                    en = "Offline mode; connect and refresh to load.",
+                    fetchedAtUtc = nowIso,
+                )
+            }
+        }
+        val sem = Semaphore(4)
+        coroutineScope {
+            val cnnDef = async { sem.withPermit { runCatching { fetchCnnDimension(nowIso) }.getOrElse { err -> unavailableSentiment(UsSentimentDimensionId.CNN_FEAR_GREED, err, nowIso) } } }
+            val vixSeriesDef = async { sem.withPermit { runCatching { fetchYahooDailySeries("^VIX", "1y") }.getOrDefault(emptyList()) } }
+            val vix3mSeriesDef = async { sem.withPermit { runCatching { fetchYahooDailySeries("^VIX3M", "1y") }.getOrDefault(emptyList()) } }
+            val skewSeriesDef = async { sem.withPermit { runCatching { fetchYahooDailySeries("^SKEW", "1y") }.getOrDefault(emptyList()) } }
+            val hygSeriesDef = async { sem.withPermit { runCatching { fetchYahooDailySeries("HYG", "1y") }.getOrDefault(emptyList()) } }
+            val tltSeriesDef = async { sem.withPermit { runCatching { fetchYahooDailySeries("TLT", "1y") }.getOrDefault(emptyList()) } }
+            val tnxSeriesDef = async { sem.withPermit { runCatching { fetchYahooDailySeries("^TNX", "1y") }.getOrDefault(emptyList()) } }
+            val spxSeriesDef = async { sem.withPermit { runCatching { fetchYahooDailySeries("^GSPC", "2y") }.getOrDefault(emptyList()) } }
+            val cryptoDef = async { sem.withPermit { runCatching { fetchCryptoFearGreedDimension(nowIso) }.getOrElse { err -> unavailableSentiment(UsSentimentDimensionId.CRYPTO_FNG, err, nowIso) } } }
+
+            val cnnSnap = cnnDef.await()
+            val vixPts = vixSeriesDef.await()
+            val vix3mPts = vix3mSeriesDef.await()
+            val skewPts = skewSeriesDef.await()
+            val hygPts = hygSeriesDef.await()
+            val tltPts = tltSeriesDef.await()
+            val tnxPts = tnxSeriesDef.await()
+            val spxPts = spxSeriesDef.await()
+            val cryptoSnap = cryptoDef.await()
+
+            linkedMapOf(
+                UsSentimentDimensionId.CNN_FEAR_GREED to cnnSnap,
+                UsSentimentDimensionId.VIX to buildVixDimension(vixPts, nowIso),
+                UsSentimentDimensionId.VIX_TERM to buildVixTermDimension(vixPts, vix3mPts, nowIso),
+                UsSentimentDimensionId.SKEW to buildSkewDimension(skewPts, nowIso),
+                UsSentimentDimensionId.CREDIT_RISK to buildCreditRiskDimension(hygPts, tltPts, nowIso),
+                UsSentimentDimensionId.US10Y to buildUs10yDimension(tnxPts, nowIso),
+                UsSentimentDimensionId.SPX_MA200 to buildSpxMa200Dimension(spxPts, nowIso),
+                UsSentimentDimensionId.CRYPTO_FNG to cryptoSnap,
+            )
+        }
+    }
+
+    private suspend fun fetchCnnDimension(nowIso: String): UsSentimentDimensionSnapshot {
+        val trend = fetchCnnFearGreed1YTrend(allowOnline = true)
+        val pts = trend.points.map { SentimentCurvePoint(it.dateIso, it.scoreExact, it.rating) }
+        val curVal = trend.currentSnapshot?.score?.toDouble() ?: pts.lastOrNull()?.value
+        if (curVal == null || trend.dataQuality == DataQuality.UNAVAILABLE) {
+            return unavailableSentiment(
+                id = UsSentimentDimensionId.CNN_FEAR_GREED,
+                zh = trend.errorZh ?: "CNN 恐贪暂不可用，请重试。",
+                en = trend.errorEn ?: "CNN Fear & Greed unavailable.",
+                fetchedAtUtc = nowIso,
+            )
+        }
+        val zone = FearGreedZone.fromScore(curVal.roundToInt())
+        val prevVal = trend.currentSnapshot?.previousCloseScore?.toDouble() ?: pts.getOrNull(pts.lastIndex - 1)?.value
+        val tone = when (zone) {
+            FearGreedZone.EXTREME_FEAR -> "danger"
+            FearGreedZone.FEAR -> "warn"
+            FearGreedZone.NEUTRAL -> "neutral"
+            FearGreedZone.GREED, FearGreedZone.EXTREME_GREED -> "positive"
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.CNN_FEAR_GREED,
+            currentValue = curVal,
+            unitLabel = "/100",
+            prevValue = prevVal,
+            changePct = prevVal?.takeIf { it > 0.0 }?.let { ((curVal - it) / it) * 100.0 },
+            percentile1Y = computePercentile1Y(pts.map { it.value }, curVal),
+            statusZh = zone.labelZh,
+            statusEn = zone.labelEn,
+            tone = tone,
+            sourceLabelZh = "CNN 市场恐惧与贪婪指数",
+            sourceLabelEn = "CNN Fear & Greed Index",
+            points = pts,
+            cnnSnapshot = trend.currentSnapshot,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    internal fun buildVixDimension(points: List<SentimentCurvePoint>, nowIso: String = Instant.now().toString()): UsSentimentDimensionSnapshot {
+        val cur = points.lastOrNull()?.value ?: return unavailableSentiment(UsSentimentDimensionId.VIX, "暂未获取到 ^VIX 数据。", "Unable to load ^VIX.", nowIso)
+        val prev = points.getOrNull(points.lastIndex - 1)?.value
+        val (zh, en, tone) = when {
+            cur >= 30.0 -> Triple("极度恐慌 (高波动)", "Extreme Panic (High Vol)", "danger")
+            cur >= 20.0 -> Triple("波动升温 (谨慎)", "Elevated Volatility", "warn")
+            cur >= 14.0 -> Triple("常态平稳", "Normal Regime", "neutral")
+            else -> Triple("低波自满", "Low Vol Complacency", "positive")
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.VIX,
+            currentValue = cur,
+            unitLabel = "",
+            prevValue = prev,
+            changePct = prev?.takeIf { it > 0.0 }?.let { ((cur - it) / it) * 100.0 },
+            percentile1Y = computePercentile1Y(points.map { it.value }, cur),
+            statusZh = zh,
+            statusEn = en,
+            tone = tone,
+            sourceLabelZh = "CBOE 波动率指数 (^VIX)",
+            sourceLabelEn = "CBOE Volatility Index (^VIX)",
+            points = points,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    internal fun buildVixTermDimension(
+        vixPoints: List<SentimentCurvePoint>,
+        vix3mPoints: List<SentimentCurvePoint>,
+        nowIso: String = Instant.now().toString(),
+    ): UsSentimentDimensionSnapshot {
+        val v3mByDate = vix3mPoints.associate { it.dateIso to it.value }
+        val ratioPts = vixPoints.mapNotNull { p ->
+            val v3m = v3mByDate[p.dateIso] ?: return@mapNotNull null
+            if (v3m <= 0.0) return@mapNotNull null
+            SentimentCurvePoint(p.dateIso, p.value / v3m)
+        }
+        val cur = ratioPts.lastOrNull()?.value
+            ?: return unavailableSentiment(UsSentimentDimensionId.VIX_TERM, "暂未获取到 VIX/VIX3M 期限结构。", "VIX/VIX3M ratio unavailable.", nowIso)
+        val prev = ratioPts.getOrNull(ratioPts.lastIndex - 1)?.value
+        val backwardation = cur > 1.0
+        val (zh, en, tone) = when {
+            backwardation -> Triple("期限倒挂预警 (Backwardation)", "Backwardation Stress (>1.0)", "danger")
+            cur >= 0.92 -> Triple("结构趋紧", "Tightening Term Structure", "warn")
+            else -> Triple("正常升水 (Contango)", "Healthy Contango", "positive")
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.VIX_TERM,
+            currentValue = cur,
+            unitLabel = "x",
+            prevValue = prev,
+            changePct = prev?.takeIf { it > 0.0 }?.let { ((cur - it) / it) * 100.0 },
+            percentile1Y = computePercentile1Y(ratioPts.map { it.value }, cur),
+            statusZh = zh,
+            statusEn = en,
+            tone = tone,
+            sourceLabelZh = "CBOE ^VIX / ^VIX3M 期限比值",
+            sourceLabelEn = "CBOE ^VIX / ^VIX3M Term Ratio",
+            points = ratioPts,
+            isBackwardationWarning = backwardation,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    internal fun buildSkewDimension(points: List<SentimentCurvePoint>, nowIso: String = Instant.now().toString()): UsSentimentDimensionSnapshot {
+        val cur = points.lastOrNull()?.value ?: return unavailableSentiment(UsSentimentDimensionId.SKEW, "暂未获取到 ^SKEW 数据。", "Unable to load ^SKEW.", nowIso)
+        val prev = points.getOrNull(points.lastIndex - 1)?.value
+        val (zh, en, tone) = when {
+            cur >= 145.0 -> Triple("黑天鹅尾部对冲偏高", "Elevated Tail-Risk Hedging", "danger")
+            cur >= 130.0 -> Triple("尾部风险偏警觉", "Moderate Tail Risk", "warn")
+            else -> Triple("尾部定价温和", "Calm Tail Pricing", "positive")
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.SKEW,
+            currentValue = cur,
+            unitLabel = "",
+            prevValue = prev,
+            changePct = prev?.takeIf { it > 0.0 }?.let { ((cur - it) / it) * 100.0 },
+            percentile1Y = computePercentile1Y(points.map { it.value }, cur),
+            statusZh = zh,
+            statusEn = en,
+            tone = tone,
+            sourceLabelZh = "CBOE 尾部偏度指数 (^SKEW)",
+            sourceLabelEn = "CBOE SKEW Tail Risk (^SKEW)",
+            points = points,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    internal fun buildCreditRiskDimension(
+        hygPoints: List<SentimentCurvePoint>,
+        tltPoints: List<SentimentCurvePoint>,
+        nowIso: String = Instant.now().toString(),
+    ): UsSentimentDimensionSnapshot {
+        val tltByDate = tltPoints.associate { it.dateIso to it.value }
+        val ratioPts = hygPoints.mapNotNull { p ->
+            val tlt = tltByDate[p.dateIso] ?: return@mapNotNull null
+            if (tlt <= 0.0) return@mapNotNull null
+            SentimentCurvePoint(p.dateIso, p.value / tlt)
+        }
+        val cur = ratioPts.lastOrNull()?.value
+            ?: return unavailableSentiment(UsSentimentDimensionId.CREDIT_RISK, "暂未获取到 HYG/TLT 信用比值。", "HYG/TLT ratio unavailable.", nowIso)
+        val prev = ratioPts.getOrNull(ratioPts.lastIndex - 1)?.value
+        val pct1y = computePercentile1Y(ratioPts.map { it.value }, cur)
+        val (zh, en, tone) = when {
+            (pct1y ?: 50) >= 65 -> Triple("风险偏好强劲 (Risk-On)", "Strong Risk-On Credit", "positive")
+            (pct1y ?: 50) <= 30 -> Triple("避险偏向美债 (Risk-Off)", "Risk-Off Flight to Safety", "warn")
+            else -> Triple("信用偏好均衡", "Balanced Credit Appetite", "neutral")
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.CREDIT_RISK,
+            currentValue = cur,
+            unitLabel = "x",
+            prevValue = prev,
+            changePct = prev?.takeIf { it > 0.0 }?.let { ((cur - it) / it) * 100.0 },
+            percentile1Y = pct1y,
+            statusZh = zh,
+            statusEn = en,
+            tone = tone,
+            sourceLabelZh = "高收益债/长久期美债 (HYG / TLT)",
+            sourceLabelEn = "High-Yield vs Long Treasury (HYG / TLT)",
+            points = ratioPts,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    internal fun buildUs10yDimension(points: List<SentimentCurvePoint>, nowIso: String = Instant.now().toString()): UsSentimentDimensionSnapshot {
+        val normalized = points.map { p ->
+            val pctVal = if (p.value > 20.0) p.value / 10.0 else p.value
+            p.copy(value = pctVal)
+        }
+        val cur = normalized.lastOrNull()?.value
+            ?: return unavailableSentiment(UsSentimentDimensionId.US10Y, "暂未获取到 10Y 美债收益率。", "US 10Y yield unavailable.", nowIso)
+        val prev = normalized.getOrNull(normalized.lastIndex - 1)?.value
+        val (zh, en, tone) = when {
+            cur >= 4.75 -> Triple("高利率估值压制区", "High Yield Valuation Pressure", "danger")
+            cur >= 4.25 -> Triple("利率偏高震荡", "Elevated Yield Zone", "warn")
+            else -> Triple("利率环境相对温和", "Supportive Yield Regime", "positive")
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.US10Y,
+            currentValue = cur,
+            unitLabel = "%",
+            prevValue = prev,
+            changePct = prev?.takeIf { it > 0.0 }?.let { ((cur - it) / it) * 100.0 },
+            percentile1Y = computePercentile1Y(normalized.map { it.value }, cur),
+            statusZh = zh,
+            statusEn = en,
+            tone = tone,
+            sourceLabelZh = "美国 10 年期国债收益率 (^TNX)",
+            sourceLabelEn = "US 10Y Treasury Yield (^TNX)",
+            points = normalized,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    internal fun buildSpxMa200Dimension(points2Y: List<SentimentCurvePoint>, nowIso: String = Instant.now().toString()): UsSentimentDimensionSnapshot {
+        if (points2Y.size < 200) {
+            return unavailableSentiment(
+                id = UsSentimentDimensionId.SPX_MA200,
+                zh = "标普500 历史日线不足 200 根，暂无法计算 200 日偏离度。",
+                en = "Fewer than 200 S&P 500 daily bars available.",
+                fetchedAtUtc = nowIso,
+            )
+        }
+        var rolling = 0.0
+        val devPts = mutableListOf<SentimentCurvePoint>()
+        for (i in points2Y.indices) {
+            rolling += points2Y[i].value
+            if (i >= 200) rolling -= points2Y[i - 200].value
+            if (i >= 199) {
+                val ma200 = rolling / 200.0
+                if (ma200 > 0.0) {
+                    val devPct = ((points2Y[i].value - ma200) / ma200) * 100.0
+                    devPts += SentimentCurvePoint(points2Y[i].dateIso, devPct)
+                }
+            }
+        }
+        val recent1Y = devPts.takeLast(252)
+        val cur = recent1Y.lastOrNull()?.value
+            ?: return unavailableSentiment(UsSentimentDimensionId.SPX_MA200, "标普 200 日偏离暂不可用。", "SPX vs 200D unavailable.", nowIso)
+        val prev = recent1Y.getOrNull(recent1Y.lastIndex - 1)?.value
+        val (zh, en, tone) = when {
+            cur >= 12.0 -> Triple("高于年线显著过热", "Stretched Above 200D SMA", "warn")
+            cur >= 0.0 -> Triple("多头趋势 (年线上方)", "Bullish Above 200D SMA", "positive")
+            cur >= -6.0 -> Triple("跌破年线弱势整理", "Below 200D SMA", "warn")
+            else -> Triple("深幅超卖区", "Deeply Oversold vs 200D", "danger")
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.SPX_MA200,
+            currentValue = cur,
+            unitLabel = "%",
+            prevValue = prev,
+            changePct = prev?.let { cur - it },
+            percentile1Y = computePercentile1Y(recent1Y.map { it.value }, cur),
+            statusZh = zh,
+            statusEn = en,
+            tone = tone,
+            sourceLabelZh = "标普 500 相对 200 日均线偏离 (^GSPC)",
+            sourceLabelEn = "S&P 500 % Distance vs 200D SMA",
+            points = recent1Y,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    private fun fetchCryptoFearGreedDimension(nowIso: String): UsSentimentDimensionSnapshot {
+        val url = "${alternativeMeBaseUrl.trimEnd('/')}/fng/?limit=365"
+        val raw = fetchText(url, NetworkPolicyId.MARKET_INTEL_POLICY, intelClient)
+        return parseAlternativeMeCryptoFngJson(raw, nowIso)
+            ?: unavailableSentiment(UsSentimentDimensionId.CRYPTO_FNG, "暂未解析到加密恐贪数据。", "Unable to parse Crypto F&G.", nowIso)
+    }
+
+    internal fun parseAlternativeMeCryptoFngJson(
+        rawJson: String,
+        nowIso: String = Instant.now().toString(),
+    ): UsSentimentDimensionSnapshot? {
+        val data = json.parseToJsonElement(rawJson).jsonObject["data"]?.jsonArray ?: return null
+        val pts = data.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val v = o["value"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val tsSec = o["timestamp"]?.jsonPrimitive?.contentOrNull?.toLongOrNull() ?: return@mapNotNull null
+            val rating = o["value_classification"]?.jsonPrimitive?.contentOrNull.orEmpty()
+            val dateIso = Instant.ofEpochSecond(tsSec).atZone(ZoneId.of("UTC")).toLocalDate().toString()
+            SentimentCurvePoint(dateIso = dateIso, value = v.coerceIn(0.0, 100.0), rating = rating)
+        }.distinctBy { it.dateIso }.sortedBy { it.dateIso }
+        val cur = pts.lastOrNull()?.value ?: return null
+        val prev = pts.getOrNull(pts.lastIndex - 1)?.value
+        val zone = FearGreedZone.fromScore(cur.roundToInt())
+        val tone = when (zone) {
+            FearGreedZone.EXTREME_FEAR -> "danger"
+            FearGreedZone.FEAR -> "warn"
+            FearGreedZone.NEUTRAL -> "neutral"
+            FearGreedZone.GREED, FearGreedZone.EXTREME_GREED -> "positive"
+        }
+        return UsSentimentDimensionSnapshot(
+            id = UsSentimentDimensionId.CRYPTO_FNG,
+            currentValue = cur,
+            unitLabel = "/100",
+            prevValue = prev,
+            changePct = prev?.takeIf { it > 0.0 }?.let { ((cur - it) / it) * 100.0 },
+            percentile1Y = computePercentile1Y(pts.map { it.value }, cur),
+            statusZh = zone.labelZh,
+            statusEn = zone.labelEn,
+            tone = tone,
+            sourceLabelZh = "Alternative.me 加密恐慌与贪婪指数",
+            sourceLabelEn = "Alternative.me Crypto Fear & Greed",
+            points = pts,
+            dataQuality = DataQuality.CONFIRMED,
+            fetchedAtUtc = nowIso,
+        )
+    }
+
+    private fun fetchYahooDailySeries(yahooSymbol: String, range: String): List<SentimentCurvePoint> {
+        val enc = YahooQuoteNormalizer.encodeYahooPathSymbol(yahooSymbol)
+        val url = "$yahooBaseUrl/v8/finance/chart/$enc?range=$range&interval=1d"
+        val raw = fetchText(url, NetworkPolicyId.MARKET_QUOTE_POLICY, quoteClient)
+        return parseYahooDailyCurvePoints(raw)
+    }
+
+    internal fun parseYahooDailyCurvePoints(rawJson: String): List<SentimentCurvePoint> {
+        val result = json.parseToJsonElement(rawJson).jsonObject["chart"]?.jsonObject
+            ?.get("result")?.jsonArray?.firstOrNull()?.jsonObject ?: return emptyList()
+        val timestamps = result["timestamp"]?.jsonArray.orEmpty().mapNotNull { it.jsonPrimitive.longOrNull }
+        val closes = result["indicators"]?.jsonObject?.get("quote")?.jsonArray?.firstOrNull()?.jsonObject
+            ?.get("close")?.jsonArray ?: return emptyList()
+        val out = mutableListOf<SentimentCurvePoint>()
+        val count = minOf(timestamps.size, closes.size)
+        for (i in 0 until count) {
+            val c = closes[i].jsonPrimitive.doubleOrNull?.takeIf { it.isFinite() && it > 0.0 } ?: continue
+            val d = Instant.ofEpochSecond(timestamps[i]).atZone(nyZone).toLocalDate().toString()
+            out += SentimentCurvePoint(dateIso = d, value = c)
+        }
+        return out.distinctBy { it.dateIso }.sortedBy { it.dateIso }
+    }
+
+    private fun computePercentile1Y(values: List<Double>, current: Double): Int? {
+        if (values.isEmpty()) return null
+        val belowOrEqual = values.count { it <= current }
+        return ((belowOrEqual.toDouble() / values.size.toDouble()) * 100.0).roundToInt().coerceIn(0, 100)
+    }
+
+    private fun unavailableSentiment(
+        id: UsSentimentDimensionId,
+        err: Throwable,
+        fetchedAtUtc: String,
+    ): UsSentimentDimensionSnapshot = unavailableSentiment(
+        id = id,
+        zh = YahooQuoteNormalizer.friendlyMarketError(err, isZh = true),
+        en = YahooQuoteNormalizer.friendlyMarketError(err, isZh = false),
+        fetchedAtUtc = fetchedAtUtc,
+    )
+
+    private fun unavailableSentiment(
+        id: UsSentimentDimensionId,
+        zh: String,
+        en: String,
+        fetchedAtUtc: String,
+    ): UsSentimentDimensionSnapshot = UsSentimentDimensionSnapshot(
+        id = id,
+        currentValue = null,
+        statusZh = "暂不可用",
+        statusEn = "Unavailable",
+        tone = "neutral",
+        sourceLabelZh = id.labelZh,
+        sourceLabelEn = id.labelEn,
+        points = emptyList(),
+        dataQuality = DataQuality.UNAVAILABLE,
+        errorZh = zh,
+        errorEn = en,
+        fetchedAtUtc = fetchedAtUtc,
+    )
+
+    /**
      * Pro P3 & P13 (Round 6 Batch 6):
      * Fetches multi-quarter Top-10 & Semi-Annual/Annual Full Holdings disclosures from EastMoney F10
      * strictly under `MARKET_INTEL_POLICY`.
@@ -819,7 +1583,36 @@ class Round5MarketFeedService(
             CategorizedIndexItem("HSTECH", "HSTECH.HK", "恒生科技", "Hang Seng Tech", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "HK"),
             CategorizedIndexItem("N225", "^N225", "日经 225", "Nikkei 225", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "JP"),
             CategorizedIndexItem("DAX", "^GDAXI", "德国 DAX", "DAX 40", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "EU"),
-            CategorizedIndexItem("FTSE", "^FTSE", "英国富时 100", "FTSE 100", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "EU"),
+            CategorizedIndexItem("FTSE", "^FTSE", "英国富时 100", "FTSE 100", IndexDirectoryCategory.GLOBAL, null, null, null, null, market = "UK"),
+        )
+
+        val TOP_30_US_HEATMAP_SYMBOLS: List<String> = listOf(
+            "NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META", "TSLA", "AVGO", "BRK.B", "LLY",
+            "JPM", "V", "WMT", "UNH", "XOM", "MA", "ORCL", "COST", "NFLX", "AMD",
+            "TSM", "PLTR", "CRM", "ADBE", "QQQ", "SPY", "VOO", "SMH", "SOXX", "GLD",
+        )
+
+        private val INDEX_TENCENT_CODE_BY_KEY: Map<String, String> = mapOf(
+            "CSI300" to "sh000300",
+            "HSTECH" to "hkHSTECH",
+            "HSI" to "hkHSI",
+            "NDX" to "usNDX",
+            "SPX" to "usINX",
+            "DJI" to "usDJI",
+        )
+
+        private val INDEX_EASTMONEY_SECID_BY_KEY: Map<String, String> = mapOf(
+            "CSI300" to "1.000300",
+            "HSTECH" to "124.HSTECH",
+            "HSI" to "100.HSI",
+            "NDX" to "100.NDX",
+            "SPX" to "100.SPX",
+            "DJI" to "100.DJIA",
+            "RUT" to "100.RUT",
+            "SOX" to "100.SOX",
+            "N225" to "100.N225",
+            "DAX" to "100.GDAXI",
+            "FTSE" to "100.FTSE",
         )
     }
 }

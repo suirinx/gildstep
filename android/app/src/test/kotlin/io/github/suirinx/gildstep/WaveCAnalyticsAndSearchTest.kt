@@ -487,10 +487,16 @@ class WaveCAnalyticsAndSearchTest {
         assertEquals(2, aaplMatch.heldByFundCount)
         assertTrue(aaplMatch.isRelevantToMe)
 
-        // Heatmaps & Curated 13F/Disclosures
-        val sectorHeatmap = MarketHubAnalytics.buildMarketSectorHeatmap()
-        assertTrue(sectorHeatmap.size >= 8)
-        assertTrue(sectorHeatmap.all { it.monogram.isNotBlank() && it.monogram.length <= 3 })
+        // Heatmaps & Curated 13F/Disclosures (Round 7: zero fabricated sector baseline when no live tiles supplied!)
+        assertTrue(MarketHubAnalytics.buildMarketSectorHeatmap().isEmpty())
+        val customSectorHeatmap = MarketHubAnalytics.buildMarketSectorHeatmap(
+            listOf(
+                io.github.suirinx.gildstep.domain.analytics.HeatmapTile("sec:TECH", "NVDA", "科技与半导体", "TECH", "US", 5500, 125, null, false, "NV", "Tech & Semis"),
+                io.github.suirinx.gildstep.domain.analytics.HeatmapTile("sec:FIN", "JPM", "金融", "FINANCE", "US", 4500, -40, null, false, "JP", "Financials"),
+            ),
+        )
+        assertEquals(2, customSectorHeatmap.size)
+        assertTrue(customSectorHeatmap.all { it.monogram.isNotBlank() && it.monogram.length <= 3 })
         assertTrue(MarketHubAnalytics.defaultCurated13FEntries().isNotEmpty())
         assertTrue(MarketHubAnalytics.defaultCuratedDisclosures().isNotEmpty())
     }

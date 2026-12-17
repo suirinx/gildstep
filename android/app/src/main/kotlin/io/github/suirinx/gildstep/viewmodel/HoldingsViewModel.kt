@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
 import io.github.suirinx.gildstep.domain.ledger.ComputedHolding
 import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
@@ -15,6 +16,7 @@ import io.github.suirinx.gildstep.model.AlertRuleRecord
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.FundDisclosureHoldingItem
 import io.github.suirinx.gildstep.model.FundDisclosureRecord
+import io.github.suirinx.gildstep.model.PortfolioGroupRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.model.WatchlistItemRecord
@@ -60,13 +62,16 @@ data class HoldingsUiState(
     val isRefreshingQuotes: Boolean = false,
     val baseCurrency: String = "CNY",
     val timeMachineDate: String? = null, // null = live today; YYYY-MM-DD = historical replay
+    val earliestEventDate: String? = null,
     val accounts: List<AccountRecord> = emptyList(),
+    val portfolioGroups: List<PortfolioGroupRecord> = emptyList(),
     val selectedAccountFilterId: String? = null, // null = all active accounts
     val groups: List<AssetClassHoldingGroup> = emptyList(),
     val allHoldings: List<ComputedHolding> = emptyList(),
     val watchlist: List<WatchlistItemRecord> = emptyList(),
     val selectedDetail: AssetDetailState? = null,
     val quoteCoordinatorState: MarketQuoteCoordinatorState = MarketQuoteCoordinatorState(),
+    val statusMessage: String? = null,
 )
 
 /**
@@ -135,10 +140,105 @@ class HoldingsViewModel(
     fun refreshLiveQuotes() {
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
-            _uiState.value = _uiState.value.copy(isRefreshingQuotes = true)
-            runCatching { container.marketQuoteCoordinator.refreshNow(force = true) }
-            _uiState.value = _uiState.value.copy(isRefreshingQuotes = false)
+            _uiState.update { it.copy(isRefreshingQuotes = true) }
+            runCatching { container.marketQuoteCoordinator.refreshNowAndAwait(force = true) }
+            _uiState.update { it.copy(isRefreshingQuotes = false) }
             triggerFlow.value += 1L
+        }
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    fun editHoldingPosition(
+        assetId: String,
+        targetSharesScaled: Long,
+        avgCostScaled: Long,
+        accountId: String? = null,
+        customName: String? = null,
+    ) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.ledgerRepo.editHoldingPosition(
+                    assetId = assetId,
+                    targetSharesScaled = targetSharesScaled,
+                    avgCostScaled = avgCostScaled,
+                    accountId = accountId,
+                    customName = customName,
+                )
+            }.onSuccess {
+                _uiState.update { it.copy(statusMessage = "HOLDING_EDITED") }
+                triggerFlow.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ERROR:${err.message ?: "Edit failed"}") }
+            }
+        }
+    }
+
+    fun deleteHoldingPosition(
+        assetId: String,
+        purgeAll: Boolean,
+        closePriceScaled: Long? = null,
+        onCompleted: () -> Unit = {},
+    ) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.ledgerRepo.deleteHoldingPosition(
+                    assetId = assetId,
+                    purgeAll = purgeAll,
+                    closePriceScaled = closePriceScaled,
+                )
+            }.onSuccess { backupName ->
+                val tag = if (purgeAll) {
+                    if (backupName != null) "HOLDING_PURGED:$backupName" else "HOLDING_PURGED"
+                } else {
+                    "HOLDING_CLOSED"
+                }
+                _uiState.update { it.copy(selectedDetail = null, statusMessage = tag) }
+                triggerFlow.value += 1L
+                onCompleted()
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ERROR:${err.message ?: "Delete failed"}") }
+            }
+        }
+    }
+
+    suspend fun countLinkedRecordsForAccount(accountId: String): AccountLinkedCounts =
+        container.accountRepo.countLinkedRecordsForAccount(accountId)
+
+    fun deleteAccountCascade(accountId: String, hardDelete: Boolean) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.deleteAccountCascade(accountId = accountId, hardDelete = hardDelete)
+            }.onSuccess {
+                _uiState.update { cur ->
+                    cur.copy(
+                        selectedAccountFilterId = if (cur.selectedAccountFilterId == accountId) null else cur.selectedAccountFilterId,
+                        statusMessage = if (hardDelete) "ACCOUNT_DELETED" else "ACCOUNT_ARCHIVED",
+                    )
+                }
+                triggerFlow.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ERROR:${err.message ?: "Delete failed"}") }
+            }
+        }
+    }
+
+    fun deletePortfolioGroup(groupId: String) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.deletePortfolioGroup(groupId)
+            }.onSuccess {
+                _uiState.update { it.copy(statusMessage = "GROUP_DELETED") }
+                triggerFlow.value += 1L
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusMessage = "ERROR:${err.message ?: "Delete group failed"}") }
+            }
         }
     }
 
@@ -327,9 +427,13 @@ class HoldingsViewModel(
         val next = withContext(Dispatchers.Default) {
             val prefs = container.preferencesRepo.preferences.value
             val accounts = container.accountRepo.listAccounts(includeArchived = false)
+            val portfolioGroups = container.accountRepo.listGroups()
             val instruments = container.accountRepo.listInstruments()
             val assets = container.accountRepo.listAssets()
             val events = container.ledgerRepo.listAllEvents()
+            val earliestEventDate = events
+                .filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
+                .minOfOrNull { it.businessDate }
             val pos = container.ledgerRepo.listAllPositionEntries()
             val cash = container.ledgerRepo.listAllCashEntries()
             val quotes = container.ledgerRepo.listQuoteSnapshots()
@@ -382,13 +486,16 @@ class HoldingsViewModel(
                 isRefreshingQuotes = cur.isRefreshingQuotes,
                 baseCurrency = prefs.baseCurrency,
                 timeMachineDate = replayDate,
+                earliestEventDate = earliestEventDate,
                 accounts = accounts,
+                portfolioGroups = portfolioGroups,
                 selectedAccountFilterId = filterAccId?.takeIf { id -> accounts.any { it.id == id } },
                 groups = groups,
                 allHoldings = summary.holdings,
                 watchlist = watchlist,
                 selectedDetail = refreshedDetail,
                 quoteCoordinatorState = container.marketQuoteCoordinator.state.value,
+                statusMessage = cur.statusMessage,
             )
         }
         _uiState.update { current ->

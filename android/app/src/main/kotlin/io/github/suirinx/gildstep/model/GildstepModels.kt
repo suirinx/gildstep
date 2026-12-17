@@ -64,6 +64,14 @@ enum class UsMarketDataSource {
 }
 
 @Serializable
+enum class MarketDataSourcePreference {
+    AUTO,
+    TENCENT,
+    YAHOO,
+    EASTMONEY,
+}
+
+@Serializable
 enum class PortfolioScope(val dbValue: String) {
     INVESTMENT("investment"),
     NET_WORTH("net_worth"),
@@ -140,6 +148,8 @@ data class UserPreferences(
     val recoveryPassphraseConfigured: Boolean = false,
     val realtimeTranslationEnabled: Boolean = true,
     val usMarketDataSource: UsMarketDataSource = UsMarketDataSource.PUBLIC,
+    val marketDataSourcePreference: MarketDataSourcePreference = MarketDataSourcePreference.AUTO,
+    val preferredHeatmapAreaMode: String = "change_abs",
     val brokerReadOnlyLock: Boolean = true,
     // Round 5 Batch 2 & 3: UI Customization & Fund Tools Persistence
     val defaultLandingTab: String = "valuation", // "valuation" | "market" | "book" | "more"

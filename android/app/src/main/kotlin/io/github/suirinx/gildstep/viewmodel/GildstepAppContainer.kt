@@ -26,6 +26,7 @@ import io.github.suirinx.gildstep.market.MarketNewsflashService
 import io.github.suirinx.gildstep.market.MarketQuoteCoordinator
 import io.github.suirinx.gildstep.market.MarketQuoteService
 import io.github.suirinx.gildstep.market.MarketRadarService
+import io.github.suirinx.gildstep.market.MarketSourceProbeService
 import io.github.suirinx.gildstep.market.PredictionMarketService
 import io.github.suirinx.gildstep.market.PublicChartInterval
 import io.github.suirinx.gildstep.market.PublicKlineBar
@@ -229,7 +230,13 @@ class GildstepAppContainer(
     }
 
     val round5MarketFeedService: Round5MarketFeedService by lazy {
-        Round5MarketFeedService()
+        Round5MarketFeedService(
+            getMarketDataSourcePreference = { preferencesRepo.preferences.value.marketDataSourcePreference },
+        )
+    }
+
+    val marketSourceProbeService: MarketSourceProbeService by lazy {
+        MarketSourceProbeService()
     }
 
     val liveValuationNotificationManager: LiveValuationNotificationManager by lazy {
@@ -270,6 +277,7 @@ class GildstepAppContainer(
             marketCacheDbHelper = marketCacheDbHelper,
             onCacheUpdated = { notifyMarketUpdated() },
             getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
+            getMarketDataSourcePreference = { preferencesRepo.preferences.value.marketDataSourcePreference },
             schwabQuoteProvider = { identity ->
                 if (!schwabClient.isReadyForQuotes()) {
                     null
@@ -303,6 +311,7 @@ class GildstepAppContainer(
     val publicMarketChartService: PublicMarketChartService by lazy {
         publicMarketChartServiceOverride ?: PublicMarketChartService(
             getUsMarketDataSource = { preferencesRepo.preferences.value.usMarketDataSource },
+            getMarketDataSourcePreference = { preferencesRepo.preferences.value.marketDataSourcePreference },
             schwabChartProvider = { sym, displayName, interval ->
                 if (!schwabClient.isReadyForQuotes()) {
                     null

@@ -62,6 +62,7 @@ fun ReturnsScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
+        // Round 7 Wave 2: Single top Scope bar (1W..ALL moved cleanly inside the Return Metrics card header!)
         item {
             SegmentedPillBar(
                 items = listOf(PortfolioScope.INVESTMENT, PortfolioScope.NET_WORTH),
@@ -73,16 +74,6 @@ fun ReturnsScreen(
                         PortfolioScope.NET_WORTH -> stringResource(R.string.scope_net_worth)
                     }
                 },
-            )
-        }
-
-        // Window Selector (`1W/1M/3M/YTD/1Y/ALL`)
-        item {
-            SegmentedPillBar(
-                items = ReturnWindow.entries,
-                selectedItem = state.window,
-                onSelect = { viewModel.setWindow(it) },
-                labelProvider = { w -> if (isZh) w.labelZh else w.labelEn },
             )
         }
 
@@ -118,9 +109,16 @@ fun ReturnsScreen(
             }
         }
 
-        // TWR & Cash-Flow-Gated XIRR Card
+        // TWR & Cash-Flow-Gated XIRR Card (with integrated 1W..ALL period selector in header!)
         item {
             SectionCard(title = stringResource(R.string.returns_title)) {
+                SegmentedPillBar(
+                    items = ReturnWindow.entries,
+                    selectedItem = state.window,
+                    onSelect = { viewModel.setWindow(it) },
+                    labelProvider = { w -> if (isZh) w.labelZh else w.labelEn },
+                )
+                Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -322,6 +320,7 @@ private fun PnlKpiBox(
                 style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
                 color = colors.pnlColor(amountMinor ?: 0L),
                 animated = false,
+                autoResize = true,
             )
         }
     }

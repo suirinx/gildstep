@@ -84,6 +84,8 @@ private val RECORD_ACTION_TYPES = listOf(
     "DEPOSIT",
     "WITHDRAW",
     "TRANSFER_INTERNAL",
+    "CREDIT_CARD_SPEND",
+    "CREDIT_CARD_REPAY",
     "FEE",
 )
 
@@ -260,11 +262,52 @@ fun QuickRecordSheet(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     SegmentedPillBar(
-                        items = listOf(AccountType.BROKER, AccountType.FUND_PLATFORM, AccountType.BANK, AccountType.CRYPTO_EXCHANGE),
+                        items = listOf(
+                            AccountType.BROKER,
+                            AccountType.FUND_PLATFORM,
+                            AccountType.BANK,
+                            AccountType.CREDIT_CARD,
+                            AccountType.CRYPTO_EXCHANGE,
+                        ),
                         selectedItem = state.inlineAccountType,
                         onSelect = { t -> viewModel.updateField { it.copy(inlineAccountType = t) } },
                         labelProvider = { localizedAccountType(it, isZh) },
                     )
+                    if (state.inlineAccountType == AccountType.CREDIT_CARD) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = state.inlineCreditLimitText,
+                                onValueChange = { v -> viewModel.updateField { it.copy(inlineCreditLimitText = v) } },
+                                label = { Text(if (isZh) "信用额度（可选）" else "Credit Limit") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.weight(1.2f),
+                            )
+                            OutlinedTextField(
+                                value = state.inlineBillingDayText,
+                                onValueChange = { v -> viewModel.updateField { it.copy(inlineBillingDayText = v) } },
+                                label = { Text(if (isZh) "账单日" else "Bill Day") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.weight(0.9f),
+                            )
+                            OutlinedTextField(
+                                value = state.inlineDueDayText,
+                                onValueChange = { v -> viewModel.updateField { it.copy(inlineDueDayText = v) } },
+                                label = { Text(if (isZh) "还款日" else "Due Day") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.weight(0.9f),
+                            )
+                        }
+                    }
                     Spacer(modifier = Modifier.height(8.dp))
                     OutlinedButton(
                         onClick = { viewModel.createInlineAccountAndSelect() },
@@ -319,7 +362,12 @@ fun QuickRecordSheet(
                 if (state.accounts.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = stringResource(R.string.field_account),
+                        text = when (state.eventType) {
+                            "CREDIT_CARD_SPEND" -> if (isZh) "消费信用卡账户" else "Credit Card Account"
+                            "CREDIT_CARD_REPAY" -> if (isZh) "付款借记卡 / 银行账户" else "Paying Bank / Cash Account"
+                            "TRANSFER_INTERNAL" -> if (isZh) "转出账户" else "Source Account"
+                            else -> stringResource(R.string.field_account)
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )
@@ -334,10 +382,14 @@ fun QuickRecordSheet(
                     )
                 }
 
-                if (state.eventType == "TRANSFER_INTERNAL" && state.accounts.size >= 2) {
+                if ((state.eventType == "TRANSFER_INTERNAL" || state.eventType == "CREDIT_CARD_REPAY") && state.accounts.size >= 2) {
                     Spacer(modifier = Modifier.height(10.dp))
                     Text(
-                        text = if (isZh) "转入账户" else "Destination Account",
+                        text = if (state.eventType == "CREDIT_CARD_REPAY") {
+                            if (isZh) "待还信用卡账户（冲减信用卡负债）" else "Credit Card Account to Repay"
+                        } else {
+                            if (isZh) "转入账户" else "Destination Account"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )

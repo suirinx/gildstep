@@ -1,5 +1,10 @@
 package io.github.suirinx.gildstep.viewmodel
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.pdf.PdfRenderer
+import android.os.ParcelFileDescriptor
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import io.github.suirinx.gildstep.data.repositories.PreferencesRepository
@@ -11,36 +16,62 @@ import io.github.suirinx.gildstep.domain.ledger.LedgerEngine
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.market.CategorizedIndexItem
 import io.github.suirinx.gildstep.market.DisclosureDirectoryService
+import io.github.suirinx.gildstep.market.FearGreedHistoryPoint
 import io.github.suirinx.gildstep.market.FearGreedTrendResult
 import io.github.suirinx.gildstep.market.Flagship13FInstitution
 import io.github.suirinx.gildstep.market.Form4ExecutiveGroup
 import io.github.suirinx.gildstep.market.FundMultiQuarterEvolution
+import io.github.suirinx.gildstep.market.HouseClerkFilingRef
+import io.github.suirinx.gildstep.market.HouseMemberPtrDirectoryItem
+import io.github.suirinx.gildstep.market.MarketSourceProbeResult
 import io.github.suirinx.gildstep.market.PredictionEventSummary
 import io.github.suirinx.gildstep.market.PredictionHistoryRange
 import io.github.suirinx.gildstep.market.PredictionMarketsFeedResult
 import io.github.suirinx.gildstep.market.PredictionOutcomeHistorySeries
 import io.github.suirinx.gildstep.market.PtrImportResult
+import io.github.suirinx.gildstep.market.PtrPdfParseResult
 import io.github.suirinx.gildstep.market.PtrPoliticianTrade
+import java.io.File
 import io.github.suirinx.gildstep.market.QdiiQuotaItem
 import io.github.suirinx.gildstep.market.Round5MarketFeedService
 import io.github.suirinx.gildstep.market.Sec13FQuarterlyDetail
 import io.github.suirinx.gildstep.market.SymbolSearchResult
 import io.github.suirinx.gildstep.market.UsExtendedQuoteSnapshot
+import io.github.suirinx.gildstep.market.UsSentimentDimensionId
+import io.github.suirinx.gildstep.market.UsSentimentDimensionSnapshot
 import io.github.suirinx.gildstep.market.XndxMonthlyMatrixSnapshot
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.FxSnapshotRecord
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.notifications.LiveValuationNotificationManager
 import java.time.Instant
 import java.time.LocalDate
 import java.util.UUID
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+
+data class WatchlistLiveQuote(
+    val symbol: String,
+    val market: String,
+    val priceScaled: Long,
+    val changeBps: Int?,
+    val currency: String,
+    val source: String,
+    val fetchedAtUtc: String,
+)
 
 data class Round5ProUiState(
     val isLoading: Boolean = false,
@@ -51,9 +82,18 @@ data class Round5ProUiState(
     val selectedMatrixSymbol: String = "^NDX",
     val isLoadingMatrix: Boolean = false,
     val monthlyMatrix: XndxMonthlyMatrixSnapshot? = null,
-    // Batch 4: Unified CNN Fear & Greed (Current + 1Y Continuous Trend)
+    // Batch 4 + Round 7: Unified 8-Dimension US Market Sentiment Cockpit & CNN Trend
     val isLoadingFearGreedTrend: Boolean = false,
     val fearGreedTrend: FearGreedTrendResult? = null,
+    val isLoadingSentimentCockpit: Boolean = false,
+    val sentimentCockpit: Map<UsSentimentDimensionId, UsSentimentDimensionSnapshot> = emptyMap(),
+    // Round 7: Data Source Switcher, Connectivity Probe & Persisted Heatmap Mode
+    val marketDataSourcePreference: MarketDataSourcePreference = MarketDataSourcePreference.AUTO,
+    val marketSourceProbes: List<MarketSourceProbeResult> = emptyList(),
+    val isProbingSources: Boolean = false,
+    val preferredHeatmapAreaMode: String = "change_abs",
+    // Round 7: Real Live Quotes for ALL user-added Watchlist Symbols (CN_A / HK / US / ETF / Fund / Crypto)
+    val watchlistQuotesBySymbol: Map<String, WatchlistLiveQuote> = emptyMap(),
     // Batch 5: Polymarket Prediction Markets (Read-Only)
     val isLoadingPredictions: Boolean = false,
     val predictionFeed: PredictionMarketsFeedResult? = null,
@@ -70,6 +110,12 @@ data class Round5ProUiState(
     val isLoadingForm4Detail: Boolean = false,
     val selectedForm4Detail: Form4ExecutiveGroup? = null,
     val ptrTrades: List<PtrPoliticianTrade> = emptyList(),
+    // Round 7: Live U.S. House Clerk 2026 PTR Directory + Electronic PDF Parser + Offline ML Kit OCR
+    val housePtrDirectory: List<HouseMemberPtrDirectoryItem> = emptyList(),
+    val isLoadingHousePtrDirectory: Boolean = false,
+    val selectedHouseMember: HouseMemberPtrDirectoryItem? = null,
+    val parsedPtrByDocId: Map<String, PtrPdfParseResult> = emptyMap(),
+    val ocrBusyDocIds: Set<String> = emptySet(),
     val disclosureSubscriptions: Set<String> = emptySet(),
     val disclosureInbox: List<ProAlertsAndBriefEngine.DisclosureInboxItem> = emptyList(),
     // Batch 6 & Addendum A1: Empty-by-default Watchlist with Full Instrument Identity + Type-to-Match Search
@@ -109,6 +155,39 @@ class Round5ProViewModel(
 
     init {
         loadPersistedLocalState()
+        viewModelScope.launch {
+            container.preferencesRepo.preferences.collectLatest { prefs ->
+                _uiState.update {
+                    it.copy(
+                        marketDataSourcePreference = prefs.marketDataSourcePreference,
+                        preferredHeatmapAreaMode = prefs.preferredHeatmapAreaMode,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setMarketDataSourcePreference(pref: MarketDataSourcePreference) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(marketDataSourcePreference = pref) }
+            container.notifyPreferencesChanged()
+            refreshIndicesAndOvernight()
+        }
+    }
+
+    fun runMarketSourceProbes() {
+        if (_uiState.value.isProbingSources) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isProbingSources = true) }
+            val probes = runCatching { container.marketSourceProbeService.probeAll() }.getOrDefault(emptyList())
+            _uiState.update { it.copy(isProbingSources = false, marketSourceProbes = probes) }
+        }
+    }
+
+    fun setPreferredHeatmapAreaMode(mode: String) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(preferredHeatmapAreaMode = mode) }
+        }
     }
 
     private fun allowOnline(): Boolean = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
@@ -126,6 +205,13 @@ class Round5ProViewModel(
             val briefCfg = container.preferencesRepo.loadDailyBriefConfig()
             val briefs = container.preferencesRepo.listMorningDailyBriefs()
             val institutions = container.disclosureDirectoryService.flagship22Institutions(custom13F)
+            val heldUsSymbols = runCatching {
+                container.accountRepo.listAssets()
+                    .filter { !it.archived && it.market.equals("US", ignoreCase = true) }
+                    .map { it.symbol.trim().uppercase() }
+                    .toSet()
+            }.getOrDefault(emptySet())
+            val dynamicForm4 = container.disclosureDirectoryService.buildForm4Directory(heldUsSymbols)
 
             _uiState.update {
                 it.copy(
@@ -134,13 +220,61 @@ class Round5ProViewModel(
                     customWatchlistCodes = watchlistEntries.map { e -> e.symbol },
                     disclosureSubscriptions = subs,
                     institutions13F = institutions,
-                    form4Directory = DisclosureDirectoryService.DEFAULT_FORM4_DIRECTORY,
+                    form4Directory = dynamicForm4,
                     ptrTrades = importedPtr,
                     disclosureInbox = inbox,
                     drawdownRules = ddRules,
                     dailyBriefConfig = briefCfg,
                     dailyBriefs = briefs,
                 )
+            }
+            if (watchlistEntries.isNotEmpty()) {
+                refreshWatchlistQuotes(watchlistEntries)
+            }
+        }
+    }
+
+    fun refreshWatchlistQuotes(
+        entriesOverride: List<PreferencesRepository.WatchlistEntry>? = null,
+    ) {
+        val entries = entriesOverride ?: _uiState.value.watchlistEntries
+        if (entries.isEmpty() || !allowOnline()) return
+        viewModelScope.launch {
+            val sem = Semaphore(4)
+            val fetched = withContext(Dispatchers.IO) {
+                val out = linkedMapOf<String, WatchlistLiveQuote>()
+                coroutineScope {
+                    entries.map { entry ->
+                        async {
+                            sem.withPermit {
+                                val identity = InstrumentIdentityResolver.resolve(
+                                    symbol = entry.symbol,
+                                    market = entry.market,
+                                    assetType = if (entry.assetClass == "mutual_fund") "mutual_fund" else null,
+                                    currencyOverride = entry.currency,
+                                )
+                                val quote = runCatching { container.marketQuoteService.fetchQuote(identity) }.getOrNull()
+                                if (quote != null && quote.priceScaled > 0L) {
+                                    synchronized(out) {
+                                        out[entry.symbol.uppercase()] = WatchlistLiveQuote(
+                                            symbol = entry.symbol.uppercase(),
+                                            market = entry.market,
+                                            priceScaled = quote.priceScaled,
+                                            changeBps = quote.changeBps,
+                                            currency = quote.currency,
+                                            source = quote.source,
+                                            fetchedAtUtc = quote.fetchedAt,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                out
+            }
+            if (fetched.isNotEmpty()) {
+                _uiState.update { cur -> cur.copy(watchlistQuotesBySymbol = cur.watchlistQuotesBySymbol + fetched) }
             }
         }
     }
@@ -155,9 +289,9 @@ class Round5ProViewModel(
             val top3 = container.round5MarketFeedService.fetchPriorityIndices(setOf("NDX", "SPX", "DJI"), allowOnline = online)
             mergeCategorizedIndicesPreservingValid(top3)
 
-            // Stage 2: Extended US quotes (for Overnight strip + Heatmap caps) & remaining full directory concurrently
+            // Stage 2: Top 30 Flagship US quotes (real price + % change + real marketCapUsd for 3-mode Heatmap!)
             val extended = container.round5MarketFeedService.fetchExtendedUsQuotes(
-                symbols = listOf("QQQ", "SPY", "NVDA", "AAPL", "MSFT", "AMZN", "META", "GOOGL", "TSLA", "AVGO", "AMD", "NFLX"),
+                symbols = Round5MarketFeedService.TOP_30_US_HEATMAP_SYMBOLS,
                 allowOnline = online,
             )
             if (extended.isNotEmpty()) {
@@ -211,21 +345,53 @@ class Round5ProViewModel(
         }
     }
 
-    // ---- Batch 4: Unified CNN Fear & Greed (Current + 1Y Continuous Trend) ----
-    fun loadFearGreed1YTrend() {
+    // ---- Batch 4 + Round 7: 8-Dimension US Market Sentiment Cockpit & Unified CNN Trend ----
+    fun loadSentimentCockpit() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoadingFearGreedTrend = true) }
-            val trend = container.round5MarketFeedService.fetchCnnFearGreed1YTrend(allowOnline = allowOnline())
+            _uiState.update { it.copy(isLoadingSentimentCockpit = true, isLoadingFearGreedTrend = true) }
+            val cockpit = container.round5MarketFeedService.fetchUsSentimentCockpit(allowOnline = allowOnline())
+            val cnnDim = cockpit[UsSentimentDimensionId.CNN_FEAR_GREED]
+            val cnnTrend = if (cnnDim != null && cnnDim.dataQuality == DataQuality.CONFIRMED) {
+                FearGreedTrendResult(
+                    points = cnnDim.points.map { pt ->
+                        FearGreedHistoryPoint(
+                            dateIso = pt.dateIso,
+                            score = pt.value.roundToInt().coerceIn(0, 100),
+                            rating = pt.rating,
+                            scoreExact = pt.value,
+                        )
+                    },
+                    dataQuality = DataQuality.CONFIRMED,
+                    currentSnapshot = cnnDim.cnnSnapshot,
+                    fetchedAtUtc = cnnDim.fetchedAtUtc,
+                )
+            } else {
+                null
+            }
             _uiState.update { cur ->
-                // Preserve prior confirmed trend if transient network failure occurs, while showing clear retry!
-                val effective = if (trend.dataQuality == DataQuality.CONFIRMED || cur.fearGreedTrend?.dataQuality != DataQuality.CONFIRMED) {
-                    trend
-                } else {
-                    cur.fearGreedTrend
+                val mergedCockpit = cur.sentimentCockpit.toMutableMap()
+                cockpit.forEach { (id, snap) ->
+                    val prev = mergedCockpit[id]
+                    // Graceful per-card degradation: preserve last valid confirmed snapshot on transient failure
+                    mergedCockpit[id] = if (snap.dataQuality == DataQuality.CONFIRMED || prev?.dataQuality != DataQuality.CONFIRMED) {
+                        snap
+                    } else {
+                        prev
+                    }
                 }
-                cur.copy(isLoadingFearGreedTrend = false, fearGreedTrend = effective)
+                val effectiveTrend = cnnTrend ?: cur.fearGreedTrend
+                cur.copy(
+                    isLoadingSentimentCockpit = false,
+                    isLoadingFearGreedTrend = false,
+                    sentimentCockpit = mergedCockpit,
+                    fearGreedTrend = effectiveTrend,
+                )
             }
         }
+    }
+
+    fun loadFearGreed1YTrend() {
+        loadSentimentCockpit()
     }
 
     // ---- Batch 5: Prediction Markets (Read-Only Polymarket + Independent Bookmarks) ----
@@ -320,10 +486,19 @@ class Round5ProViewModel(
                 fallbackGroup = grp,
                 allowOnline = allowOnline(),
             )
+            val latestPostShares = trades.firstOrNull { it.postTradeShares != null }?.postTradeShares
+            val latestCode = trades.firstOrNull()?.actionCode ?: grp.latestActionCode
+            val latestDate = trades.firstOrNull()?.txDateIso ?: grp.latestDateIso
             _uiState.update {
                 it.copy(
                     isLoadingForm4Detail = false,
-                    selectedForm4Detail = grp.copy(trades = trades, tradeCount = trades.size),
+                    selectedForm4Detail = grp.copy(
+                        trades = trades,
+                        tradeCount = trades.size,
+                        latestActionCode = latestCode,
+                        latestDateIso = latestDate,
+                        latestPostTradeShares = latestPostShares,
+                    ),
                 )
             }
         }
@@ -331,6 +506,141 @@ class Round5ProViewModel(
 
     fun clearSelectedForm4Detail() {
         _uiState.update { it.copy(selectedForm4Detail = null) }
+    }
+
+    // ---- Round 7 Wave 1: Live House Clerk 2026 PTR ZIP Directory + PDF Parser + Offline ML Kit OCR ----
+    fun loadHouseClerkPtrDirectory() {
+        if (_uiState.value.isLoadingHousePtrDirectory) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingHousePtrDirectory = true) }
+            val members = runCatching {
+                container.disclosureDirectoryService.fetchHouseClerk2026PtrDirectory(allowOnline = allowOnline(), year = 2026)
+            }.getOrDefault(emptyList())
+            _uiState.update { cur ->
+                cur.copy(
+                    isLoadingHousePtrDirectory = false,
+                    housePtrDirectory = if (members.isNotEmpty()) members else cur.housePtrDirectory,
+                )
+            }
+        }
+    }
+
+    fun inspectHouseMember(member: HouseMemberPtrDirectoryItem) {
+        _uiState.update { it.copy(selectedHouseMember = member) }
+        if (!allowOnline()) return
+        val toParse = member.filings.filter { it.filingType == "P" }.take(3)
+        if (toParse.isEmpty()) return
+        viewModelScope.launch {
+            val parsedMap = withContext(Dispatchers.IO) {
+                val out = linkedMapOf<String, PtrPdfParseResult>()
+                val sem = Semaphore(2)
+                coroutineScope {
+                    toParse.map { f ->
+                        async {
+                            sem.withPermit {
+                                val res = runCatching {
+                                    container.disclosureDirectoryService.fetchAndParsePtrPdf(f, allowOnline = true)
+                                }.getOrNull()
+                                if (res != null) {
+                                    synchronized(out) { out[f.docId] = res }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                out
+            }
+            if (parsedMap.isNotEmpty()) {
+                val extractedTrades = parsedMap.values.flatMap { it.trades }
+                _uiState.update { cur ->
+                    val mergedPtr = (extractedTrades + cur.ptrTrades)
+                        .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
+                    cur.copy(
+                        parsedPtrByDocId = cur.parsedPtrByDocId + parsedMap,
+                        ptrTrades = mergedPtr,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearSelectedHouseMember() {
+        _uiState.update { it.copy(selectedHouseMember = null) }
+    }
+
+    /**
+     * 1-tap Offline ML Kit OCR extraction for scanned House Clerk PTR image PDFs (zero GMS, strictly on-device!):
+     * Downloads PDF to cache dir -> renders pages 1..3 via `PdfRenderer` -> runs lazy `OcrEngine.recognizeRawText` ->
+     * extracts tickers, Buy/Sell & disclosed dollar ranges!
+     */
+    fun runOfflineOcrOnScannedPtrPdf(filing: HouseClerkFilingRef) {
+        if (filing.docId in _uiState.value.ocrBusyDocIds) return
+        if (container.lockManager.isLocked) return
+        val job = viewModelScope.launch {
+            _uiState.update { it.copy(ocrBusyDocIds = it.ocrBusyDocIds + filing.docId) }
+            val result = withContext(Dispatchers.IO) {
+                val pdfBytes = container.disclosureDirectoryService.downloadPtrPdfBytes(filing.pdfUrl)
+                    ?: return@withContext null
+                val tmpFile = File(container.appContext.cacheDir, "ptr_${filing.docId}.pdf")
+                try {
+                    tmpFile.writeBytes(pdfBytes)
+                    val ocrCombined = StringBuilder()
+                    ParcelFileDescriptor.open(tmpFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                        PdfRenderer(pfd).use { renderer ->
+                            val maxPages = minOf(renderer.pageCount, 3)
+                            for (pageIdx in 0 until maxPages) {
+                                renderer.openPage(pageIdx).use { page ->
+                                    val w = (page.width * 2).coerceIn(600, 1800)
+                                    val h = (page.height * 2).coerceIn(800, 2400)
+                                    val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                    try {
+                                        val canvas = Canvas(bmp)
+                                        canvas.drawColor(AndroidColor.WHITE)
+                                        page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                        val rec = container.ocrEngine.recognizeRawText(bmp)
+                                        if (rec.fullText.isNotBlank()) {
+                                            ocrCombined.append(rec.fullText).append('\n')
+                                        }
+                                    } finally {
+                                        bmp.recycle()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    val parsed = container.disclosureDirectoryService.parsePtrExtractedText(
+                        extractedText = ocrCombined.toString(),
+                        docId = filing.docId,
+                        pdfUrl = filing.pdfUrl,
+                        memberName = filing.memberName,
+                        stateDst = filing.stateDst,
+                        fallbackDateIso = filing.filingDateIso,
+                    )
+                    parsed.copy(isScannedPdf = parsed.trades.isEmpty() && parsed.rawExtractedPreview.isBlank())
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+
+            _uiState.update { cur ->
+                val nextBusy = cur.ocrBusyDocIds - filing.docId
+                if (result != null) {
+                    val mergedPtr = (result.trades + cur.ptrTrades)
+                        .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
+                    cur.copy(
+                        ocrBusyDocIds = nextBusy,
+                        parsedPtrByDocId = cur.parsedPtrByDocId + (filing.docId to result),
+                        ptrTrades = mergedPtr,
+                        statusMessage = if (result.trades.isNotEmpty()) "PTR_OCR_OK:${result.trades.size}" else "PTR_OCR_TEXT_ONLY",
+                    )
+                } else {
+                    cur.copy(ocrBusyDocIds = nextBusy, statusMessage = "PTR_OCR_FAILED")
+                }
+            }
+        }
+        container.lockManager.registerSensitiveJob("ptr_ocr_${filing.docId}", job)
     }
 
     fun addCustom13FCik(cikRaw: String, nameRaw: String) {
@@ -483,6 +793,7 @@ class Round5ProViewModel(
                     watchlistSearchResults = emptyList(),
                 )
             }
+            refreshWatchlistQuotes(listOf(entry))
         }
     }
 

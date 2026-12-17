@@ -10,6 +10,7 @@ import io.github.suirinx.gildstep.market.MarketQuoteCoordinatorState
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.ActivityPageItem
+import io.github.suirinx.gildstep.model.ObligationRecord
 import io.github.suirinx.gildstep.model.PortfolioScope
 import io.github.suirinx.gildstep.model.SyncBadgeStatus
 import io.github.suirinx.gildstep.model.TrackingMode
@@ -52,6 +53,7 @@ data class OverviewUiState(
     val baseCurrency: String = "CNY",
     val summary: PortfolioValuationSummary? = null,
     val accounts: List<AccountRecord> = emptyList(),
+    val obligations: List<ObligationRecord> = emptyList(),
     val allHoldings: List<ComputedHolding> = emptyList(),
     val topHoldings: List<ComputedHolding> = emptyList(),
     val recentActivities: List<ActivityPageItem> = emptyList(),
@@ -137,7 +139,7 @@ class OverviewViewModel(
         viewModelScope.launch {
             if (container.recoveryGuard.isWriteBlocked) return@launch
             _uiState.value = _uiState.value.copy(isRefreshingQuotes = true)
-            runCatching { container.marketQuoteCoordinator.refreshNow(force = true) }
+            runCatching { container.marketQuoteCoordinator.refreshNowAndAwait(force = true) }
             _uiState.value = _uiState.value.copy(isRefreshingQuotes = false)
             manualTrigger.value += 1L
         }
@@ -194,9 +196,42 @@ class OverviewViewModel(
             val todayLocal = LocalDate.now()
             val today = todayLocal.toString()
 
-            val mandatoryBase = obligations.sumOf { ob ->
-                ReturnsViewModel.convertMinorToBase(ob.amountMinor, ob.currency, baseCurrency, fx) ?: 0L
+            // Round 7 Wave 2: Compute REAL unpaid credit card debt (negative CREDIT_CARD cash balances + credit_card_bill obligations)
+            // and separate non-credit-card 30d mandatory obligations so `trueInvestableCashBaseMinor` is strictly accurate!
+            val activeEventById = events
+                .filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
+                .associateBy { it.id }
+            val creditCardAccountIds = accounts
+                .filter { it.accountType == AccountType.CREDIT_CARD }
+                .map { it.id }
+                .toSet()
+            val creditCardBalancesByKey = linkedMapOf<Pair<String, String>, Long>()
+            for (ce in cash) {
+                if (ce.accountId !in creditCardAccountIds) continue
+                val ev = activeEventById[ce.eventId] ?: continue
+                if (ev.businessDate > today) continue
+                val key = ce.accountId to ce.currency
+                creditCardBalancesByKey[key] = (creditCardBalancesByKey[key] ?: 0L) + ce.amountDeltaMinor
             }
+            val creditCardLedgerDebtBase = creditCardBalancesByKey.entries.sumOf { (key, balNative) ->
+                if (balNative < 0L) {
+                    ReturnsViewModel.convertMinorToBase(kotlin.math.abs(balNative), key.second, baseCurrency, fx) ?: 0L
+                } else {
+                    0L
+                }
+            }
+            val creditCardBillObligationsBase = obligations
+                .filter { it.kind == "credit_card_bill" }
+                .sumOf { ob ->
+                    ReturnsViewModel.convertMinorToBase(ob.amountMinor, ob.currency, baseCurrency, fx) ?: 0L
+                }
+            val unpaidCreditCardBase = creditCardLedgerDebtBase + creditCardBillObligationsBase
+
+            val mandatoryBase = obligations
+                .filter { it.kind != "credit_card_bill" }
+                .sumOf { ob ->
+                    ReturnsViewModel.convertMinorToBase(ob.amountMinor, ob.currency, baseCurrency, fx) ?: 0L
+                }
 
             val summary = LedgerEngine.computePortfolioSummary(
                 scope = scope,
@@ -209,6 +244,7 @@ class OverviewViewModel(
                 cashEntries = cash,
                 quoteSnapshots = quotes,
                 fxSnapshots = fx,
+                unpaidCreditCardBaseMinor = unpaidCreditCardBase,
                 mandatory30dObligationsBaseMinor = mandatoryBase,
                 instruments = instruments,
             )
@@ -218,9 +254,6 @@ class OverviewViewModel(
                 PortfolioScope.INVESTMENT -> accounts.filter { it.includeInInvestment }.map { it.id }.toSet()
                 PortfolioScope.NET_WORTH -> accounts.map { it.id }.toSet()
             }
-            val activeEventById = events
-                .filter { it.materializedStatus == "active" && it.eventType != "REVERSAL" }
-                .associateBy { it.id }
             val extFlowByDate = LinkedHashMap<String, Long>()
             for (ce in cash) {
                 if (ce.entryRole !in setOf("deposit_withdraw", "contribution_redemption")) continue
@@ -291,6 +324,7 @@ class OverviewViewModel(
                 baseCurrency = baseCurrency,
                 summary = summary,
                 accounts = accounts,
+                obligations = obligations,
                 allHoldings = sortedHoldings,
                 topHoldings = topHoldings,
                 recentActivities = recentActivities,

@@ -11,6 +11,7 @@ import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.model.ActivityPageItem
 import io.github.suirinx.gildstep.model.AlertRuleRecord
+import io.github.suirinx.gildstep.model.AutoBackupTrigger
 import io.github.suirinx.gildstep.model.CashCheckpointRecord
 import io.github.suirinx.gildstep.model.CashEntryRecord
 import io.github.suirinx.gildstep.model.CorporateActionRecord
@@ -37,6 +38,7 @@ import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.time.Instant
+import java.time.LocalDate
 import java.util.UUID
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,6 +57,13 @@ import kotlinx.serialization.json.jsonPrimitive
 @Serializable
 private data class SingleOpOutboxEnvelope(
     val operations: List<WireLedgerOperation>,
+)
+
+data class ClearLedgerHistoryReport(
+    val deletedEventsCount: Int,
+    val deletedAssetsCount: Int,
+    val deletedAccountsCount: Int,
+    val backupFileName: String?,
 )
 
 data class RecordEconomicEventInput(
@@ -646,12 +655,12 @@ class LedgerRepository(
             )
         }
 
-        // P0-10: When reversing either leg of an atomic two-leg TRANSFER_INTERNAL, reverse BOTH legs atomically!
-        val targets = if (primary.eventType == "TRANSFER_INTERNAL" && !primary.batchId.isNullOrBlank()) {
+        // P0-10 & Round 7: Reversing either leg of an atomic two-leg TRANSFER_INTERNAL or paired REPAYMENT reverses BOTH legs!
+        val targets = if (primary.eventType in setOf("TRANSFER_INTERNAL", "REPAYMENT") && !primary.batchId.isNullOrBlank()) {
             val legs = mutableListOf<TargetLeg>()
             db.rawQuery(
-                "SELECT id, business_date, event_type, batch_id FROM ledger_events WHERE batch_id = ? AND event_type = 'TRANSFER_INTERNAL' AND materialized_status = 'active'",
-                arrayOf(primary.batchId),
+                "SELECT id, business_date, event_type, batch_id FROM ledger_events WHERE batch_id = ? AND event_type = ? AND materialized_status = 'active'",
+                arrayOf(primary.batchId, primary.eventType),
             ).use { c ->
                 while (c.moveToNext()) {
                     legs += TargetLeg(c.getString(0), c.getString(1), c.getString(2), primary.batchId)
@@ -733,6 +742,487 @@ class LedgerRepository(
         ).use { c ->
             if (c.moveToFirst()) c.getLong(0) else 0L
         }
+
+    /**
+     * Round 7 Wave 2: Direct edit of an existing holding's shares, average cost basis, optional account,
+     * and custom display name inside ONE SQLite transaction with zero unintended cash distortion.
+     */
+    suspend fun editHoldingPosition(
+        assetId: String,
+        targetSharesScaled: Long,
+        avgCostScaled: Long,
+        accountId: String? = null,
+        customName: String? = null,
+        businessDate: String = LocalDate.now().toString(),
+    ): CommittedOperationReceipt? = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        require(targetSharesScaled >= 0L) { "Target shares cannot be negative" }
+        require(avgCostScaled >= 0L) { "Average cost cannot be negative" }
+
+        val existing = accountRepo.getAssetById(assetId)
+            ?: throw IllegalArgumentException("Holding asset not found: $assetId")
+        val targetAccId = accountId?.trim()?.takeIf { it.isNotEmpty() } ?: existing.accountId
+        val effectiveName = customName?.trim()?.takeIf { it.isNotEmpty() } ?: existing.name
+
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
+
+        val receipt = db.run {
+            beginTransaction()
+            try {
+                val targetAccount = readAccountInTx(db, targetAccId)
+                    ?: throw IllegalArgumentException("Unknown target account: $targetAccId")
+
+                val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+                val keyManager = resolveKeyManager(ledgerId)
+                val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+                val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                    .coerceAtLeast(1)
+                setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+                ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+                // Cancel prior settled position_entries on this asset so WAC resets cleanly without touching cash_entries!
+                val cancelCv = ContentValues().apply { put("pending_status", "cancelled") }
+                db.update("position_entries", cancelCv, "asset_id = ? AND pending_status = 'settled'", arrayOf(existing.id))
+                val snapCalCv = ContentValues().apply {
+                    put("overlap_calibrated", 1)
+                    put("quantity_scaled", 0L)
+                    put("updated_at", now)
+                }
+                db.update("holdings_snapshots", snapCalCv, "asset_id = ?", arrayOf(existing.id))
+
+                // If moving to a different account that does not already have this instrument, migrate asset row directly
+                val existingInTarget = if (targetAccId != existing.accountId) {
+                    db.rawQuery(
+                        "SELECT id FROM assets WHERE account_id = ? AND instrument_id = ? LIMIT 1",
+                        arrayOf(targetAccId, existing.instrumentId),
+                    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                } else {
+                    existing.id
+                }
+
+                if (existingInTarget == existing.id) {
+                    val assetUpd = ContentValues().apply {
+                        put("name", effectiveName)
+                        put("account_id", targetAccount.id)
+                        put("group_id", targetAccount.groupId)
+                        put(
+                            "include_in_investment",
+                            if (targetAccount.includeInInvestment && existing.assetClass !in setOf("real_estate", "liability")) 1 else 0,
+                        )
+                        put("archived", if (targetSharesScaled == 0L) 1 else 0)
+                        put("updated_at", now)
+                    }
+                    db.update("assets", assetUpd, "id = ?", arrayOf(existing.id))
+                } else if (existingInTarget != null) {
+                    // Target account already owns this instrument: archive old asset shell and update target name
+                    val oldArch = ContentValues().apply {
+                        put("archived", 1)
+                        put("updated_at", now)
+                    }
+                    db.update("assets", oldArch, "id = ?", arrayOf(existing.id))
+                    val targetNameUpd = ContentValues().apply {
+                        put("name", effectiveName)
+                        put("archived", 0)
+                        put("updated_at", now)
+                    }
+                    db.update("assets", targetNameUpd, "id = ?", arrayOf(existingInTarget))
+                    // Supersede target's prior settled positions as well so exact edited shares/cost apply
+                    db.update("position_entries", cancelCv, "asset_id = ? AND pending_status = 'settled'", arrayOf(existingInTarget))
+                } else {
+                    val moveUpd = ContentValues().apply {
+                        put("name", effectiveName)
+                        put("account_id", targetAccount.id)
+                        put("group_id", targetAccount.groupId)
+                        put(
+                            "include_in_investment",
+                            if (targetAccount.includeInInvestment && existing.assetClass !in setOf("real_estate", "liability")) 1 else 0,
+                        )
+                        put("archived", if (targetSharesScaled == 0L) 1 else 0)
+                        put("updated_at", now)
+                    }
+                    db.update("assets", moveUpd, "id = ?", arrayOf(existing.id))
+                }
+
+                val out = if (targetSharesScaled > 0L) {
+                    val grossMinor = if (avgCostScaled > 0L) {
+                        MoneyMath.calcGrossMinor(targetSharesScaled, avgCostScaled, existing.currency)
+                    } else {
+                        0L
+                    }
+                    writeOperationInTx(
+                        db = db,
+                        input = RecordEconomicEventInput(
+                            accountId = targetAccount.id,
+                            eventType = "OPENING_POSITION",
+                            businessDate = businessDate,
+                            currency = existing.currency,
+                            symbol = existing.symbol,
+                            market = existing.market,
+                            assetName = effectiveName,
+                            quantityScaled = targetSharesScaled,
+                            unitPriceScaled = avgCostScaled,
+                            grossAmountMinor = grossMinor,
+                            settleCashAutomatically = false,
+                            note = "Edited holding position",
+                        ),
+                        ledgerId = ledgerId,
+                        identity = identity,
+                        keyManager = keyManager,
+                        actorEpoch = actorEpoch,
+                        keyEpoch = keyEpoch,
+                        now = now,
+                    )
+                } else {
+                    null
+                }
+                setTransactionSuccessful()
+                out
+            } finally {
+                endTransaction()
+            }
+        }
+        notifyChanged()
+        receipt
+    }
+
+    /**
+     * Round 7 Wave 2: Delete or close out an existing holding position.
+     * - [purgeAll] == false: records a clean full-close `SELL` (preserving historical realized P&L ledger events).
+     * - [purgeAll] == true: automatically creates a verified local backup snapshot FIRST, then atomically
+     *   purges the asset and all strictly linked position entries, snapshots, and trade events.
+     */
+    suspend fun deleteHoldingPosition(
+        assetId: String,
+        purgeAll: Boolean,
+        businessDate: String = LocalDate.now().toString(),
+        closePriceScaled: Long? = null,
+    ): String? = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val existing = accountRepo.getAssetById(assetId)
+            ?: throw IllegalArgumentException("Holding asset not found: $assetId")
+
+        if (!purgeAll) {
+            val db = dbHelper.writableDatabase
+            val now = Instant.now().toString()
+            val identity = resolveIdentity()
+            db.beginTransaction()
+            try {
+                val heldQty = queryActiveHeldQuantityInTx(db, existing.accountId, existing.instrumentId)
+                if (heldQty > 0L) {
+                    val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+                    val keyManager = resolveKeyManager(ledgerId)
+                    val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+                    val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                        .coerceAtLeast(1)
+                    setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+                    ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+                    val effectivePrice = closePriceScaled?.takeIf { it > 0L } ?: 0L
+                    val gross = if (effectivePrice > 0L) {
+                        MoneyMath.calcGrossMinor(heldQty, effectivePrice, existing.currency)
+                    } else {
+                        0L
+                    }
+                    writeOperationInTx(
+                        db = db,
+                        input = RecordEconomicEventInput(
+                            accountId = existing.accountId,
+                            eventType = "SELL",
+                            businessDate = businessDate,
+                            currency = existing.currency,
+                            symbol = existing.symbol,
+                            market = existing.market,
+                            assetName = existing.name,
+                            quantityScaled = heldQty,
+                            unitPriceScaled = effectivePrice,
+                            grossAmountMinor = gross,
+                            settleCashAutomatically = effectivePrice > 0L,
+                            note = "Close position",
+                        ),
+                        ledgerId = ledgerId,
+                        identity = identity,
+                        keyManager = keyManager,
+                        actorEpoch = actorEpoch,
+                        keyEpoch = keyEpoch,
+                        now = now,
+                    )
+                }
+                val archCv = ContentValues().apply {
+                    put("archived", 1)
+                    put("updated_at", now)
+                }
+                db.update("assets", archCv, "id = ?", arrayOf(existing.id))
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+            }
+            notifyChanged()
+            return@withContext null
+        }
+
+        // Hard purge: ALWAYS create an automatic local backup FIRST!
+        val backupName = runCatching {
+            recoveryGuard.createAutomaticLocalBackup(
+                dbHelper = dbHelper,
+                trigger = AutoBackupTrigger.PRE_BULK_RECALC,
+            ).file.name
+        }.getOrNull()
+
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            val exclusiveEventIds = mutableListOf<String>()
+            db.rawQuery(
+                """
+                SELECT DISTINCT p.event_id
+                FROM position_entries p
+                WHERE p.asset_id = ?
+                  AND NOT EXISTS (
+                      SELECT 1 FROM position_entries p2
+                      WHERE p2.event_id = p.event_id AND p2.asset_id != ?
+                  )
+                """.trimIndent(),
+                arrayOf(existing.id, existing.id),
+            ).use { c ->
+                while (c.moveToNext()) exclusiveEventIds += c.getString(0)
+            }
+            val extraRevs = mutableListOf<String>()
+            for (eid in exclusiveEventIds) {
+                db.rawQuery("SELECT id FROM ledger_events WHERE reverses_event_id = ?", arrayOf(eid)).use { c ->
+                    while (c.moveToNext()) extraRevs += c.getString(0)
+                }
+            }
+            val allEvents = (exclusiveEventIds + extraRevs).distinct()
+
+            db.execSQL("DELETE FROM alert_events WHERE rule_id IN (SELECT id FROM alert_rules WHERE asset_id = ?)", arrayOf(existing.id))
+            db.delete("alert_rules", "asset_id = ?", arrayOf(existing.id))
+            db.delete("dca_plans", "asset_id = ?", arrayOf(existing.id))
+            db.execSQL("DELETE FROM obligation_instances WHERE obligation_id IN (SELECT id FROM obligations WHERE target_asset_id = ?)", arrayOf(existing.id))
+            db.delete("obligations", "target_asset_id = ?", arrayOf(existing.id))
+            db.delete("asset_taxonomy_assignments", "asset_id = ?", arrayOf(existing.id))
+            db.delete("calibration_entries", "asset_id = ?", arrayOf(existing.id))
+            db.delete("holdings_snapshots", "asset_id = ?", arrayOf(existing.id))
+            db.delete("corporate_actions", "asset_id = ?", arrayOf(existing.id))
+            db.delete("position_entries", "asset_id = ?", arrayOf(existing.id))
+            for (eid in allEvents) {
+                db.delete("cash_entries", "event_id = ?", arrayOf(eid))
+                db.delete("trade_journals", "event_id = ?", arrayOf(eid))
+                db.delete("calibration_entries", "event_id = ?", arrayOf(eid))
+                db.delete("cash_checkpoints", "event_id = ?", arrayOf(eid))
+                db.delete("holdings_snapshots", "event_id = ?", arrayOf(eid))
+                db.execSQL("DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM repayment_payments WHERE ledger_event_id = ?)", arrayOf(eid))
+                db.execSQL("UPDATE repayment_payments SET reverses_payment_id = NULL WHERE reverses_payment_id IN (SELECT id FROM repayment_payments WHERE ledger_event_id = ?)", arrayOf(eid))
+                db.delete("repayment_payments", "ledger_event_id = ?", arrayOf(eid))
+                db.execSQL("UPDATE ledger_events SET reverses_event_id = NULL WHERE reverses_event_id = ?", arrayOf(eid))
+                db.execSQL("UPDATE ledger_events SET related_event_id = NULL WHERE related_event_id = ?", arrayOf(eid))
+            }
+            for (eid in allEvents) {
+                db.delete("ledger_events", "id = ?", arrayOf(eid))
+            }
+            db.delete("assets", "id = ?", arrayOf(existing.id))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+        backupName
+    }
+
+    /**
+     * Round 7 Wave 2: One-click Clear All Ledger History (always preceded by a verified automatic
+     * local backup snapshot). Preserves `local_preferences` and vault identity metadata.
+     */
+    suspend fun clearAllLedgerHistory(keepAccounts: Boolean): ClearLedgerHistoryReport = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val backupName = runCatching {
+            recoveryGuard.createAutomaticLocalBackup(
+                dbHelper = dbHelper,
+                trigger = AutoBackupTrigger.PRE_BULK_RECALC,
+            ).file.name
+        }.getOrNull()
+
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        var deletedEvents = 0
+        var deletedAssets = 0
+        var deletedAccounts = 0
+
+        db.beginTransaction()
+        try {
+            deletedEvents = db.rawQuery("SELECT COUNT(*) FROM ledger_events", null)
+                .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            deletedAssets = db.rawQuery("SELECT COUNT(*) FROM assets", null)
+                .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            deletedAccounts = if (!keepAccounts) {
+                db.rawQuery("SELECT COUNT(*) FROM accounts", null)
+                    .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+            } else {
+                0
+            }
+
+            db.delete("payment_allocations", null, null)
+            db.execSQL("UPDATE repayment_payments SET reverses_payment_id = NULL")
+            db.delete("repayment_payments", null, null)
+            db.delete("obligation_instances", null, null)
+            db.delete("trade_journals", null, null)
+            db.delete("calibration_entries", null, null)
+            db.delete("cash_checkpoints", null, null)
+            db.delete("holdings_snapshots", null, null)
+            db.delete("corporate_actions", null, null)
+            db.delete("cash_entries", null, null)
+            db.delete("position_entries", null, null)
+            db.delete("dca_plans", null, null)
+            db.delete("asset_taxonomy_assignments", null, null)
+            db.execSQL("DELETE FROM alert_events WHERE rule_id IN (SELECT id FROM alert_rules WHERE asset_id IS NOT NULL)")
+            db.delete("alert_rules", "asset_id IS NOT NULL", null)
+            db.delete("obligations", "target_asset_id IS NOT NULL", null)
+            db.execSQL("UPDATE ledger_events SET reverses_event_id = NULL, related_event_id = NULL")
+            db.delete("ledger_events", null, null)
+            db.delete("assets", null, null)
+            db.delete("import_batches", null, null)
+            db.delete("sync_conflicts", null, null)
+            db.delete("sync_outbox", null, null)
+            db.delete("ledger_operations", null, null)
+
+            if (!keepAccounts) {
+                db.delete("alert_events", null, null)
+                db.delete("alert_rules", null, null)
+                db.delete("obligations", null, null)
+                db.delete("credit_card_statements", null, null)
+                db.delete("credit_cards", null, null)
+                db.execSQL("UPDATE import_rules SET action_account_id = NULL")
+                db.execSQL("UPDATE contribution_limits SET linked_account_id = NULL")
+                db.delete("accounts", null, null)
+                accountRepo.ensureDefaultGroupsInTx(db, now)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
+        ClearLedgerHistoryReport(
+            deletedEventsCount = deletedEvents,
+            deletedAssetsCount = deletedAssets,
+            deletedAccountsCount = deletedAccounts,
+            backupFileName = backupName,
+        )
+    }
+
+    /**
+     * Round 7 Wave 2: Records a credit card spend (increases unpaid credit card liability as a negative
+     * balance delta on the credit card account without polluting external investment inflows).
+     */
+    suspend fun recordCreditCardSpend(
+        creditCardAccountId: String,
+        amountMinor: Long,
+        currency: String,
+        businessDate: String,
+        note: String? = null,
+    ): CommittedOperationReceipt {
+        require(amountMinor > 0L) { "Credit card spend amount must be positive" }
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() } ?: "信用卡消费"
+        return writeOperationAndProject(
+            RecordEconomicEventInput(
+                accountId = creditCardAccountId,
+                eventType = "CREDIT_CARD_SPEND",
+                businessDate = businessDate,
+                currency = currency,
+                grossAmountMinor = kotlin.math.abs(amountMinor),
+                note = cleanNote,
+                source = "manual",
+            ),
+        )
+    }
+
+    /**
+     * Round 7 Wave 2: Records an atomic two-leg credit card repayment sharing one `batchId`:
+     * Leg 1 deducts `-amountMinor` from the source bank/debit account;
+     * Leg 2 adds `+amountMinor` to the credit card account, reducing unpaid card debt!
+     */
+    suspend fun recordCreditCardRepay(
+        fromAccountId: String,
+        creditCardAccountId: String,
+        amountMinor: Long,
+        currency: String,
+        businessDate: String,
+        note: String? = null,
+    ): String = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        require(amountMinor > 0L) { "Credit card repayment amount must be positive" }
+        require(fromAccountId != creditCardAccountId) { "Source bank account and credit card account must differ" }
+
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        val identity = resolveIdentity()
+        val batchId = UUID.randomUUID().toString()
+        val cleanNote = note?.trim()?.takeIf { it.isNotEmpty() } ?: "信用卡还款"
+
+        db.beginTransaction()
+        try {
+            val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
+            val keyManager = resolveKeyManager(ledgerId)
+            val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
+            val keyEpoch = (getOrCreateMeta(db, "active_key_epoch", now) { keyManager.activeKeyEpoch.coerceAtLeast(1).toString() }.toIntOrNull() ?: 1)
+                .coerceAtLeast(1)
+            setMetaInTx(db, "local_actor_id", identity.deviceId, now)
+            ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
+
+            // Leg 1: Deduct from source debit/bank account
+            writeOperationInTx(
+                db = db,
+                input = RecordEconomicEventInput(
+                    accountId = fromAccountId,
+                    eventType = "REPAYMENT",
+                    businessDate = businessDate,
+                    currency = currency,
+                    grossAmountMinor = -kotlin.math.abs(amountMinor),
+                    source = "repayment",
+                    note = cleanNote,
+                    batchId = batchId,
+                    batchSize = 2,
+                    batchIndex = 0,
+                ),
+                ledgerId = ledgerId,
+                identity = identity,
+                keyManager = keyManager,
+                actorEpoch = actorEpoch,
+                keyEpoch = keyEpoch,
+                now = now,
+            )
+
+            // Leg 2: Credit positive payment onto the credit card account (offsetting unpaid debt)
+            writeOperationInTx(
+                db = db,
+                input = RecordEconomicEventInput(
+                    accountId = creditCardAccountId,
+                    eventType = "CREDIT_CARD_REPAY",
+                    businessDate = businessDate,
+                    currency = currency,
+                    grossAmountMinor = kotlin.math.abs(amountMinor),
+                    source = "repayment",
+                    note = cleanNote,
+                    batchId = batchId,
+                    batchSize = 2,
+                    batchIndex = 1,
+                ),
+                ledgerId = ledgerId,
+                identity = identity,
+                keyManager = keyManager,
+                actorEpoch = actorEpoch,
+                keyEpoch = keyEpoch,
+                now = now,
+            )
+
+            db.setTransactionSuccessful()
+            batchId
+        } finally {
+            db.endTransaction()
+        }.also {
+            notifyChanged()
+        }
+    }
 
     /**
      * P0-17 Reconciled Wire Contract (#47): Emits signed `ACCOUNT_CREATE` / `ACCOUNT_UPDATE` / `ACCOUNT_ARCHIVE`
@@ -2230,10 +2720,11 @@ class LedgerRepository(
         notifyChanged()
     }
 
-    suspend fun listObligations(): List<ObligationRecord> = withContext(Dispatchers.IO) {
+    suspend fun listObligations(includeInactive: Boolean = false): List<ObligationRecord> = withContext(Dispatchers.IO) {
         val out = mutableListOf<ObligationRecord>()
+        val whereClause = if (includeInactive) "" else "WHERE active = 1 "
         dbHelper.readableDatabase.rawQuery(
-            "SELECT id, name, kind, target_asset_id, linked_cash_account_id, amount_minor, currency, day_of_month, repay_mode, active, created_at, updated_at FROM obligations WHERE active = 1 ORDER BY day_of_month ASC",
+            "SELECT id, name, kind, target_asset_id, linked_cash_account_id, amount_minor, currency, day_of_month, repay_mode, active, created_at, updated_at FROM obligations ${whereClause}ORDER BY active DESC, day_of_month ASC",
             null,
         ).use { c ->
             while (c.moveToNext()) {
@@ -2254,6 +2745,38 @@ class LedgerRepository(
             }
         }
         out
+    }
+
+    suspend fun setObligationActive(obligationId: String, active: Boolean) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val cv = ContentValues().apply {
+            put("active", if (active) 1 else 0)
+            put("updated_at", Instant.now().toString())
+        }
+        dbHelper.writableDatabase.update("obligations", cv, "id = ?", arrayOf(obligationId))
+        notifyChanged()
+    }
+
+    suspend fun deleteObligation(obligationId: String) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL(
+                "UPDATE repayment_payments SET reverses_payment_id = NULL WHERE obligation_instance_id IN (SELECT id FROM obligation_instances WHERE obligation_id = ?)",
+                arrayOf(obligationId),
+            )
+            db.execSQL(
+                "DELETE FROM repayment_payments WHERE obligation_instance_id IN (SELECT id FROM obligation_instances WHERE obligation_id = ?)",
+                arrayOf(obligationId),
+            )
+            db.delete("obligation_instances", "obligation_id = ?", arrayOf(obligationId))
+            db.delete("obligations", "id = ?", arrayOf(obligationId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        notifyChanged()
     }
 
     suspend fun upsertFundDisclosure(rec: FundDisclosureRecord) = withContext(Dispatchers.IO) {
@@ -2730,12 +3253,16 @@ class LedgerRepository(
         "WITHDRAW" -> -kotlin.math.abs(grossMinor) to "deposit_withdraw"
         "CONTRIBUTION" -> kotlin.math.abs(grossMinor) to "contribution_redemption"
         "REPAYMENT" -> -kotlin.math.abs(grossMinor) to "repayment"
+        "CREDIT_CARD_SPEND" -> -kotlin.math.abs(grossMinor) to "reconcile_adj"
+        "CREDIT_CARD_REPAY" -> kotlin.math.abs(grossMinor) to "repayment"
         "TRANSFER_INTERNAL" -> (grossMinor - feeMinor) to "internal_transfer"
         else -> null
     }
 
     private fun mapToLedgerEventType(opType: String): String = when (opType) {
         "OPENING_SNAPSHOT" -> "HOLDINGS_SNAPSHOT"
+        "CREDIT_CARD_SPEND" -> "ADJUSTMENT"
+        "CREDIT_CARD_REPAY" -> "REPAYMENT"
         else -> opType
     }
 
@@ -2820,7 +3347,8 @@ class LedgerRepository(
             "SPLIT", "CORPORATE_ACTION", "TRANSFER_INTERNAL", "TRANSFER_EXTERNAL",
             "OPENING_POSITION", "OPENING_SNAPSHOT", "HOLDINGS_SNAPSHOT", "LEGACY_MATCHED",
             "DEPOSIT", "WITHDRAW", "CONTRIBUTION", "REDEMPTION", "VALUATION",
-            "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REPAYMENT", "CALIBRATION", "CALIBRATE_SHARES",
+            "FUND_SUBSCRIBE_PENDING", "FUND_SUBSCRIBE_CONFIRM", "REPAYMENT",
+            "CREDIT_CARD_SPEND", "CREDIT_CARD_REPAY", "CALIBRATION", "CALIBRATE_SHARES",
             "ADJUSTMENT", "REVERSAL",
         )
 

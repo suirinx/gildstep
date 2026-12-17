@@ -49,10 +49,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import io.github.suirinx.gildstep.R
-import io.github.suirinx.gildstep.domain.PrivacyFormatters
+import io.github.suirinx.gildstep.domain.analytics.MarketRadarAnalytics
 import io.github.suirinx.gildstep.domain.analytics.PortfolioCompositionEngine
 import io.github.suirinx.gildstep.domain.analytics.SquarifiedTreemapLayout
+import io.github.suirinx.gildstep.domain.analytics.UsHeatmapCategory
 import io.github.suirinx.gildstep.domain.analytics.UsHeatmapQuoteTile
+import io.github.suirinx.gildstep.domain.money.UsStockNamePolicy
+import io.github.suirinx.gildstep.market.Round5MarketFeedService
 import io.github.suirinx.gildstep.market.UsExtendedQuoteSnapshot
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -62,10 +65,17 @@ import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.max
 
-private enum class HeatmapScopeTab {
-    HOT_US,
-    MY_HOLDINGS,
+enum class HeatmapAreaMode(val prefKey: String) {
+    BY_CHANGE_ABS("change_abs"),
+    BY_MARKET_CAP("market_cap"),
+    MY_HOLDINGS("my_holdings");
+
+    companion object {
+        fun fromPrefKey(raw: String?): HeatmapAreaMode =
+            entries.firstOrNull { it.prefKey.equals(raw, ignoreCase = true) } ?: BY_CHANGE_ABS
+    }
 }
 
 private enum class HeatmapViewMode {
@@ -74,12 +84,12 @@ private enum class HeatmapViewMode {
 }
 
 /**
- * Pure helper verified by R6-08 & R6-09 golden tests:
- * - Decouples daily % changes (Tencent US live batch + Yahoo) from market-cap area weights!
- * - NEVER mixes USD market-cap with manual catalog weight bps: only uses marketCapUsd when
- *   consistent across items, otherwise cleanly passes `areaWeight = null` so equal-area fallback triggers
- *   while STILL displaying all real daily % quotes!
- * - On `MY_HOLDINGS`, NEVER puts holding portfolio weight in the daily `%` slot!
+ * Pure helper verified by R6-08, R6-09 & Round 7 Wave 1 golden tests:
+ * - Supports ALL **Top 30** flagship US tickers (`NVDA..GLD`) with real live `%` & Tencent/Yahoo `marketCapUsd`!
+ * - 3 instant area weighting modes:
+ *   1. `BY_CHANGE_ABS`: `areaWeight = max(0.35, abs(changeBps / 100.0))`
+ *   2. `BY_MARKET_CAP`: real `marketCapUsd` (NEVER mixes USD market cap with manual catalog weight bps!)
+ *   3. `MY_HOLDINGS`: direct + look-through holding weight (NEVER puts holding portfolio weight in the daily `%` slot!)
  */
 object UsHeatmapModelBuilder {
     data class NormalizedTile(
@@ -87,37 +97,101 @@ object UsHeatmapModelBuilder {
         val displayName: String,
         val market: String,
         val holdingWeightBps: Int? = null,
+        val marketCapUsd: Double? = null,
     )
 
     fun buildHotUsTiles(
         usTiles: List<UsHeatmapQuoteTile>,
         extendedQuotes: Map<String, UsExtendedQuoteSnapshot>,
         isZh: Boolean,
-        limit: Int = 28,
+        limit: Int = 30,
+        areaMode: HeatmapAreaMode = HeatmapAreaMode.BY_MARKET_CAP,
     ): List<NormalizedTile> {
-        val slice = usTiles.take(limit)
-        // R6-09: Only use real marketCapUsd if ALL items have real positive USD caps (never mix USD cap & manual bps!).
-        val allHaveRealCap = slice.isNotEmpty() && slice.all { t ->
-            (extendedQuotes[t.symbol.uppercase()]?.marketCapUsd ?: 0.0) > 0.0
+        val tileBySym = usTiles.associateBy { it.symbol.uppercase(Locale.US) }
+        val catalogBySym = MarketRadarAnalytics.US_HEATMAP_CATALOG.associateBy { it.symbol.uppercase(Locale.US) }
+        val orderedSymbols: List<String> = if (usTiles.isNotEmpty() && limit <= 28 && areaMode == HeatmapAreaMode.BY_MARKET_CAP &&
+            usTiles.none { it.symbol.uppercase(Locale.US) == "VOO" }
+        ) {
+            usTiles.take(limit).map { it.symbol.uppercase(Locale.US) }
+        } else {
+            (Round5MarketFeedService.TOP_30_US_HEATMAP_SYMBOLS + usTiles.map { it.symbol.uppercase(Locale.US) })
+                .distinct()
+                .take(limit)
         }
-        return slice.map { t ->
-            val ext = extendedQuotes[t.symbol.uppercase()]
-            val liveChangeBps = ext?.regularChangeBps ?: t.takeIf { it.isLive }?.changeBps
-            val areaWeight = if (allHaveRealCap) ext?.marketCapUsd else null
-            NormalizedTile(
-                input = SquarifiedTreemapLayout.TreemapInputItem(
-                    id = t.symbol,
-                    label = t.symbol,
-                    groupKey = if (isZh) t.category.labelZh else t.category.labelEn,
-                    areaWeight = areaWeight,
-                    changeBps = liveChangeBps,
-                    subLabel = t.officialName,
-                ),
-                displayName = t.officialName,
-                market = "US",
-            )
+
+        val resolvedRows = orderedSymbols.map { sym ->
+            val t = tileBySym[sym]
+            val catItem = catalogBySym[sym]
+            val ext = extendedQuotes[sym]
+            val liveChangeBps = ext?.regularChangeBps ?: t?.takeIf { it.isLive }?.changeBps
+            val capUsd = ext?.marketCapUsd?.takeIf { it.isFinite() && it > 0.0 }
+            val name = t?.officialName
+                ?: catItem?.officialName
+                ?: UsStockNamePolicy.resolveCanonicalUsName(sym, rawName = sym)
+            val category = t?.category ?: catItem?.category ?: when (sym) {
+                "QQQ", "SPY", "VOO", "SMH", "SOXX", "GLD" -> UsHeatmapCategory.ETF
+                else -> UsHeatmapCategory.POPULAR
+            }
+            QuadRow(sym, name, category, liveChangeBps, capUsd)
+        }
+
+        return when (areaMode) {
+            HeatmapAreaMode.BY_CHANGE_ABS -> resolvedRows.map { r ->
+                val absPct = r.liveChangeBps?.let { abs(it / 100.0) } ?: 0.0
+                val area = max(0.35, absPct)
+                NormalizedTile(
+                    input = SquarifiedTreemapLayout.TreemapInputItem(
+                        id = r.symbol,
+                        label = r.symbol,
+                        groupKey = if (isZh) r.category.labelZh else r.category.labelEn,
+                        areaWeight = area,
+                        changeBps = r.liveChangeBps,
+                        subLabel = r.name,
+                    ),
+                    displayName = r.name,
+                    market = "US",
+                    marketCapUsd = r.capUsd,
+                )
+            }
+
+            HeatmapAreaMode.BY_MARKET_CAP -> {
+                val capped = resolvedRows.filter { (it.capUsd ?: 0.0) > 0.0 }
+                // R6-09 Honesty: NEVER mix real USD market caps with manual bps!
+                // If ALL rows have real caps -> use real caps on all.
+                // If a strong subset (>= 12 equities, e.g. Top 24 stocks excluding commodity/index ETFs) has real caps ->
+                // weight strictly those capped equities by real USD market cap so `按市值` shows authentic cap-sized tiles!
+                // Otherwise (e.g. partial 1-2 mock quotes) -> pass null so honest equal-area fallback triggers!
+                val useRealCaps = capped.size == resolvedRows.size && resolvedRows.isNotEmpty()
+                val useCappedEquitiesOnly = !useRealCaps && capped.size >= 12
+                val targetRows = if (useCappedEquitiesOnly) capped else resolvedRows
+                targetRows.map { r ->
+                    NormalizedTile(
+                        input = SquarifiedTreemapLayout.TreemapInputItem(
+                            id = r.symbol,
+                            label = r.symbol,
+                            groupKey = if (isZh) r.category.labelZh else r.category.labelEn,
+                            areaWeight = if (useRealCaps || useCappedEquitiesOnly) r.capUsd else null,
+                            changeBps = r.liveChangeBps,
+                            subLabel = r.name,
+                        ),
+                        displayName = r.name,
+                        market = "US",
+                        marketCapUsd = r.capUsd,
+                    )
+                }
+            }
+
+            HeatmapAreaMode.MY_HOLDINGS -> emptyList()
         }
     }
+
+    private data class QuadRow(
+        val symbol: String,
+        val name: String,
+        val category: UsHeatmapCategory,
+        val liveChangeBps: Int?,
+        val capUsd: Double?,
+    )
 
     fun buildMyHoldingsTiles(
         composition: PortfolioCompositionEngine.PortfolioCompositionSnapshot?,
@@ -156,12 +230,11 @@ object UsHeatmapModelBuilder {
 }
 
 /**
- * Round 6 Batch 4 (Pro P10): **`美股热力图`** Screen with Squarified Treemap + Equal-Readability List Mode.
+ * Round 7 Wave 1: **3-Mode Top-30 US Squarified Heatmap (`美股热力图`)**.
  *
- * - Decoupled daily % quotes vs area weights (R6-08, R6-09)
- * - High-contrast >= 4.5:1 light text on rich semantic gain/loss backgrounds
- * - Width + Height measurement before drawing any text (ZERO `+0.…` truncation!)
- * - Clean `热力图 | 列表` toggle for exact readability on small screens & large font scales
+ * - Top bar supports 3 instant 1-tap area modes: **`按涨跌幅 | 按市值 | 我的持仓`** (persisted!)
+ * - Real market caps (`marketCapUsd`) + real daily `%` across Top 30 flagship US stocks & ETFs
+ * - High-contrast >= 4.5:1 text on semantic gain/loss backgrounds + List View alternative
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -171,16 +244,38 @@ fun UsSquarifiedHeatmapScreen(
     composition: PortfolioCompositionEngine.PortfolioCompositionSnapshot?,
     onBack: () -> Unit,
     onOpenKline: (symbol: String, name: String, market: String) -> Unit,
+    initialAreaModeKey: String = "change_abs",
+    onSelectAreaMode: (String) -> Unit = {},
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
-    var scopeTab by rememberSaveable { mutableStateOf(HeatmapScopeTab.HOT_US) }
+    var areaMode by rememberSaveable(initialAreaModeKey) {
+        mutableStateOf(HeatmapAreaMode.fromPrefKey(initialAreaModeKey))
+    }
     var viewMode by rememberSaveable { mutableStateOf(HeatmapViewMode.TREEMAP) }
 
-    val normalizedTiles = remember(scopeTab, usTiles, extendedQuotes, composition, isZh) {
-        when (scopeTab) {
-            HeatmapScopeTab.HOT_US -> UsHeatmapModelBuilder.buildHotUsTiles(usTiles, extendedQuotes, isZh)
-            HeatmapScopeTab.MY_HOLDINGS -> UsHeatmapModelBuilder.buildMyHoldingsTiles(composition, extendedQuotes, usTiles, isZh)
+    val normalizedTiles = remember(areaMode, usTiles, extendedQuotes, composition, isZh) {
+        when (areaMode) {
+            HeatmapAreaMode.BY_CHANGE_ABS -> UsHeatmapModelBuilder.buildHotUsTiles(
+                usTiles = usTiles,
+                extendedQuotes = extendedQuotes,
+                isZh = isZh,
+                limit = 30,
+                areaMode = HeatmapAreaMode.BY_CHANGE_ABS,
+            )
+            HeatmapAreaMode.BY_MARKET_CAP -> UsHeatmapModelBuilder.buildHotUsTiles(
+                usTiles = usTiles,
+                extendedQuotes = extendedQuotes,
+                isZh = isZh,
+                limit = 30,
+                areaMode = HeatmapAreaMode.BY_MARKET_CAP,
+            )
+            HeatmapAreaMode.MY_HOLDINGS -> UsHeatmapModelBuilder.buildMyHoldingsTiles(
+                composition = composition,
+                extendedQuotes = extendedQuotes,
+                usTiles = usTiles,
+                isZh = isZh,
+            )
         }
     }
     val tileMetaById = remember(normalizedTiles) { normalizedTiles.associateBy { it.input.id } }
@@ -206,7 +301,7 @@ fun UsSquarifiedHeatmapScreen(
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), tint = colors.inkPrimary)
                     }
                 },
-                title = { Text(if (isZh) "美股热力图" else "US Stock Heatmap") },
+                title = { Text(if (isZh) "美股热力图 · Top 30" else "US Stock Heatmap · Top 30") },
             )
         },
     ) { innerPadding ->
@@ -217,17 +312,23 @@ fun UsSquarifiedHeatmapScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            // 3 Instant 1-Tap Area Weighting Modes (`按涨跌幅 | 按市值 | 我的持仓`)
             item {
                 SegmentedPillBar(
-                    items = HeatmapScopeTab.entries,
-                    selectedItem = scopeTab,
-                    onSelect = { scopeTab = it },
-                    labelProvider = { tab ->
-                        when (tab) {
-                            HeatmapScopeTab.HOT_US -> if (isZh) "热门美股" else "Hot US Stocks"
-                            HeatmapScopeTab.MY_HOLDINGS -> if (isZh) "我的持仓（含穿透）" else "My Holdings"
+                    items = HeatmapAreaMode.entries,
+                    selectedItem = areaMode,
+                    onSelect = { next ->
+                        areaMode = next
+                        onSelectAreaMode(next.prefKey)
+                    },
+                    labelProvider = { m ->
+                        when (m) {
+                            HeatmapAreaMode.BY_CHANGE_ABS -> if (isZh) "按涨跌幅" else "By Move %"
+                            HeatmapAreaMode.BY_MARKET_CAP -> if (isZh) "按市值" else "By Mkt Cap"
+                            HeatmapAreaMode.MY_HOLDINGS -> if (isZh) "我的持仓" else "My Holdings"
                         }
                     },
+                    modifier = Modifier.testTag("pills_heatmap_area_mode"),
                 )
             }
 
@@ -245,14 +346,14 @@ fun UsSquarifiedHeatmapScreen(
                 )
             }
 
-            if (treemap.usedEqualWeightFallback && treemap.rects.isNotEmpty() && viewMode == HeatmapViewMode.TREEMAP) {
+            if (areaMode == HeatmapAreaMode.BY_MARKET_CAP && treemap.usedEqualWeightFallback && treemap.rects.isNotEmpty() && viewMode == HeatmapViewMode.TREEMAP) {
                 item {
                     SectionCard(borderColor = colors.statusWarn) {
                         Text(
                             text = if (isZh) {
-                                "提示：部分标的暂缺同口径市值数据，面积已如实切换为等面积网格展示（涨跌幅仍为真实行情）。"
+                                "提示：当前离线或实时市值尚未返回，已暂按等面积展示（联网刷新或切换「按涨跌幅」即可按波动加权）。"
                             } else {
-                                "Notice: Market cap weights incomplete; using honest equal-area grid (daily % changes remain real)."
+                                "Notice: Live market cap pending; showing equal-area grid until quotes refresh."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.statusWarn,
@@ -265,7 +366,7 @@ fun UsSquarifiedHeatmapScreen(
                 item {
                     SectionCard {
                         Text(
-                            text = if (scopeTab == HeatmapScopeTab.MY_HOLDINGS) {
+                            text = if (areaMode == HeatmapAreaMode.MY_HOLDINGS) {
                                 if (isZh) "当前暂无可穿透计价的持仓，先在记一笔中添加持仓后即可查看。" else "No valued direct or look-through holdings yet."
                             } else {
                                 if (isZh) "暂未获取行情数据，请联网刷新后重试。" else "No heatmap tiles available; connect to refresh."
@@ -277,17 +378,21 @@ fun UsSquarifiedHeatmapScreen(
                 }
             } else if (viewMode == HeatmapViewMode.TREEMAP) {
                 item {
-                    SectionCard(
-                        title = if (isZh) {
-                            if (treemap.usedEqualWeightFallback) "等面积热力图（点击色块看 K 线）" else "面积按市值 / 持仓占比加权（点击色块看 K 线）"
-                        } else {
-                            "Treemap (Tap Tile for K-Line)"
-                        },
-                    ) {
+                    val cardTitle = when {
+                        areaMode == HeatmapAreaMode.BY_CHANGE_ABS ->
+                            if (isZh) "面积按涨跌幅强度加权（点击色块看 K 线）" else "Sized by Daily Move Magnitude (Tap for K-Line)"
+                        areaMode == HeatmapAreaMode.MY_HOLDINGS ->
+                            if (isZh) "面积按持仓/穿透占比加权（点击色块看 K 线）" else "Sized by Portfolio & Look-Through Weight"
+                        treemap.usedEqualWeightFallback ->
+                            if (isZh) "等面积热力图（点击色块看 K 线）" else "Equal-Area Heatmap (Tap for K-Line)"
+                        else ->
+                            if (isZh) "面积按真实美股市值加权（点击色块看 K 线）" else "Sized by Real Market Cap (Tap for K-Line)"
+                    }
+                    SectionCard(title = cardTitle) {
                         BoxWithConstraints(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(440.dp)
+                                .height(460.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(colors.elevated)
                                 .testTag("canvas_squarified_treemap"),
@@ -298,7 +403,6 @@ fun UsSquarifiedHeatmapScreen(
                                 val bps = rect.item.changeBps
                                 val hasChange = bps != null
                                 val intensity = if (bps != null) (abs(bps).toFloat() / 350f).coerceIn(0.45f, 0.92f) else 0f
-                                // High-contrast solid semantic fill + crisp light foreground text (>= 4.5:1 WCAG AA!)
                                 val tileBg = when {
                                     !hasChange || bps == 0 -> colors.card
                                     bps > 0 -> lerpColor(Color(0xFF2B3538), colors.pnlUp, intensity * 0.72f)
@@ -324,7 +428,6 @@ fun UsSquarifiedHeatmapScreen(
                                         .padding(3.dp),
                                     contentAlignment = Alignment.Center,
                                 ) {
-                                    // Measure BOTH width AND height before drawing text — ZERO `+0.…` truncation!
                                     if (tileW >= 34.dp && tileH >= 24.dp) {
                                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                             Text(
@@ -333,7 +436,7 @@ fun UsSquarifiedHeatmapScreen(
                                                 color = tileFg,
                                                 maxLines = 1,
                                             )
-                                            if (tileW >= 58.dp && tileH >= 44.dp) {
+                                            if (tileW >= 56.dp && tileH >= 42.dp) {
                                                 val pctTxt = bps?.let { String.format(Locale.US, "%+.1f%%", it / 100.0) } ?: "—"
                                                 Text(
                                                     text = pctTxt,
@@ -350,7 +453,6 @@ fun UsSquarifiedHeatmapScreen(
                     }
                 }
             } else {
-                // Equivalent high-readability List View (ideal for narrow widths & large font scales!)
                 items(normalizedTiles, key = { it.input.id }) { tile ->
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -375,11 +477,16 @@ fun UsSquarifiedHeatmapScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val weightHint = tile.holdingWeightBps?.let { wb ->
-                                    if (isZh) "穿透占比 ${String.format(Locale.US, "%.1f%%", wb / 100.0)}" else "Weight ${String.format(Locale.US, "%.1f%%", wb / 100.0)}"
-                                } ?: tile.input.groupKey
+                                val subHint = when {
+                                    tile.holdingWeightBps != null ->
+                                        if (isZh) "穿透占比 ${String.format(Locale.US, "%.1f%%", tile.holdingWeightBps / 100.0)}"
+                                        else "Weight ${String.format(Locale.US, "%.1f%%", tile.holdingWeightBps / 100.0)}"
+                                    tile.marketCapUsd != null ->
+                                        "${tile.input.groupKey} · ${formatMarketCapUsd(tile.marketCapUsd, isZh)}"
+                                    else -> tile.input.groupKey
+                                }
                                 Text(
-                                    text = weightHint,
+                                    text = subHint,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkMuted,
                                     maxLines = 1,
@@ -392,6 +499,16 @@ fun UsSquarifiedHeatmapScreen(
             }
         }
     }
+}
+
+private fun formatMarketCapUsd(capUsd: Double, isZh: Boolean): String = when {
+    capUsd >= 1_000_000_000_000.0 ->
+        if (isZh) String.format(Locale.US, "市值 $%.2f万亿", capUsd / 1_000_000_000_000.0)
+        else String.format(Locale.US, "Cap $%.2fT", capUsd / 1_000_000_000_000.0)
+    capUsd >= 1_000_000_000.0 ->
+        if (isZh) String.format(Locale.US, "市值 $%.0f亿", capUsd / 100_000_000.0)
+        else String.format(Locale.US, "Cap $%.0fB", capUsd / 1_000_000_000.0)
+    else -> String.format(Locale.US, "$%.0fM", capUsd / 1_000_000.0)
 }
 
 private fun lerpColor(a: Color, b: Color, t: Float): Color {

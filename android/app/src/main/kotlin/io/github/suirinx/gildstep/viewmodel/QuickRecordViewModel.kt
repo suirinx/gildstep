@@ -108,6 +108,9 @@ data class QuickRecordFormState(
     val inlineAccountName: String = "",
     val inlineAccountType: AccountType = AccountType.BROKER,
     val inlineAccountCurrency: String = "CNY",
+    val inlineCreditLimitText: String = "",
+    val inlineBillingDayText: String = "",
+    val inlineDueDayText: String = "",
 )
 
 /**
@@ -802,6 +805,15 @@ class QuickRecordViewModel(
             _uiState.update { it.copy(validationError = localizedMsg("Please enter an account name.", "请输入账户名称。")) }
             return
         }
+        val cardMetaNote = if (cur.inlineAccountType == AccountType.CREDIT_CARD) {
+            listOfNotNull(
+                cur.inlineCreditLimitText.trim().takeIf { it.isNotEmpty() }?.let { "limit=$it" },
+                cur.inlineBillingDayText.trim().takeIf { it.isNotEmpty() }?.let { "billDay=$it" },
+                cur.inlineDueDayText.trim().takeIf { it.isNotEmpty() }?.let { "dueDay=$it" },
+            ).joinToString(";").takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
         viewModelScope.launch {
             runCatching {
                 container.accountRepo.createAccount(
@@ -809,6 +821,8 @@ class QuickRecordViewModel(
                     accountType = cur.inlineAccountType,
                     defaultCurrency = cur.inlineAccountCurrency,
                     defaultTrackingMode = AccountRepository.defaultTrackingModeFor(cur.inlineAccountType),
+                    includeInInvestment = cur.inlineAccountType != AccountType.CREDIT_CARD,
+                    notes = cardMetaNote,
                 )
             }.onSuccess { acc ->
                 val list = container.accountRepo.listAccounts(includeArchived = false)
@@ -818,6 +832,9 @@ class QuickRecordViewModel(
                         selectedAccountId = acc.id,
                         currency = acc.defaultCurrency,
                         inlineAccountName = "",
+                        inlineCreditLimitText = "",
+                        inlineBillingDayText = "",
+                        inlineDueDayText = "",
                         validationError = null,
                     )
                 }
@@ -852,7 +869,10 @@ class QuickRecordViewModel(
                 // Round 6 H-03: Validate ALL fields BEFORE auto-creating any default account so validation failure
                 // NEVER leaves behind an orphan empty account!
                 val opType = snapshot.eventType.uppercase()
-                val isCashOnlyMode = opType in setOf("DEPOSIT", "WITHDRAW", "TRANSFER_INTERNAL", "DIVIDEND", "INTEREST", "FEE")
+                val isCashOnlyMode = opType in setOf(
+                    "DEPOSIT", "WITHDRAW", "TRANSFER_INTERNAL", "DIVIDEND", "INTEREST", "FEE",
+                    "CREDIT_CARD_SPEND", "CREDIT_CARD_REPAY",
+                )
 
                 val qtyScaled = if (!isCashOnlyMode && snapshot.quantityText.isNotBlank()) {
                     when (val r = MoneyMath.parseScaledQty(snapshot.quantityText)) {
@@ -946,16 +966,34 @@ class QuickRecordViewModel(
                     }
                 }
 
-                if (opType == "TRANSFER_INTERNAL") {
+                if (opType == "TRANSFER_INTERNAL" || opType == "CREDIT_CARD_REPAY") {
                     val existingAccs = container.accountRepo.listAccounts(includeArchived = false)
                     val candidateFrom = snapshot.selectedAccountId.ifBlank { existingAccs.firstOrNull()?.id.orEmpty() }
                     val toAcc = snapshot.transferTargetAccountId
                     if (toAcc.isBlank() || toAcc == candidateFrom) {
                         _uiState.update {
-                            it.copy(validationError = localizedMsg("Select a different destination account for transfer.", "请选择不同的转入账户。"))
+                            it.copy(
+                                validationError = if (opType == "CREDIT_CARD_REPAY") {
+                                    localizedMsg("Select both a paying bank account and a credit card account.", "请选择付款银行卡与待还信用卡账户。")
+                                } else {
+                                    localizedMsg("Select a different destination account for transfer.", "请选择不同的转入账户。")
+                                },
+                            )
                         }
                         return@launch
                     }
+                    if (opType == "CREDIT_CARD_REPAY" && grossMinor <= 0L) {
+                        _uiState.update {
+                            it.copy(validationError = localizedMsg("Enter a positive repayment amount.", "请输入大于 0 的还款金额。"))
+                        }
+                        return@launch
+                    }
+                }
+                if (opType == "CREDIT_CARD_SPEND" && grossMinor <= 0L) {
+                    _uiState.update {
+                        it.copy(validationError = localizedMsg("Enter a positive credit card spend amount.", "请输入大于 0 的信用卡消费金额。"))
+                    }
+                    return@launch
                 }
 
                 // Validation passed! Now resolve or auto-create default account when 0 accounts exist
@@ -1064,6 +1102,32 @@ class QuickRecordViewModel(
 
                 runCatching {
                     when (opType) {
+                        "CREDIT_CARD_SPEND" -> {
+                            val receipt = container.ledgerRepo.recordCreditCardSpend(
+                                creditCardAccountId = accountId,
+                                amountMinor = grossMinor,
+                                currency = committedCurrency,
+                                businessDate = effectiveDate,
+                                note = snapshot.note.trim().takeIf { it.isNotEmpty() },
+                            )
+                            receipt.eventId
+                        }
+
+                        "CREDIT_CARD_REPAY" -> {
+                            val cardAccId = snapshot.transferTargetAccountId
+                            require(cardAccId.isNotBlank() && cardAccId != accountId) {
+                                localizedMsg("Select a different credit card account to repay.", "请选择不同的待还信用卡账户。")
+                            }
+                            container.ledgerRepo.recordCreditCardRepay(
+                                fromAccountId = accountId,
+                                creditCardAccountId = cardAccId,
+                                amountMinor = grossMinor,
+                                currency = committedCurrency,
+                                businessDate = effectiveDate,
+                                note = snapshot.note.trim().takeIf { it.isNotEmpty() },
+                            )
+                        }
+
                         "TRANSFER_INTERNAL" -> {
                             val toAcc = snapshot.transferTargetAccountId
                             require(toAcc.isNotBlank() && toAcc != accountId) {
@@ -1168,7 +1232,7 @@ class QuickRecordViewModel(
                             note = "",
                             pendingConfirmation = false,
                             lastCommittedEventId = committedId,
-                            showUndoBanner = opType != "TRANSFER_INTERNAL",
+                            showUndoBanner = opType !in setOf("TRANSFER_INTERNAL", "CREDIT_CARD_REPAY"),
                             validationError = null,
                         )
                     }

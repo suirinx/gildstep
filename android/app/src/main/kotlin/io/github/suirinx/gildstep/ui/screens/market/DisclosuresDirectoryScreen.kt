@@ -24,10 +24,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.NotificationsNone
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.UploadFile
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -45,6 +48,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -61,6 +65,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.market.Form4ExecutiveGroup
+import io.github.suirinx.gildstep.market.HouseMemberPtrDirectoryItem
 import io.github.suirinx.gildstep.market.InstitutionStyle
 import io.github.suirinx.gildstep.market.PtrPoliticianTrade
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -102,6 +107,8 @@ fun DisclosuresDirectoryScreen(
     var mainTab by rememberSaveable { mutableStateOf(DisclosureMainTab.INSTITUTIONAL_13F) }
     var styleFilter by rememberSaveable { mutableStateOf("all") }
     var query by rememberSaveable { mutableStateOf("") }
+    var form4Query by rememberSaveable { mutableStateOf("") }
+    var ptrQuery by rememberSaveable { mutableStateOf("") }
     var holdingActionFilter by rememberSaveable { mutableStateOf("ALL") }
     var showAddCikDialog by rememberSaveable { mutableStateOf(false) }
     var customCik by rememberSaveable { mutableStateOf("") }
@@ -110,6 +117,12 @@ fun DisclosuresDirectoryScreen(
     var ptrImportText by rememberSaveable { mutableStateOf("") }
     var ptrFeedback by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedPtrPerson by rememberSaveable { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(mainTab) {
+        if (mainTab == DisclosureMainTab.CONGRESS_PTR && state.housePtrDirectory.isEmpty() && !state.isLoadingHousePtrDirectory) {
+            viewModel.loadHouseClerkPtrDirectory()
+        }
+    }
 
     val openUrl: (String) -> Unit = { url ->
         runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
@@ -169,7 +182,7 @@ fun DisclosuresDirectoryScreen(
                 )
             }
 
-            if (state.isLoading13FDetail || state.isLoadingForm4Detail) {
+            if (state.isLoading13FDetail || state.isLoadingForm4Detail || state.isLoadingHousePtrDirectory) {
                 item { LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent) }
             }
 
@@ -274,20 +287,37 @@ fun DisclosuresDirectoryScreen(
                         SectionCard {
                             Text(
                                 text = if (isZh) {
-                                    "点击任意高管或公司卡片，实时查询 SEC EDGAR 公开 Form 4 持股变动申报记录。"
+                                    "覆盖 22+ 美股科技/消费/金融龙头高管与你持仓的美股公司；点击任意卡片实时解析 SEC Form 4 XML 交易后持股余额与买卖变动。"
                                 } else {
-                                    "Tap any executive card to inspect live SEC EDGAR Form 4 insider filings."
+                                    "22+ flagship US leaders plus your held US tickers; tap any card to parse live SEC Form 4 XML post-trade holdings & trades."
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkSecondary,
                             )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            OutlinedTextField(
+                                value = form4Query,
+                                onValueChange = { form4Query = it },
+                                label = { Text(if (isZh) "搜索高管姓名、公司或代码 (如 NVDA / Cook)" else "Search executive, company, or ticker") },
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                         }
                     }
-                    items(state.form4Directory, key = { it.personId }) { grp ->
+                    val f4Needle = form4Query.trim().lowercase()
+                    val filteredForm4 = state.form4Directory.filter { grp ->
+                        f4Needle.isEmpty() ||
+                            grp.personName.lowercase().contains(f4Needle) ||
+                            grp.companySymbol.lowercase().contains(f4Needle) ||
+                            grp.companyName.lowercase().contains(f4Needle) ||
+                            grp.roleTitle.lowercase().contains(f4Needle)
+                    }
+                    items(filteredForm4, key = { it.personId }) { grp ->
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.card,
-                            border = BorderStroke(1.dp, colors.border),
+                            border = BorderStroke(1.dp, if (grp.isHeldCompany) colors.accentBorder else colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("form4_card_${grp.personId}")
@@ -300,19 +330,33 @@ fun DisclosuresDirectoryScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = grp.personName,
-                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                            color = colors.inkPrimary,
-                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = grp.personName,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (grp.isHeldCompany) {
+                                                StatusPill(
+                                                    text = if (isZh) "已持仓" else "Held",
+                                                    color = colors.statusOk,
+                                                    backgroundColor = colors.statusOkSoft,
+                                                )
+                                            }
+                                        }
                                         Text(
                                             text = "${grp.companySymbol} · ${grp.companyName} · ${grp.roleTitle}",
                                             style = GildstepType.tabularLabel,
                                             color = colors.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                         )
                                     }
                                     StatusPill(
-                                        text = if (isZh) "查看申报" else "Filings",
+                                        text = if (isZh) "解析 XML" else "Parse XML",
                                         color = colors.accent,
                                         backgroundColor = colors.accentSoft,
                                     )
@@ -330,13 +374,31 @@ fun DisclosuresDirectoryScreen(
                 DisclosureMainTab.CONGRESS_PTR -> {
                     item {
                         SectionCard(
-                            title = if (isZh) "美国国会议员公开交易申报（合规导入与官方索引）" else "US Congress PTR Disclosures (Compliant Import)",
+                            title = if (isZh) "美国国会议员 2026 公开交易申报 (House Clerk PTR)" else "US Congress 2026 PTR Disclosures (House Clerk)",
                             subtitle = if (isZh) {
-                                "支持导入官方公开 CSV/JSON 申报文件（仅展示原始金额区间，不推算精确持仓）。"
+                                "直连美国众议院 2026FD.zip 官方公开索引；电子 PDF 自动提取标的与原始金额区间，扫描件支持一键离线 ML Kit OCR 或导入 CSV/JSON。"
                             } else {
-                                "Import official CSV/JSON PTR disclosures (displays raw disclosed dollar bands only)."
+                                "Live 2026 House Clerk index; native electronic PDF parsing + 1-tap offline ML Kit OCR for scanned PDFs + CSV/JSON import."
+                            },
+                            trailing = {
+                                IconButton(
+                                    onClick = { viewModel.loadHouseClerkPtrDirectory() },
+                                    enabled = !state.isLoadingHousePtrDirectory,
+                                    modifier = Modifier.size(40.dp),
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = if (isZh) "刷新众议院索引" else "Refresh House index", tint = colors.accent)
+                                }
                             },
                         ) {
+                            OutlinedTextField(
+                                value = ptrQuery,
+                                onValueChange = { ptrQuery = it },
+                                label = { Text(if (isZh) "搜索议员姓名或州区 (如 Pelosi / Khanna / CA)" else "Search member or state (e.g. Pelosi / CA)") },
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
                             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedButton(
                                     onClick = { openUrl("https://disclosures-clerk.house.gov/FinancialDisclosure") },
@@ -366,23 +428,83 @@ fun DisclosuresDirectoryScreen(
                         }
                     }
 
+                    // Live searchable 2026 U.S. House Clerk PTR Directory
+                    val pNeedle = ptrQuery.trim().lowercase()
+                    val filteredHouse = state.housePtrDirectory.filter { m ->
+                        pNeedle.isEmpty() ||
+                            m.memberName.lowercase().contains(pNeedle) ||
+                            m.stateDst.lowercase().contains(pNeedle)
+                    }.take(60)
+
+                    if (filteredHouse.isNotEmpty()) {
+                        items(filteredHouse, key = { it.memberKey }) { member: HouseMemberPtrDirectoryItem ->
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = colors.card,
+                                border = BorderStroke(1.dp, if (member.isFeatured) colors.accentBorder else colors.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("house_ptr_member_${member.memberKey}")
+                                    .clickable { viewModel.inspectHouseMember(member) },
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = member.memberName,
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            if (member.isFeatured) {
+                                                StatusPill(
+                                                    text = if (isZh) "重点追踪" else "Featured",
+                                                    color = colors.accent,
+                                                    backgroundColor = colors.accentSoft,
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = "House ${member.stateDst} · ${if (isZh) "最新申报" else "Latest"} ${member.latestFilingDateIso}",
+                                            style = GildstepType.tabularLabel,
+                                            color = colors.inkMuted,
+                                        )
+                                    }
+                                    StatusPill(
+                                        text = if (isZh) "${member.filingCount} 份 · 查看" else "${member.filingCount} · View",
+                                        color = colors.accent,
+                                        backgroundColor = colors.accentSoft,
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     val byPerson = state.ptrTrades.groupBy { it.personName }
-                    if (byPerson.isEmpty()) {
+                    if (byPerson.isEmpty() && filteredHouse.isEmpty() && !state.isLoadingHousePtrDirectory) {
                         item {
                             SectionCard {
                                 Text(
                                     text = if (isZh) {
-                                        "尚未导入议员公开交易记录。可前往上方美国众议院/参议院官网核查公开 PDF/CSV，或点击导入按钮本地解析。"
+                                        "暂未加载到 2026 众议院 PTR 实时目录，可点击右上角刷新或使用上方按钮导入官方 CSV/JSON。"
                                     } else {
-                                        "No imported PTR disclosures yet. Use official House/Senate portals above or import CSV/JSON locally."
+                                        "No live 2026 House PTR filings loaded yet. Tap refresh or import official CSV/JSON above."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkMuted,
                                 )
                             }
                         }
-                    } else {
-                        items(byPerson.entries.toList(), key = { it.key }) { (person, trades) ->
+                    } else if (byPerson.isNotEmpty()) {
+                        items(byPerson.entries.toList(), key = { "imported-${it.key}" }) { (person, trades) ->
                             val first = trades.first()
                             Surface(
                                 shape = RoundedCornerShape(14.dp),
@@ -405,9 +527,9 @@ fun DisclosuresDirectoryScreen(
                                             modifier = Modifier.weight(1f),
                                         )
                                         StatusPill(
-                                            text = if (isZh) "${trades.size} 笔 · 查看" else "${trades.size} · View",
-                                            color = colors.accent,
-                                            backgroundColor = colors.accentSoft,
+                                            text = if (isZh) "${trades.size} 笔 · 已解析" else "${trades.size} · Parsed",
+                                            color = colors.statusOk,
+                                            backgroundColor = colors.statusOkSoft,
                                         )
                                     }
                                     Text(
@@ -586,7 +708,7 @@ fun DisclosuresDirectoryScreen(
         }
     }
 
-    // FULL Form 4 Executive Detail Bottom Sheet!
+    // FULL Form 4 Executive Detail Bottom Sheet (Real XML Post-Trade Shareholdings + Buy/Sell/Exercise Changes!)
     state.selectedForm4Detail?.let { grp: Form4ExecutiveGroup ->
         val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(
@@ -597,7 +719,7 @@ fun DisclosuresDirectoryScreen(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 560.dp),
+                    .heightIn(max = 600.dp),
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -612,8 +734,41 @@ fun DisclosuresDirectoryScreen(
                         style = GildstepType.tabularLabel,
                         color = colors.inkMuted,
                     )
+                    grp.latestPostTradeShares?.let { postShares ->
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = colors.accentSoft,
+                            border = BorderStroke(1.dp, colors.accentBorder),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = if (isZh) "最新申报交易后持股数" else "Latest Post-Trade Shareholdings",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = colors.inkSecondary,
+                                )
+                                Text(
+                                    text = "${String.format(Locale.US, "%,d", postShares)} ${if (isZh) "股" else "shs"}",
+                                    style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.Bold),
+                                    color = colors.accent,
+                                )
+                            }
+                        }
+                    }
                 }
-                if (grp.trades.isEmpty()) {
+                if (state.isLoadingForm4Detail) {
+                    item {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+                    }
+                }
+                if (grp.trades.isEmpty() && !state.isLoadingForm4Detail) {
                     item {
                         Text(
                             text = if (isZh) "暂未拉取到最新 Form 4 申报列表，可点击下方按钮直达 SEC 官网查看。" else "No Form 4 records fetched; open SEC EDGAR directly below.",
@@ -623,6 +778,7 @@ fun DisclosuresDirectoryScreen(
                     }
                 } else {
                     items(grp.trades, key = { it.id }) { tr ->
+                        val isBuyLike = tr.actionCode.uppercase() in setOf("P", "A", "M")
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = colors.elevated,
@@ -632,23 +788,55 @@ fun DisclosuresDirectoryScreen(
                                 .clickable { openUrl(tr.filingUrl) },
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
                                     Text(
-                                        text = if (isZh) "申报日 ${tr.filingDateIso}" else "Filed ${tr.filingDateIso}",
-                                        style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                        text = tr.reportingOwnerName.ifBlank { grp.personName },
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                         color = colors.inkPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
                                     )
+                                    StatusPill(
+                                        text = localizeForm4Code(tr.actionCode, isZh),
+                                        color = if (isBuyLike) colors.statusOk else colors.statusDanger,
+                                        backgroundColor = if (isBuyLike) colors.statusOkSoft else colors.statusDangerSoft,
+                                    )
+                                }
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                     Text(
                                         text = if (isZh) "交易日 ${tr.txDateIso}" else "Tx ${tr.txDateIso}",
                                         style = GildstepType.tabularLabel,
                                         color = colors.inkMuted,
                                     )
+                                    Text(
+                                        text = if (isZh) "申报日 ${tr.filingDateIso}" else "Filed ${tr.filingDateIso}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
                                 }
-                                Text(
-                                    text = if (isZh) tr.noteZh else tr.noteEn,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.inkSecondary,
-                                )
+                                if (tr.shares != null || tr.priceUsd != null || tr.postTradeShares != null) {
+                                    val parts = buildList {
+                                        tr.shares?.let { add(if (isZh) "变动 ${String.format(Locale.US, "%,d", it)} 股" else "Chg ${String.format(Locale.US, "%,d", it)} shs") }
+                                        tr.priceUsd?.takeIf { it > 0.0 }?.let { add(String.format(Locale.US, "@ $%.2f", it)) }
+                                        tr.postTradeShares?.let { add(if (isZh) "交易后 ${String.format(Locale.US, "%,d", it)} 股" else "Post ${String.format(Locale.US, "%,d", it)}") }
+                                    }
+                                    Text(
+                                        text = parts.joinToString(" · "),
+                                        style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.accent,
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (isZh) tr.noteZh else tr.noteEn,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkSecondary,
+                                    )
+                                }
                             }
                         }
                     }
@@ -658,6 +846,148 @@ fun DisclosuresDirectoryScreen(
                         Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(16.dp))
                         Text(if (isZh) " 打开 SEC EDGAR 官方申报页" else " Open SEC EDGAR Filings")
                     }
+                    Spacer(modifier = Modifier.height(16.dp))
+                }
+            }
+        }
+    }
+
+    // LIVE 2026 House Member PTR Detail Bottom Sheet (Electronic PDF Trades + Scanned PDF 1-Tap Offline ML Kit OCR!)
+    state.selectedHouseMember?.let { member ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        val memberParsedResults = member.filings.mapNotNull { state.parsedPtrByDocId[it.docId] }
+        val aggregatedTickers = memberParsedResults.flatMap { it.activeDisclosedTickers }.distinct()
+        ModalBottomSheet(
+            onDismissRequest = { viewModel.clearSelectedHouseMember() },
+            sheetState = sheetState,
+            containerColor = colors.card,
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 620.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                item {
+                    Text(
+                        text = "${member.memberName} (House ${member.stateDst})",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        color = colors.inkPrimary,
+                    )
+                    Text(
+                        text = if (isZh) {
+                            "2026 公开申报 ${member.filingCount} 份 · 仅展示原始金额区间，不推算精确持仓。"
+                        } else {
+                            "${member.filingCount} public filings in 2026 · Displays raw disclosed dollar bands only."
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                    if (aggregatedTickers.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = (if (isZh) "已识别披露标的：" else "Disclosed Tickers: ") + aggregatedTickers.joinToString(" · "),
+                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
+                        )
+                    }
+                }
+
+                items(member.filings, key = { it.docId }) { filing ->
+                    val parsed = state.parsedPtrByDocId[filing.docId]
+                    val isOcrBusy = filing.docId in state.ocrBusyDocIds
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = colors.elevated,
+                        border = BorderStroke(1.dp, colors.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${if (filing.filingType == "P") "PTR" else "FD"} #${filing.docId} · ${filing.filingDateIso}",
+                                    style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.inkPrimary,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                when {
+                                    parsed == null -> StatusPill(
+                                        text = if (isZh) "官方 PDF" else "Official PDF",
+                                        color = colors.inkSecondary,
+                                        backgroundColor = colors.card,
+                                    )
+                                    parsed.trades.isNotEmpty() -> StatusPill(
+                                        text = if (isZh) "已提取 ${parsed.trades.size} 笔" else "${parsed.trades.size} trades",
+                                        color = colors.statusOk,
+                                        backgroundColor = colors.statusOkSoft,
+                                    )
+                                    parsed.isScannedPdf -> StatusPill(
+                                        text = if (isZh) "扫描件原件" else "Scanned PDF",
+                                        color = colors.statusWarn,
+                                        backgroundColor = colors.statusWarnSoft,
+                                    )
+                                    else -> StatusPill(
+                                        text = if (isZh) "无股票交易" else "No Trades",
+                                        color = colors.inkMuted,
+                                        backgroundColor = colors.card,
+                                    )
+                                }
+                            }
+
+                            if (parsed != null && parsed.trades.isNotEmpty()) {
+                                parsed.trades.forEach { tr ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Text(
+                                            text = "${tr.ticker} · ${tr.txType} · ${tr.txDateIso}",
+                                            style = GildstepType.tabularLabel,
+                                            color = colors.inkPrimary,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        Text(
+                                            text = tr.amountRangeRaw,
+                                            style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.accent,
+                                        )
+                                    }
+                                }
+                            }
+
+                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { openUrl(filing.pdfUrl) },
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, modifier = Modifier.size(15.dp))
+                                    Text(if (isZh) " 查看官方 PDF" else " Open PDF", maxLines = 1)
+                                }
+                                if (parsed?.isScannedPdf == true || parsed == null) {
+                                    OutlinedButton(
+                                        onClick = { viewModel.runOfflineOcrOnScannedPtrPdf(filing) },
+                                        enabled = !isOcrBusy,
+                                        modifier = Modifier.weight(1f),
+                                    ) {
+                                        if (isOcrBusy) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = colors.accent)
+                                        } else {
+                                            Icon(Icons.Rounded.DocumentScanner, null, modifier = Modifier.size(15.dp))
+                                        }
+                                        Text(if (isZh) " 离线 OCR 提取" else " Offline OCR", maxLines = 1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                item {
                     Spacer(modifier = Modifier.height(16.dp))
                 }
             }
@@ -827,6 +1157,17 @@ private fun localize13FAction(tag: String, isZh: Boolean): String = when (tag.up
     "EXITED" -> if (isZh) "清仓" else "Exited"
     "UNCOMPARABLE" -> if (isZh) "无法比较" else "N/A"
     else -> if (isZh) "持平" else "Unchanged"
+}
+
+private fun localizeForm4Code(code: String, isZh: Boolean): String = when (code.uppercase()) {
+    "P" -> if (isZh) "买入 (P)" else "Buy (P)"
+    "S" -> if (isZh) "卖出 (S)" else "Sell (S)"
+    "M" -> if (isZh) "行权 (M)" else "Exercise (M)"
+    "A" -> if (isZh) "授予 (A)" else "Grant (A)"
+    "F" -> if (isZh) "代扣税 (F)" else "Tax (F)"
+    "G" -> if (isZh) "赠与 (G)" else "Gift (G)"
+    "H" -> if (isZh) "持仓快照" else "Holding"
+    else -> code
 }
 
 @Composable

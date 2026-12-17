@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
@@ -57,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.model.ActivityPageItem
+import io.github.suirinx.gildstep.ui.components.ClearAllLedgerHistoryDialog
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
@@ -77,6 +80,8 @@ private val LEDGER_FILTERS = listOf<String?>(
     "DEPOSIT",
     "WITHDRAW",
     "TRANSFER_INTERNAL",
+    "REPAYMENT",
+    "ADJUSTMENT",
     "OPENING_POSITION",
 )
 
@@ -96,6 +101,8 @@ fun LedgerScreen(
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
     val sensitiveTransformation = sensitiveInputVisualTransformation(privacyMasked)
+    var ledgerMenuOpen by rememberSaveable { mutableStateOf(false) }
+    var showClearAllDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         state = listState,
@@ -106,17 +113,89 @@ fun LedgerScreen(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            OutlinedTextField(
-                value = state.searchQuery,
-                onValueChange = { viewModel.setSearchQuery(it) },
-                leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkMuted) },
-                placeholder = { Text(stringResource(R.string.ledger_search_placeholder)) },
-                singleLine = true,
-                colors = gildstepFieldColors(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("input_ledger_search"),
-            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OutlinedTextField(
+                    value = state.searchQuery,
+                    onValueChange = { viewModel.setSearchQuery(it) },
+                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.inkMuted) },
+                    placeholder = { Text(stringResource(R.string.ledger_search_placeholder)) },
+                    singleLine = true,
+                    colors = gildstepFieldColors(),
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("input_ledger_search"),
+                )
+                Box {
+                    IconButton(
+                        onClick = { ledgerMenuOpen = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("btn_ledger_toolbar_menu"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = if (isZh) "流水工具" else "Ledger menu",
+                            tint = colors.inkPrimary,
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = ledgerMenuOpen,
+                        onDismissRequest = { ledgerMenuOpen = false },
+                        containerColor = colors.elevated,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(if (isZh) "一键清空历史流水" else "Clear All History", color = colors.statusDanger) },
+                            leadingIcon = { Icon(Icons.Rounded.DeleteSweep, null, tint = colors.statusDanger) },
+                            onClick = {
+                                ledgerMenuOpen = false
+                                showClearAllDialog = true
+                            },
+                            modifier = Modifier.testTag("menu_ledger_clear_all"),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Data Health pre-applied clearable filter chip banner
+        state.healthFilterLabel?.let { label ->
+            item(key = "chip_ledger_health_filter") {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.accentSoft,
+                    border = BorderStroke(1.dp, colors.accentBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("banner_ledger_health_filter"),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (isZh) "体检核查筛选：$label (${state.items.size} 条)" else "Health Filter: $label (${state.items.size})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { viewModel.clearHealthFilter() },
+                            modifier = Modifier
+                                .size(32.dp)
+                                .testTag("btn_clear_ledger_health_filter"),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = if (isZh) "清除筛选" else "Clear filter", tint = colors.accent, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
         }
 
         item {
@@ -131,9 +210,19 @@ fun LedgerScreen(
         state.statusBanner?.let { banner ->
             item {
                 val isErrorBanner = banner.startsWith("ERROR:") || banner.contains("失败") || banner.contains("failed", ignoreCase = true)
-                val msg = when (banner) {
-                    "REVERSED" -> if (isZh) "已原子冲销记录，账本与持仓已重新计算。" else "Entry reversed atomically and ledger recalculated."
-                    "EDITED" -> if (isZh) "已原子更新记录并保留完整审计轨迹。" else "Entry updated atomically with full audit trail."
+                val msg = when {
+                    banner == "REVERSED" -> if (isZh) "已原子冲销记录，账本与持仓已重新计算。" else "Entry reversed atomically and ledger recalculated."
+                    banner == "EDITED" -> if (isZh) "已原子更新记录并保留完整审计轨迹。" else "Entry updated atomically with full audit trail."
+                    banner.startsWith("CLEARED:") -> {
+                        val parts = banner.split(":")
+                        val cnt = parts.getOrNull(1) ?: "0"
+                        val bak = parts.getOrNull(2)
+                        if (isZh) {
+                            "已清空 $cnt 条历史记录" + if (bak != null) "（已自动备份：$bak）" else ""
+                        } else {
+                            "Cleared $cnt entries" + if (bak != null) " (Auto backup: $bak)" else ""
+                        }
+                    }
                     else -> banner.removePrefix("ERROR:")
                 }
                 Surface(
@@ -515,6 +604,18 @@ fun LedgerScreen(
                     }
                 }
             } else null,
+        )
+    }
+
+    if (showClearAllDialog) {
+        ClearAllLedgerHistoryDialog(
+            activeEventCount = state.totalActiveEventsCount,
+            isZh = isZh,
+            onDismiss = { showClearAllDialog = false },
+            onConfirmClear = { keepAccounts ->
+                showClearAllDialog = false
+                viewModel.clearAllLedgerHistory(keepAccounts = keepAccounts)
+            },
         )
     }
 }

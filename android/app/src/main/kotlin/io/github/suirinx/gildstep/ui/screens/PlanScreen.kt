@@ -21,6 +21,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Balance
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
@@ -67,6 +69,7 @@ import io.github.suirinx.gildstep.domain.analytics.DcaBacktestFrequency
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.domain.money.MoneyParseResult
 import io.github.suirinx.gildstep.model.DcaPlanRecord
+import io.github.suirinx.gildstep.model.ObligationRecord
 import io.github.suirinx.gildstep.ui.components.MaskedAmountText
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
@@ -93,6 +96,7 @@ fun PlanScreen(
     privacyMasked: Boolean,
     onBack: () -> Unit,
     onOpenDataHealth: () -> Unit,
+    onOpenStrategyRebalance: () -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -102,6 +106,38 @@ fun PlanScreen(
     var goalName by rememberSaveable { mutableStateOf("") }
     var goalAmount by rememberSaveable { mutableStateOf("") }
     var goalDate by rememberSaveable { mutableStateOf(LocalDate.now().plusYears(3).toString()) }
+
+    // Obligations CRUD Dialog State (fixed bills & credit card statements)
+    var showObligationDialog by rememberSaveable { mutableStateOf(false) }
+    var editingObligationId by rememberSaveable { mutableStateOf<String?>(null) }
+    var obName by rememberSaveable { mutableStateOf("") }
+    var obKind by rememberSaveable { mutableStateOf("credit_card_bill") }
+    var obAccountId by rememberSaveable { mutableStateOf("") }
+    var obAmountText by rememberSaveable { mutableStateOf("") }
+    var obDayText by rememberSaveable { mutableStateOf("10") }
+    var obRepayMode by rememberSaveable { mutableStateOf("manual") }
+
+    fun openNewObligationDialog() {
+        editingObligationId = null
+        obName = ""
+        obKind = "credit_card_bill"
+        obAccountId = state.accounts.firstOrNull()?.id.orEmpty()
+        obAmountText = ""
+        obDayText = "10"
+        obRepayMode = "manual"
+        showObligationDialog = true
+    }
+
+    fun openEditObligationDialog(ob: ObligationRecord) {
+        editingObligationId = ob.id
+        obName = ob.name
+        obKind = ob.kind
+        obAccountId = ob.linkedCashAccountId
+        obAmountText = MoneyMath.formatCanonicalMinor(ob.amountMinor, ob.currency)
+        obDayText = ob.dayOfMonth.toString()
+        obRepayMode = ob.repayMode
+        showObligationDialog = true
+    }
 
     // Multi-Fund Auto-SIP Create/Edit Dialog State
     var showSipDialog by rememberSaveable { mutableStateOf(false) }
@@ -649,38 +685,123 @@ fun PlanScreen(
                 SectionCard(title = stringResource(R.string.plan_obligations_section)) {
                     if (state.obligations.isEmpty()) {
                         Text(
-                            text = if (isZh) "暂无固定账单或定期支出。" else "No recurring bills or obligations added.",
+                            text = if (isZh) "暂无固定账单或信用卡账单，点击下方按钮添加。" else "No recurring bills or credit card statements yet.",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,
                         )
                     } else {
-                        state.obligations.forEach { ob ->
+                        state.obligations.forEachIndexed { idx, ob ->
+                            if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 6.dp))
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
+                                    .padding(vertical = 2.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = if (isZh) "${ob.name}（每月 ${ob.dayOfMonth} 日）" else "${ob.name} (Day ${ob.dayOfMonth})",
-                                    color = colors.inkPrimary,
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = ob.name,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = if (ob.active) colors.inkPrimary else colors.inkMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (!ob.active) {
+                                            StatusPill(
+                                                text = if (isZh) "已结清" else "Paid",
+                                                color = colors.statusOk,
+                                                backgroundColor = colors.statusOkSoft,
+                                            )
+                                        }
+                                    }
+                                    val kindLabel = when (ob.kind) {
+                                        "credit_card_bill" -> if (isZh) "信用卡账单" else "Card Bill"
+                                        "fixed_maturity" -> if (isZh) "固定负债" else "Fixed Debt"
+                                        "dca" -> if (isZh) "定期扣款" else "Recurring"
+                                        else -> if (isZh) "刚性支出" else "Mandatory"
+                                    }
+                                    Text(
+                                        text = if (isZh) "$kindLabel · 每月 ${ob.dayOfMonth} 日" else "$kindLabel · Day ${ob.dayOfMonth}",
+                                        style = GildstepType.tabularLabel,
+                                        color = colors.inkMuted,
+                                    )
+                                }
                                 MaskedAmountText(
                                     amountMinor = ob.amountMinor,
                                     currency = ob.currency,
                                     privacyMasked = privacyMasked,
-                                    style = GildstepType.tableNumber,
+                                    style = GildstepType.tableNumber.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (ob.active) colors.inkPrimary else colors.inkMuted,
                                     animated = false,
                                 )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { viewModel.toggleObligationActive(ob) },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.CheckCircle,
+                                            contentDescription = if (isZh) "标记已还/待还" else "Mark paid/active",
+                                            tint = if (ob.active) colors.inkMuted else colors.statusOk,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { openEditObligationDialog(ob) },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Edit, contentDescription = null, tint = colors.accent, modifier = Modifier.size(18.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { viewModel.deleteObligation(ob.id) },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(Icons.Rounded.Delete, contentDescription = null, tint = colors.statusDanger, modifier = Modifier.size(18.dp))
+                                    }
+                                }
                             }
                         }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    OutlinedButton(
+                        onClick = { openNewObligationDialog() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 44.dp)
+                            .testTag("btn_add_obligation"),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, colors.accentBorder),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.accent),
+                    ) {
+                        Icon(Icons.Rounded.Add, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(if (isZh) "添加固定账单 / 信用卡账单" else "Add Fixed Bill / Card Statement")
                     }
                 }
             }
 
-            // Rebalance Targets (`rebalance_targets`)
+            // Rebalance Targets & Holding-Level Dual-Mode Strategy Workbench
             item {
-                SectionCard(title = stringResource(R.string.plan_rebalance_section)) {
+                SectionCard(
+                    title = stringResource(R.string.plan_rebalance_section),
+                    borderColor = colors.accentBorder,
+                ) {
+                    Button(
+                        onClick = onOpenStrategyRebalance,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("btn_plan_open_strategy_rebalance"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                    ) {
+                        Icon(Icons.Rounded.Balance, null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(if (isZh) "打开单标的 / 双模式再平衡工作台" else "Open Holding-Level Dual-Mode Rebalance")
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
                     if (state.rebalanceTargets.isEmpty()) {
                         Text(
                             text = if (isZh) "设置资产大类目标比例，自动提醒持仓偏离。" else "Set an asset-class target allocation to track portfolio drift.",
@@ -913,6 +1034,116 @@ fun PlanScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showAddGoalDialog = false }) {
+                    Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
+                }
+            },
+        )
+    }
+
+    // Add / Edit Obligation Dialog (Fixed Bills & Credit Card Statements)
+    if (showObligationDialog) {
+        AlertDialog(
+            onDismissRequest = { showObligationDialog = false },
+            containerColor = colors.card,
+            title = {
+                Text(
+                    text = if (editingObligationId == null) {
+                        if (isZh) "新增固定账单 / 信用卡账单" else "Add Fixed Bill / Card Statement"
+                    } else {
+                        if (isZh) "编辑账单" else "Edit Bill"
+                    },
+                    color = colors.inkPrimary,
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.accounts.isEmpty()) {
+                        Text(
+                            text = if (isZh) "请先创建至少一个付款账户后再添加固定账单。" else "Create at least one account before adding obligations.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusWarn,
+                        )
+                    } else {
+                        OutlinedTextField(
+                            value = obName,
+                            onValueChange = { obName = it },
+                            label = { Text(if (isZh) "账单名称（如 招行信用卡/房租）" else "Bill Name") },
+                            singleLine = true,
+                            colors = gildstepFieldColors(),
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                        SegmentedPillBar(
+                            items = listOf("credit_card_bill", "other_mandatory", "fixed_maturity"),
+                            selectedItem = obKind,
+                            onSelect = { obKind = it },
+                            labelProvider = { k ->
+                                when (k) {
+                                    "credit_card_bill" -> if (isZh) "信用卡账单" else "Card Bill"
+                                    "fixed_maturity" -> if (isZh) "固定负债" else "Fixed Debt"
+                                    else -> if (isZh) "日常刚性" else "Mandatory"
+                                }
+                            },
+                        )
+                        SegmentedPillBar(
+                            items = state.accounts.map { it.id },
+                            selectedItem = obAccountId.takeIf { id -> state.accounts.any { it.id == id } } ?: state.accounts.first().id,
+                            onSelect = { obAccountId = it },
+                            labelProvider = { id -> state.accounts.firstOrNull { it.id == id }?.name ?: id },
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            OutlinedTextField(
+                                value = obAmountText,
+                                onValueChange = { obAmountText = it },
+                                label = { Text(if (isZh) "账单金额" else "Amount") },
+                                visualTransformation = sensitiveTransformation,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.weight(1.4f),
+                            )
+                            OutlinedTextField(
+                                value = obDayText,
+                                onValueChange = { obDayText = it },
+                                label = { Text(if (isZh) "每月日(1-31)" else "Day") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                singleLine = true,
+                                colors = gildstepFieldColors(),
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = state.accounts.isNotEmpty() && obName.isNotBlank() && obAmountText.isNotBlank(),
+                    onClick = {
+                        val acc = state.accounts.firstOrNull { it.id == obAccountId } ?: state.accounts.firstOrNull() ?: return@Button
+                        val parsed = MoneyMath.parseMinorUnits(obAmountText, acc.defaultCurrency)
+                        if (parsed is MoneyParseResult.Ok && parsed.value > 0L) {
+                            viewModel.saveObligation(
+                                existingId = editingObligationId,
+                                name = obName,
+                                kind = obKind,
+                                linkedCashAccountId = acc.id,
+                                amountMinor = parsed.value,
+                                currency = acc.defaultCurrency,
+                                dayOfMonth = obDayText.toIntOrNull()?.coerceIn(1, 31) ?: 10,
+                                repayMode = obRepayMode,
+                            )
+                            showObligationDialog = false
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                ) {
+                    Text(stringResource(R.string.action_save))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showObligationDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },

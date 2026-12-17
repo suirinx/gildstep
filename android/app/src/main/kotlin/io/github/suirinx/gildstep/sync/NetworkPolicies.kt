@@ -65,6 +65,7 @@ object NetworkPolicies {
         "fundmobapi.eastmoney.com",
         "smartbox.gtimg.cn",
         "qt.gtimg.cn",
+        "web.ifzq.gtimg.cn",
         "query1.finance.yahoo.com",
         "query2.finance.yahoo.com",
         "www.okx.com",
@@ -76,6 +77,8 @@ object NetworkPolicies {
 
     private val MARKET_INTEL_ALLOWED_HOSTS = setOf(
         "production.dataviz.cnn.io",
+        "api.alternative.me",
+        "zhibo.sina.com.cn",
         "gamma-api.polymarket.com",
         "clob.polymarket.com",
         "data.sec.gov",

@@ -3,12 +3,15 @@ package io.github.suirinx.gildstep.viewmodel
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.suirinx.gildstep.data.repositories.AccountLinkedCounts
 import io.github.suirinx.gildstep.data.repositories.AccountRepository
+import io.github.suirinx.gildstep.market.MarketSourceProbeResult
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.ColorConvention
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.model.ThemeMode
 import io.github.suirinx.gildstep.model.TrackingMode
 import io.github.suirinx.gildstep.model.UsMarketDataSource
@@ -27,8 +30,11 @@ data class SettingsUiState(
     val preferences: UserPreferences = UserPreferences(),
     val accounts: List<AccountRecord> = emptyList(),
     val autoBackupCount: Int = 0,
+    val activeEventCount: Int = 0,
     val isPinBusy: Boolean = false,
     val statusMessage: String? = null,
+    val marketSourceProbes: List<MarketSourceProbeResult> = emptyList(),
+    val isProbingSources: Boolean = false,
 )
 
 /**
@@ -64,13 +70,17 @@ class SettingsViewModel(
 
     private suspend fun loadAccountsAndBackups() {
         if (container.recoveryGuard.isWriteBlocked) return
-        val (accs, backups) = withContext(Dispatchers.IO) {
-            container.accountRepo.listAccounts(includeArchived = true) to
-                container.recoveryGuard.listAutomaticBackups().size
+        val (accs, backups, activeEvents) = withContext(Dispatchers.IO) {
+            Triple(
+                container.accountRepo.listAccounts(includeArchived = true),
+                container.recoveryGuard.listAutomaticBackups().size,
+                container.ledgerRepo.listAllEvents().count { it.materializedStatus == "active" && it.eventType != "REVERSAL" },
+            )
         }
         _uiState.value = _uiState.value.copy(
             accounts = accs,
             autoBackupCount = backups,
+            activeEventCount = activeEvents,
         )
     }
 
@@ -117,6 +127,25 @@ class SettingsViewModel(
         viewModelScope.launch {
             container.preferencesRepo.update { it.copy(usMarketDataSource = source) }
             container.notifyPreferencesChanged()
+        }
+    }
+
+    fun setMarketDataSourcePreference(pref: MarketDataSourcePreference) {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(marketDataSourcePreference = pref) }
+            container.notifyPreferencesChanged()
+        }
+    }
+
+    fun runMarketSourceProbes() {
+        if (_uiState.value.isProbingSources) return
+        viewModelScope.launch {
+            _uiState.value = _uiState.value.copy(isProbingSources = true)
+            val results = runCatching { container.marketSourceProbeService.probeAll() }.getOrDefault(emptyList())
+            _uiState.value = _uiState.value.copy(
+                isProbingSources = false,
+                marketSourceProbes = results,
+            )
         }
     }
 
@@ -426,6 +455,48 @@ class SettingsViewModel(
     fun toggleAccountArchived(accountId: String, archived: Boolean) {
         viewModelScope.launch {
             container.accountRepo.updateAccount(accountId = accountId, archived = archived)
+        }
+    }
+
+    suspend fun countLinkedRecordsForAccount(accountId: String): AccountLinkedCounts =
+        container.accountRepo.countLinkedRecordsForAccount(accountId)
+
+    fun deleteAccountCascade(accountId: String, hardDelete: Boolean) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.accountRepo.deleteAccountCascade(accountId = accountId, hardDelete = hardDelete)
+            }.onSuccess {
+                _uiState.value = _uiState.value.copy(
+                    statusMessage = if (hardDelete) "ACCOUNT_DELETED" else "ACCOUNT_UPDATED",
+                )
+                loadAccountsAndBackups()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(statusMessage = err.message)
+            }
+        }
+    }
+
+    fun clearAllLedgerHistory(keepAccounts: Boolean) {
+        viewModelScope.launch {
+            if (container.recoveryGuard.isWriteBlocked) return@launch
+            runCatching {
+                container.ledgerRepo.clearAllLedgerHistory(keepAccounts = keepAccounts)
+            }.onSuccess { report ->
+                _uiState.value = _uiState.value.copy(
+                    statusMessage = "CLEARED:${report.deletedEventsCount}:${report.backupFileName.orEmpty()}",
+                )
+                loadAccountsAndBackups()
+            }.onFailure { err ->
+                _uiState.value = _uiState.value.copy(statusMessage = err.message)
+            }
+        }
+    }
+
+    fun replayOnboardingGuide() {
+        viewModelScope.launch {
+            container.preferencesRepo.update { it.copy(onboardingCompleted = false) }
+            container.notifyPreferencesChanged()
         }
     }
 

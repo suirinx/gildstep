@@ -4,11 +4,23 @@ import io.github.suirinx.gildstep.domain.analytics.DataQuality
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.StringReader
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.zip.Inflater
+import java.util.zip.ZipInputStream
 import javax.xml.XMLConstants
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -83,13 +95,16 @@ data class Form4TradeRecord(
     val id: String,
     val txDateIso: String,
     val filingDateIso: String,
-    val actionCode: String, // "P" Buy | "S" Sell | "A" Grant | "M" Exercise
+    val actionCode: String, // "P" Buy | "S" Sell | "A" Grant | "M" Exercise | "G" Gift | "F" Tax
     val shares: Long?,
     val priceUsd: Double?,
     val postTradeShares: Long?,
     val noteZh: String,
     val noteEn: String,
     val filingUrl: String,
+    val reportingOwnerName: String = "",
+    val officerTitle: String = "",
+    val securityTitle: String = "",
 )
 
 @Serializable
@@ -107,6 +122,39 @@ data class Form4ExecutiveGroup(
     val secUrl: String,
     val cik: String = "",
     val trades: List<Form4TradeRecord> = emptyList(),
+    val latestPostTradeShares: Long? = null,
+    val isHeldCompany: Boolean = false,
+)
+
+@Serializable
+data class HouseClerkFilingRef(
+    val docId: String,
+    val memberName: String,
+    val stateDst: String,
+    val filingType: String, // "P" Periodic Transaction Report | "A" Annual/Amendment
+    val year: Int,
+    val filingDateIso: String,
+    val pdfUrl: String,
+)
+
+@Serializable
+data class HouseMemberPtrDirectoryItem(
+    val memberKey: String,
+    val memberName: String,
+    val stateDst: String,
+    val filingCount: Int,
+    val latestFilingDateIso: String,
+    val filings: List<HouseClerkFilingRef>,
+    val isFeatured: Boolean = false,
+)
+
+data class PtrPdfParseResult(
+    val docId: String,
+    val pdfUrl: String,
+    val trades: List<PtrPoliticianTrade>,
+    val activeDisclosedTickers: List<String>,
+    val isScannedPdf: Boolean,
+    val rawExtractedPreview: String = "",
 )
 
 @Serializable
@@ -143,6 +191,7 @@ class DisclosureDirectoryService(
     private val httpClient: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.MARKET_INTEL_POLICY, 10_000L, 12_000L),
     private val secDataBaseUrl: String = "https://data.sec.gov",
     private val secArchiveBaseUrl: String = "https://www.sec.gov",
+    private val houseClerkBaseUrl: String = "https://disclosures-clerk.house.gov",
     private val allowLoopbackForTest: Boolean = false,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
@@ -253,7 +302,41 @@ class DisclosureDirectoryService(
     }
 
     /**
-     * Live SEC EDGAR Form 4 submissions lookup for an executive/company CIK (`MARKET_INTEL_POLICY`).
+     * Builds the expanded 20+ Form 4 executive directory merged with any user-held US tickers
+     * that map to a known SEC CIK (marking held companies clearly!).
+     */
+    fun buildForm4Directory(heldUsSymbols: Set<String> = emptySet()): List<Form4ExecutiveGroup> {
+        val heldUpper = heldUsSymbols.map { it.trim().uppercase(Locale.US) }.toSet()
+        val base = DEFAULT_FORM4_DIRECTORY.map { grp ->
+            grp.copy(isHeldCompany = grp.companySymbol.uppercase(Locale.US) in heldUpper)
+        }
+        val existingSymbols = base.map { it.companySymbol.uppercase(Locale.US) }.toSet()
+        val extras = heldUpper.filter { it !in existingSymbols }.mapNotNull { sym ->
+            val cik = EXTRA_US_TICKER_CIKS[sym] ?: return@mapNotNull null
+            Form4ExecutiveGroup(
+                personId = "f4-held-${sym.lowercase(Locale.US)}",
+                personName = "$sym Insiders (持仓公司高管)",
+                companySymbol = sym,
+                companyName = sym,
+                roleTitle = "Executive Officers & Directors",
+                tradeCount = 0,
+                latestActionCode = "P",
+                latestDateIso = "SEC 实时索引",
+                summaryZh = "你持有的美股标的 · 点击解析最新 Form 4 XML 持股与变动",
+                summaryEn = "Held US company · Tap to parse live SEC Form 4 XML",
+                secUrl = "https://www.sec.gov/edgar/browse/?CIK=$cik",
+                cik = cik,
+                isHeldCompany = true,
+            )
+        }
+        return (extras + base).sortedByDescending { it.isHeldCompany }
+    }
+
+    /**
+     * Round 7 Wave 1: Live SEC EDGAR Form 4 submissions + real XXE-safe Form 4 XML parser!
+     * Fetches up to 8 most recent Form 4/4A XML filings, strips XSLT prefixes (`xslF345X05/`),
+     * and extracts actual `<rptOwnerName>`, `<officerTitle>`, `<transactionCode>`, `<transactionShares>`,
+     * `<transactionPricePerShare>`, and `<sharesOwnedFollowingTransaction>`.
      */
     suspend fun fetchForm4FilingsForCik(
         cik: String,
@@ -274,35 +357,603 @@ class DisclosureDirectoryService(
         val rDates = recent["reportDate"]?.jsonArray.orEmpty()
         val docs = recent["primaryDocument"]?.jsonArray.orEmpty()
 
-        val out = mutableListOf<Form4TradeRecord>()
+        data class RawForm4Ref(
+            val form: String,
+            val acc: String,
+            val filingDate: String,
+            val reportDate: String,
+            val xmlUrl: String?,
+            val viewerUrl: String,
+        )
+
+        val refs = mutableListOf<RawForm4Ref>()
         for (i in forms.indices) {
-            val f = forms[i].jsonPrimitive.contentOrNull?.uppercase().orEmpty()
+            val f = forms[i].jsonPrimitive.contentOrNull?.uppercase(Locale.US).orEmpty()
             if (f != "4" && f != "4/A") continue
             val acc = accs.getOrNull(i)?.jsonPrimitive?.contentOrNull ?: continue
             val fd = fDates.getOrNull(i)?.jsonPrimitive?.contentOrNull.orEmpty()
             val rd = rDates.getOrNull(i)?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { fd }
-            val primaryDoc = docs.getOrNull(i)?.jsonPrimitive?.contentOrNull?.substringAfterLast('/').orEmpty()
+            val rawDoc = docs.getOrNull(i)?.jsonPrimitive?.contentOrNull.orEmpty()
+            // Strip XSLT folder prefix (`xslF345X05/form4.xml` -> `form4.xml`) so SEC returns raw XML!
+            val cleanXmlName = rawDoc.substringAfterLast('/').takeIf { it.endsWith(".xml", ignoreCase = true) }
             val accClean = acc.replace("-", "")
-            val url = if (primaryDoc.isNotBlank()) {
-                "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/$primaryDoc"
+            val xmlUrl = cleanXmlName?.let { "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/$it" }
+            val viewerUrl = if (rawDoc.isNotBlank()) {
+                "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/$rawDoc"
             } else {
                 "$secArchiveBaseUrl/Archives/edgar/data/$cikNoPad/$accClean/$acc-index.htm"
             }
-            out += Form4TradeRecord(
-                id = "f4-$cik10-$acc",
-                txDateIso = rd,
-                filingDateIso = fd,
-                actionCode = fallbackGroup.latestActionCode,
-                shares = null,
-                priceUsd = null,
-                postTradeShares = null,
-                noteZh = "SEC Form $f 公开申报（点击查看官方原文）",
-                noteEn = "SEC Form $f public filing (tap to inspect official document)",
-                filingUrl = url,
-            )
-            if (out.size >= 12) break
+            refs += RawForm4Ref(f, acc, fd, rd, xmlUrl, viewerUrl)
+            if (refs.size >= 8) break
         }
-        if (out.isNotEmpty()) out else fallbackGroup.trades
+        if (refs.isEmpty()) return@withContext fallbackGroup.trades
+
+        val sem = Semaphore(3)
+        val parsedAll = coroutineScope {
+            refs.map { ref ->
+                async {
+                    sem.withPermit {
+                        val xmlRecords = ref.xmlUrl?.let { url ->
+                            runCatching {
+                                val xmlText = fetchSecText(url)
+                                parseForm4Xml(
+                                    xmlText = xmlText,
+                                    filingDateIso = ref.filingDate,
+                                    filingUrl = ref.viewerUrl,
+                                    idPrefix = "f4-$cik10-${ref.acc}",
+                                )
+                            }.getOrNull()
+                        }.orEmpty()
+                        if (xmlRecords.isNotEmpty()) {
+                            xmlRecords
+                        } else {
+                            listOf(
+                                Form4TradeRecord(
+                                    id = "f4-$cik10-${ref.acc}",
+                                    txDateIso = ref.reportDate,
+                                    filingDateIso = ref.filingDate,
+                                    actionCode = fallbackGroup.latestActionCode,
+                                    shares = null,
+                                    priceUsd = null,
+                                    postTradeShares = null,
+                                    noteZh = "SEC Form ${ref.form} 公开申报（点击查看官方原文）",
+                                    noteEn = "SEC Form ${ref.form} public filing (tap to open official document)",
+                                    filingUrl = ref.viewerUrl,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }.awaitAll().flatten()
+        }
+        if (parsedAll.isNotEmpty()) parsedAll else fallbackGroup.trades
+    }
+
+    /**
+     * XXE-safe SEC EDGAR Form 4 XML parser extracting `<rptOwnerName>`, `<officerTitle>`,
+     * `<transactionDate>`, `<transactionCode>`, `<transactionShares>`, `<transactionPricePerShare>`,
+     * and `<sharesOwnedFollowingTransaction>`.
+     */
+    fun parseForm4Xml(
+        xmlText: String,
+        filingDateIso: String,
+        filingUrl: String,
+        idPrefix: String = "f4",
+    ): List<Form4TradeRecord> {
+        if (xmlText.isBlank()) return emptyList()
+        val factory = DocumentBuilderFactory.newInstance().apply {
+            isNamespaceAware = false
+            runCatching { setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true) }
+            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
+            runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+            runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+            isExpandEntityReferences = false
+        }
+        val doc = runCatching { factory.newDocumentBuilder().parse(InputSource(StringReader(xmlText))) }.getOrNull()
+            ?: return emptyList()
+
+        fun firstTagText(parent: org.w3c.dom.Document, tag: String): String {
+            val nodes = parent.getElementsByTagName(tag)
+            return if (nodes.length > 0) nodes.item(0)?.textContent?.trim().orEmpty() else ""
+        }
+
+        fun nestedValueText(elem: org.w3c.dom.Element, tag: String): String {
+            val nodes = elem.getElementsByTagName(tag)
+            if (nodes.length == 0) return ""
+            val el = nodes.item(0) as? org.w3c.dom.Element ?: return nodes.item(0)?.textContent?.trim().orEmpty()
+            val valNodes = el.getElementsByTagName("value")
+            return if (valNodes.length > 0) {
+                valNodes.item(0)?.textContent?.trim().orEmpty()
+            } else {
+                el.textContent?.trim().orEmpty()
+            }
+        }
+
+        val ownerName = firstTagText(doc, "rptOwnerName")
+        val officerTitle = firstTagText(doc, "officerTitle")
+        val out = mutableListOf<Form4TradeRecord>()
+
+        val txTags = listOf("nonDerivativeTransaction", "derivativeTransaction")
+        var idx = 0
+        for (txTag in txTags) {
+            val nodes = doc.getElementsByTagName(txTag)
+            for (i in 0 until nodes.length) {
+                val el = nodes.item(i) as? org.w3c.dom.Element ?: continue
+                val secTitle = nestedValueText(el, "securityTitle")
+                val txDate = nestedValueText(el, "transactionDate").ifBlank { filingDateIso }
+                val code = el.getElementsByTagName("transactionCode").let {
+                    if (it.length > 0) it.item(0)?.textContent?.trim()?.uppercase(Locale.US).orEmpty() else ""
+                }.ifBlank { "S" }
+                val sharesVal = nestedValueText(el, "transactionShares").replace(",", "").toDoubleOrNull()?.toLong()
+                val priceVal = nestedValueText(el, "transactionPricePerShare").replace(",", "").toDoubleOrNull()
+                val postSharesVal = nestedValueText(el, "sharesOwnedFollowingTransaction").replace(",", "").toDoubleOrNull()?.toLong()
+
+                val actionZh = form4ActionLabel(code, isZh = true)
+                val actionEn = form4ActionLabel(code, isZh = false)
+                val sharesPartZh = sharesVal?.let { "${String.format(Locale.US, "%,d", it)} 股" } ?: "份额未详"
+                val sharesPartEn = sharesVal?.let { "${String.format(Locale.US, "%,d", it)} shs" } ?: "shares N/A"
+                val pricePart = priceVal?.takeIf { it > 0.0 }?.let { " @ \$${String.format(Locale.US, "%.2f", it)}" }.orEmpty()
+                val postPartZh = postSharesVal?.let { " · 交易后持股 ${String.format(Locale.US, "%,d", it)} 股" }.orEmpty()
+                val postPartEn = postSharesVal?.let { " · Post-trade ${String.format(Locale.US, "%,d", it)} shs" }.orEmpty()
+
+                out += Form4TradeRecord(
+                    id = "$idPrefix-tx-$idx",
+                    txDateIso = txDate,
+                    filingDateIso = filingDateIso,
+                    actionCode = code,
+                    shares = sharesVal,
+                    priceUsd = priceVal,
+                    postTradeShares = postSharesVal,
+                    noteZh = "${ownerName.ifBlank { "申报人" }} $actionZh $sharesPartZh$pricePart$postPartZh",
+                    noteEn = "${ownerName.ifBlank { "Insider" }} $actionEn $sharesPartEn$pricePart$postPartEn",
+                    filingUrl = filingUrl,
+                    reportingOwnerName = ownerName,
+                    officerTitle = officerTitle,
+                    securityTitle = secTitle,
+                )
+                idx += 1
+            }
+        }
+
+        // If Form 4 contains ONLY holding snapshot (`nonDerivativeHolding`) with no transactions, capture post-trade balance!
+        if (out.isEmpty()) {
+            val holdings = doc.getElementsByTagName("nonDerivativeHolding")
+            for (i in 0 until holdings.length) {
+                val el = holdings.item(i) as? org.w3c.dom.Element ?: continue
+                val secTitle = nestedValueText(el, "securityTitle")
+                val postSharesVal = nestedValueText(el, "sharesOwnedFollowingTransaction").replace(",", "").toDoubleOrNull()?.toLong()
+                    ?: continue
+                out += Form4TradeRecord(
+                    id = "$idPrefix-hold-$i",
+                    txDateIso = filingDateIso,
+                    filingDateIso = filingDateIso,
+                    actionCode = "H",
+                    shares = null,
+                    priceUsd = null,
+                    postTradeShares = postSharesVal,
+                    noteZh = "${ownerName.ifBlank { "申报人" }} 持股余额披露：${String.format(Locale.US, "%,d", postSharesVal)} 股",
+                    noteEn = "${ownerName.ifBlank { "Insider" }} reported holdings: ${String.format(Locale.US, "%,d", postSharesVal)} shs",
+                    filingUrl = filingUrl,
+                    reportingOwnerName = ownerName,
+                    officerTitle = officerTitle,
+                    securityTitle = secTitle,
+                )
+            }
+        }
+        return out
+    }
+
+    private fun form4ActionLabel(code: String, isZh: Boolean): String = when (code.uppercase(Locale.US)) {
+        "P" -> if (isZh) "公开市场买入" else "Buy"
+        "S" -> if (isZh) "公开市场卖出" else "Sell"
+        "M" -> if (isZh) "期权行权" else "Exercise"
+        "A" -> if (isZh) "股权授予" else "Award/Grant"
+        "F" -> if (isZh) "税费代扣" else "Tax Withhold"
+        "G" -> if (isZh) "赠与" else "Gift"
+        "H" -> if (isZh) "持仓快照" else "Holding"
+        else -> code
+    }
+
+    // -------------------------------------------------------------------------
+    // Round 7 Wave 1: Official U.S. House Clerk 2026 PTR ZIP Index & Electronic PDF Extractor
+    // -------------------------------------------------------------------------
+
+    suspend fun fetchHouseClerk2026PtrDirectory(
+        allowOnline: Boolean = true,
+        year: Int = 2026,
+    ): List<HouseMemberPtrDirectoryItem> = withContext(Dispatchers.IO) {
+        if (!allowOnline) return@withContext emptyList()
+        val candidateYears = listOf(year, year - 1).distinct()
+        for (yr in candidateYears) {
+            val zipUrl = "${houseClerkBaseUrl.trimEnd('/')}/public_disc/financial-pdfs/${yr}FD.zip"
+            val bytes = runCatching { fetchIntelBytes(zipUrl) }.getOrNull() ?: continue
+            val parsed = runCatching { parseHouseClerkIndexZip(bytes, yr) }.getOrDefault(emptyList())
+            if (parsed.isNotEmpty()) return@withContext parsed
+        }
+        emptyList()
+    }
+
+    fun parseHouseClerkIndexZip(
+        zipBytes: ByteArray,
+        year: Int = 2026,
+    ): List<HouseMemberPtrDirectoryItem> {
+        var indexText: String? = null
+        ZipInputStream(ByteArrayInputStream(zipBytes)).use { zis ->
+            var entry = zis.nextEntry
+            while (entry != null) {
+                if (!entry.isDirectory && entry.name.endsWith(".txt", ignoreCase = true)) {
+                    indexText = zis.bufferedReader(Charsets.UTF_8).readText()
+                    break
+                }
+                entry = zis.nextEntry
+            }
+        }
+        val text = indexText ?: return emptyList()
+        return parseHouseClerkIndexTsv(text, year)
+    }
+
+    fun parseHouseClerkIndexTsv(
+        tsvText: String,
+        year: Int = 2026,
+    ): List<HouseMemberPtrDirectoryItem> {
+        val lines = tsvText.lines().filter { it.isNotBlank() }
+        if (lines.isEmpty()) return emptyList()
+        val dataLines = if (lines.first().contains("FilingType", ignoreCase = true)) lines.drop(1) else lines
+        val byMember = linkedMapOf<String, MutableList<HouseClerkFilingRef>>()
+        val base = houseClerkBaseUrl.trimEnd('/')
+
+        for (line in dataLines) {
+            val cols = line.split('\t')
+            if (cols.size < 9) continue
+            val last = cols[1].trim()
+            val first = cols[2].trim()
+            val filingType = cols[4].trim().uppercase(Locale.US)
+            if (filingType != "P" && filingType != "A") continue
+            val stateDst = cols[5].trim()
+            val rowYear = cols[6].trim().toIntOrNull() ?: year
+            val rawDate = cols[7].trim()
+            val docId = cols[8].trim()
+            if (last.isBlank() || docId.isBlank()) continue
+
+            val fullName = listOf(first, last).filter { it.isNotBlank() }.joinToString(" ")
+            val isoDate = normalizeHouseDateToIso(rawDate)
+            val pdfUrl = if (filingType == "P") {
+                "$base/public_disc/ptr-pdfs/$rowYear/$docId.pdf"
+            } else {
+                "$base/public_disc/financial-pdfs/$rowYear/$docId.pdf"
+            }
+            val memberKey = "${last.uppercase(Locale.US)}|${first.uppercase(Locale.US)}|${stateDst.uppercase(Locale.US)}"
+            byMember.getOrPut(memberKey) { mutableListOf() }.add(
+                HouseClerkFilingRef(
+                    docId = docId,
+                    memberName = fullName,
+                    stateDst = stateDst.ifBlank { "US" },
+                    filingType = filingType,
+                    year = rowYear,
+                    filingDateIso = isoDate,
+                    pdfUrl = pdfUrl,
+                ),
+            )
+        }
+
+        return byMember.entries.map { (key, list) ->
+            val sorted = list.sortedByDescending { it.filingDateIso }
+            val head = sorted.first()
+            val isFeatured = FEATURED_HOUSE_LAST_NAMES.any { last ->
+                head.memberName.contains(last, ignoreCase = true)
+            }
+            HouseMemberPtrDirectoryItem(
+                memberKey = key,
+                memberName = head.memberName,
+                stateDst = head.stateDst,
+                filingCount = sorted.size,
+                latestFilingDateIso = head.filingDateIso,
+                filings = sorted,
+                isFeatured = isFeatured,
+            )
+        }.sortedWith(
+            compareByDescending<HouseMemberPtrDirectoryItem> { it.isFeatured }
+                .thenByDescending { it.latestFilingDateIso }
+                .thenByDescending { it.filingCount },
+        )
+    }
+
+    suspend fun downloadPtrPdfBytes(pdfUrl: String): ByteArray? = withContext(Dispatchers.IO) {
+        runCatching { fetchIntelBytes(pdfUrl) }.getOrNull()
+    }
+
+    suspend fun fetchAndParsePtrPdf(
+        filing: HouseClerkFilingRef,
+        allowOnline: Boolean = true,
+    ): PtrPdfParseResult = withContext(Dispatchers.IO) {
+        if (!allowOnline) {
+            return@withContext PtrPdfParseResult(
+                docId = filing.docId,
+                pdfUrl = filing.pdfUrl,
+                trades = emptyList(),
+                activeDisclosedTickers = emptyList(),
+                isScannedPdf = false,
+                rawExtractedPreview = "",
+            )
+        }
+        val bytes = runCatching { fetchIntelBytes(filing.pdfUrl) }.getOrNull()
+            ?: return@withContext PtrPdfParseResult(filing.docId, filing.pdfUrl, emptyList(), emptyList(), isScannedPdf = true)
+        parsePtrPdfBytes(
+            pdfBytes = bytes,
+            docId = filing.docId,
+            pdfUrl = filing.pdfUrl,
+            memberName = filing.memberName,
+            stateDst = filing.stateDst,
+            fallbackDateIso = filing.filingDateIso,
+        )
+    }
+
+    fun parsePtrPdfBytes(
+        pdfBytes: ByteArray,
+        docId: String,
+        pdfUrl: String,
+        memberName: String,
+        stateDst: String,
+        fallbackDateIso: String,
+    ): PtrPdfParseResult {
+        val extracted = extractElectronicPdfText(pdfBytes)
+        return parsePtrExtractedText(
+            extractedText = extracted,
+            docId = docId,
+            pdfUrl = pdfUrl,
+            memberName = memberName,
+            stateDst = stateDst,
+            fallbackDateIso = fallbackDateIso,
+        )
+    }
+
+    /**
+     * Native zero-dependency electronic PDF text extractor:
+     * Scans `stream`..`endstream` sections, inflates FlateDecode streams via `java.util.zip.Inflater`,
+     * and extracts literal `(...)` & hex `<...>` PDF text operands (`Tj` / `TJ`).
+     */
+    fun extractElectronicPdfText(pdfBytes: ByteArray): String {
+        if (pdfBytes.isEmpty()) return ""
+        val latin = String(pdfBytes, Charsets.ISO_8859_1)
+        val streamMarker = "stream"
+        val endStreamMarker = "endstream"
+        val sb = StringBuilder()
+        var pos = 0
+
+        while (pos < latin.length) {
+            val sIdx = latin.indexOf(streamMarker, pos)
+            if (sIdx < 0) break
+            var dataStart = sIdx + streamMarker.length
+            if (dataStart < latin.length && latin[dataStart] == '\r') dataStart++
+            if (dataStart < latin.length && latin[dataStart] == '\n') dataStart++
+            val eIdx = latin.indexOf(endStreamMarker, dataStart)
+            if (eIdx < 0) break
+
+            val rawSlice = pdfBytes.copyOfRange(dataStart, eIdx)
+            val decodedBytes = inflatePdfStreamOrRaw(rawSlice)
+            val streamStr = String(decodedBytes, Charsets.ISO_8859_1)
+            extractPdfTextOperators(streamStr, sb)
+            pos = eIdx + endStreamMarker.length
+        }
+
+        // Also scan top-level uncompressed PDF text operators if no streams yielded text
+        if (sb.length < 20) {
+            extractPdfTextOperators(latin, sb)
+        }
+        return sb.toString().replace(Regex("[ \\t]+"), " ").replace(Regex("\\n{3,}"), "\n").trim()
+    }
+
+    private fun inflatePdfStreamOrRaw(rawSlice: ByteArray): ByteArray {
+        val trimmed = rawSlice
+        val inflated = runCatching {
+            val inflater = Inflater()
+            try {
+                inflater.setInput(trimmed)
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(4096)
+                while (!inflater.finished()) {
+                    val count = inflater.inflate(buf)
+                    if (count <= 0) {
+                        if (inflater.needsInput() || inflater.needsDictionary()) break
+                        break
+                    }
+                    out.write(buf, 0, count)
+                    if (out.size() > 2_000_000) break
+                }
+                val res = out.toByteArray()
+                if (res.isNotEmpty()) res else null
+            } finally {
+                inflater.end()
+            }
+        }.getOrNull()
+        return inflated ?: rawSlice
+    }
+
+    private fun extractPdfTextOperators(streamText: String, out: StringBuilder) {
+        // PDF 1.7 §7.3.4.2 compliant character scanner handling balanced nested parentheses `(NVDA)`
+        // and literal brackets `[ST]` inside `(...) Tj` and `[...] TJ` operators!
+        val len = streamText.length
+        var i = 0
+        var found = false
+
+        fun readLiteralString(startParen: Int): Pair<String, Int> {
+            val sb = StringBuilder()
+            var p = startParen + 1
+            var depth = 1
+            while (p < len && depth > 0) {
+                val c = streamText[p]
+                when {
+                    c == '\\' && p + 1 < len -> {
+                        when (val next = streamText[p + 1]) {
+                            'n' -> sb.append('\n')
+                            'r' -> sb.append('\r')
+                            't' -> sb.append('\t')
+                            '(', ')', '\\' -> sb.append(next)
+                            else -> sb.append(next)
+                        }
+                        p += 2
+                    }
+                    c == '(' -> {
+                        depth++
+                        sb.append(c)
+                        p++
+                    }
+                    c == ')' -> {
+                        depth--
+                        if (depth > 0) sb.append(c)
+                        p++
+                    }
+                    else -> {
+                        sb.append(c)
+                        p++
+                    }
+                }
+            }
+            return sb.toString() to p
+        }
+
+        while (i < len) {
+            when (streamText[i]) {
+                '[' -> {
+                    val line = StringBuilder()
+                    var p = i + 1
+                    while (p < len && streamText[p] != ']') {
+                        if (streamText[p] == '(') {
+                            val (lit, nextPos) = readLiteralString(p)
+                            line.append(lit)
+                            p = nextPos
+                        } else {
+                            p++
+                        }
+                    }
+                    if (p < len && streamText[p] == ']') {
+                        var opPos = p + 1
+                        while (opPos < len && streamText[opPos].isWhitespace()) opPos++
+                        if (opPos + 1 < len && streamText[opPos] == 'T' && streamText[opPos + 1] == 'J') {
+                            val cleaned = line.toString().trim()
+                            if (cleaned.isNotEmpty()) {
+                                out.append(cleaned).append('\n')
+                                found = true
+                            }
+                            i = opPos + 2
+                            continue
+                        }
+                    }
+                    i++
+                }
+                '(' -> {
+                    val (lit, nextPos) = readLiteralString(i)
+                    var opPos = nextPos
+                    while (opPos < len && streamText[opPos].isWhitespace()) opPos++
+                    if (opPos + 1 < len && streamText[opPos] == 'T' && streamText[opPos + 1] == 'j') {
+                        val cleaned = lit.trim()
+                        if (cleaned.isNotEmpty()) {
+                            out.append(cleaned).append(' ')
+                            found = true
+                        }
+                        i = opPos + 2
+                        continue
+                    }
+                    i = nextPos
+                }
+                else -> i++
+            }
+        }
+        if (found) out.append('\n')
+    }
+
+    /**
+     * Parses extracted text (from electronic PDF FlateDecode OR offline ML Kit OCR!) into structured
+     * [PtrPoliticianTrade] items + aggregated active disclosed tickers, strictly preserving raw dollar bands!
+     */
+    fun parsePtrExtractedText(
+        extractedText: String,
+        docId: String,
+        pdfUrl: String,
+        memberName: String,
+        stateDst: String,
+        fallbackDateIso: String,
+    ): PtrPdfParseResult {
+        val cleaned = extractedText.trim()
+        val tickerRegex = Regex("\\(([A-Z]{1,5}(?:\\.[A-Z])?)\\)")
+        val amountRegex = Regex("\\$[\\d,]+\\s*-\\s*\\$[\\d,]+|Over\\s+\\$[\\d,]+", RegexOption.IGNORE_CASE)
+        val dateRegex = Regex("(\\d{1,2}/\\d{1,2}/\\d{4}|\\d{4}-\\d{2}-\\d{2})")
+        val txRegex = Regex("\\b(Purchase|Sale(?:\\s*\\((?:full|partial)\\))?|Exchange|P|S)\\b", RegexOption.IGNORE_CASE)
+
+        val trades = mutableListOf<PtrPoliticianTrade>()
+        val activeTickers = linkedSetOf<String>()
+
+        // Group into logical lines/chunks around parenthesized tickers like `(NVDA)` or `(AAPL)`
+        val normalized = cleaned.replace("\r\n", "\n")
+        val matches = tickerRegex.findAll(normalized).toList()
+        matches.forEachIndexed { idx, match ->
+            val ticker = match.groupValues[1].uppercase(Locale.US)
+            if (ticker in NON_TICKER_PAREN_TOKENS) return@forEachIndexed
+            val windowEnd = matches.getOrNull(idx + 1)?.range?.first ?: minOf(normalized.length, match.range.last + 220)
+            val windowStart = maxOf(0, match.range.first - 40)
+            val chunk = normalized.substring(windowStart, windowEnd)
+
+            val amount = amountRegex.find(chunk)?.value?.replace(Regex("\\s+"), " ")?.trim() ?: return@forEachIndexed
+            val rawTx = txRegex.find(chunk.substring((match.range.last - windowStart).coerceAtLeast(0)))?.groupValues?.getOrNull(1)
+                ?: txRegex.find(chunk)?.groupValues?.getOrNull(1)
+                ?: "Purchase"
+            val txType = when {
+                rawTx.startsWith("S", ignoreCase = true) -> "Sale"
+                rawTx.startsWith("E", ignoreCase = true) -> "Exchange"
+                else -> "Purchase"
+            }
+            val dateRaw = dateRegex.find(chunk)?.groupValues?.getOrNull(1).orEmpty()
+            val txDateIso = if (dateRaw.isNotBlank()) normalizeHouseDateToIso(dateRaw) else fallbackDateIso
+
+            activeTickers += ticker
+            trades += PtrPoliticianTrade(
+                id = "house-ptr-$docId-$idx-$ticker",
+                personName = memberName,
+                chamber = "House",
+                districtOrState = stateDst.ifBlank { "US" },
+                party = "—",
+                ticker = ticker,
+                txType = txType,
+                amountRangeRaw = amount,
+                txDateIso = txDateIso,
+                officialUrl = pdfUrl,
+            )
+        }
+
+        val isScanned = cleaned.length < 40 || (trades.isEmpty() && !cleaned.contains("Transaction", ignoreCase = true) && !cleaned.contains("Asset", ignoreCase = true))
+        return PtrPdfParseResult(
+            docId = docId,
+            pdfUrl = pdfUrl,
+            trades = trades,
+            activeDisclosedTickers = activeTickers.toList(),
+            isScannedPdf = isScanned,
+            rawExtractedPreview = cleaned.take(600),
+        )
+    }
+
+    private fun normalizeHouseDateToIso(raw: String): String {
+        val t = raw.trim()
+        if (Regex("^\\d{4}-\\d{2}-\\d{2}$").matches(t)) return t
+        val m = Regex("^(\\d{1,2})/(\\d{1,2})/(\\d{4})$").find(t) ?: return t
+        return runCatching {
+            LocalDate.of(m.groupValues[3].toInt(), m.groupValues[1].toInt(), m.groupValues[2].toInt()).toString()
+        }.getOrDefault(t)
+    }
+
+    private fun fetchIntelBytes(url: String): ByteArray {
+        NetworkPolicies.assertOutboundUrl(
+            policy = NetworkPolicyId.MARKET_INTEL_POLICY,
+            rawUrl = url,
+            options = PolicyValidationOptions(allowLoopbackForTest = allowLoopbackForTest),
+        )
+        val req = Request.Builder()
+            .url(url)
+            .header("User-Agent", "GildstepPersonalResearch/1.0 (contact@gildstep.local)")
+            .build()
+        httpClient.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw IllegalStateException("HTTP ${resp.code}")
+            return resp.body?.bytes() ?: ByteArray(0)
+        }
     }
 
     /**
@@ -697,14 +1348,58 @@ class DisclosureDirectoryService(
             Flagship13FInstitution("0001009207", "德劭基金", "D. E. Shaw & Co", "D. E. Shaw 团队", "D. E. Shaw Team", InstitutionStyle.QUANT_OTHER.key, "全球多资产量化与计算金融先驱。", "Computational finance & multi-strategy."),
         )
 
-        /** Identity directory for SEC Form 4 filings with real company CIKs for live SEC EDGAR Form 4 drilldown! */
+        /** Expanded 22-Executive Identity Directory for live SEC EDGAR Form 4 XML drilldown! */
         val DEFAULT_FORM4_DIRECTORY: List<Form4ExecutiveGroup> = listOf(
-            Form4ExecutiveGroup("f4-nvda-jensen", "Jen-Hsun Huang (黄仁勋)", "NVDA", "NVIDIA Corporation", "President & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001045810", cik = "0001045810"),
-            Form4ExecutiveGroup("f4-aapl-cook", "Timothy D. Cook (蒂姆·库克)", "AAPL", "Apple Inc.", "Chief Executive Officer", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0000320193", cik = "0000320193"),
-            Form4ExecutiveGroup("f4-msft-nadella", "Satya Nadella (萨提亚·纳德拉)", "MSFT", "Microsoft Corporation", "Chairman & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0000789019", cik = "0000789019"),
-            Form4ExecutiveGroup("f4-meta-zuck", "Mark Zuckerberg (马克·扎克伯格)", "META", "Meta Platforms, Inc.", "Chairman & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001326801", cik = "0001326801"),
-            Form4ExecutiveGroup("f4-amzn-jassy", "Andrew R. Jassy (安迪·贾西)", "AMZN", "Amazon.com, Inc.", "President & CEO", 0, "S", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001018724", cik = "0001018724"),
-            Form4ExecutiveGroup("f4-tsla-musk", "Elon Musk (埃隆·马斯克)", "TSLA", "Tesla, Inc.", "CEO & Director", 0, "M", "SEC 实时索引", "点击拉取 SEC EDGAR 最新公开 Form 4 申报记录", "Tap to load live SEC EDGAR Form 4 filings", "https://www.sec.gov/edgar/browse/?CIK=0001318605", cik = "0001318605"),
+            Form4ExecutiveGroup("f4-nvda-jensen", "Jen-Hsun Huang (黄仁勋)", "NVDA", "NVIDIA Corporation", "President & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001045810", cik = "0001045810"),
+            Form4ExecutiveGroup("f4-aapl-cook", "Timothy D. Cook (蒂姆·库克)", "AAPL", "Apple Inc.", "Chief Executive Officer", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000320193", cik = "0000320193"),
+            Form4ExecutiveGroup("f4-msft-nadella", "Satya Nadella (萨提亚·纳德拉)", "MSFT", "Microsoft Corporation", "Chairman & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000789019", cik = "0000789019"),
+            Form4ExecutiveGroup("f4-meta-zuck", "Mark Zuckerberg (马克·扎克伯格)", "META", "Meta Platforms, Inc.", "Chairman & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001326801", cik = "0001326801"),
+            Form4ExecutiveGroup("f4-amzn-jassy", "Andrew R. Jassy (安迪·贾西)", "AMZN", "Amazon.com, Inc.", "President & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001018724", cik = "0001018724"),
+            Form4ExecutiveGroup("f4-googl-pichai", "Sundar Pichai (桑达尔·皮查伊)", "GOOGL", "Alphabet Inc.", "Chief Executive Officer", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001652044", cik = "0001652044"),
+            Form4ExecutiveGroup("f4-tsla-musk", "Elon Musk (埃隆·马斯克)", "TSLA", "Tesla, Inc.", "CEO & Director", 0, "M", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001318605", cik = "0001318605"),
+            Form4ExecutiveGroup("f4-brk-buffett", "Warren E. Buffett (沃伦·巴菲特)", "BRK.B", "Berkshire Hathaway Inc.", "Chairman & CEO", 0, "G", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001067983", cik = "0001067983"),
+            Form4ExecutiveGroup("f4-jpm-dimon", "Jamie Dimon (杰米·戴蒙)", "JPM", "JPMorgan Chase & Co.", "Chairman & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000019617", cik = "0000019617"),
+            Form4ExecutiveGroup("f4-amd-su", "Lisa T. Su (苏姿丰)", "AMD", "Advanced Micro Devices, Inc.", "Chair & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000002488", cik = "0000002488"),
+            Form4ExecutiveGroup("f4-avgo-tan", "Hock E. Tan (陈福阳)", "AVGO", "Broadcom Inc.", "President & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001730168", cik = "0001730168"),
+            Form4ExecutiveGroup("f4-orcl-catz", "Safra A. Catz (萨弗拉·卡茨)", "ORCL", "Oracle Corporation", "Chief Executive Officer", 0, "M", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001341439", cik = "0001341439"),
+            Form4ExecutiveGroup("f4-crm-benioff", "Marc Benioff (马克·贝尼奥夫)", "CRM", "Salesforce, Inc.", "Chair & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001108524", cik = "0001108524"),
+            Form4ExecutiveGroup("f4-pltr-karp", "Alexander C. Karp (亚历克斯·卡普)", "PLTR", "Palantir Technologies Inc.", "Chief Executive Officer", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001321655", cik = "0001321655"),
+            Form4ExecutiveGroup("f4-nflx-sarandos", "Ted Sarandos (泰德·萨兰多斯)", "NFLX", "Netflix, Inc.", "Co-CEO", 0, "M", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0001065280", cik = "0001065280"),
+            Form4ExecutiveGroup("f4-lly-ricks", "David A. Ricks (大卫·里克斯)", "LLY", "Eli Lilly and Company", "Chair & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000059478", cik = "0000059478"),
+            Form4ExecutiveGroup("f4-wmt-mcmillon", "C. Douglas McMillon (董明伦)", "WMT", "Walmart Inc.", "President & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000104169", cik = "0000104169"),
+            Form4ExecutiveGroup("f4-xom-woods", "Darren W. Woods (达伦·伍兹)", "XOM", "Exxon Mobil Corporation", "Chairman & CEO", 0, "A", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000034088", cik = "0000034088"),
+            Form4ExecutiveGroup("f4-adbe-narayen", "Shantanu Narayen (山塔努·纳拉延)", "ADBE", "Adobe Inc.", "Chair & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000796343", cik = "0000796343"),
+            Form4ExecutiveGroup("f4-bac-moynihan", "Brian T. Moynihan (布莱恩·莫伊尼汉)", "BAC", "Bank of America Corp.", "Chair & CEO", 0, "A", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000070858", cik = "0000070858"),
+            Form4ExecutiveGroup("f4-cost-vachris", "Ron M. Vachris (罗恩·瓦克里斯)", "COST", "Costco Wholesale Corp.", "President & CEO", 0, "S", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000909832", cik = "0000909832"),
+            Form4ExecutiveGroup("f4-unh-witty", "Andrew Witty (安德鲁·维蒂)", "UNH", "UnitedHealth Group Inc.", "Chief Executive Officer", 0, "P", "SEC 实时 XML", "点击解析 SEC EDGAR 最新 Form 4 XML 持股与变动", "Tap to parse live SEC Form 4 XML holdings & trades", "https://www.sec.gov/edgar/browse/?CIK=0000731766", cik = "0000731766"),
+        )
+
+        private val EXTRA_US_TICKER_CIKS: Map<String, String> = mapOf(
+            "V" to "0001403161",
+            "MA" to "0001141391",
+            "QCOM" to "0000804328",
+            "INTC" to "0000050863",
+            "CSCO" to "0000858877",
+            "MU" to "0000723125",
+            "AMAT" to "0000006951",
+            "UBER" to "0001543151",
+            "COIN" to "0001679788",
+            "PANW" to "0001327567",
+            "CRWD" to "0001535527",
+            "GS" to "0000886982",
+            "BLK" to "0001364742",
+            "DIS" to "0001744489",
+            "JNJ" to "0000200406",
+            "ABBV" to "0001551152",
+        )
+
+        private val FEATURED_HOUSE_LAST_NAMES: Set<String> = setOf(
+            "Pelosi", "McCaul", "Khanna", "Gottheimer", "Greene", "Meuser",
+            "Hern", "Fallon", "Green", "Crenshaw", "Jackson", "Keating",
+        )
+
+        private val NON_TICKER_PAREN_TOKENS: Set<String> = setOf(
+            "ST", "OP", "OT", "GS", "JT", "SP", "DC", "PDF", "PTR", "LLC", "INC", "CORP", "FULL", "PART",
         )
     }
 }

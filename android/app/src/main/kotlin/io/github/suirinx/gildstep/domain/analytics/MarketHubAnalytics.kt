@@ -606,7 +606,8 @@ object MarketHubAnalytics {
     }
 
     /**
-     * Builds market-wide sector heatmap tiles (uses provided live tiles or curated global sector baseline).
+     * Builds market-wide sector heatmap tiles strictly from live tiles (ZERO hardcoded fake sector moves!).
+     * Returns empty list when no live sector tiles are available yet.
      */
     fun buildMarketSectorHeatmap(
         customTiles: List<HeatmapTile>? = null,
@@ -614,18 +615,39 @@ object MarketHubAnalytics {
         if (!customTiles.isNullOrEmpty()) {
             return customTiles.sortedByDescending { it.weightBps }
         }
-        return listOf(
-            HeatmapTile("sec:SEMI", "SOX", "半导体与算力", "SEMICONDUCTORS", "US", 1850, 168, 2840, false, "SE", "Semiconductors & AI"),
-            HeatmapTile("sec:TECH", "XLK", "云计算与软件", "TECHNOLOGY", "US", 1600, 92, 1920, false, "IT", "Cloud & Software"),
-            HeatmapTile("sec:COMM", "HSTECH", "互联网与通信", "COMMUNICATION", "HK", 1250, 134, 1510, false, "CM", "Internet & Comms"),
-            HeatmapTile("sec:FIN", "XLF", "银行与高股息金融", "FINANCIALS", "CN", 1150, 45, 1180, false, "FN", "Banks & Financials"),
-            HeatmapTile("sec:CONS", "CSI-CS", "必需消费与白酒", "CONSUMER_STAPLES", "CN", 950, -38, -240, false, "CS", "Consumer Staples"),
-            HeatmapTile("sec:HEALTH", "XLV", "创新药与医疗", "HEALTHCARE", "US", 850, 61, 890, false, "HC", "Healthcare & Biotech"),
-            HeatmapTile("sec:IND", "XLI", "新能源与高端制造", "INDUSTRIALS", "CN", 800, 74, 960, false, "IN", "Industrials & Clean Tech"),
-            HeatmapTile("sec:GOLD", "XAU", "黄金与贵金属", "GOLD", "GLOBAL", 650, 52, 2240, false, "AU", "Gold & Precious Metals"),
-            HeatmapTile("sec:ENERGY", "XLE", "能源与油气", "ENERGY", "GLOBAL", 500, -24, 410, false, "EN", "Energy & Oil"),
-            HeatmapTile("sec:UTIL", "XLU", "公用事业与电力", "UTILITIES", "CN", 400, 18, 760, false, "UT", "Utilities & Power"),
-        )
+        return emptyList()
+    }
+
+    /**
+     * Aggregates REAL live US heatmap tiles into sector-level [HeatmapTile] summaries (zero fabricated moves!).
+     */
+    fun buildSectorHeatmapFromUsTiles(
+        usTiles: List<UsHeatmapQuoteTile>,
+        isZh: Boolean = true,
+    ): List<HeatmapTile> {
+        val liveTiles = usTiles.filter { it.isLive }
+        if (liveTiles.isEmpty()) return emptyList()
+        val grouped = liveTiles.groupBy { it.category }
+        val totalWeight = grouped.values.sumOf { list -> list.sumOf { it.weightBps.coerceAtLeast(1) } }.coerceAtLeast(1)
+        return grouped.map { (cat, list) ->
+            val catWeight = list.sumOf { it.weightBps.coerceAtLeast(1) }
+            val wBps = ((catWeight.toDouble() / totalWeight.toDouble()) * 10_000.0).toInt().coerceIn(100, 10_000)
+            val avgChange = list.map { it.changeBps }.average().toInt()
+            val leader = list.maxByOrNull { it.weightBps } ?: list.first()
+            HeatmapTile(
+                key = "sec:${cat.id}",
+                symbol = leader.symbol,
+                name = cat.labelZh,
+                sector = cat.id.uppercase(),
+                market = "US",
+                weightBps = wBps,
+                changeBps = avgChange,
+                cumulativeReturnBps = null,
+                isLookthrough = false,
+                monogram = leader.monogram.take(3),
+                nameEn = cat.labelEn,
+            )
+        }.sortedByDescending { it.weightBps }
     }
 
     /**

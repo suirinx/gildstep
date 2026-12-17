@@ -4,6 +4,7 @@ import android.content.ContentValues
 import io.github.suirinx.gildstep.data.database.CorruptionRecoveryGuard
 import io.github.suirinx.gildstep.data.database.GildstepLedgerDbHelper
 import io.github.suirinx.gildstep.domain.analytics.ProAlertsAndBriefEngine
+import io.github.suirinx.gildstep.domain.analytics.SavedRebalanceStrategy
 import io.github.suirinx.gildstep.market.Flagship13FInstitution
 import io.github.suirinx.gildstep.market.PtrPoliticianTrade
 import io.github.suirinx.gildstep.model.AppLocale
@@ -365,6 +366,39 @@ class PreferencesRepository(
             updated
         }
 
+    suspend fun listSavedRebalanceStrategies(): List<SavedRebalanceStrategy> = withContext(Dispatchers.IO) {
+        if (recoveryGuard.isWriteBlocked) return@withContext emptyList()
+        val raw = getKeyValue(KEY_SAVED_REBALANCE_STRATEGIES) ?: return@withContext emptyList()
+        runCatching {
+            json.decodeFromString(ListSerializer(SavedRebalanceStrategy.serializer()), raw)
+        }.getOrDefault(emptyList())
+    }
+
+    suspend fun saveRebalanceStrategy(strategy: SavedRebalanceStrategy): List<SavedRebalanceStrategy> =
+        withContext(Dispatchers.IO) {
+            recoveryGuard.ensureWritable()
+            val existing = listSavedRebalanceStrategies().filterNot { it.id == strategy.id }
+            val updated = (listOf(strategy) + existing).take(30)
+            setKeyValue(
+                KEY_SAVED_REBALANCE_STRATEGIES,
+                json.encodeToString(ListSerializer(SavedRebalanceStrategy.serializer()), updated),
+            )
+            bumpRevision()
+            updated
+        }
+
+    suspend fun deleteRebalanceStrategy(strategyId: String): List<SavedRebalanceStrategy> =
+        withContext(Dispatchers.IO) {
+            recoveryGuard.ensureWritable()
+            val updated = listSavedRebalanceStrategies().filterNot { it.id == strategyId }
+            setKeyValue(
+                KEY_SAVED_REBALANCE_STRATEGIES,
+                json.encodeToString(ListSerializer(SavedRebalanceStrategy.serializer()), updated),
+            )
+            bumpRevision()
+            updated
+        }
+
     private fun saveInternal(prefs: UserPreferences) {
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
@@ -431,6 +465,7 @@ class PreferencesRepository(
         const val KEY_QUOTA_MEMORY = "qdii_quota_memory_v1"
         const val KEY_DAILY_BRIEF_CONFIG = "daily_brief_config_v1"
         const val KEY_MORNING_BRIEFS = "morning_daily_briefs_v1"
+        const val KEY_SAVED_REBALANCE_STRATEGIES = "saved_rebalance_strategies_v1"
         // Addendum A1: Default watchlist MUST start EMPTY — zero pre-seeded bare recommended funds!
         val DEFAULT_WATCHLIST_CODES: List<String> = emptyList()
     }

@@ -13,6 +13,7 @@ import io.github.suirinx.gildstep.model.AppThemePreset
 import io.github.suirinx.gildstep.model.PortfolioGroupRecord
 import io.github.suirinx.gildstep.model.SyncConflictRecord
 import io.github.suirinx.gildstep.model.ThemeMode
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.model.UsMarketDataSource
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.intOrNull
@@ -65,6 +66,8 @@ fun localizedEventType(eventType: String, isZh: Boolean): String = when (eventTy
     "FUND_SUBSCRIBE_PENDING" -> if (isZh) "基金申购待确认" else "Pending Subscription"
     "FUND_SUBSCRIBE_CONFIRM" -> if (isZh) "基金份额确认" else "Fund Confirmed"
     "REPAYMENT" -> if (isZh) "还款" else "Repayment"
+    "CREDIT_CARD_SPEND" -> if (isZh) "信用卡消费" else "Card Spend"
+    "CREDIT_CARD_REPAY" -> if (isZh) "信用卡还款" else "Card Repay"
     "CALIBRATION" -> if (isZh) "期初校准" else "Calibration"
     "ADJUSTMENT" -> if (isZh) "调整" else "Adjustment"
     else -> if (isZh) "其他记录" else "Other Entry"
@@ -85,12 +88,15 @@ fun localizedThemePreset(preset: AppThemePreset, isZh: Boolean): String = when (
 }
 
 fun localizedOverviewSection(sectionKey: String, isZh: Boolean): String = when (sectionKey) {
-    "curve" -> if (isZh) "资产走势曲线" else "Net Worth Curve"
-    "today_breakdown" -> if (isZh) "今日盈亏拆分" else "Today's Breakdown"
-    "investable_cash" -> if (isZh) "真实可投现金" else "Investable Cash"
-    "qdii_reference" -> if (isZh) "QDII/场外参考估值" else "QDII Reference Estimates"
-    "top_holdings" -> if (isZh) "核心持仓速览" else "Top Holdings"
+    "hero_net_worth" -> if (isZh) "总资产与净资产主卡片" else "Net Worth Hero Card"
+    "qdii_reference" -> if (isZh) "今日参考估值卡片" else "Today's Reference Valuation"
+    "official_returns_summary" -> if (isZh) "正式收益摘要卡片" else "Official Returns Summary"
+    "investable_cash" -> if (isZh) "个人真实可投现金" else "True Investable Cash"
+    "top_holdings" -> if (isZh) "持仓估值列表" else "Holdings Valuation List"
     "recent_activity" -> if (isZh) "近期交易流水" else "Recent Activity"
+    "market_hub_entry" -> if (isZh) "行情与研究快捷横幅" else "Market Hub Banner"
+    "curve" -> if (isZh) "历史资产走势曲线" else "Net Worth Curve"
+    "today_breakdown" -> if (isZh) "今日盈亏拆分" else "Today's Breakdown"
     else -> sectionKey
 }
 
@@ -334,4 +340,11 @@ fun localizedPortfolioGroupName(group: PortfolioGroupRecord, isZh: Boolean): Str
 fun localizedUsMarketDataSource(source: UsMarketDataSource, isZh: Boolean): String = when (source) {
     UsMarketDataSource.PUBLIC -> if (isZh) "公网免费源（默认）" else "Public Free Feeds (Default)"
     UsMarketDataSource.SCHWAB -> if (isZh) "嘉信官方接口（需授权）" else "Charles Schwab Official API"
+}
+
+fun localizedMarketDataSourcePreference(pref: MarketDataSourcePreference, isZh: Boolean): String = when (pref) {
+    MarketDataSourcePreference.AUTO -> if (isZh) "自动" else "Auto"
+    MarketDataSourcePreference.TENCENT -> if (isZh) "腾讯" else "Tencent"
+    MarketDataSourcePreference.YAHOO -> "Yahoo"
+    MarketDataSourcePreference.EASTMONEY -> if (isZh) "东方财富" else "EastMoney"
 }

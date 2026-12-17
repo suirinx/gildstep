@@ -109,6 +109,9 @@ class OcrEngine(
     val isOfflineModelLoaded: Boolean
         get() = backend.isInitialized
 
+    suspend fun recognizeRawText(bitmap: Bitmap): OcrRecognitionResult =
+        backend.recognizeBitmap(bitmap)
+
     suspend fun recognizeAndParseBitmap(
         bitmap: Bitmap,
         defaultDateIso: String,

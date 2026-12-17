@@ -15,6 +15,7 @@ import io.github.suirinx.gildstep.market.providers.EastMoneyProvider
 import io.github.suirinx.gildstep.market.providers.FxProvider
 import io.github.suirinx.gildstep.market.providers.TencentProvider
 import io.github.suirinx.gildstep.market.providers.YahooProvider
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.model.QuoteHistoryRecord
 import io.github.suirinx.gildstep.model.UsMarketDataSource
 import java.time.Instant
@@ -73,6 +74,7 @@ class MarketQuoteService(
     private val batchTimeoutMs: Long = 20_000L,
     private val onCacheUpdated: () -> Unit = {},
     private val getUsMarketDataSource: () -> UsMarketDataSource = { UsMarketDataSource.PUBLIC },
+    private val getMarketDataSourcePreference: () -> MarketDataSourcePreference = { MarketDataSourcePreference.AUTO },
     private val schwabQuoteProvider: (suspend (InstrumentIdentity) -> UnifiedQuote?)? = null,
 ) {
     private val semaphore = Semaphore(maxConcurrency)
@@ -81,21 +83,21 @@ class MarketQuoteService(
         // Redline #2: Reject futures/perpetuals before hitting any network
         MarketQuoteRedlines.assertNotFuturesOrPerpetual(identity.standardSymbol)
 
+        val sourcePref = getMarketDataSourcePreference()
+        val emStep = eastMoneyProvider.sourceId to suspend { eastMoneyProvider.fetchQuote(identity) }
+        val tcStep = tencentProvider.sourceId to suspend { tencentProvider.fetchQuote(identity) }
+        val yhStep = yahooProvider.sourceId to suspend { yahooProvider.fetchQuote(identity) }
+
         val steps: List<Pair<String, suspend () -> UnifiedQuote?>> = when (identity.market) {
-            "CN_A", "CN_ETF" -> listOf(
-                eastMoneyProvider.sourceId to { eastMoneyProvider.fetchQuote(identity) },
-                tencentProvider.sourceId to { tencentProvider.fetchQuote(identity) },
-                yahooProvider.sourceId to { yahooProvider.fetchQuote(identity) },
-            )
+            "CN_A", "CN_ETF", "HK" -> when (sourcePref) {
+                MarketDataSourcePreference.TENCENT -> listOf(tcStep, emStep, yhStep)
+                MarketDataSourcePreference.YAHOO -> listOf(yhStep, tcStep, emStep)
+                MarketDataSourcePreference.EASTMONEY -> listOf(emStep, tcStep, yhStep)
+                MarketDataSourcePreference.AUTO -> listOf(emStep, tcStep, yhStep)
+            }
 
             "CN_OTC_FUND" -> listOf(
                 cnFundNavProvider.sourceId to { cnFundNavProvider.fetchOfficialNav(identity) },
-            )
-
-            "HK" -> listOf(
-                eastMoneyProvider.sourceId to { eastMoneyProvider.fetchQuote(identity) },
-                tencentProvider.sourceId to { tencentProvider.fetchQuote(identity) },
-                yahooProvider.sourceId to { yahooProvider.fetchQuote(identity) },
             )
 
             "US" -> buildList {
@@ -104,8 +106,21 @@ class MarketQuoteService(
                 if (getUsMarketDataSource() == UsMarketDataSource.SCHWAB && schwabQuoteProvider != null) {
                     add("schwab" to { schwabQuoteProvider.invoke(identity) })
                 }
-                add(yahooProvider.sourceId to { yahooProvider.fetchQuote(identity) })
-                add(tencentProvider.sourceId to { tencentProvider.fetchQuote(identity) })
+                when (sourcePref) {
+                    MarketDataSourcePreference.TENCENT -> {
+                        add(tcStep)
+                        add(yhStep)
+                    }
+                    MarketDataSourcePreference.EASTMONEY -> {
+                        add(emStep)
+                        add(tcStep)
+                        add(yhStep)
+                    }
+                    else -> {
+                        add(yhStep)
+                        add(tcStep)
+                    }
+                }
             }
 
             "JP", "KR" -> listOf(

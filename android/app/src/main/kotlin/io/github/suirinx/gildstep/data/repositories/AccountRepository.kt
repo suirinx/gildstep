@@ -9,6 +9,7 @@ import io.github.suirinx.gildstep.domain.money.InstrumentIdentityResolver
 import io.github.suirinx.gildstep.model.AccountRecord
 import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.model.AssetRecord
+import io.github.suirinx.gildstep.model.AutoBackupTrigger
 import io.github.suirinx.gildstep.model.InstrumentRecord
 import io.github.suirinx.gildstep.model.PortfolioGroupRecord
 import io.github.suirinx.gildstep.model.TrackingMode
@@ -19,6 +20,12 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+
+data class AccountLinkedCounts(
+    val assetCount: Int,
+    val eventCount: Int,
+    val cashEntryCount: Int,
+)
 
 /**
  * Typed repository for `portfolio_groups`, `accounts` (with persisted `default_tracking_mode`),
@@ -99,6 +106,42 @@ class AccountRepository(
         out
     }
 
+    suspend fun createPortfolioGroup(
+        name: String,
+        scope: String = "investment",
+        color: String = "#D6B872",
+    ): PortfolioGroupRecord = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        require(name.trim().isNotEmpty()) { "Group name cannot be blank" }
+        val normalizedScope = if (scope == "net_worth_only") "net_worth_only" else "investment"
+        val now = Instant.now().toString()
+        val id = "grp-${UUID.randomUUID().toString().take(10)}"
+        val existingCount = listGroups().size
+        val rec = PortfolioGroupRecord(
+            id = id,
+            name = name.trim(),
+            scope = normalizedScope,
+            color = color,
+            sortOrder = existingCount,
+            isDefault = false,
+            createdAt = now,
+            updatedAt = now,
+        )
+        val cv = ContentValues().apply {
+            put("id", rec.id)
+            put("name", rec.name)
+            put("scope", rec.scope)
+            put("color", rec.color)
+            put("sort_order", rec.sortOrder)
+            put("is_default", 0)
+            put("created_at", rec.createdAt)
+            put("updated_at", rec.updatedAt)
+        }
+        dbHelper.writableDatabase.insertOrThrow("portfolio_groups", null, cv)
+        onMutated()
+        rec
+    }
+
     suspend fun createAccount(
         name: String,
         accountType: AccountType,
@@ -109,6 +152,7 @@ class AccountRepository(
         isLiquidCash: Boolean = accountType in setOf(AccountType.BANK, AccountType.BROKER, AccountType.CASH_WALLET),
         notes: String? = null,
         idOverride: String? = null,
+        groupIdOverride: String? = null,
     ): AccountRecord = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         require(name.trim().isNotEmpty()) { "Account name cannot be blank" }
@@ -116,7 +160,8 @@ class AccountRepository(
 
         val now = Instant.now().toString()
         val id = idOverride ?: "acc-${UUID.randomUUID().toString().take(12)}"
-        val groupId = if (includeInInvestment) DEFAULT_INVESTMENT_GROUP_ID else DEFAULT_NET_WORTH_GROUP_ID
+        val groupId = groupIdOverride?.takeIf { it.isNotBlank() }
+            ?: if (includeInInvestment) DEFAULT_INVESTMENT_GROUP_ID else DEFAULT_NET_WORTH_GROUP_ID
         val record = AccountRecord(
             id = id,
             name = name.trim(),
@@ -457,6 +502,238 @@ class AccountRepository(
             while (c.moveToNext()) out += readInstrumentRow(c)
         }
         out
+    }
+
+    /**
+     * Counts assets, linked ledger events, and cash entries belonging to [accountId]
+     * so the UI can show exact impact before 2-step account deletion.
+     */
+    suspend fun countLinkedRecordsForAccount(accountId: String): AccountLinkedCounts = withContext(Dispatchers.IO) {
+        val db = dbHelper.readableDatabase
+        val assets = db.rawQuery("SELECT COUNT(*) FROM assets WHERE account_id = ?", arrayOf(accountId))
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val cash = db.rawQuery("SELECT COUNT(*) FROM cash_entries WHERE account_id = ?", arrayOf(accountId))
+            .use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        val events = db.rawQuery(
+            """
+            SELECT COUNT(DISTINCT event_id) FROM (
+                SELECT event_id FROM position_entries WHERE account_id = ?
+                UNION
+                SELECT event_id FROM cash_entries WHERE account_id = ?
+            )
+            """.trimIndent(),
+            arrayOf(accountId, accountId),
+        ).use { if (it.moveToFirst()) it.getInt(0) else 0 }
+        AccountLinkedCounts(assetCount = assets, eventCount = events, cashEntryCount = cash)
+    }
+
+    /**
+     * Archives or permanently hard-deletes an account and all strictly linked records in one
+     * FK-safe SQLite WAL transaction. Hard delete creates an automatic local backup snapshot first.
+     */
+    suspend fun deleteAccountCascade(
+        accountId: String,
+        hardDelete: Boolean,
+    ): String? = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        if (!hardDelete) {
+            updateAccount(accountId = accountId, archived = true)
+            return@withContext null
+        }
+
+        val backupName = runCatching {
+            recoveryGuard.createAutomaticLocalBackup(
+                dbHelper = dbHelper,
+                trigger = AutoBackupTrigger.PRE_BULK_RECALC,
+            ).file.name
+        }.getOrNull()
+
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            // Collect event IDs exclusively attached to this account (do not delete partner legs of other accounts)
+            val exclusiveEventIds = mutableListOf<String>()
+            db.rawQuery(
+                """
+                SELECT DISTINCT e_id FROM (
+                    SELECT event_id AS e_id FROM position_entries WHERE account_id = ?
+                    UNION
+                    SELECT event_id AS e_id FROM cash_entries WHERE account_id = ?
+                ) cand
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM position_entries p2 WHERE p2.event_id = cand.e_id AND p2.account_id != ?
+                ) AND NOT EXISTS (
+                    SELECT 1 FROM cash_entries c2 WHERE c2.event_id = cand.e_id AND c2.account_id != ?
+                )
+                """.trimIndent(),
+                arrayOf(accountId, accountId, accountId, accountId),
+            ).use { c ->
+                while (c.moveToNext()) exclusiveEventIds += c.getString(0)
+            }
+
+            // Also include REVERSAL events that specifically target exclusiveEventIds
+            val extraReversalIds = mutableListOf<String>()
+            for (eid in exclusiveEventIds) {
+                db.rawQuery("SELECT id FROM ledger_events WHERE reverses_event_id = ?", arrayOf(eid)).use { c ->
+                    while (c.moveToNext()) extraReversalIds += c.getString(0)
+                }
+            }
+            val allEventsToDelete = (exclusiveEventIds + extraReversalIds).distinct()
+
+            val accAssetIds = mutableListOf<String>()
+            db.rawQuery("SELECT id FROM assets WHERE account_id = ?", arrayOf(accountId)).use { c ->
+                while (c.moveToNext()) accAssetIds += c.getString(0)
+            }
+
+            val cardIds = mutableListOf<String>()
+            db.rawQuery(
+                "SELECT id FROM credit_cards WHERE account_id = ? OR default_cash_account_id = ?",
+                arrayOf(accountId, accountId),
+            ).use { c ->
+                while (c.moveToNext()) cardIds += c.getString(0)
+            }
+
+            // 1. Obligations / credit cards / repayment payments
+            db.execSQL(
+                """
+                DELETE FROM payment_allocations WHERE statement_id IN (
+                    SELECT id FROM credit_card_statements WHERE linked_cash_account_id_snapshot = ?
+                    UNION SELECT id FROM credit_card_statements WHERE card_id IN (
+                        SELECT id FROM credit_cards WHERE account_id = ? OR default_cash_account_id = ?
+                    )
+                )
+                """.trimIndent(),
+                arrayOf(accountId, accountId, accountId),
+            )
+            for (eid in allEventsToDelete) {
+                db.execSQL("DELETE FROM payment_allocations WHERE payment_id IN (SELECT id FROM repayment_payments WHERE ledger_event_id = ?)", arrayOf(eid))
+                db.execSQL("UPDATE repayment_payments SET reverses_payment_id = NULL WHERE reverses_payment_id IN (SELECT id FROM repayment_payments WHERE ledger_event_id = ?)", arrayOf(eid))
+                db.delete("repayment_payments", "ledger_event_id = ?", arrayOf(eid))
+            }
+            db.execSQL(
+                "UPDATE repayment_payments SET reverses_payment_id = NULL WHERE obligation_instance_id IN (SELECT id FROM obligation_instances WHERE linked_cash_account_id_snapshot = ? OR obligation_id IN (SELECT id FROM obligations WHERE linked_cash_account_id = ?))",
+                arrayOf(accountId, accountId),
+            )
+            db.execSQL(
+                "DELETE FROM repayment_payments WHERE obligation_instance_id IN (SELECT id FROM obligation_instances WHERE linked_cash_account_id_snapshot = ? OR obligation_id IN (SELECT id FROM obligations WHERE linked_cash_account_id = ?))",
+                arrayOf(accountId, accountId),
+            )
+            db.execSQL(
+                "DELETE FROM obligation_instances WHERE linked_cash_account_id_snapshot = ? OR obligation_id IN (SELECT id FROM obligations WHERE linked_cash_account_id = ?)",
+                arrayOf(accountId, accountId),
+            )
+            for (aid in accAssetIds) {
+                db.execSQL("DELETE FROM obligation_instances WHERE obligation_id IN (SELECT id FROM obligations WHERE target_asset_id = ?)", arrayOf(aid))
+                db.delete("obligations", "target_asset_id = ?", arrayOf(aid))
+            }
+            db.delete("obligations", "linked_cash_account_id = ?", arrayOf(accountId))
+            for (cid in cardIds) {
+                db.execSQL("DELETE FROM payment_allocations WHERE statement_id IN (SELECT id FROM credit_card_statements WHERE card_id = ?)", arrayOf(cid))
+                db.execSQL("DELETE FROM repayment_payments WHERE statement_id IN (SELECT id FROM credit_card_statements WHERE card_id = ?)", arrayOf(cid))
+                db.delete("credit_card_statements", "card_id = ?", arrayOf(cid))
+            }
+            db.delete("credit_card_statements", "linked_cash_account_id_snapshot = ?", arrayOf(accountId))
+            db.delete("credit_cards", "account_id = ? OR default_cash_account_id = ?", arrayOf(accountId, accountId))
+
+            // 2. Alerts, DCA plans, taxonomy assignments, import rules, contribution limits
+            db.execSQL("DELETE FROM alert_events WHERE rule_id IN (SELECT id FROM alert_rules WHERE account_id = ?)", arrayOf(accountId))
+            db.delete("alert_rules", "account_id = ?", arrayOf(accountId))
+            for (aid in accAssetIds) {
+                db.execSQL("DELETE FROM alert_events WHERE rule_id IN (SELECT id FROM alert_rules WHERE asset_id = ?)", arrayOf(aid))
+                db.delete("alert_rules", "asset_id = ?", arrayOf(aid))
+                db.delete("dca_plans", "asset_id = ?", arrayOf(aid))
+                db.delete("asset_taxonomy_assignments", "asset_id = ?", arrayOf(aid))
+                db.delete("calibration_entries", "asset_id = ?", arrayOf(aid))
+                db.delete("holdings_snapshots", "asset_id = ?", arrayOf(aid))
+                db.delete("corporate_actions", "asset_id = ?", arrayOf(aid))
+            }
+            db.delete("dca_plans", "account_id = ?", arrayOf(accountId))
+            db.delete("calibration_entries", "linked_cash_account_id = ?", arrayOf(accountId))
+            db.delete("cash_checkpoints", "account_id = ?", arrayOf(accountId))
+            db.delete("holdings_snapshots", "account_id = ?", arrayOf(accountId))
+            db.delete("corporate_actions", "account_id = ?", arrayOf(accountId))
+            db.execSQL("UPDATE import_rules SET action_account_id = NULL WHERE action_account_id = ?", arrayOf(accountId))
+            db.execSQL("UPDATE contribution_limits SET linked_account_id = NULL WHERE linked_account_id = ?", arrayOf(accountId))
+
+            // 3. Position entries, cash entries, trade journals, and exclusive ledger events
+            db.delete("position_entries", "account_id = ?", arrayOf(accountId))
+            db.delete("cash_entries", "account_id = ?", arrayOf(accountId))
+            for (eid in allEventsToDelete) {
+                db.delete("trade_journals", "event_id = ?", arrayOf(eid))
+                db.delete("calibration_entries", "event_id = ?", arrayOf(eid))
+                db.delete("cash_checkpoints", "event_id = ?", arrayOf(eid))
+                db.delete("holdings_snapshots", "event_id = ?", arrayOf(eid))
+                db.execSQL("UPDATE ledger_events SET reverses_event_id = NULL WHERE reverses_event_id = ?", arrayOf(eid))
+                db.execSQL("UPDATE ledger_events SET related_event_id = NULL WHERE related_event_id = ?", arrayOf(eid))
+            }
+            for (eid in allEventsToDelete) {
+                db.delete("ledger_events", "id = ?", arrayOf(eid))
+            }
+
+            // 4. Assets & Account row itself
+            db.delete("assets", "account_id = ?", arrayOf(accountId))
+            db.delete("accounts", "id = ?", arrayOf(accountId))
+
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        onMutated()
+        backupName
+    }
+
+    /**
+     * Deletes a custom portfolio group safely by reassigning all linked accounts/assets/snapshots
+     * back to [DEFAULT_INVESTMENT_GROUP_ID] inside a single SQLite transaction.
+     * Built-in default groups cannot be deleted.
+     */
+    suspend fun deletePortfolioGroup(groupId: String) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        require(groupId != DEFAULT_INVESTMENT_GROUP_ID && groupId != DEFAULT_NET_WORTH_GROUP_ID) {
+            "Default portfolio groups cannot be deleted"
+        }
+        val db = dbHelper.writableDatabase
+        val now = Instant.now().toString()
+        db.beginTransaction()
+        try {
+            ensureDefaultGroupsInTx(db, now)
+            val fallback = DEFAULT_INVESTMENT_GROUP_ID
+            db.execSQL(
+                "UPDATE accounts SET group_id = ?, updated_at = ? WHERE group_id = ?",
+                arrayOf(fallback, now, groupId),
+            )
+            db.execSQL(
+                "UPDATE assets SET group_id = ?, updated_at = ? WHERE group_id = ?",
+                arrayOf(fallback, now, groupId),
+            )
+            db.execSQL(
+                "UPDATE position_entries SET group_id_snapshot = ? WHERE group_id_snapshot = ?",
+                arrayOf(fallback, groupId),
+            )
+            db.execSQL(
+                "UPDATE cash_entries SET group_id_snapshot = ? WHERE group_id_snapshot = ?",
+                arrayOf(fallback, groupId),
+            )
+            db.execSQL("UPDATE goals SET linked_group_id = NULL WHERE linked_group_id = ?", arrayOf(groupId))
+            db.delete("portfolio_groups", "id = ?", arrayOf(groupId))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        onMutated()
+    }
+
+    suspend fun getAssetById(assetId: String): AssetRecord? = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.rawQuery(
+            """
+            SELECT id, instrument_id, account_id, group_id, symbol, market, asset_class, name,
+                   currency, quote_unit, quote_mode, tracking_mode_override, lot_size_scaled,
+                   allow_fractional, min_trade_minor, default_fee_bps, include_in_investment,
+                   metadata_json, archived, created_at, updated_at
+            FROM assets WHERE id = ?
+            """.trimIndent(),
+            arrayOf(assetId),
+        ).use { c -> if (c.moveToFirst()) readAssetRow(c) else null }
     }
 
     private fun insertGroupIfAbsent(

@@ -23,6 +23,9 @@ data class LedgerUiState(
     val items: List<ActivityPageItem> = emptyList(),
     val searchQuery: String = "",
     val eventTypeFilter: String? = null,
+    val healthFilterLabel: String? = null,
+    val healthAffectedIds: Set<String> = emptySet(),
+    val totalActiveEventsCount: Int = 0,
     val hasMore: Boolean = false,
     val selectedItem: ActivityPageItem? = null,
     val isEditingItem: Boolean = false,
@@ -77,8 +80,75 @@ class LedgerViewModel(
     }
 
     fun setEventTypeFilter(type: String?) {
-        _uiState.value = _uiState.value.copy(eventTypeFilter = type)
+        _uiState.update { it.copy(eventTypeFilter = type) }
         filterFlow.value = type
+    }
+
+    /**
+     * Round 7 Wave 2: Applies a pre-targeted filter from Data Health Center (with clearable banner chip).
+     */
+    fun applyHealthFilter(
+        filterLabel: String,
+        eventType: String? = null,
+        affectedEventOrSymbolIds: Collection<String> = emptyList(),
+    ) {
+        val cleanIds = affectedEventOrSymbolIds.filter { it.isNotBlank() }.toSet()
+        _uiState.update {
+            it.copy(
+                eventTypeFilter = eventType,
+                healthFilterLabel = filterLabel,
+                healthAffectedIds = cleanIds,
+                searchQuery = "",
+            )
+        }
+        searchFlow.value = ""
+        filterFlow.value = eventType
+        manualTrigger.value += 1L
+    }
+
+    fun clearHealthFilter() {
+        _uiState.update {
+            it.copy(
+                healthFilterLabel = null,
+                healthAffectedIds = emptySet(),
+                eventTypeFilter = null,
+            )
+        }
+        filterFlow.value = null
+        manualTrigger.value += 1L
+    }
+
+    fun clearAllLedgerHistory(keepAccounts: Boolean) {
+        if (_uiState.value.isMutating) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isMutating = true) }
+            runCatching {
+                container.ledgerRepo.clearAllLedgerHistory(keepAccounts = keepAccounts)
+            }.onSuccess { report ->
+                _uiState.update {
+                    it.copy(
+                        isMutating = false,
+                        selectedItem = null,
+                        isEditingItem = false,
+                        healthFilterLabel = null,
+                        healthAffectedIds = emptySet(),
+                        statusBanner = if (report.backupFileName != null) {
+                            "CLEARED:${report.deletedEventsCount}:${report.backupFileName}"
+                        } else {
+                            "CLEARED:${report.deletedEventsCount}"
+                        },
+                    )
+                }
+                manualTrigger.value += 1L
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isMutating = false,
+                        statusBanner = "ERROR:${err.message ?: "Clear failed"}",
+                    )
+                }
+            }
+        }
     }
 
     fun selectItem(item: ActivityPageItem?) {
@@ -263,17 +333,35 @@ class LedgerViewModel(
     private suspend fun loadFirstPage(query: String, filter: String?) {
         if (container.recoveryGuard.isWriteBlocked) return
         loadedOffset = 0
-        val firstPage = container.ledgerRepo.queryActivityPage(
-            limit = pageSize,
+        val affected = _uiState.value.healthAffectedIds
+        val fetchLimit = if (affected.isNotEmpty()) 500 else pageSize
+        val rawPage = container.ledgerRepo.queryActivityPage(
+            limit = fetchLimit,
             offset = 0,
             searchQuery = query.takeIf { it.isNotBlank() },
             eventTypeFilter = filter,
         )
-        loadedOffset = firstPage.size
-        _uiState.value = _uiState.value.copy(
-            isLoading = false,
-            items = firstPage,
-            hasMore = firstPage.size == pageSize,
-        )
+        val firstPage = if (affected.isNotEmpty()) {
+            rawPage.filter { item ->
+                item.event.id in affected ||
+                    (item.symbol != null && item.symbol in affected) ||
+                    ("${item.accountId}:${item.currency}" in affected) ||
+                    item.accountId in affected
+            }
+        } else {
+            rawPage
+        }
+        val totalActiveCount = container.ledgerRepo.listAllEvents().count {
+            it.materializedStatus == "active" && it.eventType != "REVERSAL"
+        }
+        loadedOffset = rawPage.size
+        _uiState.update {
+            it.copy(
+                isLoading = false,
+                items = firstPage,
+                totalActiveEventsCount = totalActiveCount,
+                hasMore = affected.isEmpty() && rawPage.size == pageSize,
+            )
+        }
     }
 }

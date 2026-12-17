@@ -68,6 +68,9 @@ import java.time.LocalDate
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -96,8 +99,10 @@ enum class DisclosureSubTab {
 }
 
 enum class CalendarCategoryFilter {
-    ALL,
+    RECENT_48H,
     MACRO_EVENTS,
+    TOP_50_EARNINGS,
+    ALL,
     EARNINGS,
 }
 
@@ -126,6 +131,11 @@ enum class HeatmapMetricMode {
 data class MarketHubUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
+    val isLoadingIndices: Boolean = false,
+    val isLoadingHeatmap: Boolean = false,
+    val isLoadingNews: Boolean = false,
+    val isLoadingTop50Earnings: Boolean = false,
+    val focusHotConcepts: Boolean = false,
     val baseCurrency: String = "CNY",
     val activeSection: MarketHubSection = MarketHubSection.INDICES_AND_HEATMAP,
     // C04: Major Indices + Drawdown + Holiday/Session Status
@@ -156,9 +166,10 @@ data class MarketHubUiState(
     // 13F & Public Disclosures
     val institutional13F: List<Institutional13FEntry> = emptyList(),
     val publicDisclosures: List<PublicDisclosureEntry> = emptyList(),
-    // C11: Market Calendar with "与我相关"
+    // C11 + Round 7: Market Calendar with "与我相关" & US Top 50 Next Earnings
     val onlyRelevantCalendar: Boolean = false,
     val calendarEvents: List<MatchedCalendarEvent> = emptyList(),
+    val top50EarningsEvents: List<MatchedCalendarEvent> = emptyList(),
     // T24: 3-Layer Bidirectional Real-Time Translated Newsflashes
     val realtimeTranslationEnabled: Boolean = true,
     val newsflashes: List<TranslatedNewsflashItem> = emptyList(),
@@ -201,8 +212,8 @@ data class MarketHubUiState(
     val congressTrades: List<CongressTradeDisclosure> = emptyList(),
     val insiderForm4Disclosures: List<InsiderForm4Disclosure> = emptyList(),
     val portfolioRelevantSymbols: Set<String> = emptySet(),
-    // Round 4 G9: Calendar Filters + Native DCA Backtest Workbench
-    val calendarCategoryFilter: CalendarCategoryFilter = CalendarCategoryFilter.ALL,
+    // Round 4 G9 + Round 7: Calendar Filters (default 48h Recent) + Native DCA Backtest Workbench
+    val calendarCategoryFilter: CalendarCategoryFilter = CalendarCategoryFilter.RECENT_48H,
     val calendarOnlyTodayOrUpcoming: Boolean = false,
     val dcaSymbol: String = "QQQ",
     val dcaMarket: String = "US",
@@ -282,7 +293,12 @@ class MarketHubViewModel(
     }
 
     fun selectSection(section: MarketHubSection) {
-        _uiState.update { it.copy(activeSection = section) }
+        _uiState.update {
+            it.copy(
+                activeSection = section,
+                focusHotConcepts = if (section != MarketHubSection.INDICES_AND_HEATMAP) false else it.focusHotConcepts,
+            )
+        }
         if (section == MarketHubSection.QUOTES_AND_KLINE &&
             _uiState.value.chartSnapshot == null &&
             !_uiState.value.isLoadingChart
@@ -294,6 +310,25 @@ class MarketHubViewModel(
             !_uiState.value.isRunningDcaBacktest
         ) {
             runDcaBacktest()
+        }
+        if (section == MarketHubSection.CALENDAR &&
+            _uiState.value.top50EarningsEvents.isEmpty() &&
+            !_uiState.value.isLoadingTop50Earnings
+        ) {
+            refreshTop50Earnings()
+        }
+    }
+
+    /** Round 7: Direct route from `热门板块` jumps to `INDICES_AND_HEATMAP` with Hot Concept Themes hoisted to top! */
+    fun openHotConcepts() {
+        _uiState.update {
+            it.copy(
+                activeSection = MarketHubSection.INDICES_AND_HEATMAP,
+                focusHotConcepts = true,
+            )
+        }
+        if (_uiState.value.usHeatmapTiles.none { it.isLive } && !_uiState.value.isLoadingHeatmap) {
+            refreshLive()
         }
     }
 
@@ -465,6 +500,53 @@ class MarketHubViewModel(
     // Round 4 G9: Calendar category & Today jump filter
     fun setCalendarCategoryFilter(filter: CalendarCategoryFilter) {
         _uiState.update { it.copy(calendarCategoryFilter = filter) }
+        if (filter == CalendarCategoryFilter.TOP_50_EARNINGS &&
+            _uiState.value.top50EarningsEvents.isEmpty() &&
+            !_uiState.value.isLoadingTop50Earnings
+        ) {
+            refreshTop50Earnings()
+        }
+    }
+
+    fun refreshTop50Earnings() {
+        val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
+        if (!allowOnline || _uiState.value.isLoadingTop50Earnings) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isLoadingTop50Earnings = true) }
+            val rawTop50 = runCatching {
+                container.marketRadarService.fetchTop50NextEarnings(allowOnline = true)
+            }.getOrDefault(emptyList())
+            val matchedTop50 = matchEventsToCurrentPortfolio(rawTop50)
+            _uiState.update { cur ->
+                cur.copy(
+                    isLoadingTop50Earnings = false,
+                    top50EarningsEvents = if (matchedTop50.isNotEmpty()) matchedTop50 else cur.top50EarningsEvents,
+                )
+            }
+        }
+    }
+
+    private suspend fun matchEventsToCurrentPortfolio(
+        events: List<io.github.suirinx.gildstep.domain.analytics.MarketCalendarEvent>,
+    ): List<MatchedCalendarEvent> = withContext(Dispatchers.Default) {
+        val cur = _uiState.value
+        val heldProfiles = cur.fundDisclosures
+            .filter { FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.fundCode, "CN_OTC_FUND") in cur.heldFundCodes }
+            .map { d ->
+                FundDisclosureProfile(
+                    fundSymbol = d.fundCode,
+                    fundName = d.displayName(container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN),
+                    reportPeriod = d.reportPeriod,
+                    coverageBps = d.coverageBps,
+                    holdings = d.positions,
+                )
+            }
+        MarketHubAnalytics.matchCalendarToPortfolio(
+            events = events,
+            directHoldingSymbols = cur.portfolioRelevantSymbols,
+            fundDisclosures = heldProfiles,
+            onlyRelevant = false,
+        )
     }
 
     fun toggleCalendarOnlyTodayOrUpcoming() {
@@ -807,17 +889,154 @@ class MarketHubViewModel(
 
     fun refreshLive() {
         viewModelScope.launch {
-            _uiState.update { it.copy(isRefreshing = true) }
             val allowOnline = container.preferencesRepo.preferences.value.allowOnlineSymbolSearch
-            recompute(allowOnline = allowOnline)
+            val isZhPrefs = container.preferencesRepo.preferences.value.locale == AppLocale.ZH_CN
+            if (!allowOnline) {
+                _uiState.update { it.copy(isRefreshing = true) }
+                recompute(allowOnline = false)
+                _uiState.update { it.copy(isRefreshing = false) }
+                return@launch
+            }
+
+            _uiState.update {
+                it.copy(
+                    isRefreshing = true,
+                    isLoadingIndices = true,
+                    isLoadingHeatmap = true,
+                    isLoadingNews = true,
+                )
+            }
+            val nowUtc = Instant.now()
+            val prefs = container.preferencesRepo.preferences.value
+
+            // Parallel progressive async fetch so heatmap & indices light up in < 2s without waiting for slow calls!
+            coroutineScope {
+                val heatmapTask = async(Dispatchers.IO) {
+                    val tiles = runCatching {
+                        container.marketRadarService.fetchUsHeatmapTiles(
+                            allowOnline = true,
+                            sessionMode = _uiState.value.usHeatmapSessionMode,
+                        )
+                    }.getOrNull()
+                    if (!tiles.isNullOrEmpty()) {
+                        val concepts = MarketRadarAnalytics.computeConceptThemePerformance(heatmapTiles = tiles)
+                        val sectorTiles = MarketHubAnalytics.buildSectorHeatmapFromUsTiles(tiles, isZhPrefs)
+                        _uiState.update { cur ->
+                            val nextSectorOrPortfolio = if (cur.heatmapMode == HeatmapViewMode.MARKET_SECTORS || cur.heatmapTiles.isEmpty()) {
+                                sectorTiles.ifEmpty { cur.heatmapTiles }
+                            } else {
+                                cur.heatmapTiles
+                            }
+                            cur.copy(
+                                isLoading = false,
+                                isLoadingHeatmap = false,
+                                usHeatmapTiles = tiles,
+                                hotConceptThemes = concepts,
+                                heatmapTiles = nextSectorOrPortfolio,
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(isLoadingHeatmap = false) }
+                    }
+                }
+
+                val indicesTask = async(Dispatchers.IO) {
+                    val (indices, futures) = coroutineScope {
+                        val iDef = async {
+                            runCatching { container.qdiiFetcher.fetchMajorIndexSnapshots(allowOnline = true, nowUtc = nowUtc) }
+                                .getOrDefault(emptyList())
+                        }
+                        val fDef = async {
+                            runCatching { container.marketRadarService.fetchUsIndexFuturesReference(allowOnline = true) }
+                                .getOrDefault(emptyList())
+                        }
+                        iDef.await() to fDef.await()
+                    }
+                    _uiState.update { cur ->
+                        cur.copy(
+                            isLoading = false,
+                            isLoadingIndices = false,
+                            majorIndices = if (indices.any { it.isLive } || cur.majorIndices.isEmpty()) indices else cur.majorIndices,
+                            usIndexFutures = if (futures.any { it.isLive } || cur.usIndexFutures.isEmpty()) futures else cur.usIndexFutures,
+                            marketStatuses = MarketHubAnalytics.evaluateAllMarketStatuses(nowUtc),
+                        )
+                    }
+                }
+
+                val sentimentAndMatrixTask = async(Dispatchers.IO) {
+                    val (fg, ndxMat, spxMat) = coroutineScope {
+                        val fgDef = async {
+                            runCatching { container.marketRadarService.fetchFearGreedSnapshot(allowOnline = true) }.getOrNull()
+                        }
+                        val ndxDef = async {
+                            runCatching { container.marketRadarService.fetchMonthlyReturnsMatrix("NDX", "纳斯达克100", "Nasdaq-100", true) }.getOrNull()
+                        }
+                        val spxDef = async {
+                            runCatching { container.marketRadarService.fetchMonthlyReturnsMatrix("SPX", "标普500", "S&P 500", true) }.getOrNull()
+                        }
+                        Triple(fgDef.await(), ndxDef.await(), spxDef.await())
+                    }
+                    _uiState.update { cur ->
+                        val nextMatrix = cur.monthlyReturnsMatrixBySymbol.toMutableMap()
+                        ndxMat?.takeIf { it.isLive || !nextMatrix.containsKey("NDX") }?.let { nextMatrix["NDX"] = it }
+                        spxMat?.takeIf { it.isLive || !nextMatrix.containsKey("SPX") }?.let { nextMatrix["SPX"] = it }
+                        cur.copy(
+                            fearGreed = if (fg?.isLive == true || cur.fearGreed == null) fg else cur.fearGreed,
+                            monthlyReturnsMatrixBySymbol = nextMatrix,
+                        )
+                    }
+                }
+
+                val newsTask = async(Dispatchers.IO) {
+                    val rawNews = runCatching {
+                        container.marketNewsflashService.fetchNewsflashes(allowOnline = true, limit = 40)
+                    }.getOrDefault(emptyList())
+                    val translated = runCatching {
+                        container.realtimeTranslationService.translateNewsflashes(
+                            items = rawNews,
+                            targetLocale = prefs.locale,
+                            realtimeTranslationEnabled = prefs.realtimeTranslationEnabled,
+                        )
+                    }.getOrDefault(emptyList())
+                    _uiState.update { cur ->
+                        cur.copy(
+                            isLoadingNews = false,
+                            newsflashes = if (translated.isNotEmpty() || cur.newsflashes.isEmpty()) translated else cur.newsflashes,
+                        )
+                    }
+                }
+
+                val calendarTask = async(Dispatchers.IO) {
+                    val verifiedCalRaw = runCatching {
+                        container.marketRadarService.fetchRealMarketCalendarEvents(
+                            referenceDate = LocalDate.now(),
+                            allowOnline = true,
+                        )
+                    }.getOrDefault(MarketHubAnalytics.defaultCuratedCalendarEvents(LocalDate.now()))
+                    val matched = matchEventsToCurrentPortfolio(verifiedCalRaw)
+                    _uiState.update { cur ->
+                        val filtered = if (cur.onlyRelevantCalendar) matched.filter { it.isRelevantToMe } else matched
+                        cur.copy(calendarEvents = filtered)
+                    }
+                    if (_uiState.value.activeSection == MarketHubSection.CALENDAR || _uiState.value.top50EarningsEvents.isEmpty()) {
+                        refreshTop50Earnings()
+                    }
+                }
+
+                // Wait for fast core feeds (indices & heatmap) then recompute local portfolio/QDII estimates with live data!
+                awaitAll(heatmapTask, indicesTask)
+                recompute(allowOnline = false)
+                awaitAll(sentimentAndMatrixTask, newsTask, calendarTask)
+            }
+
             if (_uiState.value.activeSection == MarketHubSection.QUOTES_AND_KLINE) {
                 loadChart()
             }
-            _uiState.update { it.copy(isRefreshing = false) }
+            _uiState.update { it.copy(isRefreshing = false, isLoadingIndices = false, isLoadingHeatmap = false, isLoadingNews = false) }
         }
     }
 
-    private suspend fun recompute(allowOnline: Boolean) {
+    internal suspend fun recompute(allowOnline: Boolean) {
         val cur = _uiState.value
         val computed = withContext(Dispatchers.Default) {
             val prefs = container.preferencesRepo.preferences.value
@@ -859,10 +1078,15 @@ class MarketHubViewModel(
                 instruments = instruments,
             )
 
-            // Fetch Major Indices, QDII Quotas (all 52 funds), and Fund Disclosures
-            val indices = runCatching {
-                container.qdiiFetcher.fetchMajorIndexSnapshots(allowOnline = allowOnline, nowUtc = nowUtc)
-            }.getOrDefault(emptyList())
+            // Round 7 Clobber Fix: NEVER overwrite already-loaded live indices/heatmap/sentiment/news on offline recompute!
+            val indices = if (!allowOnline && cur.majorIndices.any { it.isLive }) {
+                cur.majorIndices
+            } else {
+                val fetched = runCatching {
+                    container.qdiiFetcher.fetchMajorIndexSnapshots(allowOnline = allowOnline, nowUtc = nowUtc)
+                }.getOrDefault(emptyList())
+                if (fetched.any { it.isLive } || cur.majorIndices.isEmpty()) fetched else cur.majorIndices
+            }
             val statuses = MarketHubAnalytics.evaluateAllMarketStatuses(nowUtc)
 
             // Identify ALL held fund codes (no artificial cap!) + separate comparison catalog for Overlap Matrix only
@@ -902,33 +1126,61 @@ class MarketHubViewModel(
                     )
                 }
 
-            val quotas = runCatching {
-                container.qdiiFetcher.fetchQdiiQuotaList(allowOnline = allowOnline, priorityFundCodes = heldFundCodes)
-            }.getOrDefault(emptyList())
+            val quotas = if (!allowOnline && cur.qdiiQuotas.isNotEmpty()) {
+                cur.qdiiQuotas
+            } else {
+                runCatching {
+                    container.qdiiFetcher.fetchQdiiQuotaList(allowOnline = allowOnline, priorityFundCodes = heldFundCodes)
+                }.getOrDefault(cur.qdiiQuotas)
+            }
 
-            // Round 4 G1/G3/G4/G5/G6/G8: Live Public Market Radar data (honest offline states)
-            val usFutures = runCatching {
-                container.marketRadarService.fetchUsIndexFuturesReference(allowOnline = allowOnline)
-            }.getOrDefault(emptyList())
-            val fearGreedSnap = runCatching {
-                container.marketRadarService.fetchFearGreedSnapshot(allowOnline = allowOnline)
-            }.getOrNull()
-            val usHeatmap = runCatching {
-                container.marketRadarService.fetchUsHeatmapTiles(
-                    allowOnline = allowOnline,
-                    sessionMode = cur.usHeatmapSessionMode,
-                )
-            }.getOrDefault(MarketRadarAnalytics.buildUsHeatmapTiles(sessionMode = cur.usHeatmapSessionMode))
+            // Round 4 + Round 7 Clobber Fix: preserve live futures, fearGreed, heatmap, concepts, and monthly matrix!
+            val usFutures = if (!allowOnline && cur.usIndexFutures.any { it.isLive }) {
+                cur.usIndexFutures
+            } else {
+                val fetched = runCatching {
+                    container.marketRadarService.fetchUsIndexFuturesReference(allowOnline = allowOnline)
+                }.getOrDefault(emptyList())
+                if (fetched.any { it.isLive } || cur.usIndexFutures.isEmpty()) fetched else cur.usIndexFutures
+            }
+            val fearGreedSnap = if (!allowOnline && cur.fearGreed?.isLive == true) {
+                cur.fearGreed
+            } else {
+                val fetched = runCatching {
+                    container.marketRadarService.fetchFearGreedSnapshot(allowOnline = allowOnline)
+                }.getOrNull()
+                if (fetched?.isLive == true || cur.fearGreed == null) fetched else cur.fearGreed
+            }
+            val usHeatmap = if (!allowOnline && cur.usHeatmapTiles.any { it.isLive }) {
+                cur.usHeatmapTiles
+            } else {
+                val fetched = runCatching {
+                    container.marketRadarService.fetchUsHeatmapTiles(
+                        allowOnline = allowOnline,
+                        sessionMode = cur.usHeatmapSessionMode,
+                    )
+                }.getOrDefault(emptyList())
+                when {
+                    fetched.any { it.isLive } -> fetched
+                    cur.usHeatmapTiles.isNotEmpty() -> cur.usHeatmapTiles
+                    else -> fetched.ifEmpty { MarketRadarAnalytics.buildUsHeatmapTiles(sessionMode = cur.usHeatmapSessionMode) }
+                }
+            }
             val conceptThemes = MarketRadarAnalytics.computeConceptThemePerformance(heatmapTiles = usHeatmap)
-            val ndxMatrix = runCatching {
-                container.marketRadarService.fetchMonthlyReturnsMatrix("NDX", "纳斯达克100", "Nasdaq-100", allowOnline)
-            }.getOrNull()
-            val spxMatrix = runCatching {
-                container.marketRadarService.fetchMonthlyReturnsMatrix("SPX", "标普500", "S&P 500", allowOnline)
-            }.getOrNull()
-            val matrixMap = buildMap {
-                ndxMatrix?.let { put("NDX", it) }
-                spxMatrix?.let { put("SPX", it) }
+            val matrixMap = if (!allowOnline && cur.monthlyReturnsMatrixBySymbol.values.any { it.isLive }) {
+                cur.monthlyReturnsMatrixBySymbol
+            } else {
+                val ndxMatrix = runCatching {
+                    container.marketRadarService.fetchMonthlyReturnsMatrix("NDX", "纳斯达克100", "Nasdaq-100", allowOnline)
+                }.getOrNull()
+                val spxMatrix = runCatching {
+                    container.marketRadarService.fetchMonthlyReturnsMatrix("SPX", "标普500", "S&P 500", allowOnline)
+                }.getOrNull()
+                buildMap {
+                    putAll(cur.monthlyReturnsMatrixBySymbol)
+                    ndxMatrix?.takeIf { it.isLive || !containsKey("NDX") }?.let { put("NDX", it) }
+                    spxMatrix?.takeIf { it.isLive || !containsKey("SPX") }?.let { put("SPX", it) }
+                }
             }
             val disclosureBundle = container.marketRadarService.loadDisclosureBundle()
             val manualOverrides = container.marketRadarService.loadManualFundDisclosures()
@@ -960,7 +1212,7 @@ class MarketHubViewModel(
                 FundLookthroughAndOverlapEngine.normalizeSymbolKey(it.fundSymbol)
             }
 
-            // Recursive look-through & portfolio/sector heatmap
+            // Recursive look-through & portfolio/sector heatmap (ZERO fake sector numbers!)
             val directInputs = summary.holdings.mapNotNull { h ->
                 val mv = h.marketValueBaseMinor ?: h.costBasisBaseMinor ?: return@mapNotNull null
                 if (mv <= 0L) return@mapNotNull null
@@ -986,15 +1238,16 @@ class MarketHubViewModel(
                 fundDisclosuresBySymbol = disclosureMap,
             )
 
+            val liveSectorHeatmap = MarketHubAnalytics.buildSectorHeatmapFromUsTiles(usHeatmap, isZhPrefs)
             val heatmapTiles = when (cur.heatmapMode) {
-                HeatmapViewMode.MARKET_SECTORS -> MarketHubAnalytics.buildMarketSectorHeatmap()
+                HeatmapViewMode.MARKET_SECTORS -> liveSectorHeatmap
                 HeatmapViewMode.PORTFOLIO_LOOKTHROUGH -> {
                     val lt = MarketHubAnalytics.buildPortfolioHeatmap(directInputs, lookthrough, useLookthrough = true)
-                    lt.ifEmpty { MarketHubAnalytics.buildMarketSectorHeatmap() }
+                    lt.ifEmpty { liveSectorHeatmap }
                 }
                 HeatmapViewMode.PORTFOLIO_DIRECT -> {
                     val direct = MarketHubAnalytics.buildPortfolioHeatmap(directInputs, lookthrough, useLookthrough = false)
-                    direct.ifEmpty { MarketHubAnalytics.buildMarketSectorHeatmap() }
+                    direct.ifEmpty { liveSectorHeatmap }
                 }
             }
 
@@ -1225,13 +1478,17 @@ class MarketHubViewModel(
                 container.symbolSearchService.findFundsByTheme(cur.selectedDiscoveryTheme, assets)
             }
 
-            // P0-03: Fetch verified real calendar events & match ONLY against direct holdings + HELD funds!
-            val verifiedCalRaw = runCatching {
-                container.marketRadarService.fetchRealMarketCalendarEvents(
-                    referenceDate = LocalDate.now(),
-                    allowOnline = allowOnline,
-                )
-            }.getOrDefault(MarketHubAnalytics.defaultCuratedCalendarEvents(LocalDate.now()))
+            // P0-03 + Round 7 Clobber Fix: Preserve already-fetched live earnings on offline recompute!
+            val verifiedCalRaw = if (!allowOnline && cur.calendarEvents.any { it.event.kind == io.github.suirinx.gildstep.domain.analytics.MarketCalendarEventKind.EARNINGS }) {
+                cur.calendarEvents.map { it.event }
+            } else {
+                runCatching {
+                    container.marketRadarService.fetchRealMarketCalendarEvents(
+                        referenceDate = LocalDate.now(),
+                        allowOnline = allowOnline,
+                    )
+                }.getOrDefault(MarketHubAnalytics.defaultCuratedCalendarEvents(LocalDate.now()))
+            }
             val calEvents = MarketHubAnalytics.matchCalendarToPortfolio(
                 events = verifiedCalRaw,
                 directHoldingSymbols = summary.holdings.map { it.symbol },
@@ -1239,17 +1496,21 @@ class MarketHubViewModel(
                 onlyRelevant = cur.onlyRelevantCalendar,
             )
 
-            // T24: Fetch public newsflashes & run 3-layer bidirectional real-time translation for active locale
-            val rawNews = runCatching {
-                container.marketNewsflashService.fetchNewsflashes(allowOnline = allowOnline, limit = 10)
-            }.getOrDefault(emptyList())
-            val translatedNews = runCatching {
-                container.realtimeTranslationService.translateNewsflashes(
-                    items = rawNews,
-                    targetLocale = prefs.locale,
-                    realtimeTranslationEnabled = prefs.realtimeTranslationEnabled && allowOnline,
-                )
-            }.getOrDefault(emptyList())
+            // T24 + Round 7 Clobber Fix: Preserve already-loaded live 48h newsflashes on offline recompute!
+            val translatedNews = if (!allowOnline && cur.newsflashes.isNotEmpty()) {
+                cur.newsflashes
+            } else {
+                val rawNews = runCatching {
+                    container.marketNewsflashService.fetchNewsflashes(allowOnline = allowOnline, limit = 40)
+                }.getOrDefault(emptyList())
+                runCatching {
+                    container.realtimeTranslationService.translateNewsflashes(
+                        items = rawNews,
+                        targetLocale = prefs.locale,
+                        realtimeTranslationEnabled = prefs.realtimeTranslationEnabled && allowOnline,
+                    )
+                }.getOrDefault(cur.newsflashes)
+            }
 
             // Build quick chart targets: user active holdings first, followed by flagship global tickers/indices
             val heldChartTargets = summary.holdings
@@ -1319,12 +1580,21 @@ class MarketHubViewModel(
             )
         }
         _uiState.update { current ->
+            // Concurrent race protection: NEVER let an older offline recompute overwrite fresher live data!
+            val keepLiveIndices = !allowOnline && current.majorIndices.any { it.isLive } && computed.majorIndices.none { it.isLive }
+            val keepLiveFutures = !allowOnline && current.usIndexFutures.any { it.isLive } && computed.usIndexFutures.none { it.isLive }
+            val keepLiveFearGreed = !allowOnline && current.fearGreed?.isLive == true && computed.fearGreed?.isLive != true
+            val keepLiveHeatmap = !allowOnline && current.usHeatmapTiles.any { it.isLive } && computed.usHeatmapTiles.none { it.isLive }
+            val keepLiveMatrix = !allowOnline && current.monthlyReturnsMatrixBySymbol.values.any { it.isLive } &&
+                computed.monthlyReturnsMatrixBySymbol.values.none { it.isLive }
+            val keepLiveNews = !allowOnline && current.newsflashes.isNotEmpty() && computed.newsflashes.isEmpty()
+
             current.copy(
                 isLoading = false,
                 baseCurrency = computed.baseCurrency,
-                majorIndices = computed.majorIndices,
+                majorIndices = if (keepLiveIndices) current.majorIndices else computed.majorIndices,
                 marketStatuses = computed.marketStatuses,
-                heatmapTiles = computed.heatmapTiles,
+                heatmapTiles = if (keepLiveHeatmap && current.heatmapTiles.isNotEmpty()) current.heatmapTiles else computed.heatmapTiles,
                 lookthroughResult = computed.lookthroughResult,
                 qdiiEstimateEnabled = computed.qdiiEstimateEnabled,
                 qdiiEstimates = computed.qdiiEstimates,
@@ -1339,13 +1609,13 @@ class MarketHubViewModel(
                 publicDisclosures = computed.publicDisclosures,
                 calendarEvents = computed.calendarEvents,
                 realtimeTranslationEnabled = computed.realtimeTranslationEnabled,
-                newsflashes = computed.newsflashes,
+                newsflashes = if (keepLiveNews) current.newsflashes else computed.newsflashes,
                 quickChartTargets = computed.quickChartTargets,
-                usIndexFutures = computed.usIndexFutures,
-                fearGreed = computed.fearGreed,
-                usHeatmapTiles = computed.usHeatmapTiles,
-                hotConceptThemes = computed.hotConceptThemes,
-                monthlyReturnsMatrixBySymbol = computed.monthlyReturnsMatrixBySymbol,
+                usIndexFutures = if (keepLiveFutures) current.usIndexFutures else computed.usIndexFutures,
+                fearGreed = if (keepLiveFearGreed) current.fearGreed else computed.fearGreed,
+                usHeatmapTiles = if (keepLiveHeatmap) current.usHeatmapTiles else computed.usHeatmapTiles,
+                hotConceptThemes = if (keepLiveHeatmap) current.hotConceptThemes else computed.hotConceptThemes,
+                monthlyReturnsMatrixBySymbol = if (keepLiveMatrix) current.monthlyReturnsMatrixBySymbol else computed.monthlyReturnsMatrixBySymbol,
                 qdiiPortfolioSummary = computed.qdiiPortfolioSummary,
                 hotQdiiEstimates = computed.hotQdiiEstimates,
                 selectedOverlapFundCodes = computed.selectedOverlapFundCodes,

@@ -265,9 +265,14 @@ class LanguageSyncAndUsNamingTest {
                         val q = request.requestUrl?.queryParameter("q").orEmpty()
                         MockResponse().setBody("""[[["$q 备用通道翻译成功","$q",null,null,10]]]""")
                     }
-                    p.contains("/comm/web/getFastNewsList") -> MockResponse().setBody(
-                        """{"data":{"fastNewsList":[{"code":"em1","title":"央行维持流动性合理充裕","summary":"市场资金面平稳","showTime":"2026-12-16 14:30:00"}]}}""",
-                    )
+                    p.contains("/comm/web/getFastNewsList") -> {
+                        val freshBjTime = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Shanghai"))
+                            .minusHours(2)
+                            .format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss"))
+                        MockResponse().setBody(
+                            """{"data":{"fastNewsList":[{"code":"em1","title":"央行维持流动性合理充裕","summary":"市场资金面平稳","showTime":"$freshBjTime"}]}}""",
+                        )
+                    }
                     p.contains("/rss/2.0/headline") -> MockResponse().setBody(
                         """<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><item><title>Apple Inc. (AAPL) announces new silicon roadmap</title><description>Apple Inc. detailed chip architecture updates.</description><guid>y1</guid></item></channel></rss>""",
                     )
@@ -336,6 +341,7 @@ class LanguageSyncAndUsNamingTest {
         val newsSvc = MarketNewsflashService(
             eastMoneyNewsBaseUrl = baseUrl,
             yahooRssBaseUrl = baseUrl,
+            sinaLiveBaseUrl = baseUrl,
             validationOptions = loopOpts,
         )
         val rawFlashes = newsSvc.fetchNewsflashes(allowOnline = true, limit = 6)

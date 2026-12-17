@@ -64,13 +64,17 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.R
 import io.github.suirinx.gildstep.domain.PrivacyFormatters
 import io.github.suirinx.gildstep.domain.analytics.DataQuality
+import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.market.ExtendedSessionState
+import io.github.suirinx.gildstep.market.TranslationStatus
+import io.github.suirinx.gildstep.model.MarketDataSourcePreference
 import io.github.suirinx.gildstep.ui.components.PnlBadge
 import io.github.suirinx.gildstep.ui.components.SectionCard
 import io.github.suirinx.gildstep.ui.components.SegmentedPillBar
 import io.github.suirinx.gildstep.ui.components.StatusPill
 import io.github.suirinx.gildstep.ui.components.gildstepFieldColors
 import io.github.suirinx.gildstep.ui.isChineseLocale
+import io.github.suirinx.gildstep.ui.localizedMarketDataSourcePreference
 import io.github.suirinx.gildstep.ui.localizedMarketLabel
 import io.github.suirinx.gildstep.ui.theme.GildstepThemeTokens
 import io.github.suirinx.gildstep.ui.theme.GildstepType
@@ -99,6 +103,7 @@ private enum class WatchlistMetricDisplay {
 }
 
 private val MARKET_TIME_FMT = DateTimeFormatter.ofPattern("HH:mm")
+private val NEWS_LOCAL_TIME_FMT = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 
 /**
  * Round 6 + Addendum A1 & #2 **行情首页 (Market Home)**:
@@ -135,13 +140,17 @@ fun MarketHomeScreen(
     var watchlistMetric by rememberSaveable { mutableStateOf(WatchlistMetricDisplay.TODAY_CHANGE) }
     var editingWatchlist by rememberSaveable { mutableStateOf(false) }
     var showAddWatchDialog by rememberSaveable { mutableStateOf(false) }
+    var showDataSourceDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (proState.extendedUsQuotes.isEmpty()) {
             proVm.refreshIndicesAndOvernight()
         }
-        if (proState.fearGreedTrend == null && !proState.isLoadingFearGreedTrend) {
-            proVm.loadFearGreed1YTrend()
+        if (proState.sentimentCockpit.isEmpty() && !proState.isLoadingSentimentCockpit) {
+            proVm.loadSentimentCockpit()
+        }
+        if (proState.watchlistEntries.isNotEmpty() && proState.watchlistQuotesBySymbol.isEmpty()) {
+            proVm.refreshWatchlistQuotes()
         }
     }
 
@@ -178,11 +187,33 @@ fun MarketHomeScreen(
                     },
                     modifier = Modifier.weight(1f),
                 )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.elevated,
+                    border = BorderStroke(1.dp, colors.accentBorder),
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .testTag("btn_market_quick_source")
+                        .clickable { showDataSourceDialog = true },
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = localizedMarketDataSourcePreference(proState.marketDataSourcePreference, isZh),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.accent,
+                            maxLines = 1,
+                        )
+                    }
+                }
                 IconButton(
                     onClick = {
                         marketHubVm.refreshLive()
                         proVm.refreshIndicesAndOvernight()
-                        proVm.loadFearGreed1YTrend()
+                        proVm.loadSentimentCockpit()
+                        proVm.refreshWatchlistQuotes()
                     },
                     modifier = Modifier.size(44.dp),
                 ) {
@@ -382,14 +413,15 @@ fun MarketHomeScreen(
                     }
                 }
 
-                // Layer 3: 美股市场情绪 (`当前 | 近一年走势` unified CNN source + interactive crosshair)
+                // Layer 3: 美股市场情绪 · 8 维监测台 (CNN / VIX / VIX期限 / SKEW / HYG/TLT / 10Y / 标普200D / 加密恐贪)
                 item {
                     FearGreedWithTrendCard(
                         currentSnapshot = hubState.fearGreed,
                         trendResult = proState.fearGreedTrend,
-                        isLoadingTrend = proState.isLoadingFearGreedTrend,
+                        isLoadingTrend = proState.isLoadingSentimentCockpit || proState.isLoadingFearGreedTrend,
                         hideTrendCharts = hideTrendCharts,
-                        onRequestLoadTrend = { proVm.loadFearGreed1YTrend() },
+                        onRequestLoadTrend = { proVm.loadSentimentCockpit() },
+                        sentimentCockpit = proState.sentimentCockpit,
                     )
                 }
             }
@@ -487,13 +519,27 @@ fun MarketHomeScreen(
                         val upper = code.uppercase()
                         return when (watchlistMetric) {
                             WatchlistMetricDisplay.TODAY_CHANGE -> {
-                                proState.extendedUsQuotes[upper]?.regularChangeBps
+                                proState.watchlistQuotesBySymbol[upper]?.changeBps
+                                    ?: proState.extendedUsQuotes[upper]?.regularChangeBps
                                     ?: estByCode[upper]?.takeIf { it.dataQuality != DataQuality.UNAVAILABLE }?.estimatedChangeBps
                             }
                             WatchlistMetricDisplay.ONE_YEAR_RETURN -> {
                                 quotaByCode[upper]?.takeIf { it.return1YVerified }?.oneYearReturnBps
                             }
                         }
+                    }
+
+                    fun displayLivePriceText(code: String, currency: String): String? {
+                        val upper = code.uppercase()
+                        val wl = proState.watchlistQuotesBySymbol[upper]
+                        if (wl != null && wl.priceScaled > 0L) {
+                            return "${MoneyMath.currencySymbol(wl.currency)}${MoneyMath.formatDisplayPrice(wl.priceScaled)}"
+                        }
+                        val ext = proState.extendedUsQuotes[upper]?.regularPrice?.takeIf { it > 0.0 }
+                        if (ext != null) {
+                            return "${MoneyMath.currencySymbol(currency)}${String.format(Locale.US, "%.2f", ext)}"
+                        }
+                        return null
                     }
 
                     val sortedEntries = when (watchlistSort) {
@@ -565,7 +611,17 @@ fun MarketHomeScreen(
                                         ) { Icon(Icons.Rounded.Delete, null, tint = colors.statusDanger) }
                                     }
                                 } else {
-                                    PnlBadge(bps = bps)
+                                    Column(horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        displayLivePriceText(code, entry.currency)?.let { pxText ->
+                                            Text(
+                                                text = pxText,
+                                                style = GildstepType.tabularLabel.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.inkPrimary,
+                                                maxLines = 1,
+                                            )
+                                        }
+                                        PnlBadge(bps = bps)
+                                    }
                                 }
                             }
                         }
@@ -574,30 +630,122 @@ fun MarketHomeScreen(
             }
 
             MarketHomeTopTab.LIVE_NEWS -> {
-                if (hubState.newsflashes.isEmpty()) {
+                if (hubState.isLoadingNews && hubState.newsflashes.isEmpty()) {
+                    item {
+                        SectionCard {
+                            LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = colors.accent)
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (isZh) "正在拉取近 48 小时 7×24 实时财经快讯…" else "Loading live 48h financial wire…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                            )
+                        }
+                    }
+                } else if (hubState.newsflashes.isEmpty()) {
                     item {
                         SectionCard {
                             Text(
-                                text = if (isZh) "暂无实时财经快讯，请联网后点击右上角刷新。" else "No live newsflashes yet; tap Refresh online.",
+                                text = if (isZh) "近 48 小时暂无实时财经快讯，请联网后点击右上角刷新。" else "No live 48h newsflashes yet; tap Refresh online.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.inkMuted,
                             )
                         }
                     }
                 } else {
+                    item {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = if (isZh) "近 48 小时 7×24 实时快讯 (${hubState.newsflashes.size})" else "Last 48h Live Wire (${hubState.newsflashes.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.inkSecondary,
+                            )
+                            StatusPill(
+                                text = if (isZh) "新浪 · 东财 · Yahoo" else "Sina · EM · Yahoo",
+                                color = colors.accent,
+                                backgroundColor = colors.accentSoft,
+                            )
+                        }
+                    }
                     items(hubState.newsflashes, key = { it.id }) { news ->
+                        val expanded = news.id in hubState.expandedOriginalNewsIds
                         SectionCard(contentPadding = PaddingValues(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = "${if (isZh) news.sourceNameZh else news.sourceNameEn} · ${formatNewsLocalTime(news.publishedAtUtc)}",
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkMuted,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (news.titleStatus != TranslationStatus.NATIVE) {
+                                    val (stLabel, stFg, stBg) = when (news.titleStatus) {
+                                        TranslationStatus.TRANSLATED, TranslationStatus.CACHED, TranslationStatus.L1_TEMPLATE ->
+                                            Triple(if (isZh) "已翻译" else "Translated", colors.statusOk, colors.statusOkSoft)
+                                        TranslationStatus.UNTRANSLATED ->
+                                            Triple(if (isZh) "原文" else "Original", colors.inkMuted, colors.elevated)
+                                        TranslationStatus.NATIVE ->
+                                            Triple("", colors.inkMuted, colors.elevated)
+                                    }
+                                    if (stLabel.isNotEmpty()) {
+                                        StatusPill(text = stLabel, color = stFg, backgroundColor = stBg)
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(5.dp))
                             Text(
                                 text = news.displayTitle,
-                                style = MaterialTheme.typography.titleSmall,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = colors.inkPrimary,
                             )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "${if (isZh) news.sourceNameZh else news.sourceNameEn} · ${news.publishedAtUtc.take(16).replace('T', ' ')}",
-                                style = GildstepType.tabularLabel,
-                                color = colors.inkMuted,
-                            )
+                            if (news.displaySummary.isNotBlank() && news.displaySummary != news.displayTitle) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = news.displaySummary,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.inkSecondary,
+                                    maxLines = if (expanded) 12 else 3,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            if (news.hasOriginalToggle) {
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = if (expanded) {
+                                        if (isZh) "收起原文" else "Hide Original"
+                                    } else {
+                                        if (isZh) "查看原文" else "Show Original"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.accent,
+                                    modifier = Modifier.clickable { marketHubVm.toggleOriginalNews(news.id) },
+                                )
+                                if (expanded) {
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Surface(
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = colors.elevated,
+                                        border = BorderStroke(1.dp, colors.border),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(news.originalTitle, style = MaterialTheme.typography.bodySmall, color = colors.inkSecondary)
+                                            if (news.originalSummary.isNotBlank() && news.originalSummary != news.originalTitle) {
+                                                Text(news.originalSummary, style = MaterialTheme.typography.labelSmall, color = colors.inkMuted)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -710,12 +858,82 @@ fun MarketHomeScreen(
             },
         )
     }
+    // Quick Data Source Switcher + Live 6-Source Connectivity Probe Dialog
+    if (showDataSourceDialog) {
+        AlertDialog(
+            onDismissRequest = { showDataSourceDialog = false },
+            containerColor = colors.card,
+            title = { Text(if (isZh) "数据源切换与连通性测速" else "Data Source & Connectivity Probe", color = colors.inkPrimary) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = if (isZh) "选择首选公网行情源（不可用时自动无缝回退）：" else "Pick preferred public quote source (auto-fallback active):",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.inkSecondary,
+                    )
+                    SegmentedPillBar(
+                        items = MarketDataSourcePreference.entries,
+                        selectedItem = proState.marketDataSourcePreference,
+                        onSelect = { pref ->
+                            proVm.setMarketDataSourcePreference(pref)
+                            marketHubVm.refreshLive()
+                        },
+                        labelProvider = { localizedMarketDataSourcePreference(it, isZh) },
+                    )
+                    OutlinedButton(
+                        onClick = { proVm.runMarketSourceProbes() },
+                        enabled = !proState.isProbingSources,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        if (proState.isProbingSources) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
+                            Spacer(modifier = Modifier.width(6.dp))
+                        }
+                        Text(if (isZh) "一键测速 (6 大公网数据源)" else "Probe 6 Public Endpoints")
+                    }
+                    if (proState.marketSourceProbes.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            proState.marketSourceProbes.forEach { probe ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = if (isZh) probe.labelZh else probe.labelEn,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkPrimary,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    StatusPill(
+                                        text = if (isZh) probe.detailZh else probe.detailEn,
+                                        color = if (probe.ok) colors.statusOk else colors.statusDanger,
+                                        backgroundColor = if (probe.ok) colors.statusOkSoft else colors.statusDangerSoft,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDataSourceDialog = false }) {
+                    Text(stringResource(R.string.action_close), color = colors.accent)
+                }
+            },
+        )
+    }
 }
 
 private fun formatUtcToLocalTime(isoUtc: String): String? =
     runCatching {
         Instant.parse(isoUtc).atZone(ZoneId.systemDefault()).format(MARKET_TIME_FMT)
     }.getOrNull()
+
+private fun formatNewsLocalTime(isoUtc: String): String =
+    runCatching {
+        Instant.parse(isoUtc).atZone(ZoneId.systemDefault()).format(NEWS_LOCAL_TIME_FMT)
+    }.getOrElse { isoUtc.take(16).replace('T', ' ') }
 
 @Composable
 private fun MarketToolTile(

@@ -1,6 +1,7 @@
 package io.github.suirinx.gildstep
 
 import android.content.Context
+import android.content.ContextWrapper
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import io.github.suirinx.gildstep.broker.AndroidIbkrLiveClient
@@ -22,7 +23,9 @@ import io.github.suirinx.gildstep.crypto.InMemorySecretCipher
 import io.github.suirinx.gildstep.sync.NetworkPolicies
 import io.github.suirinx.gildstep.sync.NetworkPolicyId
 import io.github.suirinx.gildstep.sync.PolicyValidationOptions
-import io.github.suirinx.gildstep.ui.screens.localizedBrokerStatusMessage
+import io.github.suirinx.gildstep.data.repositories.LedgerRepository
+import io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput
+import io.github.suirinx.gildstep.model.AccountType
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectTab
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectUiState
 import io.github.suirinx.gildstep.viewmodel.BrokerConnectViewModel
@@ -84,6 +87,11 @@ class Round73BrokerTradingAndroidTest {
     private lateinit var server: MockWebServer
     private lateinit var cipher: InMemorySecretCipher
     private val json = Json { ignoreUnknownKeys = true }
+
+    private inline fun assertBrokerBlock(code: String, block: () -> Unit) {
+        val error = runCatching(block).exceptionOrNull()
+        assertEquals(code, if (error is BrokerApiException) error.errorCode else (error as? IllegalStateException)?.message)
+    }
 
     @Before
     fun setUp() {
@@ -1747,29 +1755,16 @@ class Round73BrokerTradingAndroidTest {
         }
 
         // P1 #3 + P0 #2: Manual/non-authoritative local entry followed by Schwab statement import with authoritative activityId -> ZERO double posting!
-        val manualOverlap = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
-            listOf(
-                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec(
-                    "schwab", "HASH_OVERLAP", "Schwab Overlap", "USD",
-                ) to io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
-                    accountId = "",
-                    eventType = "BUY",
-                    businessDate = "2026-03-10",
-                    currency = "USD",
-                    symbol = "NVDA",
-                    market = "US",
-                    quantityScaled = 500_000_000L,
-                    unitPriceScaled = 130_000_000L,
-                    grossAmountMinor = 65_000L,
-                    source = "manual",
-                    institutionCode = "schwab",
-                    externalAccountRef = "HASH_OVERLAP",
-                    brokerOrderId = "manual-fill:88801",
-                    externalIdAuthoritative = false,
-                ),
+        val manualAccount = container.accountRepo.createAccount(
+            "Schwab Overlap", AccountType.BROKER, "USD", notes = "externalAccountRef:schwab:HASH_OVERLAP",
+        )
+        container.ledgerRepo.writeOperationAndProject(
+            RecordEconomicEventInput(
+                accountId = manualAccount.id, eventType = "BUY", businessDate = "2026-03-10", currency = "USD",
+                symbol = "NVDA", market = "US", quantityScaled = 500_000_000L, unitPriceScaled = 130_000_000L,
+                grossAmountMinor = 65_000L, institutionCode = "schwab", externalAccountRef = "HASH_OVERLAP",
             ),
         )
-        assertEquals(1, manualOverlap.committed.size)
         // Ensure next batch has distinct recorded_at_utc timestamp from manual entry
         delay(5)
         val overlapRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
@@ -2063,9 +2058,14 @@ class Round73BrokerTradingAndroidTest {
                     secondaryBrokerOrderIds = tx.secondaryExternalIds,
                 )
         }
-        val flexImportRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(flexBatch)
-        assertEquals("All 3 Flex executions already booked by authoritative ibExecID must skip cleanly", 0, flexImportRes.committed.size)
-        assertEquals(3, flexImportRes.skippedActiveCount)
+        val before = container.operationStore.listAllOperations()
+        assertBrokerBlock("BROKER_IMPORT_CHANNEL_LOCKED") {
+            container.ledgerRepo.previewBrokerImport(flexBatch.map { it.second })
+        }
+        assertBrokerBlock("BROKER_IMPORT_CHANNEL_LOCKED") {
+            container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(flexBatch)
+        }
+        assertEquals(before, container.operationStore.listAllOperations())
 
         // Verify exact SQLite position totals: 10 shares (1_000_000_000L) and $2,120.00 (212_000L) — NOT 20 shares / $4,240!
         db.rawQuery(
@@ -2467,19 +2467,16 @@ class Round73BrokerTradingAndroidTest {
         }
 
         // P0 #2 partial-overlap surfaced error: manual non-authoritative fill already booked -> booking receipt overlapping it MUST throw IMPORT_OVERLAP_RECONCILE_REQUIRED
-        val manualSeed = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
-            listOf(
-                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_R3_PARTIAL", "Partial Acct", "USD") to
-                    io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
-                        accountId = "", eventType = "BUY", businessDate = "2026-03-11", currency = "USD",
-                        symbol = "QQQ", market = "US", quantityScaled = 500_000_000L, unitPriceScaled = 100_000_000L,
-                        grossAmountMinor = 50_000L, source = "manual", institutionCode = "ibkr",
-                        externalAccountRef = "U_R3_PARTIAL", brokerOrderId = "manual-fill:qqq-1",
-                        externalIdAuthoritative = false,
-                    ),
+        val manualAccount = container.accountRepo.createAccount(
+            "Partial Acct", AccountType.BROKER, "USD", notes = "externalAccountRef:ibkr:U_R3_PARTIAL",
+        )
+        container.ledgerRepo.writeOperationAndProject(
+            RecordEconomicEventInput(
+                accountId = manualAccount.id, eventType = "BUY", businessDate = "2026-03-11", currency = "USD",
+                symbol = "QQQ", market = "US", quantityScaled = 500_000_000L, unitPriceScaled = 100_000_000L,
+                grossAmountMinor = 50_000L, institutionCode = "ibkr", externalAccountRef = "U_R3_PARTIAL",
             ),
         )
-        assertEquals(1, manualSeed.committed.size)
         delay(5)
         try {
             vm.recordExecutedOrderToLedgerSync(
@@ -2939,6 +2936,7 @@ class Round73BrokerTradingAndroidTest {
             </FlexStatements></FlexQueryResponse>
         """.trimIndent()
         assertEquals(1, container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_R4_REV", xmlExAndTrd)).committed.size)
+        db.execSQL("DELETE FROM broker_id_aliases WHERE external_account_ref = 'U_R4_REV'")
         // Simulate restart with fresh GildstepAppContainer pointing to the same SQLite DB
         val restarted = GildstepAppContainer(appContext = context, dbName = dbName, cacheDbName = cacheName, secretCipher = cipher)
         val revRes = restarted.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_R4_REV", xmlTrdOnly))
@@ -2952,7 +2950,7 @@ class Round73BrokerTradingAndroidTest {
             assertEquals(1_000_000_000L, c.getLong(0))
         }
 
-        // P0 #5b: 3-step transitive alias expansion (`TRD-2` -> `EX-2 + TRD-2` -> `EX-2` alone across restart) -> EXACTLY 10 shares!
+        // Adding a secondary execution ID must not permit dropping the primary trade ID on restart.
         val xmlStep1 = """
             <FlexQueryResponse queryName="T1" type="AF"><FlexStatements count="1">
               <FlexStatement accountId="U_R4_TRANS" fromDate="20260301" toDate="20260315">
@@ -2979,9 +2977,13 @@ class Round73BrokerTradingAndroidTest {
         assertEquals(0, step2Res.committed.size)
         assertEquals(1, step2Res.skippedActiveCount)
         val restarted2 = GildstepAppContainer(appContext = context, dbName = dbName, cacheDbName = cacheName, secretCipher = cipher)
-        val step3Res = restarted2.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_R4_TRANS", xmlStep3))
-        assertEquals("EX-2 alone MUST deduplicate using alias persisted during skipped step 2", 0, step3Res.committed.size)
-        assertEquals(1, step3Res.skippedActiveCount)
+        val stripped = mapFlex("U_R4_TRANS", xmlStep3)
+        assertBrokerBlock("BROKER_IMPORT_FORMAT_MISMATCH") {
+            restarted2.ledgerRepo.previewBrokerImport(stripped.map { it.second })
+        }
+        assertBrokerBlock("BROKER_IMPORT_FORMAT_MISMATCH") {
+            restarted2.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(stripped)
+        }
         db.rawQuery(
             "SELECT SUM(pe.quantity_delta_scaled) FROM position_entries pe INNER JOIN ledger_events le ON le.id = pe.event_id WHERE le.external_account_ref = 'U_R4_TRANS' AND le.materialized_status = 'active'",
             emptyArray(),
@@ -2991,7 +2993,7 @@ class Round73BrokerTradingAndroidTest {
         }
 
         // P0 #5c: $100 dividend + -$30 withholding sharing `actionID="ACT-1"` with distinct `transactionID`s -> $70 net cash (NOT $100)!
-        // PLUS cross-namespace collision guard (`tx:9991` vs `trade:9991` -> BOTH preserved)!
+        // The next batch mixes two different primary namespaces on one account.
         val xmlDivAndTax = """
             <FlexQueryResponse queryName="DivTax" type="AF"><FlexStatements count="1">
               <FlexStatement accountId="U_R4_DIV" fromDate="20260301" toDate="20260315">
@@ -3021,8 +3023,10 @@ class Round73BrokerTradingAndroidTest {
               </FlexStatement>
             </FlexStatements></FlexQueryResponse>
         """.trimIndent()
-        val crossNsRes = restarted2.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_R4_NS", xmlCrossNs))
-        assertEquals("tx:9991 and trade:9991 MUST NOT collide across namespaces", 2, crossNsRes.committed.size)
+        assertBrokerBlock("BROKER_IMPORT_FORMAT_MISMATCH") {
+            restarted2.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_R4_NS", xmlCrossNs))
+        }
+        assertFalse(restarted2.accountRepo.listAccounts().any { it.notes.orEmpty().contains("U_R4_NS") })
 
         // P0 #6: Same-day unnumbered deposit ordinal shift ($1,000 row 0, then prepend NEW $200 row 0 + $1,000 row 1 on SAME date) -> $1,200 cash (NOT $1,000)!
         val xmlSameDay1 = """
@@ -3461,7 +3465,10 @@ class Round73BrokerTradingAndroidTest {
             secretCipher = cipher,
         )
         val devB = GildstepAppContainer(
-            appContext = context,
+            appContext = object : ContextWrapper(context) {
+                override fun getSharedPreferences(name: String, mode: Int) =
+                    super.getSharedPreferences("peer-$suffix-$name", mode)
+            },
             dbName = "r5B_$suffix.db",
             cacheDbName = "r5Bc_$suffix.db",
             secretCipher = cipher,
@@ -3528,7 +3535,7 @@ class Round73BrokerTradingAndroidTest {
         val engineB = devB.createMergeEngine(ledgerIdA)
         engineB.ingestOperations(opsA, "lan_sync")
 
-        // Verify Device B rebuilt `broker_id_aliases` from synced `brokerAliases` AND importing `TRD-1` alone stays 10 shares!
+        // The receiving device may view all ten shares but cannot import the statement.
         val xmlTrdOnly = """
             <FlexQueryResponse queryName="Sync2" type="AF"><FlexStatements count="1">
               <FlexStatement accountId="U_SYNC_R5" fromDate="20260301" toDate="20260315">
@@ -3536,9 +3543,10 @@ class Round73BrokerTradingAndroidTest {
               </FlexStatement>
             </FlexStatements></FlexQueryResponse>
         """.trimIndent()
-        val resB = devB.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5", xmlTrdOnly))
-        assertEquals("Device B importing TRD-1 alone after syncing EX-1+TRD-1 MUST deduplicate", 0, resB.committed.size)
-        assertEquals(1, resB.skippedActiveCount)
+        val peerBatch = mapFlex("U_SYNC_R5", xmlTrdOnly)
+        assertBrokerBlock("BROKER_IMPORT_OWNER_LOCKED") { devB.ledgerRepo.previewBrokerImport(peerBatch.map { it.second }) }
+        assertBrokerBlock("BROKER_IMPORT_OWNER_LOCKED") { devB.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(peerBatch) }
+        assertEquals(opsA.size, devB.operationStore.listAllOperations().size)
         fun activeTotals(db: android.database.sqlite.SQLiteDatabase, extRef: String): Pair<Long, Long> = db.rawQuery(
             "SELECT COALESCE(SUM(pe.quantity_delta_scaled), 0), COALESCE(SUM(pe.gross_amount_minor), 0) FROM position_entries pe INNER JOIN ledger_events le ON le.id = pe.event_id WHERE le.external_account_ref = ? AND le.materialized_status = 'active'",
             arrayOf(extRef),
@@ -3575,13 +3583,13 @@ class Round73BrokerTradingAndroidTest {
         val opsA2 = devA.operationStore.listAllOperations()
         assertTrue("Skipped duplicate MUST emit signed EDIT_NON_ECONOMIC op carrying exec:EX-9", opsA2.any { it.opType == "EDIT_NON_ECONOMIC" && it.payload.toString().contains("exec:EX-9") })
         engineB.ingestOperations(opsA2, "lan_sync")
-        val resB9 = devB.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5B", xmlEx9Only))
-        assertEquals("Device B importing EX-9 alone after syncing EDIT_NON_ECONOMIC alias op MUST deduplicate", 0, resB9.committed.size)
-        assertEquals(1, resB9.skippedActiveCount)
+        assertBrokerBlock("BROKER_IMPORT_OWNER_LOCKED") {
+            devB.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(mapFlex("U_SYNC_R5B", xmlEx9Only))
+        }
         assertEquals(1_000_000_000L to 100_000L, activeTotals(dbB, "U_SYNC_R5B"))
 
         // P0 #9 Android: Cash rows lacking `transactionID` MUST NOT inherit trade `ibExecID`/`tradeID`,
-        // AND BUY + separate FEE sharing `exec:EX-COMPAT-1` MUST BOTH persist, while contradictory BUY quarantines!
+        // BUY and a separate FEE can share an execution reference, while a corrected BUY blocks the batch.
         val xmlCashWithTradeRef = """
             <FlexQueryResponse queryName="CashRef" type="AF"><FlexStatements count="1">
               <FlexStatement accountId="U_FEE_REF" fromDate="20260301" toDate="20260315">
@@ -3599,7 +3607,7 @@ class Round73BrokerTradingAndroidTest {
         assertFalse("Cash row lacking transactionID MUST NOT be authoritative", feeTx.externalIdAuthoritative)
         assertTrue(feeTx.namespacedExternalIds.isEmpty())
 
-        // Direct repository test: BUY + FEE both tagged `exec:EX-COMPAT-1` -> BOTH persist; contradictory BUY -> reconcileConflictCount=1!
+        // BUY and FEE can share an execution reference. Corrections require a reversal.
         val buyAndFeeRes = devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
             listOf(
                 io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_COMPAT", "Compat", "USD") to
@@ -3620,20 +3628,18 @@ class Round73BrokerTradingAndroidTest {
             ),
         )
         assertEquals("BUY and separate FEE referencing same exec ID MUST BOTH persist", 2, buyAndFeeRes.committed.size)
-        val conflictingBuyRes = devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
-            listOf(
-                io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_COMPAT", "Compat", "USD") to
-                    io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
-                        accountId = "", eventType = "BUY", businessDate = "2026-03-10", currency = "USD",
-                        symbol = "NVDA", market = "US", quantityScaled = 1_000_000_000L, unitPriceScaled = 150_000_000L,
-                        grossAmountMinor = 150_000L, source = "sync", institutionCode = "ibkr",
-                        externalAccountRef = "U_COMPAT", brokerOrderId = "EX-COMPAT-1",
-                        namespacedBrokerOrderIds = listOf("exec:EX-COMPAT-1"),
-                    ),
-            ),
+        val mapping = LedgerRepository.BrokerBatchAccountSpec("ibkr", "U_COMPAT", "Compat", "USD")
+        val changed = RecordEconomicEventInput(
+            accountId = "", eventType = "BUY", businessDate = "2026-03-10", currency = "USD",
+            symbol = "NVDA", market = "US", quantityScaled = 1_000_000_000L, unitPriceScaled = 150_000_000L,
+            grossAmountMinor = 150_000L, source = "sync", institutionCode = "ibkr",
+            externalAccountRef = "U_COMPAT", brokerOrderId = "EX-COMPAT-1",
+            namespacedBrokerOrderIds = listOf("exec:EX-COMPAT-1"),
         )
-        assertEquals("Contradictory BUY under same exec ID MUST NOT double-book", 0, conflictingBuyRes.committed.size)
-        assertEquals("Contradictory BUY MUST route to reconcileConflictCount", 1, conflictingBuyRes.reconcileConflictCount)
+        assertBrokerBlock("BROKER_BATCH_CONFLICT") {
+            devA.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(listOf(mapping to changed))
+        }
+        assertEquals(1_000_000_000L to 100_000L, activeTotals(dbA, "U_COMPAT"))
     }
 
     @Test
@@ -3927,7 +3933,7 @@ class Round73BrokerTradingAndroidTest {
     }
 
     @Test
-    fun correctedCommissionIsReportedForLiveFillsAndStatementsIncludingPartialImports(): Unit = runBlocking {
+    fun conflictingCommissionRejectsWholeBatchAndOpenConflictBlocksTheAccount(): Unit = runBlocking {
         val suffix = UUID.randomUUID().toString().take(6)
         val container = GildstepAppContainer(
             appContext = context,
@@ -3946,19 +3952,9 @@ class Round73BrokerTradingAndroidTest {
             fillDateIso = "2026-03-11", executionId = "EX-FEE",
         )
         assertTrue(vm.recordExecutedOrderToLedgerSync(live))
-        val conflictCode = "IMPORT_CONFLICT_RECONCILE_REQUIRED"
-        fun assertConflict(imports: Int) {
-            val state = vm.uiState.value
-            assertEquals(conflictCode, state.statusCode)
-            assertEquals(1, state.reconcileConflictCount)
-            assertEquals(imports, state.importedCount)
-            assertTrue(localizedBrokerStatusMessage(conflictCode, imports, false, 1).contains("1 conflicting"))
-            assertTrue(localizedBrokerStatusMessage(conflictCode, imports, true, 1).contains("1 条与账本不符"))
-            assertFalse(localizedBrokerStatusMessage(conflictCode, 0, false, 8362517, true).contains("8362517"))
-        }
-        val error = runCatching { vm.recordExecutedOrderToLedgerSync(live.copy(feeMinor = 200L)) }.exceptionOrNull()
-        assertEquals(conflictCode, (error as? BrokerApiException)?.errorCode)
-        assertConflict(0)
+        assertBrokerBlock("BROKER_BATCH_CONFLICT") { vm.recordExecutedOrderToLedgerSync(live.copy(feeMinor = 200L)) }
+        assertEquals("BROKER_BATCH_CONFLICT", vm.uiState.value.statusCode)
+        assertEquals(0, vm.uiState.value.importedCount)
 
         val provider = BrokerProviderId.IBKR_FLEX
         val account = BrokerAccountSnapshot(
@@ -3979,19 +3975,113 @@ class Round73BrokerTradingAndroidTest {
         val state = BrokerConnectViewModel::class.java.getDeclaredField("_uiState")
             .apply { isAccessible = true }.get(vm) as MutableStateFlow<BrokerConnectUiState>
         state.value = state.value.copy(ibkrAccount = account, ibkrTransactions = listOf(corrected))
-        assertEquals(0, vm.importBrokerSnapshotToLedgerSync(provider))
-        assertConflict(0)
-        state.value = state.value.copy(ibkrTransactions = listOf(corrected, deposit))
+        assertEquals("BROKER_IMPORT_CHANNEL_LOCKED", vm.brokerImportBlock(provider))
+        assertBrokerBlock("BROKER_IMPORT_CHANNEL_LOCKED") { vm.importBrokerSnapshotToLedgerSync(provider) }
+
+        val original = corrected.copy(accountId = "U_STATEMENT", feeMinor = 100L)
+        val correction = corrected.copy(accountId = original.accountId)
+        val newCash = deposit.copy(accountId = original.accountId)
+        state.value = state.value.copy(
+            ibkrAccount = account.copy(accountId = original.accountId),
+            ibkrTransactions = listOf(newCash, original, correction),
+        )
+        val before = container.operationStore.listAllOperations()
+        assertBrokerBlock("BROKER_BATCH_CONFLICT") { vm.importBrokerSnapshotToLedgerSync(provider) }
+        assertEquals(before, container.operationStore.listAllOperations())
+        assertEquals(1, container.accountRepo.listAccounts().size)
+        state.value = state.value.copy(ibkrTransactions = listOf(original))
         assertEquals(1, vm.importBrokerSnapshotToLedgerSync(provider))
-        assertConflict(1)
-        state.value = state.value.copy(ibkrTransactions = listOf(corrected.copy(feeMinor = 100L)))
+        val after = container.operationStore.listAllOperations()
+        state.value = state.value.copy(ibkrTransactions = listOf(newCash, correction))
+        assertBrokerBlock("BROKER_BATCH_CONFLICT") { vm.importBrokerSnapshotToLedgerSync(provider) }
+        assertEquals(after, container.operationStore.listAllOperations())
+        assertEquals(0, vm.uiState.value.importedCount)
+        state.value = state.value.copy(ibkrTransactions = listOf(original))
         assertEquals(0, vm.importBrokerSnapshotToLedgerSync(provider))
-        assertEquals(0, vm.uiState.value.reconcileConflictCount)
         assertEquals("IMPORT_NO_NEW_ITEMS", vm.uiState.value.statusCode)
+        state.value = state.value.copy(ibkrTransactions = listOf(newCash))
+        assertNull(vm.brokerImportBlock(provider))
+        val id = container.accountRepo.listAccounts().single { it.notes.orEmpty().endsWith("U_STATEMENT") }.id
+        val csv = RecordEconomicEventInput(
+            accountId = id, source = "csv", institutionCode = "IBKR", externalAccountRef = id,
+            eventType = "DEPOSIT", currency = "USD", businessDate = "2026-03-12", grossAmountMinor = 12_300L,
+        )
+        assertBrokerBlock("BROKER_IMPORT_CHANNEL_LOCKED") { container.ledgerRepo.previewBrokerImport(listOf(csv)) }
+        assertBrokerBlock("BROKER_IMPORT_CHANNEL_LOCKED") { container.ledgerRepo.writeOperationAndProject(csv) }
+        assertBrokerBlock("MANUAL_BROKER_FILL_DISABLED") {
+            container.ledgerRepo.writeBrokerBatchIdempotentInSingleTx(listOf(csv.copy(source = "manual", brokerOrderId = "A1")))
+        }
+        val otherChannel = csv.copy(source = "sync", institutionCode = "schwab", externalAccountRef = "U_OTHER")
+        assertBrokerBlock("BROKER_IMPORT_CHANNEL_LOCKED") { container.ledgerRepo.previewBrokerImport(listOf(otherChannel)) }
+        assertBrokerBlock("BROKER_IMPORT_CHANNEL_LOCKED") {
+            container.ledgerRepo.writeBrokerBatchIdempotentInSingleTx(listOf(otherChannel))
+        }
+        assertEquals(after, container.operationStore.listAllOperations())
+        db.execSQL(
+            """INSERT INTO sync_conflicts(conflict_id, conflict_kind, account_id, bucket_type, bucket_key,
+               conflicting_op_ids_json, status, detected_at)
+               VALUES('conflict','broker_order_mismatch',?,'entity','other','[]','open','2026-03-12')""",
+            arrayOf(id),
+        )
+        for (status in listOf("open", "escalated")) {
+            db.execSQL("UPDATE sync_conflicts SET status = ?", arrayOf(status))
+            assertEquals("BROKER_ACCOUNT_CONFLICT_LOCKED", vm.brokerImportBlock(provider))
+            assertBrokerBlock("BROKER_ACCOUNT_CONFLICT_LOCKED") { vm.importBrokerSnapshotToLedgerSync(provider) }
+            assertEquals(after, container.operationStore.listAllOperations())
+        }
         db.rawQuery("SELECT SUM(quantity_delta_scaled), SUM(fee_minor) FROM position_entries", emptyArray()).use {
             assertTrue(it.moveToFirst())
-            assertEquals(1_000_000_000L, it.getLong(0))
-            assertEquals(100L, it.getLong(1))
+            assertEquals(2_000_000_000L, it.getLong(0))
+            assertEquals(200L, it.getLong(1))
         }
+        val regular = container.accountRepo.createAccount("Regular", AccountType.BROKER, "USD")
+        val unbound = csv.copy(accountId = regular.id, externalAccountRef = regular.id)
+        repeat(2) {
+            container.ledgerRepo.previewBrokerImport(listOf(unbound))
+            val posted = container.ledgerRepo.writeOperationAndProject(unbound.copy(brokerOrderId = "CSV-$it"))
+            val op = container.operationStore.listAllOperations().single { it.operationId == posted.operationId }
+            assertFalse("brokerImportChannel" in op.payload)
+        }
+    }
+
+    @Test
+    fun sameCashIdentityIsChargedOnceAndMismatchedDebitsLeaveNoWrites(): Unit = runBlocking {
+        val suffix = UUID.randomUUID().toString()
+        val app = GildstepAppContainer(context, "$suffix.db", "$suffix-cache.db", secretCipher = cipher)
+        app.preferencesRepo.load()
+        val db = app.ledgerDbHelper.writableDatabase
+        for ((broker, prefix) in listOf("ibkr" to "tx", "schwab" to "act")) {
+            val ref = "A-$broker"
+            val spec = LedgerRepository.BrokerBatchAccountSpec(broker, ref, "Cash", "USD")
+            val fee = RecordEconomicEventInput(
+                accountId = "", source = "sync", eventType = "FEE", businessDate = "2026-03-10", currency = "USD",
+                feeMinor = 500L, institutionCode = broker, externalAccountRef = ref,
+                brokerOrderId = "D1", namespacedBrokerOrderIds = listOf("$prefix:D1"),
+            )
+            val tax = fee.copy(eventType = "DIVIDEND_TAX_ADJUSTMENT", taxMinor = 500L, feeMinor = 0L)
+            val dividend = fee.copy(eventType = "DIVIDEND", grossAmountMinor = 10_000L, feeMinor = 0L,
+                brokerOrderId = "DIV", namespacedBrokerOrderIds = listOf("$prefix:DIV"))
+            suspend fun book(vararg rows: RecordEconomicEventInput) =
+                app.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(rows.map { spec to it })
+            val initial = app.operationStore.listAllOperations()
+            assertBrokerBlock("BROKER_BATCH_CONFLICT") { book(dividend, dividend.copy(eventType = "DEPOSIT")) }
+            assertBrokerBlock("BROKER_BATCH_CONFLICT") { book(dividend, fee, tax.copy(taxMinor = 600L)) }
+            assertBrokerBlock("BROKER_BATCH_CONFLICT") { book(tax, fee.copy(currency = "EUR"), dividend) }
+            assertEquals(initial, app.operationStore.listAllOperations())
+            assertEquals(2, book(fee.copy(grossAmountMinor = 500L), dividend, tax).committed.size)
+            assertEquals(0, book(tax, fee, dividend).committed.size)
+            assertBrokerBlock("BROKER_BATCH_CONFLICT") { book(fee.copy(feeMinor = 600L)) }
+            db.rawQuery(
+                """SELECT COUNT(*), SUM(c.amount_delta_minor), SUM(e.event_type = 'DIVIDEND_TAX_ADJUSTMENT')
+                   FROM ledger_events e JOIN cash_entries c ON c.event_id = e.id WHERE e.external_account_ref = ?""",
+                arrayOf(ref),
+            ).use {
+                assertTrue(it.moveToFirst())
+                assertEquals(2, it.getInt(0))
+                assertEquals(9500L, it.getLong(1))
+                assertEquals(1, it.getInt(2))
+            }
+        }
+        app.close()
     }
 }

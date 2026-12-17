@@ -73,6 +73,7 @@ export function ConflictCenterModal({
   const isOpen = openProp ?? activeModal === 'conflict_center'
   const handleClose = onClose ?? closeModal
 
+  const [selection, setSelection] = useState<Record<string, string>>({})
   const [resolvedIds, setResolvedIds] = useState<string[]>([])
   const [liveConflicts, setLiveConflicts] = useState<readonly SyncConflictRecord[]>([])
   const [busyId, setBusyId] = useState<string | null>(null)
@@ -103,17 +104,19 @@ export function ConflictCenterModal({
 
   const handleResolve = async (
     conflictId: string,
-    action: ConflictResolutionDecision['action']
+    action: ConflictResolutionDecision['action'],
+    winner?: string
   ) => {
+    const decision = { conflictId, action, ...(winner ? { winningOpIds: [winner] } : {}) }
     setBusyId(conflictId)
     try {
-      let ok = true
+      let ok = false
       if (onResolveConflict) {
-        ok = await onResolveConflict({ conflictId, action })
+        ok = await onResolveConflict(decision)
       } else {
         const syncApi = getGildstepSyncApi()
         if (syncApi) {
-          const res = await syncApi.resolveConflict({ conflictId, action })
+          const res = await syncApi.resolveConflict(decision)
           ok = Boolean(res.ok)
         }
       }
@@ -278,8 +281,14 @@ export function ConflictCenterModal({
         ) : (
           <div className="flex flex-col gap-3">
             {openConflicts.map((conflict) => {
-              const kindKey = conflictKindKey(conflict.conflictKind)
               const busy = busyId === conflict.conflictId
+              const broker = conflict.conflictKind === 'broker_order_mismatch' ||
+                conflict.details.originalConflictKind === 'broker_order_mismatch'
+              const kindKey = conflictKindKey(broker ? 'broker_order_mismatch' : conflict.conflictKind)
+              const candidates = Array.isArray(conflict.details.candidates)
+                ? conflict.details.candidates as Record<string, unknown>[] : []
+              const ids = candidates.length ? candidates.map((c) => String(c.operationId)) : conflict.conflictingOpIds
+              const selected = selection[conflict.conflictId]
               return (
                 <article
                   key={conflict.conflictId}
@@ -317,7 +326,7 @@ export function ConflictCenterModal({
                     </span>
                   </div>
 
-                  {conflict.details && Object.keys(conflict.details).length > 0 ? (
+                  {!broker && conflict.details && Object.keys(conflict.details).length > 0 ? (
                     <div
                       className="rounded-[6px] border px-3 py-2 text-[11.5px] font-mono-num"
                       style={{
@@ -335,46 +344,79 @@ export function ConflictCenterModal({
                     </div>
                   ) : null}
 
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <button
-                      type="button"
-                      data-testid={`conflict-keep-local-${conflict.conflictId}`}
-                      disabled={busy}
-                      onClick={() => void handleResolve(conflict.conflictId, 'keep_local')}
-                      className="fv-btn fv-btn-primary !h-7 !text-[11.5px]"
-                    >
-                      {t('conflictCenter.keepLocal')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`conflict-keep-remote-${conflict.conflictId}`}
-                      disabled={busy}
-                      onClick={() => void handleResolve(conflict.conflictId, 'keep_remote')}
-                      className="fv-btn !h-7 !text-[11.5px]"
-                    >
-                      {t('conflictCenter.keepRemote')}
-                    </button>
-                    <button
-                      type="button"
-                      data-testid={`conflict-keep-both-${conflict.conflictId}`}
-                      disabled={busy}
-                      onClick={() => void handleResolve(conflict.conflictId, 'keep_both')}
-                      className="fv-btn !h-7 !text-[11.5px]"
-                    >
-                      {t('conflictCenter.keepBoth')}
-                    </button>
-                    {conflict.conflictKind === 'reconciliation_lock_violation' ? (
+                  {broker ? (
+                    <fieldset className="space-y-2" disabled={busy}>
+                      <legend>{t('conflictCenter.chooseBrokerEntry')}</legend>
+                      {ids.map((id, index) => {
+                        const row = candidates[index]
+                        const label = row ? t('conflictCenter.brokerEntry', {
+                          id, actor: row.actorId ?? '-', quantity: row.quantity ?? '-', price: row.unitPrice ?? '-',
+                          amount: row.amount ?? row.grossAmount ?? '-', currency: row.currency ?? '',
+                          fee: row.fee ?? '-', tax: row.tax ?? '-'
+                        }) : id
+                        return (
+                          <label key={id} className="flex items-center gap-2 break-all text-xs">
+                            <input
+                              type="radio"
+                              name={conflict.conflictId}
+                              checked={selected === id}
+                              onChange={() => setSelection((prior) => ({ ...prior, [conflict.conflictId]: id }))}
+                            />
+                            {index + 1}. <MaskedValue value={label} />
+                          </label>
+                        )
+                      })}
                       <button
                         type="button"
-                        data-testid={`conflict-unlock-apply-${conflict.conflictId}`}
+                        className="fv-btn fv-btn-primary"
+                        disabled={!ids.includes(selected)}
+                        onClick={() => void handleResolve(conflict.conflictId, 'keep_specific_ops', selected)}
+                      >
+                        {t('conflictCenter.keepSelected')}
+                      </button>
+                    </fieldset>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <button
+                        type="button"
+                        data-testid={`conflict-keep-local-${conflict.conflictId}`}
                         disabled={busy}
-                        onClick={() => void handleResolve(conflict.conflictId, 'unlock_and_apply')}
+                        onClick={() => void handleResolve(conflict.conflictId, 'keep_local')}
+                        className="fv-btn fv-btn-primary !h-7 !text-[11.5px]"
+                      >
+                        {t('conflictCenter.keepLocal')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`conflict-keep-remote-${conflict.conflictId}`}
+                        disabled={busy}
+                        onClick={() => void handleResolve(conflict.conflictId, 'keep_remote')}
                         className="fv-btn !h-7 !text-[11.5px]"
                       >
-                        {t('conflictCenter.unlockAndApply')}
+                        {t('conflictCenter.keepRemote')}
                       </button>
-                    ) : null}
-                  </div>
+                      <button
+                        type="button"
+                        data-testid={`conflict-keep-both-${conflict.conflictId}`}
+                        disabled={busy}
+                        onClick={() => void handleResolve(conflict.conflictId, 'keep_both')}
+                        className="fv-btn !h-7 !text-[11.5px]"
+                      >
+                        {t('conflictCenter.keepBoth')}
+                      </button>
+                      {conflict.conflictKind === 'reconciliation_lock_violation' ? (
+                        <button
+                          type="button"
+                          data-testid={`conflict-unlock-apply-${conflict.conflictId}`}
+                          disabled={busy}
+                          onClick={() => void handleResolve(conflict.conflictId, 'unlock_and_apply')}
+                          className="fv-btn !h-7 !text-[11.5px]"
+                        >
+                          {t('conflictCenter.unlockAndApply')}
+                        </button>
+                      ) : null}
+                    </div>
+                  )}
                 </article>
               )
             })}

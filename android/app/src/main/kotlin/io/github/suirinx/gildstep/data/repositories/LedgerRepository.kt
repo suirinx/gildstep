@@ -31,6 +31,8 @@ import io.github.suirinx.gildstep.model.RebalanceTargetRecord
 import io.github.suirinx.gildstep.model.WatchlistItemRecord
 import io.github.suirinx.gildstep.sync.merge.MergeEvaluationState
 import io.github.suirinx.gildstep.sync.merge.MergeEngine
+import io.github.suirinx.gildstep.sync.merge.brokerCashGross
+import io.github.suirinx.gildstep.sync.merge.hasBrokerCashId
 import io.github.suirinx.gildstep.sync.merge.reversalTarget
 import io.github.suirinx.gildstep.sync.operations.OperationStore
 import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
@@ -203,6 +205,10 @@ class LedgerRepository(
         simulateCrashBeforeCommit: Boolean = false,
     ): CommittedOperationReceipt = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
+        if (input.importChannel() != null) {
+            return@withContext writeBrokerBatchIdempotentInSingleTx(listOf(input)).singleOrNull()
+                ?: error("BROKER_BATCH_CONFLICT")
+        }
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
         val identity = resolveIdentity()
@@ -210,6 +216,7 @@ class LedgerRepository(
         val receipt = db.run {
             beginTransaction()
             try {
+                if (input.source == "csv") checkBrokerImport(listOf(input), identity.deviceId)
                 val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
                 val keyManager = resolveKeyManager(ledgerId)
                 val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
@@ -256,7 +263,6 @@ class LedgerRepository(
         val skippedActiveCount: Int = 0,
         val skippedReversedCount: Int = 0,
         val skippedOverlapReconcileCount: Int = 0,
-        val reconcileConflictCount: Int = 0,
     )
 
     private sealed interface AuthoritativeMatchResult {
@@ -266,18 +272,35 @@ class LedgerRepository(
             val status: String,
             val promotedWithholding: Boolean = false,
         ) : AuthoritativeMatchResult
-        data class EconomicConflict(val eventIds: Set<String>) : AuthoritativeMatchResult
+        data object EconomicConflict : AuthoritativeMatchResult
         data class Replacement(val aliases: List<String>, val dependencies: Map<String, Long>) : AuthoritativeMatchResult
     }
 
-    /**
-     * Atomically deduplicates by `(institution_code, external_account_ref, broker_order_id)` (plus
-     * secondary broker ID aliases like Flex `tradeID`/`ibOrderID`) across ALL `materialized_status`
-     * values, detects active cross-channel economic-fingerprint overlaps (e.g. live fill vs statement
-     * import under different broker IDs -> routes to reconciliation instead of double-posting!),
-     * resolves/creates mapped broker accounts INSIDE the SAME SQLite WAL transaction, and rolls back
-     * everything on any error (P1 #3 / #11 / #12 / #16).
-     */
+    private fun brokerImportRow(input: RecordEconomicEventInput): RecordEconomicEventInput {
+        val primary = input.brokerOrderId.orEmpty().trim()
+        if (input.source == "manual" || input.brokerChannelKind == "manual_fill") {
+            check(input.source == "manual" && isSyntheticOrNonAuthoritativeBrokerId(primary) &&
+                input.namespacedBrokerOrderIds.isEmpty() && input.secondaryBrokerOrderIds.isEmpty()
+            ) { "MANUAL_BROKER_FILL_DISABLED" }
+            return input
+        }
+        if (input.source == "csv") return input
+        check(input.importChannel() != null) { "BROKER_IMPORT_CHANNEL_LOCKED" }
+        val keys = if (input.externalIdAuthoritative && !isSyntheticOrNonAuthoritativeBrokerId(primary)) {
+            collectAuthoritativeAliasKeys(input, primary)
+        } else emptyList()
+        return input.copy(
+            institutionCode = input.institutionCode?.trim()?.lowercase(),
+            externalAccountRef = input.externalAccountRef?.trim(),
+            namespacedBrokerOrderIds = keys,
+        ).canonicalBrokerCash()
+    }
+
+    internal suspend fun previewBrokerImport(rows: List<RecordEconomicEventInput>) = withContext(Dispatchers.IO) {
+        dbHelper.readableDatabase.checkBrokerImport(rows.map(::brokerImportRow), resolveIdentity().deviceId)
+    }
+
+    /** Repeat the preview guard under the writer lock, then commit every compatible row or none. */
     suspend fun writeBrokerBatchWithAccountMappingInSingleTx(
         items: List<Pair<BrokerBatchAccountSpec?, RecordEconomicEventInput>>,
     ): BrokerBatchCommitResult = withContext(Dispatchers.IO) {
@@ -294,11 +317,20 @@ class LedgerRepository(
         var skippedActive = 0
         var skippedReversed = 0
         var skippedOverlapReconcile = 0
-        var reconcileConflicts = 0
         val resolvedAccountsInTx = hashMapOf<String, String>()
         db.beginTransaction()
         try {
+            val rows = items.map { (spec, input) ->
+                if (spec != null) {
+                    check(spec.institutionCode.trim().equals(input.institutionCode?.trim(), true) &&
+                        spec.externalAccountRef.trim() == input.externalAccountRef?.trim()
+                    ) { "INVALID_ACCOUNT_ID" }
+                }
+                brokerImportRow(if (spec == null) input else input.copy(accountId = ""))
+            }
+            db.checkBrokerImport(rows, identity.deviceId)
             removeOrphanBrokerAliasesInTx(db)
+            db.restoreBrokerAliases(rows)
             val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
             val keyManager = resolveKeyManager(ledgerId)
             val actorEpoch = getOrCreateMeta(db, "local_actor_epoch", now) { "1" }.toIntOrNull() ?: 1
@@ -308,16 +340,11 @@ class LedgerRepository(
             setMetaInTx(db, "local_actor_id", identity.deviceId, now)
             ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
 
-            val rows = items.map { it.second.canonicalBrokerCash() }
-            val disputed = db.disputedBrokerAliases(OperationStore(dbHelper, recoveryGuard))
-            val aliases = statementAliasComponents(rows) { input ->
-                val primary = input.brokerOrderId?.trim().orEmpty()
-                if (input.externalIdAuthoritative &&
-                    !isSyntheticOrNonAuthoritativeBrokerId(primary) &&
-                    input.source != "manual" && input.brokerChannelKind != "manual_fill"
-                ) collectAuthoritativeAliasKeys(input, primary) else emptyList()
-            }
+            val aliases = statementAliasComponents(rows) { it.namespacedBrokerOrderIds }
+            val redundantFees = db.checkBrokerTypesAndFindRedundantFees(rows, aliases)
+            skippedActive += redundantFees.size
             for ((index, rawInput) in rows.withIndex()) {
+                if (index in redundantFees) continue
                 val acctSpec = items[index].first
                 val inst = rawInput.institutionCode?.trim().orEmpty()
                 val extAcct = rawInput.externalAccountRef?.trim().orEmpty()
@@ -326,18 +353,7 @@ class LedgerRepository(
                 val primaryIsAuthoritative = authoritativeAliasKeys.isNotEmpty()
                 var observedReversals = emptyMap<String, Long>()
 
-                // P0 #5, P0 #6, P0 #9: ONLY authoritative broker-issued IDs enter exact/alias deduplication!
-                // Event-type & economic compatibility are ALWAYS verified before suppressing an alias match:
-                // - Different event types (e.g. BUY vs FEE sharing a reference) are NEVER collapsed!
-                // - Same event type + contradictory economics -> quarantined as `reconcileConflictCount`!
-                // - Same event type + compatible economics -> persist newly discovered aliases AND emit signed alias op!
                 if (inst.isNotEmpty() && primaryIsAuthoritative) {
-                    if (disputed.isNotEmpty() && authoritativeAliasKeys.any {
-                            DisputedBrokerAlias(inst.lowercase(), extAcct.lowercase(), rawInput.eventType.trim().uppercase(), it) in disputed
-                        }) {
-                        reconcileConflicts += 1
-                        continue
-                    }
                     when (
                         val match = findExistingAuthoritativeEventInTx(
                             db = db,
@@ -380,25 +396,7 @@ class LedgerRepository(
                             }
                             continue
                         }
-                        is AuthoritativeMatchResult.EconomicConflict -> {
-                            // Keep a disputed bridge separate from confirmed ownership. A later
-                            // statement containing just its newly discovered ID must still stop.
-                            if (authoritativeAliasKeys.size > 1) {
-                                for (owner in match.eventIds) {
-                                    val confirmed = db.brokerAliasesOf(owner)
-                                    val pending = (confirmed + authoritativeAliasKeys).distinct().sorted()
-                                    if (db.reserveBrokerAliases(inst, extAcct, owner, pending)) {
-                                        emitSignedBrokerAliasUpdateInTx(
-                                            db, ledgerId, identity, keyManager, actorEpoch, keyEpoch,
-                                            owner, rawInput.businessDate, inst, extAcct, confirmed, now,
-                                            pendingBrokerAliases = pending,
-                                        )
-                                    }
-                                }
-                            }
-                            reconcileConflicts += 1
-                            continue
-                        }
+                        AuthoritativeMatchResult.EconomicConflict -> error("BROKER_BATCH_CONFLICT")
                         is AuthoritativeMatchResult.Replacement -> {
                             authoritativeAliasKeys = match.aliases
                             observedReversals = match.dependencies
@@ -484,7 +482,6 @@ class LedgerRepository(
             skippedActiveCount = skippedActive,
             skippedReversedCount = skippedReversed,
             skippedOverlapReconcileCount = skippedOverlapReconcile,
-            reconcileConflictCount = reconcileConflicts,
         )
     }
 
@@ -596,10 +593,9 @@ class LedgerRepository(
         externalAccountRef: String,
         brokerAliases: List<String>,
         now: String,
-        pendingBrokerAliases: List<String> = emptyList(),
         promotedWithholding: Boolean = false,
     ) {
-        if (brokerAliases.isEmpty() && pendingBrokerAliases.isEmpty()) return
+        if (brokerAliases.isEmpty()) return
         val opId = "op-alias-${UUID.randomUUID().toString().take(12)}"
         val (prevSeq, prevHash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
         val nextSeq = prevSeq + 1L
@@ -607,11 +603,8 @@ class LedgerRepository(
             brokerAliases.distinct().sorted().forEach { add(JsonPrimitive(it)) }
         }
         val payloadObj = buildJsonObject {
-            if (brokerAliases.isNotEmpty()) put("brokerAliases", aliasesArray)
+            put("brokerAliases", aliasesArray)
             if (promotedWithholding) put("brokerEventType", JsonPrimitive(WITHHOLDING))
-            if (pendingBrokerAliases.isNotEmpty()) {
-                put("pendingBrokerAliases", JsonArray(pendingBrokerAliases.map { JsonPrimitive(it) }))
-            }
             put("externalAccountRef", JsonPrimitive(externalAccountRef))
             put("institutionCode", JsonPrimitive(institutionCode))
         }
@@ -693,7 +686,7 @@ class LedgerRepository(
         }
         if (owners.isEmpty()) {
             val legacy = db.matchLegacyWithholding(input, aliasKeys) ?: return AuthoritativeMatchResult.NoMatch
-            if (!legacy.compatible) return AuthoritativeMatchResult.EconomicConflict(legacy.owners)
+            if (!legacy.compatible) return AuthoritativeMatchResult.EconomicConflict
             val matchingId = legacy.owners.single()
             val promoted = incomingEvType == WITHHOLDING &&
                 db.promoteBrokerWithholding(matchingId, institutionCode, externalAccountRef)
@@ -709,7 +702,7 @@ class LedgerRepository(
             }
         }
         if (pending || owners.size != 1 || owner.value == "quarantined" || !isEconomicallyCompatibleEventInTx(db, owner.key, input)) {
-            return AuthoritativeMatchResult.EconomicConflict(owners.keys)
+            return AuthoritativeMatchResult.EconomicConflict
         }
         return AuthoritativeMatchResult.ExactMatch(owner.key, owner.value)
     }
@@ -1401,7 +1394,7 @@ class LedgerRepository(
                 val operations = store.listAllOperations()
                 val byId = operations.associateBy { it.operationId }
                 val evaluation = MergeEngine(store, ledgerId).evaluateDeterministically(operations)
-                val posting = pendingBrokerOwners(byId, evaluation)[disputed]
+                val posting = pendingBrokerOwners(evaluation)[disputed]
                 for (decision in posting?.reviewedCopies(byId).orEmpty()) {
                     val (seq, hash) = readActorHeadInTx(db, identity.deviceId, actorEpoch)
                     val review = buildSignedWireOperation(
@@ -2130,13 +2123,11 @@ class LedgerRepository(
         val decisions = brokerResolutions(opById, evaluation)
         val resolutions = decisions.resolved.associateBy { it.winner }
         val disputed = decisions.disputed.values.flatten().toSet()
-        val protectedPostings = pendingBrokerOwners(opById, evaluation).filterValues { it.operationIds.none(disputed::contains) } +
+        val protectedPostings = pendingBrokerOwners(evaluation).filterValues { it.operationIds.none(disputed::contains) } +
             resolutions.mapValues { it.value.posting }
         val decided = resolutions.values.flatMapTo(hashSetOf()) { it.posting.operationIds }
         val protectedIds = protectedPostings.values.flatMapTo(hashSetOf()) { it.operationIds } + disputed
-        val canonicalPostings = mergeWithholdingCopies(evaluation.brokerPostingGroups, opById)
-        val duplicateFees = canonicalPostings.flatMap { it.operationIds.drop(1) }.filter { opById.getValue(it).opType == "FEE" }
-        val materializableIds = evaluation.materializableOperationIds - protectedIds - duplicateFees.toSet() + protectedPostings.keys
+        val materializableIds = evaluation.materializableOperationIds - protectedIds + protectedPostings.keys
         val orderedApplied = buildList {
             val seen = linkedSetOf<String>()
             for (id in evaluation.orderedOperationIds) {
@@ -2211,7 +2202,7 @@ class LedgerRepository(
                 while (c.moveToNext()) eventBySource[c.getString(0)] = c.getString(1)
             }
             val eventByEntity = hashMapOf<String, String>()
-            val postings = canonicalPostings.filterNot { it.operationIds.first() in protectedIds }
+            val postings = evaluation.brokerPostingGroups.filterNot { it.operationIds.first() in protectedIds }
                 .associateBy { it.operationIds.first() } + protectedPostings
             for ((winner, group) in postings) {
                 // Conflicting rows have different economics. Only a matching winner can be reused.
@@ -2418,7 +2409,9 @@ class LedgerRepository(
                         ?: op.payload.stringField("direction")
                         ?: op.payload.stringField("leg")
                     )?.trim()?.lowercase()
-                val directedGross = if (opType == WITHHOLDING && resolvedGross == taxMinor && feeMinor == 0L) {
+                val directedGross = if (op.hasBrokerCashId()) {
+                    brokerCashGross(resolvedGross, feeMinor, taxMinor)
+                } else if (opType == WITHHOLDING && resolvedGross == taxMinor && feeMinor == 0L) {
                     0L
                 } else if (opType == "TRANSFER_INTERNAL" && resolvedGross > 0L &&
                     transferDir in setOf("out", "outgoing")
@@ -2862,6 +2855,7 @@ class LedgerRepository(
             externalAccountRef = input.externalAccountRef,
             brokerOrderId = input.brokerOrderId,
             brokerAliases = opBrokerAliases,
+            brokerImportChannel = input.importChannel(),
         )
         val payloadObj = json.parseToJsonElement(payloadCanonical).jsonObject
 
@@ -4292,6 +4286,7 @@ class LedgerRepository(
         externalAccountRef: String? = null,
         brokerOrderId: String? = null,
         brokerAliases: List<String> = emptyList(),
+        brokerImportChannel: String? = null,
     ): String {
         val fields = linkedMapOf(
             "accountId" to escapeJson(accountId),
@@ -4329,6 +4324,7 @@ class LedgerRepository(
         if (!brokerOrderId.isNullOrBlank()) {
             fields["brokerOrderId"] = escapeJson(brokerOrderId.trim())
         }
+        if (brokerImportChannel != null) fields["brokerImportChannel"] = escapeJson(brokerImportChannel)
         val cleanAliases = brokerAliases.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
         if (cleanAliases.isNotEmpty()) {
             fields["brokerAliases"] = cleanAliases.joinToString(prefix = "[", postfix = "]") { escapeJson(it) }

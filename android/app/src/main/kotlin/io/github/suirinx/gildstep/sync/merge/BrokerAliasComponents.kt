@@ -12,16 +12,28 @@ data class BrokerPostingGroup(
     val externalAccountRef: String,
     val aliases: List<String>,
     val reversed: Boolean,
+    val pendingOwner: String? = null,
 )
 
-private data class BrokerScope(val institution: String, val account: String, val type: String)
+private data class BrokerScope(val institution: String, val account: String, val fee: Boolean)
 
 internal fun WireLedgerOperation.reversalTarget(): String =
     payload.stringField("reversesEventId") ?: payload.stringField("reversesEntityId")
         ?: payload.stringField("targetEntityId") ?: entityId
 
-private fun WireLedgerOperation.brokerAliases(): List<String> =
-    (payload["brokerAliases"] as? JsonArray).orEmpty().mapNotNull {
+internal fun String.isBrokerCashId() = (startsWith("tx:") || startsWith("act:")) && substringAfter(':').isNotBlank()
+
+/** A statement can repeat its fee or tax as the gross cash amount. Count it only once. */
+internal fun brokerCashGross(gross: Long, fee: Long, tax: Long): Long =
+    if (fee == 0L && tax == 0L) kotlin.math.abs(gross) else 0L
+
+internal fun WireLedgerOperation.hasBrokerCashId(): Boolean =
+    (opType == "FEE" || opType == "DIVIDEND_TAX_ADJUSTMENT") &&
+        field("institutionCode").isNotEmpty() && field("externalAccountRef").isNotEmpty() &&
+        (brokerAliases().any { it.isBrokerCashId() } || field("brokerOrderId").ifEmpty { field("externalTxId") }.isBrokerCashId())
+
+private fun WireLedgerOperation.brokerAliases(field: String = "brokerAliases"): List<String> =
+    (payload[field] as? JsonArray).orEmpty().mapNotNull {
         (it as? JsonPrimitive)?.takeIf { value -> value.isString }?.content?.trim()?.takeIf(String::isNotEmpty)
     }
 
@@ -29,8 +41,11 @@ private fun WireLedgerOperation.field(name: String): String = payload.stringFiel
 
 /** Resolve edits and transitive links before choosing any survivor, independent of arrival order. */
 internal fun brokerPostingGroups(ordered: List<WireLedgerOperation>): List<BrokerPostingGroup> {
-    val edits = ordered.filter { it.opType == "EDIT_NON_ECONOMIC" && "brokerAliases" in it.payload }
+    val edits = ordered.filter {
+        it.opType == "EDIT_NON_ECONOMIC" && ("brokerAliases" in it.payload || "pendingBrokerAliases" in it.payload)
+    }
         .groupBy { it.payload.stringField("targetEntityId") ?: it.entityId }
+    val pendingAnchors = hashSetOf<String>()
     val parent = hashMapOf<String, String>()
     fun root(id: String): String {
         var key = id
@@ -49,12 +64,19 @@ internal fun brokerPostingGroups(ordered: List<WireLedgerOperation>): List<Broke
         val updates = edits[op.entityId].orEmpty()
         val inst = op.field("institutionCode").ifEmpty { updates.firstOrNull()?.field("institutionCode").orEmpty() }
         val acct = op.field("externalAccountRef").ifEmpty { updates.firstOrNull()?.field("externalAccountRef").orEmpty() }
-        val scope = BrokerScope(inst.lowercase(), acct.lowercase(), op.opType.uppercase())
+        val scope = BrokerScope(inst.lowercase(), acct.lowercase(), op.opType == "FEE")
         val aliases = op.brokerAliases().toMutableSet()
         for (edit in updates) {
             if (edit.field("institutionCode").ifEmpty { inst }.equals(inst, true) &&
                 edit.field("externalAccountRef").ifEmpty { acct }.equals(acct, true)
-            ) aliases += edit.brokerAliases()
+            ) {
+                aliases += edit.brokerAliases()
+                val pending = edit.brokerAliases("pendingBrokerAliases")
+                if (pending.isNotEmpty()) {
+                    aliases += pending
+                    pendingAnchors += op.operationId
+                }
+            }
         }
         if (aliases.isEmpty()) {
             val legacy = op.field("brokerOrderId").ifEmpty { op.field("externalTxId") }
@@ -64,11 +86,15 @@ internal fun brokerPostingGroups(ordered: List<WireLedgerOperation>): List<Broke
         val id = op.operationId
         parent[id] = id
         aliasesById[id] = aliases
-        scopeById[id] = BrokerScope(inst, acct, op.opType)
+        scopeById[id] = BrokerScope(inst, acct, scope.fee)
         brokerOps += op
         for (alias in aliases) {
-            val previous = owner.putIfAbsent(scope to alias, id) ?: continue
-            parent[root(id)] = root(previous)
+            // A fee may share an execution ID with its trade. A withholding also
+            // claims the fee's cash ID so the debit is compared after grouping.
+            owner.putIfAbsent(scope to alias, id)?.let { parent[root(id)] = root(it) }
+            if (op.opType == "DIVIDEND_TAX_ADJUSTMENT" && inst.isNotEmpty() && acct.isNotEmpty() && alias.isBrokerCashId()) {
+                owner.putIfAbsent(scope.copy(fee = true) to alias, id)?.let { parent[root(id)] = root(it) }
+            }
         }
     }
     val reversals = ordered.filter { it.opType == "REVERSAL" }.groupBy { it.reversalTarget() }
@@ -92,10 +118,22 @@ internal fun brokerPostingGroups(ordered: List<WireLedgerOperation>): List<Broke
         val current = generation.values.maxOrNull() ?: 0
         for ((index, members) in component.groupBy { generation[it.operationId] ?: 0 }) {
             val scope = scopeById.getValue(members.first().operationId)
+            // A historical pending bridge may protect one existing owner. Multiple
+            // anchors or an already shared confirmed ID require normal conflict review.
+            val anchor = members.singleOrNull { it.operationId in pendingAnchors }?.takeIf { candidate ->
+                val confirmed = candidate.brokerAliases()
+                members.size > 1 && members.none { other ->
+                    other != candidate && other.brokerAliases().any { it in confirmed }
+                }
+            }
+            val preferred = anchor ?: members.firstOrNull { it.opType == "DIVIDEND_TAX_ADJUSTMENT" }
+            val ids = members.map { it.operationId }
             result += BrokerPostingGroup(
-                members.map { it.operationId }, scope.institution, scope.account,
+                if (preferred == null) ids else listOf(preferred.operationId) + (ids - preferred.operationId),
+                scope.institution, scope.account,
                 if (index == current) aliases else emptyList(),
                 members.any { it.entityId in reversals },
+                anchor?.operationId,
             )
         }
     }

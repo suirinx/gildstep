@@ -4,6 +4,12 @@
   "code": "诊断代码",
   "languageSave": "未能保存语言偏好。",
   "ipc": {
+    "BROKER_IMPORT_CHANNEL_LOCKED": "该账户已绑定单一导入渠道，请保持同一渠道导入或新建独立账户",
+    "BROKER_IMPORT_OWNER_LOCKED": "该券商账户由主导入设备负责同步，当前设备仅通过加密同步只读接收",
+    "BROKER_IMPORT_FORMAT_MISMATCH": "检测到对账单缺少与历史一致的券商主编号字段，请使用同一 Flex 查询模板导出完整字段后重新导入",
+    "BROKER_ACCOUNT_CONFLICT_LOCKED": "该账户存在未决券商冲突，请先前往冲突中心裁决后再导入。",
+    "BROKER_BATCH_CONFLICT": "对账单含冲突行，已整批拦截；如需更正请先冲正原记录后重新导入完整对账单",
+    "BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN": "同一券商成交编号只能保留一条记录。",
     "LOCKED": "请先解锁应用，再继续操作。",
     "UNAUTHORIZED_SENDER": "当前窗口无权执行此操作，请重新打开应用后再试。",
     "DB_READONLY_CORRUPTED": "账本已进入只读恢复模式，请先检查账本完整性。",

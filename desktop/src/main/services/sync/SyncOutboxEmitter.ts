@@ -20,7 +20,7 @@ import {
   fromScaledQty
 } from '../../../shared/engine/money'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
-import { brokerAliasWireKey } from '../../../shared/engine/brokerSyncReconciler'
+import { brokerAliasWireKey, brokerImportChannel } from '../../../shared/engine/brokerSyncReconciler'
 import type { SyncOutboxWriter } from './SyncContracts'
 
 const registeredSyncOutboxWritersByEngine = new WeakMap<SqliteEngine, SyncOutboxWriter>()
@@ -57,11 +57,7 @@ export function withPendingBrokerSyncAliases<T>(
 ): T {
   const cleaned = [...new Set(aliases.map((a) => a.trim()).filter((a) => a.length > 0))].sort()
   const prev = pendingBrokerSyncAliasesByEngine.get(engine)
-  if (cleaned.length > 0) {
-    pendingBrokerSyncAliasesByEngine.set(engine, cleaned)
-  } else {
-    pendingBrokerSyncAliasesByEngine.delete(engine)
-  }
+  pendingBrokerSyncAliasesByEngine.set(engine, cleaned)
   try {
     return fn()
   } finally {
@@ -80,13 +76,12 @@ export function emitSyncedBrokerAliasesUpdateOp(params: {
   institutionCode: string
   externalAccountRef: string
   brokerAliases: readonly string[]
-  pendingBrokerAliases?: readonly string[]
   brokerEventType?: 'DIVIDEND_TAX_ADJUSTMENT'
 }): void {
   const cleaned = [
     ...new Set(params.brokerAliases.map((a) => a.trim()).filter((a) => a.length > 0))
   ].sort()
-  if (cleaned.length === 0 && !params.pendingBrokerAliases?.length) return
+  if (cleaned.length === 0) return
   params.writer.emitOperation({
     businessDate: params.businessDate,
     opType: 'EDIT_NON_ECONOMIC',
@@ -97,7 +92,6 @@ export function emitSyncedBrokerAliasesUpdateOp(params: {
       institutionCode: params.institutionCode,
       externalAccountRef: params.externalAccountRef,
       brokerAliases: cleaned,
-      ...(params.pendingBrokerAliases?.length ? { pendingBrokerAliases: params.pendingBrokerAliases } : {}),
       ...(params.brokerEventType ? { brokerEventType: params.brokerEventType } : {})
     }
   })
@@ -170,7 +164,10 @@ export function emitSyncedDividendTaxAdjustmentOp(params: {
     payload.assetName = asset.name
     payload.assetClass = asset.assetClass
   }
-  if (institutionCode) payload.institutionCode = institutionCode
+  if (institutionCode) {
+    payload.institutionCode = institutionCode
+    payload.brokerImportChannel = brokerImportChannel(institutionCode)
+  }
   if (externalAccountRef) payload.externalAccountRef = externalAccountRef
   if (externalTxId) {
     payload.externalTxId = externalTxId
@@ -526,7 +523,12 @@ export function emitSyncedWritePlan(params: {
     if (ev.transferPairId && ev.eventType === 'FUND_SUBSCRIBE_CONFIRM') {
       payload.pendingEventId = ev.transferPairId
     }
-    if (ev.institutionCode) payload.institutionCode = ev.institutionCode
+    if (ev.institutionCode) {
+      payload.institutionCode = ev.institutionCode
+      if (pendingBrokerSyncAliasesByEngine.has(engine)) {
+        payload.brokerImportChannel = brokerImportChannel(ev.institutionCode)
+      }
+    }
     if (ev.externalAccountRef) payload.externalAccountRef = ev.externalAccountRef
     if (ev.externalTxId) {
       payload.externalTxId = ev.externalTxId

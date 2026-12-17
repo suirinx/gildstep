@@ -3,9 +3,8 @@ package io.github.suirinx.gildstep.data.repositories
 import android.content.ContentValues
 import android.database.sqlite.SQLiteDatabase
 import io.github.suirinx.gildstep.domain.ledger.IntradayOrdering
-import io.github.suirinx.gildstep.domain.money.MoneyMath
-import io.github.suirinx.gildstep.domain.money.MoneyParseResult
-import io.github.suirinx.gildstep.sync.merge.BrokerPostingGroup
+import io.github.suirinx.gildstep.sync.merge.brokerCashGross
+import io.github.suirinx.gildstep.sync.merge.isBrokerCashId
 import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
 import io.github.suirinx.gildstep.sync.operations.stringField
 import kotlinx.serialization.json.Json
@@ -14,10 +13,12 @@ import kotlinx.serialization.json.jsonObject
 internal const val WITHHOLDING = "DIVIDEND_TAX_ADJUSTMENT"
 
 internal fun RecordEconomicEventInput.canonicalBrokerCash(): RecordEconomicEventInput {
-    if (institutionCode.isNullOrBlank() || feeMinor != 0L || taxMinor <= 0L ||
-        (grossAmountMinor != 0L && grossAmountMinor != taxMinor) || eventType !in setOf("FEE", WITHHOLDING)
-    ) return this
-    return copy(eventType = WITHHOLDING, grossAmountMinor = 0L)
+    if (institutionCode.isNullOrBlank() || eventType !in setOf("FEE", WITHHOLDING)) return this
+    if (feeMinor == 0L && taxMinor > 0L && (grossAmountMinor == 0L || grossAmountMinor == taxMinor)) {
+        return copy(eventType = WITHHOLDING, grossAmountMinor = 0L)
+    }
+    if (importChannel() == null || namespacedBrokerOrderIds.none { it.isBrokerCashId() }) return this
+    return copy(grossAmountMinor = brokerCashGross(grossAmountMinor, feeMinor, taxMinor))
 }
 
 internal fun WireLedgerOperation.isStandaloneWithholding(): Boolean {
@@ -26,57 +27,6 @@ internal fun WireLedgerOperation.isStandaloneWithholding(): Boolean {
     val gross = (payload.stringField("grossAmount") ?: "0").toBigDecimalOrNull() ?: return false
     return tax.signum() > 0 && (gross.signum() == 0 || gross.compareTo(tax) == 0) &&
         (payload.stringField("fee") ?: "0").toBigDecimalOrNull()?.signum() == 0
-}
-
-private fun String.symbolFromPayload() = Json.parseToJsonElement(this).jsonObject.stringField("symbol").orEmpty().trim().uppercase()
-
-/** Offline peers can have posted the old fee and the explicit withholding independently.
- * Join only matching broker cash IDs, after the evaluator has separated reversal lifetimes. */
-internal fun mergeWithholdingCopies(
-    postings: List<BrokerPostingGroup>,
-    byId: Map<String, WireLedgerOperation>,
-): List<BrokerPostingGroup> {
-    data class CashIdentity(
-        val institution: String, val account: String, val alias: String, val date: String,
-        val currency: String, val amount: Long,
-    )
-    fun keys(group: BrokerPostingGroup, op: WireLedgerOperation): List<CashIdentity> {
-        if (group.reversed || group.institutionCode.isBlank() || group.externalAccountRef.isBlank()) return emptyList()
-        val currency = op.payload.stringField("currency") ?: return emptyList()
-        fun minor(raw: String?) = (MoneyMath.parseMinorUnits(raw ?: "0", currency) as? MoneyParseResult.Ok)?.value
-        val gross = minor(op.payload.stringField("grossAmount") ?: op.payload.stringField("amount")) ?: return emptyList()
-        val fee = minor(op.payload.stringField("fee")) ?: return emptyList()
-        val tax = minor(op.payload.stringField("tax")) ?: return emptyList()
-        val amount = if (tax > 0 && gross == tax && fee == 0L) tax else gross + fee + tax
-        if (amount <= 0) return emptyList()
-        return group.aliases.filter { it.startsWith("tx:") }.map {
-            CashIdentity(group.institutionCode, group.externalAccountRef, it, op.businessDate, currency, amount)
-        }
-    }
-    val taxByKey = hashMapOf<CashIdentity, BrokerPostingGroup>()
-    for (group in postings) {
-        val op = byId.getValue(group.operationIds.first())
-        if (op.opType == WITHHOLDING) for (key in keys(group, op)) taxByKey[key] = group
-    }
-    if (taxByKey.isEmpty()) return postings
-    val legacy = mutableMapOf<BrokerPostingGroup, BrokerPostingGroup>()
-    for (group in postings) {
-        val op = byId.getValue(group.operationIds.first())
-        if (op.opType != "FEE") continue
-        val tax = keys(group, op).mapNotNull { taxByKey[it] }.distinct().singleOrNull() ?: continue
-        val symbol = op.payload.stringField("symbol").orEmpty()
-        val taxSymbol = byId.getValue(tax.operationIds.first()).payload.stringField("symbol").orEmpty()
-        if (symbol.isBlank() || taxSymbol.isBlank() || symbol.equals(taxSymbol, true)) legacy[group] = tax
-    }
-    if (legacy.isEmpty()) return postings
-    val copies = legacy.keys.groupBy { legacy.getValue(it) }
-    return postings.filterNot { it in legacy }.map { tax ->
-        val fees = copies[tax] ?: return@map tax
-        tax.copy(
-            operationIds = tax.operationIds + fees.flatMap { it.operationIds },
-            aliases = (tax.aliases + fees.flatMap { it.aliases }).distinct().sorted(),
-        )
-    }
 }
 
 // Older fee-only payloads lost their tax classification. Reclassify only after a statement
@@ -94,28 +44,23 @@ internal fun SQLiteDatabase.matchLegacyWithholding(
     }
     val debit = input.taxMinor + input.feeMinor + input.grossAmountMinor
     if (debit <= 0 || input.externalAccountRef.isNullOrBlank()) return null
-    val symbol = input.symbol.orEmpty().trim().uppercase()
     val ids = mutableSetOf<String>()
     var compatible = true
-    for (alias in aliases.filter { it.startsWith("tx:") }) {
+    for (alias in aliases.filter { it.isBrokerCashId() }) {
         rawQuery(
             """
-            SELECT e.id, op.payload_json, c.currency, c.amount_delta_minor, e.materialized_status
+            SELECT e.id, c.currency, c.amount_delta_minor, e.materialized_status
             FROM broker_id_aliases a
             JOIN ledger_events e ON e.id = a.event_id
-            JOIN ledger_operations op ON op.operation_id = e.source_operation_id
             JOIN cash_entries c ON c.event_id = e.id
             WHERE a.institution_code = ? AND a.external_account_ref = ? AND a.alias_key = ?
-              AND e.materialized_status != 'reversed' AND e.event_type = ? AND e.business_date = ?
+              AND e.materialized_status != 'reversed' AND e.event_type = ?
             """.trimIndent(),
-            arrayOf(input.institutionCode.orEmpty(), input.externalAccountRef, "$other|$alias", other, input.businessDate),
+            arrayOf(input.institutionCode.orEmpty(), input.externalAccountRef, "$other|$alias", other),
         ).use { c ->
             while (c.moveToNext()) {
-                val oldSymbol = c.getString(1).symbolFromPayload()
                 ids += c.getString(0)
-                if (c.getString(2) != input.currency || c.getLong(3) != -debit || c.getString(4) != "active" ||
-                    (symbol.isNotEmpty() && oldSymbol.isNotEmpty() && oldSymbol != symbol)
-                ) compatible = false
+                if (c.getString(1) != input.currency || c.getLong(2) != -debit || c.getString(3) != "active") compatible = false
             }
         }
     }

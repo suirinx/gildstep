@@ -41,8 +41,6 @@ export interface ExistingBrokerAliasTarget {
   primaryExternalTxId: string
   econKey: string | null
   pending?: boolean
-  syncConflict?: boolean
-  businessDate?: string
   withholdingReplay?: boolean
 }
 
@@ -93,10 +91,20 @@ export function hasAuthoritativeBrokerExternalId(
   return !isSyntheticBrokerExternalId(trimmed)
 }
 
+export function brokerImportChannel(institution: string): string {
+  if (institution === 'ibkr') return 'ibkr_flex'
+  if (institution === 'schwab') return 'schwab_api'
+  return institution
+}
+
+export function flexTradeFormat(aliases: readonly string[]): string {
+  return ['trade:', 'exec:', 'tx:'].find((prefix) => aliases.some((id) => id.startsWith(prefix) && id.length > prefix.length)) ?? 'none'
+}
+
 export function buildBrokerEconomicCompatibilityKey(
   tx: Pick<
     BrokerParsedTransaction,
-    'eventType' | 'symbol' | 'currency' | 'quantityScaled' | 'grossAmountMinor' | 'feeMinor' | 'taxMinor'
+    'eventType' | 'eventDate' | 'symbol' | 'currency' | 'quantityScaled' | 'unitPriceScaled' | 'grossAmountMinor' | 'feeMinor' | 'taxMinor'
   >
 ): string {
   const sym = (tx.symbol ?? '').trim().toUpperCase()
@@ -108,7 +116,10 @@ export function buildBrokerEconomicCompatibilityKey(
   if (tx.eventType === 'FEE') {
     return `FEE|${sym}|${tx.currency}|${qty}|0|${fee || tax ? fee : gross}|${tax}`
   }
-  return `${tx.eventType}|${sym}|${tx.currency}|${qty}|${gross}|${fee}|${tax}`
+  const amounts = `${tx.eventType}|${sym}|${tx.currency}|${qty}|${gross}|${fee}|${tax}`
+  return tx.eventType === 'BUY' || tx.eventType === 'SELL'
+    ? `${amounts}|${tx.eventDate}|${Math.abs(tx.unitPriceScaled ?? 0)}`
+    : amounts
 }
 
 export function collectTransactionNamespacedAuthoritativeKeys(
@@ -170,11 +181,35 @@ export interface ReversedBrokerAliases {
   aliases: string[]
 }
 
+export function isCashId(key: string): boolean {
+  return /^(tx|act):\S/.test(key)
+}
+
+function cashCharge(tx: BrokerParsedTransaction): number {
+  return (tx.feeMinor + tx.taxMinor) || Math.abs(tx.grossAmountMinor)
+}
+
+// Within one account, prefer the explicit tax leg regardless of row order.
+// Leave contradictory fees intact so reconciliation can flag both rows.
+function foldWithholdingCopies(rows: readonly BrokerParsedTransaction[]): BrokerParsedTransaction[] {
+  const taxes = new Map<string, BrokerParsedTransaction>()
+  for (const tx of rows) {
+    if (tx.eventType !== 'DIVIDEND_TAX_ADJUSTMENT') continue
+    for (const key of collectTransactionNamespacedAuthoritativeKeys(tx)) {
+      if (isCashId(key)) taxes.set(key, tx)
+    }
+  }
+  return rows.map((tx) => {
+    if (tx.eventType !== 'FEE') return tx
+    const tax = taxes.get(collectTransactionNamespacedAuthoritativeKeys(tx).find(isCashId) ?? '')
+    return tax && tax.currency === tx.currency && cashCharge(tax) === cashCharge(tx) ? tax : tx
+  })
+}
+
 interface BrokerAliasComponent {
   aliases: string[]
   econKey: string
   owner: ExistingBrokerAliasTarget | null
-  owners: Map<string, ExistingBrokerAliasTarget>
   legacyWithholding: boolean
   conflict: boolean
 }
@@ -198,6 +233,7 @@ export function resolveBrokerAliasComponents(
     return index
   }
   const firstByKey = new Map<string, number>()
+  const cashById = new Map<string, number>()
   const firstByOwner = new Map<string, number>()
   const connect = (seen: Map<string, number>, key: string, index: number): void => {
     const first = seen.get(key)
@@ -223,41 +259,31 @@ export function resolveBrokerAliasComponents(
     const linkOwner = (key: string): void => {
       const owner = active.get(key)
       if (!owner) return
-      // Cash-only legacy postings sometimes lack a symbol. No other
-      // economic field may differ when matching a broker cash identifier.
-      const missingSymbol = tx.eventType === 'DIVIDEND_TAX_ADJUSTMENT' && key.startsWith('tx:') &&
-        owner.businessDate === tx.eventDate &&
-        owner.econKey === buildBrokerEconomicCompatibilityKey({ ...tx, symbol: null })
-      owners.add(missingSymbol ? { ...owner, econKey } : owner)
+      owners.add(owner)
       connect(firstByOwner, owner.eventId, index)
     }
     for (const key of keys) {
       connect(firstByKey, key, index)
-      linkOwner(key)
-      // Older peers encoded a standalone withholding as a cash fee. A broker
-      // cash transaction ID, unlike an execution ID, identifies one cash leg.
-      if (tx.eventType === 'DIVIDEND_TAX_ADJUSTMENT' && key.startsWith('tx:') && !active.has(key)) {
-        const prior = active.get(brokerAliasStorageKey('FEE', key))
-        if (prior && prior.businessDate === tx.eventDate) {
-          const charge = {
-            ...tx, eventType: 'FEE' as const, grossAmountMinor: 0, feeMinor: tx.taxMinor, taxMinor: 0
-          }
-          legacyWithholding = prior.econKey === buildBrokerEconomicCompatibilityKey(charge) ||
-            prior.econKey === buildBrokerEconomicCompatibilityKey({ ...charge, symbol: null })
-          owners.add(legacyWithholding ? { ...prior, econKey } : prior)
-          connect(firstByOwner, prior.eventId, index)
-        }
+      const wire = brokerAliasWireKey(key)
+      const fee = tx.eventType === 'FEE'
+      if (!isCashId(wire) || (!fee && tx.eventType !== 'DIVIDEND_TAX_ADJUSTMENT')) {
+        linkOwner(key)
+        continue
       }
-      if (tx.eventType === 'FEE' && key.startsWith('FEE|tx:') && !active.has(key)) {
-        const prior = active.get(brokerAliasWireKey(key))
-        if (prior?.businessDate === tx.eventDate && prior.econKey?.startsWith('DIVIDEND_TAX_ADJUSTMENT|')) {
-          const taxMinor = tx.feeMinor + tx.taxMinor || tx.grossAmountMinor
-          const charge = { ...tx, eventType: 'DIVIDEND_TAX_ADJUSTMENT' as const, grossAmountMinor: 0, feeMinor: 0, taxMinor }
-          const matches = prior.econKey === buildBrokerEconomicCompatibilityKey(charge) ||
-            prior.econKey === buildBrokerEconomicCompatibilityKey({ ...charge, symbol: null })
-          owners.add(matches ? { ...prior, econKey, withholdingReplay: true } : prior)
-          connect(firstByOwner, prior.eventId, index)
+      connect(cashById, wire, index)
+      // Fees may also share an ID with a trade. Only bridge the two cash representations.
+      for (const candidate of [wire, brokerAliasStorageKey('FEE', wire)]) {
+        const prior = active.get(candidate)
+        if (!prior) continue
+        const [kind, , currency, , gross, charge, tax] = prior.econKey?.split('|') ?? []
+        if (kind !== 'FEE' && kind !== 'DIVIDEND_TAX_ADJUSTMENT') {
+          if (candidate === key) linkOwner(key)
+          continue
         }
+        const same = currency === tx.currency && (Number(charge) + Number(tax) || Number(gross)) === cashCharge(tx)
+        legacyWithholding ||= same && !fee && kind === 'FEE'
+        owners.add(same ? { ...prior, econKey, withholdingReplay: fee && kind !== 'FEE' } : prior)
+        connect(firstByOwner, prior.eventId, index)
       }
     }
     // Legacy bare IDs may identify an owner but never create a new bare alias.
@@ -270,7 +296,7 @@ export function resolveBrokerAliasComponents(
     const id = root(index)
     let component = components.get(id)
     if (!component) {
-      component = { aliases: [], econKey, owner: null, owners: new Map(), legacyWithholding: false, conflict: false }
+      component = { aliases: [], econKey, owner: null, legacyWithholding: false, conflict: false }
       components.set(id, component)
     }
     if (component.econKey !== econKey) component.conflict = true
@@ -279,7 +305,6 @@ export function resolveBrokerAliasComponents(
       if (firstByKey.get(key) === index) component.aliases.push(brokerAliasWireKey(key))
     }
     for (const owner of owners) {
-      component.owners.set(owner.eventId, owner)
       if (
         owner.pending ||
         (owner.econKey !== null && owner.econKey !== econKey) ||
@@ -355,7 +380,8 @@ export function reconcileBrokerSnapshotPure(
     const key = `raw:${id}`
     if (!active.has(key)) active.set(key, { eventId: key, primaryExternalTxId: id, econKey: null })
   }
-  const components = resolveBrokerAliasComponents(snapshot.transactions, active, input.reversedAliases)
+  const rows = foldWithholdingCopies(snapshot.transactions)
+  const components = resolveBrokerAliasComponents(rows, active, input.reversedAliases)
   const seenComponents = new Set<BrokerAliasComponent>()
   const seenUnlinkedFingerprints = new Set<string>(
     existingUnlinkedFingerprints ?? existingFingerprints
@@ -369,7 +395,7 @@ export function reconcileBrokerSnapshotPure(
   let conflictTransactionsCount = 0
 
   for (let index = 0; index < snapshot.transactions.length; index++) {
-    const tx = snapshot.transactions[index]
+    const tx = rows[index]
     const accountBoundFingerprint = buildContentFingerprint({
       accountId: targetAccountId,
       eventDate: tx.eventDate,
@@ -392,7 +418,7 @@ export function reconcileBrokerSnapshotPure(
       conflictTransactionsCount += 1
       duplicateTransactionsCount += 1
       extraWarnings.push(
-        `RECONCILE_REQUIRED: Transaction ${primaryRawId} (${tx.symbol ?? tx.eventType} ${tx.eventDate}) shares an authoritative broker ID with an existing ledger entry but has conflicting economic amounts; quarantined from automatic commit`
+        `RECONCILE_REQUIRED: Transaction ${primaryRawId} (${tx.symbol ?? tx.eventType} ${tx.eventDate}) has conflicting amounts for the same broker ID. The whole statement is blocked.`
       )
       transactions.push({
         index,

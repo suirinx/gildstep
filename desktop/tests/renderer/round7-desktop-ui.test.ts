@@ -2230,7 +2230,7 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     setStoreForSsr({
       brokerSyncPreview: {
         ...duplicateAliasOnlyPreview,
-        newAliasCount: 0,
+        newAliasCount: 1,
         transactions: [
           {
             ...duplicateAliasOnlyPreview.transactions[0],
@@ -2248,6 +2248,11 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(conflictHtml).toContain('data-testid="broker-preview-conflict-badge"')
     expect(conflictHtml).toContain('data-conflict="true"')
     expect(conflictHtml).toContain('data-testid="broker-preview-tx-checkbox-0"')
-    expect(conflictHtml).toContain('disabled=""')
+    expect(conflictHtml).toContain('data-testid="broker-commit-selected-btn" disabled=""')
+    expect(conflictHtml).toContain('blocked the entire statement')
+    expect(canCommitBrokerSyncPreview({
+      hasPreview: true, committing: false, blocked: true, selectedTxCount: 1, newAliasCount: 1,
+      applyCashCalibration: true, hasCashMismatch: true
+    })).toBe(false)
   })
 })

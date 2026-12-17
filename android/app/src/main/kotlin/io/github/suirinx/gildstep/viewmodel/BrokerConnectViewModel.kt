@@ -109,7 +109,6 @@ data class BrokerConnectUiState(
     val partialSyncWarning: String? = null,
     val skippedReversedCount: Int = 0,
     val skippedOverlapReconcileCount: Int = 0,
-    val reconcileConflictCount: Int = 0,
     val snapshotImportPreview: List<BrokerSnapshotDeltaItem> = emptyList(),
     val orderDraft: BrokerOrderDraft = BrokerOrderDraft(),
     val orderPreview: BrokerOrderPreviewResult? = null,
@@ -1383,14 +1382,8 @@ class BrokerConnectViewModel(
                 ),
             )
         }
-        val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(batchItems)
+        val commitRes = commitBrokerBatch(batchItems)
         publishBrokerBatchResult(commitRes, verifiedFill = true)
-        if (commitRes.reconcileConflictCount > 0) {
-            throw BrokerApiException(
-                "IMPORT_CONFLICT_RECONCILE_REQUIRED",
-                "${commitRes.reconcileConflictCount} conflicting execution(s) require reconciliation",
-            )
-        }
         if (commitRes.skippedOverlapReconcileCount > 0) {
             throw BrokerApiException(
                 "IMPORT_OVERLAP_RECONCILE_REQUIRED",
@@ -1404,7 +1397,6 @@ class BrokerConnectViewModel(
         val imported = result.committed.size
         val hasOverlap = result.skippedOverlapReconcileCount > 0
         val code = when {
-            result.reconcileConflictCount > 0 -> "IMPORT_CONFLICT_RECONCILE_REQUIRED"
             hasOverlap && imported > 0 && !verifiedFill -> "IMPORT_OK_WITH_OVERLAP_RECONCILE"
             hasOverlap -> "IMPORT_OVERLAP_RECONCILE_REQUIRED"
             verifiedFill -> if (imported > 0) "ORDER_BOOKED_TO_LEDGER" else "ORDER_ALREADY_BOOKED"
@@ -1417,7 +1409,6 @@ class BrokerConnectViewModel(
                 importedCount = imported,
                 skippedReversedCount = result.skippedReversedCount,
                 skippedOverlapReconcileCount = result.skippedOverlapReconcileCount,
-                reconcileConflictCount = result.reconcileConflictCount,
                 snapshotImportPreview = if (verifiedFill) it.snapshotImportPreview else emptyList(),
             )
         }
@@ -2051,6 +2042,11 @@ class BrokerConnectViewModel(
      */
     fun previewBrokerSnapshotCalibration(provider: BrokerProviderId) {
         viewModelScope.launch {
+            val blocked = brokerImportBlock(provider, snapshot = true)
+            if (blocked != null) {
+                _uiState.update { it.copy(snapshotImportPreview = emptyList(), statusCode = blocked) }
+                return@launch
+            }
             val deltas = withContext(Dispatchers.IO) {
                 computeSnapshotDeltas(provider)
             }
@@ -2103,17 +2099,43 @@ class BrokerConnectViewModel(
         return out
     }
 
-    /**
-     * Multi-account atomic reconcile-import (P1 #10, #12):
-     * - Distinguishes: (a) transactions fetched & empty, (b) transactions fetch FAILED (`TX_FETCH_FAILED`),
-     *   (c) explicit position snapshot calibration (`allowPositionSnapshot = true`).
-     * - Maps EACH account strictly by explicit `externalAccountRef` (NEVER first account / institution fallback!).
-     * - Commits the ENTIRE batch in ONE atomic SQLite WAL transaction with `(institution_code, external_account_ref, broker_order_id)` dedupe!
-     */
+    internal val ledgerRevision get() = container.ledgerRepo.revisionFlow
+
+    internal suspend fun brokerImportBlock(provider: BrokerProviderId, snapshot: Boolean = false): String? =
+        withContext(Dispatchers.IO) {
+            try {
+                container.ledgerRepo.previewBrokerImport(prepareBrokerBatch(provider, snapshot).map { it.second })
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                mapBrokerErrorCode(e)
+            }
+        }
+
+    private suspend fun commitBrokerBatch(items: List<Pair<LedgerRepository.BrokerBatchAccountSpec?, RecordEconomicEventInput>>) =
+        try {
+            container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(items)
+        } catch (e: IllegalStateException) {
+            if (e is CancellationException) throw e
+            val code = mapBrokerErrorCode(e)
+            _uiState.update { it.copy(importedCount = 0, snapshotImportPreview = emptyList(), statusCode = code) }
+            throw BrokerApiException(code, code, cause = e)
+        }
+
     internal suspend fun importBrokerSnapshotToLedgerSync(
         provider: BrokerProviderId,
         allowPositionSnapshot: Boolean = false,
     ): Int = withContext(Dispatchers.IO) {
+        val res = commitBrokerBatch(prepareBrokerBatch(provider, allowPositionSnapshot))
+        publishBrokerBatchResult(res, verifiedFill = false)
+        res.committed.size
+    }
+
+    private suspend fun prepareBrokerBatch(
+        provider: BrokerProviderId,
+        allowPositionSnapshot: Boolean,
+    ): List<Pair<LedgerRepository.BrokerBatchAccountSpec?, RecordEconomicEventInput>> {
         val snapState = _uiState.value
         val accounts: List<BrokerAccountSnapshot> = when (provider) {
             BrokerProviderId.SCHWAB -> snapState.schwabAccounts.filter { it.accountHash.isNotBlank() }
@@ -2151,7 +2173,7 @@ class BrokerConnectViewModel(
                     val only = accounts.singleOrNull()
                     if (only != null) (if (provider == BrokerProviderId.SCHWAB) only.accountHash else only.accountId) else ""
                 }
-                if (extRef.isEmpty()) continue
+                if (extRef.isEmpty()) throw BrokerApiException("INVALID_ACCOUNT_ID", "Missing broker account")
                 val snapAcct = acctByRef[extRef]
                 val resolvedName = if (tx.symbol != null && tx.assetType != "OPTION") {
                     UsStockNamePolicy.resolveCanonicalDisplayName(
@@ -2234,14 +2256,13 @@ class BrokerConnectViewModel(
                         institutionCode = institutionCode,
                         externalAccountRef = extRef,
                         brokerOrderId = snapKey,
+                        brokerChannelKind = if (provider == BrokerProviderId.IBKR_LIVE) "live_fill" else "statement",
                         note = "Snapshot calibration ($today)",
                     )
                 }
             }
         }
-        val res = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(batchItems)
-        publishBrokerBatchResult(res, verifiedFill = false)
-        res.committed.size
+        return batchItems
     }
 
     /**
@@ -2284,6 +2305,10 @@ class BrokerConnectViewModel(
     private fun mapBrokerErrorCode(err: Throwable): String = when (err) {
         is BrokerReadOnlyLockedException -> "ORDER_LIMIT_ZERO_LOCKED"
         is BrokerApiException -> err.errorCode
+        is IllegalStateException -> err.message?.takeIf {
+            it in setOf("BROKER_IMPORT_CHANNEL_LOCKED", "BROKER_IMPORT_OWNER_LOCKED", "BROKER_IMPORT_FORMAT_MISMATCH",
+                "BROKER_ACCOUNT_CONFLICT_LOCKED", "BROKER_BATCH_CONFLICT")
+        } ?: "BROKER_REQUEST_FAILED"
         else -> "BROKER_REQUEST_FAILED"
     }
 

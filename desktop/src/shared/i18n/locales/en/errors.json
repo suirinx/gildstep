@@ -4,6 +4,12 @@
   "code": "Diagnostic code",
   "languageSave": "Could not save the language preference.",
   "ipc": {
+    "BROKER_IMPORT_CHANNEL_LOCKED": "This account is linked to one import channel. Use the same channel or create a separate account.",
+    "BROKER_IMPORT_OWNER_LOCKED": "Only the primary device can import statements for this account. This device receives read-only updates through encrypted sync.",
+    "BROKER_IMPORT_FORMAT_MISMATCH": "The broker ID field differs from earlier statements. Export all fields with the same Flex query template and try again.",
+    "BROKER_ACCOUNT_CONFLICT_LOCKED": "Resolve this account’s broker conflicts in the Conflict Center before importing another statement.",
+    "BROKER_BATCH_CONFLICT": "Conflicting rows blocked the entire statement. To correct an entry, reverse the original and import the complete statement again.",
+    "BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN": "Keep only one entry for the same broker ID.",
     "LOCKED": "Unlock the app to continue.",
     "UNAUTHORIZED_SENDER": "This window cannot perform that action. Reopen the app and try again.",
     "DB_READONLY_CORRUPTED": "The ledger is in read-only recovery mode. Check its integrity before making changes.",

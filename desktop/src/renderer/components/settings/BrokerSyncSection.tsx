@@ -38,6 +38,7 @@ import { formatDate, formatQuantity, normalizeLocale, type AppLocale } from '@sh
 import { formatMoney, useLedgerText, useSystemText } from '../../i18n'
 import { ipcErrorText } from '../../i18n/ipcErrorText'
 import { useAppStore } from '../../stores/useAppStore'
+import { getGildstepSyncApi } from './syncUiTypes'
 import { Badge, type BadgeTone } from '../common/Badge'
 import { DEFAULT_MASKED_PLACEHOLDER, MaskedValue } from '../common/MaskedValue'
 
@@ -51,11 +52,12 @@ type BrokerTxItemWithConflictMeta = {
   selectedByDefault: boolean
   skipReason: string | null
   conflict?: boolean
+  reconcileRequired?: boolean
   status?: string
 }
 
 export function isBrokerPreviewTxConflict(item: BrokerTxItemWithConflictMeta): boolean {
-  if (item.conflict === true) return true
+  if (item.conflict || item.reconcileRequired) return true
   const status = typeof item.status === 'string' ? item.status.toLowerCase() : ''
   return status === 'conflict' || status === 'reconcile_required'
 }
@@ -69,6 +71,7 @@ export function getBrokerPreviewNewAliasCount(
 
 export function canCommitBrokerSyncPreview(params: {
   hasPreview: boolean
+  blocked?: boolean
   committing: boolean
   selectedTxCount: number
   applyCashCalibration: boolean
@@ -77,6 +80,7 @@ export function canCommitBrokerSyncPreview(params: {
 }): boolean {
   return (
     params.hasPreview &&
+    !params.blocked &&
     !params.committing &&
     (params.selectedTxCount > 0 ||
       (params.applyCashCalibration && params.hasCashMismatch) ||
@@ -502,6 +506,24 @@ export function BrokerSyncSection({
     return Math.max(Number.isFinite(explicit) ? explicit : 0, rows)
   }, [brokerSyncPreview])
 
+  const activeModal = useAppStore((s) => s.activeModal)
+  const snapshotRevision = useAppStore((s) => s.snapshotRevision)
+  const [accountLocked, setAccountLocked] = useState(false)
+  useEffect(() => {
+    const api = getGildstepSyncApi()
+    if (!api || !brokerSyncPreview) return
+    let current = true
+    void api.listConflicts().then((result) => {
+      if (!current || !result.ok || !result.data) return
+      setAccountLocked(result.data.some((c) =>
+        c.accountId === brokerSyncPreview.targetAccountId && c.status !== 'resolved' &&
+        (c.conflictKind === 'broker_order_mismatch' || c.details.originalConflictKind === 'broker_order_mismatch')
+      ))
+    })
+    return () => { current = false }
+  }, [activeModal, brokerSyncPreview, snapshotRevision])
+  const blocked = accountLocked || conflictTransactionsCount > 0
+
   const allSelectableChecked =
     selectableTxIndices.length > 0 &&
     selectableTxIndices.every((index) => selectedTxIndices.has(index))
@@ -579,6 +601,7 @@ export function BrokerSyncSection({
   const formatErrorDesc = (
     res: { ok: false; error: Parameters<typeof ipcErrorText>[0]; message: string }
   ): string => {
+    if (res.error.startsWith('BROKER_')) return ipcErrorText(res.error, locale)
     if (privacyBlur) return ipcErrorText(res.error, locale)
     return res.message ? systemText(res.message) : ipcErrorText(res.error, locale)
   }
@@ -872,7 +895,7 @@ export function BrokerSyncSection({
   }
 
   const handleCommitPreview = async () => {
-    if (!brokerSyncPreview) return
+    if (!brokerSyncPreview || blocked) return
     const commitAliasCount = newAliasCount
     const res = await commitBrokerSyncPreview(
       buildBrokerSyncCommitInput({
@@ -929,6 +952,7 @@ export function BrokerSyncSection({
 
   const canCommitPreview = canCommitBrokerSyncPreview({
     hasPreview: Boolean(brokerSyncPreview),
+    blocked,
     committing: committingBrokerSync,
     selectedTxCount: selectedTxIndices.size,
     applyCashCalibration,
@@ -2076,6 +2100,9 @@ export function BrokerSyncSection({
             </div>
 
             {/* Quarantined Contradictory-Economics Conflict Banner */}
+            {accountLocked ? (
+              <p role="alert">{ipcErrorText('BROKER_ACCOUNT_CONFLICT_LOCKED', locale)}</p>
+            ) : null}
             {conflictTransactionsCount > 0 ? (
               <div
                 role="alert"
@@ -2148,7 +2175,7 @@ export function BrokerSyncSection({
                         <input
                           type="checkbox"
                           aria-label={t('brokerSync.commitSelectedBtn')}
-                          disabled={selectableTxIndices.length === 0 || committingBrokerSync}
+                          disabled={blocked || selectableTxIndices.length === 0 || committingBrokerSync}
                           checked={allSelectableChecked}
                           onChange={handleToggleAllTx}
                         />
@@ -2193,7 +2220,7 @@ export function BrokerSyncSection({
                               data-testid={`broker-preview-tx-checkbox-${item.index}`}
                               aria-label={`${item.tx.eventDate} ${item.tx.symbol ?? item.tx.currency}`}
                               checked={isChecked}
-                              disabled={item.duplicate || isConflict || committingBrokerSync}
+                              disabled={blocked || item.duplicate || isConflict || committingBrokerSync}
                               onChange={() => handleToggleTx(item.index)}
                             />
                           </td>
@@ -2682,7 +2709,7 @@ export function BrokerSyncSection({
                   type="checkbox"
                   data-testid="broker-apply-cash-calibration-checkbox"
                   checked={applyCashCalibration}
-                  disabled={committingBrokerSync}
+                  disabled={blocked || committingBrokerSync}
                   onChange={(e) => setApplyCashCalibration(e.target.checked)}
                 />
                 <span style={{ color: 'var(--ink-secondary)' }}>

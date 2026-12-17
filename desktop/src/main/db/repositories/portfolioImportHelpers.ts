@@ -36,6 +36,7 @@ import {
 } from '../../../shared/engine/ledger'
 import { computeAssetPositions } from '../../../shared/engine/accounting'
 import { buildContentFingerprint, buildExternalTxKey } from '../../../shared/engine/csv'
+import { checkBrokerImport } from '../brokerImportPolicy'
 import { DbEngineError, type SqliteEngine } from '../engine'
 import { runAtomicWrite, type RepositoryWriteGate } from './settingsAlertsRepo'
 import {
@@ -316,6 +317,7 @@ export function commitCsvImportHelper(
           : a.eventDate.localeCompare(b.eventDate)
       )
 
+      const checkedAccounts = new Set<string>()
       for (const rawRow of sortedRows) {
         const rowOverride = overridesByRowIndex.get(rawRow.rowIndex)
         if (rowOverride?.skip === true) {
@@ -340,6 +342,11 @@ export function commitCsvImportHelper(
                   : rawRow.txFxRateMicros
             }
           : rawRow
+
+        if (!checkedAccounts.has(row.accountId)) {
+          checkBrokerImport(deps.engine, row.accountId, 'csv')
+          checkedAccounts.add(row.accountId)
+        }
 
         if (row.fxStatus === 'unsupported_currency' || row.unsupportedReason) {
           throw new DbEngineError(

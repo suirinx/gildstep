@@ -628,7 +628,7 @@
     "newAliasBadge": "新发现券商别名：{{count}} 条",
     "conflictCountBadge": "冲突已隔离：{{count}} 条",
     "conflictBadge": "待核对冲突",
-    "conflictNotice": "检测到 {{count}} 条流水与已有券商成交编号一致但金额或费用明细存在冲突，已自动隔离且不会入账；请核对对账单后再手动处理。",
+    "conflictNotice": "对账单含冲突行，已整批拦截；如需更正请先冲正原记录后重新导入完整对账单",
     "posDiffsTitle": "持仓数量核对差异",
     "cashDiffsTitle": "多币种现金余额差异",
     "commitSelectedBtn": "确认入账所选流水",

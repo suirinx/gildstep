@@ -453,6 +453,12 @@ import type {
 // ---------------------------------------------------------------------------
 
 export type IpcErrorCode =
+  | 'BROKER_IMPORT_CHANNEL_LOCKED'
+  | 'BROKER_IMPORT_OWNER_LOCKED'
+  | 'BROKER_IMPORT_FORMAT_MISMATCH'
+  | 'BROKER_ACCOUNT_CONFLICT_LOCKED'
+  | 'BROKER_BATCH_CONFLICT'
+  | 'BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN'
   | 'LOCKED'
   | 'UNAUTHORIZED_SENDER'
   | 'DB_READONLY_CORRUPTED'

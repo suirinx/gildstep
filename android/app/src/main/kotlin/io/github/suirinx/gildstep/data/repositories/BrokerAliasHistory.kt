@@ -5,52 +5,16 @@ import android.database.sqlite.SQLiteDatabase
 import io.github.suirinx.gildstep.sync.merge.BrokerPostingGroup
 import io.github.suirinx.gildstep.sync.merge.MergeEngine
 import io.github.suirinx.gildstep.sync.merge.MergeEvaluationState
-import io.github.suirinx.gildstep.sync.merge.brokerPostingGroups
 import io.github.suirinx.gildstep.sync.merge.buildBrokerEconomicFingerprint
 import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
-import io.github.suirinx.gildstep.sync.operations.stringField
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 
-/** Include the disputed links only in this read-only projection, never in stored operations. */
-internal fun brokerOperationsWithPendingLinks(
-    byId: Map<String, WireLedgerOperation>,
-    evaluation: MergeEvaluationState,
-): List<WireLedgerOperation> =
-    evaluation.orderedOperationIds.map { id ->
-        val op = byId.getValue(id)
-        if (op.opType != "EDIT_NON_ECONOMIC" || id !in evaluation.appliedOperationIds) return@map op
-        val pending = op.payload["pendingBrokerAliases"] as? JsonArray ?: return@map op
-        val aliases = (op.payload["brokerAliases"] as? JsonArray).orEmpty() + pending
-        op.copy(payload = JsonObject(op.payload + ("brokerAliases" to JsonArray(aliases.distinct()))))
-    }
-
-/** A peer may already have booked the disputed identifier while offline. Reuse the
- * evaluator's causal partition and retain the original owner's economics until review. */
-internal fun pendingBrokerOwners(
-    byId: Map<String, WireLedgerOperation>,
-    evaluation: MergeEvaluationState,
-): Map<String, BrokerPostingGroup> {
-    val targets = byId.values.filter {
-        it.opType == "EDIT_NON_ECONOMIC" && it.operationId in evaluation.appliedOperationIds &&
-            (it.payload["pendingBrokerAliases"] as? JsonArray)?.isNotEmpty() == true
-    }.mapTo(hashSetOf()) { it.payload.stringField("targetEntityId") ?: it.entityId }
-    if (targets.isEmpty()) return emptyMap()
-    val linked = brokerOperationsWithPendingLinks(byId, evaluation)
-    val originals = evaluation.brokerPostingGroups.flatMap { group ->
-        group.operationIds.map { it to group.operationIds.first() }
-    }.toMap()
-    return buildMap {
-        for (posting in brokerPostingGroups(linked)) {
-            val ids = posting.operationIds
-            if (ids.size < 2 || ids.any { it !in originals } || ids.map { originals[it] }.distinct().size < 2) continue
-            val owner = ids.firstOrNull { byId.getValue(it).entityId in targets } ?: continue
-            put(owner, posting.copy(operationIds = listOf(owner) + (ids - owner)))
-        }
-    }
-}
+/** The evaluator only nominates a single, unambiguous legacy owner. */
+internal fun pendingBrokerOwners(evaluation: MergeEvaluationState): Map<String, BrokerPostingGroup> =
+    evaluation.brokerPostingGroups.mapNotNull { group -> group.pendingOwner?.let { it to group } }.toMap()
 
 /** A reviewed reversal must end the whole disputed lifetime, including independent
  * copies previously booked on another peer. Otherwise a later full alias set would

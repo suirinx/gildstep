@@ -31,10 +31,11 @@ export function projectBrokerQuarantine(engine: SqliteEngine, state: EvaluatedLe
       )`
     )
     const entries = engine.all<{ id: string; op_id: string; event_date: string; held: number }>(
-      `SELECT t.id, e.source_operation_id AS op_id, e.event_date, h.id IS NOT NULL AS held
+      `SELECT t.id, base.source_operation_id AS op_id, e.event_date, h.id IS NOT NULL AS held
        FROM ${table} t JOIN ledger_events e ON t.event_id = e.id
+       JOIN ledger_events base ON base.id = COALESCE(e.reverses_event_id, e.id)
        LEFT JOIN ${held} h ON h.id = t.id
-       JOIN ledger_operations o ON o.operation_id = e.source_operation_id
+       JOIN ledger_operations o ON o.operation_id = base.source_operation_id
        WHERE o.apply_status = 'quarantined' OR h.id IS NOT NULL`
     )
     for (const row of entries) {

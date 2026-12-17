@@ -7,10 +7,10 @@ import io.github.suirinx.gildstep.sync.merge.MergeEngine
 import io.github.suirinx.gildstep.sync.merge.MergeEvaluationState
 import io.github.suirinx.gildstep.sync.merge.brokerPostingGroups
 import io.github.suirinx.gildstep.sync.merge.buildBrokerEconomicFingerprint
+import io.github.suirinx.gildstep.sync.merge.keepsBoth
 import io.github.suirinx.gildstep.sync.operations.OperationStore
 import io.github.suirinx.gildstep.sync.operations.WireLedgerOperation
 import io.github.suirinx.gildstep.sync.operations.stringField
-import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -32,38 +32,6 @@ internal data class BrokerResolution(
 
 private fun JsonObject.ids(field: String): List<String>? =
     (this[field] as? JsonArray)?.map { (it as? JsonPrimitive)?.content ?: return null }
-
-internal data class DisputedBrokerAlias(val institution: String, val account: String, val type: String, val alias: String)
-
-/** A quarantined peer operation may never have had a local ledger event or alias row. */
-internal fun SQLiteDatabase.disputedBrokerAliases(store: OperationStore): Set<DisputedBrokerAlias> {
-    val disputed = rawQuery(
-        "SELECT conflicting_op_ids_json FROM sync_conflicts WHERE conflict_kind = 'broker_order_mismatch' AND status IN ('open', 'escalated')",
-        null,
-    ).use { rows ->
-        buildSet {
-            while (rows.moveToNext()) {
-                for (id in Json.parseToJsonElement(rows.getString(0)) as JsonArray) add((id as JsonPrimitive).content)
-            }
-        }
-    }
-    if (disputed.isEmpty()) return emptySet()
-    val ready = rawQuery(
-        "SELECT operation_id FROM ledger_operations WHERE apply_status IN ('applied', 'quarantined')", null,
-    ).use { rows -> buildSet { while (rows.moveToNext()) add(rows.getString(0)) } }
-    val ops = store.listAllOperations().filter { it.operationId in ready }
-    val byId = ops.associateBy { it.operationId }
-    return buildSet {
-        for (group in brokerPostingGroups(ops)) {
-            if (group.operationIds.none(disputed::contains)) continue
-            val first = byId.getValue(group.operationIds.first())
-            val type = if (first.isStandaloneWithholding()) WITHHOLDING else first.opType.uppercase()
-            for (alias in group.aliases) {
-                add(DisputedBrokerAlias(group.institutionCode.lowercase(), group.externalAccountRef.lowercase(), type, alias))
-            }
-        }
-    }
-}
 
 // Choices in older operations are relative to the actor making the decision, never the receiver.
 private fun WireLedgerOperation.selectedBrokerOperation(members: List<WireLedgerOperation>): String? {
@@ -97,15 +65,15 @@ internal fun brokerResolutions(
 ): BrokerDecisions {
     val decisions = byId.values.filter {
         it.opType == "CONFLICT_RESOLVE" && it.operationId in evaluation.appliedOperationIds &&
-            (it.payload.stringField("choice") ?: it.payload.stringField("action"))?.uppercase() !in
-            setOf("KEEP_BOTH", "RECONCILE_SNAPSHOT")
+            !it.payload.keepsBoth() &&
+            (it.payload.stringField("choice") ?: it.payload.stringField("action"))?.uppercase() != "RECONCILE_SNAPSHOT"
     }
     if (decisions.isEmpty()) return BrokerDecisions()
     val byConflict = decisions.groupBy { it.payload.stringField("conflictId") ?: it.entityId }
     val byMember = decisions.flatMap { op -> op.payload.ids("conflictingOpIds").orEmpty().map { it to op } }
         .groupBy({ it.first }, { it.second })
     val disputed = mutableMapOf<SyncConflictRecord, List<String>>()
-    val ordered = brokerOperationsWithPendingLinks(byId, evaluation)
+    val ordered = evaluation.orderedOperationIds.map(byId::getValue)
     val resolved = brokerPostingGroups(ordered).mapNotNull { posting ->
         val ids = posting.operationIds
         if (ids.size < 2) return@mapNotNull null

@@ -311,34 +311,7 @@ class AccountRepository(
         require(cleanInst.isNotEmpty() && cleanRef.isNotEmpty()) { "INVALID_ACCOUNT_ID" }
         val instLabel = if (cleanInst == "schwab") "Charles Schwab" else "Interactive Brokers"
         val exactToken = "externalAccountRef:$cleanInst:$cleanRef"
-        val legacyToken = "externalAccountRef:$cleanRef"
-
-        val matchedIds = mutableListOf<String>()
-        db.rawQuery(
-            "SELECT id, institution, notes FROM accounts WHERE archived = 0 ORDER BY created_at ASC",
-            null,
-        ).use { c ->
-            while (c.moveToNext()) {
-                val id = c.getString(0)
-                val inst = c.getString(1).orEmpty()
-                val notes = c.getString(2).orEmpty()
-                val tokens = notes.split('\n', ';', '|')
-                    .map { it.trim() }
-                    .filter { it.isNotEmpty() }
-                val isExact = tokens.any { it.equals(exactToken, ignoreCase = true) }
-                val isLegacyExact = inst.equals(instLabel, ignoreCase = true) &&
-                    tokens.any { it.equals(legacyToken, ignoreCase = true) }
-                if (isExact || isLegacyExact) {
-                    matchedIds += id
-                }
-            }
-        }
-        if (matchedIds.size > 1) {
-            throw IllegalStateException("AMBIGUOUS_BROKER_ACCOUNT_MAPPING")
-        }
-        if (matchedIds.size == 1) {
-            return matchedIds.single()
-        }
+        db.mappedBrokerAccountId(cleanInst, cleanRef)?.let { return it }
 
         ensureDefaultGroupsInTx(db, now)
         val suffix = if (cleanRef.length > 4) cleanRef.takeLast(4) else cleanRef

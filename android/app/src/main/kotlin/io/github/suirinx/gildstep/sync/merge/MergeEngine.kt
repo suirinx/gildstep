@@ -16,15 +16,32 @@ import io.github.suirinx.gildstep.sync.operations.stringField
 import io.github.suirinx.gildstep.sync.protocol.SyncCrypto
 import java.time.Instant
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 
+internal fun JsonObject.keepsBoth(): Boolean =
+    stringField("choice").equals("KEEP_BOTH", true) || stringField("action").equals("KEEP_BOTH", true)
+
 internal fun buildBrokerEconomicFingerprint(op: WireLedgerOperation): List<String> {
     // Locally created account UUIDs can differ on two offline peers with the same broker mapping.
     val account = op.payload.stringField("externalAccountRef")?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
         ?: op.payload.stringField("accountId").orEmpty().trim()
+    if (op.hasBrokerCashId()) {
+        val currency = op.payload.stringField("currency").orEmpty().trim().uppercase()
+        fun minor(raw: String?, signed: Boolean = false) =
+            (MoneyMath.parseMinorUnits(raw ?: "0", currency, allowNegative = signed) as? MoneyParseResult.Ok)?.value
+        val gross = minor(op.payload.stringField("grossAmount") ?: op.payload.stringField("amount"), signed = true)
+        val fee = minor(op.payload.stringField("fee"))
+        val tax = minor(op.payload.stringField("tax"))
+        if (gross != null && fee != null && tax != null) {
+            val debit = brokerCashGross(gross, fee, tax) + fee + tax
+            return listOf("FEE", account, currency, debit.toString())
+        }
+    }
     val instrument = (op.payload.stringField("instrumentIdentityKey")
         ?: op.payload.stringField("instrumentId")
         ?: op.payload.stringField("symbol")
@@ -294,8 +311,25 @@ class MergeEngine(
         val conflicts = linkedMapOf<String, SyncConflictRecord>()
         for (c in existingConflicts) conflicts[c.conflictId] = c
 
+        val originalPostings = brokerPostingGroups(orderedOps)
         val resolutionsByConflict = orderedOps
-            .filter { it.opType == "CONFLICT_RESOLVE" }
+            .filter { op ->
+                if (op.opType != "CONFLICT_RESOLVE") return@filter false
+                if (!op.payload.keepsBoth()) return@filter true
+                // A legacy decision is acknowledged for sequence continuity only.
+                // It cannot unlock this bucket or suppress one of its candidates.
+                val cid = op.payload.stringField("conflictId") ?: op.entityId
+                val suppressed = op.payload.stringField("suppressedOpId")
+                val members = op.payload["conflictingOpIds"] as? JsonArray
+                originalPostings.none { group ->
+                    if (group.operationIds.size < 2) return@none false
+                    val first = opById.getValue(group.operationIds.first())
+                    val key = listOf(group.institutionCode, group.externalAccountRef, first.opType, first.entityId).joinToString("|")
+                    (suppressed != null && suppressed in group.operationIds) ||
+                        members.orEmpty().any { it is JsonPrimitive && it.content in group.operationIds } ||
+                        cid == deterministicConflictId("broker_order_mismatch", "entity:$key", group.operationIds)
+                }
+            }
             .groupBy { it.payload.stringField("conflictId") ?: it.entityId }
         val suppressedOpIdsByResolution = linkedSetOf<String>()
         val resolvedConflictIds = linkedSetOf<String>()
@@ -405,13 +439,14 @@ class MergeEngine(
             }
         }
         val duplicateAckOps = linkedSetOf<String>()
-        val postings = brokerPostingGroups(orderedOps.filter { it.operationId !in suppressedOpIdsByResolution })
+        val postings = if (suppressedOpIdsByResolution.isEmpty()) originalPostings
+            else brokerPostingGroups(orderedOps.filter { it.operationId !in suppressedOpIdsByResolution })
         for (posting in postings) {
             val ids = posting.operationIds
             val first = opById.getValue(ids.first())
             if (ids.size > 1) {
                 val fingerprint = buildBrokerEconomicFingerprint(first)
-                if (ids.drop(1).any { buildBrokerEconomicFingerprint(opById.getValue(it)) != fingerprint }) {
+                if (posting.pendingOwner == null && ids.drop(1).any { buildBrokerEconomicFingerprint(opById.getValue(it)) != fingerprint }) {
                     val key = listOf(posting.institutionCode, posting.externalAccountRef, first.opType, first.entityId).joinToString("|")
                     val cid = deterministicConflictId("broker_order_mismatch", "entity:$key", ids)
                     if (cid !in resolvedConflictIds) {
@@ -572,7 +607,7 @@ class MergeEngine(
             val qtyScaled = op.payload.stringField("quantity")?.let {
                 (MoneyMath.parseScaledQty(it) as? MoneyParseResult.Ok)?.value
             } ?: 0L
-            val grossMinor = op.payload.stringField("grossAmount")?.let {
+            val grossMinor = (op.payload.stringField("grossAmount") ?: op.payload.stringField("amount"))?.let {
                 (MoneyMath.parseMinorUnits(it, currency, allowNegative = true) as? MoneyParseResult.Ok)?.value
             } ?: 0L
             val feeMinor = op.payload.stringField("fee")?.let {
@@ -582,7 +617,7 @@ class MergeEngine(
                 (MoneyMath.parseMinorUnits(it, currency) as? MoneyParseResult.Ok)?.value
             } ?: 0L
 
-            if (accId != null && !instKey.isNullOrBlank()) {
+            if (accId != null && !instKey.isNullOrBlank() && op.opType !in setOf("FEE", "DIVIDEND_TAX_ADJUSTMENT", "DIVIDEND")) {
                 val bucketKey = "$accId:$instKey"
                 val curPos = positions[bucketKey] ?: ProjectedPositionBucket(accId, instKey, currency, 0L, 0L, false)
                 if (bucketKey !in baselinePositionsBeforeBucketOps && op.opType == "SELL") {
@@ -668,7 +703,11 @@ class MergeEngine(
                 val curCash = cashBuckets[cashKey] ?: ProjectedCashBucketState(accId, currency, 0L, false)
                 val delta = when (op.opType) {
                     "DEPOSIT", "CONTRIBUTION", "DIVIDEND", "INTEREST" -> grossMinor - feeMinor - taxMinor
-                    "WITHDRAW", "REDEMPTION", "FEE", "REPAYMENT" -> -(grossMinor + feeMinor + taxMinor)
+                    "FEE", "DIVIDEND_TAX_ADJUSTMENT" -> {
+                        val gross = if (op.hasBrokerCashId()) brokerCashGross(grossMinor, feeMinor, taxMinor) else grossMinor
+                        -(gross + feeMinor + taxMinor)
+                    }
+                    "WITHDRAW", "REDEMPTION", "REPAYMENT" -> -(grossMinor + feeMinor + taxMinor)
                     "TRANSFER_INTERNAL" -> grossMinor
                     else -> 0L
                 }

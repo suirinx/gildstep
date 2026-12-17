@@ -165,7 +165,7 @@ fun ConflictResolutionScreen(
                         ) {
                             Text(if (isZh) "保留远端" else "Keep Remote", maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
-                        OutlinedButton(
+                        if (conflict.conflictKind != "broker_order_mismatch") OutlinedButton(
                             onClick = { viewModel.resolveConflictOneClick(conflict.conflictId, "KEEP_BOTH") },
                             modifier = Modifier
                                 .weight(1f)

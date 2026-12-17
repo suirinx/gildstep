@@ -628,7 +628,7 @@
     "newAliasBadge": "New broker aliases: {{count}}",
     "conflictCountBadge": "Conflicts quarantined: {{count}}",
     "conflictBadge": "Reconcile Required",
-    "conflictNotice": "{{count}} row(s) match an existing broker ID with contradictory amounts or metadata and have been quarantined out of automatic import. Review them before manually reconciling.",
+    "conflictNotice": "Conflicting rows blocked the entire statement. To correct an entry, reverse the original and import the complete statement again.",
     "posDiffsTitle": "Position Reconciliation Diffs",
     "cashDiffsTitle": "Cash Balance Reconciliation Diffs",
     "commitSelectedBtn": "Commit Selected Entries",

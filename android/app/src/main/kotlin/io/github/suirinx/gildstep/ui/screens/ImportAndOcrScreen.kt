@@ -183,7 +183,10 @@ fun ImportAndOcrScreen(
                         SegmentedPillBar(
                             items = accounts,
                             selectedItem = accounts.firstOrNull { it.id == selectedAccountId } ?: accounts.first(),
-                            onSelect = { selectedAccountId = it.id },
+                            onSelect = {
+                                if (selectedAccountId != it.id) viewModel.refreshCsvTarget(it.id)
+                                selectedAccountId = it.id
+                            },
                             labelProvider = { it.name },
                         )
                     }
@@ -346,7 +349,12 @@ fun ImportAndOcrScreen(
                         border = BorderStroke(1.dp, colors.statusDanger.copy(alpha = 0.5f)),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(err, style = MaterialTheme.typography.bodySmall, color = colors.statusDanger, modifier = Modifier.padding(12.dp))
+                        val message = when (err) {
+                            "BROKER_IMPORT_CHANNEL_LOCKED" -> stringResource(R.string.broker_import_channel_locked)
+                            "BROKER_ACCOUNT_CONFLICT_LOCKED" -> stringResource(R.string.broker_account_conflict_locked)
+                            else -> err
+                        }
+                        Text(message, style = MaterialTheme.typography.bodySmall, color = colors.statusDanger, modifier = Modifier.padding(12.dp))
                     }
                 }
             }

@@ -242,7 +242,12 @@ class ImportOcrViewModel(
             }
             when (outcome) {
                 is ClipboardParseOutcome.TabularCsv -> {
-                    _uiState.value = _uiState.value.copy(csvPreview = outcome.preview, ocrCandidates = emptyList(), ocrDiffItems = emptyList())
+                    cachedCsvBytes = null
+                    val checked = runCatching { checkCsvTarget(outcome.preview, targetAccountId) }
+                    _uiState.value = _uiState.value.copy(
+                        csvPreview = checked.getOrNull(), errorMessage = checked.exceptionOrNull()?.message, hasCachedCsvFile = false,
+                        ocrCandidates = emptyList(), ocrDiffItems = emptyList(),
+                    )
                 }
                 is ClipboardParseOutcome.OcrCandidates -> {
                     val diff = buildOcrHoldingsDiff(outcome.output.candidates)
@@ -270,7 +275,7 @@ class ImportOcrViewModel(
         forcedPreset: BuiltinCsvPresetId? = null,
     ) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isParsingCsv = true, errorMessage = null)
+            _uiState.value = _uiState.value.copy(isParsingCsv = true, csvPreview = null, errorMessage = null)
             runCatching {
                 val bytes = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -311,7 +316,7 @@ class ImportOcrViewModel(
     ) {
         cachedCsvBytes = bytes
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isParsingCsv = true, errorMessage = null)
+            _uiState.value = _uiState.value.copy(isParsingCsv = true, csvPreview = null, errorMessage = null)
             runCatching {
                 parseCsvBytesInternal(bytes, targetAccountId, forcedPreset)
             }.onSuccess { preview ->
@@ -341,7 +346,7 @@ class ImportOcrViewModel(
         val existingFps = container.ledgerRepo.listActiveEventFingerprints()
         val fileSha = CsvImportEngine.sha256Hex(rawText.toByteArray(Charsets.UTF_8))
         val dupFile = container.ledgerRepo.hasImportBatchFileSha(fileSha)
-        CsvImportEngine.previewImport(
+        val preview = CsvImportEngine.previewImport(
             rawText = rawText,
             targetAccountId = targetAccountId,
             existingFingerprints = existingFps,
@@ -349,6 +354,22 @@ class ImportOcrViewModel(
             forcedPresetId = forcedPreset,
             defaultCurrency = container.preferencesRepo.preferences.value.baseCurrency,
         )
+        checkCsvTarget(preview, targetAccountId)
+    }
+
+    private suspend fun checkCsvTarget(preview: CsvImportPreviewResult, accountId: String): CsvImportPreviewResult {
+        val first = preview.rows.firstOrNull() ?: return preview
+        if (accountId.isNotBlank()) {
+            container.ledgerRepo.previewBrokerImport(listOf(CsvImportEngine.toRecordEconomicEventInput(first.row, accountId)))
+        }
+        return preview
+    }
+
+    fun refreshCsvTarget(accountId: String) {
+        if (_uiState.value.csvPreview == null) return
+        val file = cachedCsvBytes
+        if (file != null) previewCsvBytes(file, accountId, _uiState.value.selectedPreset)
+        else parseRawOcrOrClipboardText(_uiState.value.clipboardText, accountId)
     }
 
     /**
@@ -384,6 +405,7 @@ class ImportOcrViewModel(
             _uiState.value = _uiState.value.copy(isParsingCsv = true, errorMessage = null)
             runCatching {
                 val resolvedAccountId = ensureTargetAccountExists(targetAccountId)
+                checkCsvTarget(preview, resolvedAccountId)
                 // Automatic Backup Trigger #3: Pre-Batch Import
                 container.recoveryGuard.createAutomaticLocalBackup(
                     dbHelper = container.ledgerDbHelper,

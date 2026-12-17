@@ -70,6 +70,12 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
     private suspend fun GildstepAppContainer.book(vararg rows: RecordEconomicEventInput) =
         ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(rows.map { mapping to it })
 
+    private suspend fun GildstepAppContainer.blocked(code: String, vararg rows: RecordEconomicEventInput) {
+        val before = operationStore.listAllOperations()
+        assertEquals(code, runCatching { book(*rows) }.exceptionOrNull()?.message)
+        assertEquals(before, operationStore.listAllOperations())
+    }
+
     private val GildstepAppContainer.db get() = ledgerDbHelper.writableDatabase
     private fun SQLiteDatabase.number(sql: String, vararg args: String): Long = rawQuery(sql, args).use {
         assertTrue(it.moveToFirst())
@@ -117,7 +123,8 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
             assertEquals(1L, app.db.number("SELECT COUNT(*) FROM ledger_events WHERE event_type = 'BUY'"))
             assertEquals(1L, app.db.number("SELECT COUNT(*) FROM position_entries"))
             assertEquals(1L, app.db.number("SELECT COUNT(*) FROM cash_entries"))
-            assertEquals(3, app.book(buy("trade:TRD-9"), buy("exec:EX-9"), buy("tx:T9")).skippedActiveCount)
+            app.blocked("BROKER_IMPORT_OWNER_LOCKED", buy("trade:TRD-9"))
+            assertEquals(3L, app.db.number("SELECT COUNT(*) FROM broker_id_aliases"))
             assertBalances(app.db)
         }
     }
@@ -153,9 +160,8 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
             assertEquals(1L, app.db.number("SELECT COUNT(*) FROM ledger_events WHERE materialized_status = 'quarantined'"))
             app.ledgerDbHelper.close()
             val peerOnly = if (own == local) buy("tx:R").copy(feeMinor = 100L) else buy("trade:L")
-            val blocked = app.book(peerOnly)
-            assertTrue(blocked.committed.isEmpty())
-            assertEquals(1, blocked.reconcileConflictCount)
+            app.blocked("BROKER_ACCOUNT_CONFLICT_LOCKED", peerOnly)
+            app.blocked("BROKER_ACCOUNT_CONFLICT_LOCKED", buy("trade:UNRELATED"))
             assertEquals(1, app.syncStateRepo.listOpenConflicts().size)
             assertBalances(app.db, shares = 0, cash = 0)
         }
@@ -192,16 +198,13 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
                 assertWinner(receiver)
             }
         }
-        for (app in listOf(first, second)) {
-            val rows = listOf("trade:L", "exec:E", "tx:R").map { buy(it).copy(feeMinor = fee) }
-            assertEquals(3, app.book(*rows.toTypedArray()).skippedActiveCount)
-            assertBalances(app.db, cash = -100_000L - fee)
-        }
+        assertWinner(first)
+        assertWinner(second)
     }
 
     @Test
-    fun otherBrokerChoicesStillUseTheOriginalResolutionPath(): Unit = runBlocking {
-        for (choice in listOf(ConflictResolutionChoice.KEEP_BOTH, ConflictResolutionChoice.RECONCILE_SNAPSHOT)) {
+    fun brokerKeepBothIsForbiddenLocallyAndIgnoredOnEveryReplay(): Unit = runBlocking {
+        for (field in listOf("action", "choice")) {
             val app = peer()
             val left = operation(a, "BUY", "left", payload("trade:L"))
             val right = operation(b, "BUY", "right", buildJsonObject {
@@ -209,10 +212,102 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
                 put("fee", "1.00")
             })
             val conflict = app.createMergeEngine(ledger).ingestOperations(listOf(left, right), "lan").evaluation.conflicts.single()
-            val receipt = app.createConflictResolver(ledger).resolveOneClick(conflict, choice, ledger, 1, a)
+            val forbidden = "BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN"
+            assertEquals(forbidden, runCatching {
+                app.createConflictResolver(ledger).resolveOneClick(conflict, ConflictResolutionChoice.KEEP_BOTH, ledger, 1, a)
+            }.exceptionOrNull()?.message)
+            val legacy = operation(a, "CONFLICT_RESOLVE", conflict.conflictId, buildJsonObject {
+                put("conflictId", conflict.conflictId)
+                put(field, if (field == "action") "keep_both" else "KEEP_BOTH")
+                put("conflictingOpIds", JsonArray(listOf(JsonPrimitive(left.operationId), JsonPrimitive(right.operationId))))
+                put("winningOpIds", JsonArray(listOf(JsonPrimitive(left.operationId))))
+                put("suppressedOpId", right.operationId)
+            }, left)
+            assertEquals(forbidden, runCatching {
+                app.syncStateRepo.resolveConflict(conflict.conflictId, legacy.payload.toString(), legacy.operationId)
+            }.exceptionOrNull()?.message)
+            assertEquals(2, app.operationStore.listAllOperations().size)
+            repeat(2) {
+                val state = app.createMergeEngine(ledger).ingestOperations(listOf(legacy), "lan").evaluation
+                assertEquals(setOf(left.operationId, right.operationId), state.quarantinedOperationIds)
+                assertEquals(conflict.conflictId, app.syncStateRepo.listOpenConflicts().single().conflictId)
+                assertBalances(app.db, shares = 0, cash = 0)
+                app.ledgerDbHelper.close()
+            }
+            val chooseLeft = operation(a, "CONFLICT_RESOLVE", conflict.conflictId, buildJsonObject {
+                put("conflictId", conflict.conflictId)
+                put("choice", "KEEP_LOCAL")
+                put("conflictingOpIds", JsonArray(listOf(JsonPrimitive(left.operationId), JsonPrimitive(right.operationId))))
+                put("winningOpIds", JsonArray(listOf(JsonPrimitive(left.operationId))))
+                put("suppressedOpId", right.operationId)
+            }, legacy)
+            val resolved = app.createMergeEngine(ledger).ingestOperations(listOf(chooseLeft, legacy), "lan")
+            assertTrue(resolved.evaluation.conflicts.isEmpty())
             assertTrue(app.syncStateRepo.listOpenConflicts().isEmpty())
-            val stored = app.operationStore.listAllOperations().single { it.opType == "CONFLICT_RESOLVE" }
-            assertEquals(receipt.resolutionOperation.operationHash, stored.operationHash)
+            assertBalances(app.db)
+        }
+    }
+
+    @Test
+    fun twoContradictoryOwnersConnectedByLegacyPendingClaimsRemainIsolated(): Unit = runBlocking {
+        val left = operation(a, "BUY", "left", payload("trade:L"))
+        val right = operation(b, "BUY", "right", buildJsonObject {
+            for ((key, value) in payload("trade:R")) put(key, value)
+            put("fee", "1.00")
+        })
+        val link = buildJsonObject {
+            put("institutionCode", "ibkr")
+            put("externalAccountRef", "U_TEST")
+            put("pendingBrokerAliases", JsonArray(listOf(JsonPrimitive("exec:SHARED"))))
+        }
+        val edits = listOf(
+            operation(a, "EDIT_NON_ECONOMIC", "left", link, left),
+            operation(b, "EDIT_NON_ECONOMIC", "right", link, right),
+        )
+        for ((index, app) in listOf(peer(), peer()).withIndex()) {
+            val engine = app.createMergeEngine(ledger)
+            engine.ingestOperations(listOf(left, right), "local")
+            val result = engine.ingestOperations(if (index == 0) edits else edits.reversed(), "lan").evaluation
+            assertEquals(setOf(left.operationId, right.operationId), result.quarantinedOperationIds)
+            assertEquals("broker_order_mismatch", result.conflicts.single().conflictKind)
+            app.blocked("BROKER_ACCOUNT_CONFLICT_LOCKED", buy("trade:OTHER"))
+            assertBalances(app.db, shares = 0, cash = 0)
+        }
+    }
+
+    @Test
+    fun cashIdentityPrecedesAmountComparisonInEitherArrivalOrder(): Unit = runBlocking {
+        for ((institution, id) in listOf("ibkr" to "tx:W", "schwab" to "act:W")) {
+            fun cash(type: String, amount: String, currency: String = "USD") = buildJsonObject {
+                for ((key, value) in payload(id, kind = type)) put(key, value)
+                put("institutionCode", institution)
+                put("currency", currency)
+                put(if (type == "FEE") "fee" else "tax", amount)
+                if (type != "FEE") put("symbol", "AAPL")
+            }
+            val type = "DIVIDEND_TAX_ADJUSTMENT"
+            val fee = operation(a, "FEE", "fee", cash("FEE", "5"))
+            val tax = operation(b, type, "tax", cash(type, "5.00"))
+            for ((one, two) in listOf(fee to tax, tax to fee)) {
+                val app = peer()
+                val engine = app.createMergeEngine(ledger)
+                engine.ingestOperations(listOf(one), "local")
+                val state = engine.ingestOperations(listOf(two), "lan").evaluation
+                assertEquals(setOf(fee.operationId), state.duplicateAckOperationIds)
+                assertEquals(-500L, state.cashByBucket.values.single().balanceMinor)
+                assertEquals(1L, app.db.number("SELECT COUNT(*) FROM ledger_events WHERE event_type = ?", type))
+                assertBalances(app.db, shares = 0, cash = -500)
+            }
+            for (changed in listOf(cash(type, "6"), cash(type, "5", "HKD"))) {
+                val app = peer()
+                val engine = app.createMergeEngine(ledger)
+                val conflict = operation(b, type, "changed", changed)
+                engine.ingestOperations(listOf(fee), "local")
+                val state = engine.ingestOperations(listOf(conflict), "lan").evaluation
+                assertEquals(setOf(fee.operationId, conflict.operationId), state.quarantinedOperationIds)
+                assertEquals("broker_order_mismatch", state.conflicts.single().conflictKind)
+                assertBalances(app.db, shares = 0, cash = 0)
+            }
         }
     }
 
@@ -270,7 +365,7 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
         app.ledgerDbHelper.close()
         assertEquals("active", app.ledgerRepo.listAllEvents().single().materializedStatus)
         assertBalances(app.db)
-        assertEquals(1, app.book(buy("exec:E")).skippedActiveCount)
+        app.blocked("BROKER_IMPORT_OWNER_LOCKED", buy("trade:L"))
     }
 
     @Test
@@ -379,7 +474,7 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
             assertEquals(1_000_000_000L, outcome.evaluation.positionsByBucket.values.single().quantityScaled)
             engine.ingestOperations(all, "lan")
             assertEquals(1L, app.db.number("SELECT COUNT(*) FROM ledger_events WHERE materialized_status = 'reversed'"))
-            assertEquals(2, app.book(buy("trade:TRD-1"), buy("exec:EX-1")).skippedActiveCount)
+            app.blocked("BROKER_IMPORT_OWNER_LOCKED", buy("trade:TRD-1"))
             assertBalances(app.db)
         }
     }
@@ -400,7 +495,7 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
             assertTrue(outcome.evaluation.conflicts.isEmpty())
             assertTrue(outcome.duplicateAckOperationIds.isEmpty())
             assertEquals(4L, app.db.number("SELECT COUNT(DISTINCT broker_order_id) FROM ledger_events"))
-            assertEquals(2, app.book(buy("trade:9991"), buy("exec:9991")).skippedActiveCount)
+            app.blocked("BROKER_IMPORT_OWNER_LOCKED", buy("trade:9991"))
             assertBalances(app.db, shares = 20, cash = -190_500)
         }
     }
@@ -458,11 +553,9 @@ class BrokerAliasProjectionTest : BrokerAliasFixture() {
             trade.copy(feeMinor = 50, taxMinor = 100), trade.copy(businessDate = "2026-03-11"),
             trade.copy(unitPriceScaled = trade.unitPriceScaled + 1), trade.copy(settleCashAutomatically = false),
         )
-        val result = app.book(*changed.toTypedArray())
-        assertEquals(changed.size, result.reconcileConflictCount)
-        assertTrue(result.committed.isEmpty())
+        for (row in changed) app.blocked("BROKER_BATCH_CONFLICT", row)
         assertBalances(app.db, cash = -100_150)
         app.db.execSQL("UPDATE cash_entries SET amount_delta_minor = -amount_delta_minor")
-        assertEquals(1, app.book(trade).reconcileConflictCount)
+        app.blocked("BROKER_BATCH_CONFLICT", trade)
     }
 }

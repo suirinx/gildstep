@@ -24,8 +24,7 @@ import { APP_USER_AGENT } from '../../appVersion'
 import {
   ensureBrokerIdAliasesTable,
   linkStandaloneWithholdings,
-  promoteBrokerWithholding,
-  reserveBrokerAliases
+  promoteBrokerWithholding
 } from './brokerAliasStorage'
 import {
   emitSyncedBrokerAliasesUpdateOp,
@@ -82,7 +81,8 @@ import { resolveFxRateMicros } from '../../../shared/engine/accounting'
 import { buildContentFingerprint } from '../../../shared/engine/csv'
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import { FX_SCALE } from '../../../shared/engine/money'
-import type { SqliteEngine } from '../../db/engine'
+import { DbEngineError, type SqliteEngine } from '../../db/engine'
+import { checkBrokerImport } from '../../db/brokerImportPolicy'
 import type { DomainRepositories } from '../../db/repositories'
 import {
   isSafeStorageAvailableSync,
@@ -3561,67 +3561,48 @@ export class BrokerSyncService {
       canonicalExternalAccountRef,
       targetAccountId
     )
-    const activeEventIds = new Set<string>()
     const eventEconKeyById = new Map<string, string>()
     const eventsWithNamespacedAliases = new Set<string>()
-    const loadedAliasRows: Array<{
+    const reversedByEvent = new Map<string, ReversedBrokerAliases>()
+    // Read the original posting and subsequent alias edits even if the local index
+    // was lost. Joining live event IDs excludes suppressed copies after resolution.
+    const hasIndex = engine.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='broker_sync_id_aliases'")
+    const aliasRows = engine.all<{
       alias_key: string
       event_id: string
-      econ_key: string
+      event_type: LedgerEventType
+      econ_key: string | null
       external_tx_id: string | null
-      event_date: string
-    }> = []
-
-    // Pre-load atomically persisted namespaced authoritative aliases for active (non-reversed) events
-    // so events tracked by namespaced aliases (even if `external_tx_id` was NULL due to cross-namespace
-    // raw-ID collision) are recognized as same-channel authoritative and never polluted with `raw:`.
-    const hasAliasTable = engine.get<{ cnt: number }>(
-      `SELECT COUNT(*) AS cnt FROM sqlite_master WHERE type = 'table' AND name = 'broker_sync_id_aliases'`
+      is_reversed: number
+    }>(
+      `WITH aliases AS (
+         SELECT o.entity_id AS event_id, a.value AS alias_key, NULL AS econ_key
+         FROM ledger_operations o, json_each(o.payload_json, '$.brokerAliases') a
+         WHERE o.entity_type = 'ledger_event' AND o.apply_status != 'rejected'
+           AND a.type = 'text'
+         ${hasIndex ? 'UNION ALL SELECT event_id, alias_key, econ_key FROM broker_sync_id_aliases' : ''}
+       )
+       SELECT a.*, e.event_type, e.external_tx_id, e.id IN (
+         SELECT reverses_event_id FROM ledger_events
+         WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
+       ) AS is_reversed
+       FROM aliases a JOIN ledger_events e ON e.id = a.event_id
+       WHERE e.institution_code = ? AND e.external_account_ref IN (?, ?)
+         AND e.event_type != 'REVERSAL'`, provider, canonicalExternalAccountRef, targetAccountId
     )
-    if (hasAliasTable && Number(hasAliasTable.cnt) > 0) {
-      const reversedByEvent = new Map<string, ReversedBrokerAliases>()
-      const aliasRows = engine.all<{
-        alias_key: string
-        event_id: string
-        econ_key: string
-        external_tx_id: string | null
-        is_reversed: number
-        event_date: string
-      }>(
-        `SELECT a.alias_key, a.event_id, a.econ_key, le.external_tx_id, le.event_date,
-                le.id IN (
-                  SELECT reverses_event_id FROM ledger_events
-                  WHERE event_type = 'REVERSAL' AND reverses_event_id IS NOT NULL
-                ) AS is_reversed
-         FROM broker_sync_id_aliases a
-         JOIN ledger_events le ON le.id = a.event_id
-         WHERE a.institution_code = ?
-           AND a.external_account_ref IN (?, ?)
-           AND le.event_type != 'REVERSAL'`,
-        provider,
-        canonicalExternalAccountRef,
-        targetAccountId
-      )
-      for (const ar of aliasRows) {
-        if (!ar.alias_key) continue
-        // Preview also reads pre-migration databases, without mutating them.
-        const aliasKey = brokerAliasStorageKey(ar.econ_key.split('|', 1)[0], brokerAliasWireKey(ar.alias_key))
-        if (Number(ar.is_reversed) === 1) {
-          // Keep the original ID relationship for partial-ID replacements, without
-          // treating a reversed event as an active duplicate.
-          let prior = reversedByEvent.get(ar.event_id)
-          if (!prior) {
-            prior = { aliases: [] }
-            reversedByEvent.set(ar.event_id, prior)
-          }
-          prior.aliases.push(aliasKey)
-          reversedAliases.set(aliasKey, prior)
-          continue
+    for (const row of aliasRows) {
+      const wire = brokerAliasWireKey(row.alias_key)
+      row.alias_key = brokerAliasStorageKey(row.event_type, wire)
+      if (row.is_reversed) {
+        let prior = reversedByEvent.get(row.event_id)
+        if (!prior) {
+          prior = { aliases: [] }
+          reversedByEvent.set(row.event_id, prior)
         }
-        loadedAliasRows.push({ ...ar, alias_key: aliasKey })
-        if (!brokerAliasWireKey(aliasKey).startsWith('raw:')) {
-          eventsWithNamespacedAliases.add(ar.event_id)
-        }
+        if (!prior.aliases.includes(row.alias_key)) prior.aliases.push(row.alias_key)
+        reversedAliases.set(row.alias_key, prior)
+      } else if (!wire.startsWith('raw:')) {
+        eventsWithNamespacedAliases.add(row.event_id)
       }
     }
 
@@ -3660,6 +3641,8 @@ export class BrokerSyncService {
         pr.event_id,
         buildBrokerEconomicCompatibilityKey({
           eventType: pr.event_type,
+          eventDate: pr.event_date,
+          unitPriceScaled: pr.unit_price_scaled,
           symbol: pr.symbol,
           currency: pr.currency,
           quantityScaled: Math.abs(pr.quantity_delta_scaled),
@@ -3726,6 +3709,8 @@ export class BrokerSyncService {
         cr.event_id,
         buildBrokerEconomicCompatibilityKey({
           eventType: cr.event_type,
+          eventDate: cr.event_date,
+          unitPriceScaled: null,
           symbol: null,
           currency: cr.currency,
           quantityScaled: null,
@@ -3761,7 +3746,6 @@ export class BrokerSyncService {
     for (const r of activeExtRows) {
       const primaryId = r.external_tx_id.trim()
       if (!hasAuthoritativeBrokerExternalId({ externalId: primaryId })) continue
-      activeEventIds.add(r.id)
       // Only add legacy `raw:` alias when the event does NOT already have explicit namespaced aliases
       if (!eventsWithNamespacedAliases.has(r.id)) {
         if (r.event_type !== 'FEE') activeExternalTxIds.add(primaryId)
@@ -3774,12 +3758,15 @@ export class BrokerSyncService {
       }
     }
 
-    for (const ar of loadedAliasRows) {
+    for (const ar of aliasRows) {
+      if (ar.is_reversed) continue
       authoritativeAliasMap.set(ar.alias_key, {
         eventId: ar.event_id,
-        businessDate: ar.event_date,
         primaryExternalTxId: ar.external_tx_id?.trim() ?? '',
-        econKey: ar.econ_key || eventEconKeyById.get(ar.event_id) || null
+        // Older alias indexes omit execution price and date. Read them from the actual trade.
+        econKey: ar.event_type === 'BUY' || ar.event_type === 'SELL'
+          ? eventEconKeyById.get(ar.event_id) ?? ar.econ_key
+          : ar.econ_key || eventEconKeyById.get(ar.event_id) || null
       })
     }
 
@@ -3797,21 +3784,6 @@ export class BrokerSyncService {
           eventId: row.event_id, primaryExternalTxId: '', econKey: null, pending: true
         })
       }
-    }
-
-    // Sync mismatches may have no local posting yet. Block even aliases that
-    // only occur on the remote candidate until the decision is committed.
-    for (const row of engine.all<{ conflict_id: string; alias_key: string; event_type: string }>(
-      `SELECT c.conflict_id, a.value AS alias_key, json_extract(c.details_json, '$.eventType') AS event_type
-       FROM sync_conflicts c, json_each(c.details_json, '$.brokerAliases') a
-       WHERE c.status != 'resolved' AND c.conflict_kind IN ('broker_order_mismatch', 'divergent_conflict_resolution')
-         AND json_extract(c.details_json, '$.institutionCode') = ?
-         AND json_extract(c.details_json, '$.externalAccountRef') IN (?, ?)`,
-      provider, canonicalExternalAccountRef, targetAccountId
-    )) {
-      authoritativeAliasMap.set(brokerAliasStorageKey(row.event_type, row.alias_key), {
-        eventId: row.conflict_id, primaryExternalTxId: '', econKey: null, pending: true, syncConflict: true
-      })
     }
 
     // 1. Persisted ledger_events fingerprints associated with targetAccountId (non-reversed)
@@ -3883,6 +3855,7 @@ export class BrokerSyncService {
       )
     }
 
+    checkBrokerImport(engine, targetAccount.id, provider)
     let snapshot: BrokerNormalizedSnapshot
 
     if (typeof input.rawContent === 'string' && input.rawContent.length > 0) {
@@ -3916,6 +3889,8 @@ export class BrokerSyncService {
     } else {
       snapshot = await this.fetchSchwabApiSnapshot()
     }
+
+    checkBrokerImport(engine, targetAccount.id, provider, snapshot.transactions)
 
     // Reject ambiguous multi-account broker statements mapped onto a single local account
     const distinctBrokerAccountIds = new Set<string>()
@@ -4207,7 +4182,7 @@ export class BrokerSyncService {
 
       const baseCurrency = repos.portfolio.getSettings().baseCurrency
       const canonicalExternalAccountRef = bound.brokerAccountId || targetAccountId
-      ensureBrokerIdAliasesTable(engine)
+      checkBrokerImport(engine, targetAccountId, provider, bound.snapshot.transactions)
       const liveDedupState = this.collectTargetAccountDedupState(
         engine,
         targetAccountId,
@@ -4223,11 +4198,11 @@ export class BrokerSyncService {
         liveDedupState.authoritativeAliasMap,
         liveDedupState.reversedAliases
       )
-      for (const item of bound.preview.transactions) {
-        if (item.status === 'conflict' || item.reconcileRequired) {
-          components[item.index].conflict = true
-        }
+      if (components.some((component) => component.conflict) ||
+          bound.preview.transactions.some((item) => item.status === 'conflict' || item.reconcileRequired)) {
+        throw new DbEngineError('BROKER_BATCH_CONFLICT', 'Conflicting statement rows')
       }
+      ensureBrokerIdAliasesTable(engine)
 
       const isEventReversedInTx = (eventId: string): boolean => {
         const row = engine.get<{ id: string }>(
@@ -4334,25 +4309,6 @@ export class BrokerSyncService {
         if (!owner || owner.withholdingReplay || enrichedComponents.has(component)) continue
         enrichedComponents.add(component)
         const externalAccountRef = tx.brokerAccountId?.trim() || canonicalExternalAccountRef
-        if (component.conflict) {
-          if (component.aliases.length < 2) continue
-          for (const { eventId, syncConflict } of component.owners.values()) {
-            if (syncConflict) continue
-            const confirmed = engine.all<{ alias_key: string }>(
-              'SELECT alias_key FROM broker_sync_id_aliases WHERE event_id = ? ORDER BY alias_key', eventId
-            ).map((row) => brokerAliasWireKey(row.alias_key))
-            const pending = [...new Set([...confirmed, ...component.aliases])].sort()
-            const keys = pending.map((key) => brokerAliasStorageKey(tx.eventType, key))
-            if (reserveBrokerAliases(engine, provider, externalAccountRef, eventId, keys) && syncOutboxWriter) {
-              emitSyncedBrokerAliasesUpdateOp({
-                writer: syncOutboxWriter, eventId, businessDate: tx.eventDate,
-                institutionCode: provider, externalAccountRef,
-                brokerAliases: confirmed, pendingBrokerAliases: pending
-              })
-            }
-          }
-          continue
-        }
         if (component.legacyWithholding) promoteBrokerWithholding(engine, owner.eventId)
         const newlyAdded = persistAliasesInTx(
           externalAccountRef,
@@ -4426,7 +4382,7 @@ export class BrokerSyncService {
         const isLiveDup = isAuthId
           ? component.owner !== null || liveDedupState.unlinkedFingerprints.has(tx.contentFingerprint)
           : liveDedupState.allFingerprints.has(tx.contentFingerprint)
-        if (component.conflict || item.duplicate || isLiveDup) continue
+        if (item.duplicate || isLiveDup) continue
 
         const txFxRateMicros = this.resolveCommitFxRateMicros(
           repos,

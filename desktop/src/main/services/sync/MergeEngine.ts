@@ -3,6 +3,7 @@
 
 import crypto from 'node:crypto'
 import type { SqliteEngine } from '../../db/engine'
+import type { JournalRow } from '../../db/repositories/portfolioRowMappers'
 import {
   canonicalJsonStringify,
   type ImmutableLedgerOperation
@@ -21,7 +22,8 @@ import {
 import { normalizeInstrumentIdentity } from '../../../shared/engine/instrumentIdentity'
 import {
   brokerAliasStorageKey,
-  buildBrokerEconomicCompatibilityKey
+  buildBrokerEconomicCompatibilityKey,
+  isCashId
 } from '../../../shared/engine/brokerSyncReconciler'
 import {
   ensureBrokerIdAliasesTable,
@@ -298,35 +300,28 @@ function applyEconomicEdit(
 
 function extractNormalizedBrokerAliasesFromPayload(payload: Record<string, unknown>): string[] {
   const raw = payload.brokerAliases
-  if (!Array.isArray(raw)) return []
   const out = new Set<string>()
-  for (const item of raw) {
+  for (const item of Array.isArray(raw) ? raw : []) {
     if (typeof item === 'string') {
       const trimmed = item.trim()
       if (trimmed.length > 0) out.add(trimmed)
     }
   }
+  const legacy = payload.brokerOrderId ?? payload.externalTxId
+  if (!out.size && typeof legacy === 'string' && isCashId(legacy.trim())) out.add(legacy.trim())
   return Array.from(out).sort()
 }
 
-// Older standalone withholding operations omitted the tax classification. Rebuild
-// it only from a tax-only payload, a confirmed edit, or an exact cash-leg match.
-// Never mutate the operation store or treat a shared execution ID as a cash ID.
+// Only a tax-only payload or an explicit correction can promote a lone fee.
+// Copies from another device are grouped by cash identity below, before comparing amounts.
 function normalizeBrokerWithholdings(ordered: ImmutableLedgerOperation[]): ImmutableLedgerOperation[] {
   const confirmed = new Set<string>()
-  const taxes = new Map<string, ImmutableLedgerOperation>()
   const scope = (op: ImmutableLedgerOperation) =>
     JSON.stringify([op.payload.institutionCode, op.payload.externalAccountRef])
-  const cashKeys = (op: ImmutableLedgerOperation, amount: bigint) =>
-    extractNormalizedBrokerAliasesFromPayload(op.payload).filter((a) => a.startsWith('tx:')).map((alias) =>
-      JSON.stringify([scope(op), alias, op.businessDate, op.payload.currency, String(amount)]))
   for (const op of ordered) {
     if (!op.payload.institutionCode || !op.payload.externalAccountRef) continue
     if (op.opType === 'EDIT_NON_ECONOMIC' && op.payload.brokerEventType === 'DIVIDEND_TAX_ADJUSTMENT') {
       confirmed.add(scope(op) + (op.payload.targetEntityId ?? op.entityId))
-    } else if (op.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
-      const amount = parseMinor(op.payload, 'tax', parseOptionalCurrency(op.payload))
-      for (const key of cashKeys(op, amount)) taxes.set(key, op)
     }
   }
   return ordered.map((op) => {
@@ -338,16 +333,11 @@ function normalizeBrokerWithholdings(ordered: ImmutableLedgerOperation[]): Immut
     const gross = parseMinor(p, p.grossAmount == null ? 'amount' : 'grossAmount', cur)
     const total = fee + tax || gross
     if (total <= 0n) return op
-    const match = cashKeys(op, total).map((k) => taxes.get(k)).find((t) =>
-      t && (!p.symbol || !t.payload.symbol || p.symbol === t.payload.symbol))
-    if (!match && !confirmed.has(scope(op) + op.entityId) &&
+    if (!confirmed.has(scope(op) + op.entityId) &&
         !(tax > 0n && fee === 0n && (gross === tax || gross === 0n))) return op
     return {
       ...op, opType: 'DIVIDEND_TAX_ADJUSTMENT',
-      payload: {
-        ...p, grossAmount: '0', fee: '0', tax: toSafeNumber(total, 'withholding'),
-        ...(match ? { symbol: match.payload.symbol, instrumentIdentityKey: getPayloadInstrumentId(match) } : {})
-      }
+      payload: { ...p, grossAmount: '0', fee: '0', tax: toSafeNumber(total, 'withholding') }
     }
   })
 }
@@ -362,6 +352,12 @@ function canonicalEconomicFingerprint(op: ImmutableLedgerOperation): string {
       : parseMinor(p, 'amount', cur)
   const feeBig = parseMinor(p, 'fee', cur)
   const taxBig = parseMinor(p, 'tax', cur)
+  if ((op.opType === 'FEE' || op.opType === 'DIVIDEND_TAX_ADJUSTMENT') &&
+      p.institutionCode && p.externalAccountRef &&
+      extractNormalizedBrokerAliasesFromPayload(p).some(isCashId)) {
+    const debit = feeBig + taxBig || (rawGrossBig < 0n ? -rawGrossBig : rawGrossBig)
+    return canonicalJsonStringify({ currency: cur, debit: debit.toString() })
+  }
   const unitPriceBig = parseUnitPriceScaled(p)
   return canonicalJsonStringify({
     opType: op.opType,
@@ -603,7 +599,11 @@ export function evaluateOperationLogState(
   const evaluateResolutions = (
     conflictId: string, resOps: ImmutableLedgerOperation[], members?: string[]
   ): ResolvedConflictOutcome | undefined => {
-    const maximal = findMaximalOps(resOps, observed)
+    // Ignore even a later invalid decision before it can supersede a valid single winner.
+    const eligible = members ? resOps.filter(({ payload }) =>
+      ![payload.action, payload.choice].some((v) => String(v).toLowerCase() === 'keep_both')
+    ) : resOps
+    const maximal = findMaximalOps(eligible, observed)
     const distinctDecisions = new Map<
       string,
       { op: ImmutableLedgerOperation; decision: ConflictResolutionDecision }
@@ -614,7 +614,7 @@ export function evaluateOperationLogState(
       let winningOpIds = Array.isArray(op.payload.winningOpIds)
         ? op.payload.winningOpIds.map(String).sort()
         : undefined
-      if (members && action !== 'keep_both') {
+      if (members) {
         if (!winningOpIds?.length && (action === 'keep_local' || action === 'keep_remote')) {
           // Legacy decisions are relative to the resolving actor, never the receiving device.
           winningOpIds = members.filter((id) =>
@@ -971,6 +971,9 @@ export function evaluateOperationLogState(
     if (mergedAliases.size > 0) {
       for (const alias of [...mergedAliases, ...(pendingByEntity.get(op.entityId) ?? [])]) {
         keys.add(`${effectiveInst}|${effectiveExtAcc}|${brokerAliasStorageKey(op.opType, alias)}`)
+        if (op.opType === 'DIVIDEND_TAX_ADJUSTMENT' && effectiveInst && effectiveExtAcc && isCashId(alias)) {
+          keys.add(`${effectiveInst}|${effectiveExtAcc}|${brokerAliasStorageKey('FEE', alias)}`)
+        }
       }
       opRawAliases.set(op.operationId, {
         institutionCode: effectiveInst,
@@ -1107,7 +1110,7 @@ export function evaluateOperationLogState(
       // Rule #3: Same broker order/alias with identical economic content -> coalesce to single fact
       const priority = (op: ImmutableLedgerOperation) =>
         pendingOwner && anchors[0] === op ? 0 :
-          op.opType === 'DIVIDEND_TAX_ADJUSTMENT' && op.payload.relatedEventId ? 1 : 2
+          op.opType === 'DIVIDEND_TAX_ADJUSTMENT' ? (op.payload.relatedEventId ? 1 : 2) : 3
       const sortedByHash = [...group].sort((a, b) =>
         priority(a) - priority(b) || a.operationHash.localeCompare(b.operationHash))
       const winner = sortedByHash[0]
@@ -1151,9 +1154,13 @@ export function evaluateOperationLogState(
           eventType: first.opType,
           candidates: group.map((o) => ({
             operationId: o.operationId,
+            actorId: o.actorId,
             quantity: o.payload.quantity,
             unitPrice: o.payload.unitPrice,
             grossAmount: o.payload.grossAmount,
+            amount: o.payload.amount,
+            fee: o.payload.fee,
+            tax: o.payload.tax,
             currency: o.payload.currency
           }))
         }
@@ -1168,7 +1175,7 @@ export function evaluateOperationLogState(
           })
         }
         for (const o of group) {
-          if (res.decision.action !== 'keep_both' && !winners.has(o.operationId)) {
+          if (!winners.has(o.operationId)) {
             supersededOpIds.add(o.operationId)
             if (singleWinnerEntityId && o.entityId && o.entityId !== singleWinnerEntityId) {
               duplicateEventIdToCanonical.set(o.entityId, singleWinnerEntityId)
@@ -1834,6 +1841,12 @@ interface PendingBatchOp {
   packetHash: string
 }
 
+interface IngestOptions {
+  transportId?: SyncTransportId
+  remoteObjectRefPrefix?: string
+  enforcePrerequisiteEntities?: boolean
+}
+
 export class MergeEngine implements IMergeEngine {
   private readonly engine: SqliteEngine
   private readonly store: OperationStore
@@ -1870,14 +1883,22 @@ export class MergeEngine implements IMergeEngine {
     return this.getLastEvaluatedState().quarantinedBuckets
   }
 
-  public ingestOperations(
-    operations: readonly ImmutableLedgerOperation[],
-    options?: {
-      transportId?: SyncTransportId
-      remoteObjectRefPrefix?: string
-      enforcePrerequisiteEntities?: boolean
+  public ingestOperations(operations: readonly ImmutableLedgerOperation[], options?: IngestOptions): MergeOutcome {
+    // The inbox, immutable operations, decisions, projections and cursors advance together.
+    // Only publish the evaluated state after SQLite has committed the whole receipt.
+    let result: { outcome: MergeOutcome; evaluated: EvaluatedLedgerState }
+    try {
+      result = this.engine.transaction(() => this.ingestInTransaction(operations, options))
+    } catch (error) {
+      this.pendingPool.clear() // reload the rolled-back inbox on the next attempt
+      throw error
     }
-  ): MergeOutcome {
+    this.publishState(result.evaluated)
+    return result.outcome
+  }
+
+  private ingestInTransaction(operations: readonly ImmutableLedgerOperation[], options?: IngestOptions) {
+    this.loadPendingOperations()
     const transportId: SyncTransportId = options?.transportId ?? 'lan'
     const refPrefix = options?.remoteObjectRefPrefix ?? 'direct'
     const enforcePrereqs = options?.enforcePrerequisiteEntities ?? false
@@ -2159,61 +2180,24 @@ export class MergeEngine implements IMergeEngine {
 
         // All batchSize legs are present and validated! Commit atomically in ONE SQLite transaction!
         batchMembers.sort((a, b) => (a.op.batchIndex ?? 0) - (b.op.batchIndex ?? 0))
-        this.engine.transaction(() => {
-          for (const member of batchMembers) {
-            this.store.appendLocalOperation(member.op, 'applied', null)
-            this.store.upsertInboxEntry({
-              transportId: member.transportId,
-              remoteObjectRef: member.remoteObjectRef,
-              packetHash: member.packetHash,
-              operationId: member.op.operationId,
-              actorId: member.op.actorId,
-              actorEpoch: member.op.actorEpoch,
-              actorSeq: member.op.actorSequence,
-              keyEpoch: member.op.keyEpoch,
-              batchId: member.op.batchId,
-              processingState: 'applied',
-              pendingReason: null
-            })
-            this.pendingPool.delete(member.op.operationId)
-            outcome.appliedOperationIds.push(member.op.operationId)
-            affectedCursors.add(`${member.op.actorId}|${member.op.actorEpoch}`)
-          }
-        })
-        // Remove any earlier legs that were marked pending in this same batch call
-        const appliedSet = new Set(outcome.appliedOperationIds)
-        outcome.pendingOperationIds = outcome.pendingOperationIds.filter((id) => !appliedSet.has(id))
+        for (const member of batchMembers) {
+          this.applyValidated(member, outcome)
+          affectedCursors.add(`${member.op.actorId}|${member.op.actorEpoch}`)
+        }
         continue
       }
 
-      // 5. Commit single validated op into ledger_operations & mark inbox applied
-      this.engine.transaction(() => {
-        this.store.appendLocalOperation(op, 'applied', null)
-        this.store.upsertInboxEntry({
-          transportId,
-          remoteObjectRef: ref,
-          packetHash,
-          operationId: op.operationId,
-          actorId: op.actorId,
-          actorEpoch: op.actorEpoch,
-          actorSeq: op.actorSequence,
-          keyEpoch: op.keyEpoch,
-          batchId: op.batchId,
-          processingState: 'applied',
-          pendingReason: null
-        })
-      })
-      outcome.appliedOperationIds.push(op.operationId)
+      this.applyValidated({ op, transportId, remoteObjectRef: ref, packetHash }, outcome)
     }
 
     // Drain any pending operations whose prerequisites/gaps/batches are now satisfied
-    const retried = this.retryPendingOperations({ enforcePrerequisiteEntities: enforcePrereqs })
-    outcome.appliedOperationIds.push(...retried.appliedOperationIds)
-    outcome.quarantinedConflictIds.push(...retried.quarantinedConflictIds)
-    outcome.rejectedOperationIds.push(...retried.rejectedOperationIds)
+    this.drainPendingOperations(enforcePrereqs, outcome)
+    outcome.pendingOperationIds = operations.length
+      ? outcome.pendingOperationIds.filter((id) => this.pendingPool.has(id))
+      : [...this.pendingPool.keys()]
 
     // Rebuild deterministic projections & sync_conflicts table
-    const evaluated = this.rebuildStateAndPersist()
+    const evaluated = this.persistState()
     for (const c of evaluated.conflicts) {
       if (c.status !== 'resolved' && !outcome.quarantinedConflictIds.includes(c.conflictId)) {
         // Include conflicts newly surfaced by ingested ops
@@ -2230,18 +2214,31 @@ export class MergeEngine implements IMergeEngine {
       this.store.recomputeCursor(transportId, actorId, Number.parseInt(epochStr, 10))
     }
 
-    return outcome
+    return { outcome, evaluated }
+  }
+
+  private applyValidated({ op, transportId, remoteObjectRef, packetHash }: PendingBatchOp, outcome: MergeOutcome): void {
+    this.store.appendLocalOperation(op, 'applied', null)
+    this.store.upsertInboxEntry({
+      transportId, remoteObjectRef, packetHash,
+      operationId: op.operationId,
+      actorId: op.actorId,
+      actorEpoch: op.actorEpoch,
+      actorSeq: op.actorSequence,
+      keyEpoch: op.keyEpoch,
+      batchId: op.batchId,
+      processingState: 'applied',
+      pendingReason: null
+    })
+    this.pendingPool.delete(op.operationId)
+    outcome.appliedOperationIds.push(op.operationId)
   }
 
   public retryPendingOperations(options?: { enforcePrerequisiteEntities?: boolean }): MergeOutcome {
-    const outcome: MergeOutcome = {
-      appliedOperationIds: [],
-      pendingOperationIds: [],
-      quarantinedConflictIds: [],
-      duplicateOperationIds: [],
-      rejectedOperationIds: []
-    }
+    return this.ingestOperations([], options)
+  }
 
+  private loadPendingOperations(): void {
     // Hydrate pendingPool from SQLite sync_inbox if empty (e.g. after app restart)
     if (this.pendingPool.size === 0) {
       const persistedPending = this.store.listPendingInboxEntries()
@@ -2260,10 +2257,12 @@ export class MergeEngine implements IMergeEngine {
         }
       }
     }
+  }
 
+  private drainPendingOperations(enforcePrereqs: boolean, outcome: MergeOutcome): void {
+    if (!this.pendingPool.size) return
     const ledgerId = this.deviceRegistry.getLedgerId()
     const trustedDevices = this.deviceRegistry.getTrustedDeviceAuthMap()
-    const enforcePrereqs = options?.enforcePrerequisiteEntities ?? false
 
     let progress = true
     while (progress && this.pendingPool.size > 0) {
@@ -2384,26 +2383,7 @@ export class MergeEngine implements IMergeEngine {
           })
           if (!allPredsReady) continue
 
-          this.engine.transaction(() => {
-            for (const m of members) {
-              this.store.appendLocalOperation(m.op, 'applied', null)
-              this.store.upsertInboxEntry({
-                transportId: m.transportId,
-                remoteObjectRef: m.remoteObjectRef,
-                packetHash: m.packetHash,
-                operationId: m.op.operationId,
-                actorId: m.op.actorId,
-                actorEpoch: m.op.actorEpoch,
-                actorSeq: m.op.actorSequence,
-                keyEpoch: m.op.keyEpoch,
-                batchId: m.op.batchId,
-                processingState: 'applied',
-                pendingReason: null
-              })
-              this.pendingPool.delete(m.op.operationId)
-              outcome.appliedOperationIds.push(m.op.operationId)
-            }
-          })
+          for (const m of members) this.applyValidated(m, outcome)
           for (const m of members) {
             this.store.recomputeCursor(m.transportId, m.op.actorId, m.op.actorEpoch)
           }
@@ -2411,40 +2391,26 @@ export class MergeEngine implements IMergeEngine {
           continue
         }
 
-        this.engine.transaction(() => {
-          this.store.appendLocalOperation(op, 'applied', null)
-          this.store.upsertInboxEntry({
-            transportId: entry.transportId,
-            remoteObjectRef: entry.remoteObjectRef,
-            packetHash: entry.packetHash,
-            operationId: op.operationId,
-            actorId: op.actorId,
-            actorEpoch: op.actorEpoch,
-            actorSeq: op.actorSequence,
-            keyEpoch: op.keyEpoch,
-            batchId: op.batchId,
-            processingState: 'applied',
-            pendingReason: null
-          })
-        })
-        this.pendingPool.delete(op.operationId)
+        this.applyValidated(entry, outcome)
         this.store.recomputeCursor(entry.transportId, op.actorId, op.actorEpoch)
-        outcome.appliedOperationIds.push(op.operationId)
         progress = true
       }
     }
 
-    for (const remaining of this.pendingPool.values()) {
-      outcome.pendingOperationIds.push(remaining.op.operationId)
-    }
-
-    if (outcome.appliedOperationIds.length > 0 || outcome.quarantinedConflictIds.length > 0) {
-      this.rebuildStateAndPersist()
-    }
-    return outcome
   }
 
   public rebuildStateAndPersist(): EvaluatedLedgerState {
+    const evaluated = this.persistState()
+    this.publishState(evaluated)
+    return evaluated
+  }
+
+  private publishState(evaluated: EvaluatedLedgerState): void {
+    this.lastEvaluatedState = evaluated
+    this.onStateMaterialized?.(evaluated)
+  }
+
+  private persistState(): EvaluatedLedgerState {
     const stored = this.store.listAllStoredOperations()
     const previouslyApplied = new Set(
       stored.filter((s) => s.applyStatus === 'applied').map((s) => s.op.operationId)
@@ -2589,9 +2555,58 @@ export class MergeEngine implements IMergeEngine {
       )
     })
 
-    this.lastEvaluatedState = evaluated
-    this.onStateMaterialized?.(evaluated)
     return evaluated
+  }
+
+  private insertReversalEntries(reversalId: string, targetId: string): void {
+    // Negate in SQLite to preserve every integer leg, including original FX and costs.
+    this.engine.run(
+      `INSERT INTO position_entries (
+         id, event_id, asset_id, account_id, group_id_snapshot, include_in_investment_snapshot,
+         quantity_delta_scaled, unit_price_scaled, gross_amount_minor, fee_minor, tax_minor,
+         currency, tx_fx_rate_micros, base_amount_minor, cost_basis_override_minor, pending_status
+       )
+       SELECT 'pos-sync-rev-' || ? || '-' || id, ?, asset_id, account_id, group_id_snapshot,
+         include_in_investment_snapshot, -quantity_delta_scaled, unit_price_scaled, -gross_amount_minor,
+         -fee_minor, -tax_minor, currency, tx_fx_rate_micros, -base_amount_minor,
+         -cost_basis_override_minor, pending_status
+       FROM position_entries WHERE event_id = ?`,
+      reversalId, reversalId, targetId
+    )
+    this.engine.run(
+      `INSERT INTO cash_entries (
+         id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot, currency,
+         amount_delta_minor, tx_fx_rate_micros, base_amount_minor, settlement_status, entry_role
+       )
+       SELECT 'cash-sync-rev-' || ? || '-' || id, ?, account_id, group_id_snapshot,
+         include_in_investment_snapshot, currency, -amount_delta_minor, tx_fx_rate_micros,
+         -base_amount_minor, settlement_status, 'reversal'
+       FROM cash_entries WHERE event_id = ?`,
+      reversalId, reversalId, targetId
+    )
+  }
+
+  private moveTradeJournal(loser: string, winner: string): void {
+    const journal = (id: string) => this.engine.get<JournalRow>('SELECT * FROM trade_journals WHERE event_id = ?', id)
+    const from = journal(loser)
+    if (!from) return
+    const to = journal(winner)
+    if (!to) {
+      this.engine.run('UPDATE trade_journals SET event_id = ? WHERE event_id = ?', winner, loser)
+      return
+    }
+    // Keep the winner's structured fields, preserving any competing values in the review.
+    const fields = ['strategy_tag', 'emotion_tag', 'target_price_scaled', 'stop_loss_price_scaled', 'reviewed_at'] as const
+    const competing = fields.filter((k) => to[k] != null && from[k] != null && to[k] !== from[k])
+    const extra = competing.length ? JSON.stringify(Object.fromEntries(competing.map((k) => [k, from[k]]))) : null
+    const join = (...values: (string | null)[]) => [...new Set(values.filter(Boolean))].join('\n\n')
+    this.engine.run(
+      `UPDATE trade_journals SET thesis = ?, review_notes = ?, strategy_tag = ?, emotion_tag = ?,
+         target_price_scaled = ?, stop_loss_price_scaled = ?, reviewed_at = ? WHERE event_id = ?`,
+      join(to.thesis, from.thesis), join(to.review_notes, from.review_notes, extra) || null,
+      ...fields.map((k) => to[k] ?? from[k]), winner
+    )
+    this.engine.run('DELETE FROM trade_journals WHERE event_id = ?', loser)
   }
 
   private materializeEvaluatedOperationsIntoDesktopTables(
@@ -2609,7 +2624,11 @@ export class MergeEngine implements IMergeEngine {
       !!this.engine.get("SELECT 1 FROM sqlite_master WHERE type='table' AND name='broker_sync_id_aliases'")
     if (hasBrokerAliases) ensureBrokerIdAliasesTable(this.engine)
     const opById = new Map<string, ImmutableLedgerOperation>()
+    const heldTargets = new Set<string>()
     for (const op of allOps) {
+      if (evaluated.quarantinedOpIds.has(op.operationId) && ECONOMIC_OP_TYPES.has(op.opType)) {
+        heldTargets.add(op.entityId)
+      }
       const state = evaluated.transactionsByEntity.get(op.entityId)
       if (op.opType === 'FEE' && state?.opType === 'DIVIDEND_TAX_ADJUSTMENT') {
         if (hasBrokerAliases) promoteBrokerWithholding(this.engine, op.entityId)
@@ -3609,6 +3628,8 @@ export class MergeEngine implements IMergeEngine {
 
       if (op.opType === 'REVERSAL') {
         const rawTargetEventId = reversalTarget(op)
+        // Wait for the winner. A reversal copied from a suspended row would contain zeros.
+        if (heldTargets.has(rawTargetEventId)) continue
         const targetRow = resolveCanonicalLedgerEventRow(rawTargetEventId)
         if (!targetRow) continue
         if (reversedTargets.has(targetRow.id)) continue
@@ -3638,83 +3659,7 @@ export class MergeEngine implements IMergeEngine {
           op.recordedAtUtc || nowIso
         )
 
-        // Negate position & cash entries of target event so Desktop projection stays balanced
-        const origPos = this.engine.all<{
-          id: string
-          asset_id: string
-          account_id: string
-          group_id_snapshot: string
-          include_in_investment_snapshot: number
-          quantity_delta_scaled: number
-          unit_price_scaled: number
-          gross_amount_minor: number
-          fee_minor: number
-          tax_minor: number
-          currency: CurrencyCode
-          tx_fx_rate_micros: number
-          base_amount_minor: number
-          cost_basis_override_minor: number | null
-          pending_status: string
-        }>('SELECT * FROM position_entries WHERE event_id = ?', targetRow.id)
-        for (let i = 0; i < origPos.length; i += 1) {
-          const p = origPos[i]
-          this.engine.run(
-            `INSERT INTO position_entries (
-              id, event_id, asset_id, account_id, group_id_snapshot,
-              include_in_investment_snapshot, quantity_delta_scaled, unit_price_scaled,
-              gross_amount_minor, fee_minor, tax_minor, currency, tx_fx_rate_micros,
-              base_amount_minor, cost_basis_override_minor, split_ratio_micros, pending_status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?)`,
-            `pos-sync-rev-${op.operationId}-${i}`,
-            revEventId,
-            p.asset_id,
-            p.account_id,
-            p.group_id_snapshot,
-            p.include_in_investment_snapshot,
-            -p.quantity_delta_scaled,
-            p.unit_price_scaled,
-            -p.gross_amount_minor,
-            -p.fee_minor,
-            -p.tax_minor,
-            p.currency,
-            p.tx_fx_rate_micros,
-            -p.base_amount_minor,
-            p.cost_basis_override_minor !== null ? -p.cost_basis_override_minor : null,
-            p.pending_status
-          )
-        }
-
-        const origCash = this.engine.all<{
-          id: string
-          account_id: string
-          group_id_snapshot: string
-          include_in_investment_snapshot: number
-          currency: CurrencyCode
-          amount_delta_minor: number
-          tx_fx_rate_micros: number
-          base_amount_minor: number
-          settlement_status: string
-        }>('SELECT * FROM cash_entries WHERE event_id = ?', targetRow.id)
-        for (let i = 0; i < origCash.length; i += 1) {
-          const c = origCash[i]
-          this.engine.run(
-            `INSERT INTO cash_entries (
-              id, event_id, account_id, group_id_snapshot, include_in_investment_snapshot,
-              currency, amount_delta_minor, tx_fx_rate_micros, base_amount_minor,
-              settlement_status, entry_role
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reversal')`,
-            `cash-sync-rev-${op.operationId}-${i}`,
-            revEventId,
-            c.account_id,
-            c.group_id_snapshot,
-            c.include_in_investment_snapshot,
-            c.currency,
-            -c.amount_delta_minor,
-            c.tx_fx_rate_micros,
-            -c.base_amount_minor,
-            c.settlement_status
-          )
-        }
+        this.insertReversalEntries(revEventId, targetRow.id)
 
         materializedAny = true
         if (!earliestMaterializedDate || targetRow.event_date < earliestMaterializedDate) {
@@ -4040,16 +3985,27 @@ export class MergeEngine implements IMergeEngine {
         'SELECT id, event_date FROM ledger_events WHERE id = ? LIMIT 1',
         loserEntityId
       )
-      const winnerExists = this.engine.get<{ id: string }>(
-        'SELECT id FROM ledger_events WHERE id = ? LIMIT 1',
+      const winnerExists = this.engine.get<{ id: string; event_date: string }>(
+        'SELECT id, event_date FROM ledger_events WHERE id = ? LIMIT 1',
         canonicalWinnerId
       )
       if (loserExists && winnerExists) {
-        this.engine.run(
-          'UPDATE ledger_events SET reverses_event_id = ? WHERE reverses_event_id = ?',
-          canonicalWinnerId,
-          loserEntityId
+        const reversals = this.engine.all<{ id: string }>(
+          'SELECT id FROM ledger_events WHERE reverses_event_id = ?', loserEntityId
         )
+        for (const reversal of reversals) {
+          this.engine.run('UPDATE ledger_events SET reverses_event_id = ?, event_date = ? WHERE id = ?',
+            canonicalWinnerId, winnerExists.event_date, reversal.id)
+          this.engine.run('DELETE FROM position_entries WHERE event_id = ?', reversal.id)
+          this.engine.run('DELETE FROM cash_entries WHERE event_id = ?', reversal.id)
+          this.insertReversalEntries(reversal.id, canonicalWinnerId)
+        }
+        this.moveTradeJournal(loserEntityId, canonicalWinnerId)
+        for (const table of ['cash_checkpoints', 'calibration_entries', 'holdings_snapshots']) {
+          this.engine.run(`UPDATE ${table} SET event_id = ? WHERE event_id = ?`, canonicalWinnerId, loserEntityId)
+        }
+        this.engine.run('UPDATE repayment_payments SET ledger_event_id = ? WHERE ledger_event_id = ?',
+          canonicalWinnerId, loserEntityId)
         this.engine.run(
           'UPDATE ledger_events SET related_event_id = ? WHERE related_event_id = ?',
           canonicalWinnerId,
@@ -4120,6 +4076,8 @@ export class MergeEngine implements IMergeEngine {
           typeof p.symbol === 'string' && p.symbol.trim().length > 0 ? p.symbol.trim().toUpperCase() : null
         const econKey = buildBrokerEconomicCompatibilityKey({
           eventType: txState.opType as LedgerEventType,
+          eventDate: txState.businessDate,
+          unitPriceScaled: toSafeNumber(parseUnitPriceScaled(p), 'sync.alias.price'),
           symbol: sym,
           currency: cur,
           quantityScaled: absQtyScaled > 0 ? absQtyScaled : null,

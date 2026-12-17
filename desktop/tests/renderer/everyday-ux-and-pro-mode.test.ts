@@ -538,6 +538,17 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
             resolvedDecision: null,
             detectedAt: '2026-12-16T03:00:00Z',
             resolvedAt: null
+          },
+          {
+            conflictId: 'cf-broker', conflictKind: 'broker_order_mismatch', bucketType: 'position',
+            bucketKey: 'position:account:symbol', entityType: 'ledger_event', entityId: 'ev-2',
+            accountId: 'acc-1', instrumentId: 'AAPL', currency: 'USD', baselineOpId: null,
+            conflictingOpIds: ['first', 'second'],
+            details: { candidates: ['first', 'second'].map((operationId) => ({
+              operationId, actorId: 'same-device', amount: PRIVACY_CANARY
+            })) },
+            localCommittedImpacted: true, status: 'open', resolutionOpId: null,
+            resolvedDecision: null, detectedAt: '2026-12-16T03:00:00Z', resolvedAt: null
           }
         ],
         dualVaultComparison: {
@@ -561,6 +572,9 @@ describe('Tasks 17 & 18: Everyday 5-Tab UX, Pro Mode Folding, Onboarding, Sync U
       })
     )
     expect(conflictHtml).toContain('data-testid="dual-vault-adoption-panel"')
+    expect(conflictHtml).toContain('conflict-keep-both-cf-1')
+    expect(conflictHtml).not.toContain('conflict-keep-both-cf-broker')
+    expect(conflictHtml.match(/type="radio" name="cf-broker"/g)).toHaveLength(2)
     expect(conflictHtml).toContain('data-testid="conflict-keep-local-cf-1"')
     expect(conflictHtml).toContain('data-testid="conflict-keep-remote-cf-1"')
     expect(conflictHtml).not.toContain(PRIVACY_CANARY)

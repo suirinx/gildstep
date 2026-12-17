@@ -73,18 +73,24 @@ function pair() {
         state = open()
         expect(this.bundle.identity.deviceId).toBe(id)
       },
-      async book(rows: string, selection?: number[]) {
+      async preview(rows: string, provider: 'ibkr' | 'schwab' = 'ibkr') {
         const { db, repos, service } = state
         const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: ++revision }
         const preview = await service.fetchPreview(repos, db, {
-          provider: 'ibkr', targetAccountId: accountId, fileName: 'trades.xml',
-          rawContent: `<FlexQueryResponse><FlexStatement accountId="U700">${rows}</FlexStatement></FlexQueryResponse>`
+          provider, targetAccountId: accountId, fileName: provider === 'ibkr' ? 'trades.xml' : 'activities.json',
+          rawContent: provider === 'ibkr'
+            ? `<FlexQueryResponse><FlexStatement accountId="U700">${rows}</FlexStatement></FlexQueryResponse>` : rows
         }, ctx)
-        const result = service.commitPreview(repos, db, {
-          previewToken: preview.previewToken, applyCashCalibration: false,
-          selectedTxIndices: selection ?? preview.transactions.map((t) => t.index)
-        }, ctx)
-        return { count: result.importedTxCount, status: preview.transactions.map((t) => t.status) }
+        return (selection?: number[]) => {
+          const result = service.commitPreview(repos, db, {
+            previewToken: preview.previewToken, applyCashCalibration: false,
+            selectedTxIndices: selection ?? preview.transactions.map((t) => t.index)
+          }, ctx)
+          return { count: result.importedTxCount, status: preview.transactions.map((t) => t.status) }
+        }
+      },
+      async book(rows: string, selection?: number[]) {
+        return (await this.preview(rows))(selection)
       },
       reverse() {
         const rows = this.db.all<{ id: string }>("SELECT id FROM ledger_events WHERE event_type = 'BUY'")
@@ -125,39 +131,74 @@ function pair() {
       send(a, b)
     }
   }
-  return { a, b, send, converge }
+  return { a, b, send, converge, accountId }
 }
 
 describe('Durable broker identity', () => {
-  for (const [first, last] of [[exec, trade], [trade, exec]]) {
-    it.each([commission, tax])(`inherits both identifiers after reversal, first ${first}, correction %s`, async (charge) => {
-      const { a } = pair()
-      expect((await a.book(buy(both))).count).toBe(1)
-      a.reverse()
-      a.reopen()
-      expect((await a.book(buy(first, charge))).count).toBe(1)
-      a.reopen()
-      expect(await a.book(buy(last, charge))).toEqual({ count: 0, status: ['duplicate'] })
-      a.check(10, -100100)
-    })
+  it.each([commission, tax])('retains the template on reversal and accepts a correction with %s', async (charge) => {
+    const { a, b, send, converge } = pair()
+    expect((await a.book(buy(both))).count).toBe(1)
+    a.reverse()
+    a.reopen()
+    expect(send(a, b).quarantinedConflictIds).toEqual([])
+    b.reopen()
+    await expect(b.book(buy(both, charge))).rejects.toMatchObject({ code: 'BROKER_IMPORT_OWNER_LOCKED' })
+    await expect(a.book(buy(exec, charge))).rejects.toMatchObject({ code: 'BROKER_IMPORT_FORMAT_MISMATCH' })
+    a.check(0, 0)
+    b.check(0, 0)
+    expect((await a.book(buy(trade, charge))).count).toBe(1)
+    expect(await a.book(buy(both, charge))).toEqual({ count: 0, status: ['duplicate'] })
+    converge()
+    for (const p of [a, b]) {
+      p.reopen()
+      p.check(10, -100100)
+    }
+  })
 
-    it.each(['', commission])(`retains the first batch reversal on a new peer, first ${first}, correction %s`, async (charge) => {
-      const { a, b, send, converge } = pair()
-      await a.book(buy(both))
-      a.reverse()
-      expect(send(a, b).quarantinedConflictIds).toEqual([])
-      b.reopen()
-      b.check(0, 0)
-      expect((await b.book(buy(first, charge))).count).toBe(1)
-      b.reopen()
-      expect(await b.book(buy(last, charge))).toEqual({ count: 0, status: ['duplicate'] })
-      converge()
-      for (const p of [a, b]) {
-        p.reopen()
-        p.check(10, charge ? -100100 : -100000)
-      }
-    })
-  }
+  it('checks owner, channel and format again when committing an earlier preview', async () => {
+    const { a, b, send } = pair()
+    send(a, b)
+    const otherDevice = await b.preview(buy(exec))
+    const otherChannel = await a.preview('[]', 'schwab')
+    const otherFormat = await a.preview(buy(trade))
+    await a.book(buy(exec))
+    send(a, b)
+    expect(() => otherDevice()).toThrow('BROKER_IMPORT_OWNER_LOCKED')
+    expect(() => otherChannel()).toThrow('BROKER_IMPORT_CHANNEL_LOCKED')
+    expect(() => otherFormat()).toThrow('BROKER_IMPORT_FORMAT_MISMATCH')
+    await expect(a.preview('[]', 'schwab')).rejects.toThrow('BROKER_IMPORT_CHANNEL_LOCKED')
+    await expect(a.preview(buy(both))).rejects.toThrow('BROKER_IMPORT_FORMAT_MISMATCH')
+    expect(await a.book(buy(exec))).toEqual({ count: 0, status: ['duplicate'] })
+    for (const p of [a, b]) p.check(10, -100000)
+  })
+
+  it('does not bind on preview or an empty selection and rejects a CSV account override after binding', async () => {
+    const { a, accountId } = pair()
+    expect((await a.book(buy(trade), [])).count).toBe(0)
+    expect((await a.book(buy(exec))).count).toBe(1)
+    const [op] = a.bundle.operationStore.listAllOperations().filter((op) => op.opType === 'BUY')
+    expect(op.actorId).toBe(a.bundle.identity.deviceId)
+    expect(op.payload.brokerImportChannel).toBe('ibkr_flex')
+    expect(() => a.portfolio.commitCsvImport({
+      rows: [{
+        rowIndex: 1, accountId: 'other', eventType: 'DEPOSIT', eventDate: '2026-12-11',
+        currency: 'USD', symbol: '', grossAmountMinor: 100, quantityScaled: 0, unitPriceScaled: 0,
+        feeMinor: 0, taxMinor: 0, contentFingerprint: 'statement', institutionCode: 'IBKR',
+        externalTxId: 'T2', externalAccountRef: 'U700', externalKey: null, note: null
+      }],
+      rowOverrides: [{ rowIndex: 1, accountId }], linkCashAccount: true
+    })).toThrow('BROKER_IMPORT_CHANNEL_LOCKED')
+    a.check(10, -100000)
+  })
+
+  it('rejects a new mixed batch even when only the unrelated dividend is selected', async () => {
+    const { a } = pair()
+    const rows = buy(trade) + buy(trade, tax) + cash(dividend)
+    await expect(a.book(rows, [2])).rejects.toMatchObject({ code: 'BROKER_BATCH_CONFLICT' })
+    expect(a.db.all('SELECT id FROM ledger_events')).toHaveLength(0)
+    expect(a.db.all('SELECT id FROM assets')).toHaveLength(0)
+    a.check(0, 0)
+  })
 
   it.each(['tax', 'fee', 'cash-only fee'])('charges a standalone withholding once after overlap, %s', async (form) => {
     const { a, b, send, converge } = pair()
@@ -166,13 +207,14 @@ describe('Durable broker identity', () => {
     send(a, b)
     b.reopen()
     b.check(0, -500)
-    expect(await b.book(cash(withholding.replace('-5', '-6')))).toEqual({ count: 0, status: ['conflict'] })
-    expect((await b.book(cash(dividend + withholding))).count).toBe(1)
+    await expect(b.book(cash(withholding))).rejects.toThrow('BROKER_IMPORT_OWNER_LOCKED')
+    await expect(a.book(cash(withholding.replace('-5', '-6')))).rejects.toThrow('BROKER_BATCH_CONFLICT')
+    expect((await a.book(cash(dividend + withholding))).count).toBe(1)
+    expect(await a.book(cash(dividend + withholding))).toEqual({ count: 0, status: ['duplicate', 'duplicate'] })
+    expect(await a.book(cash(legacy))).toEqual({ count: 0, status: ['duplicate'] })
     converge()
     for (const p of [a, b]) {
       p.reopen()
-      expect(await p.book(cash(dividend + withholding))).toEqual({ count: 0, status: ['duplicate', 'duplicate'] })
-      expect(await p.book(cash(legacy))).toEqual({ count: 0, status: ['duplicate'] })
       p.check(0, 9500)
       expect(p.db.all(`SELECT t.event_type FROM ledger_events t JOIN ledger_events d ON t.related_event_id = d.id
         WHERE d.event_type = 'DIVIDEND'`)).toEqual([{ event_type: 'DIVIDEND_TAX_ADJUSTMENT' }])
@@ -191,27 +233,26 @@ describe('Durable broker identity', () => {
     }
   })
 
-  it('persists an unselected conflict bridge and releases it only with its owner', async () => {
-    const { a, b, send, converge } = pair()
-    await a.book(buy(trade, '', 200))
-    expect(await a.book(buy(both, commission, 200), [])).toEqual({ count: 0, status: ['conflict'] })
-    send(a, b)
-    for (const p of [a, b]) {
-      p.reopen()
-      expect(await p.book(buy(exec, commission, 200))).toEqual({ count: 0, status: ['conflict'] })
-      expect(await p.book(buy(trade, '', 200))).toEqual({ count: 0, status: ['conflict'] })
-      p.check(10, -200000)
+  it('compares execution price and date even when proceeds are unchanged', async () => {
+    const { a } = pair()
+    await a.book(buy(trade))
+    await expect(a.book(buy(trade).replace('tradePrice="100"', 'tradePrice="101"'))).rejects.toThrow('BROKER_BATCH_CONFLICT')
+    await expect(a.book(buy(trade).replace('2026-12-10', '2026-12-11'))).rejects.toThrow('BROKER_BATCH_CONFLICT')
+    a.check(10, -100000)
+  })
+
+  it('rejects an unselected conflict without persisting aliases or unrelated rows', async () => {
+    const { a, b, send } = pair()
+    await a.book(buy(trade))
+    const before = a.bundle.operationStore.listAllOperations()
+    for (const selection of [[], [1], [0, 1]]) {
+      await expect(a.book(buy(both, commission) + cash(dividend), selection)).rejects.toThrow('BROKER_BATCH_CONFLICT')
     }
-    a.reverse()
+    expect(a.bundle.operationStore.listAllOperations()).toEqual(before)
+    expect(a.db.all('SELECT alias_key FROM broker_sync_id_aliases')).toEqual([{ alias_key: 'trade:T1' }])
     expect(a.db.all('SELECT * FROM broker_pending_aliases')).toEqual([])
-    expect((await a.book(buy(exec, commission, 200))).count).toBe(1)
-    converge()
-    for (const p of [a, b]) {
-      p.reopen()
-      expect(p.db.all('SELECT * FROM broker_pending_aliases')).toEqual([])
-      expect(await p.book(buy(trade, commission, 200))).toEqual({ count: 0, status: ['duplicate'] })
-      p.check(10, -200100)
-    }
+    send(a, b)
+    for (const p of [a, b]) p.check(10, -100000)
   })
 
   it.each(['keep_local', 'keep_remote'] as const)('restores one winner and every alias with %s', async (action) => {
@@ -226,7 +267,7 @@ describe('Durable broker identity', () => {
     for (const p of [a, b]) {
       p.reopen()
       p.balance(0, 0)
-      expect(await p.book(buy(exec, commission))).toEqual({ count: 0, status: ['conflict'] })
+      await expect(p.book(cash(dividend))).rejects.toThrow('BROKER_ACCOUNT_CONFLICT_LOCKED')
     }
     const winner = (action === 'keep_local' ? a : b).bundle.identity.deviceId
     const op = a.bundle.operationStore.listAllOperations().find((o) => o.actorId === winner && o.opType === 'BUY')!
@@ -242,7 +283,7 @@ describe('Durable broker identity', () => {
     for (const p of [a, b]) {
       p.reopen()
       p.check(10, expected)
-      expect(await p.book(buy(exec, charge))).toEqual({ count: 0, status: ['duplicate'] })
+      expect(p.db.all('SELECT alias_key FROM broker_sync_id_aliases ORDER BY alias_key')).toEqual([{ alias_key: 'exec:E1' }, { alias_key: 'trade:T1' }])
       expect(p.db.all('SELECT DISTINCT event_id FROM broker_sync_id_aliases')).toEqual([{ event_id: op.entityId }])
     }
   })
@@ -291,7 +332,7 @@ describe('Durable broker identity', () => {
     for (const p of [a, b]) {
       p.reopen()
       p.check(10, -100100)
-      expect((await p.book(buy('transactionID="late"', commission))).status).toEqual(['duplicate'])
+      expect(p.db.get("SELECT alias_key FROM broker_sync_id_aliases WHERE alias_key='tx:late'")).toBeTruthy()
     }
   })
 
@@ -312,49 +353,50 @@ describe('Durable broker identity', () => {
       expect(p.bundle.conflictResolver.listConflicts({ status: 'escalated' })).toHaveLength(1)
     }
     const [conflict] = a.bundle.conflictResolver.listConflicts({ status: 'escalated' })
+    await expect(a.book(cash(dividend))).rejects.toThrow('BROKER_ACCOUNT_CONFLICT_LOCKED')
     a.bundle.conflictResolver.resolveConflict({ conflictId: conflict.conflictId, action: 'keep_remote' })
     converge()
     for (const p of [a, b]) p.check(10, -100100)
   })
 
-  it('extends a pending bridge through another identifier on a pre-upgrade ledger', async () => {
-    const { a, b, send } = pair()
+  it('recovers missing aliases from both posting and alias update operations after restart', async () => {
+    const { a } = pair()
     await a.book(buy(trade))
-    a.db.run('DROP TRIGGER release_broker_claims')
-    a.db.run('DROP TABLE broker_pending_aliases')
+    await a.book(buy(both), [])
+    a.db.run('DELETE FROM broker_sync_id_aliases')
     a.reopen()
-    const more = 'transactionID="X"'
-    expect((await a.book(buy(both, commission))).status).toEqual(['conflict'])
-    expect((await a.book(buy(`${exec} ${more}`, commission))).status).toEqual(['conflict'])
-    send(a, b)
-    for (const p of [a, b]) {
-      p.reopen()
-      expect((await p.book(buy(more))).status).toEqual(['conflict'])
-      p.check(10, -100000)
-    }
-    a.reverse()
-    expect((await a.book(buy(more, commission))).count).toBe(1)
-    send(a, b)
-    expect((await b.book(buy(trade, commission))).status).toEqual(['duplicate'])
-    b.check(10, -100100)
+    const second = buy('tradeID="T2" ibExecID="E1"')
+    expect((await a.book(second)).count).toBe(0)
+    a.db.run('DELETE FROM broker_sync_id_aliases')
+    await expect(a.book(buy('tradeID="T2" ibExecID="E1"', commission))).rejects.toThrow('BROKER_BATCH_CONFLICT')
+    a.check(10, -100000)
   })
 
-  it('retains the pending owner when its disputed alias was already booked offline', async () => {
-    const { a, b, send, converge } = pair()
-    send(a, b)
-    await a.book(buy(trade, '', 200))
-    await a.book(buy(both, commission, 200), [])
-    await b.book(buy(exec, commission, 200))
-    converge()
-    for (const p of [a, b]) {
-      p.check(10, -200000)
-      expect((await p.book(buy(exec, commission, 200))).status).toEqual(['conflict'])
+  it.each(['ibkr', 'schwab'] as const)('blocks contradictory cash and folds both input orders for %s', async (provider) => {
+    const { a, b, send } = pair()
+    const statement = (amount: number, reverse = false) => {
+      const taxRow = withholding.replace('-5', String(amount))
+      const fee = withholding.replace('Withholding Tax', 'Fees')
+      if (provider === 'ibkr') return cash(dividend + (reverse ? taxRow + fee : fee + taxRow))
+      const activity = (type: string, activityId: string, netAmount: number) => ({
+        type, activityId, netAmount, tradeDate: '2026-12-10', currency: 'USD',
+        transferItems: [{ instrument: { symbol: 'AAPL', assetType: 'EQUITY' } }]
+      })
+      const charges = [activity('FEE', 'W', -5), activity('TAX', 'W', amount)]
+      return JSON.stringify({ transactions: [activity('DIVIDEND_OR_INTEREST', 'D', 100),
+        ...(reverse ? charges.reverse() : charges)] })
     }
-    a.reverse()
-    converge()
-    b.check(0, 0)
-    expect((await b.book(buy(exec, commission, 200))).count).toBe(1)
-    converge()
-    for (const p of [a, b]) p.check(10, -200100)
+    const contradictory = await a.preview(statement(-6), provider)
+    expect(() => contradictory([0])).toThrow('BROKER_BATCH_CONFLICT')
+    a.check(0, 0)
+    expect(a.db.all('SELECT id FROM ledger_events')).toHaveLength(0)
+    expect((await a.preview(statement(-5), provider))().count).toBe(2)
+    expect((await a.preview(statement(-5, true), provider))().count).toBe(0)
+    send(a, b)
+    for (const p of [a, b]) {
+      p.check(0, 9500)
+      expect(p.db.all("SELECT event_type FROM ledger_events WHERE event_type != 'DIVIDEND'"))
+        .toEqual([{ event_type: 'DIVIDEND_TAX_ADJUSTMENT' }])
+    }
   })
 })

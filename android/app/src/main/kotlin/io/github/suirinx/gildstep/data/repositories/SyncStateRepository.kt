@@ -8,12 +8,13 @@ import io.github.suirinx.gildstep.model.SyncConflictRecord
 import io.github.suirinx.gildstep.model.SyncCursorRecord
 import io.github.suirinx.gildstep.model.SyncTransportConfigRecord
 import io.github.suirinx.gildstep.model.TrustedDeviceRecord
+import io.github.suirinx.gildstep.sync.merge.keepsBoth
+import io.github.suirinx.gildstep.sync.operations.stringField
 import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * Typed repository for Operation Log v1 sync tables:
@@ -152,7 +153,9 @@ class SyncStateRepository(
             arrayOf(conflictId),
         ).use { it.moveToFirst() }
         val choice = if (broker) {
-            ((Json.parseToJsonElement(decisionJson) as? JsonObject)?.get("choice") as? JsonPrimitive)?.content
+            val payload = Json.parseToJsonElement(decisionJson) as JsonObject
+            check(!payload.keepsBoth()) { "BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN" }
+            (payload.stringField("choice") ?: payload.stringField("action"))?.uppercase()
         } else null
         if (choice == "KEEP_LOCAL" || choice == "KEEP_REMOTE") {
             // The application constructs its ledger repository lazily on the first ledger notification.

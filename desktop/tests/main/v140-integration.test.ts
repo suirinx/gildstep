@@ -623,12 +623,24 @@ describe('Gildstep v1.4.0 End-to-End IPC Integration: Multi-Broker Read-Only Syn
     expect(schwabSecond.data.newTransactionsCount).toBe(0)
     expect(schwabSecond.data.duplicateTransactionsCount).toBe(4)
 
+    const crossChannel = await h.invoke<BrokerSyncPreviewResult>(
+      IPC_CHANNELS.BROKER_SYNC_FETCH_PREVIEW, {
+        provider: 'firstrade', targetAccountId: h.brokerAccount.id,
+        rawContent: SAMPLE_FIRSTRADE_OFX, fileName: 'other.ofx'
+      }
+    )
+    expect(crossChannel).toMatchObject({ ok: false, error: 'BROKER_IMPORT_CHANNEL_LOCKED' })
+    const separate = h.repos.portfolio.upsertAccount({
+      name: 'Separate account', institution: 'Firstrade', accountType: 'broker', defaultCurrency: 'USD',
+      isLiquidCash: true, includeInInvestment: true, groupId: h.brokerAccount.groupId
+    })
+
     // 2. Firstrade API fetch MUST fail closed (zero password scraping)
     const ftApiReject = await h.invoke<BrokerSyncPreviewResult>(
       IPC_CHANNELS.BROKER_SYNC_FETCH_PREVIEW,
       {
         provider: 'firstrade',
-        targetAccountId: h.brokerAccount.id
+        targetAccountId: separate.id
       }
     )
     expect(ftApiReject.ok).toBe(false)
@@ -642,7 +654,7 @@ describe('Gildstep v1.4.0 End-to-End IPC Integration: Multi-Broker Read-Only Syn
       IPC_CHANNELS.BROKER_SYNC_UPDATE_CONFIG,
       {
         provider: 'firstrade',
-        targetAccountId: h.brokerAccount.id,
+        targetAccountId: separate.id,
         firstradeDropFolderPath: dropDir
       }
     )
@@ -652,7 +664,7 @@ describe('Gildstep v1.4.0 End-to-End IPC Integration: Multi-Broker Read-Only Syn
       IPC_CHANNELS.BROKER_SYNC_FETCH_PREVIEW,
       {
         provider: 'firstrade',
-        targetAccountId: h.brokerAccount.id,
+        targetAccountId: separate.id,
         scanDropFolder: true
       }
     )
@@ -675,14 +687,14 @@ describe('Gildstep v1.4.0 End-to-End IPC Integration: Multi-Broker Read-Only Syn
 
     const nvdaPos = h.repos.portfolio
       .listPositions()
-      .find((p) => p.accountId === h.brokerAccount.id && p.asset.symbol === 'NVDA')
+      .find((p) => p.accountId === separate.id && p.asset.symbol === 'NVDA')
     expect(nvdaPos?.quantityScaled).toBe(5 * QTY_SCALE)
 
     const ftSecond = await h.invoke<BrokerSyncPreviewResult>(
       IPC_CHANNELS.BROKER_SYNC_FETCH_PREVIEW,
       {
         provider: 'firstrade',
-        targetAccountId: h.brokerAccount.id,
+        targetAccountId: separate.id,
         rawContent: SAMPLE_FIRSTRADE_OFX,
         fileName: 'firstrade-2026.ofx'
       }

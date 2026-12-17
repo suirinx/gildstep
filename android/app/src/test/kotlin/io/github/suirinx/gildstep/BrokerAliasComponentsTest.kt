@@ -90,6 +90,10 @@ class BrokerAliasComponentsTest : BrokerAliasFixture() {
         val deposit = operation(a, "DEPOSIT", "deposit", payload("tx:9991", kind = "DEPOSIT"), trade)
         val fee = operation(b, "FEE", "fee", payload("exec:9991", kind = "FEE"), execution)
         assertEquals(4, brokerPostingGroups(listOf(execution, trade, fee, deposit)).size)
+        val sell = operation(a, "SELL", "opposite", payload("exec:9991"), deposit)
+        val group = brokerPostingGroups(listOf(execution, fee, sell)).single { it.operationIds.size == 2 }
+        assertEquals(setOf(execution.operationId, sell.operationId), group.operationIds.toSet())
+        assertNotEquals(buildBrokerEconomicFingerprint(execution), buildBrokerEconomicFingerprint(sell))
     }
 
     @Test

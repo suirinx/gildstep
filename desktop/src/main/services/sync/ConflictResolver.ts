@@ -1,7 +1,7 @@
 // Conflict Resolver (IConflictResolver).
 // Lists open/escalated/resolved conflicts from sync_conflicts and emits immutable CONFLICT_RESOLVE ops.
 
-import type { SqliteEngine } from '../../db/engine'
+import { DbEngineError, type SqliteEngine } from '../../db/engine'
 import type { ImmutableLedgerOperation } from '../../../shared/engine/ledger'
 import type { LocalDeviceIdentityState } from './DeviceRegistry'
 import type { KeyManager } from './KeyManager'
@@ -115,18 +115,20 @@ export class ConflictResolver implements IConflictResolver {
     let suppressedOpId: string | undefined
     const broker = existing.conflictKind === 'broker_order_mismatch' ||
       existing.details.originalConflictKind === 'broker_order_mismatch'
+    if (broker && decision.action.toLowerCase() === 'keep_both') {
+      throw new DbEngineError('BROKER_CONFLICT_KEEP_BOTH_FORBIDDEN', 'Select one broker posting')
+    }
     const conflictingOpIds = broker
       ? existing.conflictingOpIds.filter((id) => this.store.getOperationById(id)?.opType !== 'CONFLICT_RESOLVE')
       : existing.conflictingOpIds
-    if (broker &&
-        (decision.action === 'keep_local' || decision.action === 'keep_remote')) {
-      if (!normalizedWinning?.length) {
+    if (broker) {
+      if (!normalizedWinning?.length && (decision.action === 'keep_local' || decision.action === 'keep_remote')) {
         normalizedWinning = conflictingOpIds.filter((id) => {
           const op = this.store.getOperationById(id)
           return op && (op.actorId === identity.deviceId) === (decision.action === 'keep_local')
         })
       }
-      if (normalizedWinning.length !== 1 || !conflictingOpIds.includes(normalizedWinning[0])) {
+      if (normalizedWinning?.length !== 1 || !conflictingOpIds.includes(normalizedWinning[0])) {
         throw new Error('Select exactly one candidate for this broker conflict')
       }
       if (conflictingOpIds.length === 2) {

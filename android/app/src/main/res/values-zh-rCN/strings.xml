@@ -1,5 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="broker_import_channel_locked">该账户已绑定单一导入渠道，请保持同一渠道导入或新建独立账户</string>
+    <string name="broker_import_owner_locked">该券商账户由主导入设备负责同步，当前设备仅通过加密同步只读接收</string>
+    <string name="broker_import_format_mismatch">检测到对账单缺少与历史一致的券商主编号字段，请使用同一 Flex 查询模板导出完整字段后重新导入</string>
+    <string name="broker_account_conflict_locked">该账户存在未决券商冲突，请先前往冲突中心裁决后再导入。</string>
+    <string name="broker_batch_conflict">对账单含冲突行，已整批拦截；如需更正请先冲正原记录后重新导入完整对账单</string>
     <!-- 品牌 -->
     <string name="app_name">星阶</string>
     <string name="app_tagline">离线优先的个人加密资产账本</string>

@@ -427,8 +427,8 @@
   "conflictCenter": {
     "kinds": {
       "broker_order_mismatch": {
-        "title": "同一笔券商成交记录在两台设备上不一致",
-        "hint": "两台设备导入或修改了同一笔订单的数量或价格，请确认哪一份为准。"
+        "title": "同一券商编号的记录不一致",
+        "hint": "请核对券商对账单，选择与原始记录一致的一笔。"
       },
       "concurrent_economic_edit": {
         "title": "两台设备同时修改了同一条交易金额或数量",
@@ -471,6 +471,9 @@
     "isolatedItem": "仅隔离本项",
     "keepLocal": "保留本机版本",
     "keepRemote": "采用对端版本",
+    "chooseBrokerEntry": "选择唯一要保留的记录",
+    "brokerEntry": "{{id}} · 设备 {{actor}} · 数量 {{quantity}} · 单价 {{price}} · 金额 {{amount}} {{currency}} · 费用 {{fee}} · 税款 {{tax}}",
+    "keepSelected": "仅保留选中记录",
     "keepBoth": "两条都保留",
     "unlockAndApply": "解锁对账期并应用"
   },

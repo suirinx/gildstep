@@ -124,6 +124,24 @@ fun BrokerConnectScreen(
     onSensitiveScreenChanged: (Boolean) -> Unit = {},
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val revision by viewModel.ledgerRevision.collectAsStateWithLifecycle()
+    val provider = when (state.activeTab) {
+        BrokerConnectTab.IBKR_FLEX -> BrokerProviderId.IBKR_FLEX
+        BrokerConnectTab.SCHWAB -> BrokerProviderId.SCHWAB
+        else -> null
+    }
+    val transactions = if (provider == BrokerProviderId.SCHWAB) state.schwabTransactions else state.ibkrTransactions
+    val checking = provider != null && transactions.isNotEmpty()
+    val importKeys = listOf(provider, revision, transactions, state.ibkrAccount, state.ibkrFlexAccounts, state.schwabAccounts)
+    var checked by remember(importKeys) { mutableStateOf(!checking) }
+    var block by remember(importKeys) { mutableStateOf<String?>(null) }
+    LaunchedEffect(importKeys) {
+        if (checking && provider != null) {
+            block = viewModel.brokerImportBlock(provider)
+            checked = true
+        }
+    }
+    val canImport = !state.isBusy && checked && block == null
     val colors = GildstepThemeTokens.colors
     val context = LocalContext.current
     val isZh = isChineseLocale()
@@ -331,7 +349,7 @@ fun BrokerConnectScreen(
                 }
             }
 
-            state.statusCode?.let { code ->
+            (block ?: state.statusCode)?.let { code ->
                 item {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -339,12 +357,19 @@ fun BrokerConnectScreen(
                         border = BorderStroke(1.dp, colors.accentBorder),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
+                        val warning = when (code) {
+                            "BROKER_IMPORT_CHANNEL_LOCKED" -> R.string.broker_import_channel_locked
+                            "BROKER_IMPORT_OWNER_LOCKED" -> R.string.broker_import_owner_locked
+                            "BROKER_IMPORT_FORMAT_MISMATCH" -> R.string.broker_import_format_mismatch
+                            "BROKER_ACCOUNT_CONFLICT_LOCKED" -> R.string.broker_account_conflict_locked
+                            "BROKER_BATCH_CONFLICT" -> R.string.broker_batch_conflict
+                            else -> null
+                        }
                         Text(
-                            text = localizedBrokerStatusMessage(
-                                code, state.importedCount, isZh, state.reconcileConflictCount, privacyMasked,
-                            ),
+                            text = warning?.let { stringResource(it) }
+                                ?: localizedBrokerStatusMessage(code, state.importedCount, isZh),
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (code == "IMPORT_CONFLICT_RECONCILE_REQUIRED") colors.statusWarn else colors.accent,
+                            color = if (warning != null) colors.statusWarn else colors.accent,
                             modifier = Modifier.padding(12.dp),
                         )
                     }
@@ -539,7 +564,7 @@ fun BrokerConnectScreen(
                                 if (state.schwabAccounts.isNotEmpty()) {
                                     OutlinedButton(
                                         onClick = { viewModel.importBrokerSnapshotToLedger(BrokerProviderId.SCHWAB) },
-                                        enabled = !state.isBusy && state.schwabTransactions.isNotEmpty(),
+                                        enabled = canImport && state.schwabTransactions.isNotEmpty(),
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 48.dp),
@@ -1053,7 +1078,7 @@ fun BrokerConnectScreen(
                                 // P2 #1: Transaction import button shows ONLY actual importable transaction count
                                 OutlinedButton(
                                     onClick = { viewModel.importBrokerSnapshotToLedger(BrokerProviderId.IBKR_FLEX, allowPositionSnapshot = false) },
-                                    enabled = !state.isBusy && state.ibkrTransactions.isNotEmpty(),
+                                    enabled = canImport && state.ibkrTransactions.isNotEmpty(),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp),
@@ -1132,7 +1157,7 @@ fun BrokerConnectScreen(
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Button(
                                         onClick = { viewModel.importBrokerSnapshotToLedger(activeSnapProvider, allowPositionSnapshot = true) },
-                                        enabled = !state.isBusy,
+                                        enabled = canImport,
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
                                         shape = RoundedCornerShape(10.dp),
                                         colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
@@ -2571,8 +2596,6 @@ internal fun localizedBrokerStatusMessage(
     code: String,
     importedCount: Int,
     isZh: Boolean,
-    reconcileConflictCount: Int = 0,
-    privacyMasked: Boolean = false,
 ): String = when (code) {
     "SCHWAB_AUTH_URL_READY" -> if (isZh) "已生成官方授权链接，请在浏览器完成登录后返回。" else "Authorization URL ready. Complete login in browser."
     "SCHWAB_CONNECTED" -> if (isZh) "嘉信理财授权连接成功。" else "Charles Schwab connected cleanly."
@@ -2615,12 +2638,6 @@ internal fun localizedBrokerStatusMessage(
     "IMPORT_OK" -> if (isZh) "已安全导入 $importedCount 条券商记录至本机账本。" else "Imported $importedCount broker record(s) into local ledger."
     "IMPORT_OK_WITH_OVERLAP_RECONCILE" -> if (isZh) "已导入 $importedCount 条记录；另有跨通道疑似重复记录已拦截待对账，未重复入账。" else "Imported $importedCount record(s); cross-channel overlapping fill(s) held for reconciliation."
     "IMPORT_OVERLAP_RECONCILE_REQUIRED" -> if (isZh) "检测到与实盘已记成交高度重叠的跨通道流水，已暂缓重复入账，请核对流水对账。" else "Cross-channel overlapping broker fill(s) detected and held for reconciliation (no duplicate posted)."
-    "IMPORT_CONFLICT_RECONCILE_REQUIRED" -> when {
-        privacyMasked && isZh -> "券商记录与账本不符，冲突记录已暂缓入账，请核对。"
-        privacyMasked -> "Broker records differ from the ledger. Review the withheld transactions."
-        isZh -> "已导入 $importedCount 条记录，另有 $reconcileConflictCount 条与账本不符，已暂缓入账，请核对。"
-        else -> "Imported $importedCount records. Review $reconcileConflictCount conflicting records held for reconciliation."
-    }
     "IMPORT_NO_NEW_ITEMS" -> if (isZh) "无新增可导入记录（已全部去重）。" else "No new items to import (already deduplicated)."
     "RECONCILE_REQUIRED_AGGREGATE_FILL" -> if (isZh) "该汇总回执缺少逐笔成交编号，请通过官方对账单导入对账。" else "Aggregate fill lacks individual execution IDs; reconcile via statement import."
     "ORDER_LIMIT_ZERO_LOCKED", "READ_ONLY_LOCKED" -> if (isZh) "已由只读安全锁拦截（下单限额 = 0）。" else "Blocked by Read-Only Lock (Order Limit = 0)."

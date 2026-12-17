@@ -4901,7 +4901,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
                    buySell="BUY" tradeDate="2026-12-10" tradeID="900" />
             <Trade symbol="MSFT" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
                    quantity="5" tradePrice="100.00" proceeds="-500.00" ibCommission="0"
-                   buySell="BUY" tradeDate="2026-12-10" transactionID="900" />
+                   buySell="BUY" tradeDate="2026-12-10" tradeID="901" transactionID="900" />
           </Trades>
         </FlexStatement>
       </FlexQueryResponse>
@@ -4936,7 +4936,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     expect(pNsRe.newTransactionsCount).toBe(0)
     expect(pNsRe.duplicateTransactionsCount).toBe(2)
 
-    // 3. [P0 #2] 3-step transitive alias import: TRD-1 -> EX-1+TRD-1 (skipped duplicate persists exec:EX-1!) -> EX-1 alone -> 10 AAPL shares!
+    // Adding an execution ID preserves trade identity. Removing the trade ID is forbidden.
     const step1Xml = `
       <FlexQueryResponse>
         <FlexStatement accountId="U700">
@@ -4989,14 +4989,12 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         </FlexStatement>
       </FlexQueryResponse>
     `
-    const pS3 = await freshSyncSvc.fetchPreview(
+    await expect(freshSyncSvc.fetchPreview(
       repos,
       engine,
       { provider: 'ibkr', targetAccountId: acct.id, rawContent: step3Xml, fileName: 's3.xml' },
       { ...ctx, ledgerMutationRevision: 5 }
-    )
-    expect(pS3.duplicateTransactionsCount).toBe(1)
-    expect(pS3.newTransactionsCount).toBe(0)
+    )).rejects.toMatchObject({ code: 'BROKER_IMPORT_FORMAT_MISMATCH' })
 
     // 4. [P0 #4] IBKR CSV for U700 with TRD-1 into same local account -> preserves brokerAccountId="U700", matches canonical aliases -> stays 10 AAPL shares & $1,000 debit!
     const ibkrCsv = [
@@ -5457,7 +5455,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       syncSvc.commitPreview(repos, engine, { previewToken: p1.previewToken, selectedTxIndices: [0], applyCashCalibration: false }, c1).importedTxCount
     ).toBe(1)
 
-    // Subsequent EX-1-only import MUST be recognized as duplicate -> stays 10 shares!
+    // An execution-only file cannot replace a trade-ID template.
     const ex1OnlyXml = `
       <FlexQueryResponse><FlexStatement accountId="U700"><Trades>
         <Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
@@ -5465,14 +5463,12 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
                buySell="BUY" tradeDate="2026-12-10" ibExecID="EX-1" />
       </Trades></FlexStatement></FlexQueryResponse>
     `
-    const pEx1 = await syncSvc.fetchPreview(
+    await expect(syncSvc.fetchPreview(
       repos,
       engine,
       { provider: 'ibkr', targetAccountId: acct.id, rawContent: ex1OnlyXml, fileName: 'ex1.xml' },
       nextCtx()
-    )
-    expect(pEx1.newTransactionsCount).toBe(0)
-    expect(pEx1.duplicateTransactionsCount).toBe(1)
+    )).rejects.toMatchObject({ code: 'BROKER_IMPORT_FORMAT_MISMATCH' })
 
     // 2. [P1 #1] Account-less CSV with TRD-1 resolves unambiguous U700 mapping -> stays 10 shares!
     const acctLessCsv = [
@@ -5520,9 +5516,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
                buySell="BUY" tradeDate="2026-12-10" ibExecID="EX-X" />
       </Trades></FlexStatement></FlexQueryResponse>
     `
-    const pX3 = await syncSvc.fetchPreview(repos, engine, { provider: 'ibkr', targetAccountId: acct.id, rawContent: exXOnlyXml, fileName: 'x3.xml' }, nextCtx())
-    expect(pX3.newTransactionsCount).toBe(0)
-    expect(pX3.duplicateTransactionsCount).toBe(1)
+    await expect(syncSvc.fetchPreview(repos, engine, { provider: 'ibkr', targetAccountId: acct.id, rawContent: exXOnlyXml, fileName: 'x3.xml' }, nextCtx())).rejects.toMatchObject({ code: 'BROKER_IMPORT_FORMAT_MISMATCH' })
 
     // 4. [P0 #4] Authoritative ID with contradictory economics (missing $1 commission) -> quarantined as conflict!
     const withCommXml = `
@@ -5551,7 +5545,9 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     expect(pC2.transactions[0].reconcileRequired).toBe(true)
     expect(pC2.transactions[0].selectedByDefault).toBe(false)
     // Even if a caller forces index 0 into commitPreview, conflict quarantine blocks double-booking!
-    expect(syncSvc.commitPreview(repos, engine, { previewToken: pC2.previewToken, selectedTxIndices: [0], applyCashCalibration: false }, cC2).importedTxCount).toBe(0)
+    expect(() => syncSvc.commitPreview(repos, engine, {
+      previewToken: pC2.previewToken, selectedTxIndices: [0], applyCashCalibration: false
+    }, cC2)).toThrow('BROKER_BATCH_CONFLICT')
     const msftPos = repos.portfolio.listPositions().find((p) => p.accountId === acct.id && p.asset.symbol === 'MSFT')
     expect(msftPos?.quantityScaled).toBe(10 * 1e8)
 
@@ -5613,10 +5609,17 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
     const cSch = nextCtx()
+    await expect(syncSvc.fetchPreview(repos, engine, {
+      provider: 'schwab', targetAccountId: acct.id, rawContent: schwabOneCentJson
+    }, cSch)).rejects.toMatchObject({ code: 'BROKER_IMPORT_CHANNEL_LOCKED' })
+    const schwab = repos.portfolio.upsertAccount({
+      name: 'Separate account', institution: 'Schwab', accountType: 'broker', defaultCurrency: 'USD',
+      isLiquidCash: true, includeInInvestment: true, groupId: acct.groupId
+    })
     const pSch = await syncSvc.fetchPreview(
       repos,
       engine,
-      { provider: 'schwab', targetAccountId: acct.id, rawContent: schwabOneCentJson, fileName: 'one-cent.json' },
+      { provider: 'schwab', targetAccountId: schwab.id, rawContent: schwabOneCentJson, fileName: 'one-cent.json' },
       cSch
     )
     expect(pSch.warnings.some((w) => w.includes('conflicting cashBalance and totalCash'))).toBe(true)
@@ -5712,7 +5715,8 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     const original = peerA.bundle.operationStore.listAllOperations().find((o) => o.opType === 'BUY')!
     syncAtoB()
     peerA.repos.portfolio.reverseEvent(original.entityId, 'reconcile statement')
-    await book('ibExecID="EX-1"', 3)
+    await expect(book('ibExecID="EX-1"', 3)).rejects.toMatchObject({ code: 'BROKER_IMPORT_FORMAT_MISMATCH' })
+    await book('tradeID="TRD-1"', 3)
     const buys = peerA.bundle.operationStore.listAllOperations().filter((o) => o.opType === 'BUY')
     const replacement = buys.find((o) => o.entityId !== original.entityId)!
     expect(syncAtoB().quarantinedConflictIds).toEqual([])
@@ -5886,7 +5890,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
 
     syncAtoB()
 
-    // Device B now imports TRD-1 alone -> local broker_sync_id_aliases ALREADY rebuilt by MergeEngine!
+    // The receiver cannot reimport even a known trade.
     const xmlTrdOnly = `
       <FlexQueryResponse><FlexStatement accountId="U700"><Trades>
         <Trade symbol="AAPL" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
@@ -5894,11 +5898,9 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
                buySell="BUY" tradeDate="2026-12-10" tradeID="TRD-1" />
       </Trades></FlexStatement></FlexQueryResponse>
     `
-    const pB1 = await peerB.syncSvc.fetchPreview(peerB.repos, peerB.engine, { provider: 'ibkr', targetAccountId: acctA.id, rawContent: xmlTrdOnly, fileName: 'b1.xml' }, { profile: 'real', ledgerGeneration: 1, ledgerMutationRevision: 1 })
-    expect(pB1.newTransactionsCount).toBe(0)
-    expect(pB1.duplicateTransactionsCount).toBe(1)
+    await expect(peerB.syncSvc.fetchPreview(peerB.repos, peerB.engine, { provider: 'ibkr', targetAccountId: acctA.id, rawContent: xmlTrdOnly, fileName: 'b1.xml' }, { profile: 'real', ledgerGeneration: 1, ledgerMutationRevision: 1 })).rejects.toMatchObject({ code: 'BROKER_IMPORT_OWNER_LOCKED' })
 
-    // Also test CONCURRENT offline import: A imports EX-9+TRD-9, B imports TRD-9 BEFORE syncing -> bidirectional sync converges to 10 MSFT on BOTH!
+    // Only A may import new transactions after B received the first posting.
     const xmlMsftA = `
       <FlexQueryResponse><FlexStatement accountId="U700"><Trades>
         <Trade symbol="MSFT" assetCategory="STK" listingExchange="NASDAQ" currency="USD"
@@ -5915,8 +5917,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     `
     const pMsA = await peerA.syncSvc.fetchPreview(peerA.repos, peerA.engine, { provider: 'ibkr', targetAccountId: acctA.id, rawContent: xmlMsftA, fileName: 'ma.xml' }, { profile: 'real', ledgerGeneration: 1, ledgerMutationRevision: 2 })
     peerA.syncSvc.commitPreview(peerA.repos, peerA.engine, { previewToken: pMsA.previewToken, selectedTxIndices: [0], applyCashCalibration: false }, { profile: 'real', ledgerGeneration: 1, ledgerMutationRevision: 2 })
-    const pMsB = await peerB.syncSvc.fetchPreview(peerB.repos, peerB.engine, { provider: 'ibkr', targetAccountId: acctA.id, rawContent: xmlMsftB, fileName: 'mb.xml' }, { profile: 'real', ledgerGeneration: 1, ledgerMutationRevision: 2 })
-    peerB.syncSvc.commitPreview(peerB.repos, peerB.engine, { previewToken: pMsB.previewToken, selectedTxIndices: [0], applyCashCalibration: false }, { profile: 'real', ledgerGeneration: 1, ledgerMutationRevision: 2 })
+    await expect(peerB.syncSvc.fetchPreview(peerB.repos, peerB.engine, { provider: 'ibkr', targetAccountId: acctA.id, rawContent: xmlMsftB, fileName: 'mb.xml' }, { profile: 'real', ledgerGeneration: 1, ledgerMutationRevision: 2 })).rejects.toMatchObject({ code: 'BROKER_IMPORT_OWNER_LOCKED' })
 
     syncAtoB()
     syncBtoA()
@@ -6240,20 +6241,11 @@ describe('Broker statement alias components', () => {
     { rows: [bridge, execOnly], cost: 'ibCommission="-1"' },
     { rows: [execOnly, bridge, `${tradeOnly} taxes="-1"`], cost: 'taxes="-1"' },
     { rows: ['transactionID="X"', `${execOnly} transactionID="X"`, bridge], cost: 'ibCommission="-1"' }
-  ])('quarantines every linked row when an owner has a missing charge ($rows)', async ({ rows, cost }) => {
+  ])('rejects mixed identifier formats before processing any candidate ($rows)', async ({ rows, cost }) => {
     const { engine, preview, commit, checkBalance, owners } = fixture()
     try {
       expect(commit(await preview(`${tradeOnly} ${cost}`))).toBe(1)
-      const p = await preview(...rows)
-      expect(p.newTransactionsCount).toBe(0)
-      expect(p.newAliasCount).toBe(0)
-      expect(p.conflictTransactionsCount).toBe(rows.length)
-      for (const item of p.transactions) {
-        expect(item).toMatchObject({
-          status: 'conflict', reconcileRequired: true, selectedByDefault: false
-        })
-      }
-      expect(commit(p, rows.map((_, index) => index))).toBe(0)
+      await expect(preview(...rows)).rejects.toMatchObject({ code: 'BROKER_IMPORT_FORMAT_MISMATCH' })
       expect(owners().map((row) => row.alias_key)).toEqual(['trade:TRD-1'])
       checkBalance(-100_100)
     } finally {
@@ -6264,10 +6256,10 @@ describe('Broker statement alias components', () => {
   it('rechecks a new live owner at commit even when the bridge is unselected', async () => {
     const { engine, preview, commit, checkBalance, owners } = fixture()
     try {
-      const early = await preview(execOnly, bridge)
+      const early = await preview(tradeOnly, bridge)
       expect(early.newTransactionsCount).toBe(1)
       expect(commit(await preview(`${tradeOnly} ibCommission="-1"`))).toBe(1)
-      expect(commit(early)).toBe(0)
+      expect(() => commit(early)).toThrow('BROKER_BATCH_CONFLICT')
       expect(owners().map((row) => row.alias_key)).toEqual(['trade:TRD-1'])
       checkBalance(-100_100)
     } finally {
@@ -6297,7 +6289,8 @@ describe('Broker statement alias components', () => {
   it('merges a late bridge before selecting the first new transaction', async () => {
     const { engine, preview, commit, checkBalance, owners } = fixture()
     try {
-      const p = await preview(execOnly, tradeOnly, bridge)
+      await expect(preview(execOnly, tradeOnly, bridge)).rejects.toThrow('BROKER_IMPORT_FORMAT_MISMATCH')
+      const p = await preview(tradeOnly, tradeOnly, bridge)
       expect(p.newTransactionsCount).toBe(1)
       expect(commit(p, [0, 1, 2])).toBe(1)
       expect(owners().map((row) => row.alias_key)).toEqual(['exec:EX-1', 'trade:TRD-1'])
@@ -6307,9 +6300,9 @@ describe('Broker statement alias components', () => {
     }
   })
 
-  it.each([[execOnly, tradeOnly], [tradeOnly, execOnly]])(
+  it.each([tradeOnly, bridge])(
     'transfers complete ownership when a reversed execution is replaced by %s alone',
-    async (partial, other) => {
+    async (partial) => {
       const { engine, repos, preview, commit, checkBalance, owners } = fixture()
       try {
         expect(commit(await preview(bridge))).toBe(1)
@@ -6320,7 +6313,8 @@ describe('Broker statement alias components', () => {
         expect(replacements.map((row) => row.alias_key)).toEqual(['exec:EX-1', 'trade:TRD-1'])
         expect(new Set(replacements.map((row) => row.event_id)).size).toBe(1)
         expect(replacements[0].event_id).not.toBe(original)
-        const replay = await preview(other)
+        await expect(preview(execOnly)).rejects.toThrow('BROKER_IMPORT_FORMAT_MISMATCH')
+        const replay = await preview(tradeOnly)
         expect(replay.transactions[0].status).toBe('duplicate')
         expect(commit(replay)).toBe(0)
         checkBalance(-100_000)

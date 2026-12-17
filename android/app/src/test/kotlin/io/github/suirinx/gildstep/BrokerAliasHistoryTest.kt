@@ -54,7 +54,9 @@ class BrokerAliasHistoryTest {
         }
 
         suspend fun book(vararg rows: RecordEconomicEventInput) =
-            app.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(rows.map { mapping to it })
+            app.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(rows.map {
+                mapping.copy(institutionCode = requireNotNull(it.institutionCode)) to it
+            })
 
         suspend fun receive(from: Peer) {
             val incoming = from.ops
@@ -166,37 +168,51 @@ class BrokerAliasHistoryTest {
         ))
     }
 
-    @Test
-    fun commissionAndTaxCorrectionsInEitherOrderInheritAllReversedAliases(): Unit = runBlocking {
-        for (correction in listOf(commission, "taxes=\"-1\"")) {
-            for ((first, second) in listOf(exec to trade, trade to exec)) {
-                val local = peer()
-                local.reverseOriginal()
-                local.replace(first, second, correction)
-            }
+    private suspend fun Peer.blocked(code: String, vararg rows: RecordEconomicEventInput) {
+        val before = ops
+        if (code != "BROKER_BATCH_CONFLICT") {
+            assertEquals(code, runCatching { app.ledgerRepo.previewBrokerImport(rows.toList()) }.exceptionOrNull()?.message)
         }
+        assertEquals(code, runCatching { book(*rows) }.exceptionOrNull()?.message)
+        assertEquals(before, ops)
+        assertEquals(0L, number("SELECT COUNT(*) FROM broker_pending_aliases"))
     }
 
     @Test
-    fun firstSyncWithBuyAndReversalSurvivesRestartAndReplacementOnAnotherActor(): Unit = runBlocking {
-        for (correction in listOf("", commission)) {
-            for ((first, second) in listOf(exec to trade, trade to exec)) {
-                val (a, b) = pair()
-                a.reverseOriginal()
-                assertEquals(setOf("BUY", "REVERSAL"), a.ops.map { it.opType }.toSet())
-                assertTrue(b.ops.isEmpty())
-                b.receive(a)
-                b.restart()
-                b.balances(0, 0)
-                b.replace(first, second, correction)
-                a.receive(b)
-                b.receive(a)
-                for (peer in listOf(a, b)) {
-                    peer.restart()
-                    peer.singleBuy(if (correction.isEmpty()) -100_000L else -100_100L)
-                }
-            }
+    fun onlySamePrimaryFormatCanReplaceReversedTrades(): Unit = runBlocking {
+        for (correction in listOf(commission, "taxes=\"-1\"")) {
+            val local = peer()
+            local.reverseOriginal()
+            local.blocked("BROKER_IMPORT_FORMAT_MISMATCH", buy(exec, correction))
+            local.replace(trade, "$exec $trade", correction)
         }
+        val local = peer()
+        local.blocked("BROKER_IMPORT_FORMAT_MISMATCH", buy(exec), buy(trade))
+        assertEquals(0L, local.number("SELECT COUNT(*) FROM accounts"))
+        local.book(buy(exec))
+        local.restart()
+        local.blocked("BROKER_IMPORT_FORMAT_MISMATCH", buy(trade))
+        local.balances(10, -100_000)
+    }
+
+    @Test
+    fun ownerChannelAndFormatSurviveFirstSyncWithReversalAndRestart(): Unit = runBlocking {
+        val (a, b) = pair()
+        a.reverseOriginal()
+        assertEquals(setOf("BUY", "REVERSAL"), a.ops.map { it.opType }.toSet())
+        b.receive(a)
+        b.restart()
+        b.balances(0, 0)
+        b.blocked("BROKER_IMPORT_OWNER_LOCKED", buy(trade, commission))
+        a.blocked("BROKER_IMPORT_CHANNEL_LOCKED", buy(trade).copy(brokerChannelKind = "ibkr_gateway"))
+        a.replace(trade, "$exec $trade", commission)
+        b.receive(a)
+        a.receive(b)
+        for (peer in listOf(a, b)) {
+            peer.restart()
+            peer.singleBuy(-100_100L)
+        }
+        b.blocked("BROKER_IMPORT_OWNER_LOCKED", buy(trade, commission))
     }
 
     private val withholding = """<CashTransaction transactionID="W1" actionID="D" type="Withholding Tax"
@@ -219,8 +235,6 @@ class BrokerAliasHistoryTest {
                WHERE c.amount_delta_minor = -500 AND d.event_type = 'DIVIDEND'
                  AND d.materialized_status = 'active' AND t.materialized_status = 'active'""",
         ))
-        assertEquals(2, book(*overlap).skippedActiveCount)
-        balances(0, 9_500)
     }
 
     @Test
@@ -239,48 +253,55 @@ class BrokerAliasHistoryTest {
             b.restart()
             b.balances(0, -500)
             if (standalone.eventType == "FEE") {
-                val mismatch = b.book(tax.copy(taxMinor = 600))
-                assertEquals(1, mismatch.reconcileConflictCount)
-                assertTrue(mismatch.committed.isEmpty())
-                b.balances(0, -500)
+                a.blocked("BROKER_BATCH_CONFLICT", tax.copy(taxMinor = 600))
+                a.balances(0, -500)
             }
-            val imported = b.book(*overlap)
+            b.blocked("BROKER_IMPORT_OWNER_LOCKED", *overlap)
+            val imported = a.book(*overlap)
             assertEquals(1, imported.committed.size)
             assertEquals(1, imported.skippedActiveCount)
-            assertEquals(0, imported.reconcileConflictCount)
             repeat(2) {
                 a.receive(b)
                 b.receive(a)
                 a.assertNetDividend()
+                assertEquals(2, a.book(*overlap).skippedActiveCount)
                 b.assertNetDividend()
             }
         }
     }
 
     @Test
-    fun offlineLegacyFeeAndIndependentTaxImportConvergeToOneDebit(): Unit = runBlocking {
-        val (a, b) = pair()
-        assertEquals(1, a.book(tax.copy(eventType = "FEE", feeMinor = 500, taxMinor = 0)).committed.size)
-        assertEquals(2, b.book(*overlap).committed.size)
-        repeat(2) {
-            b.receive(a)
-            a.receive(b)
-            b.assertNetDividend()
-            a.assertNetDividend()
+    fun oneStatementDebitsMatchingCashIdOnlyOnceAndRejectsDifferentAmounts(): Unit = runBlocking {
+        for ((institution, prefix) in listOf("ibkr" to "tx", "schwab" to "act")) {
+            val local = peer()
+            val adjustment = tax.copy(institutionCode = institution, namespacedBrokerOrderIds = listOf("$prefix:W1"))
+            val fee = adjustment.copy(eventType = "FEE", grossAmountMinor = 500, feeMinor = 500, taxMinor = 0)
+            val income = overlap.single { it.eventType == "DIVIDEND" }
+                .copy(institutionCode = institution, namespacedBrokerOrderIds = listOf("$prefix:D1"))
+            local.blocked("BROKER_BATCH_CONFLICT", income, fee.copy(feeMinor = 600), adjustment)
+            local.blocked("BROKER_BATCH_CONFLICT", income, adjustment, fee.copy(currency = "HKD"))
+            local.balances(0, 0)
+            assertEquals(0L, local.number("SELECT COUNT(*) FROM accounts"))
+            assertEquals(2, local.book(fee, income, adjustment).committed.size)
+            local.assertNetDividend()
+            assertEquals(0, local.book(adjustment, income, fee).committed.size)
+            local.assertNetDividend()
         }
     }
 
     @Test
-    fun executionBeforeConflictingBridgeInOneBatchCannotPostAheadOfReview(): Unit = runBlocking {
+    fun failedBridgeNeverRegistersPendingAliasesOrCommitsUnrelatedRows(): Unit = runBlocking {
         val local = peer()
         val original = local.book(buy(trade, price = 200)).committed.single()
-        val corrected = buy(exec, commission, 200)
-        val result = local.book(corrected, buy("$exec $trade", commission, 200))
-        assertTrue(result.committed.isEmpty())
-        assertTrue(result.reconcileConflictCount > 0)
+        val corrected = buy("$exec $trade", commission, 200)
+        val next = buy("tradeID=\"T2\"")
+        local.blocked("BROKER_BATCH_CONFLICT", next, corrected)
+        local.blocked("BROKER_BATCH_CONFLICT", next, next.copy(feeMinor = 100))
+        local.blocked("BROKER_IMPORT_FORMAT_MISMATCH", buy(exec), corrected)
         local.restart()
-        assertEquals(1, local.book(corrected).reconcileConflictCount)
+        local.blocked("BROKER_IMPORT_FORMAT_MISMATCH", buy(exec, commission, 200))
         local.balances(10, -200_000)
+        assertEquals(1L, local.number("SELECT COUNT(*) FROM broker_id_aliases"))
         local.app.ledgerRepo.reverseEvent(original.eventId, "Reviewed batch")
         assertEquals(1, local.book(corrected).committed.size)
         local.restart()
@@ -289,88 +310,19 @@ class BrokerAliasHistoryTest {
     }
 
     @Test
-    fun conflictingBridgeBlocksEveryAliasAcrossRestartsUntilReviewedReplacement(): Unit = runBlocking {
-        val (a, b) = pair()
-        val original = a.book(buy(trade, price = 200)).committed.single()
-        val bridge = a.book(buy("$exec $trade", commission, 200))
-        assertTrue(bridge.committed.isEmpty())
-        assertEquals(1, bridge.reconcileConflictCount)
-        b.receive(a)
-        for (peer in listOf(a, b)) {
-            peer.restart()
-            for (alias in listOf(exec, trade)) {
-                val blocked = peer.book(buy(alias, commission, 200))
-                assertTrue(blocked.committed.isEmpty())
-                assertEquals(1, blocked.reconcileConflictCount)
-                peer.balances(10, -200_000)
-            }
-            assertEquals(2L, peer.number(
-                "SELECT COUNT(*) FROM broker_pending_aliases WHERE alias_key IN ('BUY|trade:T1', 'BUY|exec:E1')",
-            ))
-        }
-        a.app.ledgerRepo.reverseEvent(original.eventId, "Reviewed correction")
-        assertEquals(1, a.book(buy(exec, commission, 200)).committed.size)
-        b.receive(a)
-        a.receive(b)
-        for (peer in listOf(a, b)) {
-            peer.restart()
-            assertEquals(0L, peer.number("SELECT COUNT(*) FROM broker_pending_aliases"))
-            assertEquals(1, peer.book(buy(trade, commission, 200)).skippedActiveCount)
-            peer.singleBuy(-200_100)
-        }
-    }
-
-    @Test
-    fun pendingBridgeAlsoBlocksAnOfflineExecutionUntilTheOriginalIsReversed(): Unit = runBlocking {
-        val (a, b) = pair()
-        val original = a.book(buy(trade, price = 200)).committed.single()
-        val corrected = buy(exec, commission, 200)
-        assertEquals(1, a.book(buy("$trade $exec", commission, 200)).reconcileConflictCount)
-        assertEquals(1, b.book(corrected).committed.size)
-        b.balances(10, -200_100)
-        a.receive(b)
-        b.receive(a)
-        for (peer in listOf(a, b)) {
-            peer.restart()
-            peer.balances(10, -200_000)
-            assertEquals(2L, peer.number("SELECT COUNT(*) FROM broker_pending_aliases"))
-            assertEquals(1, peer.book(corrected).reconcileConflictCount)
-        }
-        a.app.ledgerRepo.reverseEvent(original.eventId, "Reviewed offline correction")
-        b.receive(a)
-        b.restart()
-        b.balances(0, 0)
-        assertEquals(0L, b.number("SELECT COUNT(*) FROM broker_pending_aliases"))
-        assertEquals(1, a.book(corrected).committed.size)
-        repeat(2) {
-            b.receive(a)
-            a.receive(b)
-            for (peer in listOf(a, b)) {
-                peer.restart()
-                assertEquals(0L, peer.number("SELECT COUNT(*) FROM broker_pending_aliases"))
-                peer.singleBuy(-200_100)
-            }
-        }
-    }
-
-    @Test
-    fun pendingClaimsExtendTransitivelyAfterUpgradeAndClearWithHistory(): Unit = runBlocking {
+    fun missingAliasesRecoverFromImmutableTradeAndEditsAfterUpgrade(): Unit = runBlocking {
         val local = peer()
         assertEquals(1, local.book(buy(trade)).committed.size)
-        // Open a v1 ledger from before the pending claims table existed.
+        assertEquals(1, local.book(buy("$trade $exec")).skippedActiveCount)
+        local.db.execSQL("DELETE FROM broker_id_aliases")
         local.db.execSQL("DROP TABLE broker_pending_aliases")
         local.restart()
-        val tx = "transactionID=\"X1\""
-        assertEquals(1, local.book(buy("$trade $exec", commission)).reconcileConflictCount)
-        assertEquals(1, local.book(buy("$exec $tx", commission)).reconcileConflictCount)
-        local.restart()
-        assertEquals(1, local.book(buy(tx)).reconcileConflictCount)
-        local.balances(10, -100_000)
-        assertEquals(3L, local.number("SELECT COUNT(*) FROM broker_pending_aliases"))
+        assertEquals(1, local.book(buy(trade)).skippedActiveCount)
+        local.singleBuy(-100_000)
         local.app.ledgerRepo.clearAllLedgerHistory(keepAccounts = true)
         local.restart()
         assertEquals(0L, local.number("SELECT COUNT(*) FROM broker_pending_aliases"))
-        assertEquals(1, local.book(buy(tx)).committed.size)
+        assertEquals(1, local.book(buy(trade)).committed.size)
         local.balances(10, -100_000)
     }
 }

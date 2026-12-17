@@ -427,8 +427,8 @@
   "conflictCenter": {
     "kinds": {
       "broker_order_mismatch": {
-        "title": "Same brokerage order differs across devices",
-        "hint": "Quantity or price for the same order differs between devices. Choose which copy to keep."
+        "title": "Conflicting broker entries",
+        "hint": "Entries with the same broker ID disagree. Check the statement and select the correct entry."
       },
       "concurrent_economic_edit": {
         "title": "Same transaction edited on two devices",
@@ -471,6 +471,9 @@
     "isolatedItem": "Isolated Item",
     "keepLocal": "Keep This Device",
     "keepRemote": "Use Other Device",
+    "chooseBrokerEntry": "Choose one entry to keep",
+    "brokerEntry": "{{id}} · Device {{actor}} · Quantity {{quantity}} · Price {{price}} · Amount {{amount}} {{currency}} · Fee {{fee}} · Tax {{tax}}",
+    "keepSelected": "Keep selected entry",
     "keepBoth": "Keep Both",
     "unlockAndApply": "Unlock Period & Apply"
   },

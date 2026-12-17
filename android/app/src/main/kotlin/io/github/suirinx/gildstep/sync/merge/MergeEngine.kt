@@ -496,33 +496,48 @@ class MergeEngine(
                 }
             }
 
-            // Case #4: Same brokerOrderId with conflicting amounts -> broker_order_mismatch
-            val brokerOrderId = op.payload.stringField("brokerOrderId")
+            // Case #4 (P1 #15): Canonical 3-tuple `(institutionCode|externalAccountRef|brokerOrderId)` + full economic fingerprint!
+            // Aligns 100% with Desktop `MergeEngine.ts:250,768`:
+            // - Identical economic facts under same 3-tuple -> deterministic idempotent merge (skip duplicate effect)
+            // - Conflicting economic facts under same 3-tuple -> quarantine `broker_order_mismatch` conflict
+            // - Same brokerOrderId on DIFFERENT accounts -> completely independent!
+            val brokerOrderId = op.payload.stringField("brokerOrderId")?.trim()
             if (!brokerOrderId.isNullOrBlank()) {
-                val prevOrder = brokerOrders[brokerOrderId]
-                if (prevOrder != null && prevOrder.payload.stringField("grossAmount") != op.payload.stringField("grossAmount")) {
-                    val cid = deterministicConflictId("broker_order_mismatch", "entity:$brokerOrderId", listOf(prevOrder.operationId, op.operationId))
-                    if (cid !in resolvedConflictIds) {
-                        quarantinedBuckets += "entity:$brokerOrderId"
-                        quarantinedOps += op.operationId
-                        conflicts[cid] = SyncConflictRecord(
-                            conflictId = cid,
-                            conflictKind = "broker_order_mismatch",
-                            bucketType = "entity",
-                            bucketKey = brokerOrderId,
-                            accountId = accId,
-                            conflictingOpIdsJson = buildJsonArray {
-                                add(JsonPrimitive(prevOrder.operationId))
-                                add(JsonPrimitive(op.operationId))
-                            }.toString(),
-                            detailsJson = """{"reason":"Duplicate brokerOrderId with conflicting economic amounts"}""",
-                            status = "open",
-                            detectedAt = op.recordedAtUtc,
-                        )
+                val instNorm = (op.payload.stringField("institutionCode") ?: "").trim().lowercase()
+                val extAccNorm = (op.payload.stringField("externalAccountRef") ?: "").trim().lowercase()
+                val compositeKey = "$instNorm|$extAccNorm|$brokerOrderId"
+                val curFingerprint = buildBrokerEconomicFingerprint(op)
+                val prevOrder = brokerOrders[compositeKey]
+                if (prevOrder != null) {
+                    val prevFingerprint = buildBrokerEconomicFingerprint(prevOrder)
+                    if (prevFingerprint != curFingerprint) {
+                        val cid = deterministicConflictId("broker_order_mismatch", "entity:$compositeKey", listOf(prevOrder.operationId, op.operationId))
+                        if (cid !in resolvedConflictIds) {
+                            quarantinedBuckets += "entity:$compositeKey"
+                            quarantinedOps += op.operationId
+                            conflicts[cid] = SyncConflictRecord(
+                                conflictId = cid,
+                                conflictKind = "broker_order_mismatch",
+                                bucketType = "entity",
+                                bucketKey = compositeKey,
+                                accountId = accId,
+                                conflictingOpIdsJson = buildJsonArray {
+                                    add(JsonPrimitive(prevOrder.operationId))
+                                    add(JsonPrimitive(op.operationId))
+                                }.toString(),
+                                detailsJson = """{"reason":"Duplicate brokerOrderId with conflicting economic fingerprint"}""",
+                                status = "open",
+                                detectedAt = op.recordedAtUtc,
+                            )
+                            continue
+                        }
+                    } else {
+                        // Identical canonical economic facts -> deterministic idempotent merge (skip double application!)
+                        appliedOps += op.operationId
                         continue
                     }
                 } else {
-                    brokerOrders[brokerOrderId] = op
+                    brokerOrders[compositeKey] = op
                 }
             }
 
@@ -673,6 +688,22 @@ class MergeEngine(
             watchlistKeys = materializedWatchlist,
             nonEconomicFieldsByEntity = materializedNonEcon,
         )
+    }
+
+    private fun buildBrokerEconomicFingerprint(op: WireLedgerOperation): String {
+        val accId = (op.payload.stringField("accountId") ?: "").trim()
+        val instId = (op.payload.stringField("instrumentIdentityKey")
+            ?: op.payload.stringField("instrumentId")
+            ?: op.payload.stringField("symbol")
+            ?: "").trim().uppercase()
+        val bizDate = (op.businessDate.ifBlank { op.payload.stringField("businessDate").orEmpty() }).trim()
+        val qty = (op.payload.stringField("quantity") ?: "0").trim()
+        val px = (op.payload.stringField("unitPrice") ?: "0").trim()
+        val gross = (op.payload.stringField("grossAmount") ?: "0").trim()
+        val fee = (op.payload.stringField("fee") ?: "0").trim()
+        val tax = (op.payload.stringField("tax") ?: "0").trim()
+        val cur = (op.payload.stringField("currency") ?: "").trim().uppercase()
+        return listOf(op.opType.trim().uppercase(), accId, instId, bizDate, qty, px, gross, fee, tax, cur).joinToString("|")
     }
 
     private fun causallyFollows(later: WireLedgerOperation, earlier: WireLedgerOperation): Boolean {

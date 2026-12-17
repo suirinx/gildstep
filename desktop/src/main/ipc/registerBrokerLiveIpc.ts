@@ -11,6 +11,8 @@ import type {
   BrokerOrderIntentInput,
   BrokerOrderWhatIfPreview,
   BrokerPendingTradeApproval,
+  BrokerReadableFeedSnapshot,
+  BrokerReadableScopesConfig,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   PendingIbkrReplyChallenge,
@@ -19,6 +21,7 @@ import type {
 import { IPC_CHANNELS } from '../../shared/types/ipc'
 import {
   brokerOrderIntentSchema,
+  fetchBrokerReadableFeedSchema,
   getBrokerLiveQuotesSchema,
   getBrokerLiveSnapshotSchema,
   getBrokerOptionChainSchema,
@@ -27,6 +30,7 @@ import {
   resolveIbkrOrderReplySchema,
   resolveLiveTradeApprovalSchema,
   testIbkrGatewayConnectionSchema,
+  updateBrokerReadableScopesSchema,
   updateIbkrGatewayConfigSchema
 } from '../../shared/schemas/ipc'
 import type { GuardedIpcContext } from '../security/guard'
@@ -182,6 +186,32 @@ export function registerBrokerLiveIpcHandlers(deps: RegisterBrokerLiveIpcDeps): 
       const res = await brokerLiveHubService.resolveIbkrOrderReply(parsed)
       onSafeLog?.('broker_live_ibkr_reply_resolved', `${res.provider}_${res.status}`)
       return res
+    }
+  )
+
+  register(
+    IPC_CHANNELS.BROKER_LIVE_GET_READABLE_SCOPES,
+    { allowWhenDbUnhealthy: true },
+    (): BrokerReadableScopesConfig => brokerLiveHubService.getBrokerReadableScopes()
+  )
+
+  register(
+    IPC_CHANNELS.BROKER_LIVE_UPDATE_READABLE_SCOPES,
+    { allowWhenDbUnhealthy: true },
+    (payload): BrokerReadableScopesConfig => {
+      const parsed = updateBrokerReadableScopesSchema.parse(payload)
+      const updated = brokerLiveHubService.updateBrokerReadableScopes(parsed)
+      onSafeLog?.('broker_live_readable_scopes_updated', parsed.preset ?? 'custom')
+      return updated
+    }
+  )
+
+  register(
+    IPC_CHANNELS.BROKER_LIVE_FETCH_READABLE_FEED,
+    {},
+    async (payload): Promise<BrokerReadableFeedSnapshot> => {
+      const parsed = fetchBrokerReadableFeedSchema.parse(payload)
+      return brokerLiveHubService.fetchBrokerReadableFeed(parsed)
     }
   )
 

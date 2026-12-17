@@ -337,6 +337,7 @@ describe('v1.9.1 IBKR Client Portal Gateway Client — Loopback SSRF & Scoped TL
       action: 'REPLACE',
       orderId: '99001',
       symbol: 'AAPL',
+      side: 'BUY',
       quantity: 12,
       orderType: 'LMT',
       limitPrice: 221
@@ -1196,6 +1197,9 @@ describe('v1.9.1 Modular Broker Live IPC Registrar & Preload Bridge Parity', () 
       IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_APPROVALS,
       IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_REPLIES,
       IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY,
+      IPC_CHANNELS.BROKER_LIVE_GET_READABLE_SCOPES,
+      IPC_CHANNELS.BROKER_LIVE_UPDATE_READABLE_SCOPES,
+      IPC_CHANNELS.BROKER_LIVE_FETCH_READABLE_FEED,
       IPC_CHANNELS.BROKER_LIVE_LIST_AUDIT
     ]
     for (const ch of expectedBrokerLiveChannels) {

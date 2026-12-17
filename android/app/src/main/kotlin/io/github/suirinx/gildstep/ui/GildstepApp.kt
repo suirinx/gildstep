@@ -713,8 +713,8 @@ private fun GildstepMainNavigationShell(
                         MarketIndicesDirectoryScreen(
                             viewModel = round5ProVm,
                             onBack = { navController.popBackStack() },
-                            onOpenKline = { sym, nameZh, nameEn, mkt ->
-                                marketHubVm.selectChartSymbol(sym, nameZh, nameEn, mkt, if (mkt == "CN_A") "CNY" else "USD", switchToTab = true)
+                            onOpenKline = { sym, nameZh, nameEn, mkt, cur ->
+                                marketHubVm.selectChartSymbol(sym, nameZh, nameEn, mkt, cur, switchToTab = true)
                                 marketHubVm.selectSection(MarketHubSection.QUOTES_AND_KLINE)
                                 navController.navigate(GildstepRoutes.MARKET_RESEARCH_DETAIL) { launchSingleTop = true }
                             },

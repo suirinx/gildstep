@@ -232,21 +232,38 @@ class LedgerRepository(
         receipt
     }
 
+    data class BrokerBatchAccountSpec(
+        val institutionCode: String,
+        val externalAccountRef: String,
+        val preferredName: String,
+        val currency: String,
+    )
+
+    data class BrokerBatchCommitResult(
+        val committed: List<CommittedOperationReceipt>,
+        val skippedActiveCount: Int = 0,
+        val skippedReversedCount: Int = 0,
+    )
+
     /**
-     * Atomically deduplicates by `(institution_code, external_account_ref, broker_order_id)` and
-     * inserts an entire broker batch (verified filled order, synced transactions, or snapshot delta
-     * calibration) inside ONE SQLite WAL transaction — rolling back everything on any error (P1 #10/#12).
+     * Atomically deduplicates by `(institution_code, external_account_ref, broker_order_id)` across
+     * ALL `materialized_status` values (including `'reversed'` / `'quarantined'` to align 100% with
+     * the real SQLite `UNIQUE` index on `ledger_events`), optionally resolves/creates mapped broker
+     * accounts INSIDE the SAME SQLite WAL transaction, and rolls back everything on any error (P1 #11/#12/#16).
      */
-    suspend fun writeBrokerBatchIdempotentInSingleTx(
-        inputs: List<RecordEconomicEventInput>,
-    ): List<CommittedOperationReceipt> = withContext(Dispatchers.IO) {
+    suspend fun writeBrokerBatchWithAccountMappingInSingleTx(
+        items: List<Pair<BrokerBatchAccountSpec?, RecordEconomicEventInput>>,
+    ): BrokerBatchCommitResult = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
-        if (inputs.isEmpty()) return@withContext emptyList()
+        if (items.isEmpty()) return@withContext BrokerBatchCommitResult(emptyList())
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
         val identity = resolveIdentity()
 
         val committed = mutableListOf<CommittedOperationReceipt>()
+        var skippedActive = 0
+        var skippedReversed = 0
+        val resolvedAccountsInTx = hashMapOf<String, String>()
         db.beginTransaction()
         try {
             val ledgerId = getOrCreateMeta(db, "ledger_id", now) { randomHex(32) }
@@ -258,20 +275,44 @@ class LedgerRepository(
             setMetaInTx(db, "local_actor_id", identity.deviceId, now)
             ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
 
-            for (input in inputs) {
-                val inst = input.institutionCode?.trim().orEmpty()
-                val extAcct = input.externalAccountRef?.trim().orEmpty()
-                val orderId = input.brokerOrderId?.trim().orEmpty()
+            for ((acctSpec, rawInput) in items) {
+                val inst = rawInput.institutionCode?.trim().orEmpty()
+                val extAcct = rawInput.externalAccountRef?.trim().orEmpty()
+                val orderId = rawInput.brokerOrderId?.trim().orEmpty()
                 if (inst.isNotEmpty() && orderId.isNotEmpty()) {
-                    val exists = db.rawQuery(
-                        "SELECT 1 FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? AND materialized_status = 'active' LIMIT 1",
+                    // P1 #16: Query WITHOUT `AND materialized_status = 'active'` so previously-reversed rows
+                    // are skipped cleanly instead of colliding with SQLite's UNIQUE index!
+                    val existingStatus = db.rawQuery(
+                        "SELECT materialized_status FROM ledger_events WHERE institution_code = ? AND COALESCE(external_account_ref, '') = ? AND broker_order_id = ? LIMIT 1",
                         arrayOf(inst, extAcct, orderId),
-                    ).use { c -> c.moveToFirst() }
-                    if (exists) continue
+                    ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+                    if (existingStatus != null) {
+                        if (existingStatus.equals("reversed", ignoreCase = true)) {
+                            skippedReversed += 1
+                        } else {
+                            skippedActive += 1
+                        }
+                        continue
+                    }
+                }
+                val finalAccountId = if (acctSpec != null) {
+                    val cacheKey = "${acctSpec.institutionCode.lowercase()}|${acctSpec.externalAccountRef.trim()}"
+                    resolvedAccountsInTx.getOrPut(cacheKey) {
+                        accountRepo.resolveOrCreateMappedBrokerAccountInTx(
+                            db = db,
+                            institutionCode = acctSpec.institutionCode,
+                            externalAccountRef = acctSpec.externalAccountRef,
+                            preferredName = acctSpec.preferredName,
+                            currency = acctSpec.currency,
+                            now = now,
+                        )
+                    }
+                } else {
+                    rawInput.accountId
                 }
                 committed += writeOperationInTx(
                     db = db,
-                    input = input,
+                    input = rawInput.copy(accountId = finalAccountId),
                     ledgerId = ledgerId,
                     identity = identity,
                     keyManager = keyManager,
@@ -287,8 +328,17 @@ class LedgerRepository(
         if (committed.isNotEmpty()) {
             notifyChanged()
         }
-        committed
+        BrokerBatchCommitResult(
+            committed = committed,
+            skippedActiveCount = skippedActive,
+            skippedReversedCount = skippedReversed,
+        )
     }
+
+    suspend fun writeBrokerBatchIdempotentInSingleTx(
+        inputs: List<RecordEconomicEventInput>,
+    ): List<CommittedOperationReceipt> =
+        writeBrokerBatchWithAccountMappingInSingleTx(inputs.map { null to it }).committed
 
     /**
      * Atomically commits a backfilled historical trade AND calibrates the overlapping opening snapshot

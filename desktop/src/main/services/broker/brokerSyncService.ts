@@ -23,6 +23,8 @@ import path from 'node:path'
 import { APP_USER_AGENT } from '../../appVersion'
 import {
   BROKER_SYNC_PROVIDER_IDS,
+  DEFAULT_BROKER_READABLE_SCOPES,
+  type BrokerReadableScopesConfig,
   type AssetClass,
   type BrokerParsedTransaction,
   type BrokerSyncCommitInput,
@@ -1672,7 +1674,45 @@ export class BrokerSyncService {
   // IBKR Official Flex Web Service (2-Step SendRequest -> GetStatement)
   // -------------------------------------------------------------------------
 
+  private loadReadableScopes(): BrokerReadableScopesConfig {
+    const cfgPath = path.join(path.dirname(this.configPath), 'broker-live-config.json')
+    if (!fs.existsSync(cfgPath)) return DEFAULT_BROKER_READABLE_SCOPES
+    try {
+      const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as {
+        readableScopes?: Partial<BrokerReadableScopesConfig>
+      }
+      const rs = raw?.readableScopes
+      if (!rs) return DEFAULT_BROKER_READABLE_SCOPES
+      return {
+        schwab: { ...DEFAULT_BROKER_READABLE_SCOPES.schwab, ...(rs.schwab ?? {}) },
+        ibkrGateway: { ...DEFAULT_BROKER_READABLE_SCOPES.ibkrGateway, ...(rs.ibkrGateway ?? {}) },
+        ibkrFlex: { ...DEFAULT_BROKER_READABLE_SCOPES.ibkrFlex, ...(rs.ibkrFlex ?? {}) }
+      }
+    } catch {
+      return DEFAULT_BROKER_READABLE_SCOPES
+    }
+  }
+
   private async fetchIbkrFlexSnapshot(): Promise<BrokerNormalizedSnapshot> {
+    const flexScopes = this.loadReadableScopes().ibkrFlex
+    const anyFlexEnabled =
+      flexScopes.openPositions ||
+      flexScopes.trades ||
+      flexScopes.cashTransactions ||
+      flexScopes.corporateActions ||
+      flexScopes.accountSummary
+    if (!anyFlexEnabled) {
+      return {
+        provider: 'ibkr',
+        sourceLabel: 'IBKR Flex Web Service',
+        positions: [],
+        optionPositions: [],
+        transactions: [],
+        cashBalances: [],
+        warnings: ['IBKR Flex readable scopes are all disabled_by_user']
+      }
+    }
+
     const cfg = this.loadConfig().providers.ibkr
     const queryId = cfg.ibkrQueryId
     const flexToken = this.decryptSecret(cfg.ibkrFlexTokenEncBase64, 'IBKR Flex token')
@@ -1771,7 +1811,7 @@ export class BrokerSyncService {
         )
       }
 
-      return parseIbkrFlexXml(stmtRes.text, 'IBKR Flex Web Service')
+      return parseIbkrFlexXml(stmtRes.text, 'IBKR Flex Web Service', flexScopes)
     }
 
     throw new BrokerSyncError('BROKER_API_ERROR', lastErrorMessage)
@@ -2642,6 +2682,23 @@ export class BrokerSyncService {
   }
 
   private async fetchSchwabApiSnapshot(): Promise<BrokerNormalizedSnapshot> {
+    const schwabScopes = this.loadReadableScopes().schwab
+    if (
+      !schwabScopes.accountsAndBalances &&
+      !schwabScopes.positions &&
+      !schwabScopes.transactions
+    ) {
+      return {
+        provider: 'schwab',
+        sourceLabel: 'Charles Schwab Official API',
+        positions: [],
+        optionPositions: [],
+        transactions: [],
+        cashBalances: [],
+        warnings: ['Charles Schwab readable sync scopes are disabled_by_user']
+      }
+    }
+
     const cfg = this.loadConfig().providers.schwab
     const clientId = this.decryptSecret(cfg.schwabClientIdEncBase64, 'Schwab Client ID')
     const clientSecret = this.decryptSecret(cfg.schwabClientSecretEncBase64, 'Schwab Client Secret')
@@ -2745,7 +2802,7 @@ export class BrokerSyncService {
     const extraWarnings: string[] = []
     let transactionsPayload: unknown[] = []
 
-    if (accountHash) {
+    if (accountHash && schwabScopes.transactions) {
       if (!SAFE_SCHWAB_HASH_PATTERN.test(accountHash)) {
         throw new BrokerSyncError(
           'VALIDATION_ERROR',

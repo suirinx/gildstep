@@ -503,6 +503,9 @@ export function TransactionModal({
   const [unitPriceStr, setUnitPriceStr] = useState('')
   const [grossAmountStr, setGrossAmountStr] = useState('')
   const [isAutoCalculatedAmount, setIsAutoCalculatedAmount] = useState(false)
+  const [indexNotTradableWarning, setIndexNotTradableWarning] = useState(() =>
+    Boolean(transactionPrefill?.symbol?.trim().startsWith('^'))
+  )
   const [liveQuoteHint, setLiveQuoteHint] = useState<LiveQuoteHintState | null>(null)
   const [netReceivedStr, setNetReceivedStr] = useState('')
   const [dividendAnchor, setDividendAnchor] = useState<DividendThreeWayAnchor>('gross')
@@ -595,6 +598,7 @@ export function TransactionModal({
     const seq = ++liveQuoteSeqRef.current
     priceManuallyEditedRef.current = false
     amountManuallyEditedRef.current = false
+    setIndexNotTradableWarning(false)
 
     const immediatePrice =
       params.explicitPriceScaled && params.explicitPriceScaled > 0
@@ -693,11 +697,15 @@ export function TransactionModal({
           return
         }
         const live = res.data
-        // P1 #17: NEVER prefill an index point level (e.g. SSE 000001 index) into a stock/ETF/fund trade unit price!
+        // P1 #17 / R3 P1 #18: NEVER prefill an index point level (e.g. SSE 000001 index) into a stock/ETF/fund trade unit price!
         if (live.isIndex === true) {
-          setLiveQuoteHint((prev) =>
-            prev?.priceScaled && prev.priceScaled > 0 ? { ...prev, loading: false } : null
-          )
+          setLiveQuoteHint(null)
+          setUnitPriceStr('')
+          if (!amountManuallyEditedRef.current) {
+            setGrossAmountStr('')
+            setIsAutoCalculatedAmount(false)
+          }
+          setIndexNotTradableWarning(true)
           return
         }
         const livePrice = live.priceScaled
@@ -868,8 +876,10 @@ export function TransactionModal({
     setLinkCashAccount(validPreMode !== 'OPENING_POSITION' && validPreMode !== 'CALIBRATE_SHARES')
     setUnlinkedType('OPENING_POSITION')
     setQuantityStr('')
+    const prefillIsIndex = Boolean(transactionPrefill?.symbol?.trim().startsWith('^'))
+    setIndexNotTradableWarning(prefillIsIndex)
     setUnitPriceStr(
-      transactionPrefill?.unitPriceScaled && transactionPrefill.unitPriceScaled > 0
+      !prefillIsIndex && transactionPrefill?.unitPriceScaled && transactionPrefill.unitPriceScaled > 0
         ? formatLivePrefillPrice(
             transactionPrefill.unitPriceScaled,
             transactionPrefill.market ?? resolvedAsset?.market
@@ -2453,6 +2463,22 @@ export function TransactionModal({
         </form>
       ) : (
       <form id="record-trade-form" noValidate onSubmit={handleSubmit} className="flex flex-col gap-3.5">
+        {indexNotTradableWarning ? (
+          <div
+            role="alert"
+            data-testid="tx-index-not-tradable-banner"
+            className="flex items-start gap-2 rounded-[8px] border px-3.5 py-2.5 text-[12px]"
+            style={{
+              backgroundColor: 'var(--status-warn-soft)',
+              borderColor: 'var(--status-warn-border)',
+              color: 'var(--ink-primary)'
+            }}
+          >
+            <AlertTriangle size={14} strokeWidth={1.9} className="mt-0.5 shrink-0" style={{ color: 'var(--status-warn)' }} />
+            <span>{t('v1:r73.broker.indexNotTradableWarn')}</span>
+          </div>
+        ) : null}
+
         {/* B09: Dirty-form close confirmation banner */}
         {confirmDiscardOpen ? (
           <div

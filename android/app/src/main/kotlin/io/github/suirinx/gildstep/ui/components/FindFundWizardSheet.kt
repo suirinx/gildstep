@@ -200,17 +200,29 @@ fun FindFundWizardSheet(
                                                 horizontalArrangement = Arrangement.SpaceBetween,
                                                 verticalAlignment = Alignment.CenterVertically,
                                             ) {
+                                                // P1 #10: In Privacy Mask mode, NEVER expose local custom holding names or tickers!
+                                                val hideLocalPrivate = privacyMasked && res.isLocalHolding && !res.isOnlineResult
+                                                val safeRowName = if (hideLocalPrivate) {
+                                                    if (isZh) "本地持仓（隐私已隐藏）" else "Local Holding (Masked)"
+                                                } else {
+                                                    res.displayName(isZh)
+                                                }
+                                                val safeRowSub = if (hideLocalPrivate) {
+                                                    "${io.github.suirinx.gildstep.domain.PrivacyFormatters.PRIVACY_MASK} · ${localizedMarketLabel(res.market, isZh)} · ${res.currency}"
+                                                } else {
+                                                    "${res.symbol} · ${localizedMarketLabel(res.market, isZh)} · ${res.currency}" +
+                                                        if (res.isLocalHolding && !privacyMasked) (if (isZh) " · 已持有" else " · Held") else ""
+                                                }
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = res.displayName(isZh),
+                                                        text = safeRowName,
                                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                                         color = colors.inkPrimary,
                                                         maxLines = 2,
                                                         overflow = TextOverflow.Ellipsis,
                                                     )
                                                     Text(
-                                                        text = "${res.symbol} · ${localizedMarketLabel(res.market, isZh)} · ${res.currency}" +
-                                                            if (res.isLocalHolding) (if (isZh) " · 已持有" else " · Held") else "",
+                                                        text = safeRowSub,
                                                         style = GildstepType.tabularLabel,
                                                         color = colors.inkMuted,
                                                     )

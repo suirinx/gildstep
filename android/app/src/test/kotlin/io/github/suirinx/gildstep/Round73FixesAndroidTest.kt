@@ -604,4 +604,132 @@ class Round73FixesAndroidTest {
         assertEquals("Both synthetic index tail and cash buffer must be flagged synthetic", 2, syntheticTiles.size)
         assertTrue("Synthetic buckets must NEVER allow K-line navigation", syntheticTiles.all { !it.canOpenKline })
     }
+
+    // -------------------------------------------------------------------------
+    // Round 3 Final Pre-Launch Hardening Tests (P1 #19/#20/#21/#22, P2 #4/#8)
+    // -------------------------------------------------------------------------
+    @Test
+    fun trailing52WeekSliceExcludes100WeekOutlierAndFundNavAggregatesWeeklyMonthly() {
+        val svc = PublicMarketChartService(validationOptions = PolicyValidationOptions(allowLoopbackForTest = true))
+        val startDate = LocalDate.of(2024, 1, 5)
+        val weeklyBars = (0 until 100).map { i ->
+            val d = startDate.plusWeeks(i.toLong())
+            val tsMs = d.atStartOfDay(java.time.ZoneId.of("America/New_York")).toInstant().toEpochMilli()
+            val highVal = if (i == 0) 999_000_000L else 120_000_000L + i * 100_000L
+            PublicKlineBar(
+                timestampMs = tsMs,
+                dateLabel = d.toString(),
+                open = 100_000_000L,
+                high = highVal,
+                low = 95_000_000L,
+                close = 110_000_000L,
+                volume = 1_000_000L,
+            )
+        }
+        // P2 #4: 100-week outlier 999 at week 0 MUST be excluded from trailing 365-day 52W High!
+        val trailing52w = PublicMarketChartService.sliceTrailing52WeekBars(weeklyBars, PublicChartInterval.W1)
+        assertTrue(trailing52w.isNotEmpty())
+        assertTrue("52W High must NOT include 100-week-old 999 outlier", trailing52w.maxOf { it.high } < 200_000_000L)
+
+        // P1 #20: EastMoney OTC fund daily NAV aggregates into real calendar W1 & MO1 OHLC bars!
+        val navJson = """
+            {
+              "Data": {
+                "LSJZList": [
+                  {"FSRQ":"2026-03-02","DWJZ":"1.3000","JZZZL":"1.56"},
+                  {"FSRQ":"2026-02-27","DWJZ":"1.2800","JZZZL":"0.79"},
+                  {"FSRQ":"2026-02-25","DWJZ":"1.2700","JZZZL":"1.60"},
+                  {"FSRQ":"2026-02-24","DWJZ":"1.2500","JZZZL":"0.81"}
+                ]
+              }
+            }
+        """.trimIndent()
+        val w1Snap = svc.parseEastMoneyFundNavJson(navJson, "110011", "Test Fund", PublicChartInterval.W1)
+        assertNotNull(w1Snap)
+        // 2026-02-24/25/27 are all in ISO week 2026-W09 -> 1 bar; 2026-03-02 is 2026-W10 -> 1 bar => total 2 weekly bars!
+        assertEquals(2, w1Snap!!.bars.size)
+        assertEquals(1_250_000L, w1Snap.bars[0].open)
+        assertEquals(1_280_000L, w1Snap.bars[0].close)
+
+        val mo1Snap = svc.parseEastMoneyFundNavJson(navJson, "110011", "Test Fund", PublicChartInterval.MO1)
+        assertNotNull(mo1Snap)
+        // Feb 2026 (3 days) + Mar 2026 (1 day) => 2 monthly bars!
+        assertEquals(2, mo1Snap!!.bars.size)
+        assertNull("MO1 fund chart must not fabricate daily open", mo1Snap.openScaled)
+    }
+
+    @Test
+    fun ptrBareTickerLine2NeverMergesOntoLine1AndGlobalIndexMetadataPreserved() {
+        val svc = DisclosureDirectoryService(allowLoopbackForTest = true)
+        val mixed = """
+            NVIDIA Corporation (NVDA) [ST]
+            AAPL Sale 01/22/2026 $1,001 - $15,000
+        """.trimIndent()
+        val parsed = svc.parsePtrExtractedText(
+            extractedText = mixed,
+            docId = "20099988",
+            pdfUrl = "https://disclosures-clerk.house.gov/public_disc/ptr-pdfs/2026/20099988.pdf",
+            memberName = "Rep Test",
+            stateDst = "CA01",
+            fallbackDateIso = "2026-02-01",
+        )
+        assertFalse("Line 1 (NVDA) [ST] must NEVER steal Line 2 AAPL Sale!", parsed.trades.any { it.ticker == "NVDA" })
+        assertEquals(listOf("AAPL"), parsed.trades.map { it.ticker })
+        assertEquals("Sale", parsed.trades.single().txType)
+
+        // P2 #8: Global index canonical market & currency mapping (Nikkei -> JP/JPY, DAX -> EU/EUR, HSTECH -> HK/HKD)
+        val nikkei = io.github.suirinx.gildstep.market.CategorizedIndexItem(
+            code = "N225", yahooSymbol = "^N225", nameZh = "日经225", nameEn = "Nikkei 225",
+            category = io.github.suirinx.gildstep.market.IndexDirectoryCategory.GLOBAL,
+            lastPrice = null, changeBps = null, high52w = null, drawdown52wBps = null,
+        )
+        val dax = io.github.suirinx.gildstep.market.CategorizedIndexItem(
+            code = "DAX", yahooSymbol = "^GDAXI", nameZh = "德国DAX", nameEn = "DAX",
+            category = io.github.suirinx.gildstep.market.IndexDirectoryCategory.GLOBAL,
+            lastPrice = null, changeBps = null, high52w = null, drawdown52wBps = null,
+        )
+        val hstech = io.github.suirinx.gildstep.market.CategorizedIndexItem(
+            code = "HSTECH", yahooSymbol = "HSTECH.HK", nameZh = "恒生科技", nameEn = "Hang Seng TECH",
+            category = io.github.suirinx.gildstep.market.IndexDirectoryCategory.GLOBAL,
+            lastPrice = null, changeBps = null, high52w = null, drawdown52wBps = null,
+        )
+        assertEquals("JP" to "JPY", io.github.suirinx.gildstep.ui.screens.market.resolveCanonicalIndexMarketAndCurrency(nikkei))
+        assertEquals("EU" to "EUR", io.github.suirinx.gildstep.ui.screens.market.resolveCanonicalIndexMarketAndCurrency(dax))
+        assertEquals("HK" to "HKD", io.github.suirinx.gildstep.ui.screens.market.resolveCanonicalIndexMarketAndCurrency(hstech))
+    }
+
+    @Test
+    fun top50PrimaryFailureNeverMaskedBySurpriseFallback(): Unit = runBlocking {
+        val mockServer = MockWebServer()
+        mockServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path.contains("/api/analyst/AAPL/earnings-date") -> MockResponse().setResponseCode(200)
+                        .setBody("""{"data":{"reportDate":"Apr 30, 2026","announcement":"Official"}}""")
+                    path.contains("/earnings-date") -> MockResponse().setResponseCode(500)
+                    else -> MockResponse().setResponseCode(200).setBody("""{"data":{"earningsSurpriseTable":{"rows":[{"dateReported":"01/20/2026"}]}}}""")
+                }
+            }
+        }
+        mockServer.start()
+        try {
+            val radar = MarketRadarService(
+                context = null,
+                nasdaqCalendarBaseUrl = mockServer.url("").toString().trimEnd('/'),
+                validationOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            )
+            val res = radar.fetchTop50NextEarningsWithCoverage(
+                symbols = listOf("AAPL", "MSFT", "NVDA"),
+                allowOnline = true,
+                referenceDate = LocalDate.of(2026, 3, 10),
+            )
+            assertEquals(3, res.totalCount)
+            assertEquals(1, res.coveredCount)
+            assertEquals(2, res.failedCount)
+            assertFalse("Primary /earnings-date failures must report incomplete coverage", res.isFullyCovered)
+        } finally {
+            mockServer.shutdown()
+        }
+    }
 }

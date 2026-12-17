@@ -54,9 +54,15 @@ import {
   type BrokerOptionChainSnapshot,
   type BrokerOrderIntentInput,
   type BrokerOrderWhatIfPreview,
+  DEFAULT_BROKER_READABLE_SCOPES,
+  type BrokerLiveProviderId,
   type BrokerPendingTradeApproval,
+  type BrokerReadableFeedSnapshot,
+  type BrokerReadableScopesConfig,
+  type FetchBrokerReadableFeedInput,
   type PendingIbkrReplyChallenge,
   type ResolveIbkrOrderReplyInput,
+  type UpdateBrokerReadableScopesInput,
   type BrokerTradeSource,
   type GetBrokerLiveQuotesInput,
   type GetBrokerLiveSnapshotInput,
@@ -1157,6 +1163,8 @@ export interface SensitiveDataSlice {
   brokerOrderWhatIfPreview: BrokerOrderWhatIfPreview | null
   pendingTradeApprovals: BrokerPendingTradeApproval[]
   pendingIbkrReplies: PendingIbkrReplyChallenge[]
+  brokerReadableScopes: BrokerReadableScopesConfig
+  brokerReadableFeedByProvider: Partial<Record<BrokerLiveProviderId, BrokerReadableFeedSnapshot>>
   lastTradeExecutionReceipt: BrokerLiveExecutionReceipt | null
   brokerLiveAudit: BrokerLiveAuditRecord[]
   brokerLiveError: string | null
@@ -1319,6 +1327,8 @@ export const EMPTY_SENSITIVE_SLICE: SensitiveDataSlice = {
   brokerOrderWhatIfPreview: null,
   pendingTradeApprovals: [],
   pendingIbkrReplies: [],
+  brokerReadableScopes: DEFAULT_BROKER_READABLE_SCOPES,
+  brokerReadableFeedByProvider: {},
   lastTradeExecutionReceipt: null,
   brokerLiveAudit: [],
   brokerLiveError: null,
@@ -1972,6 +1982,13 @@ export interface AppStoreActions {
     input: ResolveIbkrOrderReplyInput
   ) => Promise<IpcResult<BrokerLiveExecutionReceipt> | null>
   setPendingIbkrReplies: (replies: PendingIbkrReplyChallenge[]) => void
+  getBrokerReadableScopes: () => Promise<IpcResult<BrokerReadableScopesConfig> | null>
+  updateBrokerReadableScopes: (
+    input: UpdateBrokerReadableScopesInput
+  ) => Promise<IpcResult<BrokerReadableScopesConfig> | null>
+  fetchBrokerReadableFeed: (
+    input: FetchBrokerReadableFeedInput
+  ) => Promise<IpcResult<BrokerReadableFeedSnapshot> | null>
   listBrokerLiveAudit: (
     input?: ListBrokerLiveAuditInput
   ) => Promise<IpcResult<BrokerLiveAuditRecord[]> | null>

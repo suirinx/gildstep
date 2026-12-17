@@ -448,7 +448,11 @@ class Round7Wave1AndroidTest {
             validationOptions = loopOpts,
             nowProvider = { nowFixed },
         )
-        val top3 = radarSvc.fetchTop50NextEarnings(symbols = listOf("NVDA", "AAPL", "TSLA"), allowOnline = true)
+        val top3 = radarSvc.fetchTop50NextEarnings(
+            symbols = listOf("NVDA", "AAPL", "TSLA"),
+            allowOnline = true,
+            referenceDate = java.time.LocalDate.of(2026, 4, 1),
+        )
         assertEquals(3, top3.size)
         val nvdaEv = top3.first { it.symbol == "NVDA" }
         val aaplEv = top3.first { it.symbol == "AAPL" }

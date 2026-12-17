@@ -1029,7 +1029,7 @@ class AndroidBrokerClientsTest {
         assertEquals("DIVIDEND", txById.getValue("C-1").eventType)
         assertEquals(2_450L, txById.getValue("C-1").grossAmountMinor)
 
-        assertEquals("TAX", txById.getValue("C-2").eventType)
+        assertEquals("DIVIDEND_TAX_ADJUSTMENT", txById.getValue("C-2").eventType)
         assertEquals(0L, txById.getValue("C-2").grossAmountMinor)
         assertEquals(368L, txById.getValue("C-2").taxMinor)
 

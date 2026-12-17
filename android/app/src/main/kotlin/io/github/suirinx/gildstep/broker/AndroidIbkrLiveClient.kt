@@ -203,15 +203,32 @@ class AndroidIbkrLiveClient(
             .apply()
         if (config.oauthClientId.isNotBlank()) saveEncrypted(KEY_OAUTH_CLIENT_ID, config.oauthClientId.trim())
         if (config.oauthKeyId.isNotBlank()) saveEncrypted(KEY_OAUTH_KEY_ID, config.oauthKeyId.trim())
-        if (config.accountId.isNotBlank()) saveEncrypted(KEY_ACCOUNT_ID, config.accountId.trim())
+        // P1 #4: Saving blank accountId MUST clear previously saved accountId cleanly!
+        if (config.accountId.isNotBlank()) {
+            saveEncrypted(KEY_ACCOUNT_ID, config.accountId.trim())
+        } else {
+            prefs.edit().remove(KEY_ACCOUNT_ID).apply()
+        }
         gatewayClientCache.clear()
         cachedAccessToken = null
         cachedAccessTokenExpiresAtMs = 0L
+        iserverAccountsInitialized = false
+        selectedIserverAccountId = null
     }
+
+    @Volatile
+    private var iserverAccountsInitialized: Boolean = false
+
+    @Volatile
+    private var selectedIserverAccountId: String? = null
+
+    private val iserverAccountLock = Any()
 
     fun disconnect() {
         cachedAccessToken = null
         cachedAccessTokenExpiresAtMs = 0L
+        iserverAccountsInitialized = false
+        selectedIserverAccountId = null
         gatewayClientCache.clear()
         prefs.edit().clear().apply()
     }
@@ -319,7 +336,12 @@ class AndroidIbkrLiveClient(
      * and paginated positions (`/portfolio/{acctId}/positions/{page}` from 0 until empty, cap 20 pages
      * with duplicate-page guard) (P1 #26-Android).
      */
-    suspend fun fetchAccountsAndPositions(): List<BrokerAccountSnapshot> = withContext(Dispatchers.IO) {
+    suspend fun fetchAccountsAndPositions(
+        scopes: IbkrGatewayReadableScopes = IbkrGatewayReadableScopes(),
+    ): List<BrokerAccountSnapshot> = withContext(Dispatchers.IO) {
+        if (!scopes.accountsAndBalances) {
+            throw BrokerApiException("DISABLED_BY_USER", "IBKR accounts & balances scope is disabled by user")
+        }
         val rawAccounts = executeIbkrRequest("/portfolio/accounts", method = "GET", isMutation = false)
         val arr = parseJsonElement(rawAccounts, "portfolio_accounts") as? JsonArray ?: return@withContext emptyList()
         val fetchedAt = Instant.now().toString()
@@ -360,32 +382,31 @@ class AndroidIbkrLiveClient(
             val maintReq = summaryMinorOrNull("maintmarginreq", "fullmaintmarginreq") ?: 0L
             val excessLiq = summaryMinorOrNull("excessliquidity", "availablefunds") ?: 0L
 
-            // Paginate `/portfolio/{acct}/positions/{page}` from 0 until empty array (cap 20 + duplicate-page guard)
+            // Paginate `/portfolio/{acct}/positions/{page}` ONLY when positions scope is enabled (zero HTTP when disabled!)
             val allPositions = mutableListOf<BrokerPositionItem>()
-            val seenPageSignatures = hashSetOf<String>()
             var truncated = false
-            for (pageIdx in 0 until MAX_POSITION_PAGES) {
-                val posRaw = executeIbkrRequest(
-                    "/portfolio/${BrokerParsingUtils.urlEncode(safeAcct)}/positions/$pageIdx",
-                    method = "GET",
-                    isMutation = false,
-                )
-                val pageItems = parseIbkrPositions(posRaw, currency)
-                if (pageItems.isEmpty()) break
-                val pageSig = pageItems.joinToString("|") { "${it.symbol}:${it.quantityScaled}:${it.assetType}" }
-                if (!seenPageSignatures.add(pageSig)) {
-                    break
-                }
-                allPositions += pageItems
-                if (pageIdx == MAX_POSITION_PAGES - 1) {
-                    truncated = true
+            if (scopes.positions) {
+                val seenPageSignatures = hashSetOf<String>()
+                for (pageIdx in 0 until MAX_POSITION_PAGES) {
+                    val posRaw = executeIbkrRequest(
+                        "/portfolio/${BrokerParsingUtils.urlEncode(safeAcct)}/positions/$pageIdx",
+                        method = "GET",
+                        isMutation = false,
+                    )
+                    val pageItems = parseIbkrPositions(posRaw, currency)
+                    if (pageItems.isEmpty()) break
+                    val pageSig = pageItems.joinToString("|") { "${it.symbol}:${it.quantityScaled}:${it.assetType}" }
+                    if (!seenPageSignatures.add(pageSig)) {
+                        break
+                    }
+                    allPositions += pageItems
+                    if (pageIdx == MAX_POSITION_PAGES - 1) {
+                        truncated = true
+                    }
                 }
             }
 
-            if (out.isEmpty()) {
-                runCatching { saveEncrypted(KEY_ACCOUNT_ID, safeAcct) }
-            }
-
+            // P1 #4: NEVER overwrite user's saved accountId when refreshing accounts!
             out += BrokerAccountSnapshot(
                 provider = BrokerProviderId.IBKR_LIVE,
                 accountId = safeAcct,
@@ -408,7 +429,43 @@ class AndroidIbkrLiveClient(
         out
     }
 
-    suspend fun fetchLiveOrders(): List<BrokerWorkingOrderItem> = withContext(Dispatchers.IO) {
+    /**
+     * Initializes `/iserver/accounts` and serially selects the target trading account via
+     * `POST /iserver/account` per official IBKR Client Portal live-orders / cancel-order protocol (P1 #7).
+     */
+    private fun ensureIserverTradingAccountSelected(targetAccountId: String?) {
+        synchronized(iserverAccountLock) {
+            if (!iserverAccountsInitialized) {
+                val initOk = runCatching {
+                    executeIbkrRequest("/iserver/accounts", method = "GET", isMutation = false)
+                    true
+                }.getOrDefault(false)
+                if (initOk) {
+                    iserverAccountsInitialized = true
+                }
+            }
+            val cleanTarget = targetAccountId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanTarget != null && selectedIserverAccountId != cleanTarget) {
+                val body = buildJsonObject { put("acctId", cleanTarget) }.toString()
+                val switched = runCatching {
+                    executeIbkrRequest("/iserver/account", method = "POST", jsonBody = body, isMutation = false)
+                    true
+                }.getOrDefault(false)
+                if (switched) {
+                    selectedIserverAccountId = cleanTarget
+                }
+            }
+        }
+    }
+
+    suspend fun fetchLiveOrders(
+        targetAccountId: String? = null,
+        scopes: IbkrGatewayReadableScopes = IbkrGatewayReadableScopes(),
+    ): List<BrokerWorkingOrderItem> = withContext(Dispatchers.IO) {
+        if (!scopes.orders) {
+            throw BrokerApiException("DISABLED_BY_USER", "IBKR orders scope is disabled by user")
+        }
+        ensureIserverTradingAccountSelected(targetAccountId)
         val raw = executeIbkrRequest("/iserver/account/orders", method = "GET", isMutation = false)
         val root = parseJsonElement(raw, "live_orders")
         val ordersArr = when (root) {
@@ -425,15 +482,21 @@ class AndroidIbkrLiveClient(
             val ticker = o["ticker"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
                 ?: o["symbol"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
                 ?: continue
-            // P0 #4: NEVER fallback missing order accountId to loadConfig().accountId!
+            // P0 #2/#4: NEVER fallback missing order accountId, side, or status!
             val acctId = o["acct"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?: o["account"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?: ""
-            val side = o["side"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US) ?: "BUY"
-            val orderType = o["orderType"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
-                ?: o["origOrderType"]?.jsonPrimitive?.contentOrNull?.uppercase(Locale.US)
-                ?: "LMT"
-            val status = o["status"]?.jsonPrimitive?.contentOrNull ?: "Submitted"
+            val rawSide = o["side"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+            val side = when (rawSide) {
+                "BUY", "B" -> "BUY"
+                "SELL", "S" -> "SELL"
+                else -> "UNKNOWN"
+            }
+            val orderType = o["orderType"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                ?: o["origOrderType"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                ?: "UNKNOWN"
+            val status = o["status"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: "UNKNOWN"
+            val conid = o["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()?.takeIf { it > 0L }
             val totalQty = BrokerParsingUtils.parseQuantityScaled(
                 o["totalSize"]?.jsonPrimitive?.contentOrNull
                     ?: o["remainingQuantity"]?.jsonPrimitive?.contentOrNull,
@@ -457,9 +520,119 @@ class AndroidIbkrLiveClient(
                 limitPriceScaled = limitPrice,
                 enteredTimeUtc = ts,
                 accountId = acctId,
+                conid = conid,
+                isSupportedSingleLegEquity = side in setOf("BUY", "SELL"),
             )
         }
         out
+    }
+
+    /**
+     * Fetches real verified IBKR executions (`GET /iserver/account/trades?days=7`) for end-to-end
+     * verified fill booking & readable execution feed (P1 #17 + Part B).
+     */
+    suspend fun fetchRecentExecutions(
+        days: Int = 7,
+        scopes: IbkrGatewayReadableScopes = IbkrGatewayReadableScopes(),
+    ): List<BrokerExecutionFillItem> = withContext(Dispatchers.IO) {
+        if (!scopes.executionsAndTrades) {
+            throw BrokerApiException("DISABLED_BY_USER", "IBKR executions & trades scope is disabled by user")
+        }
+        val clampedDays = days.coerceIn(1, 7)
+        val raw = executeIbkrRequest("/iserver/account/trades?days=$clampedDays", method = "GET", isMutation = false)
+        val arr = parseJsonElement(raw, "trades") as? JsonArray ?: return@withContext emptyList()
+        val out = mutableListOf<BrokerExecutionFillItem>()
+        for (el in arr) {
+            val o = el as? JsonObject ?: continue
+            val execId = o["execution_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val orderId = o["order_ref"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: o["order_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: execId
+            val acctId = o["account"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: o["accountCode"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: ""
+            val symbol = o["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US) ?: continue
+            val rawSide = o["side"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US).orEmpty()
+            val side = when (rawSide) {
+                "B", "BOT", "BUY" -> "BUY"
+                "S", "SLD", "SELL" -> "SELL"
+                else -> continue
+            }
+            val qtyStr = o["size"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+            val priceStr = o["price"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
+            if (BrokerParsingUtils.parseStrictOrderDecimal(qtyStr) == null) continue
+            if (BrokerParsingUtils.parseStrictOrderDecimal(priceStr) == null) continue
+            val commMinor = o["commission"]?.jsonPrimitive?.contentOrNull?.let {
+                BrokerParsingUtils.parseMinorUnits(it, "USD")?.let { m -> kotlin.math.abs(m) }
+            } ?: 0L
+            val tradeEpochMs = o["trade_time_r"]?.jsonPrimitive?.longOrNull ?: 0L
+            val fillDateIso = if (tradeEpochMs > 0L) {
+                Instant.ofEpochMilli(tradeEpochMs).atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
+            } else {
+                BrokerParsingUtils.normalizeBrokerDate(o["trade_time"]?.jsonPrimitive?.contentOrNull)
+                    ?: Instant.now().atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
+            }
+            out += BrokerExecutionFillItem(
+                executionId = execId,
+                orderId = orderId,
+                accountId = acctId,
+                symbol = symbol,
+                side = side,
+                filledQuantityDecimal = qtyStr,
+                avgFillPriceDecimal = priceStr,
+                feeMinor = commMinor,
+                fillDateIso = fillDateIso,
+                filledAtEpochMs = tradeEpochMs,
+            )
+        }
+        out
+    }
+
+    /**
+     * Fetches official IBKR FYI unread count & notifications (`/fyi/unreadnumber` + `/fyi/notifications`)
+     * strictly gated by `scopes.fyiNotifications` (ZERO HTTP calls when disabled!) (Part B).
+     */
+    suspend fun fetchFyiNotifications(
+        scopes: IbkrGatewayReadableScopes = IbkrGatewayReadableScopes(),
+    ): Pair<Int, List<IbkrFyiNotificationItem>> = withContext(Dispatchers.IO) {
+        if (!scopes.fyiNotifications) {
+            throw BrokerApiException("DISABLED_BY_USER", "IBKR FYI notifications scope is disabled by user")
+        }
+        val unreadRaw = runCatching {
+            executeIbkrRequest("/fyi/unreadnumber", method = "GET", isMutation = false)
+        }.getOrNull()
+        val unreadObj = unreadRaw?.let { runCatching { parseJsonElement(it, "fyi_unread") as? JsonObject }.getOrNull() }
+        val unreadCount = unreadObj?.get("BN")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            ?: unreadObj?.get("unread")?.jsonPrimitive?.contentOrNull?.toIntOrNull()
+            ?: 0
+
+        val listRaw = executeIbkrRequest("/fyi/notifications?max=20", method = "GET", isMutation = false)
+        val arr = parseJsonElement(listRaw, "fyi_notifications") as? JsonArray ?: JsonArray(emptyList())
+        val items = mutableListOf<IbkrFyiNotificationItem>()
+        for (el in arr) {
+            val o = el as? JsonObject ?: continue
+            val id = o["ID"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: o["id"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: continue
+            val title = o["MS"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: o["headline"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: o["FC"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: "IBKR FYI"
+            val body = o["MD"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: o["body"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: ""
+            val tsMs = o["D"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+            val tsUtc = tsMs?.let { Instant.ofEpochMilli(it).toString() }.orEmpty()
+            val isRead = o["R"]?.jsonPrimitive?.contentOrNull == "1"
+            items += IbkrFyiNotificationItem(
+                id = id,
+                title = title,
+                body = body,
+                timestampUtc = tsUtc,
+                unread = !isRead,
+            )
+        }
+        unreadCount to items
     }
 
     /**
@@ -518,35 +691,56 @@ class AndroidIbkrLiveClient(
             var resolvedExchange = normalizeVerifiedUsPrimaryExchange(cand.exchange)
             var resolvedCurrency = cand.currency.takeIf { it.isNotBlank() }
 
-            // If currency or primary US exchange is absent/unverified, inspect `/iserver/secdef/info?conid=...`
+            // P0 #4 Android: Query official `/iserver/contract/{conid}/info` (or `/iserver/secdef/info?conid=...&sectype=STK`),
+            // NEVER blindly take `[0]`, NEVER treat routable `validExchanges` as primary listing exchange,
+            // and strictly verify `conid`, `symbol`, `secType == "STK"`, primary listing exchange, and `USD`!
             if (resolvedExchange == null || resolvedCurrency == null) {
                 val infoRaw = runCatching {
-                    executeIbkrRequest("/iserver/secdef/info?conid=${cand.conid}", method = "GET", isMutation = false)
-                }.getOrNull()
+                    executeIbkrRequest("/iserver/contract/${cand.conid}/info", method = "GET", isMutation = false)
+                }.getOrNull()?.takeIf { it.isNotBlank() }
+                    ?: runCatching {
+                        executeIbkrRequest(
+                            "/iserver/secdef/info?conid=${cand.conid}&sectype=STK",
+                            method = "GET",
+                            isMutation = false,
+                        )
+                    }.getOrNull()
                 if (!infoRaw.isNullOrBlank()) {
-                    val infoRoot = runCatching { parseJsonElement(infoRaw, "secdef_info") }.getOrNull()
-                    val infoObj = when (infoRoot) {
-                        is JsonArray -> infoRoot.firstOrNull() as? JsonObject
-                        is JsonObject -> infoRoot
-                        else -> null
+                    val infoRoot = runCatching { parseJsonElement(infoRaw, "contract_info") }.getOrNull()
+                    val entries: List<JsonObject> = when (infoRoot) {
+                        is JsonArray -> infoRoot.mapNotNull { it as? JsonObject }
+                        is JsonObject -> listOf(infoRoot)
+                        else -> emptyList()
                     }
-                    if (infoObj != null) {
-                        val infoSecType = infoObj["secType"]?.jsonPrimitive?.contentOrNull
-                            ?: infoObj["assetClass"]?.jsonPrimitive?.contentOrNull
-                            ?: infoObj["instrumentType"]?.jsonPrimitive?.contentOrNull
-                        if (!infoSecType.isNullOrBlank() && !infoSecType.equals("STK", ignoreCase = true)) {
+                    // Strictly match entry by conid AND symbol AND STK — NEVER borrow another contract's record!
+                    val matchedInfo = entries.firstOrNull { entry ->
+                        val entryConid = entry["conid"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                            ?: entry["con_id"]?.jsonPrimitive?.contentOrNull?.toLongOrNull()
+                        val entrySym = entry["symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                            ?: entry["local_symbol"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                        val entrySecType = entry["secType"]?.jsonPrimitive?.contentOrNull
+                            ?: entry["instrument_type"]?.jsonPrimitive?.contentOrNull
+                            ?: entry["assetClass"]?.jsonPrimitive?.contentOrNull
+                            ?: entry["instrumentType"]?.jsonPrimitive?.contentOrNull
+                        entryConid == cand.conid &&
+                            (entrySym == null || entrySym == clean) &&
+                            (entrySecType == null || entrySecType.equals("STK", ignoreCase = true))
+                    }
+                    if (matchedInfo != null) {
+                        val infoPrimaryExch = matchedInfo["listingExchange"]?.jsonPrimitive?.contentOrNull
+                            ?: matchedInfo["listing_exchange"]?.jsonPrimitive?.contentOrNull
+                            ?: matchedInfo["exchange"]?.jsonPrimitive?.contentOrNull
+                        val infoCur = matchedInfo["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
+                        val verifiedInfoExch = normalizeVerifiedUsPrimaryExchange(infoPrimaryExch)
+                        // Reject on conflict between search and detail metadata!
+                        if (resolvedExchange != null && verifiedInfoExch != null && resolvedExchange != verifiedInfoExch) {
                             continue
                         }
-                        val infoExch = infoObj["listingExchange"]?.jsonPrimitive?.contentOrNull
-                            ?: infoObj["validExchanges"]?.jsonPrimitive?.contentOrNull
-                            ?: infoObj["exchange"]?.jsonPrimitive?.contentOrNull
-                        val infoCur = infoObj["currency"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)
-                        if (resolvedExchange == null && !infoExch.isNullOrBlank()) {
-                            resolvedExchange = normalizeVerifiedUsPrimaryExchange(infoExch)
+                        if (resolvedCurrency != null && !infoCur.isNullOrBlank() && resolvedCurrency != infoCur) {
+                            continue
                         }
-                        if (resolvedCurrency == null && !infoCur.isNullOrBlank()) {
-                            resolvedCurrency = infoCur
-                        }
+                        if (resolvedExchange == null) resolvedExchange = verifiedInfoExch
+                        if (resolvedCurrency == null && !infoCur.isNullOrBlank()) resolvedCurrency = infoCur
                     }
                 }
             }
@@ -634,21 +828,43 @@ class AndroidIbkrLiveClient(
         val rawCommission = amountObj?.get("commission")?.jsonPrimitive?.contentOrNull
         val rawTotal = amountObj?.get("total")?.jsonPrimitive?.contentOrNull
 
-        val orderAmountUsd = parseIbkrFormattedAmount(rawOrderAmt)
-        val commissionUsd = parseIbkrFormattedAmount(rawCommission)
-        val totalCostUsd = parseIbkrFormattedAmount(rawTotal)
-            ?: if (orderAmountUsd != null) orderAmountUsd + (commissionUsd ?: 0.0) else null
+        val parsedOrderAmt = parseIbkrMonetaryField(rawOrderAmt)
+        val parsedComm = parseIbkrMonetaryField(rawCommission)
+        val parsedTotal = parseIbkrMonetaryField(rawTotal)
+
+        // P1 #5 Android: Verify EVERY returned monetary field currency matches frozen contract currency (`USD`)
+        // and reject malformed strings (e.g. `"1,97 USD"`) or non-USD (`"100 CAD"`, `"100 HKD"`)!
+        val currencyMismatch = listOfNotNull(parsedOrderAmt?.currency, parsedComm?.currency, parsedTotal?.currency)
+            .any { !it.equals(contract.currency, ignoreCase = true) }
+        val commMalformed = !rawCommission.isNullOrBlank() &&
+            !rawCommission.trim().equals("N/A", ignoreCase = true) &&
+            rawCommission.trim() != "--" &&
+            parsedComm == null
+        val totalMalformed = !rawTotal.isNullOrBlank() &&
+            !rawTotal.trim().equals("N/A", ignoreCase = true) &&
+            rawTotal.trim() != "--" &&
+            parsedTotal == null
+
+        val orderAmountUsd = if (currencyMismatch) null else parsedOrderAmt?.value
+        val commissionUsd = if (currencyMismatch) null else parsedComm?.value
+        val totalCostUsd = if (currencyMismatch || totalMalformed) {
+            null
+        } else {
+            parsedTotal?.value ?: if (orderAmountUsd != null) orderAmountUsd + (commissionUsd ?: 0.0) else null
+        }
 
         val cfg = loadConfig()
         val oauthBlocked = cfg.mode == IbkrLiveConnectionMode.OAUTH2_DIRECT && !allowUnverifiedOAuth2ForTest
-        val amountUnparseable = orderAmountUsd == null || orderAmountUsd <= 0.0
+        val amountUnparseable = orderAmountUsd == null || orderAmountUsd <= 0.0 || commMalformed || totalMalformed
         val warnings = buildList {
             obj["warn"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
             obj["warning"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }?.let { w ->
                 if (w !in this) add(w)
             }
             if (errText.isNotEmpty()) add(errText)
-            if (amountUnparseable && errText.isEmpty()) {
+            if (currencyMismatch) {
+                add("IBKR what-if preview currency conflicts with verified ${contract.currency} contract.")
+            } else if (amountUnparseable && errText.isEmpty()) {
                 add("IBKR what-if preview did not return a valid order notional amount.")
             }
             if (oauthBlocked) {
@@ -658,7 +874,7 @@ class AndroidIbkrLiveClient(
                 add("Read-only safety lock (Order Limit = 0) is currently ON.")
             }
         }
-        val hasHardError = errText.isNotEmpty() || oauthBlocked || amountUnparseable
+        val hasHardError = errText.isNotEmpty() || oauthBlocked || amountUnparseable || currencyMismatch
         BrokerOrderPreviewResult(
             provider = BrokerProviderId.IBKR_LIVE,
             accountId = safeAcct,
@@ -738,10 +954,14 @@ class AndroidIbkrLiveClient(
     suspend fun cancelOrder(
         accountId: String,
         orderId: String,
+        expectedSymbol: String? = null,
+        expectedConid: Long? = null,
+        expectedEndpointFingerprint: String? = null,
         verifyOrderOwnership: Boolean = true,
-    ) {
+    ): BrokerOrderCancelResult {
         assertTradingUnlocked()
         assertLiveModeOrderSupported()
+        assertEndpointMatches(expectedEndpointFingerprint)
         val cleanAcct = accountId.trim()
         if (cleanAcct.isEmpty()) {
             throw BrokerApiException(
@@ -755,23 +975,70 @@ class AndroidIbkrLiveClient(
                 message = "Single-order cancellation requires a positive numeric order ID (reserved '-1' cancel-all is forbidden)",
             )
         }
-        withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.IO) {
             val safeAcct = BrokerParsingUtils.assertSafePathSegment(cleanAcct, "accountId")
             val safeOrderId = orderId.trim()
 
-            // P0 #4: Re-verify order ownership against live orders when available before sending DELETE
+            // P0 #2 + P1 #7: FAIL CLOSED on order ownership verification!
+            // Query failure, empty list, missing order, blank/mismatched account, symbol/conid mismatch, or non-cancellable -> REJECT!
             if (verifyOrderOwnership) {
-                val liveOrders = runCatching { fetchLiveOrders() }.getOrNull()
-                if (liveOrders != null) {
-                    val matched = liveOrders.firstOrNull { it.orderId == safeOrderId }
-                    if (matched != null && matched.accountId.isNotBlank() && !matched.accountId.equals(safeAcct, ignoreCase = true)) {
-                        throw BrokerApiException(
-                            errorCode = "ORDER_ACCOUNT_MISMATCH",
-                            message = "Order #$safeOrderId belongs to a different IBKR account; cancel aborted",
-                        )
-                    }
+                val liveOrders = try {
+                    fetchLiveOrders(targetAccountId = safeAcct)
+                } catch (e: BrokerApiException) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_VERIFY_FAILED",
+                        message = "Failed to verify live order ownership before cancelling #$safeOrderId: ${e.message}",
+                        cause = e,
+                    )
+                } catch (e: Throwable) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_VERIFY_FAILED",
+                        message = "Failed to verify live order ownership before cancelling #$safeOrderId",
+                        cause = e,
+                    )
+                }
+                val matchingId = liveOrders.filter { it.orderId == safeOrderId }
+                if (matchingId.isEmpty()) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_NOT_FOUND",
+                        message = "Order #$safeOrderId was not found in active IBKR live orders; cancel aborted",
+                    )
+                }
+                if (matchingId.size > 1) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_AMBIGUOUS",
+                        message = "Multiple IBKR live orders matched #$safeOrderId; cancel aborted",
+                    )
+                }
+                val target = matchingId.single()
+                if (target.accountId.isBlank() || !target.accountId.equals(safeAcct, ignoreCase = true)) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_ACCOUNT_MISMATCH",
+                        message = "Order #$safeOrderId does not belong to IBKR account $safeAcct; cancel aborted",
+                    )
+                }
+                if (!target.isCancellable) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_NOT_CANCELLABLE",
+                        message = "Order #$safeOrderId has non-cancellable status '${target.status}' or unknown side '${target.side}'",
+                    )
+                }
+                if (!expectedSymbol.isNullOrBlank() && !target.symbol.equals(expectedSymbol.trim(), ignoreCase = true)) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_SYMBOL_MISMATCH",
+                        message = "Order #$safeOrderId symbol '${target.symbol}' does not match expected '$expectedSymbol'",
+                    )
+                }
+                if (expectedConid != null && expectedConid > 0L && (target.conid == null || target.conid != expectedConid)) {
+                    throw BrokerApiException(
+                        errorCode = "ORDER_CONID_MISMATCH",
+                        message = "Order #$safeOrderId conid does not match expected conid $expectedConid",
+                    )
                 }
             }
+
+            assertTradingUnlocked()
+            assertEndpointMatches(expectedEndpointFingerprint)
 
             val raw = executeIbkrRequest(
                 "/iserver/account/${BrokerParsingUtils.urlEncode(safeAcct)}/order/${BrokerParsingUtils.urlEncode(safeOrderId)}",
@@ -779,11 +1046,55 @@ class AndroidIbkrLiveClient(
                 isMutation = true,
             )
             val root = runCatching { parseJsonElement(raw, "cancel_order") }.getOrNull()
-            val errObj = root as? JsonObject
-            val errMsg = errObj?.get("error")?.jsonPrimitive?.contentOrNull?.trim()
+            val respObj = when (root) {
+                is JsonObject -> root
+                is JsonArray -> root.firstOrNull() as? JsonObject
+                else -> null
+            } ?: return@withContext BrokerOrderCancelResult(
+                status = "UNVERIFIED_RECONCILE_REQUIRED",
+                orderId = safeOrderId,
+                accountId = safeAcct,
+                message = "Unparseable IBKR cancel response; refresh live orders to reconcile",
+            )
+
+            val errMsg = respObj["error"]?.jsonPrimitive?.contentOrNull?.trim()
             if (!errMsg.isNullOrEmpty()) {
                 throw BrokerApiException("IBKR_ORDER_REJECTED", errMsg)
             }
+            val respOrderId = respObj["order_id"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: respObj["orderId"]?.jsonPrimitive?.contentOrNull?.trim()
+            if (!respOrderId.isNullOrBlank() && respOrderId != safeOrderId) {
+                throw BrokerApiException(
+                    errorCode = "ORDER_ID_MISMATCH",
+                    message = "IBKR cancel response order_id '$respOrderId' did not match requested '$safeOrderId'",
+                )
+            }
+            val respAcct = respObj["account"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: respObj["acct"]?.jsonPrimitive?.contentOrNull?.trim()
+            if (!respAcct.isNullOrBlank() && !respAcct.equals(safeAcct, ignoreCase = true)) {
+                throw BrokerApiException(
+                    errorCode = "ORDER_ACCOUNT_MISMATCH",
+                    message = "IBKR cancel response account '$respAcct' did not match requested '$safeAcct'",
+                )
+            }
+            val msg = respObj["msg"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: respObj["message"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: ""
+            val statusStr = respObj["order_status"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: respObj["status"]?.jsonPrimitive?.contentOrNull?.trim()
+                ?: ""
+            val combinedLower = "$statusStr $msg".lowercase(Locale.US)
+            val classified = when {
+                statusStr.equals("Cancelled", ignoreCase = true) || statusStr.equals("Canceled", ignoreCase = true) -> "CANCELLED"
+                combinedLower.contains("cancel") || combinedLower.contains("request was submitted") -> "CANCEL_REQUESTED"
+                else -> "UNVERIFIED_RECONCILE_REQUIRED"
+            }
+            BrokerOrderCancelResult(
+                status = classified,
+                orderId = safeOrderId,
+                accountId = safeAcct,
+                message = msg.takeIf { it.isNotEmpty() },
+            )
         }
     }
 
@@ -1176,7 +1487,8 @@ class AndroidIbkrLiveClient(
         private const val MAX_POSITION_PAGES = 20
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val SHA256_HEX_RE = Regex("^[0-9a-f]{64}$")
-        private val IBKR_FORMATTED_AMOUNT_RE = Regex("^[-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?")
+        // Full-string strict monetary regex: optional sign, optional $, exact thousands grouping or ungrouped digits, optional 3-letter currency code
+        private val IBKR_STRICT_MONETARY_RE = Regex("^(\\$?)\\s*([-+]?(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?)\\s*([A-Za-z]{3})?$")
 
         // Strict US primary listing exchanges ONLY — NEVER SMART alone! (P0 #3)
         private val VERIFIED_US_PRIMARY_EXCHANGES = setOf(
@@ -1204,18 +1516,39 @@ class AndroidIbkrLiveClient(
             return null
         }
 
+        internal data class ParsedIbkrMonetaryAmount(
+            val value: Double,
+            val currency: String?,
+        )
+
         /**
-         * Parses official IBKR What-If formatted numeric strings such as `"1,977.60 USD"`,
-         * `"1.00 USD"`, `"2250.00"`, or `"-5.50 USD"` into a finite `Double?` (P1 #6).
+         * Strict full-string parser for official IBKR What-If monetary values (P1 #5 Android):
+         * - Validates exact thousands grouping (`^\d{1,3}(,\d{3})*(\.\d+)?$` or `^\d+(\.\d+)?$`)
+         * - Rejects malformed grouping like `"1,97 USD"`
+         * - Preserves currency token (`USD`, `CAD`, `HKD`, etc.) so caller rejects non-USD conflicts!
          */
-        internal fun parseIbkrFormattedAmount(raw: String?): Double? {
+        internal fun parseIbkrMonetaryField(raw: String?): ParsedIbkrMonetaryAmount? {
             if (raw.isNullOrBlank()) return null
             val trimmed = raw.trim()
             if (trimmed.equals("N/A", ignoreCase = true) || trimmed == "--") return null
-            val cleanedPrefix = trimmed.removePrefix("$").trim()
-            val match = IBKR_FORMATTED_AMOUNT_RE.find(cleanedPrefix) ?: return null
-            val numericStr = match.value.replace(",", "")
-            return numericStr.toDoubleOrNull()?.takeIf { it.isFinite() }
+            val match = IBKR_STRICT_MONETARY_RE.matchEntire(trimmed) ?: return null
+            val prefixDollar = match.groupValues[1]
+            val numberPart = match.groupValues[2]
+            val suffixCur = match.groupValues[3].trim().uppercase(Locale.US).takeIf { it.isNotEmpty() }
+            if (prefixDollar == "$" && suffixCur != null && suffixCur != "USD") {
+                return null
+            }
+            val value = numberPart.replace(",", "").toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+            val resolvedCur = suffixCur ?: if (prefixDollar == "$") "USD" else null
+            return ParsedIbkrMonetaryAmount(value = value, currency = resolvedCur)
+        }
+
+        internal fun parseIbkrFormattedAmount(raw: String?, expectedCurrency: String? = "USD"): Double? {
+            val parsed = parseIbkrMonetaryField(raw) ?: return null
+            if (expectedCurrency != null && parsed.currency != null && !parsed.currency.equals(expectedCurrency, ignoreCase = true)) {
+                return null
+            }
+            return parsed.value
         }
 
         /**

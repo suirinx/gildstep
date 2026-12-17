@@ -449,6 +449,10 @@ export function createFolioApi(ipc: IpcRendererLike): FolioApi {
     listPendingTradeApprovals: () => invoke(IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_APPROVALS),
     listPendingIbkrReplies: () => invoke(IPC_CHANNELS.BROKER_LIVE_LIST_PENDING_REPLIES),
     resolveIbkrOrderReply: (input) => invoke(IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY, input),
+    getBrokerReadableScopes: () => invoke(IPC_CHANNELS.BROKER_LIVE_GET_READABLE_SCOPES),
+    updateBrokerReadableScopes: (input) =>
+      invoke(IPC_CHANNELS.BROKER_LIVE_UPDATE_READABLE_SCOPES, input),
+    fetchBrokerReadableFeed: (input) => invoke(IPC_CHANNELS.BROKER_LIVE_FETCH_READABLE_FEED, input),
     listBrokerLiveAudit: (input) => invoke(IPC_CHANNELS.BROKER_LIVE_LIST_AUDIT, input),
 
     // v1.9.2 Mobile Companion Sync (.gsproj / .gsdraft / Zero-Secret QR) & SQLite Maintenance

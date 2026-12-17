@@ -626,11 +626,29 @@ export function PublicQuoteAndKlineWorkbench({
     })
   }
 
+  const isNonTradableBenchmark =
+    target.instrumentType === 'INDEX' ||
+    target.symbol.trim().startsWith('^') ||
+    activeData?.isIndex === true ||
+    isFuturesRef
+
+  const isLocalCustomHoldingTarget = Boolean(
+    target.assetId ||
+      assets.some(
+        (a) =>
+          a.symbol.trim().toUpperCase() === target.symbol.trim().toUpperCase() &&
+          a.market === target.market
+      )
+  )
+  const safeTargetDisplayName =
+    privacyBlur && isLocalCustomHoldingTarget ? target.symbol : target.name
+
   const handleRecordTrade = () => {
+    if (isNonTradableBenchmark) return
     openTransactionWithPrefill({
       assetId: target.assetId,
       symbol: target.symbol,
-      name: target.name,
+      name: safeTargetDisplayName,
       market: target.market,
       currency: displayCurrency,
       unitPriceScaled: summary?.lastPriceScaled ?? null,
@@ -680,14 +698,14 @@ export function PublicQuoteAndKlineWorkbench({
           <div className="w-full sm:w-[320px]">
             <SymbolSearchCombobox
               id="public-kline-symbol-search"
-              assets={assets}
-              selectedAssetId={target.assetId ?? ''}
+              assets={privacyBlur ? [] : assets}
+              selectedAssetId={privacyBlur ? '' : (target.assetId ?? '')}
               selectedCandidate={
-                target.assetId
+                !privacyBlur && target.assetId
                   ? null
                   : {
                       symbol: target.symbol,
-                      name: target.name,
+                      name: safeTargetDisplayName,
                       market: target.market,
                       exchange: target.market,
                       assetClass: 'equity_us',
@@ -706,9 +724,9 @@ export function PublicQuoteAndKlineWorkbench({
           </div>
         </div>
 
-        {/* Quick Chips: User Holdings + Global Benchmarks / Flagships */}
+        {/* Quick Chips: User Holdings (strictly hidden under privacyBlur) + Global Benchmarks / Flagships */}
         <div className="flex flex-col gap-2">
-          {holdingChips.length > 0 ? (
+          {!privacyBlur && holdingChips.length > 0 ? (
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-[11px] font-medium" style={{ color: 'var(--ink-muted)' }}>
                 {t('publicKline.quickChipsHoldings')}:
@@ -773,8 +791,12 @@ export function PublicQuoteAndKlineWorkbench({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b pb-3" style={{ borderColor: 'var(--border-hairline)' }}>
           <div className="flex flex-wrap items-baseline gap-3">
             <div className="flex items-center gap-2">
-              <span className="text-[16px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-                {target.name}
+              <span
+                data-testid="public-kline-target-name"
+                className="text-[16px] font-semibold"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                {safeTargetDisplayName}
               </span>
               <span
                 className="rounded px-1.5 py-0.5 font-mono text-[11.5px] font-medium"
@@ -825,15 +847,17 @@ export function PublicQuoteAndKlineWorkbench({
               <RefreshCw size={13} strokeWidth={1.85} className={loading ? 'fv-spin' : ''} />
               <span>{t('publicKline.refreshBtn')}</span>
             </button>
-            <button
-              type="button"
-              data-testid="public-kline-record-btn"
-              onClick={handleRecordTrade}
-              className="fv-btn fv-btn-primary !h-8 !px-3 !text-[12px]"
-            >
-              <Plus size={13.5} strokeWidth={2} />
-              <span>{t('publicKline.recordTradeBtn')}</span>
-            </button>
+            {!isNonTradableBenchmark ? (
+              <button
+                type="button"
+                data-testid="public-kline-record-btn"
+                onClick={handleRecordTrade}
+                className="fv-btn fv-btn-primary !h-8 !px-3 !text-[12px]"
+              >
+                <Plus size={13.5} strokeWidth={2} />
+                <span>{t('publicKline.recordTradeBtn')}</span>
+              </button>
+            ) : null}
           </div>
         </div>
 

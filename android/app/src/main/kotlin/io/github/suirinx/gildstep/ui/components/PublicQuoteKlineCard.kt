@@ -135,11 +135,15 @@ fun PublicQuoteKlineCard(
 ) {
     val colors = GildstepThemeTokens.colors
     val isZh = isChineseLocale()
-    val matchedSnapshot = snapshot?.takeIf { it.matchesSymbol(symbol) }
+    // P2 #5: Match symbol, market, AND interval so stale-interval bars NEVER render under a newly selected pill!
+    val matchedSnapshot = snapshot?.takeIf { it.matchesTarget(symbol, market, interval) }
     val effectiveMarket = matchedSnapshot?.market ?: market
     val effectiveCurrency = matchedSnapshot?.currency ?: currency
     val isOtcFund = effectiveMarket.equals("CN_OTC_FUND", ignoreCase = true)
     val isReferenceFutures = matchedSnapshot?.isReferenceFutures == true
+    val isIndexInstrument = matchedSnapshot?.isIndex == true ||
+        symbol.trim().startsWith("^") ||
+        symbol.trim().endsWith("=F", ignoreCase = true)
 
     var chartStyle by rememberSaveable(symbol, isOtcFund) {
         mutableStateOf(if (isOtcFund) PublicChartStyle.LINE else PublicChartStyle.CANDLES)
@@ -175,9 +179,9 @@ fun PublicQuoteKlineCard(
         customZoomCount = 0
     }
 
-    // P1 #18: In Privacy Mask mode, never fall back to caller-supplied local/custom holding nicknames
+    // P1 #10/#18: In Privacy Mask mode, ONLY allow verified public names from snapshot, else ticker symbol!
     val effectiveName = if (privacyMasked) {
-        matchedSnapshot?.displayName?.takeIf { it.isNotBlank() } ?: symbol
+        matchedSnapshot?.takeIf { it.isVerifiedPublicName }?.displayName?.takeIf { it.isNotBlank() } ?: symbol
     } else {
         matchedSnapshot?.displayName?.takeIf { it.isNotBlank() }
             ?: displayName.takeIf { it.isNotBlank() }
@@ -229,7 +233,8 @@ fun PublicQuoteKlineCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                if (onQuickRecord != null && !isReferenceFutures) {
+                // P1 #18-Android: Block "Record Trade" on ALL index AND reference futures snapshots!
+                if (onQuickRecord != null && !isReferenceFutures && !isIndexInstrument) {
                     OutlinedButton(
                         onClick = {
                             val livePriceText = matchedSnapshot?.lastPriceScaled

@@ -291,6 +291,79 @@ class AccountRepository(
     }
 
     /**
+     * Exact structured broker account resolver & creator running strictly INSIDE an active SQLite
+     * transaction (P1 #11/#12):
+     * - Parses `notes` line-by-line for EXACT `externalAccountRef:<inst>:<ref>` (or legacy
+     *   `externalAccountRef:<ref>` with matching institution) — ZERO substring/prefix matches
+     *   (so `U1234567` NEVER matches `U12345678`!).
+     * - Throws `IllegalStateException("AMBIGUOUS_BROKER_ACCOUNT_MAPPING")` if multiple accounts match.
+     */
+    internal fun resolveOrCreateMappedBrokerAccountInTx(
+        db: SQLiteDatabase,
+        institutionCode: String,
+        externalAccountRef: String,
+        preferredName: String,
+        currency: String,
+        now: String,
+    ): String {
+        val cleanInst = institutionCode.trim().lowercase()
+        val cleanRef = externalAccountRef.trim()
+        require(cleanInst.isNotEmpty() && cleanRef.isNotEmpty()) { "INVALID_ACCOUNT_ID" }
+        val instLabel = if (cleanInst == "schwab") "Charles Schwab" else "Interactive Brokers"
+        val exactToken = "externalAccountRef:$cleanInst:$cleanRef"
+        val legacyToken = "externalAccountRef:$cleanRef"
+
+        val matchedIds = mutableListOf<String>()
+        db.rawQuery(
+            "SELECT id, institution, notes FROM accounts WHERE archived = 0 ORDER BY created_at ASC",
+            null,
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val inst = c.getString(1).orEmpty()
+                val notes = c.getString(2).orEmpty()
+                val tokens = notes.split('\n', ';', '|')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                val isExact = tokens.any { it.equals(exactToken, ignoreCase = true) }
+                val isLegacyExact = inst.equals(instLabel, ignoreCase = true) &&
+                    tokens.any { it.equals(legacyToken, ignoreCase = true) }
+                if (isExact || isLegacyExact) {
+                    matchedIds += id
+                }
+            }
+        }
+        if (matchedIds.size > 1) {
+            throw IllegalStateException("AMBIGUOUS_BROKER_ACCOUNT_MAPPING")
+        }
+        if (matchedIds.size == 1) {
+            return matchedIds.single()
+        }
+
+        ensureDefaultGroupsInTx(db, now)
+        val suffix = if (cleanRef.length > 4) cleanRef.takeLast(4) else cleanRef
+        val displayName = preferredName.trim().ifBlank { "$instLabel ($suffix)" }
+        val newId = "acc-${UUID.randomUUID().toString().take(10)}"
+        val cv = ContentValues().apply {
+            put("id", newId)
+            put("name", displayName)
+            put("institution", instLabel)
+            put("account_type", AccountType.BROKER.dbValue)
+            put("default_currency", currency.trim().uppercase().ifBlank { "USD" })
+            put("default_tracking_mode", defaultTrackingModeFor(AccountType.BROKER).dbValue)
+            put("is_liquid_cash", 0)
+            put("include_in_investment", 1)
+            put("group_id", DEFAULT_INVESTMENT_GROUP_ID)
+            put("notes", exactToken)
+            put("archived", 0)
+            put("created_at", now)
+            put("updated_at", now)
+        }
+        db.insertOrThrow("accounts", null, cv)
+        return newId
+    }
+
+    /**
      * Upserts a canonical 8-field [InstrumentRecord] and its account-scoped [AssetRecord]
      * inside a single transaction. Returns `(instrument, asset)`.
      */

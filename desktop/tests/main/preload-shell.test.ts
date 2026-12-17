@@ -847,6 +847,17 @@ describe('Preload bridge (sandboxed window.folioApi)', () => {
         IPC_CHANNELS.BROKER_LIVE_RESOLVE_IBKR_REPLY,
         [{ approvalId: 'appr-1', replyId: 'reply-1', nonce: 'n1', decision: 'confirm', humanConfirmedCheckbox: true }]
       ],
+      ['getBrokerReadableScopes', IPC_CHANNELS.BROKER_LIVE_GET_READABLE_SCOPES, []],
+      [
+        'updateBrokerReadableScopes',
+        IPC_CHANNELS.BROKER_LIVE_UPDATE_READABLE_SCOPES,
+        [{ preset: 'default' }]
+      ],
+      [
+        'fetchBrokerReadableFeed',
+        IPC_CHANNELS.BROKER_LIVE_FETCH_READABLE_FEED,
+        [{ provider: 'schwab', moverIndex: '$SPX' }]
+      ],
       ['listBrokerLiveAudit', IPC_CHANNELS.BROKER_LIVE_LIST_AUDIT, [{ limit: 20 }]],
       // v1.9.2 Mobile Companion Sync (.gsproj / .gsdraft / Zero-Secret QR) & SQLite Maintenance
       ['publishMobileProjectionNow', IPC_CHANNELS.SYNC_PUBLISH_MOBILE_PROJECTION, [{}]],

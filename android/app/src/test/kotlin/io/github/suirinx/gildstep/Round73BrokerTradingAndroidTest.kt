@@ -1203,4 +1203,319 @@ class Round73BrokerTradingAndroidTest {
         assertTrue("Stale results MUST be cleared immediately when a new query starts", proVm.uiState.value.watchlistSearchResults.isEmpty())
         store2.clear()
     }
+
+    @Test
+    fun round3HardeningIbkrFailClosedCancelContractMismatchMonetaryAndScopes(): Unit = runBlocking {
+        val (_, privateKeyPem) = generateTestRsaKeyPairPem()
+        var ordersFailWith500 = true
+        var deletedCount = 0
+        var fyiHitCount = 0
+        var execHitCount = 0
+        var iserverAccountsHit = 0
+        var iserverSelectAcctHit = 0
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/oauth2/api/v1/token" -> MockResponse().setResponseCode(200)
+                        .setBody("""{"access_token":"tok_h3","expires_in":3600}""")
+                    path == "/v1/api/iserver/accounts" -> {
+                        iserverAccountsHit++
+                        MockResponse().setResponseCode(200).setBody("""{"accounts":["U111111"]}""")
+                    }
+                    request.method == "POST" && path == "/v1/api/iserver/account" -> {
+                        iserverSelectAcctHit++
+                        MockResponse().setResponseCode(200).setBody("""{"set":true,"acctId":"U111111"}""")
+                    }
+                    path == "/v1/api/iserver/account/orders" -> {
+                        if (ordersFailWith500) MockResponse().setResponseCode(500)
+                        else MockResponse().setResponseCode(200).setBody(
+                            """{"orders":[{"orderId":"55501","acct":"U111111","ticker":"AAPL","conid":265598,"side":"BUY","orderType":"LMT","status":"Submitted","totalSize":5,"filledQuantity":0}]}""",
+                        )
+                    }
+                    request.method == "DELETE" && path.startsWith("/v1/api/iserver/account/") -> {
+                        deletedCount++
+                        MockResponse().setResponseCode(200)
+                            .setBody("""{"order_id":"55501","account":"U111111","msg":"Request was submitted to cancel order."}""")
+                    }
+                    path.startsWith("/v1/api/iserver/secdef/search") -> MockResponse().setResponseCode(200)
+                        .setBody("""[{"conid":"123","symbol":"AAA","sections":[{"secType":"STK"}]}]""")
+                    path == "/v1/api/iserver/contract/123/info" -> MockResponse().setResponseCode(200)
+                        // Malicious/wrong-contract [0] entry (BBB conid 555) MUST NOT be borrowed for AAA conid 123!
+                        .setBody("""[{"conid":555,"symbol":"BBB","secType":"STK","currency":"USD","listingExchange":"NYSE"}]""")
+                    path.startsWith("/v1/api/iserver/account/trades") -> {
+                        execHitCount++
+                        MockResponse().setResponseCode(200).setBody(
+                            """[{"execution_id":"EX-9001","order_ref":"55501","account":"U111111","symbol":"AAPL","side":"B","size":"5","price":"220.25","commission":"1.00","trade_time_r":1773154800000}]""",
+                        )
+                    }
+                    path == "/v1/api/fyi/unreadnumber" -> {
+                        fyiHitCount++
+                        MockResponse().setResponseCode(200).setBody("""{"BN":2}""")
+                    }
+                    path.startsWith("/v1/api/fyi/notifications") -> {
+                        fyiHitCount++
+                        MockResponse().setResponseCode(200).setBody("""[{"ID":"FYI-1","MS":"Dividend Notice","MD":"AAPL cash dividend","R":"0"}]""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val baseRoot = server.url("").toString().trimEnd('/')
+        val ibkr = AndroidIbkrLiveClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            oauthBaseUrl = "$baseRoot/v1/api",
+            oauthTokenUrl = "$baseRoot/oauth2/api/v1/token",
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+            allowUnverifiedOAuth2ForTest = true,
+        )
+        ibkr.saveConfig(
+            IbkrLiveConfig(
+                mode = IbkrLiveConnectionMode.OAUTH2_DIRECT,
+                oauthClientId = "cid-h3",
+                oauthKeyId = "kid-h3",
+                accountId = "U111111",
+            ),
+            privateKeyPem = privateKeyPem,
+        )
+
+        // P0 #2 + P1 #7: Live-orders HTTP 500 MUST fail closed (ORDER_VERIFY_FAILED) with ZERO DELETE calls!
+        try {
+            ibkr.cancelOrder("U111111", "55501", expectedSymbol = "AAPL", expectedConid = 265598L)
+            fail("Expected ORDER_VERIFY_FAILED when live orders query fails")
+        } catch (e: BrokerApiException) {
+            assertEquals("ORDER_VERIFY_FAILED", e.errorCode)
+        }
+        assertEquals("Failed verification must send ZERO DELETE calls", 0, deletedCount)
+        assertTrue("Expected /iserver/accounts initialization", iserverAccountsHit >= 1)
+        assertTrue("Expected POST /iserver/account selection", iserverSelectAcctHit >= 1)
+
+        // When live orders return valid unique match, cancel succeeds and returns CANCEL_REQUESTED!
+        ordersFailWith500 = false
+        val cancelRes = ibkr.cancelOrder("U111111", "55501", expectedSymbol = "AAPL", expectedConid = 265598L)
+        assertEquals("CANCEL_REQUESTED", cancelRes.status)
+        assertEquals(1, deletedCount)
+
+        // P0 #4: AAA conid 123 MUST NOT borrow BBB conid 555's NYSE/USD metadata!
+        try {
+            ibkr.resolveContract("AAA")
+            fail("Expected CONID_NOT_FOUND when /contract/123/info returns wrong conid 555")
+        } catch (e: BrokerApiException) {
+            assertEquals("CONID_NOT_FOUND", e.errorCode)
+        }
+
+        // P1 #5: Strict IBKR monetary parser rejects malformed grouping & non-USD currencies!
+        assertNull("Malformed grouping '1,97 USD' must be rejected", AndroidIbkrLiveClient.parseIbkrMonetaryField("1,97 USD"))
+        assertEquals("CAD", AndroidIbkrLiveClient.parseIbkrMonetaryField("100 CAD")?.currency)
+        assertNull("Non-USD '100 CAD' must fail USD check", AndroidIbkrLiveClient.parseIbkrFormattedAmount("100 CAD", "USD"))
+        assertNull("Non-USD '100 HKD' must fail USD check", AndroidIbkrLiveClient.parseIbkrFormattedAmount("100 HKD", "USD"))
+        assertEquals(1977.60, AndroidIbkrLiveClient.parseIbkrFormattedAmount("1,977.60 USD", "USD")!!, 0.001)
+
+        // Part B: Disabled IBKR readable scopes make ZERO HTTP calls!
+        val disabledScopes = io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes(
+            executionsAndTrades = false,
+            fyiNotifications = false,
+        )
+        try {
+            ibkr.fetchRecentExecutions(7, disabledScopes)
+            fail("Expected DISABLED_BY_USER when executionsAndTrades=false")
+        } catch (e: BrokerApiException) {
+            assertEquals("DISABLED_BY_USER", e.errorCode)
+        }
+        try {
+            ibkr.fetchFyiNotifications(disabledScopes)
+            fail("Expected DISABLED_BY_USER when fyiNotifications=false")
+        } catch (e: BrokerApiException) {
+            assertEquals("DISABLED_BY_USER", e.errorCode)
+        }
+        assertEquals(0, execHitCount)
+        assertEquals(0, fyiHitCount)
+
+        // Enabled IBKR readable scopes parse 7D executions & FYI notifications cleanly!
+        val enabledScopes = io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes(
+            executionsAndTrades = true,
+            fyiNotifications = true,
+        )
+        val execs = ibkr.fetchRecentExecutions(7, enabledScopes)
+        assertEquals(1, execs.size)
+        assertEquals("EX-9001", execs.single().executionId)
+        assertEquals("220.25", execs.single().avgFillPriceDecimal)
+        val (unread, fyiItems) = ibkr.fetchFyiNotifications(enabledScopes)
+        assertEquals(2, unread)
+        assertEquals(1, fyiItems.size)
+        assertEquals("Dividend Notice", fyiItems.single().title)
+    }
+
+    @Test
+    fun schwabEpochDisconnectNullableBalancesFlexMultiStmtRealDdlAndMerge(): Unit = runBlocking {
+        var moversHits = 0
+        var hoursHits = 0
+        var fundHits = 0
+        lateinit var schwabClientRef: AndroidSchwabClient
+        var disconnectDuringTokenExchange = false
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/v1/oauth/token" -> {
+                        if (disconnectDuringTokenExchange) {
+                            schwabClientRef.disconnect()
+                        }
+                        MockResponse().setResponseCode(200)
+                            .setBody("""{"access_token":"tok_late","refresh_token":"ref_late","expires_in":1800}""")
+                    }
+                    path == "/trader/v1/accounts?fields=positions" -> MockResponse().setResponseCode(200)
+                        // Omit liquidationValue & buyingPower to verify P1 #18-Schwab nullable balances!
+                        .setBody("""[{"hashValue":"H_NULL","securitiesAccount":{"accountNumber":"99990001","currentBalances":{"cashBalance":2500.0}}}]""")
+                    path.startsWith("/marketdata/v1/movers/") -> {
+                        moversHits++
+                        MockResponse().setResponseCode(200)
+                            .setBody("""{"screeners":[{"symbol":"NVDA","description":"NVIDIA","lastPrice":135.5,"netPercentChange":4.25,"totalVolume":50000000,"direction":"up"}]}""")
+                    }
+                    path.startsWith("/marketdata/v1/markets") -> {
+                        hoursHits++
+                        MockResponse().setResponseCode(200)
+                            .setBody("""{"equity":{"EQ":{"marketType":"EQUITY","productName":"US Equities","isOpen":true,"date":"2026-03-10","sessionHours":{"regularMarket":[{"start":"09:30","end":"16:00"}]}}}}""")
+                    }
+                    path.startsWith("/marketdata/v1/instruments") -> {
+                        fundHits++
+                        MockResponse().setResponseCode(200)
+                            .setBody("""{"instruments":[{"symbol":"AAPL","description":"Apple Inc","exchange":"NASDAQ","fundamental":{"peRatio":31.5,"eps":6.9,"dividendYield":0.45,"marketCap":3400000000000.0,"high52":250.0,"low52":165.0}}]}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val schwab = AndroidSchwabClient(
+            context = context,
+            secretCipher = cipher,
+            isReadOnlyLocked = { false },
+            baseUrl = server.url("").toString().trimEnd('/'),
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+        )
+        schwabClientRef = schwab
+        schwab.saveClientCredentials("cid-ep", "csec-ep")
+
+        // P1 #3: Disconnect mid-flight during token exchange MUST throw SESSION_DISCONNECTED and NOT resurrect session!
+        disconnectDuringTokenExchange = true
+        try {
+            schwab.exchangeAuthorizationCode("code-race")
+            fail("Expected SESSION_DISCONNECTED when disconnect() happened mid-flight")
+        } catch (e: BrokerApiException) {
+            assertEquals("SESSION_DISCONNECTED", e.errorCode)
+        }
+        assertFalse("Delayed token response after disconnect() must NEVER leave Schwab connected", schwab.getConnectionStatus().connected)
+
+        // Reconnect cleanly to test nullable balances + Part B readable scopes!
+        disconnectDuringTokenExchange = false
+        schwab.saveClientCredentials("cid-ep", "csec-ep")
+        schwab.exchangeAuthorizationCode("code-ok")
+        val accounts = schwab.fetchAccountsWithPositions()
+        assertEquals(1, accounts.size)
+        assertFalse("Missing Schwab netLiquidation must remain null", accounts.single().hasNetLiquidation)
+        assertTrue("Present Schwab cashBalance must be true", accounts.single().hasCashBalance)
+        assertFalse("Missing Schwab buyingPower must NOT copy cashBalance", accounts.single().hasBuyingPower)
+
+        // Part B: Disabled Schwab readable scopes make ZERO HTTP calls!
+        val defaultScopes = io.github.suirinx.gildstep.broker.SchwabReadableScopes()
+        try { schwab.fetchMovers("\$SPX", defaultScopes); fail() } catch (e: BrokerApiException) { assertEquals("DISABLED_BY_USER", e.errorCode) }
+        try { schwab.fetchMarketHours("equity", defaultScopes); fail() } catch (e: BrokerApiException) { assertEquals("DISABLED_BY_USER", e.errorCode) }
+        try { schwab.fetchInstrumentFundamentals("AAPL", defaultScopes); fail() } catch (e: BrokerApiException) { assertEquals("DISABLED_BY_USER", e.errorCode) }
+        assertEquals(0, moversHits + hoursHits + fundHits)
+
+        val allOn = io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.allReadable().schwab
+        assertEquals("NVDA", schwab.fetchMovers("\$SPX", allOn).single().symbol)
+        assertTrue(schwab.fetchMarketHours("equity", allOn).single().isOpen)
+        assertEquals(31.5, schwab.fetchInstrumentFundamentals("AAPL", allOn)!!.peRatio!!, 0.01)
+
+        // P1 #13: Multi-statement IBKR Flex XML WITHOUT row-level accountId isolates BOTH accounts!
+        val flexClient = io.github.suirinx.gildstep.broker.AndroidIbkrFlexClient(
+            context = context,
+            secretCipher = cipher,
+            policyOptions = PolicyValidationOptions(allowLoopbackForTest = true),
+        )
+        val multiFlexXml = """
+            <FlexQueryResponse queryName="Multi" type="AF">
+              <FlexStatements count="2">
+                <FlexStatement accountId="U111111" fromDate="20260101" toDate="20260301">
+                  <AccountInformation accountId="U111111" acctAlias="Main IRA" currency="USD"/>
+                  <OpenPositions><OpenPosition symbol="AAPL" assetCategory="STK" position="10" costBasisPrice="200" markPrice="220" positionValue="2200" currency="USD"/></OpenPositions>
+                  <Trades><Trade tradeID="T-101" symbol="AAPL" assetCategory="STK" buySell="BUY" quantity="10" tradePrice="200" proceeds="-2000" ibCommission="-1" tradeDate="20260201" currency="USD"/></Trades>
+                </FlexStatement>
+                <FlexStatement accountId="U222222" fromDate="20260101" toDate="20260301">
+                  <AccountInformation accountId="U222222" acctAlias="Margin" currency="USD"/>
+                  <OpenPositions><OpenPosition symbol="NVDA" assetCategory="STK" position="5" costBasisPrice="120" markPrice="130" positionValue="650" currency="USD"/></OpenPositions>
+                  <CashTransactions><CashTransaction transactionID="C-202" type="Withholding Tax" symbol="NVDA" amount="-15.00" dateTime="20260210" currency="USD"/></CashTransactions>
+                </FlexStatement>
+              </FlexStatements>
+            </FlexQueryResponse>
+        """.trimIndent()
+        val dbf = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        val flexDoc = dbf.newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(multiFlexXml)))
+        val flexRes = flexClient.parseFlexQueryResponse(flexDoc, "REF-MULTI")
+        assertEquals(2, flexRes.accounts.size)
+        assertEquals(listOf("U111111", "U222222"), flexRes.accounts.map { it.accountId })
+        assertEquals("U111111", flexRes.transactions.first { it.externalId == "T-101" }.accountId)
+        val taxTx = flexRes.transactions.first { it.externalId == "C-202" }
+        assertEquals("U222222", taxTx.accountId)
+        assertEquals("DIVIDEND_TAX_ADJUSTMENT", taxTx.eventType)
+
+        // P1 #11 + #12 + #16: Real-DDL SQLite mixed BUY+SELL+DIVIDEND+TAX+TRANSFER + exact prefix-safe mapping + reverse->re-import skip!
+        val suffix = UUID.randomUUID().toString().take(6)
+        val container = GildstepAppContainer(
+            appContext = context,
+            dbName = "r73d_$suffix.db",
+            cacheDbName = "r73dc_$suffix.db",
+            secretCipher = cipher,
+        )
+        val db = container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val vm = BrokerConnectViewModel(container)
+
+        // Seed existing account with U12345678 and verify U1234567 creates a SEPARATE account (zero prefix collision!)
+        val itemsMixed = listOf(
+            io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U12345678", "Long Acct", "USD") to
+                io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                    accountId = "", eventType = "BUY", businessDate = "2026-02-01", currency = "USD",
+                    symbol = "AAPL", market = "US", quantityScaled = 100_000_000L, unitPriceScaled = 200_000_000L,
+                    grossAmountMinor = 20_000L, source = "sync", institutionCode = "ibkr",
+                    externalAccountRef = "U12345678", brokerOrderId = "ORD-MIX-1",
+                ),
+            io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U1234567", "Short Acct", "USD") to
+                io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                    accountId = "", eventType = vm.normalizeBrokerEventTypeForSchema(
+                        io.github.suirinx.gildstep.broker.BrokerTransactionItem("TX-2", BrokerProviderId.IBKR_FLEX, "U1234567", "TAX", "2026-02-02", "AAPL", null, null, "US", "USD", null, null, 0L, 0L, 500L),
+                    )!!,
+                    businessDate = "2026-02-02", currency = "USD", symbol = "AAPL", market = "US",
+                    grossAmountMinor = 0L, taxMinor = 500L, source = "sync", institutionCode = "ibkr",
+                    externalAccountRef = "U1234567", brokerOrderId = "ORD-TAX-2",
+                ),
+            io.github.suirinx.gildstep.data.repositories.LedgerRepository.BrokerBatchAccountSpec("ibkr", "U1234567", "Short Acct", "USD") to
+                io.github.suirinx.gildstep.data.repositories.RecordEconomicEventInput(
+                    accountId = "", eventType = vm.normalizeBrokerEventTypeForSchema(
+                        io.github.suirinx.gildstep.broker.BrokerTransactionItem("TX-3", BrokerProviderId.SCHWAB, "U1234567", "TRANSFER", "2026-02-03", null, null, null, "US", "USD", null, null, 100_000L),
+                    )!!,
+                    businessDate = "2026-02-03", currency = "USD", grossAmountMinor = 100_000L,
+                    source = "sync", institutionCode = "ibkr", externalAccountRef = "U1234567", brokerOrderId = "ORD-XFER-3",
+                ),
+        )
+        val firstBatch = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(itemsMixed)
+        assertEquals(3, firstBatch.committed.size)
+        val ibkrAccounts = container.accountRepo.listAccounts(includeArchived = false)
+            .filter { it.notes.orEmpty().startsWith("externalAccountRef:ibkr:") }
+        assertEquals("U12345678 and U1234567 must NEVER collide via prefix match", 2, ibkrAccounts.size)
+
+        // P1 #16: Mark ORD-MIX-1 as reversed -> re-import MUST skip cleanly with skippedReversedCount == 1 (ZERO UNIQUE failure!)
+        db.execSQL("UPDATE ledger_events SET materialized_status = 'reversed' WHERE broker_order_id = 'ORD-MIX-1'")
+        val reimportRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(itemsMixed)
+        assertEquals(0, reimportRes.committed.size)
+        assertEquals(1, reimportRes.skippedReversedCount)
+        assertEquals(2, reimportRes.skippedActiveCount)
+    }
 }

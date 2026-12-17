@@ -74,11 +74,15 @@ import type {
   BrokerPriceHistoryBar,
   BrokerPriceHistoryInterval,
   BrokerPriceHistoryResponse,
+  BrokerReadableFeedSnapshot,
+  BrokerReadableScopesConfig,
+  FetchBrokerReadableFeedInput,
   GetBrokerLiveQuotesInput,
   GetBrokerLiveSnapshotInput,
   GetBrokerOptionChainInput,
   GetBrokerPriceHistoryInput,
   UpdateBrokerReadOnlyLockInput,
+  UpdateBrokerReadableScopesInput,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   ListBrokerLiveAuditInput,
@@ -873,6 +877,9 @@ export const IPC_CHANNELS = {
   BROKER_LIVE_LIST_PENDING_APPROVALS: 'brokerLive:listPendingTradeApprovals',
   BROKER_LIVE_LIST_PENDING_REPLIES: 'brokerLive:listPendingReplies',
   BROKER_LIVE_RESOLVE_IBKR_REPLY: 'brokerLive:resolveIbkrReply',
+  BROKER_LIVE_GET_READABLE_SCOPES: 'brokerLive:getReadableScopes',
+  BROKER_LIVE_UPDATE_READABLE_SCOPES: 'brokerLive:updateReadableScopes',
+  BROKER_LIVE_FETCH_READABLE_FEED: 'brokerLive:fetchReadableFeed',
   BROKER_LIVE_LIST_AUDIT: 'brokerLive:listAudit',
 
   // v1.9.2 Mobile Companion Sync (.gsproj / .gsdraft / Zero-Secret QR) & SQLite Maintenance
@@ -2034,11 +2041,15 @@ export type {
   BrokerPriceHistoryBar,
   BrokerPriceHistoryInterval,
   BrokerPriceHistoryResponse,
+  BrokerReadableFeedSnapshot,
+  BrokerReadableScopesConfig,
+  FetchBrokerReadableFeedInput,
   GetBrokerLiveQuotesInput,
   GetBrokerLiveSnapshotInput,
   GetBrokerOptionChainInput,
   GetBrokerPriceHistoryInput,
   UpdateBrokerReadOnlyLockInput,
+  UpdateBrokerReadableScopesInput,
   IbkrGatewayTestResult,
   IbkrGatewayTickleResult,
   ListBrokerLiveAuditInput,
@@ -3895,6 +3906,13 @@ export interface FolioApi {
   resolveIbkrOrderReply: (
     input: ResolveIbkrOrderReplyInput
   ) => Promise<IpcResult<BrokerLiveExecutionReceipt>>
+  getBrokerReadableScopes: () => Promise<IpcResult<BrokerReadableScopesConfig>>
+  updateBrokerReadableScopes: (
+    input: UpdateBrokerReadableScopesInput
+  ) => Promise<IpcResult<BrokerReadableScopesConfig>>
+  fetchBrokerReadableFeed: (
+    input: FetchBrokerReadableFeedInput
+  ) => Promise<IpcResult<BrokerReadableFeedSnapshot>>
   listBrokerLiveAudit: (
     input?: ListBrokerLiveAuditInput
   ) => Promise<IpcResult<BrokerLiveAuditRecord[]>>

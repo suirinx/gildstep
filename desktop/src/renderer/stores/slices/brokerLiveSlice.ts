@@ -23,6 +23,9 @@ export const BROKER_LIVE_SLICE_ACTION_KEYS = [
   'listPendingIbkrReplies',
   'resolveIbkrOrderReply',
   'setPendingIbkrReplies',
+  'getBrokerReadableScopes',
+  'updateBrokerReadableScopes',
+  'fetchBrokerReadableFeed',
   'listBrokerLiveAudit',
   'pushPendingTradeApproval',
   'clearBrokerOrderWhatIfPreview',
@@ -266,6 +269,33 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
       }
       set({ pendingIbkrReplies: replies })
     },
+
+    getBrokerReadableScopes: async () =>
+      runApi({
+        method: 'getBrokerReadableScopes',
+        invoke: (a) => a.getBrokerReadableScopes(),
+        onSuccess: (brokerReadableScopes) => set({ brokerReadableScopes })
+      }),
+
+    updateBrokerReadableScopes: async (input) =>
+      runApi({
+        method: 'updateBrokerReadableScopes',
+        invoke: (a) => a.updateBrokerReadableScopes(input),
+        onSuccess: (brokerReadableScopes) => set({ brokerReadableScopes })
+      }),
+
+    fetchBrokerReadableFeed: async (input) =>
+      runApi({
+        method: 'fetchBrokerReadableFeed',
+        invoke: (a) => a.fetchBrokerReadableFeed(input),
+        onSuccess: (feed) =>
+          set((s) => ({
+            brokerReadableFeedByProvider: {
+              ...s.brokerReadableFeedByProvider,
+              [feed.provider]: feed
+            }
+          }))
+      }),
 
     listBrokerLiveAudit: async (input) =>
       runApi({

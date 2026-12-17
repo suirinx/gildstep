@@ -723,34 +723,44 @@ class MarketRadarService(
                 }
             }
         }.getOrNull()
-        if (primary != null) return SingleTop50FetchOutcome.Covered(primary)
 
-        // Fallback: `/api/company/{SYM}/earnings-surprise`
-        val fallbackUrl = "${nasdaqCalendarBaseUrl.trimEnd('/')}/api/company/${URLEncoder.encode(nasdaqPathSym, "UTF-8")}/earnings-surprise"
-        NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, fallbackUrl, validationOptions)
-        val fbReq = Request.Builder()
-            .url(fallbackUrl)
-            .header("User-Agent", BROWSER_USER_AGENT)
-            .header("Accept", "application/json")
-            .header("Origin", "https://www.nasdaq.com")
-            .header("Referer", "https://www.nasdaq.com/")
-            .get()
-            .build()
-        var fallbackHttpOk = false
-        val fallback = runCatching {
-            intelClient.newCall(fbReq).execute().use { resp ->
-                if (!resp.isSuccessful) {
-                    null
-                } else {
-                    fallbackHttpOk = true
+        // P1 #21-Android: Strictly separate primary future `/earnings-date` coverage from historical `/earnings-surprise`!
+        // - If primary HTTP failed -> ALWAYS report `Failed(cleanSym)` (NEVER mask primary failure with historical fallback!)
+        // - Only count `Covered` when primary returns a valid future/current schedule date (`>= referenceDate`)!
+        if (!primaryHttpOk) {
+            return SingleTop50FetchOutcome.Failed(cleanSym)
+        }
+        if (primary != null) {
+            val parsedDate = runCatching { LocalDate.parse(primary.dateIso) }.getOrNull()
+            if (parsedDate != null && !parsedDate.isBefore(referenceDate) && primary.dataQuality != DataQuality.UNAVAILABLE) {
+                return SingleTop50FetchOutcome.Covered(primary)
+            }
+        }
+
+        // Primary succeeded with no upcoming schedule date (or only a past date) -> authentic Pending/TBD.
+        // Optionally enrich the PendingTbd card with last reported date from `/earnings-surprise`
+        // (ONLY after primary HTTP succeeded — never masks primary failure and never counts as Covered!).
+        val surpriseUrl = "${nasdaqCalendarBaseUrl.trimEnd('/')}/api/company/${URLEncoder.encode(nasdaqPathSym, "UTF-8")}/earnings-surprise"
+        val enrichedTbd = runCatching {
+            NetworkPolicies.assertOutboundUrl(NetworkPolicyId.MARKET_INTEL_POLICY, surpriseUrl, validationOptions)
+            val sReq = Request.Builder()
+                .url(surpriseUrl)
+                .header("User-Agent", BROWSER_USER_AGENT)
+                .header("Accept", "application/json")
+                .header("Origin", "https://www.nasdaq.com")
+                .header("Referer", "https://www.nasdaq.com/")
+                .get()
+                .build()
+            intelClient.newCall(sReq).execute().use { resp ->
+                if (resp.isSuccessful) {
                     parseNasdaqEarningsSurpriseJson(cleanSym, resp.body?.string().orEmpty())
+                } else {
+                    null
                 }
             }
         }.getOrNull()
-        if (fallback != null) return SingleTop50FetchOutcome.Covered(fallback)
-
-        if (!primaryHttpOk && !fallbackHttpOk) {
-            return SingleTop50FetchOutcome.Failed(cleanSym)
+        if (enrichedTbd != null) {
+            return SingleTop50FetchOutcome.PendingTbd(enrichedTbd)
         }
 
         val company = UsStockNamePolicy.resolveCanonicalUsName(cleanSym, rawName = cleanSym)

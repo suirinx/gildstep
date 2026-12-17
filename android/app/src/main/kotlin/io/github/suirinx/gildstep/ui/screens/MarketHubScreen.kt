@@ -1648,8 +1648,14 @@ fun MarketHubScreen(
                             val todayDate = LocalDate.now()
                             val todayIso = todayDate.toString()
                             val cutoff48hIso = todayDate.plusDays(2).toString()
-                            // P1 #22-Android & P2 #4-Android: Always anchor US Top-50 7D window to America/New_York!
+                            // P1 #22-Android & P2 #4/#6: Anchor US Top-50 7D window to America/New_York AND
+                            // compute full-market 7D state BEFORE applying `onlyRelevantCalendar` filter!
                             val nyTodayDate = MarketRadarService.usMarketToday()
+                            val fullMarketTop50Window = filterTop50Next7Days(
+                                events = state.top50EarningsEvents,
+                                todayDate = nyTodayDate,
+                                coverage = state.top50EarningsCoverage,
+                            )
                             val top50Base = if (state.onlyRelevantCalendar) {
                                 state.top50EarningsEvents.filter { it.isRelevantToMe }
                             } else {
@@ -1660,6 +1666,10 @@ fun MarketHubScreen(
                                 todayDate = nyTodayDate,
                                 coverage = state.top50EarningsCoverage,
                             )
+                            val filteredOutByRelevant = activeTab == CalendarCategoryFilter.TOP_50_EARNINGS &&
+                                state.onlyRelevantCalendar &&
+                                top50Window.within7Days.isEmpty() &&
+                                fullMarketTop50Window.within7Days.isNotEmpty()
                             val filteredCal = when (activeTab) {
                                 CalendarCategoryFilter.TOP_50_EARNINGS -> top50Window.within7Days
                                 CalendarCategoryFilter.MACRO_EVENTS -> {
@@ -1677,7 +1687,7 @@ fun MarketHubScreen(
                                 }
                             }
 
-                            if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && top50Window.isPartialCoverage && filteredCal.isNotEmpty()) {
+                            if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && fullMarketTop50Window.isPartialCoverage && filteredCal.isNotEmpty()) {
                                 val cov = state.top50EarningsCoverage
                                 Text(
                                     text = if (isZh) {
@@ -1695,15 +1705,21 @@ fun MarketHubScreen(
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val cov = state.top50EarningsCoverage
                                     val emptyText = when {
+                                        filteredOutByRelevant ->
+                                            if (isZh) {
+                                                "当前「与我相关」筛选条件下无匹配（全市场近 7 日共 ${fullMarketTop50Window.within7Days.size} 家 Top 50 公司发布财报）。"
+                                            } else {
+                                                "No matching events under 'Relevant Only' filter (${fullMarketTop50Window.within7Days.size} Top 50 companies report in the next 7 days market-wide)."
+                                            }
                                         activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && cov == null && state.top50EarningsEvents.isEmpty() ->
                                             if (isZh) "暂未加载近 7 日美股 Top 50 财报排期，点击下方按钮立即拉取。" else "US Top 50 (7D) earnings schedule not loaded yet."
-                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && top50Window.isPartialCoverage ->
+                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && fullMarketTop50Window.isPartialCoverage ->
                                             if (isZh) {
                                                 "Top 50 财报部分拉取未完成（已覆盖 ${(cov?.coveredCount ?: 0) + (cov?.pendingCount ?: 0)}/${cov?.totalCount ?: 50} 家，${cov?.failedCount ?: 0} 失败，${cov?.timedOutCount ?: 0} 超时），未确认 7 日内无财报，请点击重试。"
                                             } else {
                                                 "Incomplete Top 50 coverage (${(cov?.coveredCount ?: 0) + (cov?.pendingCount ?: 0)}/${cov?.totalCount ?: 50}; ${cov?.failedCount ?: 0} failed, ${cov?.timedOutCount ?: 0} timed out). Cannot confirm zero earnings in 7D."
                                             }
-                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && top50Window.hasOnlyUnavailableOrTbd ->
+                                        activeTab == CalendarCategoryFilter.TOP_50_EARNINGS && fullMarketTop50Window.hasOnlyUnavailableOrTbd ->
                                             if (isZh) "Top 50 财报日期暂不可用或均处于待公告状态，请稍后点击刷新重试（未确认 7 日内无财报）。" else "Top 50 earnings dates unavailable or TBD only; retry refresh."
                                         activeTab == CalendarCategoryFilter.TOP_50_EARNINGS ->
                                             if (isZh) "未来 7 天内暂无美股 Top 50 公司发布财报（美东日期 ${nyTodayDate} 起 7 日）。" else "No US Top 50 companies scheduled to report in the next 7 days (NY date $nyTodayDate)."
@@ -1715,6 +1731,11 @@ fun MarketHubScreen(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.inkMuted,
                                     )
+                                    if (filteredOutByRelevant) {
+                                        OutlinedButton(onClick = { if (state.onlyRelevantCalendar) viewModel.toggleOnlyRelevantCalendar() }) {
+                                            Text(if (isZh) "清除「与我相关」筛选" else "Clear 'Relevant Only' Filter")
+                                        }
+                                    }
                                     if (activeTab == CalendarCategoryFilter.TOP_50_EARNINGS) {
                                         top50Window.nextUpcoming?.let { nextMatch ->
                                             val nextEv = nextMatch.event

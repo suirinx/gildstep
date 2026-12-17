@@ -563,19 +563,24 @@ fun MarketHomeScreen(
                         val idxInCustom = proState.watchlistEntries.indexOfFirst {
                             it.symbol.equals(code, ignoreCase = true) && it.market.equals(entry.market, ignoreCase = true)
                         }
-                        val titleName = entry.name.takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
-                            ?: q?.displayName(isZh)
-                            ?: code
+                        // P1 #10: In Privacy Mask mode, NEVER display user-customized local watchlist names or held badges!
+                        val titleName = if (privacyMasked) {
+                            q?.displayName(isZh)?.takeIf { it.isNotBlank() } ?: code
+                        } else {
+                            entry.name.takeIf { it.isNotBlank() && !it.equals(code, ignoreCase = true) }
+                                ?: q?.displayName(isZh)
+                                ?: code
+                        }
                         val bps = displayChangeBps(entry.market, code)
 
                         Surface(
                             shape = RoundedCornerShape(14.dp),
                             color = colors.card,
-                            border = BorderStroke(1.dp, if (isHeld) colors.accentBorder else colors.border),
+                            border = BorderStroke(1.dp, if (isHeld && !privacyMasked) colors.accentBorder else colors.border),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable {
-                                    onOpenKline(code, titleName, entry.market, entry.currency)
+                                    onOpenKline(code, if (privacyMasked) code else titleName, entry.market, entry.currency)
                                 },
                         ) {
                             Row(
@@ -586,19 +591,19 @@ fun MarketHomeScreen(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                         Text(
-                                            text = titleName,
+                                            text = if (privacyMasked && isHeld) io.github.suirinx.gildstep.domain.PrivacyFormatters.PRIVACY_MASK else titleName,
                                             style = MaterialTheme.typography.titleSmall,
                                             color = colors.inkPrimary,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false),
                                         )
-                                        if (isHeld) {
+                                        if (isHeld && !privacyMasked) {
                                             StatusPill(text = if (isZh) "已持仓" else "Held", color = colors.accent, backgroundColor = colors.accentSoft)
                                         }
                                     }
                                     Text(
-                                        text = "$code · ${localizedMarketLabel(entry.market, isZh)} · ${entry.currency}",
+                                        text = "${if (privacyMasked && isHeld) io.github.suirinx.gildstep.domain.PrivacyFormatters.PRIVACY_MASK else code} · ${localizedMarketLabel(entry.market, isZh)} · ${entry.currency}",
                                         style = GildstepType.tabularLabel,
                                         color = colors.inkMuted,
                                     )

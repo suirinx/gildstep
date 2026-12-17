@@ -904,7 +904,13 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
               className="mt-0.5 font-mono-num text-[13px] font-medium"
               style={{ color: 'var(--ink-primary)' }}
             >
-              <MaskedValue value={formatMoney(preview.estimatedCommissionMinor, preview.currency)} />
+              <MaskedValue
+                value={
+                  preview.estimatedCommissionMinor !== null
+                    ? formatMoney(preview.estimatedCommissionMinor, preview.currency)
+                    : '--'
+                }
+              />
             </div>
           </div>
         </div>

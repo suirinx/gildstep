@@ -6,6 +6,7 @@ import type {
   BrokerParsedCashBalance,
   BrokerParsedPosition,
   BrokerParsedTransaction,
+  IbkrFlexReadableScopes,
   LedgerEventType
 } from '../types/domain'
 import { parseDelimitedTable } from './csv'
@@ -46,13 +47,21 @@ const IBKR_XML_TAGS = new Set<string>([
   'OpenPosition',
   'Trade',
   'CashTransaction',
-  'CashReportCurrency'
+  'CorporateAction',
+  'CashReportCurrency',
+  'EquitySummaryInBase'
 ])
 
 export function parseIbkrFlexXml(
   xmlText: string,
-  fileName?: string
+  fileName?: string,
+  scopes?: Partial<IbkrFlexReadableScopes>
 ): BrokerNormalizedSnapshot {
+  const allowOpenPositions = scopes?.openPositions !== false
+  const allowTrades = scopes?.trades !== false
+  const allowCashTransactions = scopes?.cashTransactions !== false
+  const allowCorporateActions = scopes?.corporateActions !== false
+  const allowAccountSummary = scopes?.accountSummary !== false
   const sourceLabel = fileName?.trim() || 'IBKR Flex XML'
   const text = xmlText.replace(/^\uFEFF/, '').trim()
   const positions: BrokerParsedPosition[] = []
@@ -85,7 +94,10 @@ export function parseIbkrFlexXml(
   }
 
   // Inspect OpenPosition levelOfDetail so SUMMARY + LOT never double-count
-  const openPosEls = elements.filter((e) => e.tagName === 'OpenPosition')
+  const openPosEls = allowOpenPositions ? elements.filter((e) => e.tagName === 'OpenPosition') : []
+  if (!allowOpenPositions) {
+    warnings.push('IBKR Flex OpenPosition section skipped (disabled_by_user)')
+  }
   const hasSummaryOpenPositions = openPosEls.some(
     (e) => (e.attrs.levelOfDetail ?? '').trim().toUpperCase() === 'SUMMARY'
   )
@@ -180,7 +192,10 @@ export function parseIbkrFlexXml(
   }
 
   // Parse <Trade .../>
-  const tradeEls = elements.filter((e) => e.tagName === 'Trade')
+  const tradeEls = allowTrades ? elements.filter((e) => e.tagName === 'Trade') : []
+  if (!allowTrades) {
+    warnings.push('IBKR Flex Trade section skipped (disabled_by_user)')
+  }
   let tradeSeq = 0
   for (const el of tradeEls) {
     tradeSeq += 1
@@ -307,7 +322,12 @@ export function parseIbkrFlexXml(
   }
 
   // Parse <CashTransaction .../>
-  const cashTxEls = elements.filter((e) => e.tagName === 'CashTransaction')
+  const cashTxEls = allowCashTransactions
+    ? elements.filter((e) => e.tagName === 'CashTransaction')
+    : []
+  if (!allowCashTransactions) {
+    warnings.push('IBKR Flex CashTransaction section skipped (disabled_by_user)')
+  }
   const hasDetailCashTx = cashTxEls.some(
     (e) => (e.attrs.levelOfDetail ?? '').trim().toUpperCase() === 'DETAIL'
   )
@@ -418,8 +438,31 @@ export function parseIbkrFlexXml(
     })
   }
 
-  // Parse <CashReportCurrency .../>
-  const cashReportEls = elements.filter((e) => e.tagName === 'CashReportCurrency')
+  // Parse <CorporateAction .../> (when enabled)
+  const corpActionEls = allowCorporateActions
+    ? elements.filter((e) => e.tagName === 'CorporateAction')
+    : []
+  if (!allowCorporateActions) {
+    warnings.push('IBKR Flex CorporateAction section skipped (disabled_by_user)')
+  } else if (corpActionEls.length > 0) {
+    for (const el of corpActionEls) {
+      const a = el.attrs
+      const rawSymbol = (a.symbol ?? '').trim()
+      const eventDate = normalizeBrokerDate(a.reportDate ?? a.dateTime ?? a.actionDate)
+      const desc = (a.description ?? a.type ?? 'CorporateAction').trim()
+      if (rawSymbol && eventDate) {
+        warnings.push(`IBKR Flex CorporateAction observed (${eventDate} ${rawSymbol}): ${desc}`)
+      }
+    }
+  }
+
+  // Parse <CashReportCurrency .../> and <EquitySummaryInBase .../>
+  const cashReportEls = allowAccountSummary
+    ? elements.filter((e) => e.tagName === 'CashReportCurrency')
+    : []
+  if (!allowAccountSummary) {
+    warnings.push('IBKR Flex account summary / CashReportCurrency skipped (disabled_by_user)')
+  }
   for (const el of cashReportEls) {
     const a = el.attrs
     const rawCur = (a.currency ?? '').trim()

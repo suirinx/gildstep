@@ -939,6 +939,7 @@ export class RealCalendarService {
     let cursor = 0
     let failedCount = 0
     let timedOutCount = 0
+    let pastOnlyCount = 0
     const workerCount = Math.min(8, Math.max(1, targets.length))
     const batchStartMs = Date.now()
     const PRIMARY_TIMEOUT_MS = 10_000
@@ -968,6 +969,7 @@ export class RealCalendarService {
         let epsForecast: string | null = null
         let primaryTimedOut = false
         let primaryFailed = false
+        let primaryPastDateOnly = false
 
         try {
           const text = await this.fetchText(
@@ -1013,6 +1015,7 @@ export class RealCalendarService {
             dateStatus = isEstimated ? 'estimated' : 'confirmed'
           } else if (parsedCandidate && parsedCandidate < marketDateNy) {
             lastReportDate = parsedCandidate
+            primaryPastDateOnly = true
           }
         } catch (err) {
           if (err instanceof Error && err.name === 'AbortError') {
@@ -1023,7 +1026,6 @@ export class RealCalendarService {
           // Proceed to earnings-surprise fallback cleanly when primary did not time out
         }
 
-        let surpriseSucceeded = false
         // If upcoming date is missing and batch still within fast budget, query earnings-surprise for lastReportDate
         if (nextEarningsDate === null && !primaryTimedOut && Date.now() - batchStartMs < SURPRISE_BUDGET_MS) {
           try {
@@ -1048,7 +1050,6 @@ export class RealCalendarService {
             }
             const firstRow = json?.data?.earningsSurpriseTable?.rows?.[0]
             if (firstRow) {
-              surpriseSucceeded = true
               const reported = parseNasdaqDateToIso(firstRow.dateReported)
               if (reported) lastReportDate = reported
               if (!fiscalQuarter && firstRow.fiscalQtrEnd && String(firstRow.fiscalQtrEnd).trim()) {
@@ -1068,10 +1069,13 @@ export class RealCalendarService {
           }
         }
 
+        // Historical `earnings-surprise` fallback NEVER clears `primaryFailed` or inflates future coverage!
         if (primaryTimedOut) {
           timedOutCount += 1
-        } else if (primaryFailed && !surpriseSucceeded) {
+        } else if (primaryFailed) {
           failedCount += 1
+        } else if (primaryPastDateOnly) {
+          pastOnlyCount += 1
         }
 
         rows[idx] = {
@@ -1091,7 +1095,7 @@ export class RealCalendarService {
     await Promise.all(workers)
 
     const totalCount = targets.length
-    const coveredCount = Math.max(0, totalCount - failedCount - timedOutCount)
+    const coveredCount = Math.max(0, totalCount - failedCount - timedOutCount - pastOnlyCount)
     const confirmedCount = rows.filter((r) => r.dateStatus === 'confirmed').length
     const estimatedCount = rows.filter((r) => r.dateStatus === 'estimated').length
     const pendingCount = rows.filter((r) => r.dateStatus === 'pending_announcement').length

@@ -6,6 +6,7 @@
 
 import { APP_USER_AGENT } from '../../appVersion'
 import type {
+  BrokerFundamentalItem,
   BrokerLiveAccountSummary,
   BrokerLiveOptionPosition,
   BrokerLiveOrderSide,
@@ -15,6 +16,9 @@ import type {
   BrokerLivePosition,
   BrokerLiveQuote,
   BrokerLiveWorkingOrder,
+  BrokerLiveWorkingOrderSide,
+  BrokerMarketHoursItem,
+  BrokerMoverItem,
   BrokerOptionChainContract,
   BrokerOptionChainSnapshot,
   BrokerOrderIntentInput,
@@ -24,7 +28,8 @@ import type {
   BrokerPriceHistoryResponse,
   CurrencyCode,
   GetBrokerOptionChainInput,
-  GetBrokerPriceHistoryInput
+  GetBrokerPriceHistoryInput,
+  SchwabMoverIndex
 } from '../../../shared/types/domain'
 import {
   classifyOptionDteBucket,
@@ -235,16 +240,33 @@ function normalizeSchwabDuration(raw: string | undefined): BrokerLiveOrderTif {
 
 function normalizeSchwabOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
   const upper = (raw ?? '').trim().toUpperCase()
+  if (!upper) return 'UNKNOWN'
   if (upper.includes('CANCEL')) return 'CANCELLED'
   if (upper.includes('REJECT') || upper === 'EXPIRED') return 'REJECTED'
   if (upper === 'FILLED') return 'FILLED'
   if (upper.includes('PARTIAL')) return 'PARTIALLY_FILLED'
   if (upper.includes('PENDING')) return 'PENDING_SUBMIT'
-  return 'WORKING'
+  if (
+    upper === 'WORKING' ||
+    upper === 'ACCEPTED' ||
+    upper === 'QUEUED' ||
+    upper === 'AWAITING_PARENT_ORDER' ||
+    upper === 'AWAITING_CONDITION' ||
+    upper === 'AWAITING_MANUAL_REVIEW'
+  ) {
+    return 'WORKING'
+  }
+  return 'UNKNOWN'
 }
 
 function buildSchwabEquityOrderBody(intent: BrokerOrderIntentInput): Record<string, unknown> {
   const symbol = intent.symbol.trim().toUpperCase()
+  if (intent.action === 'REPLACE' && intent.side !== 'BUY' && intent.side !== 'SELL') {
+    throw new SchwabFullTraderError(
+      'VALIDATION_ERROR',
+      'Charles Schwab replaceOrder requires an explicit verified order side (BUY or SELL)'
+    )
+  }
   const side: BrokerLiveOrderSide = intent.side ?? (intent.action === 'SELL' ? 'SELL' : 'BUY')
   const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
   const tif: BrokerLiveOrderTif = intent.tif ?? 'DAY'
@@ -750,8 +772,19 @@ export class SchwabFullTraderClient {
       const symbol = String(inst.symbol ?? '').trim().toUpperCase()
       if (!orderId || !symbol) continue
 
-      const instruction = String(firstLeg.instruction ?? 'BUY').toUpperCase()
-      const side: BrokerLiveOrderSide = instruction.includes('SELL') ? 'SELL' : 'BUY'
+      const rawInstruction =
+        typeof firstLeg.instruction === 'string' ? firstLeg.instruction.trim().toUpperCase() : ''
+      const assetType = String(inst.assetType ?? '').trim().toUpperCase()
+      const orderStrategyType = String(row.orderStrategyType ?? '').trim().toUpperCase()
+      const isSingleLegEquityInstruction =
+        legs.length === 1 &&
+        (rawInstruction === 'BUY' || rawInstruction === 'SELL') &&
+        (!assetType || assetType === 'EQUITY' || assetType === 'ETF') &&
+        (!orderStrategyType || orderStrategyType === 'SINGLE')
+      // NEVER infer missing or multi-leg/option instructions as single-leg equity BUY/SELL!
+      const side: BrokerLiveWorkingOrderSide = isSingleLegEquityInstruction
+        ? (rawInstruction as BrokerLiveOrderSide)
+        : 'UNKNOWN'
       const qty = toFiniteNumber(row.quantity) ?? toFiniteNumber(firstLeg.quantity) ?? 0
       const filled = toFiniteNumber(row.filledQuantity) ?? 0
       const remaining = toFiniteNumber(row.remainingQuantity) ?? Math.max(0, qty - filled)
@@ -780,11 +813,135 @@ export class SchwabFullTraderClient {
         status,
         submittedAt: typeof row.enteredTime === 'string' ? row.enteredTime : nowIso,
         updatedAt: typeof row.closeTime === 'string' ? row.closeTime : nowIso,
-        description: `${side} ${qty} ${symbol} ${String(row.orderType ?? 'LIMIT')}`
+        description: `${side} ${qty} ${symbol} ${String(row.orderType ?? 'LIMIT')}`,
+        supportedForSingleLegEquity: isSingleLegEquityInstruction,
+        rawInstruction: rawInstruction || null
       })
     }
 
     return orders
+  }
+
+  public async getMovers(index: SchwabMoverIndex = '$SPX'): Promise<BrokerMoverItem[]> {
+    const safeIndex = index === '$COMPX' || index === '$DJI' ? index : '$SPX'
+    const url = `${SCHWAB_OFFICIAL_API_ORIGIN}/marketdata/v1/movers/${encodeURIComponent(safeIndex)}`
+    const res = await this.requestAuthedJson<Record<string, unknown>>(url, { method: 'GET' })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab movers fetch failed with HTTP ${res.status}`
+      )
+    }
+    const root = asRecord(res.data)
+    const screeners = Array.isArray(root?.screeners)
+      ? root!.screeners
+      : Array.isArray(res.data)
+        ? (res.data as unknown[])
+        : []
+    const out: BrokerMoverItem[] = []
+    for (const item of screeners) {
+      const rec = asRecord(item)
+      if (!rec) continue
+      const symbol = String(rec.symbol ?? '').trim().toUpperCase()
+      if (!symbol) continue
+      const changePct = toFiniteNumber(rec.netPercentChange ?? rec.change)
+      const dirRaw = String(rec.direction ?? '').trim().toLowerCase()
+      const direction: 'up' | 'down' | 'unknown' =
+        dirRaw === 'up' || (changePct !== null && changePct > 0)
+          ? 'up'
+          : dirRaw === 'down' || (changePct !== null && changePct < 0)
+            ? 'down'
+            : 'unknown'
+      out.push({
+        symbol,
+        description: String(rec.description ?? symbol).trim(),
+        lastPrice: toFiniteNumber(rec.lastPrice),
+        changePct,
+        volume: toFiniteNumber(rec.volume ?? rec.totalVolume),
+        direction
+      })
+    }
+    return out
+  }
+
+  public async getMarketHours(markets: string = 'equity,option'): Promise<BrokerMarketHoursItem[]> {
+    const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}/marketdata/v1/markets`)
+    url.searchParams.set('markets', markets)
+    const res = await this.requestAuthedJson<Record<string, unknown>>(url.toString(), {
+      method: 'GET'
+    })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab market hours fetch failed with HTTP ${res.status}`
+      )
+    }
+    const root = asRecord(res.data) ?? {}
+    const items: BrokerMarketHoursItem[] = []
+    for (const [marketType, groupVal] of Object.entries(root)) {
+      const groupRec = asRecord(groupVal)
+      if (!groupRec) continue
+      for (const [productKey, rawEntry] of Object.entries(groupRec)) {
+        const entry = asRecord(rawEntry)
+        if (!entry) continue
+        const sessionHours = asRecord(entry.sessionHours)
+        const regList = Array.isArray(sessionHours?.regularMarket)
+          ? sessionHours!.regularMarket
+          : []
+        const firstReg = asRecord(regList[0])
+        items.push({
+          marketType: String(entry.marketType ?? marketType).toUpperCase(),
+          product: String(entry.productName ?? entry.product ?? productKey).trim(),
+          isOpen: entry.isOpen === true,
+          date: typeof entry.date === 'string' ? entry.date : null,
+          sessionStart: typeof firstReg?.start === 'string' ? firstReg.start : null,
+          sessionEnd: typeof firstReg?.end === 'string' ? firstReg.end : null
+        })
+      }
+    }
+    return items
+  }
+
+  public async getInstrumentFundamentals(symbol: string): Promise<BrokerFundamentalItem | null> {
+    const clean = symbol.trim().toUpperCase()
+    if (!clean) return null
+    const url = new URL(`${SCHWAB_OFFICIAL_API_ORIGIN}/marketdata/v1/instruments`)
+    url.searchParams.set('symbol', clean)
+    url.searchParams.set('projection', 'fundamental')
+    const res = await this.requestAuthedJson<Record<string, unknown>>(url.toString(), {
+      method: 'GET'
+    })
+    if (!res.ok) {
+      throw new SchwabFullTraderError(
+        'BROKER_API_ERROR',
+        `Charles Schwab instrument fundamentals fetch failed with HTTP ${res.status}`
+      )
+    }
+    const root = asRecord(res.data)
+    const list = Array.isArray(root?.instruments)
+      ? root!.instruments
+      : Array.isArray(res.data)
+        ? (res.data as unknown[])
+        : []
+    const matched =
+      list
+        .map((r) => asRecord(r))
+        .find((r) => r && String(r.symbol ?? '').trim().toUpperCase() === clean) ??
+      asRecord(list[0])
+    if (!matched) return null
+    const f = asRecord(matched.fundamental) ?? {}
+    return {
+      symbol: String(matched.symbol ?? clean).trim().toUpperCase(),
+      description: String(matched.description ?? clean).trim(),
+      assetType: String(matched.assetType ?? 'EQUITY').trim().toUpperCase(),
+      peRatio: toFiniteNumber(f.peRatio),
+      eps: toFiniteNumber(f.eps),
+      marketCap: toFiniteNumber(f.marketCap),
+      dividendYield: toFiniteNumber(f.dividendYield),
+      week52High: toFiniteNumber(f.high52),
+      week52Low: toFiniteNumber(f.low52),
+      beta: toFiniteNumber(f.beta)
+    }
   }
 
   public async getLiveQuotes(symbols: string[]): Promise<BrokerLiveQuote[]> {

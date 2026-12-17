@@ -925,8 +925,26 @@ class DisclosureDirectoryService(
             )
         }
 
-        // P1 #23: Bind ticker, side, amount, and tradeDate strictly within logical row segments —
-        // NEVER borrow side/date across rows from another ticker, and NEVER fabricate tradeDate from filingDate!
+        // P1 #22/#23: Unified parenthesized AND bare-ticker line boundary detection so a bare-ticker
+        // row like `AAPL Sale 01/22/2026 $1,001 - $15,000` on line 2 NEVER merges onto line 1 `(NVDA) [ST]`!
+        fun lineStartsNewSecurity(line: String): Boolean {
+            val hasParenOrBracketTicker = tickerRegex.findAll(line).any { m ->
+                val tok = m.groupValues[1].uppercase(Locale.US).replace('-', '.')
+                val isBracketed = m.value.trimStart().startsWith("[")
+                !(isBracketed && tok in NON_TICKER_BRACKET_ONLY_TOKENS) && tok !in NON_TICKER_PAREN_TOKENS
+            }
+            if (hasParenOrBracketTicker) return true
+            val amtMatch = amountRegex.find(line)
+            val beforeAmt = if (amtMatch != null) line.substring(0, amtMatch.range.first) else line
+            val cleanedBefore = beforeAmt.replace(Regex("\\[\\s*(?:ST|OP|OT|GS|JT|SP|DC)\\s*\\]", RegexOption.IGNORE_CASE), " ")
+            return bareTickerRegex.findAll(cleanedBefore).any { m ->
+                val tok = m.groupValues[1].uppercase(Locale.US)
+                tok !in NON_TICKER_PAREN_TOKENS &&
+                    tok !in NON_TICKER_BRACKET_ONLY_TOKENS &&
+                    tok !in NON_TICKER_BARE_OCR_TOKENS
+            }
+        }
+
         val rawLines = normalized.split('\n').map { it.trim() }.filter { it.isNotEmpty() }
         val rowSegments = mutableListOf<String>()
         var li = 0
@@ -934,11 +952,7 @@ class DisclosureDirectoryService(
             val curLine = rawLines[li]
             val curHasAmount = amountRegex.containsMatchIn(curLine)
             val nextLine = rawLines.getOrNull(li + 1)
-            val nextStartsNewTicker = nextLine != null && tickerRegex.findAll(nextLine).any { m ->
-                val tok = m.groupValues[1].uppercase(Locale.US).replace('-', '.')
-                val isBracketed = m.value.trimStart().startsWith("[")
-                !(isBracketed && tok in NON_TICKER_BRACKET_ONLY_TOKENS) && tok !in NON_TICKER_PAREN_TOKENS
-            }
+            val nextStartsNewTicker = nextLine != null && lineStartsNewSecurity(nextLine)
             if (!curHasAmount && nextLine != null && !nextStartsNewTicker && amountRegex.containsMatchIn(nextLine)) {
                 rowSegments += "$curLine $nextLine"
                 li += 2

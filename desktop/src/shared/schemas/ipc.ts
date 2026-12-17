@@ -18,8 +18,10 @@ import {
   BROKER_LIVE_ORDER_TYPES,
   BROKER_LIVE_PROVIDER_IDS,
   BROKER_PRICE_HISTORY_INTERVALS,
+  BROKER_READABLE_SCOPES_PRESETS,
   BROKER_SYNC_PROVIDER_IDS,
   BROKER_TRADE_SOURCES,
+  SCHWAB_MOVER_INDICES,
   CALIBRATION_ENTRY_KINDS,
   CANDLESTICK_PATTERN_IDS,
   CAPITAL_FLOW_STATUSES,
@@ -3202,6 +3204,58 @@ export const updateBrokerReadOnlyLockSchema = z
   .object({
     readOnlyLock: z.boolean(),
     confirmPhrase: z.string().trim().max(64).nullable().optional()
+  })
+  .strict()
+
+export const updateBrokerReadableScopesSchema = z
+  .object({
+    preset: z.enum(BROKER_READABLE_SCOPES_PRESETS).optional(),
+    schwab: z
+      .object({
+        accountsAndBalances: z.boolean().optional(),
+        positions: z.boolean().optional(),
+        orders: z.boolean().optional(),
+        transactions: z.boolean().optional(),
+        quotes: z.boolean().optional(),
+        priceHistory: z.boolean().optional(),
+        optionChains: z.boolean().optional(),
+        movers: z.boolean().optional(),
+        marketHours: z.boolean().optional(),
+        instrumentsAndFundamentals: z.boolean().optional()
+      })
+      .strict()
+      .optional(),
+    ibkrGateway: z
+      .object({
+        accountsAndBalances: z.boolean().optional(),
+        positions: z.boolean().optional(),
+        orders: z.boolean().optional(),
+        executionsAndTrades: z.boolean().optional(),
+        quotes: z.boolean().optional(),
+        priceHistory: z.boolean().optional(),
+        contractInfo: z.boolean().optional(),
+        fyiNotifications: z.boolean().optional()
+      })
+      .strict()
+      .optional(),
+    ibkrFlex: z
+      .object({
+        openPositions: z.boolean().optional(),
+        trades: z.boolean().optional(),
+        cashTransactions: z.boolean().optional(),
+        corporateActions: z.boolean().optional(),
+        accountSummary: z.boolean().optional()
+      })
+      .strict()
+      .optional()
+  })
+  .strict()
+
+export const fetchBrokerReadableFeedSchema = z
+  .object({
+    provider: brokerLiveProviderSchema,
+    symbol: z.string().trim().min(1).max(32).optional(),
+    moverIndex: z.enum(SCHWAB_MOVER_INDICES).optional()
   })
   .strict()
 

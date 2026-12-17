@@ -738,8 +738,21 @@ class MarketHubViewModel(
     }
 
     fun selectChartInterval(interval: PublicChartInterval) {
-        if (_uiState.value.chartInterval == interval && _uiState.value.chartSnapshot != null) return
-        _uiState.update { it.copy(chartInterval = interval, chartError = null) }
+        if (_uiState.value.chartInterval == interval &&
+            _uiState.value.chartSnapshot?.interval == interval
+        ) {
+            return
+        }
+        // P2 #5: Immediately invalidate stale chartSnapshot on interval change so weak networks never
+        // display old-interval bars under the newly selected interval pill!
+        _uiState.update {
+            it.copy(
+                chartInterval = interval,
+                chartSnapshot = null,
+                isLoadingChart = true,
+                chartError = null,
+            )
+        }
         loadChart()
     }
 

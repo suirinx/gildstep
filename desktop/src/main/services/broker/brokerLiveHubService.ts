@@ -36,10 +36,13 @@ import type {
   BrokerPendingTradeApproval,
   BrokerPriceHistoryBar,
   BrokerPriceHistoryResponse,
+  BrokerReadableFeedSnapshot,
+  BrokerReadableScopesConfig,
   BrokerTradeAction,
   BrokerTradeApprovalDigestPayload,
   BrokerTradeSource,
   CurrencyCode,
+  FetchBrokerReadableFeedInput,
   GetBrokerLiveQuotesInput,
   GetBrokerLiveSnapshotInput,
   GetBrokerOptionChainInput,
@@ -54,6 +57,7 @@ import type {
   ResolveIbkrOrderReplyInput,
   ResolveLiveTradeApprovalInput,
   UpdateBrokerReadOnlyLockInput,
+  UpdateBrokerReadableScopesInput,
   UpdateIbkrGatewayConfigInput
 } from '../../../shared/types/domain'
 import {
@@ -63,6 +67,7 @@ import {
   BROKER_LIVE_PROVIDER_IDS,
   BROKER_TRADE_ACTIONS,
   BROKER_TRADE_APPROVAL_TTL_SECONDS,
+  DEFAULT_BROKER_READABLE_SCOPES,
   DEFAULT_IBKR_GATEWAY_BASE_URL
 } from '../../../shared/types/domain'
 import {
@@ -445,7 +450,7 @@ export function validateTradeOrderIntentStrict(rawIntent: unknown): BrokerOrderI
 function atomicWriteJson(filePath: string, payload: unknown): void {
   const dir = path.dirname(filePath)
   fs.mkdirSync(dir, { recursive: true })
-  const tmpPath = path.join(dir, `.hf-broker-live-${process.pid}-${crypto.randomUUID()}.tmp`)
+  const tmpPath = path.join(dir, `.gs-broker-live-${process.pid}-${crypto.randomUUID()}.tmp`)
   try {
     fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), 'utf-8')
     const fd = fs.openSync(tmpPath, 'r+')
@@ -762,6 +767,86 @@ interface PersistedBrokerLiveConfig {
   version: 1
   ibkrGateway: IbkrClientPortalConfig
   readOnlyLock?: boolean
+  readableScopes?: BrokerReadableScopesConfig
+}
+
+function normalizeBrokerReadableScopes(
+  raw?: Partial<BrokerReadableScopesConfig> | null
+): BrokerReadableScopesConfig {
+  const s = raw?.schwab
+  const g = raw?.ibkrGateway
+  const f = raw?.ibkrFlex
+  const d = DEFAULT_BROKER_READABLE_SCOPES
+  return {
+    schwab: {
+      accountsAndBalances:
+        typeof s?.accountsAndBalances === 'boolean'
+          ? s.accountsAndBalances
+          : d.schwab.accountsAndBalances,
+      positions: typeof s?.positions === 'boolean' ? s.positions : d.schwab.positions,
+      orders: typeof s?.orders === 'boolean' ? s.orders : d.schwab.orders,
+      transactions: typeof s?.transactions === 'boolean' ? s.transactions : d.schwab.transactions,
+      quotes: typeof s?.quotes === 'boolean' ? s.quotes : d.schwab.quotes,
+      priceHistory: typeof s?.priceHistory === 'boolean' ? s.priceHistory : d.schwab.priceHistory,
+      optionChains: typeof s?.optionChains === 'boolean' ? s.optionChains : d.schwab.optionChains,
+      movers: typeof s?.movers === 'boolean' ? s.movers : d.schwab.movers,
+      marketHours: typeof s?.marketHours === 'boolean' ? s.marketHours : d.schwab.marketHours,
+      instrumentsAndFundamentals:
+        typeof s?.instrumentsAndFundamentals === 'boolean'
+          ? s.instrumentsAndFundamentals
+          : d.schwab.instrumentsAndFundamentals
+    },
+    ibkrGateway: {
+      accountsAndBalances:
+        typeof g?.accountsAndBalances === 'boolean'
+          ? g.accountsAndBalances
+          : d.ibkrGateway.accountsAndBalances,
+      positions: typeof g?.positions === 'boolean' ? g.positions : d.ibkrGateway.positions,
+      orders: typeof g?.orders === 'boolean' ? g.orders : d.ibkrGateway.orders,
+      executionsAndTrades:
+        typeof g?.executionsAndTrades === 'boolean'
+          ? g.executionsAndTrades
+          : d.ibkrGateway.executionsAndTrades,
+      quotes: typeof g?.quotes === 'boolean' ? g.quotes : d.ibkrGateway.quotes,
+      priceHistory:
+        typeof g?.priceHistory === 'boolean' ? g.priceHistory : d.ibkrGateway.priceHistory,
+      contractInfo:
+        typeof g?.contractInfo === 'boolean' ? g.contractInfo : d.ibkrGateway.contractInfo,
+      fyiNotifications:
+        typeof g?.fyiNotifications === 'boolean'
+          ? g.fyiNotifications
+          : d.ibkrGateway.fyiNotifications
+    },
+    ibkrFlex: {
+      openPositions:
+        typeof f?.openPositions === 'boolean' ? f.openPositions : d.ibkrFlex.openPositions,
+      trades: typeof f?.trades === 'boolean' ? f.trades : d.ibkrFlex.trades,
+      cashTransactions:
+        typeof f?.cashTransactions === 'boolean'
+          ? f.cashTransactions
+          : d.ibkrFlex.cashTransactions,
+      corporateActions:
+        typeof f?.corporateActions === 'boolean'
+          ? f.corporateActions
+          : d.ibkrFlex.corporateActions,
+      accountSummary:
+        typeof f?.accountSummary === 'boolean' ? f.accountSummary : d.ibkrFlex.accountSummary
+    },
+    providerCapabilityNotes: {
+      schwabUnsupported: ['news']
+    }
+  }
+}
+
+export function readPersistedBrokerReadableScopes(securityDir: string): BrokerReadableScopesConfig {
+  const cfgPath = path.join(securityDir, BROKER_LIVE_CONFIG_FILENAME)
+  if (!fs.existsSync(cfgPath)) return normalizeBrokerReadableScopes(null)
+  try {
+    const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as Partial<PersistedBrokerLiveConfig>
+    return normalizeBrokerReadableScopes(raw?.readableScopes)
+  } catch {
+    return normalizeBrokerReadableScopes(null)
+  }
 }
 
 const DEFAULT_DEMO_FX_TO_USD: Record<string, number> = {
@@ -1182,9 +1267,328 @@ export class BrokerLiveHubService {
     const payload: PersistedBrokerLiveConfig = {
       version: 1,
       ibkrGateway: config,
-      readOnlyLock: this.getReadOnlyLock()
+      readOnlyLock: this.getReadOnlyLock(),
+      readableScopes: this.getBrokerReadableScopes()
     }
     atomicWriteJson(this.configPath, payload)
+  }
+
+  public getBrokerReadableScopes(): BrokerReadableScopesConfig {
+    if (!fs.existsSync(this.configPath)) return normalizeBrokerReadableScopes(null)
+    try {
+      const raw = JSON.parse(fs.readFileSync(this.configPath, 'utf-8')) as Partial<PersistedBrokerLiveConfig>
+      return normalizeBrokerReadableScopes(raw?.readableScopes)
+    } catch {
+      return normalizeBrokerReadableScopes(null)
+    }
+  }
+
+  public updateBrokerReadableScopes(
+    input: UpdateBrokerReadableScopesInput
+  ): BrokerReadableScopesConfig {
+    let base = this.getBrokerReadableScopes()
+    if (input.preset === 'default') {
+      base = normalizeBrokerReadableScopes(null)
+    } else if (input.preset === 'all') {
+      base = normalizeBrokerReadableScopes({
+        schwab: {
+          accountsAndBalances: true,
+          positions: true,
+          orders: true,
+          transactions: true,
+          quotes: true,
+          priceHistory: true,
+          optionChains: true,
+          movers: true,
+          marketHours: true,
+          instrumentsAndFundamentals: true
+        },
+        ibkrGateway: {
+          accountsAndBalances: true,
+          positions: true,
+          orders: true,
+          executionsAndTrades: true,
+          quotes: true,
+          priceHistory: true,
+          contractInfo: true,
+          fyiNotifications: true
+        },
+        ibkrFlex: {
+          openPositions: true,
+          trades: true,
+          cashTransactions: true,
+          corporateActions: true,
+          accountSummary: true
+        }
+      })
+    } else if (input.preset === 'reconcile_only') {
+      base = normalizeBrokerReadableScopes({
+        schwab: {
+          accountsAndBalances: true,
+          positions: true,
+          orders: true,
+          transactions: true,
+          quotes: false,
+          priceHistory: false,
+          optionChains: false,
+          movers: false,
+          marketHours: false,
+          instrumentsAndFundamentals: false
+        },
+        ibkrGateway: {
+          accountsAndBalances: true,
+          positions: true,
+          orders: true,
+          executionsAndTrades: true,
+          quotes: false,
+          priceHistory: false,
+          contractInfo: true,
+          fyiNotifications: false
+        },
+        ibkrFlex: {
+          openPositions: true,
+          trades: true,
+          cashTransactions: true,
+          corporateActions: true,
+          accountSummary: true
+        }
+      })
+    }
+
+    const merged = normalizeBrokerReadableScopes({
+      schwab: { ...base.schwab, ...(input.schwab ?? {}) },
+      ibkrGateway: { ...base.ibkrGateway, ...(input.ibkrGateway ?? {}) },
+      ibkrFlex: { ...base.ibkrFlex, ...(input.ibkrFlex ?? {}) }
+    })
+
+    const payload: PersistedBrokerLiveConfig = {
+      version: 1,
+      ibkrGateway: this.loadIbkrGatewayConfig(),
+      readOnlyLock: this.getReadOnlyLock(),
+      readableScopes: merged
+    }
+    atomicWriteJson(this.configPath, payload)
+    this.appendAudit({
+      eventType: 'config_updated',
+      source: 'ui',
+      mode: this.getActiveMode(),
+      provider: 'dual',
+      accountId: null,
+      symbol: null,
+      action: null,
+      approvalId: null,
+      digest: null,
+      brokerOrderId: null,
+      outcome: 'ok',
+      summary: `Updated broker readable API scope matrix (preset=${input.preset ?? 'custom'})`
+    })
+    return merged
+  }
+
+  public async fetchBrokerReadableFeed(
+    input: FetchBrokerReadableFeedInput
+  ): Promise<BrokerReadableFeedSnapshot> {
+    this.ensureSessionIntegrity()
+    const mode = this.getActiveMode()
+    const scopes = this.getBrokerReadableScopes()
+    const fetchedAt = this.nowProvider().toISOString()
+    const moverIndex = input.moverIndex ?? '$SPX'
+    const symbol = input.symbol?.trim().toUpperCase() || undefined
+
+    if (input.provider === 'schwab') {
+      const cfg = this.getBrokerLiveConfig()
+      const snapshot: BrokerReadableFeedSnapshot = {
+        provider: 'schwab',
+        mode,
+        fetchedAt,
+        scopes,
+        unsupportedCapabilities: ['news']
+      }
+
+      // 1. Movers
+      if (!scopes.schwab.movers) {
+        snapshot.movers = { status: 'disabled_by_user', data: [], message: 'disabled_by_user' }
+      } else if (mode === 'demo') {
+        snapshot.movers = {
+          status: 'ok',
+          data: [
+            {
+              symbol: 'NVDA',
+              description: 'NVIDIA Corp.',
+              lastPrice: 138.2,
+              changePct: 3.45,
+              volume: 42_500_000,
+              direction: 'up'
+            }
+          ]
+        }
+      } else if (!cfg.schwabConfigured) {
+        snapshot.movers = { status: 'not_configured', data: [] }
+      } else {
+        try {
+          snapshot.movers = { status: 'ok', data: await this.schwabClient.getMovers(moverIndex) }
+        } catch {
+          snapshot.movers = { status: 'error', data: [], message: 'SCHWAB_MOVERS_ERROR' }
+        }
+      }
+
+      // 2. Market Hours
+      if (!scopes.schwab.marketHours) {
+        snapshot.marketHours = { status: 'disabled_by_user', data: [], message: 'disabled_by_user' }
+      } else if (mode === 'demo') {
+        snapshot.marketHours = {
+          status: 'ok',
+          data: [
+            {
+              marketType: 'EQUITY',
+              product: 'US Equity',
+              isOpen: true,
+              date: fetchedAt.slice(0, 10),
+              sessionStart: '09:30',
+              sessionEnd: '16:00'
+            }
+          ]
+        }
+      } else if (!cfg.schwabConfigured) {
+        snapshot.marketHours = { status: 'not_configured', data: [] }
+      } else {
+        try {
+          snapshot.marketHours = { status: 'ok', data: await this.schwabClient.getMarketHours() }
+        } catch {
+          snapshot.marketHours = { status: 'error', data: [], message: 'SCHWAB_MARKET_HOURS_ERROR' }
+        }
+      }
+
+      // 3. Instruments & Fundamentals
+      if (!scopes.schwab.instrumentsAndFundamentals) {
+        snapshot.fundamentals = {
+          status: 'disabled_by_user',
+          data: null,
+          message: 'disabled_by_user'
+        }
+      } else if (!symbol) {
+        snapshot.fundamentals = { status: 'ok', data: null, message: 'symbol_required' }
+      } else if (mode === 'demo') {
+        snapshot.fundamentals = {
+          status: 'ok',
+          data: {
+            symbol,
+            description: symbol,
+            assetType: 'EQUITY',
+            peRatio: 28.4,
+            eps: 6.42,
+            marketCap: 3_100_000_000_000,
+            dividendYield: 0.48,
+            week52High: 237.5,
+            week52Low: 164.1,
+            beta: 1.18
+          }
+        }
+      } else if (!cfg.schwabConfigured) {
+        snapshot.fundamentals = { status: 'not_configured', data: null }
+      } else {
+        try {
+          snapshot.fundamentals = {
+            status: 'ok',
+            data: await this.schwabClient.getInstrumentFundamentals(symbol)
+          }
+        } catch {
+          snapshot.fundamentals = {
+            status: 'error',
+            data: null,
+            message: 'SCHWAB_FUNDAMENTALS_ERROR'
+          }
+        }
+      }
+
+      return snapshot
+    }
+
+    // IBKR Gateway readable feed: executions & FYI notifications
+    const cfg = this.getBrokerLiveConfig()
+    const snapshot: BrokerReadableFeedSnapshot = {
+      provider: 'ibkr',
+      mode,
+      fetchedAt,
+      scopes,
+      unsupportedCapabilities: []
+    }
+
+    if (!scopes.ibkrGateway.executionsAndTrades) {
+      snapshot.executions = { status: 'disabled_by_user', data: [], message: 'disabled_by_user' }
+    } else if (mode === 'demo') {
+      snapshot.executions = {
+        status: 'ok',
+        data: [
+          {
+            executionId: 'DEMO-EXEC-1001',
+            orderId: 'DEMO-IBKR-1001',
+            accountId: 'U-DEMO-9001',
+            symbol: 'AAPL',
+            side: 'BUY',
+            quantity: 10,
+            price: 228.5,
+            commission: 1.0,
+            currency: 'USD',
+            executedAt: fetchedAt,
+            exchange: 'NASDAQ'
+          }
+        ]
+      }
+    } else if (!cfg.ibkrGateway.enabled) {
+      snapshot.executions = { status: 'not_configured', data: [] }
+    } else {
+      try {
+        snapshot.executions = { status: 'ok', data: await this.ibkrClient.getRecentExecutions(7) }
+      } catch {
+        snapshot.executions = { status: 'error', data: [], message: 'IBKR_EXECUTIONS_ERROR' }
+      }
+    }
+
+    if (!scopes.ibkrGateway.fyiNotifications) {
+      snapshot.fyiNotifications = {
+        status: 'disabled_by_user',
+        data: { unreadCount: 0, items: [] },
+        message: 'disabled_by_user'
+      }
+    } else if (mode === 'demo') {
+      snapshot.fyiNotifications = {
+        status: 'ok',
+        data: {
+          unreadCount: 1,
+          items: [
+            {
+              id: 'DEMO-FYI-1',
+              title: 'Demo Corporate Action Bulletin',
+              body: 'Local demo notification (zero network traffic).',
+              category: 'CA',
+              receivedAt: fetchedAt,
+              unread: true
+            }
+          ]
+        }
+      }
+    } else if (!cfg.ibkrGateway.enabled) {
+      snapshot.fyiNotifications = {
+        status: 'not_configured',
+        data: { unreadCount: 0, items: [] }
+      }
+    } else {
+      try {
+        snapshot.fyiNotifications = {
+          status: 'ok',
+          data: await this.ibkrClient.getFyiNotifications()
+        }
+      } catch {
+        snapshot.fyiNotifications = {
+          status: 'error',
+          data: { unreadCount: 0, items: [] },
+          message: 'IBKR_FYI_ERROR'
+        }
+      }
+    }
+
+    return snapshot
   }
 
   /**
@@ -1208,7 +1612,8 @@ export class BrokerLiveHubService {
     const payload: PersistedBrokerLiveConfig = {
       version: 1,
       ibkrGateway: currentGateway,
-      readOnlyLock: nextLocked
+      readOnlyLock: nextLocked,
+      readableScopes: this.getBrokerReadableScopes()
     }
     atomicWriteJson(this.configPath, payload)
     if (nextLocked || nextLocked !== prevLocked) {
@@ -1998,25 +2403,38 @@ export class BrokerLiveHubService {
                 : configSnap.ibkrGateway.defaultAccountId
                   ? [configSnap.ibkrGateway.defaultAccountId]
                   : []
-            for (const acctId of resolvedIds) {
-              const [summary, posRes] = await Promise.all([
-                this.ibkrClient.getAccountSummary(acctId),
-                this.ibkrClient.getLivePositions(acctId, {
-                  baseCurrency,
-                  fxRatesToBase: fxRates
-                })
-              ])
-              accounts.push({
-                ...summary,
-                tradable: true,
-                reasonCode: null
-              })
-              positions.push(...posRes.positions)
-              optionPositions.push(...posRes.optionPositions)
+            const ibkrScopes = this.getBrokerReadableScopes().ibkrGateway
+            if (!ibkrScopes.accountsAndBalances && !ibkrScopes.positions && !ibkrScopes.orders) {
+              warnings.push('IBKR Client Portal Gateway: disabled_by_user')
+            } else {
+              for (const acctId of resolvedIds) {
+                const summary = ibkrScopes.accountsAndBalances
+                  ? await this.ibkrClient.getAccountSummary(acctId)
+                  : null
+                if (summary) {
+                  accounts.push({
+                    ...summary,
+                    tradable: true,
+                    reasonCode: null
+                  })
+                }
+                if (ibkrScopes.positions) {
+                  const posRes = await this.ibkrClient.getLivePositions(acctId, {
+                    baseCurrency,
+                    fxRatesToBase: fxRates
+                  })
+                  positions.push(...posRes.positions)
+                  optionPositions.push(...posRes.optionPositions)
+                }
+              }
+              this.verifiedTradableAccountsByProvider.set('ibkr', new Set(resolvedIds))
+              if (ibkrScopes.orders) {
+                const orders = await this.ibkrClient.getLiveOrders(resolvedIds[0])
+                workingOrders.push(...orders)
+              } else {
+                warnings.push('IBKR orders scope disabled_by_user')
+              }
             }
-            this.verifiedTradableAccountsByProvider.set('ibkr', new Set(resolvedIds))
-            const orders = await this.ibkrClient.getLiveOrders()
-            workingOrders.push(...orders)
             if (statusEntry) {
               statusEntry.connected = true
               statusEntry.liveTradingCapable = true
@@ -2041,39 +2459,52 @@ export class BrokerLiveHubService {
         (async () => {
           const statusEntry = providerStatuses.find((p) => p.provider === 'schwab')
           try {
-            const res = await this.schwabClient.getAccountsAndPositions({
-              baseCurrency,
-              fxRatesToBase: fxRates
-            })
-            accounts.push(...res.accounts)
-            positions.push(...res.positions)
-            optionPositions.push(...res.optionPositions)
-            this.verifiedTradableAccountsByProvider.set(
-              'schwab',
-              new Set(res.resolvedAccountHashes)
-            )
-            // Fetch working orders strictly per verified account hash across ALL Schwab accounts (NEVER global fallback)
-            for (const acctHash of res.resolvedAccountHashes) {
-              try {
-                const orders = await this.schwabClient.getLiveOrders(acctHash)
-                for (const ord of orders) {
-                  workingOrders.push({
-                    ...ord,
-                    accountId: acctHash
-                  })
-                }
-              } catch (orderErr) {
-                warnings.push(
-                  `Schwab orders fetch warning: ${orderErr instanceof Error ? orderErr.message : String(orderErr)}`
-                )
+            const schwabScopes = this.getBrokerReadableScopes().schwab
+            if (!schwabScopes.accountsAndBalances && !schwabScopes.positions && !schwabScopes.orders) {
+              warnings.push('Charles Schwab API: disabled_by_user')
+            } else {
+              const res = await this.schwabClient.getAccountsAndPositions({
+                baseCurrency,
+                fxRatesToBase: fxRates
+              })
+              if (schwabScopes.accountsAndBalances) {
+                accounts.push(...res.accounts)
               }
-            }
-            if (statusEntry) {
-              statusEntry.connected = true
-              statusEntry.liveTradingCapable = res.resolvedAccountHashes.length > 0
-              statusEntry.accountCount = res.accounts.length
-              statusEntry.lastSyncedAt = nowIso
-              statusEntry.lastError = null
+              if (schwabScopes.positions) {
+                positions.push(...res.positions)
+                optionPositions.push(...res.optionPositions)
+              }
+              this.verifiedTradableAccountsByProvider.set(
+                'schwab',
+                new Set(res.resolvedAccountHashes)
+              )
+              if (schwabScopes.orders) {
+                // Fetch working orders strictly per verified account hash across ALL Schwab accounts (NEVER global fallback)
+                for (const acctHash of res.resolvedAccountHashes) {
+                  try {
+                    const orders = await this.schwabClient.getLiveOrders(acctHash)
+                    for (const ord of orders) {
+                      workingOrders.push({
+                        ...ord,
+                        accountId: acctHash
+                      })
+                    }
+                  } catch (orderErr) {
+                    warnings.push(
+                      `Schwab orders fetch warning: ${orderErr instanceof Error ? orderErr.message : String(orderErr)}`
+                    )
+                  }
+                }
+              } else {
+                warnings.push('Schwab orders scope disabled_by_user')
+              }
+              if (statusEntry) {
+                statusEntry.connected = true
+                statusEntry.liveTradingCapable = res.resolvedAccountHashes.length > 0
+                statusEntry.accountCount = res.accounts.length
+                statusEntry.lastSyncedAt = nowIso
+                statusEntry.lastError = null
+              }
             }
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err)
@@ -2194,6 +2625,14 @@ export class BrokerLiveHubService {
       })
     }
 
+    const scopes = this.getBrokerReadableScopes()
+    if (input.provider === 'ibkr' && !scopes.ibkrGateway.quotes) {
+      return []
+    }
+    if (input.provider === 'schwab' && !scopes.schwab.quotes) {
+      return []
+    }
+
     try {
       if (input.provider === 'ibkr') {
         return await this.ibkrClient.getLiveQuote(symbols)
@@ -2296,6 +2735,19 @@ export class BrokerLiveHubService {
     }
 
     if (input.provider === 'schwab') {
+      if (!this.getBrokerReadableScopes().schwab.optionChains) {
+        return {
+          provider: 'schwab',
+          underlyingSymbol: symbol,
+          underlyingPrice: null,
+          currency: 'USD',
+          fetchedAt: this.nowProvider().toISOString(),
+          expirations: [],
+          calls: [],
+          puts: [],
+          mode: 'real'
+        }
+      }
       try {
         return await this.schwabClient.getOptionChain(input)
       } catch (err) {
@@ -2376,7 +2828,20 @@ export class BrokerLiveHubService {
       }
     }
 
+    const scopes = this.getBrokerReadableScopes()
     if (input.provider === 'schwab') {
+      if (!scopes.schwab.priceHistory) {
+        return {
+          provider: 'schwab',
+          symbol,
+          interval: input.interval,
+          currency: 'USD',
+          bars: [],
+          fetchedAt: this.nowProvider().toISOString(),
+          mode: 'real',
+          sourceNote: 'disabled_by_user'
+        }
+      }
       try {
         return await this.schwabClient.getPriceHistory(input)
       } catch (err) {
@@ -2387,6 +2852,18 @@ export class BrokerLiveHubService {
       }
     }
 
+    if (!scopes.ibkrGateway.priceHistory) {
+      return {
+        provider: 'ibkr',
+        symbol,
+        interval: input.interval,
+        currency: 'USD',
+        bars: [],
+        fetchedAt: this.nowProvider().toISOString(),
+        mode: 'real',
+        sourceNote: 'disabled_by_user'
+      }
+    }
     try {
       return await this.ibkrClient.getPriceHistory(input)
     } catch (err) {
@@ -2477,7 +2954,7 @@ export class BrokerLiveHubService {
     } else {
       try {
         if (intent.provider === 'ibkr') {
-          workingOrders = await this.ibkrClient.getLiveOrders()
+          workingOrders = await this.ibkrClient.getLiveOrders(intent.accountId)
         } else {
           const rawOrders = await this.schwabClient.getLiveOrders(intent.accountId)
           workingOrders = rawOrders.map((o) => ({
@@ -2516,6 +2993,13 @@ export class BrokerLiveHubService {
       )
     }
 
+    if (matched.supportedForSingleLegEquity === false) {
+      throw new BrokerLiveError(
+        'VALIDATION_ERROR',
+        `Target order "${orderId}" uses an unsupported multi-leg or non-equity instruction`
+      )
+    }
+
     if (!CANCELLABLE_ORDER_STATUSES.has(matched.status)) {
       throw new BrokerLiveError(
         'VALIDATION_ERROR',
@@ -2530,16 +3014,21 @@ export class BrokerLiveHubService {
       )
     }
 
-    if (
-      intent.provider === 'ibkr' &&
-      intent.conid &&
-      matched.conid &&
-      matched.conid.trim() !== intent.conid.trim()
-    ) {
-      throw new BrokerLiveError(
-        'VALIDATION_ERROR',
-        `Target order conid "${matched.conid}" does not match requested conid "${intent.conid}"`
-      )
+    // For IBKR real-mode orders, require a verified positive numeric conid on the original working order!
+    if (intent.provider === 'ibkr' && mode === 'real') {
+      const matchedConid = matched.conid?.trim() ?? ''
+      if (!/^[1-9]\d*$/.test(matchedConid)) {
+        throw new BrokerLiveError(
+          'VALIDATION_ERROR',
+          `Target IBKR order "${orderId}" is missing a verified positive numeric conid`
+        )
+      }
+      if (intent.conid && matchedConid !== intent.conid.trim()) {
+        throw new BrokerLiveError(
+          'VALIDATION_ERROR',
+          `Target order conid "${matchedConid}" does not match requested conid "${intent.conid}"`
+        )
+      }
     }
 
     if (matched.side !== 'BUY' && matched.side !== 'SELL') {
@@ -3251,6 +3740,11 @@ export class BrokerLiveHubService {
       reason: record.intent.reason
     }
 
+    // Capture frozen sessionVersion & endpoint BEFORE dispatching HTTP request!
+    const dispatchedSessionVersion = record.sessionVersion ?? this.connectionSessionVersion
+    const dispatchedEndpoint =
+      record.normalizedEndpoint || this.getNormalizedEndpoint(dispatchIntent.provider)
+
     try {
       let receipt: {
         orderId: string
@@ -3292,6 +3786,46 @@ export class BrokerLiveHubService {
         }
       }
 
+      // Re-verify sessionVersion, normalizedEndpoint, AND readOnlyLock after async HTTP returns!
+      // NEVER create a new PendingIbkrReplyChallenge or stamp a newer sessionVersion if state changed in-flight!
+      this.ensureSessionIntegrity()
+      const sessionChangedInFlight =
+        this.connectionSessionVersion !== dispatchedSessionVersion ||
+        this.getNormalizedEndpoint(dispatchIntent.provider) !== dispatchedEndpoint ||
+        this.getReadOnlyLock()
+      if (sessionChangedInFlight) {
+        this.appendAudit({
+          eventType: 'policy_blocked',
+          source: record.source,
+          mode: 'real',
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          symbol: record.intent.symbol,
+          action: record.intent.action,
+          approvalId: record.approvalId,
+          digest: record.digest,
+          brokerOrderId: receipt.orderId || null,
+          outcome: 'blocked',
+          summary: 'In-flight broker session/endpoint/lock changed before response arrived (reconcile required)'
+        })
+        return {
+          approvalId: record.approvalId,
+          status: 'unverified_reconcile_required',
+          mode: 'real',
+          provider: record.intent.provider,
+          accountId: record.intent.accountId,
+          action: record.intent.action,
+          symbol: record.intent.symbol,
+          brokerOrderId: receipt.orderId || null,
+          brokerStatus: 'SESSION_CHANGED_IN_FLIGHT',
+          digest: record.digest,
+          resolvedAt,
+          message:
+            'Broker session, gateway endpoint, or read-only lock changed while the order request was in flight; reply confirmation was aborted and working orders must be reconciled.',
+          demoSimulated: false
+        }
+      }
+
       if (receipt.status === 'CONFIRMATION_REQUIRED') {
         const replyId = receipt.replyId?.trim() ?? ''
         if (!replyId) {
@@ -3312,8 +3846,8 @@ export class BrokerLiveHubService {
           nonce: replyNonce,
           digest: record.digest,
           accountId: record.intent.accountId,
-          sessionVersion: this.connectionSessionVersion,
-          normalizedEndpoint: this.getNormalizedEndpoint('ibkr'),
+          sessionVersion: dispatchedSessionVersion,
+          normalizedEndpoint: dispatchedEndpoint,
           replyMessages,
           intent: record.intent,
           preview: record.preview,
@@ -3621,6 +4155,9 @@ export class BrokerLiveHubService {
     }
     this.assertOrderSubmissionUnlocked(frozen, 'ui')
 
+    const frozenSessionVersion = entry.challenge.sessionVersion
+    const frozenEndpoint = entry.challenge.normalizedEndpoint
+
     // Atomically consume current reply challenge BEFORE sending POST /iserver/reply/{replyId}
     this.pendingIbkrReplies.delete(key)
     this.rememberConsumedIbkrReply(key)
@@ -3628,6 +4165,78 @@ export class BrokerLiveHubService {
 
     try {
       const receipt = await this.ibkrClient.confirmOrderReply(entry.challenge.replyId)
+
+      // Re-verify sessionVersion, normalizedEndpoint, AND readOnlyLock after async HTTP returns!
+      this.ensureSessionIntegrity()
+      const sessionChangedInFlight =
+        this.connectionSessionVersion !== frozenSessionVersion ||
+        this.getNormalizedEndpoint('ibkr') !== frozenEndpoint ||
+        this.getReadOnlyLock()
+      if (sessionChangedInFlight) {
+        this.appendAudit({
+          eventType: 'policy_blocked',
+          source: entry.source,
+          mode: 'real',
+          provider: 'ibkr',
+          accountId: frozen.accountId,
+          symbol: frozen.symbol,
+          action: frozen.action,
+          approvalId: entry.challenge.approvalId,
+          digest: entry.challenge.digest,
+          brokerOrderId: receipt.orderId || null,
+          outcome: 'blocked',
+          summary: 'In-flight IBKR reply session/endpoint/lock changed before response arrived (reconcile required)'
+        })
+        return {
+          approvalId: entry.challenge.approvalId,
+          status: 'unverified_reconcile_required',
+          mode: 'real',
+          provider: 'ibkr',
+          accountId: frozen.accountId,
+          action: frozen.action,
+          symbol: frozen.symbol,
+          brokerOrderId: receipt.orderId || null,
+          brokerStatus: 'SESSION_CHANGED_IN_FLIGHT',
+          digest: entry.challenge.digest,
+          resolvedAt,
+          message:
+            'Broker session, gateway endpoint, or read-only lock changed while IBKR reply confirmation was in flight; chained confirmation aborted and working orders must be reconciled.',
+          demoSimulated: false
+        }
+      }
+
+      if (receipt.status === 'UNVERIFIED_RECONCILE_REQUIRED' || receipt.status === 'UNKNOWN') {
+        this.appendAudit({
+          eventType: 'order_executed',
+          source: entry.source,
+          mode: 'real',
+          provider: 'ibkr',
+          accountId: frozen.accountId,
+          symbol: frozen.symbol,
+          action: frozen.action,
+          approvalId: entry.challenge.approvalId,
+          digest: entry.challenge.digest,
+          brokerOrderId: receipt.orderId || null,
+          outcome: 'pending',
+          summary: `IBKR reply returned unverified status for ${frozen.action} (status=${receipt.status})`
+        })
+        return {
+          approvalId: entry.challenge.approvalId,
+          status: 'unverified_reconcile_required',
+          mode: 'real',
+          provider: 'ibkr',
+          accountId: frozen.accountId,
+          action: frozen.action,
+          symbol: frozen.symbol,
+          brokerOrderId: receipt.orderId || null,
+          brokerStatus: receipt.status,
+          digest: entry.challenge.digest,
+          resolvedAt,
+          message: receipt.message,
+          demoSimulated: false
+        }
+      }
+
       if (receipt.status === 'CONFIRMATION_REQUIRED') {
         const nextReplyId = receipt.replyId?.trim() ?? ''
         if (!nextReplyId) {
@@ -3642,14 +4251,15 @@ export class BrokerLiveHubService {
             : [receipt.replyMessage || receipt.message]
         const nextNowMs = this.nowProvider().getTime()
         const nextStep = entry.challenge.stepNumber + 1
+        // Chained IBKR replies MUST preserve the original frozen sessionVersion & normalizedEndpoint!
         const nextChallenge: PendingIbkrReplyChallenge = {
           approvalId: entry.challenge.approvalId,
           replyId: nextReplyId,
           nonce: crypto.randomBytes(32).toString('hex'),
           digest: entry.challenge.digest,
           accountId: frozen.accountId,
-          sessionVersion: this.connectionSessionVersion,
-          normalizedEndpoint: this.getNormalizedEndpoint('ibkr'),
+          sessionVersion: frozenSessionVersion,
+          normalizedEndpoint: frozenEndpoint,
           replyMessages: nextMessages,
           intent: entry.challenge.intent,
           preview: entry.challenge.preview,

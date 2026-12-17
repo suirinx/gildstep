@@ -160,9 +160,13 @@ fun BrokerConnectScreen(
             ibkrLiveAccountIdInput = state.ibkrLiveConfig.accountId
         }
     }
-    LaunchedEffect(state.probedGatewayCertSha256) {
-        state.probedGatewayCertSha256?.takeIf { it.isNotBlank() }?.let { sha ->
-            ibkrPinnedCertSha256 = sha
+    LaunchedEffect(state.probedGatewayCertSha256, state.probedGatewayUrl) {
+        val probedSha = state.probedGatewayCertSha256?.takeIf { it.isNotBlank() }
+        val probedUrl = state.probedGatewayUrl?.trim()?.trimEnd('/')
+        val currentUrl = ibkrGatewayUrl.trim().trimEnd('/')
+        // P2 #3: Only populate probed fingerprint if it matches the CURRENT Gateway URL!
+        if (probedSha != null && (probedUrl == null || probedUrl.equals(currentUrl, ignoreCase = true))) {
+            ibkrPinnedCertSha256 = probedSha
             isConfigDirty = true
         }
     }
@@ -179,10 +183,15 @@ fun BrokerConnectScreen(
     // Confirmation Dialog States
     var showUnlockConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var showSubmitConfirmDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingCancelOrder by remember { mutableStateOf<Triple<BrokerProviderId, String, BrokerWorkingOrderItem>?>(null) }
+    var pendingCancelOrder by remember { mutableStateOf<PendingCancelDialogState?>(null) }
     var bookingReceipt by remember { mutableStateOf<BrokerOrderReceipt?>(null) }
     var bookingQtyText by rememberSaveable { mutableStateOf("") }
     var bookingFillPriceText by rememberSaveable { mutableStateOf("") }
+
+    // P0 #2: Immediately dismiss stale cancel confirmation dialog whenever sessionVersion advances!
+    LaunchedEffect(state.connectionSessionVersion) {
+        pendingCancelOrder = null
+    }
 
     val typingSecret = schwabClientSecret.isNotEmpty() || ibkrFlexToken.isNotEmpty() || ibkrOAuthPrivateKeyPem.isNotEmpty()
     DisposableEffect(typingSecret) {
@@ -458,6 +467,7 @@ fun BrokerConnectScreen(
                                 value = schwabCallbackText,
                                 onValueChange = { schwabCallbackText = it },
                                 label = { Text(if (isZh) "粘贴回调链接或授权码（支持自动跳转）" else "Paste callback URL or auth code") },
+                                visualTransformation = PasswordVisualTransformation(),
                                 singleLine = true,
                                 colors = gildstepFieldColors(),
                                 modifier = Modifier.fillMaxWidth(),
@@ -468,7 +478,11 @@ fun BrokerConnectScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 OutlinedButton(
-                                    onClick = { viewModel.handleSchwabCallbackUri(schwabCallbackText) },
+                                    onClick = {
+                                        val raw = schwabCallbackText
+                                        schwabCallbackText = ""
+                                        viewModel.handleSchwabCallbackUri(raw)
+                                    },
                                     enabled = schwabCallbackText.isNotBlank() && !state.isBusy,
                                     modifier = Modifier
                                         .weight(1f)
@@ -526,23 +540,53 @@ fun BrokerConnectScreen(
                                 if (state.schwabAccounts.isNotEmpty()) {
                                     OutlinedButton(
                                         onClick = { viewModel.importBrokerSnapshotToLedger(BrokerProviderId.SCHWAB) },
-                                        enabled = !state.isBusy,
+                                        enabled = !state.isBusy && state.schwabTransactions.isNotEmpty(),
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 48.dp),
                                         shape = RoundedCornerShape(12.dp),
                                         border = BorderStroke(1.dp, colors.accentBorder),
                                     ) {
-                                        Text(if (isZh) "一键对账入账" else "Import to Ledger", color = colors.accent)
+                                        Text(
+                                            if (isZh) "导入流水（${state.schwabTransactions.size} 笔）" else "Import Txs (${state.schwabTransactions.size})",
+                                            color = colors.accent,
+                                        )
                                     }
+                                }
+                            }
+                            if (state.schwabAccounts.any { it.positions.isNotEmpty() }) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                OutlinedButton(
+                                    onClick = { viewModel.previewBrokerSnapshotCalibration(BrokerProviderId.SCHWAB) },
+                                    enabled = !state.isBusy,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, colors.borderStrong),
+                                ) {
+                                    Text(if (isZh) "持仓差额校准预览 / 导入" else "Position Delta Calibration Preview", color = colors.inkPrimary)
                                 }
                             }
                         }
                     }
 
-                    state.schwabAccounts.forEach { acc ->
+                    // Part B: User-Controllable Schwab Readable API Data Scope Matrix + Live Feed Preview
+                    item {
+                        SchwabReadableScopesCard(
+                            scopes = state.readableScopes.schwab,
+                            feed = state.schwabReadableFeed,
+                            isLoadingFeed = state.isLoadingReadableFeed,
+                            connected = state.schwabStatus.connected,
+                            privacyMasked = privacyMasked,
+                            isZh = isZh,
+                            onUpdate = { transform -> viewModel.updateBrokerReadableScopes { it.copy(schwab = transform(it.schwab)) } },
+                            onPreset = { viewModel.applyBrokerReadableScopePreset(it) },
+                            onFetchFeed = { viewModel.loadBrokerReadableFeed(BrokerProviderId.SCHWAB, state.quoteQuerySymbol) },
+                        )
+                    }
+
+                    state.schwabAccounts.forEachIndexed { idx, acc ->
                         item {
-                            BrokerAccountSummaryCard(account = acc, privacyMasked = privacyMasked, isZh = isZh)
+                            BrokerAccountSummaryCard(account = acc, accountIndex = idx + 1, privacyMasked = privacyMasked, isZh = isZh)
                         }
                     }
 
@@ -556,7 +600,12 @@ fun BrokerConnectScreen(
                                 canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
-                                        pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, ord.accountId, ord)
+                                        pendingCancelOrder = PendingCancelDialogState(
+                                            provider = BrokerProviderId.SCHWAB,
+                                            accountId = ord.accountId,
+                                            order = ord,
+                                            sessionVersion = state.connectionSessionVersion,
+                                        )
                                     }
                                 },
                             )
@@ -674,8 +723,9 @@ fun BrokerConnectScreen(
                                     onValueChange = { nextUrl ->
                                         if (nextUrl != ibkrGatewayUrl) {
                                             ibkrGatewayUrl = nextUrl
-                                            // P1 #13: Clear pinned SHA-256 immediately when target Gateway URL changes
+                                            // P1 #13 & P2 #3: Clear pinned SHA-256 and cancel any in-flight probe immediately!
                                             ibkrPinnedCertSha256 = ""
+                                            viewModel.onIbkrGatewayUrlEdited()
                                             isConfigDirty = true
                                         }
                                     },
@@ -866,9 +916,26 @@ fun BrokerConnectScreen(
                         }
                     }
 
-                    state.ibkrLiveAccounts.forEach { acc ->
+                    // Part B: User-Controllable IBKR Gateway + Flex Readable API Data Scope Matrix
+                    item {
+                        IbkrReadableScopesCard(
+                            gatewayScopes = state.readableScopes.ibkrGateway,
+                            flexScopes = state.readableScopes.ibkrFlex,
+                            feed = state.ibkrReadableFeed,
+                            isLoadingFeed = state.isLoadingReadableFeed,
+                            gatewayConnected = state.ibkrLiveStatus.connected,
+                            privacyMasked = privacyMasked,
+                            isZh = isZh,
+                            onUpdateGateway = { tr -> viewModel.updateBrokerReadableScopes { it.copy(ibkrGateway = tr(it.ibkrGateway)) } },
+                            onUpdateFlex = { tr -> viewModel.updateBrokerReadableScopes { it.copy(ibkrFlex = tr(it.ibkrFlex)) } },
+                            onPreset = { viewModel.applyBrokerReadableScopePreset(it) },
+                            onFetchFeed = { viewModel.loadBrokerReadableFeed(BrokerProviderId.IBKR_LIVE) },
+                        )
+                    }
+
+                    state.ibkrLiveAccounts.forEachIndexed { idx, acc ->
                         item {
-                            BrokerAccountSummaryCard(account = acc, privacyMasked = privacyMasked, isZh = isZh)
+                            BrokerAccountSummaryCard(account = acc, accountIndex = idx + 1, privacyMasked = privacyMasked, isZh = isZh)
                         }
                     }
 
@@ -882,7 +949,12 @@ fun BrokerConnectScreen(
                                 canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
-                                        pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ord.accountId, ord)
+                                        pendingCancelOrder = PendingCancelDialogState(
+                                            provider = BrokerProviderId.IBKR_LIVE,
+                                            accountId = ord.accountId,
+                                            order = ord,
+                                            sessionVersion = state.connectionSessionVersion,
+                                        )
                                     }
                                 },
                             )
@@ -961,10 +1033,13 @@ fun BrokerConnectScreen(
                                 }
                             }
                             if (state.ibkrAccount != null) {
+                                val flexPositionsCount = state.ibkrFlexAccounts.ifEmpty { listOfNotNull(state.ibkrAccount) }
+                                    .sumOf { it.positions.size }
                                 Spacer(modifier = Modifier.height(10.dp))
+                                // P2 #1: Transaction import button shows ONLY actual importable transaction count
                                 OutlinedButton(
-                                    onClick = { viewModel.importBrokerSnapshotToLedger(BrokerProviderId.IBKR_FLEX) },
-                                    enabled = !state.isBusy,
+                                    onClick = { viewModel.importBrokerSnapshotToLedger(BrokerProviderId.IBKR_FLEX, allowPositionSnapshot = false) },
+                                    enabled = !state.isBusy && state.ibkrTransactions.isNotEmpty(),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp),
@@ -973,20 +1048,91 @@ fun BrokerConnectScreen(
                                 ) {
                                     Text(
                                         text = if (isZh) {
-                                            "一键导入账本（${state.ibkrTransactions.size} 笔流水 / ${state.ibkrAccount!!.positions.size} 项持仓）"
+                                            if (state.ibkrTransactions.isNotEmpty()) {
+                                                "导入成交流水（${state.ibkrTransactions.size} 笔）"
+                                            } else {
+                                                "当前对账单无成交流水（0 笔）"
+                                            }
                                         } else {
-                                            "Import to Ledger (${state.ibkrTransactions.size} txs / ${state.ibkrAccount!!.positions.size} positions)"
+                                            if (state.ibkrTransactions.isNotEmpty()) {
+                                                "Import Flex Transactions (${state.ibkrTransactions.size})"
+                                            } else {
+                                                "No Flex Transactions to Import (0)"
+                                            }
                                         },
                                         color = colors.accent,
                                     )
+                                }
+                                if (flexPositionsCount > 0) {
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    // P2 #1: Explicit separate Position Delta Calibration Preview & Confirm Entry!
+                                    OutlinedButton(
+                                        onClick = { viewModel.previewBrokerSnapshotCalibration(BrokerProviderId.IBKR_FLEX) },
+                                        enabled = !state.isBusy,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        border = BorderStroke(1.dp, colors.borderStrong),
+                                    ) {
+                                        Text(
+                                            text = if (isZh) {
+                                                "持仓差额校准预览 / 导入（$flexPositionsCount 项持仓）"
+                                            } else {
+                                                "Position Delta Calibration Preview ($flexPositionsCount positions)"
+                                            },
+                                            color = colors.inkPrimary,
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
 
-                    state.ibkrAccount?.let { acc ->
+                    if (state.snapshotImportPreview.isNotEmpty()) {
                         item {
-                            BrokerAccountSummaryCard(account = acc, privacyMasked = privacyMasked, isZh = isZh)
+                            val activeSnapProvider = if (state.activeTab == BrokerConnectTab.SCHWAB) {
+                                BrokerProviderId.SCHWAB
+                            } else {
+                                BrokerProviderId.IBKR_FLEX
+                            }
+                            val positiveDeltas = state.snapshotImportPreview.filter { it.deltaQtyScaled > 0L }
+                            SectionCard(
+                                title = if (isZh) "持仓差额校准预演（${positiveDeltas.size} 项需补录）" else "Position Calibration Preview (${positiveDeltas.size} to add)",
+                                borderColor = colors.accentBorder,
+                            ) {
+                                if (positiveDeltas.isEmpty()) {
+                                    Text(
+                                        text = if (isZh) "本机账本持仓已覆盖全部券商持仓，无需补录差额。" else "Local ledger already covers all broker positions.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = colors.inkMuted,
+                                    )
+                                } else {
+                                    positiveDeltas.take(8).forEach { d ->
+                                        Text(
+                                            text = "${d.symbol} · +${PrivacyFormatters.formatQuantityScaled(d.deltaQtyScaled, privacyMasked)}",
+                                            style = GildstepType.tabularLabel,
+                                            color = colors.inkPrimary,
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Button(
+                                        onClick = { viewModel.importBrokerSnapshotToLedger(activeSnapProvider, allowPositionSnapshot = true) },
+                                        enabled = !state.isBusy,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                                    ) {
+                                        Text(if (isZh) "确认导入持仓差额快照" else "Confirm Position Delta Import")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    state.ibkrFlexAccounts.ifEmpty { listOfNotNull(state.ibkrAccount) }.forEachIndexed { idx, acc ->
+                        item {
+                            BrokerAccountSummaryCard(account = acc, accountIndex = idx + 1, privacyMasked = privacyMasked, isZh = isZh)
                         }
                     }
                 }
@@ -1005,13 +1151,22 @@ fun BrokerConnectScreen(
                         val availableAccounts: List<Pair<String, String>> = when (activeProvider) {
                             BrokerProviderId.SCHWAB -> state.schwabAccounts
                                 .filter { it.accountHash.isNotBlank() }
-                                .map {
-                                    val acctLabel = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else it.accountId
-                                    it.accountHash to "${it.accountName} ($acctLabel)"
+                                .mapIndexed { idx, acc ->
+                                    // P1 #8: Under Privacy Mask, replace BOTH accountName AND accountId with safe indexed label!
+                                    val label = if (privacyMasked) {
+                                        if (isZh) "嘉信账户 #${idx + 1}" else "Schwab Account #${idx + 1}"
+                                    } else {
+                                        "${acc.accountName} (${acc.accountId})"
+                                    }
+                                    acc.accountHash to label
                                 }
-                            BrokerProviderId.IBKR_LIVE -> state.ibkrLiveAccounts.map {
-                                val acctLabel = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else it.accountId
-                                it.accountId to "${it.accountName} ($acctLabel)"
+                            BrokerProviderId.IBKR_LIVE -> state.ibkrLiveAccounts.mapIndexed { idx, acc ->
+                                val label = if (privacyMasked) {
+                                    if (isZh) "盈透账户 #${idx + 1}" else "IBKR Account #${idx + 1}"
+                                } else {
+                                    "${acc.accountName} (${acc.accountId})"
+                                }
+                                acc.accountId to label
                             }
                             BrokerProviderId.IBKR_FLEX -> emptyList()
                         }
@@ -1050,18 +1205,45 @@ fun BrokerConnectScreen(
 
                             Spacer(modifier = Modifier.height(10.dp))
                             if (availableAccounts.isNotEmpty()) {
+                                val matchedSelected = availableAccounts.firstOrNull { it.first == draft.accountId }
+                                // P1 #4: Auto-align stale/blank draft.accountId to an explicit user choice — NEVER visually fake selection!
+                                LaunchedEffect(availableAccounts, draft.accountId) {
+                                    if (matchedSelected == null && availableAccounts.size == 1) {
+                                        viewModel.updateOrderDraft { it.copy(accountId = availableAccounts.first().first) }
+                                    }
+                                }
                                 Text(
                                     text = if (isZh) "交易账户" else "Broker Account",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.inkMuted,
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                SegmentedPillBar(
-                                    items = availableAccounts,
-                                    selectedItem = availableAccounts.firstOrNull { it.first == draft.accountId } ?: availableAccounts.first(),
-                                    onSelect = { pair -> viewModel.updateOrderDraft { it.copy(accountId = pair.first) } },
-                                    labelProvider = { it.second },
-                                )
+                                if (matchedSelected != null) {
+                                    SegmentedPillBar(
+                                        items = availableAccounts,
+                                        selectedItem = matchedSelected,
+                                        onSelect = { pair -> viewModel.updateOrderDraft { it.copy(accountId = pair.first) } },
+                                        labelProvider = { it.second },
+                                    )
+                                } else {
+                                    Text(
+                                        text = if (isZh) "请选择一个已验证交易账户：" else "Select a verified trading account:",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = colors.statusWarn,
+                                    )
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        availableAccounts.forEach { pair ->
+                                            OutlinedButton(
+                                                onClick = { viewModel.updateOrderDraft { it.copy(accountId = pair.first) } },
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, colors.accentBorder),
+                                            ) {
+                                                Text(pair.second, color = colors.accent)
+                                            }
+                                        }
+                                    }
+                                }
                             } else {
                                 OutlinedTextField(
                                     value = draft.accountId,
@@ -1422,7 +1604,12 @@ fun BrokerConnectScreen(
                                 canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
-                                        pendingCancelOrder = Triple(BrokerProviderId.SCHWAB, ord.accountId, ord)
+                                        pendingCancelOrder = PendingCancelDialogState(
+                                            provider = BrokerProviderId.SCHWAB,
+                                            accountId = ord.accountId,
+                                            order = ord,
+                                            sessionVersion = state.connectionSessionVersion,
+                                        )
                                     }
                                 },
                             )
@@ -1438,7 +1625,12 @@ fun BrokerConnectScreen(
                                 canCancelOrder = { ord -> !state.brokerReadOnlyLock && ord.accountId.isNotBlank() },
                                 onRequestCancel = { ord ->
                                     if (ord.accountId.isNotBlank()) {
-                                        pendingCancelOrder = Triple(BrokerProviderId.IBKR_LIVE, ord.accountId, ord)
+                                        pendingCancelOrder = PendingCancelDialogState(
+                                            provider = BrokerProviderId.IBKR_LIVE,
+                                            accountId = ord.accountId,
+                                            order = ord,
+                                            sessionVersion = state.connectionSessionVersion,
+                                        )
                                     }
                                 },
                             )
@@ -1794,8 +1986,11 @@ fun BrokerConnectScreen(
         )
     }
 
-    // 4. Cancel Working Order Confirmation Dialog (P0 #4 & P1 #15: broker, account, orderId, remaining qty + Privacy Mask block)
-    pendingCancelOrder?.let { (provider, accountId, ord) ->
+    // 4. Cancel Working Order Confirmation Dialog (P0 #2/#4 & P1 #15: sessionVersion + symbol/conid + Privacy Mask block)
+    pendingCancelOrder?.let { cancelCtx ->
+        val provider = cancelCtx.provider
+        val accountId = cancelCtx.accountId
+        val ord = cancelCtx.order
         val providerLabel = if (provider == BrokerProviderId.SCHWAB) {
             if (isZh) "嘉信理财 Schwab" else "Charles Schwab"
         } else {
@@ -1828,7 +2023,15 @@ fun BrokerConnectScreen(
                 Button(
                     onClick = {
                         pendingCancelOrder = null
-                        viewModel.cancelLiveOrder(provider, accountId, ord.orderId, privacyMasked = privacyMasked)
+                        viewModel.cancelLiveOrder(
+                            provider = provider,
+                            accountId = accountId,
+                            orderId = ord.orderId,
+                            privacyMasked = privacyMasked,
+                            expectedSymbol = ord.symbol,
+                            expectedConid = ord.conid,
+                            expectedSessionVersion = cancelCtx.sessionVersion,
+                        )
                     },
                     enabled = !privacyMasked && !state.brokerReadOnlyLock && !state.isBusy && accountId.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
@@ -1969,13 +2172,24 @@ private fun WorkingOrdersSectionCard(
 @Composable
 private fun BrokerAccountSummaryCard(
     account: BrokerAccountSnapshot,
+    accountIndex: Int = 1,
     privacyMasked: Boolean,
     isZh: Boolean,
 ) {
     val colors = GildstepThemeTokens.colors
-    val maskedAcctId = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else account.accountId
+    // P1 #8: Under Privacy Mask, NEVER render raw `accountName` (which may embed `U8362517` or custom nickname!)
+    val safeTitle = if (privacyMasked) {
+        val provPrefix = when (account.provider) {
+            BrokerProviderId.SCHWAB -> if (isZh) "嘉信账户" else "Schwab Account"
+            BrokerProviderId.IBKR_LIVE -> if (isZh) "盈透实盘账户" else "IBKR Live Account"
+            BrokerProviderId.IBKR_FLEX -> if (isZh) "盈透对账账户" else "IBKR Flex Account"
+        }
+        "$provPrefix #$accountIndex (${PrivacyFormatters.PRIVACY_MASK})"
+    } else {
+        "${account.accountName} (${account.accountId})"
+    }
     SectionCard(
-        title = "${account.accountName} ($maskedAcctId)",
+        title = safeTitle,
         subtitle = if (isZh) "可用现金、购买力与持仓概览" else "Cash, Buying Power & Positions",
     ) {
         Row(
@@ -2096,42 +2310,240 @@ private fun adaptBrokerHistoryToPublicSnapshot(
             volume = b.volume,
         )
     }
-    val isIntraday = hist.interval in setOf(
-        BrokerPriceHistoryInterval.M1,
-        BrokerPriceHistoryInterval.M5,
-        BrokerPriceHistoryInterval.M15,
-        BrokerPriceHistoryInterval.M30,
-    )
+    val isDaily = hist.interval == BrokerPriceHistoryInterval.D1
     val lastBar = publicBars.lastOrNull()
-    val prevBar = if (!isIntraday && publicBars.size >= 2) publicBars[publicBars.size - 2] else null
+    // P1 #19-Android: ONLY derive daily prevClose/open/high/low/volume from bars when interval == D1!
+    val prevBar = if (isDaily && publicBars.size >= 2) publicBars[publicBars.size - 2] else null
     val lastPrice = quote?.lastPriceScaled ?: lastBar?.close ?: 0L
-    // P1-7: Never fabricate daily prevClose/OHLC from intraday minute bars; use official quote when intraday
     val prevClose = quote?.prevCloseScaled ?: prevBar?.close
     val changeBps = if (prevClose != null && prevClose > 0L) {
         (((lastPrice - prevClose).toDouble() / prevClose.toDouble()) * 10_000.0).toInt()
     } else {
         null
     }
+    val pubInterval = mapBrokerIntervalToPublic(hist.interval)
+    val trailing52w = io.github.suirinx.gildstep.market.PublicMarketChartService.sliceTrailing52WeekBars(publicBars, pubInterval)
     return PublicMarketChartSnapshot(
         symbol = hist.symbol,
         displayName = quote?.assetName ?: hist.symbol,
         market = "US",
         currency = quote?.currency ?: "USD",
-        interval = mapBrokerIntervalToPublic(hist.interval),
+        interval = pubInterval,
         sourceId = "schwab",
         isOfficialBroker = true,
         lastPriceScaled = lastPrice,
         prevCloseScaled = prevClose,
         changeBps = changeBps,
-        openScaled = if (isIntraday) null else lastBar?.open,
-        highScaled = if (isIntraday) null else lastBar?.high,
-        lowScaled = if (isIntraday) null else lastBar?.low,
-        volume = quote?.volume ?: if (isIntraday) null else lastBar?.volume,
-        week52HighScaled = quote?.week52HighScaled,
-        week52LowScaled = quote?.week52LowScaled,
+        openScaled = if (isDaily) lastBar?.open else null,
+        highScaled = if (isDaily) lastBar?.high else null,
+        lowScaled = if (isDaily) lastBar?.low else null,
+        volume = quote?.volume ?: if (isDaily) lastBar?.volume else null,
+        week52HighScaled = quote?.week52HighScaled ?: trailing52w.maxOfOrNull { it.high },
+        week52LowScaled = quote?.week52LowScaled ?: trailing52w.minOfOrNull { it.low },
         bars = publicBars,
         fetchedAtUtc = hist.fetchedAtUtc,
     )
+}
+
+private data class PendingCancelDialogState(
+    val provider: BrokerProviderId,
+    val accountId: String,
+    val order: BrokerWorkingOrderItem,
+    val sessionVersion: Long,
+)
+
+@Composable
+private fun ReadableScopeToggleRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    Row(
+        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(text = label, style = MaterialTheme.typography.bodySmall, color = colors.inkPrimary, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SchwabReadableScopesCard(
+    scopes: io.github.suirinx.gildstep.broker.SchwabReadableScopes,
+    feed: io.github.suirinx.gildstep.broker.BrokerReadableFeedSnapshot?,
+    isLoadingFeed: Boolean,
+    connected: Boolean,
+    privacyMasked: Boolean,
+    isZh: Boolean,
+    onUpdate: ((io.github.suirinx.gildstep.broker.SchwabReadableScopes) -> io.github.suirinx.gildstep.broker.SchwabReadableScopes) -> Unit,
+    onPreset: (String) -> Unit,
+    onFetchFeed: () -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    SectionCard(
+        title = if (isZh) "可读 API 数据权限开关（嘉信理财）" else "Readable API Data Scope Matrix (Schwab)",
+        subtitle = if (isZh) {
+            "关闭的权限不会发起任何网络请求。说明：嘉信官方公开 REST API 不提供财经新闻流接口。"
+        } else {
+            "Disabled scopes make zero network calls. Note: Schwab public REST API does not expose a news feed."
+        },
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { onPreset("all") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                Text(if (isZh) "全部开启" else "All On", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(onClick = { onPreset("reconcile_only") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                Text(if (isZh) "仅核心对账" else "Reconcile", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(onClick = { onPreset("default") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                Text(if (isZh) "恢复默认" else "Defaults", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        ReadableScopeToggleRow(if (isZh) "账户余额与购买力" else "Accounts & Balances", scopes.accountsAndBalances) { v -> onUpdate { it.copy(accountsAndBalances = v) } }
+        ReadableScopeToggleRow(if (isZh) "持仓明细" else "Positions", scopes.positions) { v -> onUpdate { it.copy(positions = v) } }
+        ReadableScopeToggleRow(if (isZh) "在途委托与成交明细" else "Orders & Fills", scopes.orders) { v -> onUpdate { it.copy(orders = v) } }
+        ReadableScopeToggleRow(if (isZh) "历史成交流水" else "Transactions", scopes.transactions) { v -> onUpdate { it.copy(transactions = v) } }
+        ReadableScopeToggleRow(if (isZh) "官方盘前盘后实时报价" else "Official Quotes", scopes.quotes) { v -> onUpdate { it.copy(quotes = v) } }
+        ReadableScopeToggleRow(if (isZh) "官方历史K线" else "Official Price History", scopes.priceHistory) { v -> onUpdate { it.copy(priceHistory = v) } }
+        ReadableScopeToggleRow(if (isZh) "期权链与希腊值" else "Option Chains & Greeks", scopes.optionChains) { v -> onUpdate { it.copy(optionChains = v) } }
+        ReadableScopeToggleRow(if (isZh) "市场异动榜 (Movers)" else "Market Movers (\$SPX)", scopes.movers) { v -> onUpdate { it.copy(movers = v) } }
+        ReadableScopeToggleRow(if (isZh) "市场交易时段 (Market Hours)" else "Market Hours", scopes.marketHours) { v -> onUpdate { it.copy(marketHours = v) } }
+        ReadableScopeToggleRow(if (isZh) "基本面与标的资料 (Fundamentals)" else "Instruments & Fundamentals", scopes.instrumentsAndFundamentals) { v -> onUpdate { it.copy(instrumentsAndFundamentals = v) } }
+        if (connected) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onFetchFeed,
+                enabled = !isLoadingFeed,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colors.accentBorder),
+            ) {
+                Text(if (isZh) "拉取已启用可读数据预览" else "Fetch Enabled Readable Feed", color = colors.accent)
+            }
+        }
+        feed?.let { snap ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (isZh) {
+                    "异动榜：${snap.moversStatus} (${snap.movers.size}) · 交易时段：${snap.marketHoursStatus} (${snap.marketHours.size}) · 基本面：${snap.fundamentalsStatus}"
+                } else {
+                    "Movers: ${snap.moversStatus} (${snap.movers.size}) · Hours: ${snap.marketHoursStatus} (${snap.marketHours.size}) · Fundamentals: ${snap.fundamentalsStatus}"
+                },
+                style = GildstepType.tabularLabel,
+                color = colors.inkSecondary,
+            )
+            if (!privacyMasked && snap.movers.isNotEmpty()) {
+                snap.movers.take(3).forEach { m ->
+                    Text(
+                        text = "• ${m.symbol} ${m.description.take(24)} (${m.changeBps?.let { "${it / 100.0}%" } ?: "--"})",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                    )
+                }
+            } else if (privacyMasked && (snap.movers.isNotEmpty() || snap.fundamentals != null)) {
+                Text(
+                    text = if (isZh) "隐私脱敏模式已隐藏明细预览" else "Preview details hidden in Privacy Mask mode",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun IbkrReadableScopesCard(
+    gatewayScopes: io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes,
+    flexScopes: io.github.suirinx.gildstep.broker.IbkrFlexReadableScopes,
+    feed: io.github.suirinx.gildstep.broker.BrokerReadableFeedSnapshot?,
+    isLoadingFeed: Boolean,
+    gatewayConnected: Boolean,
+    privacyMasked: Boolean,
+    isZh: Boolean,
+    onUpdateGateway: ((io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes) -> io.github.suirinx.gildstep.broker.IbkrGatewayReadableScopes) -> Unit,
+    onUpdateFlex: ((io.github.suirinx.gildstep.broker.IbkrFlexReadableScopes) -> io.github.suirinx.gildstep.broker.IbkrFlexReadableScopes) -> Unit,
+    onPreset: (String) -> Unit,
+    onFetchFeed: () -> Unit,
+) {
+    val colors = GildstepThemeTokens.colors
+    SectionCard(
+        title = if (isZh) "可读 API 数据权限开关（盈透 Gateway / Flex）" else "Readable API Data Scope Matrix (IBKR)",
+        subtitle = if (isZh) {
+            "关闭的权限不会发起对应接口请求或解析该段落；支持 7 日成交与官方 FYI 通知。"
+        } else {
+            "Disabled scopes make zero API calls or skip corresponding Flex sections."
+        },
+    ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = { onPreset("all") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                Text(if (isZh) "全部开启" else "All On", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(onClick = { onPreset("reconcile_only") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                Text(if (isZh) "仅核心对账" else "Reconcile", style = MaterialTheme.typography.labelSmall)
+            }
+            OutlinedButton(onClick = { onPreset("default") }, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+                Text(if (isZh) "恢复默认" else "Defaults", style = MaterialTheme.typography.labelSmall)
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(if (isZh) "Gateway 实盘通道" else "Gateway Live Channel", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+        ReadableScopeToggleRow(if (isZh) "账户净值与购买力" else "Accounts & Balances", gatewayScopes.accountsAndBalances) { v -> onUpdateGateway { it.copy(accountsAndBalances = v) } }
+        ReadableScopeToggleRow(if (isZh) "分页持仓" else "Positions", gatewayScopes.positions) { v -> onUpdateGateway { it.copy(positions = v) } }
+        ReadableScopeToggleRow(if (isZh) "在途委托" else "Live Orders", gatewayScopes.orders) { v -> onUpdateGateway { it.copy(orders = v) } }
+        ReadableScopeToggleRow(if (isZh) "7日已成交明细 (/iserver/account/trades)" else "7D Executions", gatewayScopes.executionsAndTrades) { v -> onUpdateGateway { it.copy(executionsAndTrades = v) } }
+        ReadableScopeToggleRow(if (isZh) "官方 FYI 账户通知 (/fyi/notifications)" else "FYI Notifications", gatewayScopes.fyiNotifications) { v -> onUpdateGateway { it.copy(fyiNotifications = v) } }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(if (isZh) "Flex 只读对账单段落" else "Flex Statement Sections", style = MaterialTheme.typography.labelSmall, color = colors.accent)
+        ReadableScopeToggleRow(if (isZh) "持仓快照 (OpenPositions)" else "Open Positions", flexScopes.openPositions) { v -> onUpdateFlex { it.copy(openPositions = v) } }
+        ReadableScopeToggleRow(if (isZh) "交易记录 (Trades)" else "Trades", flexScopes.trades) { v -> onUpdateFlex { it.copy(trades = v) } }
+        ReadableScopeToggleRow(if (isZh) "现金与股息税费 (CashTransactions)" else "Cash Transactions", flexScopes.cashTransactions) { v -> onUpdateFlex { it.copy(cashTransactions = v) } }
+        ReadableScopeToggleRow(if (isZh) "公司行动 (CorporateActions)" else "Corporate Actions", flexScopes.corporateActions) { v -> onUpdateFlex { it.copy(corporateActions = v) } }
+        ReadableScopeToggleRow(if (isZh) "账户余额汇总 (AccountSummary)" else "Account Summary", flexScopes.accountSummary) { v -> onUpdateFlex { it.copy(accountSummary = v) } }
+        if (gatewayConnected) {
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = onFetchFeed,
+                enabled = !isLoadingFeed,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, colors.accentBorder),
+            ) {
+                Text(if (isZh) "拉取 7 日成交与 FYI 通知" else "Fetch 7D Executions & FYI", color = colors.accent)
+            }
+        }
+        feed?.let { snap ->
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = if (isZh) {
+                    "7日成交：${snap.executionsStatus} (${snap.executions.size}) · FYI 通知：${snap.fyiStatus}（未读 ${snap.fyiUnreadCount} / ${snap.fyiNotifications.size} 条）"
+                } else {
+                    "7D Executions: ${snap.executionsStatus} (${snap.executions.size}) · FYI: ${snap.fyiStatus} (${snap.fyiUnreadCount} unread / ${snap.fyiNotifications.size})"
+                },
+                style = GildstepType.tabularLabel,
+                color = colors.inkSecondary,
+            )
+            if (!privacyMasked && snap.fyiNotifications.isNotEmpty()) {
+                snap.fyiNotifications.take(3).forEach { n ->
+                    Text(
+                        text = "• ${n.title}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.inkMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else if (privacyMasked && (snap.executions.isNotEmpty() || snap.fyiNotifications.isNotEmpty())) {
+                Text(
+                    text = if (isZh) "隐私脱敏模式已隐藏成交与通知明细" else "Execution & FYI details hidden in Privacy Mask mode",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.inkMuted,
+                )
+            }
+        }
+    }
 }
 
 private fun mapBrokerIntervalToPublic(interval: BrokerPriceHistoryInterval): PublicChartInterval = when (interval) {

@@ -452,6 +452,28 @@ class PreferencesRepository(
         merged.toSet()
     }
 
+    suspend fun loadBrokerReadableScopes(): io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig =
+        withContext(Dispatchers.IO) {
+            if (recoveryGuard.isWriteBlocked) return@withContext io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults()
+            val raw = getKeyValue(KEY_BROKER_READABLE_SCOPES)
+                ?: return@withContext io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults()
+            runCatching {
+                json.decodeFromString(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.serializer(), raw)
+            }.getOrDefault(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.defaults())
+        }
+
+    suspend fun saveBrokerReadableScopes(
+        config: io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig,
+    ): io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        setKeyValue(
+            KEY_BROKER_READABLE_SCOPES,
+            json.encodeToString(io.github.suirinx.gildstep.broker.BrokerReadableScopesConfig.serializer(), config),
+        )
+        bumpRevision()
+        config
+    }
+
     private fun saveInternal(prefs: UserPreferences) {
         val db = dbHelper.writableDatabase
         val now = Instant.now().toString()
@@ -521,6 +543,7 @@ class PreferencesRepository(
         const val KEY_SAVED_REBALANCE_STRATEGIES = "saved_rebalance_strategies_v1"
         const val KEY_FIRED_CREDIT_CARD_REMINDERS = "fired_credit_card_reminder_keys_v1"
         const val KEY_DISMISSED_CREDIT_CARD_BANNERS = "dismissed_credit_card_banner_keys_v1"
+        const val KEY_BROKER_READABLE_SCOPES = "broker_readable_scopes_v1"
         // Addendum A1: Default watchlist MUST start EMPTY — zero pre-seeded bare recommended funds!
         val DEFAULT_WATCHLIST_CODES: List<String> = emptyList()
     }

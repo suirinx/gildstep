@@ -16,6 +16,7 @@ import java.time.ZoneOffset
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -68,6 +69,9 @@ class AndroidSchwabClient(
     }
     private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
     private val cachedAccountNumberToHash = ConcurrentHashMap<String, String>()
+    // P1 #3: Monotonic synchronized credential epoch so delayed OAuth/refresh responses after disconnect() NEVER resurrect session!
+    private val credentialEpoch = AtomicLong(1L)
+    private val tokenLock = Any()
 
     fun saveClientCredentials(
         clientId: String,
@@ -85,9 +89,12 @@ class AndroidSchwabClient(
             )
         }
         validateRedirectUri(cleanRedirect)
-        saveEncrypted(KEY_CLIENT_ID, cleanId)
-        saveEncrypted(KEY_CLIENT_SECRET, cleanSecret)
-        saveEncrypted(KEY_REDIRECT_URI, cleanRedirect)
+        synchronized(tokenLock) {
+            credentialEpoch.incrementAndGet()
+            saveEncrypted(KEY_CLIENT_ID, cleanId)
+            saveEncrypted(KEY_CLIENT_SECRET, cleanSecret)
+            saveEncrypted(KEY_REDIRECT_URI, cleanRedirect)
+        }
     }
 
     fun buildAuthorizeUrl(state: String): String {
@@ -231,28 +238,41 @@ class AndroidSchwabClient(
             .add("redirect_uri", effectiveRedirectUri)
             .build()
 
+        val exchangeEpoch = synchronized(tokenLock) { credentialEpoch.incrementAndGet() }
         val respObj = executeTokenRequest(tokenUrl, clientId, clientSecret, form)
-        persistTokenPayload(respObj)
+        persistTokenPayload(respObj, expectedEpoch = exchangeEpoch)
         getConnectionStatus()
     }
 
     suspend fun refreshAccessTokenIfNeeded(force: Boolean = false): String = withContext(Dispatchers.IO) {
         assertKeystoreUnlocked()
-        val currentAccess = loadDecrypted(KEY_ACCESS_TOKEN)
-        val expiresAtMs = loadDecrypted(KEY_EXPIRES_AT_MS)?.toLongOrNull()
+        var epoch = 0L
+        var accessStr: String? = null
+        var expMs: Long? = null
+        var cid: String? = null
+        var csec: String? = null
+        var rtok: String? = null
+        synchronized(tokenLock) {
+            epoch = credentialEpoch.get()
+            accessStr = loadDecrypted(KEY_ACCESS_TOKEN)
+            expMs = loadDecrypted(KEY_EXPIRES_AT_MS)?.toLongOrNull()
+            cid = loadDecrypted(KEY_CLIENT_ID)
+            csec = loadDecrypted(KEY_CLIENT_SECRET)
+            rtok = loadDecrypted(KEY_REFRESH_TOKEN)
+        }
         val nowMs = System.currentTimeMillis()
 
         if (!force &&
-            !currentAccess.isNullOrBlank() &&
-            expiresAtMs != null &&
-            expiresAtMs > nowMs + TOKEN_EXPIRY_BUFFER_MS
+            !accessStr.isNullOrBlank() &&
+            expMs != null &&
+            expMs > nowMs + TOKEN_EXPIRY_BUFFER_MS
         ) {
-            return@withContext currentAccess
+            return@withContext accessStr
         }
 
-        val clientId = loadDecrypted(KEY_CLIENT_ID)
-        val clientSecret = loadDecrypted(KEY_CLIENT_SECRET)
-        val refreshToken = loadDecrypted(KEY_REFRESH_TOKEN)
+        val clientId = cid
+        val clientSecret = csec
+        val refreshToken = rtok
         if (clientId.isNullOrBlank() || clientSecret.isNullOrBlank() || refreshToken.isNullOrBlank()) {
             throw BrokerApiException(
                 errorCode = "AUTH_REQUIRED",
@@ -269,7 +289,7 @@ class AndroidSchwabClient(
             .build()
 
         val respObj = executeTokenRequest(tokenUrl, clientId, clientSecret, form)
-        persistTokenPayload(respObj)
+        persistTokenPayload(respObj, expectedEpoch = epoch)
     }
 
     fun getConnectionStatus(): BrokerConnectionStatus {
@@ -311,8 +331,11 @@ class AndroidSchwabClient(
     }
 
     fun disconnect() {
-        cachedAccountNumberToHash.clear()
-        prefs.edit().clear().apply()
+        synchronized(tokenLock) {
+            credentialEpoch.incrementAndGet()
+            cachedAccountNumberToHash.clear()
+            prefs.edit().clear().apply()
+        }
     }
 
     fun isReadyForQuotes(): Boolean {
@@ -623,8 +646,17 @@ class AndroidSchwabClient(
         mapped
     }
 
-    suspend fun fetchAccountsWithPositions(): List<BrokerAccountSnapshot> = withContext(Dispatchers.IO) {
-        val url = "$normalizedBaseUrl/trader/v1/accounts?fields=positions"
+    suspend fun fetchAccountsWithPositions(
+        scopes: SchwabReadableScopes = SchwabReadableScopes(),
+    ): List<BrokerAccountSnapshot> = withContext(Dispatchers.IO) {
+        if (!scopes.accountsAndBalances) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab accounts & balances scope is disabled by user")
+        }
+        val url = if (scopes.positions) {
+            "$normalizedBaseUrl/trader/v1/accounts?fields=positions"
+        } else {
+            "$normalizedBaseUrl/trader/v1/accounts"
+        }
         val res = executeAuthedRequest(url = url, method = "GET")
         val root = parseJsonElement(res.body, "accounts")
         val rawAccounts: List<JsonObject> = when (root) {
@@ -660,22 +692,23 @@ class AndroidSchwabClient(
                 ?: JsonObject(emptyMap())
             val currency = BrokerParsingUtils.normalizeCurrency(balances.stringOrNull("currency"), "USD")
 
-            val netLiqMinor = BrokerParsingUtils.parseMinorUnits(
+            // P1 #18-Schwab: Preserve nullable balances honestly (NEVER default missing netLiq/cash to 0 or copy cash -> buyingPower!)
+            val netLiqOpt = BrokerParsingUtils.parseMinorUnits(
                 balances.numberStringOrNull("liquidationValue") ?: balances.numberStringOrNull("equity"),
                 currency,
-            ) ?: 0L
-            val cashMinor = BrokerParsingUtils.parseMinorUnits(
+            )
+            val cashOpt = BrokerParsingUtils.parseMinorUnits(
                 balances.numberStringOrNull("cashBalance")
                     ?: balances.numberStringOrNull("cashAvailableForTrading")
                     ?: balances.numberStringOrNull("totalCash")
                     ?: balances.numberStringOrNull("availableFunds"),
                 currency,
-            ) ?: 0L
-            val buyingPowerMinor = BrokerParsingUtils.parseMinorUnits(
+            )
+            val buyingPowerOpt = BrokerParsingUtils.parseMinorUnits(
                 balances.numberStringOrNull("buyingPower")
                     ?: balances.numberStringOrNull("buyingPowerNonMarginableTrade"),
                 currency,
-            ) ?: cashMinor
+            )
             val maintenanceReqMinor = BrokerParsingUtils.parseMinorUnits(
                 balances.numberStringOrNull("maintenanceRequirement"),
                 currency,
@@ -683,17 +716,21 @@ class AndroidSchwabClient(
             val equityMinor = BrokerParsingUtils.parseMinorUnits(
                 balances.numberStringOrNull("equity"),
                 currency,
-            ) ?: netLiqMinor
+            ) ?: (netLiqOpt ?: 0L)
             val excessLiqMinor = BrokerParsingUtils.parseMinorUnits(
                 balances.numberStringOrNull("excessLiquidity")
                     ?: balances.numberStringOrNull("availableFunds"),
                 currency,
             ) ?: (equityMinor - maintenanceReqMinor).coerceAtLeast(0L)
 
-            val positions = parseSchwabPositions(
-                rawPositions = secAcct.arrayOrNull("positions"),
-                accountCurrency = currency,
-            )
+            val positions = if (scopes.positions) {
+                parseSchwabPositions(
+                    rawPositions = secAcct.arrayOrNull("positions"),
+                    accountCurrency = currency,
+                )
+            } else {
+                emptyList()
+            }
 
             snapshots.add(
                 BrokerAccountSnapshot(
@@ -702,13 +739,16 @@ class AndroidSchwabClient(
                     accountHash = hashValue,
                     accountName = accountName,
                     currency = currency,
-                    netLiquidationMinor = netLiqMinor,
-                    cashBalanceMinor = cashMinor,
-                    buyingPowerMinor = buyingPowerMinor,
+                    netLiquidationMinor = netLiqOpt ?: 0L,
+                    cashBalanceMinor = cashOpt ?: 0L,
+                    buyingPowerMinor = buyingPowerOpt ?: 0L,
                     maintenanceRequirementMinor = maintenanceReqMinor,
                     excessLiquidityMinor = excessLiqMinor,
                     positions = positions,
                     fetchedAtUtc = fetchedAt,
+                    hasNetLiquidation = netLiqOpt != null,
+                    hasCashBalance = cashOpt != null,
+                    hasBuyingPower = buyingPowerOpt != null,
                 ),
             )
         }
@@ -719,7 +759,11 @@ class AndroidSchwabClient(
         accountHash: String,
         startDateIso: String,
         endDateIso: String,
+        scopes: SchwabReadableScopes = SchwabReadableScopes(),
     ): List<BrokerTransactionItem> = withContext(Dispatchers.IO) {
+        if (!scopes.transactions) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab transactions scope is disabled by user")
+        }
         val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
         val url = buildString {
             append(normalizedBaseUrl)
@@ -747,7 +791,11 @@ class AndroidSchwabClient(
         accountHash: String,
         fromEnteredTimeIso: String,
         toEnteredTimeIso: String,
+        scopes: SchwabReadableScopes = SchwabReadableScopes(),
     ): List<BrokerWorkingOrderItem> = withContext(Dispatchers.IO) {
+        if (!scopes.orders) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab orders scope is disabled by user")
+        }
         val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
         val url = buildString {
             append(normalizedBaseUrl)
@@ -767,15 +815,24 @@ class AndroidSchwabClient(
             val row = el as? JsonObject ?: continue
             val orderId = row.numberStringOrNull("orderId") ?: continue
             val legs = row.arrayOrNull("orderLegCollection")
+            val isSingleLeg = (legs?.size ?: 0) == 1
             val firstLeg = legs?.firstOrNull() as? JsonObject
             val inst = firstLeg?.objectOrNull("instrument")
+            val assetType = inst?.stringOrNull("assetType")?.uppercase(Locale.US).orEmpty()
             val symbol = (inst?.stringOrNull("symbol") ?: row.stringOrNull("symbol"))
                 ?.uppercase(Locale.US)
                 ?: continue
-            val instruction = firstLeg?.stringOrNull("instruction")?.uppercase(Locale.US) ?: "BUY"
-            val side = if (instruction.contains("SELL")) "SELL" else "BUY"
-            val orderType = row.stringOrNull("orderType")?.uppercase(Locale.US) ?: "LIMIT"
-            val status = row.stringOrNull("status")?.uppercase(Locale.US) ?: "WORKING"
+            val rawInstruction = firstLeg?.stringOrNull("instruction")?.trim()?.uppercase(Locale.US).orEmpty()
+            val side = when (rawInstruction) {
+                "BUY" -> "BUY"
+                "SELL" -> "SELL"
+                else -> "UNKNOWN"
+            }
+            val supportedSingleLegEquity = isSingleLeg &&
+                side in setOf("BUY", "SELL") &&
+                (assetType.isEmpty() || assetType in setOf("EQUITY", "ETF"))
+            val orderType = row.stringOrNull("orderType")?.uppercase(Locale.US) ?: "UNKNOWN"
+            val status = row.stringOrNull("status")?.uppercase(Locale.US) ?: "UNKNOWN"
             val quantityScaled = BrokerParsingUtils.parseQuantityScaled(
                 row.numberStringOrNull("quantity") ?: firstLeg?.numberStringOrNull("quantity"),
             ) ?: 0L
@@ -797,14 +854,189 @@ class AndroidSchwabClient(
                     limitPriceScaled = limitPriceScaled,
                     enteredTimeUtc = enteredTimeUtc,
                     accountId = safeHash,
+                    isSupportedSingleLegEquity = supportedSingleLegEquity,
                 ),
             )
         }
         orders
     }
 
-    suspend fun fetchExtendedQuotes(symbols: List<String>): Map<String, BrokerExtendedQuote> =
+    /**
+     * Queries a single Schwab order (`GET /trader/v1/accounts/{hash}/orders/{orderId}`) to extract
+     * verified execution legs (`orderActivityCollection[].executionLegs[]`) for end-to-end verified
+     * fill booking (P1 #17).
+     */
+    suspend fun fetchOrderExecutionFill(
+        accountHash: String,
+        orderId: String,
+        scopes: SchwabReadableScopes = SchwabReadableScopes(),
+    ): BrokerExecutionFillItem? = withContext(Dispatchers.IO) {
+        if (!scopes.orders) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab orders scope is disabled by user")
+        }
+        val safeHash = BrokerParsingUtils.assertSafePathSegment(accountHash, "accountHash")
+        if (!BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) return@withContext null
+        val url = "$normalizedBaseUrl/trader/v1/accounts/${BrokerParsingUtils.urlEncode(safeHash)}/orders/${orderId.trim()}"
+        val res = executeAuthedRequest(url = url, method = "GET")
+        val row = parseJsonElement(res.body, "order_detail") as? JsonObject ?: return@withContext null
+        val status = row.stringOrNull("status")?.trim()?.uppercase(Locale.US).orEmpty()
+        if (status != "FILLED") return@withContext null
+        val legs = row.arrayOrNull("orderLegCollection")
+        val firstLeg = legs?.firstOrNull() as? JsonObject
+        val sym = firstLeg?.objectOrNull("instrument")?.stringOrNull("symbol")?.uppercase(Locale.US) ?: return@withContext null
+        val side = when (firstLeg.stringOrNull("instruction")?.trim()?.uppercase(Locale.US)) {
+            "BUY" -> "BUY"
+            "SELL" -> "SELL"
+            else -> return@withContext null
+        }
+        var totalQty = java.math.BigDecimal.ZERO
+        var weightedSum = java.math.BigDecimal.ZERO
+        var latestExecId: String? = null
+        var latestDateIso: String? = null
+        val activities = row.arrayOrNull("orderActivityCollection")
+        if (activities != null) {
+            for (actEl in activities) {
+                val act = actEl as? JsonObject ?: continue
+                if (!act.stringOrNull("activityType").equals("EXECUTION", ignoreCase = true)) continue
+                val execLegs = act.arrayOrNull("executionLegs") ?: continue
+                for (legEl in execLegs) {
+                    val legObj = legEl as? JsonObject ?: continue
+                    val legQty = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("quantity")) ?: continue
+                    val legPx = BrokerParsingUtils.parseStrictOrderDecimal(legObj.numberStringOrNull("price")) ?: continue
+                    totalQty = totalQty.add(legQty)
+                    weightedSum = weightedSum.add(legQty.multiply(legPx))
+                    latestExecId = legObj.numberStringOrNull("legId") ?: act.numberStringOrNull("activityId") ?: latestExecId
+                    latestDateIso = BrokerParsingUtils.normalizeBrokerDate(legObj.stringOrNull("time")) ?: latestDateIso
+                }
+            }
+        }
+        if (totalQty.signum() <= 0) return@withContext null
+        val avgPx = weightedSum.divide(totalQty, 4, java.math.RoundingMode.HALF_EVEN)
+        BrokerExecutionFillItem(
+            executionId = latestExecId?.let { "${orderId.trim()}-$it" } ?: orderId.trim(),
+            orderId = orderId.trim(),
+            accountId = safeHash,
+            symbol = sym,
+            side = side,
+            filledQuantityDecimal = totalQty.stripTrailingZeros().toPlainString(),
+            avgFillPriceDecimal = avgPx.stripTrailingZeros().toPlainString(),
+            fillDateIso = latestDateIso ?: Instant.now().atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString(),
+        )
+    }
+
+    /**
+     * Official Schwab Market Movers (`GET /marketdata/v1/movers/{index}`) strictly gated by `scopes.movers` (Part B).
+     */
+    suspend fun fetchMovers(
+        indexSymbol: String = "\$SPX",
+        scopes: SchwabReadableScopes = SchwabReadableScopes(),
+    ): List<BrokerMoverItem> = withContext(Dispatchers.IO) {
+        if (!scopes.movers) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab market movers scope is disabled by user")
+        }
+        val cleanIdx = indexSymbol.trim().ifEmpty { "\$SPX" }
+        val url = "$normalizedBaseUrl/marketdata/v1/movers/${BrokerParsingUtils.urlEncode(cleanIdx)}"
+        val res = executeAuthedRequest(url = url, method = "GET")
+        val root = parseJsonElement(res.body, "movers")
+        val arr = when (root) {
+            is JsonObject -> root.arrayOrNull("screeners") ?: JsonArray(emptyList())
+            is JsonArray -> root
+            else -> JsonArray(emptyList())
+        }
+        arr.mapNotNull { el ->
+            val o = el as? JsonObject ?: return@mapNotNull null
+            val sym = o.stringOrNull("symbol")?.uppercase(Locale.US) ?: return@mapNotNull null
+            BrokerMoverItem(
+                symbol = sym,
+                description = o.stringOrNull("description").orEmpty(),
+                lastPriceScaled = BrokerParsingUtils.parsePriceScaled(o.numberStringOrNull("lastPrice")),
+                changeBps = BrokerParsingUtils.parsePercentToBps(o.numberStringOrNull("netPercentChange")),
+                volume = BrokerParsingUtils.parseLong(o.numberStringOrNull("totalVolume") ?: o.numberStringOrNull("volume")),
+                direction = o.stringOrNull("direction").orEmpty(),
+            )
+        }
+    }
+
+    /**
+     * Official Schwab Market Hours (`GET /marketdata/v1/markets`) strictly gated by `scopes.marketHours` (Part B).
+     */
+    suspend fun fetchMarketHours(
+        markets: String = "equity,option",
+        scopes: SchwabReadableScopes = SchwabReadableScopes(),
+    ): List<BrokerMarketHoursItem> = withContext(Dispatchers.IO) {
+        if (!scopes.marketHours) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab market hours scope is disabled by user")
+        }
+        val url = "$normalizedBaseUrl/marketdata/v1/markets?markets=${BrokerParsingUtils.urlEncode(markets)}"
+        val res = executeAuthedRequest(url = url, method = "GET")
+        val root = parseJsonElement(res.body, "market_hours") as? JsonObject ?: return@withContext emptyList()
+        val out = mutableListOf<BrokerMarketHoursItem>()
+        for ((mktKey, mktEl) in root) {
+            val mktObj = mktEl as? JsonObject ?: continue
+            for ((_, prodEl) in mktObj) {
+                val p = prodEl as? JsonObject ?: continue
+                val regArr = p.objectOrNull("sessionHours")?.arrayOrNull("regularMarket")
+                val reg0 = regArr?.firstOrNull() as? JsonObject
+                val startStr = reg0?.stringOrNull("start").orEmpty()
+                val endStr = reg0?.stringOrNull("end").orEmpty()
+                out += BrokerMarketHoursItem(
+                    marketType = p.stringOrNull("marketType") ?: mktKey.uppercase(Locale.US),
+                    productName = p.stringOrNull("productName") ?: p.stringOrNull("product").orEmpty(),
+                    isOpen = p["isOpen"]?.let { (it as? JsonPrimitive)?.booleanOrNull } == true,
+                    dateIso = p.stringOrNull("date").orEmpty(),
+                    regularHoursLabel = if (startStr.isNotEmpty() && endStr.isNotEmpty()) "$startStr – $endStr" else "",
+                )
+            }
+        }
+        out
+    }
+
+    /**
+     * Official Schwab Instrument Fundamentals (`GET /marketdata/v1/instruments?symbol=...&projection=fundamental`)
+     * strictly gated by `scopes.instrumentsAndFundamentals` (Part B).
+     */
+    suspend fun fetchInstrumentFundamentals(
+        symbol: String,
+        scopes: SchwabReadableScopes = SchwabReadableScopes(),
+    ): BrokerFundamentalSnapshot? = withContext(Dispatchers.IO) {
+        if (!scopes.instrumentsAndFundamentals) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab fundamentals scope is disabled by user")
+        }
+        val clean = symbol.trim().uppercase(Locale.US)
+        if (clean.isEmpty()) return@withContext null
+        val url = "$normalizedBaseUrl/marketdata/v1/instruments?symbol=${BrokerParsingUtils.urlEncode(clean)}&projection=fundamental"
+        val res = executeAuthedRequest(url = url, method = "GET")
+        val root = parseJsonElement(res.body, "instruments")
+        val arr = when (root) {
+            is JsonObject -> root.arrayOrNull("instruments") ?: JsonArray(emptyList())
+            is JsonArray -> root
+            else -> JsonArray(emptyList())
+        }
+        val match = arr.mapNotNull { it as? JsonObject }
+            .firstOrNull { it.stringOrNull("symbol").equals(clean, ignoreCase = true) }
+            ?: return@withContext null
+        val fund = match.objectOrNull("fundamental") ?: JsonObject(emptyMap())
+        BrokerFundamentalSnapshot(
+            symbol = clean,
+            description = match.stringOrNull("description").orEmpty(),
+            exchange = match.stringOrNull("exchange").orEmpty(),
+            peRatio = fund.numberStringOrNull("peRatio")?.toDoubleOrNull()?.takeIf { it.isFinite() },
+            eps = fund.numberStringOrNull("eps")?.toDoubleOrNull()?.takeIf { it.isFinite() },
+            divYieldPct = fund.numberStringOrNull("dividendYield")?.toDoubleOrNull()?.takeIf { it.isFinite() },
+            marketCapUsd = fund.numberStringOrNull("marketCap")?.toDoubleOrNull()?.takeIf { it.isFinite() },
+            week52High = fund.numberStringOrNull("high52")?.toDoubleOrNull()?.takeIf { it.isFinite() },
+            week52Low = fund.numberStringOrNull("low52")?.toDoubleOrNull()?.takeIf { it.isFinite() },
+        )
+    }
+
+    suspend fun fetchExtendedQuotes(
+        symbols: List<String>,
+        scopes: SchwabReadableScopes? = null,
+    ): Map<String, BrokerExtendedQuote> =
         withContext(Dispatchers.IO) {
+            if (scopes != null && !scopes.quotes) {
+                throw BrokerApiException("DISABLED_BY_USER", "Schwab quotes scope is disabled by user")
+            }
             val cleaned = symbols.map { it.trim().uppercase(Locale.US) }
                 .filter { it.isNotEmpty() }
                 .distinct()
@@ -958,7 +1190,11 @@ class AndroidSchwabClient(
         symbol: String,
         contractType: String = "ALL",
         strikeCount: Int = 10,
+        scopes: SchwabReadableScopes? = null,
     ): BrokerOptionChainSnapshot = withContext(Dispatchers.IO) {
+        if (scopes != null && !scopes.optionChains) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab option chains scope is disabled by user")
+        }
         val cleanSymbol = symbol.trim().uppercase(Locale.US)
         if (cleanSymbol.isEmpty()) {
             throw BrokerApiException("INVALID_PARAMETER", "Option chain symbol must not be blank")
@@ -1013,7 +1249,11 @@ class AndroidSchwabClient(
     suspend fun fetchPriceHistory(
         symbol: String,
         interval: BrokerPriceHistoryInterval,
+        scopes: SchwabReadableScopes? = null,
     ): BrokerPriceHistoryResponse = withContext(Dispatchers.IO) {
+        if (scopes != null && !scopes.priceHistory) {
+            throw BrokerApiException("DISABLED_BY_USER", "Schwab price history scope is disabled by user")
+        }
         val cleanSymbol = symbol.trim().uppercase(Locale.US)
         if (cleanSymbol.isEmpty()) {
             throw BrokerApiException("INVALID_PARAMETER", "Price history symbol must not be blank")
@@ -1328,7 +1568,7 @@ class AndroidSchwabClient(
                     descLower.contains("tax") || descLower.contains("withholding") || descLower.contains("nra") -> {
                         grossAmountMinor = 0L
                         taxMinor = if (taxMinor > 0L) taxMinor else kotlin.math.abs(netAmountMinor)
-                        "TAX"
+                        "DIVIDEND_TAX_ADJUSTMENT"
                     }
                     descLower.contains("interest") -> {
                         grossAmountMinor = netAmountMinor
@@ -1344,11 +1584,11 @@ class AndroidSchwabClient(
             "ACH_RECEIPT", "WIRE_IN", "CASH_RECEIPT" -> "DEPOSIT"
             "ACH_DISBURSEMENT", "WIRE_OUT", "CASH_DISBURSEMENT" -> "WITHDRAW"
             "ELECTRONIC_FUND", "JOURNAL" -> if (netAmountMinor < 0L) "WITHDRAW" else "DEPOSIT"
-            "RECEIVE_AND_DELIVER" -> if (descLower.contains("split")) "SPLIT" else "TRANSFER"
+            "RECEIVE_AND_DELIVER" -> if (descLower.contains("split")) "SPLIT" else "TRANSFER_EXTERNAL"
             "TAX" -> {
                 grossAmountMinor = 0L
                 taxMinor = if (taxMinor > 0L) taxMinor else kotlin.math.abs(netAmountMinor)
-                "TAX"
+                "DIVIDEND_TAX_ADJUSTMENT"
             }
             "FEE", "MEMORANDUM" -> {
                 grossAmountMinor = 0L
@@ -1476,7 +1716,7 @@ class AndroidSchwabClient(
             )
     }
 
-    private fun persistTokenPayload(respObj: JsonObject): String {
+    private fun persistTokenPayload(respObj: JsonObject, expectedEpoch: Long): String {
         val accessToken = respObj.stringOrNull("access_token")
             ?: throw BrokerApiException(
                 errorCode = "INVALID_TOKEN_RESPONSE",
@@ -1488,11 +1728,19 @@ class AndroidSchwabClient(
             ?: DEFAULT_EXPIRES_IN_SEC
         val expiresAtEpochMs = System.currentTimeMillis() + expiresInSec * 1_000L
 
-        saveEncrypted(KEY_ACCESS_TOKEN, accessToken)
-        if (!refreshToken.isNullOrBlank()) {
-            saveEncrypted(KEY_REFRESH_TOKEN, refreshToken)
+        synchronized(tokenLock) {
+            if (credentialEpoch.get() != expectedEpoch) {
+                throw BrokerApiException(
+                    errorCode = "SESSION_DISCONNECTED",
+                    message = "Schwab credentials changed or disconnected while token request was in flight",
+                )
+            }
+            saveEncrypted(KEY_ACCESS_TOKEN, accessToken)
+            if (!refreshToken.isNullOrBlank()) {
+                saveEncrypted(KEY_REFRESH_TOKEN, refreshToken)
+            }
+            saveEncrypted(KEY_EXPIRES_AT_MS, expiresAtEpochMs.toString())
         }
-        saveEncrypted(KEY_EXPIRES_AT_MS, expiresAtEpochMs.toString())
         return accessToken
     }
 
@@ -1506,10 +1754,17 @@ class AndroidSchwabClient(
         if (isMutation && isReadOnlyLocked()) {
             throw BrokerReadOnlyLockedException()
         }
+        val reqEpoch = credentialEpoch.get()
         var token = refreshAccessTokenIfNeeded(force = false)
         var result = performAuthedOnce(url, method, token, jsonBody, isMutation)
         if (result.code == 401) {
+            if (credentialEpoch.get() != reqEpoch) {
+                throw BrokerApiException("SESSION_DISCONNECTED", "Schwab session disconnected before 401 retry")
+            }
             token = refreshAccessTokenIfNeeded(force = true)
+            if (credentialEpoch.get() != reqEpoch) {
+                throw BrokerApiException("SESSION_DISCONNECTED", "Schwab session disconnected during 401 refresh")
+            }
             result = performAuthedOnce(url, method, token, jsonBody, isMutation)
         }
         if (result.code !in 200..299) {
@@ -1605,29 +1860,51 @@ class AndroidSchwabClient(
         result: HttpCallResult,
         expectedAccountHash: String,
     ): String? {
+        var locationOrderId: String? = null
         val rawLoc = result.locationHeader?.trim()
         if (!rawLoc.isNullOrEmpty()) {
             val parsedUri = runCatching { URI(rawLoc) }.getOrNull()
-            val path = parsedUri?.path.orEmpty()
-            val expectedPrefix = "/trader/v1/accounts/$expectedAccountHash/orders/"
-            val encodedPrefix = "/trader/v1/accounts/${BrokerParsingUtils.urlEncode(expectedAccountHash)}/orders/"
-            val candidate = when {
-                path.startsWith(expectedPrefix) -> path.removePrefix(expectedPrefix).substringBefore('/')
-                path.startsWith(encodedPrefix) -> path.removePrefix(encodedPrefix).substringBefore('/')
-                else -> null
-            }
-            if (BrokerParsingUtils.isValidPositiveNumericOrderId(candidate)) {
-                return candidate
+            if (parsedUri != null) {
+                val scheme = parsedUri.scheme?.lowercase(Locale.US)
+                val host = parsedUri.host?.lowercase(Locale.US)?.trim('[', ']')
+                val originValid = when {
+                    scheme == null && host == null -> rawLoc.startsWith("/") // strict relative path
+                    scheme == "https" && host == SCHWAB_ALLOWED_HOST -> true
+                    policyOptions.allowLoopbackForTest && (scheme == "http" || scheme == "https") &&
+                        host != null && NetworkPolicies.isLoopback(host) -> true
+                    else -> false
+                }
+                if (originValid) {
+                    val path = parsedUri.path.orEmpty()
+                    val expectedPrefix = "/trader/v1/accounts/$expectedAccountHash/orders/"
+                    val encodedPrefix = "/trader/v1/accounts/${BrokerParsingUtils.urlEncode(expectedAccountHash)}/orders/"
+                    val remainder = when {
+                        path.startsWith(expectedPrefix) -> path.removePrefix(expectedPrefix)
+                        path.startsWith(encodedPrefix) -> path.removePrefix(encodedPrefix)
+                        else -> null
+                    }
+                    // Strictly reject extra trailing path segments (e.g. /orders/12345/sub)!
+                    if (remainder != null && !remainder.contains('/') && BrokerParsingUtils.isValidPositiveNumericOrderId(remainder)) {
+                        locationOrderId = remainder
+                    }
+                }
             }
         }
+
+        var bodyOrderId: String? = null
         if (result.body.isNotBlank()) {
             val obj = runCatching { json.parseToJsonElement(result.body) as? JsonObject }.getOrNull()
             val fromBody = obj?.numberStringOrNull("orderId")
             if (BrokerParsingUtils.isValidPositiveNumericOrderId(fromBody)) {
-                return fromBody
+                bodyOrderId = fromBody
             }
         }
-        return null
+
+        // Conflict between Location orderId and body orderId -> fail closed (unverified reconcile)!
+        if (locationOrderId != null && bodyOrderId != null && locationOrderId != bodyOrderId) {
+            return null
+        }
+        return locationOrderId ?: bodyOrderId
     }
 
     private fun parseJsonElement(raw: String, label: String): JsonElement {

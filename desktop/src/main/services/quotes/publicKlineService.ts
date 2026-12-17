@@ -582,11 +582,18 @@ function buildQuoteSummaryFromBars(
   const lastBar = bars.length > 0 ? bars[bars.length - 1] : null
   const prevBar = bars.length > 1 ? bars[bars.length - 2] : null
 
-  // Only compute 52W high/low when bar history actually covers ~52 weeks (NEVER from short slices or intraday bars!)
+  // Only compute 52W high/low when bar history actually covers ~52 weeks,
+  // and slice strictly to the trailing 365 calendar days ending on the latest bar date!
   let computedHigh: number | null = null
   let computedLow: number | null = null
-  if (hasSufficient52WeekSpan(bars, interval)) {
+  if (hasSufficient52WeekSpan(bars, interval) && lastBar) {
+    const latestMs = Date.parse(lastBar.timestamp)
+    const cutoffMs = Number.isFinite(latestMs)
+      ? latestMs - 365 * 86_400_000
+      : Number.NEGATIVE_INFINITY
     for (const bar of bars) {
+      const barMs = Date.parse(bar.timestamp)
+      if (Number.isFinite(barMs) && barMs < cutoffMs) continue
       if (bar.high > 0 && (computedHigh === null || bar.high > computedHigh)) {
         computedHigh = bar.high
       }
@@ -597,7 +604,7 @@ function buildQuoteSummaryFromBars(
   }
 
   const lastPrice = overrides?.lastPrice ?? lastBar?.close ?? null
-  // Do NOT fabricate daily prevClose/open/high/low from weekly, monthly, or intraday bars!
+  // Do NOT fabricate daily prevClose/open/high/low/volume from weekly, monthly, or intraday bars!
   const prevClose = isDaily
     ? (overrides?.prevClose ?? prevBar?.close ?? lastBar?.open ?? null)
     : (overrides?.prevClose ?? null)
@@ -609,7 +616,12 @@ function buildQuoteSummaryFromBars(
         : null
   const high = isDaily ? (overrides?.high ?? lastBar?.high ?? null) : (overrides?.high ?? null)
   const low = isDaily ? (overrides?.low ?? lastBar?.low ?? null) : (overrides?.low ?? null)
-  const volume = overrides?.volume ?? lastBar?.volume ?? null
+  const volume =
+    overrides && Object.prototype.hasOwnProperty.call(overrides, 'volume')
+      ? (overrides.volume ?? null)
+      : isDaily || isIntraday
+        ? (lastBar?.volume ?? null)
+        : null
   const week52High = overrides?.week52High ?? computedHigh
   const week52Low = overrides?.week52Low ?? computedLow
   const observedAt = overrides?.observedAt ?? lastBar?.timestamp ?? null
@@ -893,15 +905,14 @@ export function parseYahooPublicKlineResponse(
       } else if (trimmed.length >= 2) {
         derivedPrevClose = trimmed[trimmed.length - 2].close
       }
-    } else if (trimmed.length >= 2) {
-      derivedPrevClose = trimmed[trimmed.length - 2].close
     }
+    // NEVER derive daily prevClose from adjacent weekly (`1w`) or monthly (`1mo`) bars!
   }
 
-  // Never mix yesterday's bar Open with today's live DayHigh/DayLow (prevents impossible Open > High),
-  // and never substitute a single intraday minute bar's open for the daily session open.
+  // Never mix yesterday's bar Open with today's live DayHigh/DayLow, and NEVER substitute
+  // a weekly, monthly, or intraday minute bar's open for the daily session open.
   let resolvedOpen: number | null = metaDayOpen
-  if (resolvedOpen === null && !isIntraday && lastBar && !isMetaNewerSession) {
+  if (resolvedOpen === null && interval === '1d' && lastBar && !isMetaNewerSession) {
     const withinMetaRange =
       (metaDayHigh === null || lastBar.open <= metaDayHigh + 1e-6) &&
       (metaDayLow === null || lastBar.open >= metaDayLow - 1e-6)

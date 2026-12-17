@@ -66,7 +66,7 @@ import java.util.Locale
 fun MarketIndicesDirectoryScreen(
     viewModel: Round5ProViewModel,
     onBack: () -> Unit,
-    onOpenKline: (symbol: String, nameZh: String, nameEn: String, market: String) -> Unit,
+    onOpenKline: (symbol: String, nameZh: String, nameEn: String, market: String, currency: String) -> Unit,
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val colors = GildstepThemeTokens.colors
@@ -145,11 +145,8 @@ fun MarketIndicesDirectoryScreen(
                     item = item,
                     isZh = isZh,
                     onClick = {
-                        val mkt = when (item.category) {
-                            IndexDirectoryCategory.GLOBAL -> if (item.code == "CSI300") "CN_A" else if (item.code.startsWith("HS")) "HK" else "US"
-                            else -> "US"
-                        }
-                        onOpenKline(item.yahooSymbol, item.nameZh, item.nameEn, mkt)
+                        val (mkt, cur) = resolveCanonicalIndexMarketAndCurrency(item)
+                        onOpenKline(item.yahooSymbol, item.nameZh, item.nameEn, mkt, cur)
                     },
                 )
             }
@@ -214,5 +211,25 @@ private fun IndexDirectoryCard(
                 PnlBadge(bps = item.changeBps)
             }
         }
+    }
+}
+
+/**
+ * P2 #8: Resolves canonical `(market, currency)` directly from index metadata so global indices
+ * like Nikkei 225 (`JP`/`JPY`), DAX (`EU`/`EUR`), FTSE (`UK`/`GBP`), KOSPI (`KR`/`KRW`), and
+ * Hang Seng / HSTECH (`HK`/`HKD`) NEVER get overwritten with `US`/`USD`!
+ */
+internal fun resolveCanonicalIndexMarketAndCurrency(item: CategorizedIndexItem): Pair<String, String> {
+    val code = item.code.trim().uppercase(Locale.US)
+    val yahoo = item.yahooSymbol.trim().uppercase(Locale.US)
+    return when {
+        code in setOf("CSI300", "000300", "000001", "SHCOMP", "SSE", "SZSE", "CHINEXT") ||
+            yahoo.endsWith(".SS") || yahoo.endsWith(".SZ") -> "CN_A" to "CNY"
+        code.startsWith("HS") || code == "HSI" || code == "HSTECH" || yahoo == "^HSI" || yahoo.endsWith(".HK") -> "HK" to "HKD"
+        code in setOf("N225", "NIKKEI", "NIKKEI225", "TOPIX") || yahoo == "^N225" -> "JP" to "JPY"
+        code in setOf("KS11", "KOSPI") || yahoo == "^KS11" -> "KR" to "KRW"
+        code in setOf("DAX", "GDAXI", "SX5E", "STOXX50E", "CAC", "FCHI") || yahoo in setOf("^GDAXI", "^STOXX50E", "^FCHI") -> "EU" to "EUR"
+        code in setOf("FTSE", "FTSE100") || yahoo == "^FTSE" -> "UK" to "GBP"
+        else -> "US" to "USD"
     }
 }

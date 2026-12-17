@@ -1029,7 +1029,37 @@ export function MarketCalendarRelatedPanel({
                 <span>{t('v1:truthP0.calendarRetryBtn')}</span>
               </button>
             </div>
-          ) : top50WindowState === 'verified_empty_7d' || top50WindowState === 'has_rows' ? (
+          ) : top50WindowState === 'has_rows' && visibleTop50Rows.length === 0 ? (
+            <div
+              data-testid="calendar-top50-filtered-empty"
+              className="flex flex-col items-center gap-2 rounded-[8px] border px-4 py-6 text-center"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)'
+              }}
+            >
+              <Filter size={18} strokeWidth={1.85} style={{ color: 'var(--accent)' }} />
+              <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+                {t('v1:r73.calendar.filteredEmptyTitle')}
+              </div>
+              <p className="m-0 max-w-[520px] text-[12px]" style={{ color: 'var(--ink-secondary)' }}>
+                {t('v1:r73.calendar.filteredEmptyDesc', {
+                  total: top50Next7.within7Days.length
+                })}
+              </p>
+              <button
+                type="button"
+                data-testid="calendar-top50-clear-filters-btn"
+                onClick={() => {
+                  setTodayOnly(false)
+                  setRelatedOnly(false)
+                }}
+                className="fv-btn fv-btn-primary !h-7 px-3 text-[12px]"
+              >
+                <span>{t('v1:r73.calendar.clearFiltersBtn')}</span>
+              </button>
+            </div>
+          ) : top50WindowState === 'verified_empty_7d' ? (
             <div
               data-testid="calendar-top50-empty-7d"
               className="flex flex-col items-center gap-2 rounded-[8px] border px-4 py-6 text-center"

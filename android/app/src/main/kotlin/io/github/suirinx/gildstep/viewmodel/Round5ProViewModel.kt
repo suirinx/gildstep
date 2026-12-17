@@ -66,7 +66,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 
@@ -166,6 +168,7 @@ class Round5ProViewModel(
     private val watchlistSearchVersion = AtomicLong(0L)
     private val manualOcrDocVersions = ConcurrentHashMap<String, Long>()
     private val ptrOcrTaskSeq = AtomicLong(0L)
+    private val ptrImportMutex = Mutex()
 
     init {
         loadPersistedLocalState()
@@ -655,18 +658,18 @@ class Round5ProViewModel(
                                 truncated = totalPages > maxPages
                                 for (pageIdx in 0 until maxPages) {
                                     currentCoroutineContext().ensureActive()
-                                    renderer.openPage(pageIdx).use { page ->
-                                        val w = (page.width * 2).coerceIn(600, 1800)
-                                        val h = (page.height * 2).coerceIn(800, 2400)
-                                        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-                                        var handedToOcr = false
-                                        try {
-                                            val canvas = Canvas(bmp)
-                                            canvas.drawColor(AndroidColor.WHITE)
-                                            page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                            pagesScanned += 1
-                                            currentCoroutineContext().ensureActive()
+                                    try {
+                                        renderer.openPage(pageIdx).use { page ->
+                                            val w = (page.width * 2).coerceIn(600, 1800)
+                                            val h = (page.height * 2).coerceIn(800, 2400)
+                                            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                                            var handedToOcr = false
                                             try {
+                                                val canvas = Canvas(bmp)
+                                                canvas.drawColor(AndroidColor.WHITE)
+                                                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                                pagesScanned += 1
+                                                currentCoroutineContext().ensureActive()
                                                 ocrEngineUsed = true
                                                 handedToOcr = true
                                                 // Bitmap recycled strictly AFTER ML Kit task settles (even on cancellation!)
@@ -675,18 +678,19 @@ class Round5ProViewModel(
                                                 if (rec.fullText.isNotBlank()) {
                                                     ocrCombined.append(rec.fullText).append('\n')
                                                 }
-                                            } catch (ce: CancellationException) {
-                                                throw ce
-                                            } catch (ocrErr: Throwable) {
-                                                failedPages += 1
-                                                if (errorDetail == null) {
-                                                    errorDetail = "OCR_ENGINE_ERROR: ${ocrErr.message ?: ocrErr.javaClass.simpleName}"
+                                            } finally {
+                                                if (!handedToOcr && !bmp.isRecycled) {
+                                                    runCatching { bmp.recycle() }
                                                 }
                                             }
-                                        } finally {
-                                            if (!handedToOcr && !bmp.isRecycled) {
-                                                runCatching { bmp.recycle() }
-                                            }
+                                        }
+                                    } catch (ce: CancellationException) {
+                                        throw ce
+                                    } catch (pageErr: Throwable) {
+                                        // P1 #23: Count open/render/OCR failures per page cleanly!
+                                        failedPages += 1
+                                        if (errorDetail == null) {
+                                            errorDetail = "OCR_PAGE_ERROR: ${pageErr.message ?: pageErr.javaClass.simpleName}"
                                         }
                                     }
                                 }
@@ -695,6 +699,8 @@ class Round5ProViewModel(
                     } catch (ce: CancellationException) {
                         throw ce
                     } catch (renderErr: Throwable) {
+                        val remainingFailed = (minOf(totalPages.coerceAtLeast(1), 5) - succeededPages - failedPages).coerceAtLeast(1)
+                        failedPages += remainingFailed
                         if (errorDetail == null) {
                             errorDetail = "PDF_RENDER_FAILED: ${renderErr.message ?: renderErr.javaClass.simpleName}"
                         }
@@ -718,18 +724,18 @@ class Round5ProViewModel(
                         stateDst = filing.stateDst,
                         fallbackDateIso = filing.filingDateIso,
                     )
-                    // P1 #24: Report PARTIAL_SUCCESS honestly when some pages failed or PDF was truncated!
+                    // P1 #23/#24: ONLY emit SUCCESS when ALL target pages succeeded (`failedPages == 0 && !truncated && errorDetail == null`)!
                     val computedStatus = when {
-                        succeededPages > 0 && (failedPages > 0 || truncated) -> "PARTIAL_SUCCESS"
-                        succeededPages > 0 -> "SUCCESS"
-                        errorDetail != null -> "FAILED"
+                        succeededPages > 0 && (failedPages > 0 || truncated || errorDetail != null) -> "PARTIAL_SUCCESS"
+                        succeededPages > 0 && failedPages == 0 && !truncated && errorDetail == null -> "SUCCESS"
+                        failedPages > 0 || errorDetail != null -> "FAILED"
                         combinedText.isNotBlank() -> "SUCCESS"
                         else -> "EMPTY"
                     }
                     val finalError = when {
                         failedPages > 0 -> errorDetail ?: "PARTIAL_PAGE_OCR_ERROR:$failedPages/$totalPages"
                         truncated -> "PDF_TRUNCATED:$pagesScanned/$totalPages"
-                        combinedText.isBlank() -> errorDetail
+                        errorDetail != null -> errorDetail
                         else -> null
                     }
                     parsed.copy(
@@ -817,20 +823,75 @@ class Round5ProViewModel(
         }
     }
 
+    data class PtrManualImportOutcome(
+        val parsedCount: Int,
+        val newlySavedCount: Int,
+        val duplicateSkippedCount: Int,
+        val rejectedRowCount: Int,
+        val persisted: Boolean,
+        val errorMessage: String? = null,
+    )
+
+    /**
+     * P2 #7: Serialized suspend manual PTR importer that awaits real persistence BEFORE reporting
+     * success, returns true newly-saved count (excluding pre-existing duplicates), and propagates
+     * persistence failures cleanly so UI keeps draft + Retry!
+     */
+    suspend fun importPtrDisclosuresStrictAwait(rawText: String): PtrManualImportOutcome {
+        val res = container.disclosureDirectoryService.importPtrTextStrict(rawText)
+        if (res.imported.isEmpty()) {
+            return PtrManualImportOutcome(
+                parsedCount = 0,
+                newlySavedCount = 0,
+                duplicateSkippedCount = 0,
+                rejectedRowCount = res.rejectedRowCount,
+                persisted = true,
+            )
+        }
+        return ptrImportMutex.withLock {
+            val existing = _uiState.value.ptrTrades
+            fun keyOf(t: PtrPoliticianTrade): String =
+                "${t.personName}|${t.ticker}|${t.txDateIso}|${t.txType}|${t.amountRangeRaw}"
+            val existingKeys = existing.map { keyOf(it) }.toSet()
+            val uniqueIncoming = res.imported.distinctBy { keyOf(it) }
+            val newlyAdded = uniqueIncoming.filter { keyOf(it) !in existingKeys }
+            val merged = (uniqueIncoming + existing).distinctBy { keyOf(it) }
+            try {
+                container.preferencesRepo.saveImportedPtrTrades(merged)
+                _uiState.update {
+                    it.copy(
+                        ptrTrades = merged,
+                        statusMessage = "PTR_IMPORTED:${newlyAdded.size}",
+                    )
+                }
+                PtrManualImportOutcome(
+                    parsedCount = res.imported.size,
+                    newlySavedCount = newlyAdded.size,
+                    duplicateSkippedCount = res.imported.size - newlyAdded.size,
+                    rejectedRowCount = res.rejectedRowCount,
+                    persisted = true,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                _uiState.update { it.copy(statusMessage = "PTR_PERSIST_FAILED") }
+                PtrManualImportOutcome(
+                    parsedCount = res.imported.size,
+                    newlySavedCount = 0,
+                    duplicateSkippedCount = 0,
+                    rejectedRowCount = res.rejectedRowCount,
+                    persisted = false,
+                    errorMessage = err.message ?: "PERSIST_FAILED",
+                )
+            }
+        }
+    }
+
     fun importPtrDisclosuresStrict(rawText: String): PtrImportResult {
         val res = container.disclosureDirectoryService.importPtrTextStrict(rawText)
         if (res.imported.isNotEmpty()) {
             viewModelScope.launch {
-                val merged = (res.imported + _uiState.value.ptrTrades)
-                    .distinctBy { "${it.personName}|${it.ticker}|${it.txDateIso}|${it.txType}|${it.amountRangeRaw}" }
-                try {
-                    container.preferencesRepo.saveImportedPtrTrades(merged)
-                    _uiState.update { it.copy(ptrTrades = merged, statusMessage = "PTR_IMPORTED:${res.imported.size}") }
-                } catch (ce: CancellationException) {
-                    throw ce
-                } catch (_: Throwable) {
-                    _uiState.update { it.copy(statusMessage = "PTR_PERSIST_FAILED") }
-                }
+                importPtrDisclosuresStrictAwait(rawText)
             }
         }
         return res

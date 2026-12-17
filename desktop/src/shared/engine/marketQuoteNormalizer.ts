@@ -139,11 +139,19 @@ export function resolveYahooSafePreviousClose(input: YahooPrevCloseInput): numbe
     ? formatEpochToExchangeDate(regularMarketTime, tzName, gmtOffset)
     : null
 
+  const normalizedInterval = (input.interval ?? '').trim().toLowerCase()
+  const isWeeklyOrMonthly =
+    normalizedInterval === '1w' ||
+    normalizedInterval === '1wk' ||
+    normalizedInterval === '1mo' ||
+    normalizedInterval === '3mo'
+
   const timestamps = input.timestamps ?? []
   const closes = input.closes ?? []
 
-  // 2. Pair timestamps + valid closes in exchange timezone, collapsing to last close per trading date
-  if (timestamps.length > 0 && closes.length > 0) {
+  // 2. Pair timestamps + valid closes in exchange timezone, collapsing to last close per trading date.
+  // NEVER derive daily prevClose from adjacent weekly (`1w`/`1wk`) or monthly (`1mo`/`3mo`) bars!
+  if (!isWeeklyOrMonthly && timestamps.length > 0 && closes.length > 0) {
     const closeByDate = new Map<string, number>()
     const len = Math.min(timestamps.length, closes.length)
     for (let i = 0; i < len; i += 1) {
@@ -167,7 +175,7 @@ export function resolveYahooSafePreviousClose(input: YahooPrevCloseInput): numbe
         }
       }
     }
-  } else if (!isIntradayInterval(input.interval) && closes.length >= 2) {
+  } else if (!isWeeklyOrMonthly && !isIntradayInterval(input.interval) && closes.length >= 2) {
     // Fallback when caller provides clean daily closes without timestamps (e.g. unit test fixtures)
     const validCloses: number[] = []
     for (const raw of closes) {

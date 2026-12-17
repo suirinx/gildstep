@@ -35,6 +35,7 @@ import {
   shouldAutoLoadTop50Earnings
 } from '../../src/renderer/components/wavec/MarketCalendarRelatedPanel'
 import { BrokerLiveHubPanel } from '../../src/renderer/components/v191/BrokerLiveHubPanel'
+import { BrokerReadableScopesPanel } from '../../src/renderer/components/v191/BrokerReadableScopesPanel'
 import { BrokerTradeApprovalModal } from '../../src/renderer/components/v191/BrokerTradeApprovalModal'
 import { formatMarketCap } from '../../src/renderer/components/dossier/dossierHelpers'
 import {
@@ -753,7 +754,7 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     const zhR73 = flatten((zh as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
     const enR73 = flatten((en as unknown as { r73: Record<string, unknown> }).r73, 'r73').sort()
     expect(zhR73).toEqual(enR73)
-    expect(zhR73.length).toBeGreaterThanOrEqual(45)
+    expect(zhR73.length).toBeGreaterThanOrEqual(85)
   })
 
   it('Round 7.2: renders CreditCardModal manual notes, ObligationsView due-date banner/utilization/notes, OverviewView due-date strip, TransactionModal/AccountModal profile bridges, and enforces zero privacy-canary leak', () => {
@@ -1720,5 +1721,224 @@ describe('Round 7 Desktop Wave 2 UI Suite', () => {
     expect(nonTradableHubHtml).not.toContain('unverified:ibkr_***9999')
     expect(nonTradableHubHtml).toContain('data-testid="broker-non-tradable-accounts-notice"')
     expect(nonTradableHubHtml).toContain('data-testid="broker-whatif-weight-unassessed"')
+
+    // 10. Round 7.3 Pre-Launch Hardening + Broker Readable Data Scope Matrix
+    // 10a. PublicQuoteAndKlineWorkbench privacyBlur hides custom holding names/chips (canary 8362517 zero-leak) & hides Record Trade on index/futures
+    const secretAsset = {
+      ...makeAsset('PLTR'),
+      id: 'asset-secret-canary',
+      name: `Private Family Vault ${PRIVACY_CANARY}`
+    }
+    const secretPos = {
+      ...makePosition('PLTR', PRIVACY_CANARY_MINOR),
+      assetId: secretAsset.id,
+      asset: secretAsset
+    }
+    setStoreForSsr({
+      assets: [secretAsset],
+      positions: [secretPos],
+      security: { ...useAppStore.getState().security, privacyBlur: false }
+    })
+    const workbenchVisibleHtml = renderWithI18n(
+      createElement(PublicQuoteAndKlineWorkbench, {
+        initialTarget: {
+          symbol: 'PLTR',
+          name: secretAsset.name,
+          market: 'US',
+          currency: 'USD',
+          assetId: secretAsset.id
+        }
+      })
+    )
+    expect(workbenchVisibleHtml).toContain(PRIVACY_CANARY)
+    expect(workbenchVisibleHtml).toContain('data-testid="public-kline-chip-PLTR"')
+
+    setStoreForSsr({
+      assets: [secretAsset],
+      positions: [secretPos],
+      security: { ...useAppStore.getState().security, privacyBlur: true }
+    })
+    const workbenchBlurredHtml = renderWithI18n(
+      createElement(PublicQuoteAndKlineWorkbench, {
+        initialTarget: {
+          symbol: 'PLTR',
+          name: secretAsset.name,
+          market: 'US',
+          currency: 'USD',
+          assetId: secretAsset.id
+        }
+      })
+    )
+    expect(workbenchBlurredHtml).not.toContain(PRIVACY_CANARY)
+    expect(workbenchBlurredHtml).not.toContain('data-testid="public-kline-chip-PLTR"')
+
+    // Index & futures charts hide Record Trade button
+    const indexWorkbenchHtml = renderWithI18n(
+      createElement(PublicQuoteAndKlineWorkbench, {
+        initialTarget: {
+          symbol: '000001.SS',
+          name: 'SSE Composite',
+          market: 'CN_A',
+          currency: 'CNY',
+          instrumentType: 'INDEX'
+        }
+      })
+    )
+    expect(indexWorkbenchHtml).not.toContain('data-testid="public-kline-record-btn"')
+
+    const futuresWorkbenchHtml = renderWithI18n(
+      createElement(PublicQuoteAndKlineWorkbench, {
+        initialTarget: {
+          symbol: 'ES=F',
+          name: 'E-Mini S&P 500 Futures',
+          market: 'US',
+          currency: 'USD'
+        }
+      })
+    )
+    expect(futuresWorkbenchHtml).not.toContain('data-testid="public-kline-record-btn"')
+
+    // 10b. TransactionModal index prefill clears price & renders index-not-tradable guard
+    setStoreForSsr({
+      transactionPrefill: {
+        symbol: '^GSPC',
+        name: 'S&P 500',
+        market: 'US',
+        currency: 'USD',
+        unitPriceScaled: 6000 * PRICE_SCALE,
+        eventType: 'BUY'
+      } as never,
+      security: { ...useAppStore.getState().security, privacyBlur: false }
+    })
+    const txIndexHtml = renderWithI18n(
+      createElement(TransactionModal, { open: true, onClose: () => {} })
+    )
+    expect(txIndexHtml).toContain('data-testid="tx-index-not-tradable-banner"')
+    expect(txIndexHtml).not.toContain('value="6000')
+
+    // 10c. MarketCalendarRelatedPanel filtered-empty state (full market has earnings, filters match 0 -> Clear Filters, NOT "0 earnings in 7d")
+    const filteredEmptyHtml = renderWithI18n(
+      createElement(MarketCalendarRelatedPanel, {
+        events: [],
+        directSymbols: ['ZZZ_UNMATCHED'],
+        fundDisclosures: [],
+        initialCategory: 'top50',
+        initialRelatedOnly: true,
+        initialTop50Earnings: confirmedTop50Dto
+      })
+    )
+    expect(filteredEmptyHtml).toContain('data-testid="calendar-top50-filtered-empty"')
+    expect(filteredEmptyHtml).toContain('data-testid="calendar-top50-clear-filters-btn"')
+    expect(filteredEmptyHtml).not.toContain('data-testid="calendar-top50-empty-7d"')
+
+    // 10d. BrokerLiveHubPanel UNKNOWN/unsupported order disables cancel + BrokerReadableScopesPanel all 23 toggles + IBKR FYI privacy canary
+    setStoreForSsr({
+      security: { ...useAppStore.getState().security, privacyBlur: false },
+      brokerLiveSnapshot: {
+        mode: 'real' as const,
+        baseCurrency: 'USD' as const,
+        fetchedAt: '2026-12-17T08:00:00Z',
+        fxRatesUsed: { 'USD/USD': 1 },
+        providerStatuses: [],
+        accounts: testBrokerAccounts,
+        positions: [],
+        optionPositions: [],
+        workingOrders: [
+          {
+            provider: 'ibkr' as const,
+            accountId: 'U-TRADABLE-1',
+            orderId: '777001',
+            symbol: 'NVDA',
+            conid: null,
+            side: 'UNKNOWN' as const,
+            supportedForSingleLegEquity: false,
+            quantity: 10,
+            filledQuantity: 0,
+            remainingQuantity: 10,
+            orderType: 'LMT' as const,
+            limitPrice: 140,
+            stopPrice: null,
+            tif: 'DAY' as const,
+            status: 'UNKNOWN' as const,
+            currency: 'USD' as const,
+            submittedAt: '2026-12-17T08:00:00Z',
+            updatedAt: '2026-12-17T08:00:00Z'
+          }
+        ],
+        analytics: testAnalytics,
+        overlap: [],
+        optionsDte: [],
+        ledgerDiff: [],
+        warnings: []
+      },
+      brokerOrderWhatIfPreview: {
+        ...replaceApproval.preview,
+        estimatedCommissionMinor: null,
+        estimatedTotalCostMinor: 145_500
+      } as never,
+      brokerReadableFeedByProvider: {
+        ibkr: {
+          provider: 'ibkr',
+          mode: 'real',
+          fetchedAt: '2026-12-17T08:00:00Z',
+          scopes: useAppStore.getState().brokerReadableScopes,
+          unsupportedCapabilities: [],
+          executions: {
+            status: 'ok',
+            data: [
+              {
+                executionId: `ex-${PRIVACY_CANARY}`,
+                orderId: `ord-${PRIVACY_CANARY}`,
+                accountId: `U${PRIVACY_CANARY}`,
+                symbol: 'NVDA',
+                side: 'BUY',
+                quantity: 8362517,
+                price: 140.5,
+                commission: 1.0,
+                currency: 'USD',
+                executedAt: '2026-12-17T08:00:00Z',
+                exchange: 'NASDAQ'
+              }
+            ]
+          },
+          fyiNotifications: {
+            status: 'ok',
+            data: {
+              unreadCount: 1,
+              items: [
+                {
+                  id: `fyi-${PRIVACY_CANARY}`,
+                  title: `Margin Bulletin ${PRIVACY_CANARY}`,
+                  body: `Account U${PRIVACY_CANARY} corporate action notice`,
+                  category: 'RISK',
+                  receivedAt: '2026-12-17T08:00:00Z',
+                  unread: true
+                }
+              ]
+            }
+          }
+        }
+      }
+    })
+    const unsupportedOrderHtml = renderWithI18n(createElement(BrokerLiveHubPanel))
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-order-unsupported-777001"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-order-cancel-btn-777001" disabled=""')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-readable-scopes-panel"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-scope-schwab-movers"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-scope-schwab-no-news-note"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-scope-ibkrGateway-fyiNotifications"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-scope-ibkrFlex-corporateActions"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-scopes-preset-all"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-scopes-preset-reconcile"')
+    expect(unsupportedOrderHtml).toContain('data-testid="broker-scopes-preset-default"')
+
+    // Privacy Canary zero-leak on IBKR FYI & Executions preview under privacyBlur = true
+    setStoreForSsr({
+      security: { ...useAppStore.getState().security, privacyBlur: true }
+    })
+    const blurredScopesHtml = renderWithI18n(createElement(BrokerReadableScopesPanel))
+    expect(blurredScopesHtml).toContain('data-testid="broker-readable-preview-executions"')
+    expect(blurredScopesHtml).toContain('data-testid="broker-readable-preview-fyi"')
+    expect(blurredScopesHtml).not.toContain(PRIVACY_CANARY)
   })
 })

@@ -250,9 +250,13 @@ data class BrokerWorkingOrderItem(
     val limitPriceScaled: Long? = null,
     val enteredTimeUtc: String = "",
     val accountId: String = "",
+    val conid: Long? = null,
+    val isSupportedSingleLegEquity: Boolean = true,
 ) {
     val isCancellable: Boolean
-        get() = status.trim().uppercase(Locale.US) in CANCELLABLE_ORDER_STATUSES
+        get() = status.trim().uppercase(Locale.US) in CANCELLABLE_ORDER_STATUSES &&
+            side.trim().uppercase(Locale.US) in setOf("BUY", "SELL") &&
+            isSupportedSingleLegEquity
 
     companion object {
         private val CANCELLABLE_ORDER_STATUSES = setOf(
@@ -269,6 +273,197 @@ data class BrokerWorkingOrderItem(
         )
     }
 }
+
+@Serializable
+data class BrokerOrderCancelResult(
+    val status: String, // "CANCEL_REQUESTED" | "CANCELLED" | "UNVERIFIED_RECONCILE_REQUIRED"
+    val orderId: String,
+    val accountId: String,
+    val message: String? = null,
+)
+
+@Serializable
+data class BrokerExecutionFillItem(
+    val executionId: String,
+    val orderId: String,
+    val accountId: String,
+    val symbol: String,
+    val side: String,
+    val filledQuantityDecimal: String,
+    val avgFillPriceDecimal: String,
+    val feeMinor: Long = 0L,
+    val fillDateIso: String,
+    val filledAtEpochMs: Long = 0L,
+)
+
+@Serializable
+data class SchwabReadableScopes(
+    val accountsAndBalances: Boolean = true,
+    val positions: Boolean = true,
+    val orders: Boolean = true,
+    val transactions: Boolean = true,
+    val quotes: Boolean = false,
+    val priceHistory: Boolean = false,
+    val optionChains: Boolean = true,
+    val movers: Boolean = false,
+    val marketHours: Boolean = false,
+    val instrumentsAndFundamentals: Boolean = false,
+)
+
+@Serializable
+data class IbkrGatewayReadableScopes(
+    val accountsAndBalances: Boolean = true,
+    val positions: Boolean = true,
+    val orders: Boolean = true,
+    val executionsAndTrades: Boolean = true,
+    val quotes: Boolean = false,
+    val priceHistory: Boolean = false,
+    val contractInfo: Boolean = true,
+    val fyiNotifications: Boolean = false,
+)
+
+@Serializable
+data class IbkrFlexReadableScopes(
+    val openPositions: Boolean = true,
+    val trades: Boolean = true,
+    val cashTransactions: Boolean = true,
+    val corporateActions: Boolean = true,
+    val accountSummary: Boolean = true,
+)
+
+@Serializable
+data class BrokerReadableScopesConfig(
+    val schwab: SchwabReadableScopes = SchwabReadableScopes(),
+    val ibkrGateway: IbkrGatewayReadableScopes = IbkrGatewayReadableScopes(),
+    val ibkrFlex: IbkrFlexReadableScopes = IbkrFlexReadableScopes(),
+) {
+    companion object {
+        fun defaults(): BrokerReadableScopesConfig = BrokerReadableScopesConfig()
+
+        fun allReadable(): BrokerReadableScopesConfig = BrokerReadableScopesConfig(
+            schwab = SchwabReadableScopes(
+                accountsAndBalances = true,
+                positions = true,
+                orders = true,
+                transactions = true,
+                quotes = true,
+                priceHistory = true,
+                optionChains = true,
+                movers = true,
+                marketHours = true,
+                instrumentsAndFundamentals = true,
+            ),
+            ibkrGateway = IbkrGatewayReadableScopes(
+                accountsAndBalances = true,
+                positions = true,
+                orders = true,
+                executionsAndTrades = true,
+                quotes = true,
+                priceHistory = true,
+                contractInfo = true,
+                fyiNotifications = true,
+            ),
+            ibkrFlex = IbkrFlexReadableScopes(
+                openPositions = true,
+                trades = true,
+                cashTransactions = true,
+                corporateActions = true,
+                accountSummary = true,
+            ),
+        )
+
+        fun reconcileOnly(): BrokerReadableScopesConfig = BrokerReadableScopesConfig(
+            schwab = SchwabReadableScopes(
+                accountsAndBalances = true,
+                positions = true,
+                orders = true,
+                transactions = true,
+                quotes = false,
+                priceHistory = false,
+                optionChains = false,
+                movers = false,
+                marketHours = false,
+                instrumentsAndFundamentals = false,
+            ),
+            ibkrGateway = IbkrGatewayReadableScopes(
+                accountsAndBalances = true,
+                positions = true,
+                orders = true,
+                executionsAndTrades = true,
+                quotes = false,
+                priceHistory = false,
+                contractInfo = true,
+                fyiNotifications = false,
+            ),
+            ibkrFlex = IbkrFlexReadableScopes(
+                openPositions = true,
+                trades = true,
+                cashTransactions = true,
+                corporateActions = true,
+                accountSummary = true,
+            ),
+        )
+    }
+}
+
+@Serializable
+data class BrokerMoverItem(
+    val symbol: String,
+    val description: String = "",
+    val lastPriceScaled: Long? = null,
+    val changeBps: Int? = null,
+    val volume: Long? = null,
+    val direction: String = "",
+)
+
+@Serializable
+data class BrokerMarketHoursItem(
+    val marketType: String,
+    val productName: String = "",
+    val isOpen: Boolean = false,
+    val dateIso: String = "",
+    val regularHoursLabel: String = "",
+)
+
+@Serializable
+data class BrokerFundamentalSnapshot(
+    val symbol: String,
+    val description: String = "",
+    val exchange: String = "",
+    val peRatio: Double? = null,
+    val eps: Double? = null,
+    val divYieldPct: Double? = null,
+    val marketCapUsd: Double? = null,
+    val week52High: Double? = null,
+    val week52Low: Double? = null,
+)
+
+@Serializable
+data class IbkrFyiNotificationItem(
+    val id: String,
+    val title: String,
+    val body: String = "",
+    val timestampUtc: String = "",
+    val unread: Boolean = true,
+)
+
+@Serializable
+data class BrokerReadableFeedSnapshot(
+    val provider: BrokerProviderId,
+    val moversStatus: String = "not_requested",
+    val movers: List<BrokerMoverItem> = emptyList(),
+    val marketHoursStatus: String = "not_requested",
+    val marketHours: List<BrokerMarketHoursItem> = emptyList(),
+    val fundamentalsStatus: String = "not_requested",
+    val fundamentals: BrokerFundamentalSnapshot? = null,
+    val executionsStatus: String = "not_requested",
+    val executions: List<BrokerExecutionFillItem> = emptyList(),
+    val fyiStatus: String = "not_requested",
+    val fyiUnreadCount: Int = 0,
+    val fyiNotifications: List<IbkrFyiNotificationItem> = emptyList(),
+    val unsupportedCapabilities: List<String> = emptyList(),
+    val fetchedAtUtc: String = "",
+)
 
 @Serializable
 data class BrokerExtendedQuote(

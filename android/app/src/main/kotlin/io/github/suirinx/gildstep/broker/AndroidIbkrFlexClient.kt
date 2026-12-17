@@ -32,6 +32,8 @@ data class IbkrFlexStatementResult(
     val account: BrokerAccountSnapshot,
     val transactions: List<BrokerTransactionItem>,
     val rawReferenceCode: String,
+    val accounts: List<BrokerAccountSnapshot> = listOf(account),
+    val corporateActionsCount: Int = 0,
 )
 
 /**
@@ -112,7 +114,10 @@ class AndroidIbkrFlexClient(
         prefs.edit().clear().apply()
     }
 
-    suspend fun fetchStatement(maxRetries: Int = 4): IbkrFlexStatementResult = withContext(Dispatchers.IO) {
+    suspend fun fetchStatement(
+        maxRetries: Int = 4,
+        scopes: IbkrFlexReadableScopes = IbkrFlexReadableScopes(),
+    ): IbkrFlexStatementResult = withContext(Dispatchers.IO) {
         assertKeystoreUnlocked()
         val token = loadDecrypted(KEY_FLEX_TOKEN)
         val queryId = loadDecrypted(KEY_QUERY_ID)
@@ -201,7 +206,7 @@ class AndroidIbkrFlexClient(
                 }
             }
 
-            val parsed = parseFlexQueryResponse(stmtDoc, referenceCode)
+            val parsed = parseFlexQueryResponse(stmtDoc, referenceCode, scopes)
             saveEncrypted(KEY_ACCOUNT_LABEL, parsed.account.accountName)
             return@withContext parsed
         }
@@ -216,71 +221,131 @@ class AndroidIbkrFlexClient(
     // XML parsing (<FlexQueryResponse>)
     // -------------------------------------------------------------------------
 
-    private fun parseFlexQueryResponse(
+    /**
+     * Parses `<FlexQueryResponse>` treating EACH `<FlexStatement>` as an isolated account boundary (P1 #13):
+     * - Inherits `accountId` strictly from the owning `<FlexStatement>` / its child `<AccountInformation>`
+     * - Rejects rows whose account identity cannot be verified
+     * - Respects [IbkrFlexReadableScopes] section gating (`openPositions`, `trades`, `cashTransactions`, `corporateActions`, `accountSummary`)!
+     */
+    internal fun parseFlexQueryResponse(
         doc: Document,
         referenceCode: String,
+        scopes: IbkrFlexReadableScopes = IbkrFlexReadableScopes(),
     ): IbkrFlexStatementResult {
         val fetchedAtUtc = Instant.now().toString()
-        val flexStmtEl = doc.elementsByTag("FlexStatement").firstOrNull()
-        val acctInfoEl = doc.elementsByTag("AccountInformation").firstOrNull()
-
-        val accountId = acctInfoEl?.attrOrNull("accountId")
-            ?: flexStmtEl?.attrOrNull("accountId")
-            ?: "IBKR"
-        val accountName = acctInfoEl?.attrOrNull("acctAlias")
-            ?: acctInfoEl?.attrOrNull("name")
-            ?: "IBKR $accountId"
-
-        val cashReportEls = doc.elementsByTag("CashReportCurrency")
-        val preferredCurrency = acctInfoEl?.attrOrNull("currency")
-            ?.let { BrokerParsingUtils.normalizeCurrency(it, "") }
-            ?.takeIf { it.isNotEmpty() }
-            ?: cashReportEls
-                .mapNotNull { it.attrOrNull("currency") }
-                .firstOrNull { !it.equals("BASE_SUMMARY", ignoreCase = true) }
-                ?.let { BrokerParsingUtils.normalizeCurrency(it, "USD") }
-            ?: "USD"
-
-        val cashBalanceMinor = extractCashBalanceMinor(cashReportEls, preferredCurrency)
-        val positions = parseOpenPositions(doc.elementsByTag("OpenPosition"), preferredCurrency)
-
-        val equitySummaryEl = doc.elementsByTag("EquitySummaryByReportDateInBase").firstOrNull()
-        val explicitNetLiqMinor = equitySummaryEl?.attrOrNull("total")?.let {
-            BrokerParsingUtils.parseMinorUnits(it, preferredCurrency)
+        val flexStatements = doc.elementsByTag("FlexStatement")
+        val statementRoots: List<Element> = if (flexStatements.isNotEmpty()) {
+            flexStatements
+        } else {
+            listOfNotNull(doc.documentElement)
         }
-        val positionsTotalMinor = positions.sumOf { it.marketValueMinor ?: 0L }
-        val netLiquidationMinor = explicitNetLiqMinor ?: (cashBalanceMinor + positionsTotalMinor)
 
-        val trades = parseTrades(doc.elementsByTag("Trade"), accountId, preferredCurrency)
-        val cashTxs = parseCashTransactions(doc.elementsByTag("CashTransaction"), accountId, preferredCurrency)
+        val accounts = mutableListOf<BrokerAccountSnapshot>()
+        val allTransactions = mutableListOf<BrokerTransactionItem>()
+        var totalCorporateActions = 0
 
-        val snapshot = BrokerAccountSnapshot(
-            provider = BrokerProviderId.IBKR_FLEX,
-            accountId = accountId,
-            accountHash = "",
-            accountName = accountName,
-            currency = preferredCurrency,
-            netLiquidationMinor = netLiquidationMinor,
-            cashBalanceMinor = cashBalanceMinor,
-            buyingPowerMinor = cashBalanceMinor.coerceAtLeast(0L),
-            maintenanceRequirementMinor = 0L,
-            excessLiquidityMinor = cashBalanceMinor.coerceAtLeast(0L),
-            positions = positions,
-            fetchedAtUtc = fetchedAtUtc,
-        )
+        for (stmtRoot in statementRoots) {
+            val acctInfoEl = stmtRoot.elementsByTag("AccountInformation").firstOrNull()
+            val stmtAccountId = acctInfoEl?.attrOrNull("accountId")
+                ?: stmtRoot.attrOrNull("accountId")
+                ?: ""
+            if (stmtAccountId.isBlank()) {
+                // Reject statement/rows lacking verified account identity!
+                continue
+            }
+            val accountName = acctInfoEl?.attrOrNull("acctAlias")
+                ?: acctInfoEl?.attrOrNull("name")
+                ?: "IBKR $stmtAccountId"
+
+            val cashReportEls = if (scopes.accountSummary) stmtRoot.elementsByTag("CashReportCurrency") else emptyList()
+            val preferredCurrency = acctInfoEl?.attrOrNull("currency")
+                ?.let { BrokerParsingUtils.normalizeCurrency(it, "") }
+                ?.takeIf { it.isNotEmpty() }
+                ?: cashReportEls
+                    .mapNotNull { it.attrOrNull("currency") }
+                    .firstOrNull { !it.equals("BASE_SUMMARY", ignoreCase = true) }
+                    ?.let { BrokerParsingUtils.normalizeCurrency(it, "USD") }
+                ?: "USD"
+
+            val cashOpt = if (scopes.accountSummary && cashReportEls.isNotEmpty()) {
+                extractCashBalanceMinorOpt(cashReportEls, preferredCurrency)
+            } else {
+                null
+            }
+            val positions = if (scopes.openPositions) {
+                parseOpenPositions(stmtRoot.elementsByTag("OpenPosition"), preferredCurrency)
+            } else {
+                emptyList()
+            }
+
+            val equitySummaryEl = if (scopes.accountSummary) {
+                stmtRoot.elementsByTag("EquitySummaryByReportDateInBase").firstOrNull()
+            } else {
+                null
+            }
+            val explicitNetLiqMinor = equitySummaryEl?.attrOrNull("total")?.let {
+                BrokerParsingUtils.parseMinorUnits(it, preferredCurrency)
+            }
+            val positionsTotalMinor = positions.sumOf { it.marketValueMinor ?: 0L }
+            val netLiqOpt = explicitNetLiqMinor ?: cashOpt?.let { it + positionsTotalMinor }
+
+            val trades = if (scopes.trades) {
+                parseTrades(stmtRoot.elementsByTag("Trade"), stmtAccountId, preferredCurrency)
+            } else {
+                emptyList()
+            }
+            val cashTxs = if (scopes.cashTransactions) {
+                parseCashTransactions(stmtRoot.elementsByTag("CashTransaction"), stmtAccountId, preferredCurrency)
+            } else {
+                emptyList()
+            }
+            if (scopes.corporateActions) {
+                val corpEls = stmtRoot.elementsByTag("CorporateAction")
+                totalCorporateActions += corpEls.size
+            }
+
+            accounts += BrokerAccountSnapshot(
+                provider = BrokerProviderId.IBKR_FLEX,
+                accountId = stmtAccountId,
+                accountHash = "",
+                accountName = accountName,
+                currency = preferredCurrency,
+                netLiquidationMinor = netLiqOpt ?: 0L,
+                cashBalanceMinor = cashOpt ?: 0L,
+                buyingPowerMinor = cashOpt?.coerceAtLeast(0L) ?: 0L,
+                maintenanceRequirementMinor = 0L,
+                excessLiquidityMinor = cashOpt?.coerceAtLeast(0L) ?: 0L,
+                positions = positions,
+                fetchedAtUtc = fetchedAtUtc,
+                hasNetLiquidation = netLiqOpt != null,
+                hasCashBalance = cashOpt != null,
+                hasBuyingPower = cashOpt != null,
+            )
+            allTransactions += trades
+            allTransactions += cashTxs
+        }
+
+        if (accounts.isEmpty()) {
+            throw BrokerApiException(
+                errorCode = "IBKR_FLEX_MISSING_ACCOUNT_ID",
+                message = "IBKR Flex statement lacked valid FlexStatement accountId identity",
+            )
+        }
 
         return IbkrFlexStatementResult(
-            account = snapshot,
-            transactions = trades + cashTxs,
+            account = accounts.first(),
+            transactions = allTransactions,
             rawReferenceCode = referenceCode,
+            accounts = accounts,
+            corporateActionsCount = totalCorporateActions,
         )
     }
 
-    private fun extractCashBalanceMinor(
+    private fun extractCashBalanceMinorOpt(
         cashReportEls: List<Element>,
         accountCurrency: String,
-    ): Long {
-        if (cashReportEls.isEmpty()) return 0L
+    ): Long? {
+        if (cashReportEls.isEmpty()) return null
         val exactMatch = cashReportEls.firstOrNull {
             it.attrOrNull("currency").equals(accountCurrency, ignoreCase = true)
         }
@@ -289,7 +354,7 @@ class AndroidIbkrFlexClient(
         }
         val selected = exactMatch ?: baseSummary ?: cashReportEls.first()
         val rawCash = selected.attrOrNull("endingCash") ?: selected.attrOrNull("endingSettledCash")
-        return BrokerParsingUtils.parseMinorUnits(rawCash, accountCurrency) ?: 0L
+        return BrokerParsingUtils.parseMinorUnits(rawCash, accountCurrency)
     }
 
     private fun parseOpenPositions(
@@ -565,7 +630,7 @@ class AndroidIbkrFlexClient(
                 typeLower.contains("withholding tax") || typeLower.contains("tax") -> {
                     grossAmountMinor = 0L
                     taxMinor = kotlin.math.abs(signedMinor)
-                    "TAX"
+                    "DIVIDEND_TAX_ADJUSTMENT"
                 }
                 typeLower.contains("dividend") || typeLower.contains("payment in lieu") -> {
                     "DIVIDEND"
@@ -788,6 +853,16 @@ class AndroidIbkrFlexClient(
     }
 
     private fun Document.elementsByTag(tagName: String): List<Element> {
+        val nodes = getElementsByTagName(tagName)
+        val out = ArrayList<Element>(nodes.length)
+        for (i in 0 until nodes.length) {
+            val item = nodes.item(i)
+            if (item is Element) out.add(item)
+        }
+        return out
+    }
+
+    private fun Element.elementsByTag(tagName: String): List<Element> {
         val nodes = getElementsByTagName(tagName)
         val out = ArrayList<Element>(nodes.length)
         for (i in 0 until nodes.length) {

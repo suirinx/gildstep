@@ -63,6 +63,7 @@ import {
   MaskedValue,
   maskAmountText
 } from '../common/MaskedValue'
+import { BrokerReadableScopesPanel } from './BrokerReadableScopesPanel'
 
 const DONUT_SERIES_VARS = [
   'var(--chart-series-1)',
@@ -358,6 +359,8 @@ function orderStatusTone(status: BrokerLiveOrderStatus): BadgeTone {
       return 'neutral'
     case 'REJECTED':
       return 'danger'
+    case 'UNKNOWN':
+      return 'warn'
   }
 }
 
@@ -625,6 +628,8 @@ export function BrokerLiveHubPanel() {
         return t('brokerLive.orderStatusCancelled', { defaultValue: 'Cancelled' })
       case 'REJECTED':
         return t('brokerLive.orderStatusRejected', { defaultValue: 'Rejected' })
+      case 'UNKNOWN':
+        return t('v1:r73.broker.orderStatusUnknown')
     }
   }
 
@@ -864,6 +869,13 @@ export function BrokerLiveHubPanel() {
 
   const handleRequestCancelOrder = async (order: BrokerLiveWorkingOrder) => {
     if (cancellingOrderId) return
+    if (
+      order.side === 'UNKNOWN' ||
+      order.status === 'UNKNOWN' ||
+      order.supportedForSingleLegEquity === false
+    ) {
+      return
+    }
     setCancellingOrderId(order.orderId)
     try {
       const res = await requestLiveTradeApproval(
@@ -2755,9 +2767,18 @@ export function BrokerLiveHubPanel() {
                               />
                             </td>
                             <td className="px-2.5 py-2 whitespace-nowrap">
-                              <Badge tone={orderStatusTone(order.status)}>
-                                {orderStatusLabel(order.status)}
-                              </Badge>
+                              <div className="flex flex-wrap items-center gap-1">
+                                <Badge tone={orderStatusTone(order.status)}>
+                                  {orderStatusLabel(order.status)}
+                                </Badge>
+                                {order.side === 'UNKNOWN' ||
+                                order.status === 'UNKNOWN' ||
+                                order.supportedForSingleLegEquity === false ? (
+                                  <span data-testid={`broker-order-unsupported-${order.orderId}`}>
+                                    <Badge tone="warn">{t('v1:r73.broker.orderUnsupportedBadge')}</Badge>
+                                  </span>
+                                ) : null}
+                              </div>
                             </td>
                             <td className="px-3 py-2 text-right whitespace-nowrap">
                               <button
@@ -2769,6 +2790,9 @@ export function BrokerLiveHubPanel() {
                                 }
                                 disabled={
                                   isOrderReadOnlyLocked ||
+                                  order.side === 'UNKNOWN' ||
+                                  order.status === 'UNKNOWN' ||
+                                  order.supportedForSingleLegEquity === false ||
                                   cancellingOrderId === order.orderId ||
                                   submittingBrokerTradeApproval
                                 }
@@ -3063,10 +3087,14 @@ export function BrokerLiveHubPanel() {
                           {t('brokerLive.whatIfCommission', { defaultValue: 'Commission' })}
                         </span>
                         <MaskedValue
-                          value={formatMoney(
-                            brokerOrderWhatIfPreview.estimatedCommissionMinor,
-                            brokerOrderWhatIfPreview.currency
-                          )}
+                          value={
+                            brokerOrderWhatIfPreview.estimatedCommissionMinor !== null
+                              ? formatMoney(
+                                  brokerOrderWhatIfPreview.estimatedCommissionMinor,
+                                  brokerOrderWhatIfPreview.currency
+                                )
+                              : '--'
+                          }
                         />
                       </div>
                       <div className="flex justify-between gap-1">
@@ -3563,6 +3591,9 @@ export function BrokerLiveHubPanel() {
           </section>
         </>
       ) : null}
+
+      {/* User-Controllable Broker Readable API Data Scope Matrix (Schwab + IBKR Gateway + IBKR Flex) */}
+      <BrokerReadableScopesPanel />
     </div>
   )
 }

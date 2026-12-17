@@ -86,10 +86,21 @@ data class PublicMarketChartSnapshot(
     val fetchedAtUtc: String,
     val requestedSymbol: String = symbol,
     val isReferenceFutures: Boolean = false,
+    val isIndex: Boolean = false,
+    val isVerifiedPublicName: Boolean = true,
 ) {
     fun matchesSymbol(query: String): Boolean {
         val q = query.trim()
         return symbol.equals(q, ignoreCase = true) || requestedSymbol.equals(q, ignoreCase = true)
+    }
+
+    fun matchesTarget(querySymbol: String, queryMarket: String, queryInterval: PublicChartInterval): Boolean {
+        if (!matchesSymbol(querySymbol)) return false
+        if (interval != queryInterval) return false
+        if (queryMarket.isNotBlank() && market.isNotBlank() && !market.equals(queryMarket, ignoreCase = true)) {
+            return false
+        }
+        return true
     }
 
     fun sourceBadge(isZh: Boolean): String {
@@ -404,14 +415,17 @@ class PublicMarketChartService(
             ?: dataObj.entries.firstOrNull()?.value?.let { runCatching { it.jsonObject }.getOrNull() }
             ?: return null
         val period = interval.tencentPeriod ?: "day"
-        val klineArr = symObj["qfq$period"]?.jsonArray
-            ?: symObj[period]?.jsonArray
-            ?: symObj["qfqday"]?.jsonArray
-            ?: symObj["day"]?.jsonArray
-            ?: return null
+        val exactArr = symObj["qfq$period"]?.jsonArray ?: symObj[period]?.jsonArray
+        val dailyFallbackArr = if (exactArr == null) {
+            symObj["qfqday"]?.jsonArray ?: symObj["day"]?.jsonArray
+        } else {
+            null
+        }
+        val klineArr = exactArr ?: dailyFallbackArr ?: return null
+        val usedDailyFallback = exactArr == null && dailyFallbackArr != null
 
         val zone = runCatching { ZoneId.of(timezone) }.getOrDefault(ZoneId.of("Asia/Shanghai"))
-        val bars = mutableListOf<PublicKlineBar>()
+        val rawBars = mutableListOf<PublicKlineBar>()
         for (el in klineArr) {
             val cols = runCatching { el.jsonArray }.getOrNull() ?: continue
             if (cols.size < 5) continue
@@ -422,7 +436,7 @@ class PublicMarketChartService(
             val lowScaled = parsePriceStr(cols[4].jsonPrimitive.content) ?: minOf(openScaled, closeScaled)
             val volume = cols.getOrNull(5)?.jsonPrimitive?.content?.trim()?.toDoubleOrNull()?.toLong()?.coerceAtLeast(0L) ?: 0L
             val tsMs = parseDateLabelToEpochMs(dateStr, zone)
-            bars += PublicKlineBar(
+            rawBars += PublicKlineBar(
                 timestampMs = tsMs,
                 dateLabel = dateStr,
                 open = openScaled,
@@ -432,21 +446,39 @@ class PublicMarketChartService(
                 volume = volume,
             )
         }
+        if (rawBars.isEmpty()) return null
+
+        // P1 #20: Never mislabel raw daily fallback bars as W1/MO1 — aggregate into real calendar W1/MO1 OHLC!
+        val bars = if (usedDailyFallback && (interval == PublicChartInterval.W1 || interval == PublicChartInterval.MO1)) {
+            aggregateDailyBarsToCalendarPeriod(rawBars, interval, zone)
+        } else if (usedDailyFallback && interval.isIntraday) {
+            return null
+        } else {
+            rawBars
+        }
         if (bars.isEmpty()) return null
 
         val latest = bars.last()
-        val prevCloseScaled = if (bars.size >= 2) bars[bars.lastIndex - 1].close else latest.open
-        val changeBps = if (prevCloseScaled > 0L) {
+        // P1 #19: ONLY derive daily prevClose/OHLC/volume from adjacent bars when interval == D1!
+        val prevCloseScaled = if (interval == PublicChartInterval.D1 && bars.size >= 2) {
+            bars[bars.lastIndex - 1].close
+        } else {
+            null
+        }
+        val changeBps = if (prevCloseScaled != null && prevCloseScaled > 0L) {
             MoneyMath.mulDivHalfEven(latest.close - prevCloseScaled, MoneyMath.BPS_SCALE, prevCloseScaled).toInt()
         } else {
             null
         }
-        val finalName = if (UsStockNamePolicy.isUsMarket(market) && resolveMajorIndexSpec(symbol) == null) {
+        val isIdx = resolveMajorIndexSpec(symbol) != null
+        val finalName = if (UsStockNamePolicy.isUsMarket(market) && !isIdx) {
             UsStockNamePolicy.resolveCanonicalUsName(symbol, rawName = fallbackDisplayName.ifBlank { symbol })
         } else {
             fallbackDisplayName.ifBlank { symbol }
         }
 
+        // P2 #4: Compute 52W High/Low strictly over the trailing 365 calendar days ending at latest bar!
+        val trailing52w = sliceTrailing52WeekBars(bars, interval)
         return PublicMarketChartSnapshot(
             symbol = symbol,
             displayName = finalName,
@@ -458,14 +490,15 @@ class PublicMarketChartService(
             lastPriceScaled = latest.close,
             prevCloseScaled = prevCloseScaled,
             changeBps = changeBps,
-            openScaled = latest.open,
-            highScaled = latest.high,
-            lowScaled = latest.low,
-            volume = latest.volume,
-            week52HighScaled = bars.maxOf { it.high },
-            week52LowScaled = bars.minOf { it.low },
+            openScaled = if (interval == PublicChartInterval.D1) latest.open else null,
+            highScaled = if (interval == PublicChartInterval.D1) latest.high else null,
+            lowScaled = if (interval == PublicChartInterval.D1) latest.low else null,
+            volume = if (interval == PublicChartInterval.D1) latest.volume else null,
+            week52HighScaled = trailing52w.maxOfOrNull { it.high },
+            week52LowScaled = trailing52w.minOfOrNull { it.low },
             bars = bars,
             fetchedAtUtc = fetchedAt.toString(),
+            isIndex = isIdx,
         )
     }
 
@@ -577,7 +610,8 @@ class PublicMarketChartService(
             resolvedName
         }
 
-        val has52wCoverage = hasFull52WeekSpan(bars, interval)
+        val trailing52w = sliceTrailing52WeekBars(bars, interval)
+        val isIdx = resolveMajorIndexSpec(symbol) != null
         return PublicMarketChartSnapshot(
             symbol = symbol,
             displayName = finalName,
@@ -593,10 +627,11 @@ class PublicMarketChartService(
             highScaled = if (interval == PublicChartInterval.D1) latest.high else null,
             lowScaled = if (interval == PublicChartInterval.D1) latest.low else null,
             volume = if (interval == PublicChartInterval.D1) latest.volume else null,
-            week52HighScaled = if (has52wCoverage) bars.maxOf { it.high } else null,
-            week52LowScaled = if (has52wCoverage) bars.minOf { it.low } else null,
+            week52HighScaled = trailing52w.maxOfOrNull { it.high },
+            week52LowScaled = trailing52w.minOfOrNull { it.low },
             bars = bars,
             fetchedAtUtc = fetchedAt.toString(),
+            isIndex = isIdx,
         )
     }
 
@@ -784,15 +819,15 @@ class PublicMarketChartService(
         val lowScaled = metaLow ?: if (interval == PublicChartInterval.D1) lastBar?.low else null
         val volume = meta["regularMarketVolume"]?.jsonPrimitive?.longOrNull
             ?: if (interval == PublicChartInterval.D1) lastBar?.volume else null
-        val has52wCoverage = hasFull52WeekSpan(bars, interval)
+        val trailing52w = sliceTrailing52WeekBars(bars, interval)
         val week52High = meta["fiftyTwoWeekHigh"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-            ?: if (has52wCoverage) bars.maxOfOrNull { it.high } else null
+            ?: trailing52w.maxOfOrNull { it.high }
         val week52Low = meta["fiftyTwoWeekLow"]?.jsonPrimitive?.doubleOrNull
             ?.takeIf { it.isFinite() && it > 0.0 }
             ?.let { doubleToPriceScaled(it) }
-            ?: if (has52wCoverage) bars.minOfOrNull { it.low } else null
+            ?: trailing52w.minOfOrNull { it.low }
 
         val currency = meta["currency"]?.jsonPrimitive?.content?.uppercase(Locale.US)?.takeIf { it.isNotBlank() }
             ?: fallbackCurrency
@@ -824,6 +859,7 @@ class PublicMarketChartService(
             week52LowScaled = week52Low,
             bars = bars,
             fetchedAtUtc = fetchedAt.toString(),
+            isIndex = isIndex || resolveMajorIndexSpec(symbol) != null || instrumentType.equals("INDEX", ignoreCase = true),
         )
     }
 
@@ -894,14 +930,22 @@ class PublicMarketChartService(
         }
         if (barsDesc.isEmpty()) return null
 
-        val bars = barsDesc.asReversed()
-        val latest = bars.last()
-        val prevClose = if (bars.size >= 2) bars[bars.lastIndex - 1].close else null
-        val changeBps = if (prevClose != null && prevClose > 0L) {
-            MoneyMath.mulDivHalfEven(latest.close - prevClose, MoneyMath.BPS_SCALE, prevClose).toInt()
+        val dailyBars = barsDesc.asReversed()
+        val latestDaily = dailyBars.last()
+        val dailyPrevClose = if (dailyBars.size >= 2) dailyBars[dailyBars.lastIndex - 1].close else null
+        val dailyChangeBps = if (dailyPrevClose != null && dailyPrevClose > 0L) {
+            MoneyMath.mulDivHalfEven(latestDaily.close - dailyPrevClose, MoneyMath.BPS_SCALE, dailyPrevClose).toInt()
         } else {
             latestPctBps
         }
+
+        // P1 #20: Aggregate EastMoney OTC fund daily NAV into real calendar W1 / MO1 OHLC bars!
+        val outputBars = when (interval) {
+            PublicChartInterval.W1, PublicChartInterval.MO1 ->
+                aggregateDailyBarsToCalendarPeriod(dailyBars, interval, zone)
+            else -> dailyBars
+        }
+        val trailing52w = sliceTrailing52WeekBars(dailyBars, PublicChartInterval.D1)
 
         return PublicMarketChartSnapshot(
             symbol = fundCode,
@@ -911,16 +955,16 @@ class PublicMarketChartService(
             interval = interval,
             sourceId = "eastmoney_otc_nav",
             isOfficialBroker = false,
-            lastPriceScaled = latest.close,
-            prevCloseScaled = prevClose,
-            changeBps = changeBps,
-            openScaled = latest.open,
-            highScaled = latest.high,
-            lowScaled = latest.low,
+            lastPriceScaled = latestDaily.close,
+            prevCloseScaled = dailyPrevClose,
+            changeBps = dailyChangeBps,
+            openScaled = if (interval == PublicChartInterval.D1) latestDaily.open else null,
+            highScaled = if (interval == PublicChartInterval.D1) latestDaily.high else null,
+            lowScaled = if (interval == PublicChartInterval.D1) latestDaily.low else null,
             volume = null,
-            week52HighScaled = bars.maxOf { it.high },
-            week52LowScaled = bars.minOf { it.low },
-            bars = bars,
+            week52HighScaled = trailing52w.maxOfOrNull { it.high },
+            week52LowScaled = trailing52w.minOfOrNull { it.low },
+            bars = outputBars,
             fetchedAtUtc = fetchedAt.toString(),
         )
     }
@@ -1016,6 +1060,7 @@ class PublicMarketChartService(
         const val DEFAULT_TENCENT_KLINE_BASE_URL = "https://web.ifzq.gtimg.cn"
 
         private const val MIN_52W_SPAN_MS = 300L * 86_400_000L
+        private const val WINDOW_52W_MS = 365L * 86_400_000L
 
         /**
          * Returns true ONLY when the bar series actually spans ~52 weeks (never intraday minute
@@ -1030,6 +1075,61 @@ class PublicMarketChartService(
                 PublicChartInterval.W1 -> bars.size >= 48
                 PublicChartInterval.MO1 -> bars.size >= 11
                 else -> false
+            }
+        }
+
+        /**
+         * P2 #4: Slices bars strictly to the trailing 365 calendar days ending on `bars.last().timestampMs`
+         * BEFORE computing 52W High/Low (returns empty if 52W coverage is absent so caller yields `null`!).
+         */
+        fun sliceTrailing52WeekBars(
+            bars: List<PublicKlineBar>,
+            interval: PublicChartInterval,
+        ): List<PublicKlineBar> {
+            if (!hasFull52WeekSpan(bars, interval)) return emptyList()
+            val latestTs = bars.last().timestampMs
+            if (latestTs <= 0L) return emptyList()
+            val cutoffTs = latestTs - WINDOW_52W_MS
+            return bars.filter { it.timestampMs >= cutoffTs }
+        }
+
+        /**
+         * P1 #20: Aggregates chronological daily bars into authentic calendar ISO-week (`W1`) or
+         * calendar-month (`MO1`) OHLC bars (open=first, high=max, low=min, close=last, volume=sum).
+         */
+        fun aggregateDailyBarsToCalendarPeriod(
+            dailyBars: List<PublicKlineBar>,
+            interval: PublicChartInterval,
+            zone: ZoneId = ZoneId.of("Asia/Shanghai"),
+        ): List<PublicKlineBar> {
+            if (dailyBars.isEmpty()) return emptyList()
+            if (interval != PublicChartInterval.W1 && interval != PublicChartInterval.MO1) return dailyBars
+            val weekFields = java.time.temporal.WeekFields.ISO
+            val grouped = linkedMapOf<String, MutableList<PublicKlineBar>>()
+            for (bar in dailyBars) {
+                val localDate = runCatching { LocalDate.parse(bar.dateLabel.take(10)) }.getOrNull()
+                    ?: Instant.ofEpochMilli(bar.timestampMs).atZone(zone).toLocalDate()
+                val bucketKey = if (interval == PublicChartInterval.W1) {
+                    val wy = localDate.get(weekFields.weekBasedYear())
+                    val wn = localDate.get(weekFields.weekOfWeekBasedYear())
+                    String.format(Locale.US, "%04d-W%02d", wy, wn)
+                } else {
+                    String.format(Locale.US, "%04d-%02d", localDate.year, localDate.monthValue)
+                }
+                grouped.getOrPut(bucketKey) { mutableListOf() }.add(bar)
+            }
+            return grouped.values.map { bucket ->
+                val first = bucket.first()
+                val last = bucket.last()
+                PublicKlineBar(
+                    timestampMs = last.timestampMs,
+                    dateLabel = last.dateLabel,
+                    open = first.open,
+                    high = bucket.maxOf { it.high },
+                    low = bucket.minOf { it.low },
+                    close = last.close,
+                    volume = bucket.sumOf { it.volume },
+                )
             }
         }
 

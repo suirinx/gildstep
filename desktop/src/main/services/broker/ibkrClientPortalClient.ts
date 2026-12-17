@@ -7,6 +7,8 @@ import http from 'node:http'
 import https from 'node:https'
 import { APP_USER_AGENT } from '../../appVersion'
 import type {
+  BrokerExecutionTradeItem,
+  BrokerFyiNotificationItem,
   BrokerLiveAccountSummary,
   BrokerLiveOptionPosition,
   BrokerLiveOrderSide,
@@ -16,6 +18,7 @@ import type {
   BrokerLivePosition,
   BrokerLiveQuote,
   BrokerLiveWorkingOrder,
+  BrokerLiveWorkingOrderSide,
   BrokerOptionChainContract,
   BrokerOptionChainSnapshot,
   BrokerOrderIntentInput,
@@ -291,13 +294,14 @@ export interface ParsedIbkrMonetaryField {
 }
 
 /**
- * Strict parser for official IBKR Client Portal What-If string/number fields such as:
+ * Strict full-string parser for official IBKR Client Portal What-If string/number fields such as:
  * - `"1,977.60 USD"`
  * - `"1.00 USD"`
  * - `"-1.00 USD"`
  * - `"100 shares"`
  * - `"494.40"` / `494.4`
- * Never silently coerces unparseable garbage to `0`.
+ * Strictly validates thousands grouping (rejects malformed `"1,97 USD"`), parses exact currency token,
+ * and NEVER silently coerces unparseable garbage to `0`.
  */
 export function parseIbkrMonetaryField(raw: unknown): ParsedIbkrMonetaryField | null {
   if (typeof raw === 'number') {
@@ -314,16 +318,22 @@ export function parseIbkrMonetaryField(raw: unknown): ParsedIbkrMonetaryField | 
   if (!trimmed || /^(?:n\/?a|--|-)$/i.test(trimmed)) return null
 
   const match =
-    /^([+-]?)\s*[$€£]?\s*(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?:\s+([A-Za-z]{3}|shares?|shs|%))?$/i.exec(
+    /^([+-]?)\s*[$€£]?\s*(?:(\d{1,3}(?:,\d{3})+)|(\d+))(\.\d+)?(?:\s+([A-Za-z]{3}|shares?|shs|%))?$/i.exec(
       trimmed
     )
   if (!match) return null
   const sign = match[1] === '-' ? -1 : 1
-  const numericText = match[2].replace(/,/g, '')
+  const intPart = (match[2] ?? match[3] ?? '').replace(/,/g, '')
+  const fracPart = match[4] ?? ''
+  const numericText = `${intPart}${fracPart}`
   const parsed = Number(numericText)
   if (!Number.isFinite(parsed)) return null
-  const rawUnit = match[3] ? match[3].trim() : null
-  const unit = rawUnit ? (rawUnit.length === 3 && rawUnit.toLowerCase() !== 'shs' ? rawUnit.toUpperCase() : rawUnit.toLowerCase()) : null
+  const rawUnit = match[5] ? match[5].trim() : null
+  const unit = rawUnit
+    ? rawUnit.length === 3 && rawUnit.toLowerCase() !== 'shs'
+      ? rawUnit.toUpperCase()
+      : rawUnit.toLowerCase()
+    : null
   return {
     value: sign * parsed,
     unit
@@ -344,13 +354,78 @@ function extractIbkrReplyMessages(rawMsg: unknown): string[] {
 
 function normalizeIbkrOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
   const upper = (raw ?? '').trim().toUpperCase()
+  if (!upper) return 'UNKNOWN'
   if (upper.includes('CANCEL')) return 'CANCELLED'
   if (upper.includes('REJECT') || upper.includes('INACTIVE')) return 'REJECTED'
   if (upper === 'FILLED') return 'FILLED'
   if (upper.includes('PARTIAL')) return 'PARTIALLY_FILLED'
   if (upper.includes('PRESUBMIT')) return 'PRESUBMITTED'
   if (upper.includes('PENDING')) return 'PENDING_SUBMIT'
-  return 'WORKING'
+  if (
+    upper === 'SUBMITTED' ||
+    upper === 'WORKING' ||
+    upper === 'OPEN' ||
+    upper === 'ACTIVE'
+  ) {
+    return 'WORKING'
+  }
+  return 'UNKNOWN'
+}
+
+function classifyIbkrOrderSubmissionResponse(
+  first: Record<string, unknown> | null,
+  actionLabel: 'placeOrder' | 'replaceOrder' | 'confirmOrderReply',
+  defaultSuccessMessage: string
+): IbkrOrderSubmissionReceipt {
+  if (!first || Object.keys(first).length === 0) {
+    return {
+      orderId: '',
+      status: 'UNVERIFIED_RECONCILE_REQUIRED',
+      message: `IBKR ${actionLabel} returned an empty payload; reconcile active working orders before retrying`
+    }
+  }
+
+  // NEVER auto-confirm IBKR reply challenges (`{ id, message }`)! Surface explicitly for human confirmation.
+  if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
+    const replyId = assertSafePathSegment(first.id, 'replyId')
+    const replyMessages = extractIbkrReplyMessages(first.message)
+    const replyMessage =
+      replyMessages.join(' ') ||
+      `IBKR requires explicit confirmation before accepting this ${actionLabel}`
+    return {
+      orderId: '',
+      status: 'CONFIRMATION_REQUIRED',
+      replyId,
+      replyMessage,
+      replyMessages: replyMessages.length > 0 ? replyMessages : [replyMessage],
+      message: replyMessage
+    }
+  }
+
+  const rawStatus = String(first.order_status ?? first.status ?? '').trim()
+  if (rawStatus && /^(?:rejected|inactive|cancelled|canceled|error|failed)$/i.test(rawStatus)) {
+    throw new IbkrClientPortalError(
+      'BROKER_API_ERROR',
+      `IBKR ${actionLabel} was rejected by broker (order_status=${rawStatus})`
+    )
+  }
+
+  const rawOrderId = first.order_id ?? first.orderId
+  const normalizedOrderId =
+    rawOrderId !== undefined && rawOrderId !== null ? String(rawOrderId).trim() : ''
+  if (!normalizedOrderId || !rawStatus) {
+    return {
+      orderId: normalizedOrderId,
+      status: 'UNVERIFIED_RECONCILE_REQUIRED',
+      message: `IBKR ${actionLabel} response lacked verified order_id or order_status; reconcile working orders before retrying`
+    }
+  }
+
+  return {
+    orderId: normalizedOrderId,
+    status: rawStatus,
+    message: defaultSuccessMessage
+  }
 }
 
 function normalizeIbkrOrderType(raw: string | undefined): BrokerLiveOrderType {
@@ -536,6 +611,9 @@ export class IbkrClientPortalClient {
   private readonly getReadOnlyLock?: () => boolean
   private readonly activeControllers = new Set<AbortController>()
   private readonly contractCache = new Map<string, IbkrResolvedContract>()
+  private iserverAccountsInitialized = false
+  private selectedTradingAccountId: string | null = null
+  private accountSelectionChain: Promise<void> = Promise.resolve()
 
   constructor(options?: IbkrClientPortalClientOptions) {
     const validated = validateIbkrGatewayBaseUrl(options?.baseUrl ?? DEFAULT_IBKR_GATEWAY_BASE_URL)
@@ -554,6 +632,8 @@ export class IbkrClientPortalClient {
       const cleanBasePath = validated.pathname.replace(/\/+$/, '')
       this.baseUrl = `${validated.protocol}//${validated.host}${cleanBasePath}`
       this.contractCache.clear()
+      this.iserverAccountsInitialized = false
+      this.selectedTradingAccountId = null
     }
     if (opts.allowSelfSignedLoopbackTls !== undefined) {
       this.allowSelfSignedLoopbackTls = Boolean(opts.allowSelfSignedLoopbackTls)
@@ -1034,7 +1114,43 @@ export class IbkrClientPortalClient {
     return { positions, optionPositions }
   }
 
-  public async getLiveOrders(): Promise<BrokerLiveWorkingOrder[]> {
+  /**
+   * Per official IBKR Client Portal live-orders protocol:
+   * initializes `/v1/api/iserver/accounts` and serially switches the active trading account
+   * via `POST /v1/api/iserver/account` before querying account-scoped live orders.
+   */
+  public async ensureIserverAccountSelected(targetAccountId?: string): Promise<void> {
+    const run = async (): Promise<void> => {
+      if (!this.iserverAccountsInitialized) {
+        try {
+          await this.requestJson<unknown>('/v1/api/iserver/accounts', { method: 'GET' })
+        } catch {
+          // Non-fatal in minimal mock gateways; subsequent order call will enforce authoritative errors
+        }
+        this.iserverAccountsInitialized = true
+      }
+      if (targetAccountId && targetAccountId.trim()) {
+        const safeAcct = assertSafePathSegment(targetAccountId, 'accountId')
+        if (this.selectedTradingAccountId !== safeAcct) {
+          try {
+            await this.requestJson<unknown>('/v1/api/iserver/account', {
+              method: 'POST',
+              body: { acctId: safeAcct }
+            })
+            this.selectedTradingAccountId = safeAcct
+          } catch {
+            // Leave selectedTradingAccountId unset so next call retries selection
+          }
+        }
+      }
+    }
+    const next = this.accountSelectionChain.then(run, run)
+    this.accountSelectionChain = next.catch(() => {})
+    await next
+  }
+
+  public async getLiveOrders(targetAccountId?: string): Promise<BrokerLiveWorkingOrder[]> {
+    await this.ensureIserverAccountSelected(targetAccountId)
     const res = await this.requestJson<Record<string, unknown>>('/v1/api/iserver/account/orders', {
       method: 'GET'
     })
@@ -1059,8 +1175,16 @@ export class IbkrClientPortalClient {
       const orderId = String(row.orderId ?? row.id ?? '').trim()
       const symbol = String(row.ticker ?? row.symbol ?? '').trim().toUpperCase()
       if (!orderId || !symbol) continue
-      const sideRaw = String(row.side ?? 'BUY').toUpperCase()
-      const side: BrokerLiveOrderSide = sideRaw === 'SELL' ? 'SELL' : 'BUY'
+      // NEVER default missing/unknown side to 'BUY'!
+      const sideRaw = typeof row.side === 'string' ? row.side.trim().toUpperCase() : ''
+      const side: BrokerLiveWorkingOrderSide =
+        sideRaw === 'BUY' ? 'BUY' : sideRaw === 'SELL' ? 'SELL' : 'UNKNOWN'
+      const rawConidStr =
+        row.conid !== undefined && row.conid !== null ? String(row.conid).trim() : ''
+      const conid = /^[1-9]\d*$/.test(rawConidStr) ? rawConidStr : null
+      const secTypeRaw = String(row.secType ?? row.assetClass ?? '').trim().toUpperCase()
+      const isSupportedEquity =
+        (side === 'BUY' || side === 'SELL') && (!secTypeRaw || secTypeRaw === 'STK')
       const totalSize = toFiniteNumber(row.totalSize) ?? toFiniteNumber(row.remainingQuantity) ?? 0
       const filled = toFiniteNumber(row.filledQuantity) ?? 0
       const remaining =
@@ -1069,9 +1193,9 @@ export class IbkrClientPortalClient {
       out.push({
         orderId,
         provider: 'ibkr',
-        accountId: String(row.acct ?? row.account ?? ''),
+        accountId: String(row.acct ?? row.account ?? '').trim(),
         symbol,
-        conid: row.conid !== undefined && row.conid !== null ? String(row.conid) : null,
+        conid,
         side,
         orderType: normalizeIbkrOrderType(
           typeof row.orderType === 'string' ? row.orderType : undefined
@@ -1086,10 +1210,125 @@ export class IbkrClientPortalClient {
         status: normalizeIbkrOrderStatus(typeof row.status === 'string' ? row.status : undefined),
         submittedAt: typeof row.lastExecutionTime === 'string' ? row.lastExecutionTime : nowIso,
         updatedAt: nowIso,
-        description: typeof row.orderDesc === 'string' ? row.orderDesc : undefined
+        description: typeof row.orderDesc === 'string' ? row.orderDesc : undefined,
+        supportedForSingleLegEquity: isSupportedEquity,
+        rawInstruction: sideRaw || null
       })
     }
     return out
+  }
+
+  public async getRecentExecutions(days = 7): Promise<BrokerExecutionTradeItem[]> {
+    const safeDays = Math.max(1, Math.min(7, Math.trunc(days)))
+    await this.ensureIserverAccountSelected()
+    const res = await this.requestJson<unknown>('/v1/api/iserver/account/trades', {
+      method: 'GET',
+      query: { days: String(safeDays) }
+    })
+    if (!res.ok) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR Client Portal trades fetch failed with HTTP ${res.status}`
+      )
+    }
+    const rows = Array.isArray(res.data) ? res.data : []
+    const nowIso = this.nowProvider().toISOString()
+    const out: BrokerExecutionTradeItem[] = []
+    for (const item of rows) {
+      const row = asRecord(item)
+      if (!row) continue
+      const executionId = String(row.execution_id ?? row.executionId ?? '').trim()
+      const symbol = String(row.symbol ?? row.ticker ?? '').trim().toUpperCase()
+      if (!executionId || !symbol) continue
+      const sideRaw = String(row.side ?? '').trim().toUpperCase()
+      const side: BrokerLiveWorkingOrderSide =
+        sideRaw === 'B' || sideRaw === 'BUY'
+          ? 'BUY'
+          : sideRaw === 'S' || sideRaw === 'SELL'
+            ? 'SELL'
+            : 'UNKNOWN'
+      const qty = Math.abs(toFiniteNumber(row.size ?? row.quantity) ?? 0)
+      const price = toFiniteNumber(row.price) ?? 0
+      const commission = toFiniteNumber(row.commission)
+      const currency = normalizeBrokerCurrency(String(row.currency ?? 'USD'), 'USD') ?? 'USD'
+      out.push({
+        executionId,
+        orderId:
+          row.order_ref !== undefined && row.order_ref !== null && String(row.order_ref).trim()
+            ? String(row.order_ref).trim()
+            : row.order_id !== undefined && row.order_id !== null && String(row.order_id).trim()
+              ? String(row.order_id).trim()
+              : null,
+        accountId: String(row.account ?? row.acctId ?? '').trim(),
+        symbol,
+        side,
+        quantity: qty,
+        price,
+        commission,
+        currency,
+        executedAt:
+          typeof row.trade_time === 'string' && row.trade_time.trim()
+            ? row.trade_time.trim()
+            : typeof row.trade_time_r === 'number' && Number.isFinite(row.trade_time_r)
+              ? new Date(row.trade_time_r).toISOString()
+              : nowIso,
+        exchange: typeof row.exchange === 'string' && row.exchange.trim() ? row.exchange.trim() : null
+      })
+    }
+    return out
+  }
+
+  public async getFyiNotifications(): Promise<{
+    unreadCount: number
+    items: BrokerFyiNotificationItem[]
+  }> {
+    const [unreadRes, listRes] = await Promise.all([
+      this.requestJson<unknown>('/v1/api/fyi/unreadnumber', { method: 'GET' }),
+      this.requestJson<unknown>('/v1/api/fyi/notifications', {
+        method: 'GET',
+        query: { max: '20' }
+      })
+    ])
+    if (!listRes.ok && !unreadRes.ok) {
+      throw new IbkrClientPortalError(
+        'BROKER_API_ERROR',
+        `IBKR Client Portal FYI notifications fetch failed with HTTP ${listRes.status}`
+      )
+    }
+    const unreadRec = asRecord(unreadRes.data)
+    const parsedUnread = toFiniteNumber(unreadRec?.BN ?? unreadRec?.unread ?? unreadRes.data) ?? 0
+    const rawItems = Array.isArray(listRes.data) ? listRes.data : []
+    const items: BrokerFyiNotificationItem[] = []
+    for (const raw of rawItems) {
+      const rec = asRecord(raw)
+      if (!rec) continue
+      const id = String(rec.ID ?? rec.id ?? '').trim()
+      const title = String(rec.MS ?? rec.headline ?? rec.title ?? '').trim()
+      const body = String(rec.MD ?? rec.body ?? rec.text ?? title).trim()
+      if (!id && !title) continue
+      items.push({
+        id: id || `fyi-${items.length + 1}`,
+        title: title || 'IBKR Notification',
+        body,
+        category:
+          typeof rec.FC === 'string' && rec.FC.trim()
+            ? rec.FC.trim()
+            : typeof rec.category === 'string' && rec.category.trim()
+              ? rec.category.trim()
+              : null,
+        receivedAt:
+          typeof rec.D === 'string' && rec.D.trim()
+            ? rec.D.trim()
+            : typeof rec.date === 'string' && rec.date.trim()
+              ? rec.date.trim()
+              : null,
+        unread: String(rec.R ?? rec.read ?? '0').trim() === '0'
+      })
+    }
+    return {
+      unreadCount: Math.max(0, Math.trunc(parsedUnread)),
+      items
+    }
   }
 
   public async resolveContract(
@@ -1110,25 +1349,48 @@ export class IbkrClientPortalClient {
     if (!res.ok || !Array.isArray(res.data)) return null
 
     // Strict US primary listing exchanges — NEVER accept unverified SMART-only or non-US venues (e.g. LSE)
-    const US_PRIMARY_EXCHANGES = new Set(['NASDAQ', 'NYSE', 'ARCA', 'AMEX', 'BATS', 'IEX'])
+    const US_PRIMARY_EXCHANGES = new Set([
+      'NASDAQ',
+      'NYSE',
+      'ARCA',
+      'NYSE ARCA',
+      'AMEX',
+      'BATS',
+      'IEX',
+      'ISLAND'
+    ])
     const verifiedMatches: IbkrResolvedContract[] = []
     const seenConids = new Set<string>()
 
     const extractExchangeCandidate = (rec: Record<string, unknown>): string | null => {
-      const explicitListing = String(rec.listingExchange ?? rec.exchange ?? '').trim().toUpperCase()
+      const explicitListing = String(
+        rec.listingExchange ?? rec.listing_exchange ?? rec.primary_exchange ?? rec.exchange ?? ''
+      )
+        .trim()
+        .toUpperCase()
       if (explicitListing) return explicitListing
       const desc = String(rec.description ?? '').trim().toUpperCase()
-      if (desc && /^[A-Z0-9._-]{2,16}$/.test(desc)) return desc
-      if (Array.isArray(rec.sections)) {
-        for (const s of rec.sections) {
-          const sRec = asRecord(s)
-          const sType = String(sRec?.secType ?? '').trim().toUpperCase()
-          const sExch = String(sRec?.exchange ?? '').trim().toUpperCase()
-          if (sType === targetSecType && sExch) {
-            const firstVenue = sExch.split(';')[0]?.trim() ?? ''
-            if (firstVenue) return firstVenue
-          }
-        }
+      if (desc && /^[A-Z0-9 ._-]{2,16}$/.test(desc) && US_PRIMARY_EXCHANGES.has(desc)) return desc
+      return null
+    }
+
+    const findMatchingContractDetail = (
+      payload: unknown,
+      expectedConid: string,
+      expectedSymbol: string
+    ): Record<string, unknown> | null => {
+      const candidates = Array.isArray(payload) ? payload : payload ? [payload] : []
+      for (const rawEntry of candidates) {
+        const rec = asRecord(rawEntry)
+        if (!rec) continue
+        const recConid = String(rec.conid ?? rec.con_id ?? '').trim()
+        // NEVER blindly accept [0] if conid is missing or belongs to another contract!
+        if (!recConid || recConid !== expectedConid) continue
+        const recSymbol = String(rec.symbol ?? rec.ticker ?? rec.local_symbol ?? '')
+          .trim()
+          .toUpperCase()
+        if (recSymbol && recSymbol !== expectedSymbol) continue
+        return rec
       }
       return null
     }
@@ -1165,44 +1427,72 @@ export class IbkrClientPortalClient {
         continue
       }
 
-      // If primary exchange or currency was omitted (or only SMART), confirm via /iserver/secdef/info
+      // If primary exchange or currency was omitted (or only SMART), confirm via official
+      // /iserver/contract/{conid}/info first, falling back to /iserver/secdef/info?conid=...&sectype=STK.
+      // NEVER blindly take [0] — require exact conid + symbol + secType match and reject search/detail conflicts!
       let verifiedSecType = directSecType || (sectionSecTypes.includes(targetSecType) ? targetSecType : '')
+      const searchExchange = exchange
+      const searchCurrency = currency
       if (!exchange || exchange === 'SMART' || !currency) {
+        let infoRec: Record<string, unknown> | null = null
         try {
-          const infoRes = await this.requestJson<unknown>('/v1/api/iserver/secdef/info', {
-            method: 'GET',
-            query: { conid }
-          })
-          if (infoRes.ok) {
-            const infoRec = Array.isArray(infoRes.data)
-              ? asRecord(infoRes.data[0])
-              : asRecord(infoRes.data)
-            if (infoRec) {
-              const infoSecType = String(
-                infoRec.instrument_type ?? infoRec.secType ?? infoRec.assetClass ?? ''
-              )
-                .trim()
-                .toUpperCase()
-              if (infoSecType) {
-                verifiedSecType = infoSecType
-              }
-              const infoExchange = String(
-                infoRec.listingExchange ?? infoRec.exchange ?? ''
-              )
-                .trim()
-                .toUpperCase()
-              if (infoExchange) {
-                exchange = infoExchange
-              }
-              const infoCurrencyRaw =
-                typeof infoRec.currency === 'string' ? infoRec.currency.trim().toUpperCase() : ''
-              if (infoCurrencyRaw) {
-                currency = normalizeBrokerCurrency(infoCurrencyRaw)
-              }
-            }
+          const contractInfoRes = await this.requestJson<unknown>(
+            `/v1/api/iserver/contract/${conid}/info`,
+            { method: 'GET' }
+          )
+          if (contractInfoRes.ok) {
+            infoRec = findMatchingContractDetail(contractInfoRes.data, conid, clean)
           }
         } catch {
-          // Fail closed below if contract metadata could not be verified
+          // Fall through to secdef/info
+        }
+        if (!infoRec) {
+          try {
+            const infoRes = await this.requestJson<unknown>('/v1/api/iserver/secdef/info', {
+              method: 'GET',
+              query: { conid, sectype: targetSecType }
+            })
+            if (infoRes.ok) {
+              infoRec = findMatchingContractDetail(infoRes.data, conid, clean)
+            }
+          } catch {
+            // Fail closed below if contract metadata could not be verified
+          }
+        }
+        if (infoRec) {
+          const infoSecType = String(
+            infoRec.instrument_type ?? infoRec.secType ?? infoRec.asset_class ?? infoRec.assetClass ?? ''
+          )
+            .trim()
+            .toUpperCase()
+          if (infoSecType) {
+            verifiedSecType = infoSecType
+          }
+          const infoExchange = String(
+            infoRec.listingExchange ??
+              infoRec.listing_exchange ??
+              infoRec.primary_exchange ??
+              infoRec.exchange ??
+              ''
+          )
+            .trim()
+            .toUpperCase()
+          if (infoExchange) {
+            // Reject if search and detail explicitly disagree on primary exchange
+            if (searchExchange && searchExchange !== 'SMART' && infoExchange !== searchExchange) {
+              continue
+            }
+            exchange = infoExchange
+          }
+          const infoCurrencyRaw =
+            typeof infoRec.currency === 'string' ? infoRec.currency.trim().toUpperCase() : ''
+          if (infoCurrencyRaw) {
+            const parsedDetailCurrency = normalizeBrokerCurrency(infoCurrencyRaw)
+            if (searchCurrency && parsedDetailCurrency && parsedDetailCurrency !== searchCurrency) {
+              continue
+            }
+            currency = parsedDetailCurrency
+          }
         }
       }
 
@@ -1704,7 +1994,9 @@ export class IbkrClientPortalClient {
         `Order currency "${intent.currency}" conflicts with verified IBKR contract currency "${resolvedContract.currency}" for "${symbol}"`
       )
     }
-    let currency: CurrencyCode = resolvedContract?.currency ?? intent.currency ?? 'USD'
+    // Frozen contract currency is ALWAYS checked even when `intent.conid` was pre-resolved!
+    const expectedCurrency: CurrencyCode = resolvedContract?.currency ?? intent.currency ?? 'USD'
+    const currency: CurrencyCode = expectedCurrency
 
     const orderBody = {
       orders: [
@@ -1754,6 +2046,21 @@ export class IbkrClientPortalClient {
     const equityRec = asRecord(data.equity) ?? {}
     const initMarginRec = asRecord(data.initial) ?? {}
 
+    const assertWhatIfFieldCurrency = (
+      fieldName: string,
+      parsed: ParsedIbkrMonetaryField | null
+    ): void => {
+      if (!parsed || !parsed.unit || parsed.unit.length !== 3) return
+      const upperUnit = parsed.unit.toUpperCase()
+      const normalized = normalizeBrokerCurrency(upperUnit)
+      if (!normalized || normalized !== expectedCurrency) {
+        throw new IbkrClientPortalError(
+          'BROKER_API_ERROR',
+          `IBKR What-If ${fieldName} currency "${upperUnit}" conflicts with verified contract currency "${expectedCurrency}"`
+        )
+      }
+    }
+
     const parsedAmount = parseIbkrMonetaryField(amountRec.amount)
     if (!parsedAmount || !Number.isFinite(parsedAmount.value) || parsedAmount.value <= 0) {
       throw new IbkrClientPortalError(
@@ -1761,18 +2068,7 @@ export class IbkrClientPortalClient {
         'IBKR What-If order preview returned missing or unparseable amount field'
       )
     }
-    if (parsedAmount.unit && parsedAmount.unit.length === 3) {
-      const amountCurrency = normalizeBrokerCurrency(parsedAmount.unit)
-      if (amountCurrency) {
-        if (resolvedContract?.currency && amountCurrency !== resolvedContract.currency) {
-          throw new IbkrClientPortalError(
-            'BROKER_API_ERROR',
-            `IBKR What-If amount currency "${amountCurrency}" conflicts with resolved contract currency "${resolvedContract.currency}"`
-          )
-        }
-        currency = amountCurrency
-      }
-    }
+    assertWhatIfFieldCurrency('amount', parsedAmount)
 
     const hasCommissionRaw =
       amountRec.commission !== undefined &&
@@ -1785,6 +2081,7 @@ export class IbkrClientPortalClient {
         'IBKR What-If order preview returned unparseable commission field'
       )
     }
+    assertWhatIfFieldCurrency('commission', parsedCommission)
 
     const hasTotalRaw =
       amountRec.total !== undefined &&
@@ -1797,12 +2094,21 @@ export class IbkrClientPortalClient {
         'IBKR What-If order preview returned unparseable total field'
       )
     }
+    assertWhatIfFieldCurrency('total', parsedTotal)
+
+    const parsedMarginChange = parseIbkrMonetaryField(initMarginRec.change)
+    assertWhatIfFieldCurrency('initial.change', parsedMarginChange)
+    const parsedEquityChange = parseIbkrMonetaryField(equityRec.change)
+    assertWhatIfFieldCurrency('equity.change', parsedEquityChange)
 
     const estimatedAmountMajor = parsedAmount.value
-    const commissionMajor = parsedCommission ? parsedCommission.value : 0
-    const totalMajor = parsedTotal ? parsedTotal.value : estimatedAmountMajor + commissionMajor
-    const marginChangeMajor = parseIbkrMonetaryField(initMarginRec.change)?.value ?? null
-    const equityChangeMajor = parseIbkrMonetaryField(equityRec.change)?.value ?? null
+    // Keep unknown commission explicitly `null` (never substitute $0 or $1!)
+    const commissionMajor: number | null = parsedCommission ? parsedCommission.value : null
+    const totalMajor = parsedTotal
+      ? parsedTotal.value
+      : estimatedAmountMajor + (commissionMajor ?? 0)
+    const marginChangeMajor = parsedMarginChange?.value ?? null
+    const equityChangeMajor = parsedEquityChange?.value ?? null
 
     const warnings: string[] = []
     const pushWarnValue = (rawWarn: unknown): void => {
@@ -1838,7 +2144,8 @@ export class IbkrClientPortalClient {
       currency,
       estimatedPrice,
       estimatedAmountMinor: toMinor(estimatedAmountMajor, currency),
-      estimatedCommissionMinor: toMinor(commissionMajor, currency),
+      estimatedCommissionMinor:
+        commissionMajor !== null ? toMinor(commissionMajor, currency) : null,
       estimatedTotalCostMinor: toMinor(totalMajor, currency),
       marginImpactMinor:
         marginChangeMajor !== null ? toMinor(marginChangeMajor, currency) : null,
@@ -1912,43 +2219,11 @@ export class IbkrClientPortalClient {
     }
 
     const first = Array.isArray(res.data) ? asRecord(res.data[0]) : asRecord(res.data)
-    if (!first) {
-      throw new IbkrClientPortalError(
-        'BROKER_API_ERROR',
-        'IBKR placeOrder returned an empty response payload'
-      )
-    }
-
-    // NEVER auto-confirm IBKR reply challenges (`{ id, message }`)! Surface explicitly for human confirmation.
-    if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
-      const replyId = assertSafePathSegment(first.id, 'replyId')
-      const replyMessages = extractIbkrReplyMessages(first.message)
-      const replyMessage =
-        replyMessages.join(' ') ||
-        'IBKR requires explicit confirmation before accepting this order'
-      return {
-        orderId: '',
-        status: 'CONFIRMATION_REQUIRED',
-        replyId,
-        replyMessage,
-        replyMessages: replyMessages.length > 0 ? replyMessages : [replyMessage],
-        message: replyMessage
-      }
-    }
-
-    const rawOrderId = first.order_id ?? first.orderId
-    if (rawOrderId === undefined || rawOrderId === null || String(rawOrderId).trim().length === 0) {
-      throw new IbkrClientPortalError(
-        'BROKER_API_ERROR',
-        'IBKR placeOrder response missing both order_id and confirmation replyId'
-      )
-    }
-
-    return {
-      orderId: String(rawOrderId).trim(),
-      status: String(first.order_status ?? first.status ?? 'SUBMITTED'),
-      message: 'Order submitted to IBKR Client Portal Gateway'
-    }
+    return classifyIbkrOrderSubmissionResponse(
+      first,
+      'placeOrder',
+      'Order submitted to IBKR Client Portal Gateway'
+    )
   }
 
   public async confirmOrderReply(replyId: string): Promise<IbkrOrderSubmissionReceipt> {
@@ -1974,39 +2249,11 @@ export class IbkrClientPortalClient {
     const first = Array.isArray(confirmRes.data)
       ? asRecord(confirmRes.data[0])
       : asRecord(confirmRes.data)
-    if (!first) {
-      throw new IbkrClientPortalError(
-        'BROKER_API_ERROR',
-        'IBKR order reply confirmation returned an empty payload'
-      )
-    }
-    if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
-      const nextReplyId = assertSafePathSegment(first.id, 'replyId')
-      const replyMessages = extractIbkrReplyMessages(first.message)
-      const replyMessage =
-        replyMessages.join(' ') ||
-        'IBKR requires an additional explicit confirmation before accepting this order'
-      return {
-        orderId: '',
-        status: 'CONFIRMATION_REQUIRED',
-        replyId: nextReplyId,
-        replyMessage,
-        replyMessages: replyMessages.length > 0 ? replyMessages : [replyMessage],
-        message: replyMessage
-      }
-    }
-    const rawOrderId = first.order_id ?? first.orderId
-    if (rawOrderId === undefined || rawOrderId === null || String(rawOrderId).trim().length === 0) {
-      throw new IbkrClientPortalError(
-        'BROKER_API_ERROR',
-        'IBKR order reply confirmation response missing order_id'
-      )
-    }
-    return {
-      orderId: String(rawOrderId).trim(),
-      status: String(first.order_status ?? first.status ?? 'SUBMITTED'),
-      message: 'IBKR order confirmation submitted'
-    }
+    return classifyIbkrOrderSubmissionResponse(
+      first,
+      'confirmOrderReply',
+      'IBKR order confirmation submitted'
+    )
   }
 
   public async replaceOrder(
@@ -2017,9 +2264,24 @@ export class IbkrClientPortalClient {
     const safeAcct = assertSafePathSegment(accountId, 'accountId')
     const safeOrderId = assertValidIbkrSingleOrderId(orderId)
     const symbol = intent.symbol.trim().toUpperCase()
-    const conid = intent.conid ?? (await this.resolveConid(symbol, 'STK'))
-    const side: BrokerLiveOrderSide =
-      intent.side ?? (intent.action === 'SELL' ? 'SELL' : 'BUY')
+    const rawConid = intent.conid ? intent.conid.trim() : ''
+    const conid = /^[1-9]\d*$/.test(rawConid)
+      ? rawConid
+      : await this.resolveConid(symbol, 'STK')
+    if (!conid) {
+      throw new IbkrClientPortalError(
+        'VALIDATION_ERROR',
+        `IBKR replaceOrder requires a verified positive numeric conid for "${symbol}"`
+      )
+    }
+    // NEVER default missing replaceOrder side to 'BUY'!
+    if (intent.side !== 'BUY' && intent.side !== 'SELL') {
+      throw new IbkrClientPortalError(
+        'VALIDATION_ERROR',
+        'IBKR replaceOrder requires an explicit verified order side (BUY or SELL)'
+      )
+    }
+    const side: BrokerLiveOrderSide = intent.side
     const orderType: BrokerLiveOrderType = intent.orderType ?? 'LMT'
     const tif: BrokerLiveOrderTif = intent.tif ?? 'DAY'
 
@@ -2030,7 +2292,7 @@ export class IbkrClientPortalClient {
         isMutation: true,
         body: {
           acctId: safeAcct,
-          ...(conid ? { conid: Number.parseInt(conid, 10) || conid } : {}),
+          conid: Number.parseInt(conid, 10) || conid,
           orderType: mapIbkrOrderType(orderType),
           side,
           tif,
@@ -2053,32 +2315,11 @@ export class IbkrClientPortalClient {
       )
     }
     const first = Array.isArray(res.data) ? asRecord(res.data[0]) : asRecord(res.data)
-    if (!first) {
-      throw new IbkrClientPortalError(
-        'BROKER_API_ERROR',
-        `IBKR replaceOrder returned an empty payload for ${safeOrderId}`
-      )
-    }
-    if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
-      const replyId = assertSafePathSegment(first.id, 'replyId')
-      const replyMessages = extractIbkrReplyMessages(first.message)
-      const replyMessage =
-        replyMessages.join(' ') ||
-        'IBKR requires explicit confirmation before replacing this order'
-      return {
-        orderId: '',
-        status: 'CONFIRMATION_REQUIRED',
-        replyId,
-        replyMessage,
-        replyMessages: replyMessages.length > 0 ? replyMessages : [replyMessage],
-        message: replyMessage
-      }
-    }
-    return {
-      orderId: String(first.order_id ?? first.orderId ?? safeOrderId),
-      status: String(first.order_status ?? first.status ?? 'REPLACED'),
-      message: `Order ${safeOrderId} replacement submitted to IBKR Client Portal Gateway`
-    }
+    return classifyIbkrOrderSubmissionResponse(
+      first,
+      'replaceOrder',
+      `Order ${safeOrderId} replacement submitted to IBKR Client Portal Gateway`
+    )
   }
 
   public async cancelOrder(

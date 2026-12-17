@@ -197,9 +197,12 @@ export const BROKER_LIVE_ORDER_STATUSES = [
   'PARTIALLY_FILLED',
   'FILLED',
   'CANCELLED',
-  'REJECTED'
+  'REJECTED',
+  'UNKNOWN'
 ] as const
 export type BrokerLiveOrderStatus = (typeof BROKER_LIVE_ORDER_STATUSES)[number]
+
+export type BrokerLiveWorkingOrderSide = BrokerLiveOrderSide | 'UNKNOWN'
 
 export interface BrokerLiveWorkingOrder {
   orderId: string
@@ -207,7 +210,7 @@ export interface BrokerLiveWorkingOrder {
   accountId: string
   symbol: string
   conid?: string | null
-  side: BrokerLiveOrderSide
+  side: BrokerLiveWorkingOrderSide
   orderType: BrokerLiveOrderType
   tif: BrokerLiveOrderTif
   quantity: number
@@ -220,6 +223,10 @@ export interface BrokerLiveWorkingOrder {
   submittedAt: string
   updatedAt: string
   description?: string
+  /** False when the order is multi-leg, non-equity, or uses an unsupported instruction. */
+  supportedForSingleLegEquity?: boolean
+  /** Original broker order instruction (e.g. BUY_TO_OPEN) when present. */
+  rawInstruction?: string | null
 }
 
 export interface BrokerLiveQuote {
@@ -463,7 +470,8 @@ export interface BrokerOrderWhatIfPreview {
   currency: CurrencyCode
   estimatedPrice: number
   estimatedAmountMinor: number
-  estimatedCommissionMinor: number
+  /** Null when the broker What-If payload omits commission (never fabricated as $0 or $1). */
+  estimatedCommissionMinor: number | null
   estimatedTotalCostMinor: number
   marginImpactMinor: number | null
   equityWithLoanChangeMinor: number | null
@@ -751,4 +759,186 @@ export interface BrokerPriceHistoryResponse {
 export interface UpdateBrokerReadOnlyLockInput {
   readOnlyLock: boolean
   confirmPhrase?: string | null
+}
+
+// ---------------------------------------------------------------------------
+// User-Controllable Broker Readable API Data Scope Matrix (Schwab + IBKR)
+// ---------------------------------------------------------------------------
+
+export interface SchwabReadableScopes {
+  accountsAndBalances: boolean
+  positions: boolean
+  orders: boolean
+  transactions: boolean
+  quotes: boolean
+  priceHistory: boolean
+  optionChains: boolean
+  movers: boolean
+  marketHours: boolean
+  instrumentsAndFundamentals: boolean
+}
+
+export interface IbkrGatewayReadableScopes {
+  accountsAndBalances: boolean
+  positions: boolean
+  orders: boolean
+  executionsAndTrades: boolean
+  quotes: boolean
+  priceHistory: boolean
+  contractInfo: boolean
+  fyiNotifications: boolean
+}
+
+export interface IbkrFlexReadableScopes {
+  openPositions: boolean
+  trades: boolean
+  cashTransactions: boolean
+  corporateActions: boolean
+  accountSummary: boolean
+}
+
+export interface BrokerReadableScopesConfig {
+  schwab: SchwabReadableScopes
+  ibkrGateway: IbkrGatewayReadableScopes
+  ibkrFlex: IbkrFlexReadableScopes
+  providerCapabilityNotes?: {
+    schwabUnsupported: readonly string[]
+  }
+}
+
+export const DEFAULT_BROKER_READABLE_SCOPES: BrokerReadableScopesConfig = {
+  schwab: {
+    accountsAndBalances: true,
+    positions: true,
+    orders: true,
+    transactions: true,
+    quotes: false,
+    priceHistory: false,
+    optionChains: true,
+    movers: false,
+    marketHours: false,
+    instrumentsAndFundamentals: false
+  },
+  ibkrGateway: {
+    accountsAndBalances: true,
+    positions: true,
+    orders: true,
+    executionsAndTrades: true,
+    quotes: false,
+    priceHistory: false,
+    contractInfo: true,
+    fyiNotifications: false
+  },
+  ibkrFlex: {
+    openPositions: true,
+    trades: true,
+    cashTransactions: true,
+    corporateActions: true,
+    accountSummary: true
+  },
+  providerCapabilityNotes: {
+    schwabUnsupported: ['news']
+  }
+}
+
+export const BROKER_READABLE_SCOPES_PRESETS = ['all', 'reconcile_only', 'default'] as const
+export type BrokerReadableScopesPreset = (typeof BROKER_READABLE_SCOPES_PRESETS)[number]
+
+export interface UpdateBrokerReadableScopesInput {
+  preset?: BrokerReadableScopesPreset
+  schwab?: Partial<SchwabReadableScopes>
+  ibkrGateway?: Partial<IbkrGatewayReadableScopes>
+  ibkrFlex?: Partial<IbkrFlexReadableScopes>
+}
+
+export type BrokerReadableCapabilityStatus =
+  | 'ok'
+  | 'disabled_by_user'
+  | 'not_configured'
+  | 'unsupported'
+  | 'error'
+
+export const SCHWAB_MOVER_INDICES = ['$SPX', '$COMPX', '$DJI'] as const
+export type SchwabMoverIndex = (typeof SCHWAB_MOVER_INDICES)[number]
+
+export interface BrokerMoverItem {
+  symbol: string
+  description: string
+  lastPrice: number | null
+  changePct: number | null
+  volume: number | null
+  direction: 'up' | 'down' | 'unknown'
+}
+
+export interface BrokerMarketHoursItem {
+  marketType: string
+  product: string
+  isOpen: boolean
+  date: string | null
+  sessionStart: string | null
+  sessionEnd: string | null
+}
+
+export interface BrokerFundamentalItem {
+  symbol: string
+  description: string
+  assetType: string
+  peRatio: number | null
+  eps: number | null
+  marketCap: number | null
+  dividendYield: number | null
+  week52High: number | null
+  week52Low: number | null
+  beta: number | null
+}
+
+export interface BrokerExecutionTradeItem {
+  executionId: string
+  orderId: string | null
+  accountId: string
+  symbol: string
+  side: BrokerLiveWorkingOrderSide
+  quantity: number
+  price: number
+  commission: number | null
+  currency: CurrencyCode
+  executedAt: string
+  exchange: string | null
+}
+
+export interface BrokerFyiNotificationItem {
+  id: string
+  title: string
+  body: string
+  category: string | null
+  receivedAt: string | null
+  unread: boolean
+}
+
+export interface BrokerReadableCapabilityResult<T> {
+  status: BrokerReadableCapabilityStatus
+  data: T
+  message?: string | null
+}
+
+export interface FetchBrokerReadableFeedInput {
+  provider: BrokerLiveProviderId
+  symbol?: string
+  moverIndex?: SchwabMoverIndex
+}
+
+export interface BrokerReadableFeedSnapshot {
+  provider: BrokerLiveProviderId
+  mode: 'demo' | 'real'
+  fetchedAt: string
+  scopes: BrokerReadableScopesConfig
+  unsupportedCapabilities: string[]
+  movers?: BrokerReadableCapabilityResult<BrokerMoverItem[]>
+  marketHours?: BrokerReadableCapabilityResult<BrokerMarketHoursItem[]>
+  fundamentals?: BrokerReadableCapabilityResult<BrokerFundamentalItem | null>
+  executions?: BrokerReadableCapabilityResult<BrokerExecutionTradeItem[]>
+  fyiNotifications?: BrokerReadableCapabilityResult<{
+    unreadCount: number
+    items: BrokerFyiNotificationItem[]
+  }>
 }

@@ -52,8 +52,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -1217,44 +1219,83 @@ fun DisclosuresDirectoryScreen(
     }
 
     if (showImportPtrDialog) {
+        val importScope = rememberCoroutineScope()
+        var isImportingPtr by remember { mutableStateOf(false) }
+        var ptrDialogError by remember { mutableStateOf<String?>(null) }
         AlertDialog(
-            onDismissRequest = { showImportPtrDialog = false },
+            onDismissRequest = { if (!isImportingPtr) showImportPtrDialog = false },
             containerColor = colors.card,
             title = { Text(if (isZh) "导入议员交易申报 (CSV / JSON)" else "Import PTR Disclosures", color = colors.inkPrimary) },
             text = {
-                OutlinedTextField(
-                    value = ptrImportText,
-                    onValueChange = { ptrImportText = it },
-                    label = { Text("person,chamber,district,party,ticker,type,amountRange,date") },
-                    minLines = 4,
-                    maxLines = 8,
-                    visualTransformation = if (privacyMasked) PasswordVisualTransformation() else VisualTransformation.None,
-                    colors = gildstepFieldColors(),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = ptrImportText,
+                        onValueChange = { ptrImportText = it; ptrDialogError = null },
+                        label = { Text("person,chamber,district,party,ticker,type,amountRange,date") },
+                        minLines = 4,
+                        maxLines = 8,
+                        enabled = !isImportingPtr,
+                        visualTransformation = if (privacyMasked) PasswordVisualTransformation() else VisualTransformation.None,
+                        colors = gildstepFieldColors(),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    ptrDialogError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.statusDanger,
+                        )
+                    }
+                }
             },
             confirmButton = {
                 TextButton(
+                    enabled = !isImportingPtr && ptrImportText.isNotBlank(),
                     onClick = {
-                        val res = viewModel.importPtrDisclosuresStrict(ptrImportText)
-                        ptrFeedback = if (privacyMasked) {
-                            if (isZh) "已完成导入处理（隐私模式下已隐藏明细统计）。" else "Import processed (details masked in Privacy mode)."
-                        } else if (isZh) {
-                            "已导入 ${res.imported.size} 条有效记录" +
-                                (if (res.rejectedRowCount > 0) "（已拒绝 ${res.rejectedRowCount} 条字段不完整行）" else "")
-                        } else {
-                            "Imported ${res.imported.size} valid rows" +
-                                (if (res.rejectedRowCount > 0) " (${res.rejectedRowCount} incomplete rows rejected)" else "")
+                        isImportingPtr = true
+                        ptrDialogError = null
+                        importScope.launch {
+                            val outcome = viewModel.importPtrDisclosuresStrictAwait(ptrImportText)
+                            isImportingPtr = false
+                            if (!outcome.persisted) {
+                                // P2 #7: Keep draft intact and allow Retry on persistence error!
+                                ptrDialogError = if (isZh) {
+                                    "保存失败，输入内容已保留，请重试。"
+                                } else {
+                                    "Persistence failed; draft preserved. Please retry."
+                                }
+                            } else {
+                                ptrFeedback = if (privacyMasked) {
+                                    if (isZh) "已完成导入保存（隐私模式下已隐藏明细统计）。" else "Import saved (details masked in Privacy mode)."
+                                } else if (isZh) {
+                                    "已新增保存 ${outcome.newlySavedCount} 条记录" +
+                                        (if (outcome.duplicateSkippedCount > 0) "（跳过 ${outcome.duplicateSkippedCount} 条重复）" else "") +
+                                        (if (outcome.rejectedRowCount > 0) "（拒绝 ${outcome.rejectedRowCount} 条不完整行）" else "")
+                                } else {
+                                    "Saved ${outcome.newlySavedCount} new row(s)" +
+                                        (if (outcome.duplicateSkippedCount > 0) " (${outcome.duplicateSkippedCount} duplicates skipped)" else "") +
+                                        (if (outcome.rejectedRowCount > 0) " (${outcome.rejectedRowCount} incomplete rejected)" else "")
+                                }
+                                ptrImportText = ""
+                                showImportPtrDialog = false
+                            }
                         }
-                        ptrImportText = ""
-                        showImportPtrDialog = false
                     },
                 ) {
-                    Text(if (isZh) "解析并导入" else "Import", color = colors.accent)
+                    Text(
+                        text = if (isImportingPtr) {
+                            if (isZh) "保存中…" else "Saving…"
+                        } else if (ptrDialogError != null) {
+                            if (isZh) "重试保存" else "Retry"
+                        } else {
+                            if (isZh) "解析并导入" else "Import"
+                        },
+                        color = colors.accent,
+                    )
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showImportPtrDialog = false }) {
+                TextButton(enabled = !isImportingPtr, onClick = { showImportPtrDialog = false }) {
                     Text(stringResource(R.string.action_cancel), color = colors.inkSecondary)
                 }
             },

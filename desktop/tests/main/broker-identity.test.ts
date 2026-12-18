@@ -73,11 +73,23 @@ function pair() {
         state = open()
         expect(this.bundle.identity.deviceId).toBe(id)
       },
-      async preview(rows: string, provider: 'ibkr' | 'schwab' = 'ibkr') {
+      async preview(
+        rows: string,
+        provider: 'ibkr' | 'schwab' | 'firstrade' = 'ibkr',
+        overrideAccountId?: string
+      ) {
         const { db, repos, service } = state
         const ctx = { profile: 'real' as const, ledgerGeneration: 1, ledgerMutationRevision: ++revision }
+        const fileName =
+          provider === 'ibkr'
+            ? 'trades.xml'
+            : provider === 'schwab'
+              ? 'activities.json'
+              : 'drip.ofx'
         const preview = await service.fetchPreview(repos, db, {
-          provider, targetAccountId: accountId, fileName: provider === 'ibkr' ? 'trades.xml' : 'activities.json',
+          provider,
+          targetAccountId: overrideAccountId ?? accountId,
+          fileName,
           rawContent: provider === 'ibkr'
             ? `<FlexQueryResponse><FlexStatement accountId="U700">${rows}</FlexStatement></FlexQueryResponse>` : rows
         }, ctx)
@@ -398,5 +410,109 @@ describe('Durable broker identity', () => {
       expect(p.db.all("SELECT event_type FROM ledger_events WHERE event_type != 'DIVIDEND'"))
         .toEqual([{ event_type: 'DIVIDEND_TAX_ADJUSTMENT' }])
     }
+  })
+
+  it('imports, deduplicates, and syncs Firstrade DRIP OFX (FT-DRIP-501) without DIVIDEND/BUY alias collision', async () => {
+    const { a, b, send, converge } = pair()
+    const dripOfx = `OFXHEADER:100
+<OFX>
+<INVSTMTMSGSRSV1>
+<INVSTMTTRNRS>
+<INVSTMTRS>
+<CURDEF>USD
+<INVTRANLIST>
+<REINVEST>
+<INVTRAN>
+<FITID>FT-DRIP-501
+<DTTRADE>20261205120000[-5:EST]
+<MEMO>VTI Dividend Reinvestment
+</INVTRAN>
+<SECID><UNIQUEID>922908769<UNIQUEIDTYPE>CUSIP</SECID>
+<UNITS>0.5
+<UNITPRICE>280.00
+<TOTAL>140.00
+</REINVEST>
+</INVTRANLIST>
+</INVSTMTRS>
+</INVSTMTTRNRS>
+</INVSTMTMSGSRSV1>
+<SECLISTMSGSRSV1>
+<SECLIST>
+<STOCKINFO>
+<SECINFO>
+<SECID><UNIQUEID>922908769<UNIQUEIDTYPE>CUSIP</SECID>
+<SECNAME>VANGUARD TOTAL STOCK MARKET ETF
+<TICKER>VTI
+</SECINFO>
+</STOCKINFO>
+</SECLIST>
+</SECLISTMSGSRSV1>
+</OFX>`
+
+    // First import books 0.5 VTI cleanly with net cash 0 (DIVIDEND +140, BUY -140)
+    expect((await a.preview(dripOfx, 'firstrade'))()).toEqual({ count: 1, status: ['new'] })
+    a.check(0.5, 0)
+
+    // Re-importing the exact same OFX with real sync outbox skips cleanly as duplicate (0 conflicts, NO BROKER_BATCH_CONFLICT)
+    expect((await a.preview(dripOfx, 'firstrade'))()).toEqual({ count: 0, status: ['duplicate'] })
+    a.check(0.5, 0)
+
+    // Contradictory FT-DRIP-501 replay still fails closed with BROKER_BATCH_CONFLICT
+    const badDripOfx = dripOfx.replace('<UNITS>0.5', '<UNITS>0.6').replace('<TOTAL>140.00', '<TOTAL>168.00')
+    const badCommit = await a.preview(badDripOfx, 'firstrade')
+    expect(() => badCommit()).toThrow('BROKER_BATCH_CONFLICT')
+
+    // Syncing to Peer B converges cleanly with 0.5 VTI, net cash 0, and 0 broker_order_mismatch conflicts
+    const syncOutcome = send(a, b)
+    expect(syncOutcome.quarantinedConflictIds).toEqual([])
+    converge()
+    for (const p of [a, b]) {
+      p.reopen()
+      p.check(0.5, 0)
+      const positions = p.portfolio.listPositions()
+      expect(positions).toHaveLength(1)
+      expect(positions[0].asset.symbol).toBe('VTI')
+      expect(positions[0].quantityScaled).toBe(50_000_000)
+    }
+  })
+
+  it('enforces external broker account ownership across unbound local accounts after peer sync', async () => {
+    const { a, b, send } = pair()
+    expect((await a.book(buy(both))).count).toBe(1)
+    send(a, b)
+    b.reopen()
+
+    // Peer B creates a SECOND unbound local account and attempts to import the same ibkr U700 statement
+    const unboundAccount = b.portfolio.upsertAccount({
+      name: 'Unbound Local Broker',
+      institution: 'IBKR',
+      accountType: 'broker',
+      defaultCurrency: 'USD',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: b.portfolio.listGroups()[0].id
+    })
+
+    // Previewing U700 against the second unbound local account MUST fail with BROKER_IMPORT_OWNER_LOCKED
+    await expect(b.preview(buy(both), 'ibkr', unboundAccount.id)).rejects.toMatchObject({
+      code: 'BROKER_IMPORT_OWNER_LOCKED'
+    })
+
+    // Even if a preview was created BEFORE sync arrived, committing U700 on an unbound local account MUST also fail
+    const { a: a2, b: b2, send: send2 } = pair()
+    const unboundBeforeSync = b2.portfolio.upsertAccount({
+      name: 'Pre-Sync Unbound Account',
+      institution: 'IBKR',
+      accountType: 'broker',
+      defaultCurrency: 'USD',
+      isLiquidCash: true,
+      includeInInvestment: true,
+      groupId: b2.portfolio.listGroups()[0].id
+    })
+    const stalePreviewCommit = await b2.preview(buy(both), 'ibkr', unboundBeforeSync.id)
+    expect((await a2.book(buy(both))).count).toBe(1)
+    send2(a2, b2)
+    expect(() => stalePreviewCommit()).toThrow('BROKER_IMPORT_OWNER_LOCKED')
+    b2.check(10, -100000)
   })
 })

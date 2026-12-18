@@ -41,6 +41,8 @@ data class ImportOcrUiState(
     val ocrDiffItems: List<OcrDiffItem> = emptyList(),
     val selectedPreset: BuiltinCsvPresetId? = null,
     val csvPreview: CsvImportPreviewResult? = null,
+    val previewAccountId: String? = null,
+    val previewLedgerRevision: Long? = null,
     val clipboardText: String = "",
     val importedCount: Int? = null,
     val errorMessage: String? = null,
@@ -231,6 +233,7 @@ class ImportOcrViewModel(
     fun parseRawOcrOrClipboardText(rawText: String, targetAccountId: String) {
         val job = viewModelScope.launch {
             _uiState.value = _uiState.value.copy(clipboardText = rawText, errorMessage = null)
+            val revAtPreview = container.ledgerRevision.value
             val outcome = withContext(Dispatchers.Default) {
                 val existingFps = runCatching { container.ledgerRepo.listActiveEventFingerprints() }.getOrDefault(emptySet())
                 ClipboardPasteParser.parse(
@@ -244,18 +247,36 @@ class ImportOcrViewModel(
                 is ClipboardParseOutcome.TabularCsv -> {
                     cachedCsvBytes = null
                     val checked = runCatching { checkCsvTarget(outcome.preview, targetAccountId) }
+                    val validPreview = checked.getOrNull()
                     _uiState.value = _uiState.value.copy(
-                        csvPreview = checked.getOrNull(), errorMessage = checked.exceptionOrNull()?.message, hasCachedCsvFile = false,
-                        ocrCandidates = emptyList(), ocrDiffItems = emptyList(),
+                        csvPreview = validPreview,
+                        previewAccountId = if (validPreview != null) targetAccountId.trim().takeIf { it.isNotEmpty() } else null,
+                        previewLedgerRevision = if (validPreview != null) revAtPreview else null,
+                        errorMessage = checked.exceptionOrNull()?.message,
+                        hasCachedCsvFile = false,
+                        ocrCandidates = emptyList(),
+                        ocrDiffItems = emptyList(),
                     )
                 }
                 is ClipboardParseOutcome.OcrCandidates -> {
                     val diff = buildOcrHoldingsDiff(outcome.output.candidates)
-                    _uiState.value = _uiState.value.copy(ocrCandidates = outcome.output.candidates, ocrDiffItems = diff, csvPreview = null)
+                    _uiState.value = _uiState.value.copy(
+                        ocrCandidates = outcome.output.candidates,
+                        ocrDiffItems = diff,
+                        csvPreview = null,
+                        previewAccountId = null,
+                        previewLedgerRevision = null,
+                    )
                 }
                 is ClipboardParseOutcome.SingleSentence -> {
                     val candidate = buildSingleSentenceCandidate(outcome.draft, rawText)
-                    _uiState.value = _uiState.value.copy(ocrCandidates = listOf(candidate), ocrDiffItems = emptyList(), csvPreview = null)
+                    _uiState.value = _uiState.value.copy(
+                        ocrCandidates = listOf(candidate),
+                        ocrDiffItems = emptyList(),
+                        csvPreview = null,
+                        previewAccountId = null,
+                        previewLedgerRevision = null,
+                    )
                 }
                 ClipboardParseOutcome.Empty -> {
                     _uiState.value = _uiState.value.copy(errorMessage = "Nothing to parse")
@@ -275,7 +296,14 @@ class ImportOcrViewModel(
         forcedPreset: BuiltinCsvPresetId? = null,
     ) {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isParsingCsv = true, csvPreview = null, errorMessage = null)
+            _uiState.value = _uiState.value.copy(
+                isParsingCsv = true,
+                csvPreview = null,
+                previewAccountId = null,
+                previewLedgerRevision = null,
+                errorMessage = null,
+            )
+            val revAtPreview = container.ledgerRevision.value
             runCatching {
                 val bytes = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -289,12 +317,16 @@ class ImportOcrViewModel(
                     hasCachedCsvFile = true,
                     selectedPreset = forcedPreset ?: preview.detectedPreset.presetId,
                     csvPreview = preview,
+                    previewAccountId = targetAccountId.trim().takeIf { it.isNotEmpty() },
+                    previewLedgerRevision = revAtPreview,
                     importedCount = null,
                     errorMessage = null,
                 )
             }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(
                     isParsingCsv = false,
+                    previewAccountId = null,
+                    previewLedgerRevision = null,
                     errorMessage = err.message ?: "CSV read failed",
                 )
             }
@@ -316,7 +348,14 @@ class ImportOcrViewModel(
     ) {
         cachedCsvBytes = bytes
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isParsingCsv = true, csvPreview = null, errorMessage = null)
+            _uiState.value = _uiState.value.copy(
+                isParsingCsv = true,
+                csvPreview = null,
+                previewAccountId = null,
+                previewLedgerRevision = null,
+                errorMessage = null,
+            )
+            val revAtPreview = container.ledgerRevision.value
             runCatching {
                 parseCsvBytesInternal(bytes, targetAccountId, forcedPreset)
             }.onSuccess { preview ->
@@ -325,16 +364,41 @@ class ImportOcrViewModel(
                     hasCachedCsvFile = true,
                     selectedPreset = forcedPreset ?: preview.detectedPreset.presetId,
                     csvPreview = preview,
+                    previewAccountId = targetAccountId.trim().takeIf { it.isNotEmpty() },
+                    previewLedgerRevision = revAtPreview,
                     importedCount = null,
                     errorMessage = null,
                 )
             }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(
                     isParsingCsv = false,
+                    previewAccountId = null,
+                    previewLedgerRevision = null,
                     errorMessage = err.message,
                 )
             }
         }
+    }
+
+    internal suspend fun previewCsvBytesSync(
+        bytes: ByteArray,
+        targetAccountId: String,
+        forcedPreset: BuiltinCsvPresetId? = null,
+    ): CsvImportPreviewResult {
+        cachedCsvBytes = bytes
+        val revAtPreview = container.ledgerRevision.value
+        val preview = parseCsvBytesInternal(bytes, targetAccountId, forcedPreset)
+        _uiState.value = _uiState.value.copy(
+            isParsingCsv = false,
+            hasCachedCsvFile = true,
+            selectedPreset = forcedPreset ?: preview.detectedPreset.presetId,
+            csvPreview = preview,
+            previewAccountId = targetAccountId.trim().takeIf { it.isNotEmpty() },
+            previewLedgerRevision = revAtPreview,
+            importedCount = null,
+            errorMessage = null,
+        )
+        return preview
     }
 
     private suspend fun parseCsvBytesInternal(
@@ -358,9 +422,10 @@ class ImportOcrViewModel(
     }
 
     private suspend fun checkCsvTarget(preview: CsvImportPreviewResult, accountId: String): CsvImportPreviewResult {
-        val first = preview.rows.firstOrNull() ?: return preview
+        if (preview.rows.isEmpty()) return preview
         if (accountId.isNotBlank()) {
-            container.ledgerRepo.previewBrokerImport(listOf(CsvImportEngine.toRecordEconomicEventInput(first.row, accountId)))
+            val inputs = preview.rows.map { CsvImportEngine.toRecordEconomicEventInput(it.row, accountId) }
+            container.ledgerRepo.previewBrokerImport(inputs)
         }
         return preview
     }
@@ -402,53 +467,108 @@ class ImportOcrViewModel(
     }
 
     /**
-     * Commits all non-duplicate rows from the current [CsvImportPreviewResult] after taking
-     * the mandatory `PRE_BATCH_IMPORT` automatic local backup (Spec §6.5).
-     * Auto-creates missing account & assets seamlessly.
+     * P1 #8 & P1 #9:
+     * - Freezes and validates `previewAccountId` (matching `targetAccountId` and still active) +
+     *   `previewLedgerRevision` (no ledger mutation since preview); clears stale preview and fails closed on drift!
+     * - Commits ALL valid CSV rows + `import_batches` receipt atomically inside ONE single SQLite transaction
+     *   with upfront intra-batch broker conflict rejection (`BROKER_BATCH_CONFLICT`) so 0 partial writes occur!
      */
-    fun commitCsvPreviewBatch(targetAccountId: String) {
-        val preview = _uiState.value.csvPreview ?: return
+    internal suspend fun commitCsvPreviewBatchSync(targetAccountId: String): Int {
+        val state = _uiState.value
+        val preview = state.csvPreview ?: error("CSV_PREVIEW_MISSING")
         val toImport = preview.rows.filterNot { it.isDuplicate }
-        if (toImport.isEmpty()) return
+        if (toImport.isEmpty()) return 0
 
+        val isZh = container.preferencesRepo.preferences.value.locale == io.github.suirinx.gildstep.model.AppLocale.ZH_CN
+        val cleanTarget = targetAccountId.trim()
+        val frozenAccountId = state.previewAccountId?.trim().orEmpty()
+        val resolvedAccountId = if (frozenAccountId.isNotEmpty()) {
+            if (cleanTarget.isNotEmpty() && cleanTarget != frozenAccountId) {
+                _uiState.value = _uiState.value.copy(
+                    csvPreview = null,
+                    previewAccountId = null,
+                    previewLedgerRevision = null,
+                )
+                throw IllegalStateException(
+                    if (isZh) "目标账户已变更，请重新预览 CSV 后再提交导入。"
+                    else "Target account changed since CSV preview. Please re-preview before importing.",
+                )
+            }
+            try {
+                ensureTargetAccountExists(frozenAccountId)
+            } catch (e: Throwable) {
+                _uiState.value = _uiState.value.copy(
+                    csvPreview = null,
+                    previewAccountId = null,
+                    previewLedgerRevision = null,
+                )
+                throw e
+            }
+        } else {
+            ensureTargetAccountExists(cleanTarget)
+        }
+
+        val frozenRev = state.previewLedgerRevision
+        if (frozenRev != null && frozenRev != container.ledgerRevision.value) {
+            _uiState.value = _uiState.value.copy(
+                csvPreview = null,
+                previewAccountId = null,
+                previewLedgerRevision = null,
+            )
+            throw IllegalStateException(
+                if (isZh) "账本在预览后已发生变化，请重新预览 CSV 后再导入。"
+                else "Ledger changed since CSV preview. Please re-preview before importing.",
+            )
+        }
+
+        checkCsvTarget(preview, resolvedAccountId)
+        // Automatic Backup Trigger #3: Pre-Batch Import
+        container.recoveryGuard.createAutomaticLocalBackup(
+            dbHelper = container.ledgerDbHelper,
+            trigger = AutoBackupTrigger.PRE_BATCH_IMPORT,
+        )
+        val batchItems = toImport.map { item ->
+            null to CsvImportEngine.toRecordEconomicEventInput(item.row, resolvedAccountId)
+        }
+        val commitRes = container.ledgerRepo.writeBrokerBatchWithAccountMappingInSingleTx(
+            items = batchItems,
+            importBatchReceipt = io.github.suirinx.gildstep.data.repositories.LedgerRepository.ImportBatchReceiptInput(
+                fileSha256 = preview.fileSha256,
+                presetId = preview.usedPresetId,
+                rowCount = preview.rows.size,
+                skippedDuplicateCount = preview.duplicateCount,
+                rowHashesJson = toImport.joinToString(prefix = "[", postfix = "]") { "\"${it.rowSha256}\"" },
+            ),
+        )
+        container.refreshSafeWidgetStatusSuspending()
+        return commitRes.committed.size
+    }
+
+    fun commitCsvPreviewBatch(targetAccountId: String) {
+        val state = _uiState.value
+        if (state.isCommittingBatch || state.isParsingCsv) return
+        val preview = state.csvPreview ?: return
+        if (preview.rows.none { !it.isDuplicate }) return
+
+        _uiState.value = state.copy(isParsingCsv = true, isCommittingBatch = true, errorMessage = null)
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isParsingCsv = true, errorMessage = null)
             runCatching {
-                val resolvedAccountId = ensureTargetAccountExists(targetAccountId)
-                checkCsvTarget(preview, resolvedAccountId)
-                // Automatic Backup Trigger #3: Pre-Batch Import
-                container.recoveryGuard.createAutomaticLocalBackup(
-                    dbHelper = container.ledgerDbHelper,
-                    trigger = AutoBackupTrigger.PRE_BATCH_IMPORT,
-                )
-                var count = 0
-                for (item in toImport) {
-                    container.ledgerRepo.writeOperationAndProject(
-                        CsvImportEngine.toRecordEconomicEventInput(item.row, resolvedAccountId),
-                    )
-                    count += 1
-                }
-                container.ledgerRepo.recordImportBatch(
-                    fileSha256 = preview.fileSha256,
-                    presetId = preview.usedPresetId,
-                    rowCount = preview.rows.size,
-                    importedCount = count,
-                    skippedDuplicateCount = preview.duplicateCount,
-                    rowHashesJson = toImport.joinToString(prefix = "[", postfix = "]") { "\"${it.rowSha256}\"" },
-                )
-                container.refreshSafeWidgetStatusSuspending()
-                count
+                commitCsvPreviewBatchSync(targetAccountId)
             }.onSuccess { imported ->
                 _uiState.value = _uiState.value.copy(
                     isParsingCsv = false,
+                    isCommittingBatch = false,
                     importedCount = imported,
                     csvPreview = null,
+                    previewAccountId = null,
+                    previewLedgerRevision = null,
                     errorMessage = null,
                 )
                 container.marketQuoteCoordinator.triggerRefreshNow(force = true)
             }.onFailure { err ->
                 _uiState.value = _uiState.value.copy(
                     isParsingCsv = false,
+                    isCommittingBatch = false,
                     errorMessage = err.message,
                 )
             }

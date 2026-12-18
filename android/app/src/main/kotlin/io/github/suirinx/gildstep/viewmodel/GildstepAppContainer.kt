@@ -441,6 +441,10 @@ class GildstepAppContainer(
     val ocrEngine: OcrEngine by lazy { OcrEngine() }
 
     // A01: Default SHOW ALL DATA (privacyDefaultMasked = false on fresh install!)
+    // P1 #10: Guard initial default privacy mask with a process-scoped AtomicBoolean so repeated
+    // in-process background `boot()` calls (AlertBriefWorker / CreditCardReminderReceiver) NEVER
+    // overwrite the user's active manual Privacy Eye mask!
+    private val initialPrivacyMaskInitialized = java.util.concurrent.atomic.AtomicBoolean(false)
     private val _privacyMasked = MutableStateFlow(false)
     val privacyMasked: StateFlow<Boolean> = _privacyMasked.asStateFlow()
 
@@ -710,7 +714,9 @@ class GildstepAppContainer(
             when (inspected) {
                 is VaultBootState.HealthyExisting -> {
                     val prefs = preferencesRepo.load()
-                    _privacyMasked.value = prefs.privacyDefaultMasked
+                    if (initialPrivacyMaskInitialized.compareAndSet(false, true)) {
+                        _privacyMasked.value = prefs.privacyDefaultMasked
+                    }
                     lockManager.initialize(
                         biometricLockEnabled = prefs.biometricLockEnabled,
                         pinLockEnabled = prefs.pinLockEnabled,
@@ -719,7 +725,9 @@ class GildstepAppContainer(
                 }
 
                 is VaultBootState.CleanNeedsOnboarding -> {
-                    _privacyMasked.value = false
+                    if (initialPrivacyMaskInitialized.compareAndSet(false, true)) {
+                        _privacyMasked.value = false
+                    }
                     lockManager.initialize(biometricLockEnabled = false, pinLockEnabled = false)
                     refreshSafeWidgetStatus(inspected)
                 }

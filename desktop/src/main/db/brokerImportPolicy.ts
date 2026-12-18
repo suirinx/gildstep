@@ -8,17 +8,43 @@ export function checkBrokerImport(
   engine: SqliteEngine,
   accountId: string,
   provider: BrokerSyncProviderId | 'csv',
-  rows: readonly BrokerParsedTransaction[] = []
+  rows: readonly BrokerParsedTransaction[] = [],
+  externalAccountRef?: string | null
 ): void {
+  const normalizedExtRef =
+    typeof externalAccountRef === 'string' ? externalAccountRef.trim().toLowerCase() : ''
+  const normalizedProvider = provider.trim().toLowerCase()
+  const hasExtRef =
+    normalizedExtRef.length > 0 &&
+    (normalizedProvider === 'ibkr' ||
+      normalizedProvider === 'schwab' ||
+      normalizedProvider === 'firstrade')
+  const extFlag = hasExtRef ? 1 : 0
+
   if (engine.get(
     `SELECT 1 FROM sync_conflicts c WHERE c.status IN ('open', 'escalated')
      AND (c.conflict_kind = 'broker_order_mismatch'
        OR json_extract(c.details_json, '$.originalConflictKind') = 'broker_order_mismatch')
-     AND (c.account_id = ? OR EXISTS (
-       SELECT 1 FROM json_each(c.conflicting_op_ids_json) m
-       JOIN ledger_operations o ON o.operation_id = m.value
-       WHERE json_extract(o.payload_json, '$.accountId') = ?
-     )) LIMIT 1`, accountId, accountId
+     AND (c.account_id = ?
+       OR (? = 1
+         AND LOWER(TRIM(COALESCE(json_extract(c.details_json, '$.institutionCode'), ''))) = ?
+         AND LOWER(TRIM(COALESCE(json_extract(c.details_json, '$.externalAccountRef'), ''))) = ?)
+       OR EXISTS (
+         SELECT 1 FROM json_each(c.conflicting_op_ids_json) m
+         JOIN ledger_operations o ON o.operation_id = m.value
+         WHERE json_extract(o.payload_json, '$.accountId') = ?
+           OR (? = 1
+             AND LOWER(TRIM(COALESCE(json_extract(o.payload_json, '$.institutionCode'), ''))) = ?
+             AND LOWER(TRIM(COALESCE(json_extract(o.payload_json, '$.externalAccountRef'), ''))) = ?)
+       )) LIMIT 1`,
+    accountId,
+    extFlag,
+    normalizedProvider,
+    normalizedExtRef,
+    accountId,
+    extFlag,
+    normalizedProvider,
+    normalizedExtRef
   )) throw new DbEngineError('BROKER_ACCOUNT_CONFLICT_LOCKED', 'Statement import blocked')
 
   const firstPosting = (tradesOnly: boolean) => engine.get<{
@@ -31,9 +57,18 @@ export function checkBrokerImport(
      WHERE entity_type = 'ledger_event' AND apply_status != 'rejected'
        AND op_type NOT IN ('EDIT_NON_ECONOMIC', 'EDIT_ECONOMIC', 'REVERSAL')
        AND (${tradesOnly ? "op_type IN ('BUY','SELL','DRIP')" : '1'})
-       AND json_extract(payload_json, '$.accountId') = ?
+       AND (
+         json_extract(payload_json, '$.accountId') = ?
+         OR (? = 1
+           AND LOWER(TRIM(COALESCE(json_extract(payload_json, '$.institutionCode'), ''))) = ?
+           AND LOWER(TRIM(COALESCE(json_extract(payload_json, '$.externalAccountRef'), ''))) = ?)
+       )
        AND json_extract(payload_json, '$.institutionCode') IN ('ibkr','schwab','firstrade')
-     ORDER BY recorded_at_utc, operation_id LIMIT 1`, accountId
+     ORDER BY recorded_at_utc, operation_id LIMIT 1`,
+    accountId,
+    extFlag,
+    normalizedProvider,
+    normalizedExtRef
   )
   const first = firstPosting(false)
   // Standalone ledgers without an outbox still have durable postings and typed aliases.
@@ -41,9 +76,19 @@ export function checkBrokerImport(
     `SELECT e.id, e.institution_code AS institution FROM ledger_events e
      WHERE e.institution_code IN ('ibkr','schwab','firstrade') AND e.event_type != 'REVERSAL'
        AND (${tradesOnly ? "e.event_type IN ('BUY','SELL','DRIP')" : '1'})
-       AND (EXISTS (SELECT 1 FROM position_entries p WHERE p.event_id=e.id AND p.account_id=?)
-         OR EXISTS (SELECT 1 FROM cash_entries c WHERE c.event_id=e.id AND c.account_id=?))
-     ORDER BY e.rowid DESC LIMIT 1`, accountId, accountId
+       AND (
+         EXISTS (SELECT 1 FROM position_entries p WHERE p.event_id=e.id AND p.account_id=?)
+         OR EXISTS (SELECT 1 FROM cash_entries c WHERE c.event_id=e.id AND c.account_id=?)
+         OR (? = 1
+           AND LOWER(TRIM(COALESCE(e.institution_code, ''))) = ?
+           AND LOWER(TRIM(COALESCE(e.external_account_ref, ''))) = ?)
+       )
+     ORDER BY e.rowid DESC LIMIT 1`,
+    accountId,
+    accountId,
+    extFlag,
+    normalizedProvider,
+    normalizedExtRef
   )
   const institution = first?.institution ?? standalone(false)?.institution
   if (institution && (first?.channel ?? brokerImportChannel(institution)) !== brokerImportChannel(provider)) {

@@ -300,9 +300,18 @@ class LedgerRepository(
         dbHelper.readableDatabase.checkBrokerImport(rows.map(::brokerImportRow), resolveIdentity().deviceId)
     }
 
+    data class ImportBatchReceiptInput(
+        val fileSha256: String,
+        val presetId: String?,
+        val rowCount: Int,
+        val skippedDuplicateCount: Int,
+        val rowHashesJson: String,
+    )
+
     /** Repeat the preview guard under the writer lock, then commit every compatible row or none. */
     suspend fun writeBrokerBatchWithAccountMappingInSingleTx(
         items: List<Pair<BrokerBatchAccountSpec?, RecordEconomicEventInput>>,
+        importBatchReceipt: ImportBatchReceiptInput? = null,
     ): BrokerBatchCommitResult = withContext(Dispatchers.IO) {
         recoveryGuard.ensureWritable()
         if (items.isEmpty()) return@withContext BrokerBatchCommitResult(emptyList())
@@ -341,6 +350,39 @@ class LedgerRepository(
             ensureLocalTrustedDeviceInTx(db, ledgerId, identity, keyEpoch, now)
 
             val aliases = statementAliasComponents(rows) { it.namespacedBrokerOrderIds }
+            // P1 #8: Pre-commit intra-batch conflict validation before writing any row!
+            val seenIntraBatchByAlias = hashMapOf<String, String>()
+            for ((idx, r) in rows.withIndex()) {
+                val instNorm = r.institutionCode?.trim()?.lowercase().orEmpty()
+                if (instNorm.isEmpty()) continue
+                val extRef = r.externalAccountRef?.trim().orEmpty()
+                val evTypeNorm = mapToLedgerEventType(r.eventType.trim().uppercase())
+                val econSig = listOf(
+                    r.businessDate,
+                    r.symbol?.trim()?.uppercase().orEmpty(),
+                    r.currency.trim().uppercase(),
+                    r.quantityScaled.toString(),
+                    r.unitPriceScaled.toString(),
+                    r.grossAmountMinor.toString(),
+                    r.feeMinor.toString(),
+                    r.taxMinor.toString(),
+                ).joinToString("|")
+                val rowAliasKeys = aliases[idx].ifEmpty {
+                    val rawId = r.brokerOrderId?.trim().orEmpty()
+                    if (rawId.isNotEmpty() && r.externalIdAuthoritative && !isSyntheticOrNonAuthoritativeBrokerId(rawId)) {
+                        listOf("id:$rawId")
+                    } else {
+                        emptyList()
+                    }
+                }
+                for (ak in rowAliasKeys) {
+                    val composite = "$instNorm|$extRef|$evTypeNorm|$ak"
+                    val prevSig = seenIntraBatchByAlias.putIfAbsent(composite, econSig)
+                    if (prevSig != null && prevSig != econSig) {
+                        error("BROKER_BATCH_CONFLICT")
+                    }
+                }
+            }
             val redundantFees = db.checkBrokerTypesAndFindRedundantFees(rows, aliases)
             skippedActive += redundantFees.size
             for ((index, rawInput) in rows.withIndex()) {
@@ -470,6 +512,22 @@ class LedgerRepository(
                 committed += receipt
             }
             if (items.any { it.second.eventType in setOf("DIVIDEND", "FEE", WITHHOLDING) }) db.linkBrokerWithholding()
+            if (importBatchReceipt != null) {
+                val batchCv = ContentValues().apply {
+                    put("id", "imp-${UUID.randomUUID().toString().take(12)}")
+                    put("file_sha256", importBatchReceipt.fileSha256)
+                    put("preset_id", importBatchReceipt.presetId)
+                    put("row_count", importBatchReceipt.rowCount)
+                    put("imported_count", committed.size)
+                    put(
+                        "skipped_duplicate_count",
+                        importBatchReceipt.skippedDuplicateCount + skippedActive + skippedReversed + skippedOverlapReconcile,
+                    )
+                    put("row_hashes_json", importBatchReceipt.rowHashesJson)
+                    put("imported_at", now)
+                }
+                db.insertOrThrow("import_batches", null, batchCv)
+            }
             db.setTransactionSuccessful()
         } finally {
             db.endTransaction()

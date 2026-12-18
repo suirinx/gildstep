@@ -253,4 +253,95 @@ class AndroidSlimmingAndFailClosedGuardsTest {
             assertSame("Provider $f must share single MARKET_DATA_POLICY OkHttpClient", expectedClient, providerClient(f))
         }
     }
+
+    @Test
+    fun backgroundBootPreservesActiveManualPrivacyEyeMask(): Unit = runBlocking {
+        // P1 #10: Boot healthy vault (`privacyDefaultMasked = false`) -> user manually enables Privacy Eye ->
+        // subsequent background `boot()` (AlertBriefWorker / CreditCardReminderReceiver) MUST keep `privacyMasked == true`!
+        val container = newContainer("priv_boot")
+        container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.update { it.copy(privacyDefaultMasked = false, onboardingCompleted = true) }
+
+        container.boot()
+        assertEquals(false, container.privacyMasked.value)
+
+        // User turns ON Privacy Eye mask manually in foreground session
+        container.setPrivacyMasked(true)
+        assertTrue(container.privacyMasked.value)
+
+        // Repeated in-process background boot() MUST NOT reset active session mask back to false
+        container.boot()
+        assertTrue("Background boot() MUST preserve user's active manual Privacy Eye mask", container.privacyMasked.value)
+    }
+
+    @Test
+    fun csvPreviewFreezesTargetAccountAndRejectsStaleAccountSwitch(): Unit = runBlocking {
+        // P1 #9: Preview CSV bound to Account B -> archive Account B -> attempt commit targeting Account A ->
+        // fails closed with 0 events written to Account A and clears stale preview!
+        val container = newContainer("csv_stale")
+        val db = container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val acctA = container.accountRepo.createAccount("Account A", AccountType.BROKER, "USD")
+        val acctB = container.accountRepo.createAccount("Account B", AccountType.BROKER, "USD")
+
+        val csvBytes = """
+            Date,Action,Symbol,Quantity,Price,Amount,Currency
+            2026-03-10,BUY,AAPL,5,200.00,1000.00,USD
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val importVm = ImportOcrViewModel(container)
+        val preview = importVm.previewCsvBytesSync(csvBytes, targetAccountId = acctB.id)
+        assertEquals(1, preview.rows.size)
+        assertEquals(acctB.id, importVm.uiState.value.previewAccountId)
+
+        // Archive Account B behind the scenes
+        db.execSQL("UPDATE accounts SET archived = 1 WHERE id = ?", arrayOf(acctB.id))
+
+        // Attempting commit targeting Account A using Account B's stale preview MUST fail closed!
+        try {
+            importVm.commitCsvPreviewBatchSync(targetAccountId = acctA.id)
+            fail("Expected fail-closed rejection when committing stale Account B preview against Account A")
+        } catch (e: IllegalStateException) {
+            assertTrue(e.message.orEmpty().isNotBlank())
+        }
+        assertEquals(null, importVm.uiState.value.csvPreview)
+        assertEquals("0 events MUST be written to Account A", 0, container.ledgerRepo.listAllEvents().size)
+    }
+
+    @Test
+    fun ibkrActivityCsvConflictingTradeIdRollsBackAtomicallyWithZeroPartialWrites(): Unit = runBlocking {
+        // P1 #8: IBKR Activity CSV with two conflicting rows sharing `TradeID=T1` (`5x430` vs `5x431`)
+        // MUST reject atomically with `BROKER_BATCH_CONFLICT`, leaving 0 events and 0 import_batches rows!
+        val container = newContainer("csv_atomic")
+        val db = container.ledgerDbHelper.writableDatabase
+        container.preferencesRepo.load()
+        val acct = container.accountRepo.createAccount("IBKR CSV Acct", AccountType.BROKER, "USD")
+
+        val conflictingIbkrCsv = """
+            Trades,Header,DataDiscriminator,Asset Category,Currency,Symbol,Date/Time,Quantity,T. Price,Proceeds,Comm/Fee,TradeID
+            Trades,Data,Order,Stocks,USD,MSFT,"2026-03-10, 10:00:00",5,430.00,-2150.00,-1.00,T1
+            Trades,Data,Order,Stocks,USD,MSFT,"2026-03-10, 10:01:00",5,431.00,-2155.00,-1.00,T1
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val importVm = ImportOcrViewModel(container)
+        val preview = importVm.previewCsvBytesSync(
+            bytes = conflictingIbkrCsv,
+            targetAccountId = acct.id,
+            forcedPreset = io.github.suirinx.gildstep.domain.importer.BuiltinCsvPresetId.IBKR_ACTIVITY,
+        )
+        assertEquals(2, preview.rows.size)
+
+        try {
+            importVm.commitCsvPreviewBatchSync(targetAccountId = acct.id)
+            fail("Expected BROKER_BATCH_CONFLICT for conflicting intra-batch IBKR TradeID=T1 rows")
+        } catch (e: IllegalStateException) {
+            assertTrue("Expected BROKER_BATCH_CONFLICT, got ${e.message}", e.message.orEmpty().contains("BROKER_BATCH_CONFLICT"))
+        }
+
+        assertEquals("0 ledger_events MUST be committed on atomic rollback", 0, container.ledgerRepo.listAllEvents().size)
+        db.rawQuery("SELECT COUNT(*) FROM import_batches", emptyArray()).use { c ->
+            assertTrue(c.moveToFirst())
+            assertEquals("0 import_batches receipts MUST exist on atomic rollback", 0, c.getInt(0))
+        }
+    }
 }

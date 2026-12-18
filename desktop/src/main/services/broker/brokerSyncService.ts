@@ -3890,8 +3890,6 @@ export class BrokerSyncService {
       snapshot = await this.fetchSchwabApiSnapshot()
     }
 
-    checkBrokerImport(engine, targetAccount.id, provider, snapshot.transactions)
-
     // Reject ambiguous multi-account broker statements mapped onto a single local account
     const distinctBrokerAccountIds = new Set<string>()
     for (const id of snapshot.brokerAccountIds ?? []) {
@@ -3914,6 +3912,14 @@ export class BrokerSyncService {
     }
     let resolvedBrokerAccountId: string | null =
       distinctBrokerAccountIds.size === 1 ? Array.from(distinctBrokerAccountIds)[0] : null
+
+    checkBrokerImport(
+      engine,
+      targetAccount.id,
+      provider,
+      snapshot.transactions,
+      resolvedBrokerAccountId
+    )
 
     // [P1 #1] Account-less CSV / statement fallback: resolve an unambiguous existing broker
     // account ref mapped onto `targetAccountId` for this provider; reject if multiple conflicting
@@ -4182,7 +4188,13 @@ export class BrokerSyncService {
 
       const baseCurrency = repos.portfolio.getSettings().baseCurrency
       const canonicalExternalAccountRef = bound.brokerAccountId || targetAccountId
-      checkBrokerImport(engine, targetAccountId, provider, bound.snapshot.transactions)
+      checkBrokerImport(
+        engine,
+        targetAccountId,
+        provider,
+        bound.snapshot.transactions,
+        bound.brokerAccountId
+      )
       const liveDedupState = this.collectTargetAccountDedupState(
         engine,
         targetAccountId,

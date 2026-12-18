@@ -116,8 +116,9 @@ export function buildBrokerEconomicCompatibilityKey(
   if (tx.eventType === 'FEE') {
     return `FEE|${sym}|${tx.currency}|${qty}|0|${fee || tax ? fee : gross}|${tax}`
   }
-  const amounts = `${tx.eventType}|${sym}|${tx.currency}|${qty}|${gross}|${fee}|${tax}`
-  return tx.eventType === 'BUY' || tx.eventType === 'SELL'
+  const normalizedEventType = tx.eventType === 'DRIP' ? 'BUY' : tx.eventType
+  const amounts = `${normalizedEventType}|${sym}|${tx.currency}|${qty}|${gross}|${fee}|${tax}`
+  return normalizedEventType === 'BUY' || normalizedEventType === 'SELL'
     ? `${amounts}|${tx.eventDate}|${Math.abs(tx.unitPriceScaled ?? 0)}`
     : amounts
 }
@@ -167,14 +168,18 @@ export function collectTransactionAuthoritativeIds(
   return Array.from(out)
 }
 
-// A broker may report the execution and a separate fee against the same ID.
-// Only the local ownership key is typed. Peers continue to receive the original alias.
+// A broker may report paired legs (e.g. trade + fee, or DRIP dividend + buy) against the same ID.
+// Only the local ownership / merge grouping key is typed. Peers continue to receive the original alias.
 export function brokerAliasStorageKey(eventType: string, alias: string): string {
-  return eventType === 'FEE' ? `FEE|${alias}` : alias
+  if (eventType === 'FEE') return `FEE|${alias}`
+  if (eventType === 'DIVIDEND') return `DIVIDEND|${alias}`
+  return alias
 }
 
 export function brokerAliasWireKey(key: string): string {
-  return key.startsWith('FEE|') ? key.slice(4) : key
+  if (key.startsWith('FEE|')) return key.slice(4)
+  if (key.startsWith('DIVIDEND|')) return key.slice(9)
+  return key
 }
 
 export interface ReversedBrokerAliases {

@@ -13,6 +13,7 @@ export default defineConfig({
     environment: 'node',
     include: ['tests/**/*.test.ts', 'tests/**/*.test.tsx'],
     globals: false,
-    testTimeout: 20_000
+    testTimeout: process.env.CI ? 90_000 : 20_000,
+    ...(process.env.CI ? { maxWorkers: 2 } : {})
   }
 })

@@ -1,92 +1,157 @@
 <div align="center">
 
-<img src="./docs/assets/gildstep-k2-master.svg" alt="星阶 Gildstep K2 图标" width="96" height="96" />
+<img src="./docs/assets/gildstep-k2-master.svg" alt="星阶 Gildstep 图标" width="88" height="88" />
 
 # 星阶 · Gildstep
 
-### 面向 Windows 与 Android 的本地优先多市场个人资产与投资账本
+### 属于你自己的多市场个人资产与投资账本（Windows & Android）
 
-**这个月总资产涨了——到底哪些是真正赚到的，哪些只是新存进去的？**
+*这个月总资产涨了不少——到底有多少是真正赚到的，又有多少只是自己新转进去的？*
 
 [![Release](https://img.shields.io/github/v/release/suirinx/gildstep?style=flat-square&color=d6b872&label=Release)](https://github.com/suirinx/gildstep/releases/latest)
-[![Platform](https://img.shields.io/badge/Platform-Windows%20x64%20%7C%20Android-14191b?style=flat-square)](https://github.com/suirinx/gildstep/releases/latest)
+[![Desktop CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/ci.yml?branch=main&style=flat-square&label=Windows%20CI)](https://github.com/suirinx/gildstep/actions/workflows/ci.yml)
+[![Android CI](https://img.shields.io/github/actions/workflow/status/suirinx/gildstep/android-ci.yml?branch=main&style=flat-square&label=Android%20CI)](https://github.com/suirinx/gildstep/actions/workflows/android-ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-75b89a?style=flat-square)](./LICENSE)
-[![Build Attestations](https://img.shields.io/badge/Provenance-SLSA%20Verified-4f6b92?style=flat-square)](https://github.com/suirinx/gildstep/attestations)
-[![Local-First](https://img.shields.io/badge/Privacy-100%25%20Local--First-14191b?style=flat-square)](./PRIVACY.md)
+[![Local-First](https://img.shields.io/badge/Privacy-100%25%20%E6%9C%AC%E5%9C%B0%E4%BC%98%E5%85%88-14191b?style=flat-square)](./PRIVACY.md)
 
-**[下载 Windows 与 Android](https://github.com/suirinx/gildstep/releases/latest)** · **[English](./README.md)** · **[快速开始](#快速开始)** · **[多端端到端加密同步](#多端端到端加密同步)** · **[更新日志](./CHANGELOG.md)**
+**[下载 v1.0.0](https://github.com/suirinx/gildstep/releases/latest)** · **[English](./README.md)** · **[实机界面](#界面一览)** · **[核心特性](#星阶有什么不一样)** · **[本地构建](#从源码构建)**
+
+<br />
+
+<img src="./docs/screenshots/desktop-overview-zh.png" alt="星阶 Gildstep 桌面端资产总览" width="100%" />
 
 </div>
 
 ---
 
-## 为什么选择星阶（Gildstep）？
+## 为什么做「星阶」？
 
-**星阶 · Gildstep** 将 A 股、港股、美股、ETF、场外基金、黄金、加密资产、银行现金与信用卡账单统一收拢在 **Windows 桌面端**与 **Android 独立端**的本地账本中——**无需注册账号、无订阅墙、零遥测、零虚构示范账本，双端 100% 离线可用**。
+如果你的资产分散在好几个地方——美股券商里有一部分 ETF、场内/场外有几只纳指和黄金基金、银行卡里留着应急现金、还要记着几张信用卡的还款日——想搞清楚「我现在到底有多少钱、今年真正赚了几个点」，往往是一件特别折腾的事。
 
-### 三条永久产品公理
-1. **任意设备录入即正式入账**：在 Windows 或 Android 任意一端确认保存的交易，立即写入本机 SQLite 主账本并更新持仓、现金与收益，无需等待另一端人工审阅。
-2. **故障绝不静默丢账或造假**：缺失行情、缺失汇率（绝不按 `1:1` 凑数）、网络中断、同步冲突或数据库损坏，一律诚实提示并执行 Fail-Closed 只读保护。
-3. **零门槛完全离线可用**：不注册、不联网、不配置 AI Key、不配对其他设备，即可完整使用双端全部核心记账与分析功能。
+自己维护 Excel 碰到汇率和分红就容易算乱；云端记账软件动辄要注册、要月费，甚至要把全部身家明文传到别人的服务器上；很多工具把新转入的本金和投资收益混在一起，看着账户变大却算不清真实回报。
 
----
+**星阶 · Gildstep** 想做一款反过来的产品：**完全开源、永久免费、数据只留在你自己手里，而且每天打开都很舒服。**
 
-## 核心能力
-
-| 维度 | 能力说明 |
-| :--- | :--- |
-| **零样本冷启动** | 全新安装零虚构账户/持仓/收益曲线；通过 3 步极简引导快速设定语言、本位币、涨跌配色、主题与估值时区，支持在记账表单内联建户。 |
-| **双端统一确定性金融内核** | Desktop（TypeScript `BigInt`）与 Android（Kotlin `BigInteger`）共享同一份黄金测试向量与银行家舍入（`QTY_SCALE=1e8`、`PRICE_SCALE=1e6`、`FX_SCALE=1e6`，`JPY`/`KRW` 0 位小数，8 字段 `InstrumentIdentity`，无时钟同日全序）。 |
-| **Windows 清爽桌面端** | 默认 5 项清爽主导航（**总览 · 持仓 · 流水 · 收益 · 计划**）、`Ctrl+K` 中文/拼音搜股、`+ 记一笔`、`P` 键全域隐私脱敏、白话收益归因瀑布、11 项数据健康中心；设置页提供默认关闭的**「专业模式」**（再平衡实验室、22 套量化策略、多模型研报、券商 API、46-tool 本地 MCP 与独立模拟盘）。 |
-| **Android 离线全能独立端** | 独立 `SQLiteOpenHelper` WAL 主账本（`gildstep_ledger.db`）与可重建行情缓存（`gildstep_market_cache.db`）、15 项本地独立计算、5 项带文字标签底栏（**总览 · 持仓 · ＋ · 流水 · 收益**）、内置零 GMS 离线中英 OCR 截图记账（全量 `.so` 通过 16 KB 内存页校验）、全券商 CSV 导入预设、Fail-Closed 生物识别 + 必填 PIN 锁、`FLAG_SECURE` 防截屏与零明文 Glance 微件。 |
-| **双券商官方 API（默认只读锁 + 可读数据权限矩阵 + 可选实盘交易）** | 可选接入 **嘉信理财 Charles Schwab**（桌面端与 Android 手机独立直连 `api.schwabapi.com` OAuth 2.0：账户/持仓/委托/流水/期权链，按需开启实时行情、桌面端 `1m–1mo` / Android 端 `5m–1mo` K 线、涨跌榜、市场时段与基本面；注：Schwab 公开 REST API 不提供新闻流）与 **盈透证券 IBKR**（桌面端仅连本机回环 `127.0.0.1`/`localhost` Client Portal Gateway、7 日成交执行、按需 FYI 通知与官方 Flex；Android 端支持官方 Flex 及允许范围内的私有主机 Client Portal Gateway — 含回环、RFC1918 局域网、链路本地、Tailscale 及受限局域网域名 — 支持系统 CA 信任链 HTTPS 或自签名固定 SHA-256 证书指纹两种 TLS 模式，Android 端 IBKR OAuth Direct 禁用实盘下单）。全部可读接口均受用户可控的**可读 API 数据权限开关矩阵**约束（Schwab 与 IBKR Client Portal Gateway 在端点与查询参数层面严格阻断关闭项并实现零网络请求；IBKR Flex 按已开启分节过滤单次拉取的 Flex XML，全部分节关闭时零网络请求）。双端默认开启 `Order Limit = 0` 只读安全锁；显式解锁后仍强制执行两步人工确认（桌面端：90 秒 Plan A 超时、一次性随机数、完整规范订单 SHA-256 摘要、有状态 IBKR 风险提示复核，所有动作写入严格白名单脱敏的 `broker-live-audit.jsonl`；Android 端：120 秒冻结预览与二次确认）。 |
-| **对等端到端加密同步（Operation Log v1）** | 采用 `scrypt + HKDF-SHA256 + AES-256-GCM` 封装 `.gsop`（`GSOP1`）与 `.gsbackup`（`GSBACKUP`），具备 5 状态独立游标、14 类按资产桶隔离冲突引擎、跨账户转账 `batchId` 原子配对、恢复口令签发的 `keyEpoch` 轮换与设备吊销，支持 **Tailscale**、**Google Drive**、**局域网 LAN**、**HTTPS WebDAV** 与 **SAF 目录树**。 |
+- **不用注册账号，没有订阅墙**：下载打开，30 秒录好第一笔持仓或导入对账单就能用，没有虚构的“演示假数据”添乱。
+- **数据 100% 留在你的设备里**：账本直接存在本机 SQLite 里，不上传云端、无追踪统计、无广告；断网也能照常记账和复盘。
+- **诚实算账，绝不糊弄**：严格区分「新存本金」和「真实收益」；遇到缺失行情或汇率，明明白白告诉你，绝不按 `1:1` 凑数或凭空编造涨跌。
+- **电脑和手机都是完整独立端**：通勤路上用手机顺手录一笔或截图 OCR 导入，回家在电脑大屏看全盘配置与走势——想同步时，通过端到端加密直接在你自己的设备间同步。
 
 ---
 
-## 快速开始
+## 界面一览
 
-### 普通用户
-1. 前往 [GitHub Releases](https://github.com/suirinx/gildstep/releases/latest) 下载 `Gildstep-Setup-1.0.0.exe`（Windows 安装包）、`Gildstep-1.0.0-portable.exe`（绿色便携版）或 `Gildstep-Android-1.0.0.apk`（Android 8.0+ / API 26+，零 GMS，16 KB 页对齐）。
-2. 结合同版本 `SHA256SUMS.txt` 与 GitHub Build Provenance Attestations 校验文件完整性。
-3. 打开应用完成 3 步快速设置，即可开始记录持仓/交易、导入券商 CSV/截图，或按需配对多端同步。
+### Windows 桌面端
 
-### 开发者本地构建（Windows PowerShell）
+<table>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-holdings-zh.png" alt="多市场持仓与多币种现金" />
+      <p align="center"><b>多市场持仓与现金账户</b><br /><sub>美股、A 股、港股、ETF、场外基金与多币种现金统一对账</sub></p>
+    </td>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-market.png" alt="全球行情与美股情绪驾驶舱" />
+      <p align="center"><b>全球行情与情绪驾驶舱</b><br /><sub>核心指数、6 大选基研究工具、8 维美股情绪与 52 周高点回撤</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-record.png" alt="搜代码自动匹配与快捷记账" />
+      <p align="center"><b>搜代码自动匹配与快捷记账</b><br /><sub>输入 QQQ 等代码或名称即时匹配美股与 QDII 联接基金，支持信用卡记账</sub></p>
+    </td>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-sync.png" alt="端到端加密跨设备同步" />
+      <p align="center"><b>私有端到端加密同步</b><br /><sub>支持 Tailscale 私有组网、Google Drive 隐藏空间、局域网与 WebDAV</sub></p>
+    </td>
+  </tr>
+</table>
+
+### Android 独立端（仅 25 MB，内置离线中英 OCR）
+
+<table>
+  <tr>
+    <td width="25%" align="center">
+      <img src="./docs/screenshots/android-market.png" alt="Android 市场概览" />
+      <sub><b>市场概览</b><br />全球指数与研究工具入口</sub>
+    </td>
+    <td width="25%" align="center">
+      <img src="./docs/screenshots/android-heatmap.png" alt="Android 美股热力图" />
+      <sub><b>美股 Top 30 热力图</b><br />按市值、涨跌幅、持仓一键切换</sub>
+    </td>
+    <td width="25%" align="center">
+      <img src="./docs/screenshots/android-kline.png" alt="Android 专业 K 线" />
+      <sub><b>专业交互 K 线</b><br />支持 MA5–250 / BOLL / MACD / RSI / KDJ</sub>
+    </td>
+    <td width="25%" align="center">
+      <img src="./docs/screenshots/android-more.png" alt="Android 隐私与离线 OCR" />
+      <sub><b>隐私、离线 OCR 与券商</b><br />一键脱敏、纯本地截图识别、只读安全锁</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
+## 星阶有什么不一样？
+
+- **一张屏看清所有资产**：支持 A 股、港股、美股、ETF、场外/QDII 基金、黄金、加密资产、银行现金与信用卡账单/还款日提醒，内置 5 套精致主题与一键中英文切换。
+- **免费行情与研究工具开箱即用**：内置多路公网免费行情源并支持手动切换测速；提供 5 分至月线及 `30D/60D/200D/250D` 窗口的专业 K 线（`MA / BOLL / VOL / MACD / RSI / KDJ`）、三模式面积加权美股热力图、8 维市场情绪（恐惧贪婪 + VIX）、48 小时双语实时快讯、近 7 日美股 Top 50 财报日历、基金重仓穿透与 13F / 高管 Form 4 / 议员披露查询。
+- **怎么顺手怎么记**：搜代码自动带出实时参考价并自动算总金额，支持券商 CSV/TSV 批量导入；Android 端更内置 **100% 本地离线中英 OCR**，直接识别持仓或成交截图，图片绝不上传任何云端。
+- **随时保护你的隐私**：点击顶部小眼睛（桌面端按 `P` 键）瞬间隐藏全站金额与盈亏；支持应用 PIN / 生物识别锁、可选防截屏开关，并在极端数据库异常时自动切入只读保护防止二次损坏。
+- **可选券商直连，默认只读防误操作**：支持按需接入 **嘉信理财（Charles Schwab）** 与 **盈透证券（IBKR Flex / Client Portal Gateway）**，每项可读数据权限均有独立开关，且双端默认锁定 `Order Limit = 0` 只读状态，防止任何意外下单。
+- **多端同步，不经过第三方服务器**：手机扫桌面端二维码并核对 6 位短码即可建立加密信任，通过 **Tailscale**、**局域网 Wi-Fi**、**Google Drive 专属隐藏空间** 或 **WebDAV** 加密同步，所有记录在离开你的设备前已完成加密。
+- **日常清爽，进阶够深**：默认只保留干净的日常导航；需要时在设置里一键开启**专业模式**，解锁目标权重再平衡、定投历史回测、策略实验室与本地只读 MCP 接口。
+
+---
+
+## 下载体验
+
+前往 **[GitHub Releases](https://github.com/suirinx/gildstep/releases/latest)** 直接下载（全部免费开源）：
+
+| 安装包 | 适用平台 | 大小 |
+| :--- | :--- | ---: |
+| `Gildstep-Setup-1.0.0.exe` | Windows x64 安装版 | 约 105 MB |
+| `Gildstep-1.0.0-portable.exe` | Windows x64 绿色便携版（免安装） | 约 105 MB |
+| `Gildstep-Android-1.0.0.apk` | Android 8.0+ 真机（`arm64-v8a` / `armeabi-v7a`，内置离线 OCR） | 约 25 MB |
+| `SHA256SUMS.txt` | 发行包 SHA-256 完整性校验清单 | — |
+
+下载后可用以下命令核对文件完整性：
 
 ```powershell
-# 安装桌面端依赖
-npm --prefix desktop install
-
-# 运行洁净开源扫描与 K2 图标校验
-node scripts/check-clean-room.mjs
-node scripts/verify-icons.mjs
-
-# 桌面端类型检查、单元测试与打包
-npm --prefix desktop run typecheck
-npm --prefix desktop test
-npm --prefix desktop run dist:win
-
-# Android Lint、单元测试、R8 Release APK 与 16 KB ELF 校验
-Push-Location android
-.\gradlew.bat lintDebug testDebugUnitTest assembleRelease
-Pop-Location
-python scripts/check-apk-16kb.py android\app\build\outputs\apk\release\app-release.apk
+Get-FileHash .\Gildstep-Setup-1.0.0.exe -Algorithm SHA256
 ```
 
 ---
 
-## 多端端到端加密同步
+## 从源码构建
 
-- **Tailscale 直连（推荐）**：支持 Serve HTTPS（仅监听 `127.0.0.1`）与 Tailscale 虚拟网卡 IP 直连（`100.64.0.0/10` / `fd7a:115c:a1e0::/48`），通过 Ed25519+X25519 双向认证与 6 位短码确认建立永久设备信任。
-- **Google Drive REST v3**：默认仅申请 `drive.appdata` 写入不透明随机命名密文对象，按需增量申请 `drive.file` 导出加密 `.gsbackup`，并支持桌面/自编译 BYO Google Cloud OAuth 配置。
-- **更多同步方式**：局域网 LAN 直连、HTTPS WebDAV（`ETag`/`If-Match`）与 Android SAF 目录树（`ACTION_OPEN_DOCUMENT_TREE`）。
+<details>
+<summary><b>开发者本地构建命令（Windows PowerShell）</b></summary>
+
+```powershell
+# 1. 安装桌面端依赖
+npm --prefix desktop ci
+
+# 2. 运行洁净室与图标校验
+node scripts/check-clean-room.mjs
+node scripts/verify-icons.mjs
+
+# 3. 桌面端类型检查、单元测试与打包
+npm --prefix desktop run typecheck
+npm --prefix desktop test
+npm --prefix desktop run dist:win
+
+# 4. Android Lint、单元测试、Release APK 与 16 KB 页对齐校验
+Push-Location android
+.\gradlew.bat :app:lintDebug :app:testDebugUnitTest :app:assembleRelease
+Pop-Location
+python scripts/check-apk-16kb.py android\app\build\outputs\apk\release\app-release.apk
+```
+
+</details>
 
 ---
 
-## 隐私与安全
+## 隐私、安全与开源许可
 
-请参阅 [PRIVACY.md](./PRIVACY.md) 与 [SECURITY.md](./SECURITY.md) 了解本地隔离边界、数据库损坏只读恢复机制以及安全漏洞私密披露流程。
-
-## 开源许可
-
-MIT License — 详见 [LICENSE](./LICENSE) 与 [desktop/THIRD-PARTY-LICENSES.txt](./desktop/THIRD-PARTY-LICENSES.txt)。
+- 请参阅 [PRIVACY.md](./PRIVACY.md) 与 [SECURITY.md](./SECURITY.md) 了解本地优先隐私边界、数据库保护机制与安全问题反馈方式。
+- 本项目基于 **MIT License** 开源 — 详见 [LICENSE](./LICENSE) 与 [desktop/THIRD-PARTY-LICENSES.txt](./desktop/THIRD-PARTY-LICENSES.txt)。

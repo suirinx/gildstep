@@ -2,7 +2,7 @@
 
 <img src="./docs/assets/gildstep-k2-master.svg" alt="Gildstep Logo" width="88" height="88" />
 
-# 星阶 · Gildstep
+# Gildstep
 
 ### A calm, local-first home for everything you own — on Windows & Android.
 
@@ -31,7 +31,7 @@ If you invest across more than one broker — say US ETFs in one account, domest
 **Gildstep** is built to be the opposite: **open-source, private by default, free forever, and genuinely pleasant to open every day.**
 
 - **No account required.** Install it, add your first holding or import a CSV, and you're up and running in under a minute.
-- **Your numbers stay on your devices.** Every trade, balance, and note lives in a local SQLite database on your PC or phone — zero cloud accounts, zero telemetry, zero ads.
+- **Your numbers stay on your devices.** Every trade, balance, and note lives in a local SQLite database on your PC or phone — zero cloud accounts, zero telemetry, zero ads, and full offline use.
 - **Honest accounting, never guesswork.** Separate real investment returns from new cash deposits; if a quote or FX rate is temporarily offline, Gildstep tells you plainly instead of silently inventing numbers.
 - **Both Windows and Android work 100% standalone.** Record a trade on your phone on the subway or review your whole allocation at your desk — and sync between your own devices with end-to-end encryption whenever you want.
 
@@ -44,21 +44,31 @@ If you invest across more than one broker — say US ETFs in one account, domest
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-holdings-zh.png" alt="Multi-Market Holdings & Cash" />
-      <p align="center"><b>Multi-Market Holdings & Cash Accounts</b><br /><sub>Stocks, ETFs, funds, and multi-currency cash in one unified ledger</sub></p>
+      <img src="./docs/screenshots/desktop-market-en.png" alt="Global Market & 8-Factor Fear & Greed Sentiment Cockpit" />
+      <p align="center"><b>Global Market &amp; Fear &amp; Greed Cockpit</b><br /><sub>Major indices, 8-factor US market sentiment (CNN F&amp;G, VIX, SKEW, 10Y) &amp; 52-week drawdowns</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-market.png" alt="Global Market Hub & Sentiment" />
-      <p align="center"><b>Global Market Hub & Sentiment Cockpit</b><br /><sub>Major indices, 8-factor US sentiment gauge, and 52-week high drawdowns</sub></p>
+      <img src="./docs/screenshots/desktop-heatmap-en.png" alt="US Sector Leaders Market-Cap Heatmap" />
+      <p align="center"><b>US Sector Leaders Heatmap</b><br /><sub>30 market leaders weighted by daily move %, market cap, or your own holdings</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-record.png" alt="Instant Search & Trade Recording" />
-      <p align="center"><b>Instant Search & Frictionless Recording</b><br /><sub>Type a ticker or name (e.g. QQQ) to match stocks & QDII funds with live prices</sub></p>
+      <img src="./docs/screenshots/desktop-prediction-en.png" alt="Prediction Markets & Event Probabilities" />
+      <p align="center"><b>Prediction Markets &amp; Event Probabilities</b><br /><sub>Live read-only implied odds for FOMC rate decisions, macro &amp; tech milestones</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-sync.png" alt="End-to-End Encrypted Sync" />
+      <img src="./docs/screenshots/desktop-disclosures-en.png" alt="Institutional 13F, Form 4 & Congress Holdings Disclosures" />
+      <p align="center"><b>13F, Form 4 &amp; Congress Disclosures</b><br /><sub>22 tracked institutions (Berkshire, Himalaya, Oaktree...) with quarterly holding diffs</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-newsflash-en.png" alt="48-Hour Live Market Wire" />
+      <p align="center"><b>48-Hour Live Market Wire</b><br /><sub>24/7 real-time financial newsflash with US, Portfolio &amp; Macro filters</sub></p>
+    </td>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-sync-en.png" alt="End-to-End Encrypted Multi-Device Sync" />
       <p align="center"><b>Private Cross-Device Sync</b><br /><sub>End-to-end encrypted sync via Tailscale, Google Drive AppData, LAN, or WebDAV</sub></p>
     </td>
   </tr>
@@ -68,21 +78,31 @@ If you invest across more than one broker — say US ETFs in one account, domest
 
 <table>
   <tr>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-market.png" alt="Android Market Overview" />
-      <sub><b>Market Overview</b><br />Global indices & research tools</sub>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-market-en.png" alt="Android Market & Research Suite" />
+      <sub><b>Market &amp; Research Suite</b><br />Global indices, research tools &amp; source switcher</sub>
     </td>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-heatmap.png" alt="Android US Market-Cap Heatmap" />
-      <sub><b>US Top-30 Heatmap</b><br />Weighted by market cap, P&L, or holdings</sub>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-sentiment-en.png" alt="Android 8D Fear & Greed Sentiment Cockpit" />
+      <sub><b>8D Fear &amp; Greed Cockpit</b><br />Live CNN F&amp;G gauge, VIX, SKEW &amp; 1Y trend</sub>
     </td>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-kline.png" alt="Android Interactive K-Line" />
-      <sub><b>Interactive K-Line</b><br />MA5–250, BOLL, MACD, RSI & KDJ</sub>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-heatmap-en.png" alt="Android US Top-30 Heatmap" />
+      <sub><b>US Top-30 Heatmap</b><br />Weighted by move %, market cap, or holdings</sub>
     </td>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-more.png" alt="Android Privacy, OCR & Broker Tools" />
-      <sub><b>Privacy & On-Device OCR</b><br />1-tap mask, offline OCR & broker connect</sub>
+  </tr>
+  <tr>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-kline-en.png" alt="Android Pro Interactive K-Line" />
+      <sub><b>Pro Interactive K-Line</b><br />5m–1M, 30D–250D, MA, BOLL, VOL, MACD, RSI &amp; KDJ</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-prediction-en.png" alt="Android Event Probabilities" />
+      <sub><b>Event Probabilities</b><br />Live FOMC, macro &amp; market prediction odds</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-disclosures-en.png" alt="Android 13F, Form 4 & Congress Disclosures" />
+      <sub><b>Public Disclosures</b><br />13F institutions, insider Form 4 &amp; Congress PTR</sub>
     </td>
   </tr>
 </table>

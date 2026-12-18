@@ -46,21 +46,31 @@
 <table>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-holdings-zh.png" alt="多市场持仓与多币种现金" />
-      <p align="center"><b>多市场持仓与现金账户</b><br /><sub>美股、A 股、港股、ETF、场外基金与多币种现金统一对账</sub></p>
+      <img src="./docs/screenshots/desktop-market-zh.png" alt="全球行情与 8 维恐贪情绪驾驶舱" />
+      <p align="center"><b>全球行情与 8 维恐贪情绪驾驶舱</b><br /><sub>核心指数、6 大选基研究工具、CNN 恐贪表盘、VIX/SKEW 与 52 周回撤</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-market.png" alt="全球行情与美股情绪驾驶舱" />
-      <p align="center"><b>全球行情与情绪驾驶舱</b><br /><sub>核心指数、6 大选基研究工具、8 维美股情绪与 52 周高点回撤</sub></p>
+      <img src="./docs/screenshots/desktop-heatmap-zh.png" alt="美股龙头板块热力图" />
+      <p align="center"><b>美股龙头板块热力图</b><br /><sub>30 只核心龙头标的，支持按涨跌幅、按市值、按我的持仓一键切换</sub></p>
     </td>
   </tr>
   <tr>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-record.png" alt="搜代码自动匹配与快捷记账" />
-      <p align="center"><b>搜代码自动匹配与快捷记账</b><br /><sub>输入 QQQ 等代码或名称即时匹配美股与 QDII 联接基金，支持信用卡记账</sub></p>
+      <img src="./docs/screenshots/desktop-prediction-zh.png" alt="事件概率与预测市场只读观察" />
+      <p align="center"><b>事件概率（预测市场只读追踪）</b><br /><sub>美联储利率决议、宏观经济与科技大事件实时隐含概率与 24h 成交额</sub></p>
     </td>
     <td width="50%">
-      <img src="./docs/screenshots/desktop-sync.png" alt="端到端加密跨设备同步" />
+      <img src="./docs/screenshots/desktop-disclosures-zh.png" alt="机构 13F、高管 Form 4 与议员持仓披露" />
+      <p align="center"><b>机构 13F / 高管 / 议员持仓披露</b><br /><sub>伯克希尔等 22 家机构季报持仓明细与新建、增减仓变动实时追踪</sub></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-newsflash-zh.png" alt="48 小时 7×24 实时财经快讯" />
+      <p align="center"><b>48 小时 7×24 实时财经快讯</b><br /><sub>支持全市场、与我相关、美股、A/港股、宏观筛选，可接入 Agent 摘要</sub></p>
+    </td>
+    <td width="50%">
+      <img src="./docs/screenshots/desktop-sync-zh.png" alt="私有端到端加密跨设备同步" />
       <p align="center"><b>私有端到端加密同步</b><br /><sub>支持 Tailscale 私有组网、Google Drive 隐藏空间、局域网与 WebDAV</sub></p>
     </td>
   </tr>
@@ -70,21 +80,31 @@
 
 <table>
   <tr>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-market.png" alt="Android 市场概览" />
-      <sub><b>市场概览</b><br />全球指数与研究工具入口</sub>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-sentiment-zh.png" alt="Android 8 维恐贪情绪驾驶舱" />
+      <sub><b>8 维恐贪情绪监测台</b><br />CNN 恐贪表盘、VIX/SKEW 与近 1 年趋势</sub>
     </td>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-heatmap.png" alt="Android 美股热力图" />
-      <sub><b>美股 Top 30 热力图</b><br />按市值、涨跌幅、持仓一键切换</sub>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-heatmap-zh.png" alt="Android 美股龙头热力图" />
+      <sub><b>美股 Top 30 龙头热力图</b><br />按涨跌幅、市值、我的持仓面积加权</sub>
     </td>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-kline.png" alt="Android 专业 K 线" />
-      <sub><b>专业交互 K 线</b><br />支持 MA5–250 / BOLL / MACD / RSI / KDJ</sub>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-kline-zh.png" alt="Android 专业交互 K 线" />
+      <sub><b>专业交互 K 线</b><br />5 分至月线、MA / BOLL / MACD / RSI / KDJ</sub>
     </td>
-    <td width="25%" align="center">
-      <img src="./docs/screenshots/android-more.png" alt="Android 隐私与离线 OCR" />
-      <sub><b>隐私、离线 OCR 与券商</b><br />一键脱敏、纯本地截图识别、只读安全锁</sub>
+  </tr>
+  <tr>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-prediction-zh.png" alt="Android 事件概率追踪" />
+      <sub><b>事件概率（预测市场）</b><br />美联储议息与宏观热点实时隐含概率</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-disclosures-zh.png" alt="Android 持仓披露与伯克希尔 13F 明细" />
+      <sub><b>持仓披露明细</b><br />13F 机构持仓、高管 Form 4 与议员申报</sub>
+    </td>
+    <td width="33%" align="center">
+      <img src="./docs/screenshots/android-newsflash-zh.png" alt="Android 7×24 实时财经快讯" />
+      <sub><b>48 小时 7×24 实时快讯</b><br />新浪·东财·Yahoo 聚合快讯实时滚动</sub>
     </td>
   </tr>
 </table>

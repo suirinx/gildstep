@@ -53,7 +53,7 @@ Windows and Android each work on their own. No sign-up is required, and you can 
   <tr>
     <td align="center" width="33%"><img src="./docs/screenshots/android-prediction-en.png" alt="Market expectations" /><br /><sub>Market expectations</sub></td>
     <td align="center" width="33%"><img src="./docs/screenshots/android-disclosures-en.png" alt="Holdings disclosures" /><br /><sub>Holdings disclosures</sub></td>
-    <td align="center" width="33%"><img src="./docs/screenshots/android-newsflash-en.png" alt="News" /><br /><sub>News</sub></td>
+    <td align="center" width="33%"><img src="./docs/screenshots/android-market-en.png" alt="Global markets" /><br /><sub>Global markets</sub></td>
   </tr>
 </table>
 

@@ -124,6 +124,10 @@ export class WebDavTransport implements SyncTransport, PrunableSyncTransport {
     return `${this.getVaultRootUrl()}/${folder}/${encodeURIComponent(fileName)}`
   }
 
+  public get deliveryScope(): string {
+    return this.credentialBindingKey
+  }
+
   public async connect(): Promise<void> {
     // Ensure opaque vault root and 5 opaque subfolders exist (MKCOL is idempotent on 201/405)
     await this.ensureCollection(this.getVaultRootUrl())

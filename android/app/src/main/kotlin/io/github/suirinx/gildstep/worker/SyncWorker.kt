@@ -59,6 +59,8 @@ class SyncWorker(
         val container = GildstepAppContainer.getInstance(applicationContext)
         val boot = container.recoveryGuard.inspectAtStartup()
 
+        var incomplete = false
+        var retryable = false
         when (boot) {
             is VaultBootState.CorruptedReadOnly -> {
                 WidgetSnapshotStore.saveSafeStatus(
@@ -88,6 +90,7 @@ class SyncWorker(
                     val keyManager = runCatching { container.getOrInitializeVaultKeyManager(ledgerId) }.getOrNull()
                     if (identity != null && keyManager != null) {
                         val configs = runCatching { container.syncStateRepo.listTransportConfigs() }
+                            .onFailure { incomplete = true }
                             .getOrDefault(emptyList())
                             .filter { it.enabled }
                         for (cfg in configs) {
@@ -108,16 +111,31 @@ class SyncWorker(
                                     else -> null
                                 }
                             }.getOrNull()
-                            if (transport != null) {
-                                coordinator.syncWithTransport(transport, identity, keyManager)
+                            if (transport == null) {
+                                incomplete = true
+                                continue
+                            }
+                            val summary = coordinator.syncWithTransport(transport, identity, keyManager)
+                            if (!summary.succeeded) {
+                                incomplete = true
+                                if (summary.errorCode in setOf("NETWORK_ERROR", "RATE_LIMITED", "SERVER_ERROR")) retryable = true
                             }
                         }
+                    } else {
+                        incomplete = true
                     }
+                } else {
+                    incomplete = true
                 }
 
                 val pendingOutbox = runCatching { container.syncStateRepo.countPendingOutbox() }.getOrDefault(0)
                 val openConflicts = runCatching { container.syncStateRepo.listOpenConflicts().size }.getOrDefault(0)
-                val mode = if (pendingOutbox > 0) VaultStateMode.UNSYNCED else VaultStateMode.READY
+                val mode = when {
+                    container.lockManager.state.value.syncAndOAuthLocked -> VaultStateMode.LOCKED
+                    pendingOutbox > 0 -> VaultStateMode.UNSYNCED
+                    incomplete -> VaultStateMode.UNKNOWN
+                    else -> VaultStateMode.READY
+                }
                 WidgetSnapshotStore.saveSafeStatus(
                     applicationContext,
                     WidgetSafeStatus(
@@ -135,7 +153,11 @@ class SyncWorker(
         } catch (_: Exception) {
             // No pinned widget instance
         }
-        return Result.success()
+        return when {
+            retryable && runAttemptCount < 3 -> Result.retry()
+            incomplete -> Result.failure()
+            else -> Result.success()
+        }
     }
 }
 

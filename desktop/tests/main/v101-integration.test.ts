@@ -742,7 +742,7 @@ describe('Gildstep v1.0.1 End-to-End Integration & P1 Security Hardening', () =>
     expect(initialState.ok).toBe(true)
     if (initialState.ok) {
       expect(initialState.data.settings).toEqual({
-        autoCheckOnStartup: true,
+        autoCheckOnStartup: false,
         autoDownloadUpdates: false
       })
     }
@@ -782,7 +782,7 @@ describe('Gildstep v1.0.1 End-to-End Integration & P1 Security Hardening', () =>
       expect(instRes.data.isPortable).toBe(false)
       expect(h.getPreUpgradeBackupCalled()).toBe(true)
       expect(h.spawnedInstallers).toHaveLength(1)
-      expect(h.spawnedInstallers[0].args).toEqual(['/S'])
+      expect(h.spawnedInstallers[0].args).toEqual([])
       expect(h.getQuitRequested()).toBe(true)
     }
   })

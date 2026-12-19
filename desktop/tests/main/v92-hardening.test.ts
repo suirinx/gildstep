@@ -2090,11 +2090,11 @@ describe('v0.9.2 P0 correctness, privacy-default, index fallback & watchlist bat
     const claudePlugin = JSON.parse(
       fs.readFileSync(path.join(repoRoot, 'plugin', '.claude-plugin', 'plugin.json'), 'utf8')
     )
-    expect(desktopPkg.version).toBe('1.0.0')
-    expect(marketplace.version).toBe('1.0.0')
-    expect(marketplace.plugins[0].version).toBe('1.0.0')
-    expect(codexPlugin.version).toBe('1.0.0')
-    expect(claudePlugin.version).toBe('1.0.0')
+    expect(desktopPkg.version).toBe('1.1.0')
+    expect(marketplace.version).toBe('1.1.0')
+    expect(marketplace.plugins[0].version).toBe('1.1.0')
+    expect(codexPlugin.version).toBe('1.1.0')
+    expect(claudePlugin.version).toBe('1.1.0')
   })
 
   it('[R4 Final Closure] closes shared manual-override bleed, US overnight spot backfill, opaque ticker collision, same-day dividend+sell-all, historical asset rename/symbol lock, ambiguous market allowlist, and one-time demo normalizer', () => {

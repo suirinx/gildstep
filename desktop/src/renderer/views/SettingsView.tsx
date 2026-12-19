@@ -565,6 +565,34 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
   const [creditCardFeatureOverride, setCreditCardFeatureOverride] = useState<boolean | null>(null)
   const [creditCardRemindersOverride, setCreditCardRemindersOverride] = useState<boolean | null>(null)
   const [brokerUnlockConfirmOpen, setBrokerUnlockConfirmOpen] = useState(false)
+  const [updatingBrokerLock, setUpdatingBrokerLock] = useState(false)
+  const brokerConfig = useAppStore((s) => s.brokerLiveConfig)
+  const getBrokerLiveConfig = useAppStore((s) => s.getBrokerLiveConfig)
+  const brokerLocked = brokerConfig?.readOnlyLock !== false
+  useEffect(() => { void getBrokerLiveConfig() }, [getBrokerLiveConfig])
+  const changeBrokerLock = async (readOnlyLock: boolean) => {
+    if (updatingBrokerLock) return
+    setUpdatingBrokerLock(true)
+    setBrokerUnlockConfirmOpen(false)
+    try {
+      // Use one acknowledged settings change. The main process also mirrors
+      // this setting to the portfolio, which can lag behind the broker lock.
+      const result = await window.gildstepMarket?.setBrokerReadOnlyLock?.({ readOnlyLock })
+      if (!result?.ok || result.data.readOnlyLock !== readOnlyLock) {
+        pushToast({ tone: 'danger', title: t('saveFailed') })
+        return
+      }
+      await getBrokerLiveConfig()
+      pushToast({
+        tone: readOnlyLock ? 'ok' : 'warn',
+        title: readOnlyLock ? t('v1:brokerData.readOnlyLockedToast') : t('v1:brokerData.readOnlyUnlockedToast')
+      })
+    } catch {
+      pushToast({ tone: 'danger', title: t('saveFailed') })
+    } finally {
+      setUpdatingBrokerLock(false)
+    }
+  }
   const creditCardFeatureEnabled =
     creditCardFeatureOverride ?? (settings?.creditCardFeatureEnabled ?? true)
   const creditCardRemindersEnabled =
@@ -895,7 +923,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
 
   const effectiveUpdateCheck = appUpdateState?.lastCheck ?? githubUpdateCheck
   const updateDownload = appUpdateState?.download ?? null
-  const autoCheckOnStartup = appUpdateState?.settings.autoCheckOnStartup ?? true
+  const autoCheckOnStartup = appUpdateState?.settings.autoCheckOnStartup ?? false
   const autoDownloadUpdates = appUpdateState?.settings.autoDownloadUpdates ?? false
   const updateIsDownloading = downloadingUpdate || updateDownload?.status === 'downloading'
   const updateIsInstalling = installingUpdate || updateDownload?.status === 'installing'
@@ -990,11 +1018,15 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
       }
       return
     }
+    if (!res.data.launched && !res.data.folderOpened) {
+      pushToast({ tone: 'danger', title: t('update.installFailed') })
+      return
+    }
     if (res.data.backupPath) {
       setLastUpgradeBackupPath(res.data.backupPath)
       pushToast({
         tone: 'ok',
-        title: t('update.backupCreatedBeforeUpgrade', { path: res.data.backupPath })
+        title: t('update.backupDone')
       })
     }
   }
@@ -1158,9 +1190,19 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
       className="fv-page-container flex flex-col gap-5 px-4 py-5 lg:px-6 2xl:px-8"
     >
       <div>
-        <h1 className="m-0 text-[18px] font-semibold tracking-[-0.015em]" style={{ color: 'var(--ink-primary)' }}>
-          {t('title')}
-        </h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h1 className="m-0 text-[18px] font-semibold tracking-[-0.015em]" style={{ color: 'var(--ink-primary)' }}>
+            {t('title')}
+          </h1>
+          <button type="button" className="fv-btn" data-testid="settings-updates-shortcut"
+            onClick={() => {
+              handleSelectGroup('agent')
+              requestAnimationFrame(() => document.getElementById('app-updater-section')?.scrollIntoView({ block: 'nearest' }))
+            }}>
+            <Download size={14} aria-hidden />
+            {t('update.title')}
+          </button>
+        </div>
         <p className="mt-0.5 mb-0 text-[12px]" style={{ color: 'var(--ink-muted)' }}>
           {t('subtitle')}
         </p>
@@ -1855,11 +1897,11 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                 className="flex cursor-pointer items-start justify-between gap-3 rounded-[8px] border px-3 py-2.5 transition-colors hover:bg-[var(--bg-hover)]"
                 style={{
                   backgroundColor:
-                    (settings?.brokerReadOnlyLock ?? true)
+                    brokerLocked
                       ? 'var(--status-ok-soft, var(--accent-soft))'
                       : 'var(--status-warn-soft, var(--bg-subtle))',
                   borderColor:
-                    (settings?.brokerReadOnlyLock ?? true)
+                    brokerLocked
                       ? 'var(--status-ok-border, var(--accent-border))'
                       : 'var(--status-warn-border, var(--border-hairline))'
                 }}
@@ -1867,42 +1909,34 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                 <div className="min-w-0">
                   <div className="text-[12.5px] font-medium" style={{ color: 'var(--ink-primary)' }}>
                     {t('v1:brokerData.readOnlyLockTitle', {
-                      defaultValue: 'Broker Read-Only Lock (Order Limit = 0)'
+                      defaultValue: 'Read-only brokerage mode'
                     })}
                   </div>
                   <div className="mt-0.5 text-[11px] leading-snug" style={{ color: 'var(--ink-muted)' }}>
                     {t('v1:brokerData.readOnlyLockDesc', {
                       defaultValue:
-                        'Hard-blocks all broker order submissions by default; disabling still enforces 2-step confirmation.'
+                        'While read-only mode is on, you can view and sync accounts but cannot place, change or cancel orders.'
                     })}
                   </div>
                 </div>
                 <input
                   type="checkbox"
                   data-testid="toggle-broker-readonly-lock"
-                  checked={settings?.brokerReadOnlyLock ?? true}
+                  checked={brokerLocked}
+                  disabled={updatingBrokerLock || !brokerConfig}
                   onChange={(e) => {
                     const nextLocked = e.target.checked
                     if (!nextLocked) {
                       setBrokerUnlockConfirmOpen(true)
                       return
                     }
-                    setBrokerUnlockConfirmOpen(false)
-                    void window.gildstepMarket?.setBrokerReadOnlyLock?.({
-                      readOnlyLock: true
-                    })
-                    void savePartialSettings(
-                      { brokerReadOnlyLock: true },
-                      t('v1:brokerData.readOnlyLockedToast', {
-                        defaultValue: 'Broker read-only lock enabled (Order Limit = 0)'
-                      })
-                    )
+                    void changeBrokerLock(true)
                   }}
                   className="mt-1 h-4 w-4 shrink-0 accent-[var(--accent)]"
                 />
               </label>
 
-              {brokerUnlockConfirmOpen && (settings?.brokerReadOnlyLock ?? true) ? (
+              {brokerUnlockConfirmOpen && brokerLocked ? (
                 <div
                   data-testid="settings-broker-unlock-confirm-panel"
                   className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border px-3 py-2 text-[11.5px]"
@@ -1925,18 +1959,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                     <button
                       type="button"
                       data-testid="settings-broker-confirm-unlock-btn"
-                      onClick={() => {
-                        setBrokerUnlockConfirmOpen(false)
-                        void window.gildstepMarket?.setBrokerReadOnlyLock?.({
-                          readOnlyLock: false
-                        })
-                        void savePartialSettings(
-                          { brokerReadOnlyLock: false },
-                          t('v1:brokerData.readOnlyUnlockedToast', {
-                            defaultValue: 'Broker order lock unlocked (2-step confirmation remains active)'
-                          })
-                        )
-                      }}
+                      onClick={() => void changeBrokerLock(false)}
                       className="fv-btn fv-btn-primary !h-6 !px-2.5 !text-[11px]"
                     >
                       {t('v1:r73.broker.unlockConfirmBtn')}
@@ -3924,37 +3947,6 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             hidden={!showAgent}
             className={showAgent ? 'order-5 flex flex-col gap-4' : 'hidden'}
           >
-      <AgentFeatureSettingsSection />
-      {uiExperienceMode === 'pro' ? (
-        <div data-testid="developer-mcp-pro-panel" className="space-y-2">
-          <div className="flex items-center justify-between px-1 text-[11.5px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
-            <span>{t('v1:settings.mcpProHeading')}</span>
-          </div>
-          <V5SettingsSections sections={['mcp']} />
-        </div>
-      ) : (
-        <section
-          data-testid="developer-mcp-folded-card"
-          className="fv-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3"
-        >
-          <div>
-            <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              {t('v1:settings.mcpFoldedTitle')}
-            </div>
-            <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
-              {t('v1:settings.mcpFoldedDesc')}
-            </div>
-          </div>
-          <button
-            type="button"
-            data-testid="enable-pro-from-mcp-btn"
-            onClick={() => setUiExperienceMode('pro')}
-            className="fv-btn !h-7 !text-[12px]"
-          >
-            {t('v1:settings.enableProMode')}
-          </button>
-        </section>
-      )}
       {/* App Updater: Startup Check, SHA-256 Verified Download & Pre-Upgrade Hot Backup */}
       <section
         id="app-updater-section"
@@ -3979,7 +3971,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
               </span>
             ) : null}
           </div>
-          <Badge tone="neutral">{t('update.version', { version: appVersion || '1.0.1' })}</Badge>
+          <Badge tone="neutral">{t('update.version', { version: appVersion || '…' })}</Badge>
         </div>
 
         <div className="space-y-3.5 p-4">
@@ -4052,8 +4044,8 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                   <span style={{ color: 'var(--ink-secondary)' }}>{updateDownload.assetName}</span>
                 ) : null}
 
-                {effectiveUpdateCheck?.releaseNotesSummary ? (
-                  <span style={{ color: 'var(--ink-muted)' }}>
+                {effectiveUpdateCheck?.updateAvailable && effectiveUpdateCheck.releaseNotesSummary ? (
+                  <span className="w-full whitespace-pre-line break-words font-sans text-[13px] leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
                     {effectiveUpdateCheck.releaseNotesSummary}
                   </span>
                 ) : null}
@@ -4151,7 +4143,7 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
             <button
               type="button"
               data-testid="updater-check-btn"
-              disabled={checkingGithubUpdate}
+              disabled={checkingGithubUpdate || updateIsDownloading || updateIsInstalling}
               onClick={() => void handleCheckForUpdates()}
               className="fv-btn"
             >
@@ -4163,7 +4155,9 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
               <span>{checkingGithubUpdate ? t('update.checking') : t('update.check')}</span>
             </button>
 
-            {updateAvailable && !updateIsVerifiedReady ? (
+            {effectiveUpdateCheck?.packageUnavailable ? (
+              <span className="text-[12px]">{t('update.noPackage')}</span>
+            ) : updateAvailable && !updateIsVerifiedReady ? (
               <button
                 type="button"
                 data-testid="updater-download-btn"
@@ -4204,22 +4198,44 @@ export function SettingsView({ viewScope, groupScopeKey }: ViewSlotProps) {
                     <Download size={13} strokeWidth={1.85} />
                     <span>{t('update.installWizardBtn')}</span>
                   </button>
-                  <button
-                    type="button"
-                    data-testid="updater-install-silent-btn"
-                    disabled={updateIsInstalling}
-                    onClick={() => void handleInstallUpdate(true)}
-                    className="fv-btn fv-btn-primary"
-                  >
-                    <ShieldCheck size={13} strokeWidth={1.85} />
-                    <span>{t('update.installSilentBtn')}</span>
-                  </button>
+
                 </>
               )
             ) : null}
           </div>
         </div>
       </section>
+      <AgentFeatureSettingsSection />
+      {uiExperienceMode === 'pro' ? (
+        <div data-testid="developer-mcp-pro-panel" className="space-y-2">
+          <div className="flex items-center justify-between px-1 text-[11.5px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            <span>{t('v1:settings.mcpProHeading')}</span>
+          </div>
+          <V5SettingsSections sections={['mcp']} />
+        </div>
+      ) : (
+        <section
+          data-testid="developer-mcp-folded-card"
+          className="fv-panel flex flex-wrap items-center justify-between gap-3 px-4 py-3"
+        >
+          <div>
+            <div className="text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {t('v1:settings.mcpFoldedTitle')}
+            </div>
+            <div className="mt-0.5 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
+              {t('v1:settings.mcpFoldedDesc')}
+            </div>
+          </div>
+          <button
+            type="button"
+            data-testid="enable-pro-from-mcp-btn"
+            onClick={() => setUiExperienceMode('pro')}
+            className="fv-btn !h-7 !text-[12px]"
+          >
+            {t('v1:settings.enableProMode')}
+          </button>
+        </section>
+      )}
       <V5SettingsSections
         sections={['ocr']}
         initialOcrOpen={ocrRequestedOpen || isServerRender}

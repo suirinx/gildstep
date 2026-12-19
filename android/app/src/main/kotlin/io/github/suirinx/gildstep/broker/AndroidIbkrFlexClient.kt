@@ -61,6 +61,8 @@ class AndroidIbkrFlexClient(
     private val prefs: SharedPreferences =
         (context.applicationContext ?: context).getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val normalizedBaseUrl: String = baseUrl.trim().trimEnd('/')
+    private val credentialLock = Any()
+    private var credentialVersion = 0L
 
     fun saveFlexCredentials(flexToken: String, queryId: String) {
         assertKeystoreUnlocked()
@@ -72,8 +74,13 @@ class AndroidIbkrFlexClient(
                 message = "IBKR Flex token and queryId must not be blank",
             )
         }
-        saveEncrypted(KEY_FLEX_TOKEN, cleanToken)
-        saveEncrypted(KEY_QUERY_ID, cleanQueryId)
+        synchronized(credentialLock) {
+            val encryptedToken = encrypt(cleanToken)
+            val encryptedQuery = encrypt(cleanQueryId)
+            prefs.edit().putString(KEY_FLEX_TOKEN, encryptedToken).putString(KEY_QUERY_ID, encryptedQuery)
+                .remove(KEY_ACCOUNT_LABEL).apply()
+            credentialVersion++
+        }
     }
 
     fun getConnectionStatus(): BrokerConnectionStatus {
@@ -111,7 +118,10 @@ class AndroidIbkrFlexClient(
     }
 
     fun disconnect() {
-        prefs.edit().clear().apply()
+        synchronized(credentialLock) {
+            credentialVersion++
+            prefs.edit().clear().apply()
+        }
     }
 
     suspend fun fetchStatement(
@@ -131,8 +141,9 @@ class AndroidIbkrFlexClient(
             )
         }
         assertKeystoreUnlocked()
-        val token = loadDecrypted(KEY_FLEX_TOKEN)
-        val queryId = loadDecrypted(KEY_QUERY_ID)
+        val (token, queryId, generation) = synchronized(credentialLock) {
+            Triple(loadDecrypted(KEY_FLEX_TOKEN), loadDecrypted(KEY_QUERY_ID), credentialVersion)
+        }
         if (token.isNullOrBlank() || queryId.isNullOrBlank()) {
             throw BrokerApiException(
                 errorCode = "NOT_CONFIGURED",
@@ -219,7 +230,12 @@ class AndroidIbkrFlexClient(
             }
 
             val parsed = parseFlexQueryResponse(stmtDoc, referenceCode, scopes)
-            saveEncrypted(KEY_ACCOUNT_LABEL, parsed.account.accountName)
+            synchronized(credentialLock) {
+                if (credentialVersion != generation) {
+                    throw BrokerApiException("SESSION_ENDPOINT_CHANGED", "Flex credentials changed during refresh")
+                }
+                prefs.edit().putString(KEY_ACCOUNT_LABEL, encrypt(parsed.account.accountName)).apply()
+            }
             return@withContext parsed
         }
 
@@ -262,9 +278,23 @@ class AndroidIbkrFlexClient(
                 ?: stmtRoot.attrOrNull("accountId")
                 ?: ""
             if (stmtAccountId.isBlank()) {
-                // Reject statement/rows lacking verified account identity!
-                continue
+                throw BrokerApiException("IBKR_FLEX_MISSING_ACCOUNT_ID", "Missing Flex account")
             }
+            val accountRows = buildList {
+                add(stmtRoot)
+                addAll(stmtRoot.elementsByTag("AccountInformation"))
+                if (scopes.openPositions) addAll(stmtRoot.elementsByTag("OpenPosition"))
+                if (scopes.trades) addAll(stmtRoot.elementsByTag("Trade"))
+                if (scopes.cashTransactions) addAll(stmtRoot.elementsByTag("CashTransaction"))
+                if (scopes.accountSummary) {
+                    addAll(stmtRoot.elementsByTag("CashReportCurrency"))
+                    addAll(stmtRoot.elementsByTag("EquitySummaryByReportDateInBase"))
+                }
+            }
+            if (accountRows.any { row ->
+                    row.attrOrNull("accountId")?.equals(stmtAccountId, ignoreCase = true) == false
+                }
+            ) throw BrokerApiException("IBKR_FLEX_ACCOUNT_CONFLICT", "Statement rows belong to a different account")
             val accountName = acctInfoEl?.attrOrNull("acctAlias")
                 ?: acctInfoEl?.attrOrNull("name")
                 ?: "IBKR $stmtAccountId"
@@ -298,8 +328,13 @@ class AndroidIbkrFlexClient(
             val explicitNetLiqMinor = equitySummaryEl?.attrOrNull("total")?.let {
                 BrokerParsingUtils.parseMinorUnits(it, preferredCurrency)
             }
-            val positionsTotalMinor = positions.sumOf { it.marketValueMinor ?: 0L }
-            val netLiqOpt = explicitNetLiqMinor ?: cashOpt?.let { it + positionsTotalMinor }
+            // A currency-mixed or incomplete report has no usable fallback valuation.
+            val netLiqOpt = explicitNetLiqMinor ?: cashOpt?.takeIf {
+                scopes.openPositions && stmtRoot.elementsByTag("OpenPositions").isNotEmpty() &&
+                    positions.all { p -> p.currency == preferredCurrency && p.marketValueMinor != null }
+            }?.let { cash ->
+                runCatching { positions.fold(cash) { sum, p -> Math.addExact(sum, requireNotNull(p.marketValueMinor)) } }.getOrNull()
+            }
 
             val trades = if (scopes.trades) {
                 parseTrades(stmtRoot.elementsByTag("Trade"), stmtAccountId, preferredCurrency)
@@ -324,14 +359,14 @@ class AndroidIbkrFlexClient(
                 currency = preferredCurrency,
                 netLiquidationMinor = netLiqOpt ?: 0L,
                 cashBalanceMinor = cashOpt ?: 0L,
-                buyingPowerMinor = cashOpt?.coerceAtLeast(0L) ?: 0L,
+                buyingPowerMinor = 0L,
                 maintenanceRequirementMinor = 0L,
                 excessLiquidityMinor = cashOpt?.coerceAtLeast(0L) ?: 0L,
                 positions = positions,
                 fetchedAtUtc = fetchedAtUtc,
                 hasNetLiquidation = netLiqOpt != null,
                 hasCashBalance = cashOpt != null,
-                hasBuyingPower = cashOpt != null,
+                hasBuyingPower = false,
             )
             allTransactions += trades
             allTransactions += cashTxs
@@ -364,7 +399,10 @@ class AndroidIbkrFlexClient(
         val baseSummary = cashReportEls.firstOrNull {
             it.attrOrNull("currency").equals("BASE_SUMMARY", ignoreCase = true)
         }
-        val selected = exactMatch ?: baseSummary ?: cashReportEls.first()
+        // The base summary already includes converted balances from the other currencies.
+        val selected = baseSummary ?: exactMatch?.takeIf {
+            cashReportEls.all { row -> row.attrOrNull("currency").equals(accountCurrency, ignoreCase = true) }
+        } ?: return null
         val rawCash = selected.attrOrNull("endingCash") ?: selected.attrOrNull("endingSettledCash")
         return BrokerParsingUtils.parseMinorUnits(rawCash, accountCurrency)
     }
@@ -374,14 +412,17 @@ class AndroidIbkrFlexClient(
         accountCurrency: String,
     ): List<BrokerPositionItem> {
         if (elements.isEmpty()) return emptyList()
-        val hasSummary = elements.any {
+        fun positionKey(row: Element) = listOf(
+            row.attrOrNull("symbol"), row.attrOrNull("currency") ?: accountCurrency, row.attrOrNull("assetCategory"),
+        ).map { it?.uppercase(Locale.US) }
+        val summarized = elements.filter {
             it.attrOrNull("levelOfDetail").equals("SUMMARY", ignoreCase = true)
-        }
+        }.map(::positionKey).toSet()
         val positions = mutableListOf<BrokerPositionItem>()
 
         for (el in elements) {
             val lod = el.attrOrNull("levelOfDetail")?.uppercase(Locale.US).orEmpty()
-            if (hasSummary && lod == "LOT") continue
+            if (lod == "LOT" && positionKey(el) in summarized) continue
 
             val symbol = el.attrOrNull("symbol")?.uppercase(Locale.US) ?: continue
             val quantityScaled = BrokerParsingUtils.parseQuantityScaled(
@@ -576,7 +617,7 @@ class AndroidIbkrFlexClient(
                 BrokerTransactionItem(
                     externalId = externalId,
                     provider = BrokerProviderId.IBKR_FLEX,
-                    accountId = el.attrOrNull("accountId") ?: defaultAccountId,
+                    accountId = defaultAccountId,
                     eventType = eventType,
                     businessDate = businessDate,
                     symbol = symbol,
@@ -690,7 +731,7 @@ class AndroidIbkrFlexClient(
                 BrokerTransactionItem(
                     externalId = externalId,
                     provider = BrokerProviderId.IBKR_FLEX,
-                    accountId = el.attrOrNull("accountId") ?: defaultAccountId,
+                    accountId = defaultAccountId,
                     eventType = eventType,
                     businessDate = businessDate,
                     symbol = symbol,
@@ -853,9 +894,9 @@ class AndroidIbkrFlexClient(
         }
     }
 
-    private fun saveEncrypted(key: String, plaintext: String) {
+    private fun encrypt(plaintext: String): String {
         assertKeystoreUnlocked()
-        val encrypted = try {
+        return try {
             secretCipher.encryptString(plaintext)
         } catch (e: Exception) {
             throw BrokerApiException(
@@ -864,7 +905,6 @@ class AndroidIbkrFlexClient(
                 cause = e,
             )
         }
-        prefs.edit().putString(key, encrypted).apply()
     }
 
     private fun loadDecrypted(key: String): String? {

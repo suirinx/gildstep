@@ -30,6 +30,7 @@ class SafFolderTransport private constructor(
 
     constructor(localDirectory: File, ledgerId: String) : this(ledgerId, null, null, localDirectory)
 
+    override val deliveryScope: String get() = localRootDir?.absolutePath ?: treeUri.toString()
     override val id: String = "folder_saf"
     override val policy: NetworkPolicyId = NetworkPolicyId.LOCAL_LAN_POLICY
     override val capabilities: SyncTransportCapabilities = SyncTransportCapabilities(

@@ -574,6 +574,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
       }
     })
 
+    hub.updateIbkrGatewayConfig({ enabled: true })
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // P0-4: Conflicting external conid MUST be rejected
@@ -872,6 +873,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         return { status: 200, ok: true, text: '{}' }
       }
     })
+    hub.updateIbkrGatewayConfig({ enabled: true })
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Empty working orders MUST reject CANCEL and REPLACE (never allow approval on empty cache!)
@@ -1147,6 +1149,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         return { status: 200, ok: true, text: '{}' }
       }
     })
+    hub.updateIbkrGatewayConfig({ enabled: true })
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Official What-If payload parses exact monetary amounts & official `warn`
@@ -1323,6 +1326,8 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
     })
     expect(cancelReceipt2.status).toBe('unverified_reconcile_required')
     expect(cancelReceipt2.brokerStatus).toBe('UNKNOWN')
+    expect(hub.getReadOnlyLock()).toBe(true)
+    hub.setReadOnlyLock({ readOnlyLock: false })
 
     cancelResp = { order_id: '99999', msg: 'Cancelled' }
     const cancel3 = await hub.requestLiveTradeApproval({
@@ -1339,7 +1344,10 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         decision: 'approve',
         humanConfirmedCheckbox: true
       })
-    ).rejects.toThrow(/does not match requested order/i)
+    ).resolves.toMatchObject({
+      status: 'unverified_reconcile_required', brokerStatus: 'UNKNOWN', brokerOrderId: '55001'
+    })
+    expect(hub.getReadOnlyLock()).toBe(true)
   })
 
   it('R7.3-Final [P1 #5, #7, #16 & P2 #1]: Schwab empty/code-only rejects, multi-account orders, unmapped account protection, and all 6 Privacy Canary 8362517 audit vectors', async () => {
@@ -1544,7 +1552,9 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         decision: 'approve',
         humanConfirmedCheckbox: true
       })
-    ).rejects.toThrow()
+    ).resolves.toMatchObject({ status: 'unverified_reconcile_required', brokerStatus: 'UNKNOWN' })
+    expect(hub.getReadOnlyLock()).toBe(true)
+    hub.setReadOnlyLock({ readOnlyLock: false })
 
     // Also test CANCEL with canary orderId `8362517001`
     await hub.requestLiveTradeApproval({
@@ -1959,6 +1969,7 @@ describe('Round 7.3 Desktop Backend & Shared Engine Security/Protocol Audit Reme
         return { status: 200, ok: true, text: '{}' }
       }
     })
+    hub.updateIbkrGatewayConfig({ enabled: true })
     hub.setReadOnlyLock({ readOnlyLock: false })
 
     // P0 #1: Missing side/conid working orders MUST be rejected on CANCEL/REPLACE!
@@ -6421,14 +6432,15 @@ describe('Verified live broker identity', () => {
       enabled: true, baseUrl: 'https://127.0.0.1:5000', allowSelfSignedLoopbackTls: true
     })
     hub.setReadOnlyLock({ readOnlyLock: false })
-    const request = (accountId: string) => hub.requestLiveTradeApproval({
-      provider: 'ibkr', accountId, symbol: 'AAPL', action: 'BUY', quantity: 1, orderType: 'LMT', limitPrice: 100
+    const request = (accountId: string, quantity = 1) => hub.requestLiveTradeApproval({
+      provider: 'ibkr', accountId, symbol: 'AAPL', action: 'BUY', quantity, orderType: 'LMT', limitPrice: 100
     })
     const approve = ({ approvalId, nonce }: BrokerPendingTradeApproval) =>
       hub.resolveLiveTradeApproval({ approvalId, nonce, decision: 'approve', humanConfirmedCheckbox: true })
 
     await request('U5000')
-    await request('U5000')
+    await expect(request('U5000')).rejects.toMatchObject({ code: 'VALIDATION_ERROR' })
+    await request('U5000', 2)
     const pending = hub.listPendingTradeApprovals()
     expect(pending).toHaveLength(2)
     accounts = ['U4444']

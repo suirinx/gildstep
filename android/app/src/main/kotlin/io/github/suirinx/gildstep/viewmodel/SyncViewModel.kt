@@ -275,10 +275,11 @@ class SyncViewModel(
                 _uiState.update {
                     it.copy(
                         isSyncing = false,
-                        statusNotice = if (summary.succeeded) {
-                            "SYNC_OK:+${summary.appliedOps}/↑${summary.uploadedOps}"
-                        } else {
-                            summary.errorCode?.takeIf { code -> code.isNotBlank() } ?: "SYNC_FAILED"
+                        statusNotice = when {
+                            !summary.succeeded -> summary.errorCode?.takeIf { code -> code.isNotBlank() } ?: "SYNC_FAILED"
+                            summary.quarantinedConflicts > 0 -> "SYNC_CONFLICTS"
+                            summary.pendingOps > 0 -> "SYNC_PENDING"
+                            else -> "SYNC_OK:+${summary.appliedOps}/↑${summary.uploadedOps}"
                         },
                     )
                 }

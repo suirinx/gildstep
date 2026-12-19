@@ -845,16 +845,16 @@ class Round73BrokerTradingAndroidTest {
         schwab.buildAuthorizeUrl(state = "state-xyz-999")
         assertNull(schwab.extractAuthCodeFromCallback("gildstep://other/path?code=abc&state=state-xyz-999", requireStateMatch = true))
         try {
-            schwab.extractAuthCodeFromCallback("gildstep://schwab/callback?code=abc&state=WRONG", requireStateMatch = true)
+            schwab.extractAuthCodeFromCallback("${AndroidSchwabClient.DEFAULT_REDIRECT_URI}?code=abc&state=WRONG", requireStateMatch = true)
             fail("Expected OAUTH_STATE_MISMATCH on wrong state")
         } catch (e: BrokerApiException) {
             assertEquals("OAUTH_STATE_MISMATCH", e.errorCode)
         }
-        val code = schwab.extractAuthCodeFromCallback("gildstep://schwab/callback?code=auth_ok_1&state=state-xyz-999", requireStateMatch = true)
+        val code = schwab.extractAuthCodeFromCallback("${AndroidSchwabClient.DEFAULT_REDIRECT_URI}?code=auth_ok_1&state=state-xyz-999", requireStateMatch = true)
         assertEquals("auth_ok_1", code)
         // Replay with same state must fail because pending state is single-use!
         try {
-            schwab.extractAuthCodeFromCallback("gildstep://schwab/callback?code=auth_ok_1&state=state-xyz-999", requireStateMatch = true)
+            schwab.extractAuthCodeFromCallback("${AndroidSchwabClient.DEFAULT_REDIRECT_URI}?code=auth_ok_1&state=state-xyz-999", requireStateMatch = true)
             fail("Expected OAUTH_STATE_MISMATCH on single-use state replay")
         } catch (e: BrokerApiException) {
             assertEquals("OAUTH_STATE_MISMATCH", e.errorCode)
@@ -3752,8 +3752,8 @@ class Round73BrokerTradingAndroidTest {
                         """{"status":"FILLED","quantity":10,
                             "orderLegCollection":[{"instruction":"BUY","quantity":10,"instrument":{"symbol":"AAPL"}}],
                             "orderActivityCollection":[
-                                {"activityType":"EXECUTION","activityId":811,"executionLegs":[{"quantity":4,"price":100}]},
-                                {"activityType":"EXECUTION","activityId":812,"executionLegs":[{"quantity":6,"price":100}]}
+                                {"activityType":"EXECUTION","activityId":811,"executionLegs":[{"quantity":4,"price":100,"time":"2026-03-11T15:00:00Z"}]},
+                                {"activityType":"EXECUTION","activityId":812,"executionLegs":[{"quantity":6,"price":100,"time":"2026-03-11T15:00:00Z"}]}
                             ]}""",
                     )
                     else -> MockResponse().setResponseCode(404)

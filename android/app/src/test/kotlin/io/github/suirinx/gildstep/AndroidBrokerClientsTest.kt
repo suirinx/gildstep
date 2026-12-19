@@ -185,14 +185,14 @@ class AndroidBrokerClientsTest {
         // Callback parsing for deep link + pasted loopback URL + untrusted rejection
         assertEquals(
             "C0.b2F1dGg.abc123@",
-            client.extractAuthCodeFromCallback("gildstep://schwab/callback?code=C0.b2F1dGg.abc123%40&state=csrf-state-xyz"),
+            client.extractAuthCodeFromCallback("${AndroidSchwabClient.DEFAULT_REDIRECT_URI}?code=C0.b2F1dGg.abc123%40&state=csrf-state-xyz"),
         )
         assertEquals(
             "C0.loopback.xyz@",
             client.extractAuthCodeFromCallback("https://127.0.0.1:8182/callback?code=C0.loopback.xyz%40&session=s1"),
         )
         assertNull(client.extractAuthCodeFromCallback("https://evil.example.com/callback?code=stolen"))
-        assertNull(client.extractAuthCodeFromCallback("gildstep://schwab/callback?error=access_denied"))
+        assertNull(client.extractAuthCodeFromCallback("${AndroidSchwabClient.DEFAULT_REDIRECT_URI}?error=access_denied"))
 
         // Exchange code and fetch accountNumbers to populate all credential fields in SharedPreferences
         server.enqueue(

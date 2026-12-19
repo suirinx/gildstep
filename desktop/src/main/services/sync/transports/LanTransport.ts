@@ -547,6 +547,9 @@ export class DirectHttpSyncClient implements DirectBidirectionalSyncTransport {
               { retryable: true }
             )
           }
+          const accepted = [pushResp.acceptedHashes, pushResp.duplicateHashes]
+            .some((hashes) => Array.isArray(hashes) && hashes.includes(packetHash))
+          if (!accepted) throw new SyncTransportError('INTEGRITY_ERROR', 'Missing packet confirmation')
           const serverReceived = (pushResp.serverReceivedVector ?? {}) as Record<string, number>
           const acceptedIds = opsToPush
             .filter((o) => (serverReceived[`${o.actorId}:${o.actorEpoch}`] ?? 0) >= o.actorSequence)
@@ -572,56 +575,77 @@ export class DirectHttpSyncClient implements DirectBidirectionalSyncTransport {
       let quarantinedConflicts = 0
 
       if (availableForClient.length > 0 || epochBundlesRequired.length > 0) {
-        const pullResp = await this.postAuthenticated('/v1/sync/pull', {
-          protocolVersion: 1,
-          ledgerId,
-          requestedRanges: availableForClient,
-          requestedEpochBundles: epochBundlesRequired,
-          maxBytes: 2 * 1024 * 1024
-        })
-
-        // Apply epoch bundles first so newer key epochs decrypt seamlessly
-        const epochBundles = (pullResp.epochBundles ?? []) as Array<{
-          keyEpoch: number
-          bundleJson: EpochRotationBundle
-        }>
-        for (const eb of epochBundles) {
-          context.deviceRegistry.applySignedEpochBundle({
-            bundle: eb.bundleJson,
-            localDeviceId: context.localIdentity.deviceId,
-            localX25519PrivateKeyRaw: context.localIdentity.keys.x25519PrivateKeyRaw,
-            keyManager: context.keyManager
-          })
-        }
-
-        const batches = (pullResp.batches ?? []) as Array<{
-          packetHash: string
-          keyEpoch: number
-          packetBase64: string
-        }>
         const incomingOps: ImmutableLedgerOperation[] = []
-        for (const batch of batches) {
-          const bytes = Buffer.from(batch.packetBase64, 'base64')
-          if (sha256HexBytes(bytes) !== batch.packetHash) {
-            throw new SyncTransportError('INTEGRITY_ERROR', 'Pulled batch hash mismatch', {
-              retryable: true
+        const remaining = new Map(availableForClient.map((r) => [r.actorId + ':' + r.actorEpoch, { ...r }]))
+        let epochs = epochBundlesRequired
+        do {
+          const before = incomingOps.length
+          const pullResp = await this.postAuthenticated('/v1/sync/pull', {
+            protocolVersion: 1,
+            ledgerId,
+            requestedRanges: [...remaining.values()],
+            requestedEpochBundles: epochs,
+            maxBytes: 2 * 1024 * 1024
+          })
+
+          // Apply epoch bundles first so newer key epochs decrypt seamlessly
+          const epochBundles = (pullResp.epochBundles ?? []) as Array<{
+            keyEpoch: number
+            bundleJson: EpochRotationBundle
+          }>
+          for (const eb of epochBundles) {
+            context.deviceRegistry.applySignedEpochBundle({
+              bundle: eb.bundleJson,
+              localDeviceId: context.localIdentity.deviceId,
+              localX25519PrivateKeyRaw: context.localIdentity.keys.x25519PrivateKeyRaw,
+              keyManager: context.keyManager
             })
           }
-          const decoded = context.keyManager.decodePacket(bytes)
-          const parsed = JSON.parse(decoded.plaintext.toString('utf8')) as {
-            operations?: ImmutableLedgerOperation[]
+
+          const batches = (pullResp.batches ?? []) as Array<{
+            packetHash: string
+            keyEpoch: number
+            packetBase64: string
+          }>
+          epochs = []
+          for (const batch of batches) {
+            const bytes = Buffer.from(batch.packetBase64, 'base64')
+            if (sha256HexBytes(bytes) !== batch.packetHash) {
+              throw new SyncTransportError('INTEGRITY_ERROR', 'Pulled batch hash mismatch', {
+                retryable: true
+              })
+            }
+            const decoded = context.keyManager.decodePacket(bytes)
+            const parsed = JSON.parse(decoded.plaintext.toString('utf8')) as {
+              operations?: ImmutableLedgerOperation[]
+            }
+            if (decoded.header.kind !== 'op_batch' || !Array.isArray(parsed.operations)) {
+              throw new SyncTransportError('INTEGRITY_ERROR', 'Operation batch expected')
+            }
+            for (const op of parsed.operations) {
+              const key = op.actorId + ':' + op.actorEpoch
+              const range = remaining.get(key)
+              if (!range || op.actorSequence !== range.fromSeq) {
+                throw new SyncTransportError('INTEGRITY_ERROR', 'Unexpected operation sequence')
+              }
+              if (++range.fromSeq > range.toSeq) remaining.delete(key)
+              incomingOps.push(op)
+            }
           }
-          if (Array.isArray(parsed.operations)) {
-            incomingOps.push(...parsed.operations)
-            downloadedOps += parsed.operations.length
+          if (remaining.size && (pullResp.hasMore !== true || before === incomingOps.length)) {
+            throw new SyncTransportError('NETWORK_ERROR', 'Incomplete operation range', { retryable: true })
           }
-        }
+        } while (remaining.size)
+        downloadedOps = incomingOps.length
 
         if (incomingOps.length > 0) {
           const mergeOutcome = context.mergeEngine.ingestOperations(incomingOps, {
             transportId: this.id,
             remoteObjectRefPrefix: `${this.id}-pull`
           })
+          if (mergeOutcome.rejectedOperationIds.length) {
+            throw new SyncTransportError('INTEGRITY_ERROR', 'Some operations could not be applied')
+          }
           appliedOps = mergeOutcome.appliedOperationIds.length
           pendingOps = mergeOutcome.pendingOperationIds.length
           quarantinedConflicts = mergeOutcome.quarantinedConflictIds.length
@@ -629,12 +653,14 @@ export class DirectHttpSyncClient implements DirectBidirectionalSyncTransport {
       }
 
       // 4. Send ACK with updated applied version vector
-      const latestCp = summary.latestCheckpoint as { checkpointId?: string } | null
+      // A checkpoint advertised in a summary has not necessarily been received.
+      const latestCp = summary.latestCheckpoint as { checkpointId?: string; packetSha256?: string } | null
+      const localCp = latestCp?.checkpointId ? context.operationStore.getCheckpointRecord(latestCp.checkpointId) : null
       await this.postAuthenticated('/v1/sync/ack', {
         protocolVersion: 1,
         ledgerId,
         appliedVector: context.operationStore.getVersionVector(),
-        acknowledgedCheckpointId: latestCp?.checkpointId ?? null
+        acknowledgedCheckpointId: localCp && localCp.packetSha256 === latestCp?.packetSha256 ? localCp.checkpointId : null
       })
 
       return {

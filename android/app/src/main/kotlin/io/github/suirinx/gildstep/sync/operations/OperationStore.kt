@@ -49,6 +49,9 @@ data class FullHistoryCheckpointPayload(
     val versionVector: Map<String, Long>,
     val appliedOperationIds: List<String>,
     val operations: List<WireLedgerOperation>,
+    val protocolVersion: Int = 1,
+    val coveredChunkRefs: List<String> = emptyList(),
+    val createdAtUtc: String = "",
 )
 
 /**
@@ -131,7 +134,7 @@ class OperationStore(
             put("apply_status", applyStatus)
             put("quarantine_conflict_id", quarantineConflictId)
         }
-        return dbHelper.writableDatabase.insert("ledger_operations", null, cv) > 0L
+        return dbHelper.writableDatabase.insertOrThrow("ledger_operations", null, cv) > 0L
     }
 
     fun updateOperationApplyStatus(
@@ -371,6 +374,50 @@ class OperationStore(
         return out
     }
 
+    private fun deliveryVector(scope: String): Map<String, Long> =
+        dbHelper.readableDatabase.rawQuery(
+            "SELECT value_json FROM local_preferences WHERE key = ?", arrayOf(scope),
+        ).use { c ->
+            if (!c.moveToFirst()) emptyMap()
+            else json.decodeFromString(MapSerializer(String.serializer(), Long.serializer()), c.getString(0))
+        }
+
+    /** The global outbox state cannot describe delivery to several distinct targets. */
+    fun listUndelivered(scope: String, ledgerId: String, localDeviceId: String): List<WireLedgerOperation> {
+        val delivered = deliveryVector(scope)
+        val ids = mutableSetOf<String>()
+        // Include locally generated v1 resolution events that did not have a matching outbox row.
+        dbHelper.readableDatabase.rawQuery(
+            """SELECT l.actor_id, l.actor_epoch, l.actor_seq, l.operation_id
+               FROM ledger_operations l LEFT JOIN sync_outbox q ON l.operation_id = q.operation_id
+               WHERE l.ledger_id = ? AND (q.operation_id IS NOT NULL OR
+                     (l.actor_id = ? AND l.op_type = 'CONFLICT_RESOLVE'))""",
+            arrayOf(ledgerId, localDeviceId),
+        ).use { c ->
+            while (c.moveToNext()) {
+                val key = "${c.getString(0)}:${c.getInt(1)}"
+                if (c.getLong(2) > (delivered[key] ?: 0L)) ids += c.getString(3)
+            }
+        }
+        if (ids.isEmpty()) return emptyList()
+        return listAllOperations().filter { it.operationId in ids }
+            .sortedWith(compareBy({ it.actorId }, { it.actorEpoch }, { it.actorSequence }))
+            .also { check(it.size == ids.size) { "Outbox operation missing" } }
+    }
+
+    fun recordDelivery(scope: String, ops: List<WireLedgerOperation>) = runInTransaction {
+        val delivered = deliveryVector(scope).toMutableMap()
+        for (op in ops) {
+            val key = "${op.actorId}:${op.actorEpoch}"
+            delivered[key] = maxOf(delivered[key] ?: 0L, op.actorSequence)
+        }
+        dbHelper.writableDatabase.execSQL(
+            "INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)",
+            arrayOf(scope, json.encodeToString(MapSerializer(String.serializer(), Long.serializer()), delivered), Instant.now().toString()),
+        )
+        markOutboxAcked(ops.map { it.operationId })
+    }
+
     fun upsertConflict(conflict: SyncConflictRecord) {
         recoveryGuard.ensureWritable()
         val cv = ContentValues().apply {
@@ -541,6 +588,8 @@ class OperationStore(
             versionVector = vector,
             appliedOperationIds = ops.map { it.operationId },
             operations = ops,
+            coveredChunkRefs = coveredChunkRefs,
+            createdAtUtc = Instant.now().toString(),
         )
         val plainBytes = json.encodeToString(FullHistoryCheckpointPayload.serializer(), payload).toByteArray(Charsets.UTF_8)
         val encoded = keyManager.encodePacket(kind = "checkpoint", plaintext = plainBytes, compression = "gzip")
@@ -573,16 +622,30 @@ class OperationStore(
             put("remote_object_ref", rec.remoteObjectRef)
             put("created_at", rec.createdAt)
         }
-        dbHelper.writableDatabase.insertWithOnConflict(
-            "sync_checkpoints",
-            null,
-            cv,
-            android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        // REPLACE would cascade-delete prior peer acknowledgements.
+        val db = dbHelper.writableDatabase
+        val existing = db.rawQuery(
+            "SELECT packet_sha256 FROM sync_checkpoints WHERE checkpoint_id = ?",
+            arrayOf(rec.checkpointId),
+        ).use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        check(existing == null || existing == rec.packetSha256) { "Conflicting checkpoint ID" }
+        if (existing == null) {
+            db.insertOrThrow("sync_checkpoints", null, cv)
+        } else if (rec.remoteObjectRef != null) {
+            db.update("sync_checkpoints", ContentValues().apply { put("remote_object_ref", rec.remoteObjectRef) },
+                "checkpoint_id = ?", arrayOf(rec.checkpointId))
+        }
     }
 
     fun recordCheckpointAck(checkpointId: String, deviceId: String) {
         recoveryGuard.ensureWritable()
+        // An old peer may still advertise an unrelated or pruned checkpoint.
+        if (!dbHelper.readableDatabase.rawQuery(
+                """SELECT 1 FROM sync_checkpoints c JOIN trusted_devices d ON d.ledger_id = c.ledger_id
+                   WHERE c.checkpoint_id = ? AND d.device_id = ? AND d.status = 'active'""",
+                arrayOf(checkpointId, deviceId),
+            ).use { it.moveToFirst() }
+        ) return
         val cv = ContentValues().apply {
             put("checkpoint_id", checkpointId)
             put("device_id", deviceId)
@@ -593,7 +656,7 @@ class OperationStore(
             null,
             cv,
             android.database.sqlite.SQLiteDatabase.CONFLICT_REPLACE,
-        )
+        ).also { check(it != -1L) { "Missing checkpoint acknowledgement" } }
     }
 
     /**
@@ -644,27 +707,23 @@ class OperationStore(
 
     fun recordInboxObjectSeen(transportId: String, remoteObjectRef: String, packetHash: String): Boolean {
         recoveryGuard.ensureWritable()
-        val exists = dbHelper.readableDatabase.rawQuery(
-            "SELECT 1 FROM sync_inbox WHERE transport_id = ? AND remote_object_ref = ?",
-            arrayOf(transportId, remoteObjectRef),
-        ).use { it.moveToFirst() }
-        if (exists) return false
+        if (isInboxObjectAlreadySeen(transportId, remoteObjectRef)) return false
         val now = Instant.now().toString()
         val cv = ContentValues().apply {
             put("id", "inb-${UUID.randomUUID().toString().take(12)}")
             put("transport_id", transportId)
             put("remote_object_ref", remoteObjectRef)
             put("packet_hash", packetHash)
-            put("processing_state", "received")
+            put("processing_state", "applied")
             put("received_at", now)
             put("updated_at", now)
         }
-        return dbHelper.writableDatabase.insert("sync_inbox", null, cv) > 0L
+        return dbHelper.writableDatabase.replaceOrThrow("sync_inbox", null, cv) > 0L
     }
 
     fun isInboxObjectAlreadySeen(transportId: String, remoteObjectRef: String): Boolean =
         dbHelper.readableDatabase.rawQuery(
-            "SELECT 1 FROM sync_inbox WHERE transport_id = ? AND remote_object_ref = ?",
+            "SELECT 1 FROM sync_inbox WHERE transport_id = ? AND remote_object_ref = ? AND processing_state = 'applied'",
             arrayOf(transportId, remoteObjectRef),
         ).use { it.moveToFirst() }
 }

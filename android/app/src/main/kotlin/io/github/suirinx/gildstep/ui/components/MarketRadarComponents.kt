@@ -439,7 +439,7 @@ fun UsSectorHeatmapCard(
 
     SectionCard(
         title = if (isZh) "美股 80+ 龙头板块热力图" else "US 80+ Stock & ETF Sector Heatmap",
-        subtitle = if (isZh) "点击任意标的直接查看免费公网实时行情与多周期 K 线" else "Tap any stock or ETF tile to inspect its free public K-line chart",
+        subtitle = if (isZh) "点按标的查看行情和 K 线" else "Tap a stock or ETF to see its chart",
         modifier = Modifier.testTag("card_us_sector_heatmap"),
     ) {
         SegmentedPillBar(
@@ -570,7 +570,7 @@ fun HotConceptThemesCard(
 
     SectionCard(
         title = if (isZh) "美股 10 大热门概念板块" else "10 Hot US Concept Themes",
-        subtitle = if (isZh) "点击概念展开成分龙头，点击个股直达免费 K 线" else "Tap a theme to expand leaders; tap any ticker for K-line",
+        subtitle = if (isZh) "点按主题查看主要成分股，再选一只股票查看走势" else "Select a theme, then tap a stock to see its chart",
         modifier = Modifier.testTag("card_hot_concept_themes"),
     ) {
         themes.forEachIndexed { idx, theme ->

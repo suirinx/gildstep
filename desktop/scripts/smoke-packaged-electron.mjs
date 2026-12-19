@@ -24,7 +24,7 @@ const DEFAULT_TIMEOUT_MS = 30_000
 const OUTPUT_CAPTURE_CAP = 256 * 1024
 
 const REQUIRED_ARTIFACTS = [
-  'Gildstep.exe',
+  process.env.GILDSTEP_LAB === '1' ? 'GildstepLab.exe' : 'Gildstep.exe',
   path.join('resources', 'app.asar'),
   path.join('resources', 'app.asar.unpacked', 'out', 'main', 'mcp-stdio-bridge.js')
 ]
@@ -452,7 +452,7 @@ async function main() {
     asarEntryInfo[entryRelPath] = verifyAsarEntryNonEmpty(asarPath, entryRelPath)
   }
 
-  const exePath = path.join(unpackedDir, 'Gildstep.exe')
+  const exePath = path.join(unpackedDir, process.env.GILDSTEP_LAB === '1' ? 'GildstepLab.exe' : 'Gildstep.exe')
   const tempUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gildstep-packaged-smoke-'))
   const probeOutPath = path.join(tempUserDataDir, 'step0-probe.json')
 

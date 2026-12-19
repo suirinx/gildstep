@@ -6,6 +6,7 @@
 import http from 'node:http'
 import https from 'node:https'
 import { APP_USER_AGENT } from '../../appVersion'
+import { BrokerWriteUnknownError } from './brokerWriteError'
 import type {
   BrokerExecutionTradeItem,
   BrokerFyiNotificationItem,
@@ -357,18 +358,14 @@ const IBKR_WORKING_STATUSES = new Set(['SUBMITTED', 'WORKING', 'OPEN', 'ACTIVE']
 const IBKR_PRESUBMITTED_STATUSES = new Set(['PRESUBMITTED', 'PRE_SUBMITTED'])
 const IBKR_PENDING_SUBMIT_STATUSES = new Set(['PENDINGSUBMIT', 'PENDING_SUBMIT'])
 const IBKR_PARTIAL_STATUSES = new Set(['PARTIALLYFILLED', 'PARTIALLY_FILLED'])
-const IBKR_CANCELLED_STATUSES = new Set([
-  'CANCELLED',
-  'CANCELED',
-  'PENDINGCANCEL',
-  'PENDING_CANCEL'
-])
+const IBKR_CANCELLED_STATUSES = new Set(['CANCELLED', 'CANCELED'])
 const IBKR_REJECTED_STATUSES = new Set(['REJECTED', 'INACTIVE'])
 
 function normalizeIbkrOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
   const upper = (raw ?? '').trim().toUpperCase()
   if (!upper) return 'UNKNOWN'
   if (IBKR_CANCELLED_STATUSES.has(upper)) return 'CANCELLED'
+  if (upper === 'PENDINGCANCEL' || upper === 'PENDING_CANCEL') return 'PENDING_CANCEL'
   if (IBKR_REJECTED_STATUSES.has(upper)) return 'REJECTED'
   if (upper === 'FILLED') return 'FILLED'
   if (IBKR_PARTIAL_STATUSES.has(upper)) return 'PARTIALLY_FILLED'
@@ -379,10 +376,11 @@ function normalizeIbkrOrderStatus(raw: string | undefined): BrokerLiveOrderStatu
 }
 
 function classifyIbkrOrderSubmissionResponse(
-  first: Record<string, unknown> | null,
+  data: unknown,
   actionLabel: 'placeOrder' | 'replaceOrder' | 'confirmOrderReply',
   defaultSuccessMessage: string
 ): IbkrOrderSubmissionReceipt {
+  const first = Array.isArray(data) ? (data.length === 1 ? asRecord(data[0]) : null) : asRecord(data)
   if (!first || Object.keys(first).length === 0) {
     return {
       orderId: '',
@@ -392,7 +390,8 @@ function classifyIbkrOrderSubmissionResponse(
   }
 
   // NEVER auto-confirm IBKR reply challenges (`{ id, message }`)! Surface explicitly for human confirmation.
-  if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId) {
+  if (typeof first.id === 'string' && first.id.trim() && !first.order_id && !first.orderId &&
+      !first.order_status && !first.status && extractIbkrReplyMessages(first.message).length > 0) {
     const replyId = assertSafePathSegment(first.id, 'replyId')
     const replyMessages = extractIbkrReplyMessages(first.message)
     const replyMessage =
@@ -419,9 +418,13 @@ function classifyIbkrOrderSubmissionResponse(
   const rawOrderId = first.order_id ?? first.orderId
   const normalizedOrderId =
     rawOrderId !== undefined && rawOrderId !== null ? String(rawOrderId).trim() : ''
-  if (!normalizedOrderId || !rawStatus) {
+  const validId =
+    (typeof rawOrderId === 'string' || Number.isSafeInteger(rawOrderId)) &&
+    /^[1-9]\d{0,19}$/.test(normalizedOrderId)
+  const status = normalizeIbkrOrderStatus(rawStatus)
+  if (!validId || status === 'UNKNOWN' || status === 'PENDING_CANCEL') {
     return {
-      orderId: normalizedOrderId,
+      orderId: validId ? normalizedOrderId : '',
       status: 'UNVERIFIED_RECONCILE_REQUIRED',
       message: `IBKR ${actionLabel} response lacked verified order_id or order_status; reconcile working orders before retrying`
     }
@@ -621,6 +624,7 @@ export class IbkrClientPortalClient {
   private iserverAccountsInitialized = false
   private selectedTradingAccountId: string | null = null
   private accountSelectionChain: Promise<void> = Promise.resolve()
+  private liveOrdersChain: Promise<void> = Promise.resolve()
   private gatewayGeneration = 0
 
   constructor(options?: IbkrClientPortalClientOptions) {
@@ -761,6 +765,8 @@ export class IbkrClientPortalClient {
         )
       }
 
+      if (init.isMutation && (res.status === 408 || res.status >= 500)) throw new BrokerWriteUnknownError()
+
       let parsed: unknown = null
       if (res.text.trim().length > 0) {
         try {
@@ -770,6 +776,11 @@ export class IbkrClientPortalClient {
         }
       }
       return { status: res.status, ok: res.ok, data: parsed as T, rawText: res.text }
+    } catch (err) {
+      if (init.isMutation && !(err instanceof IbkrClientPortalError && err.code !== 'BROKER_API_ERROR')) {
+        throw new BrokerWriteUnknownError()
+      }
+      throw err
     } finally {
       this.activeControllers.delete(controller)
     }
@@ -1005,27 +1016,30 @@ export class IbkrClientPortalClient {
     const positions: BrokerLivePosition[] = []
     const optionPositions: BrokerLiveOptionPosition[] = []
 
-    // Paginate up to 10 pages (IBKR uses 0-indexed pageId until empty array)
-    for (let page = 0; page < 10; page += 1) {
+    // Never publish a truncated balance as a complete account.
+    const generation = this.gatewayGeneration
+    for (let page = 0; ; page += 1) {
+      if (page >= 100) throw new IbkrClientPortalError('BROKER_API_ERROR', 'IBKR positions are incomplete.')
       const res = await this.requestJson<unknown>(
         `/v1/api/portfolio/${safeAcct}/positions/${page}`,
         { method: 'GET' }
       )
-      if (!res.ok) {
-        if (page === 0) {
-          throw new IbkrClientPortalError(
-            'BROKER_API_ERROR',
-            `IBKR Client Portal positions failed for ${safeAcct} with HTTP ${res.status}`
-          )
-        }
-        break
+      if (this.gatewayGeneration !== generation) {
+        throw new IbkrClientPortalError('BROKER_SESSION_CHANGED', 'IBKR gateway changed during position refresh.')
       }
-      const rows = Array.isArray(res.data) ? res.data : []
+      if (!res.ok || !Array.isArray(res.data)) {
+        throw new IbkrClientPortalError('BROKER_API_ERROR', 'IBKR returned incomplete position data.')
+      }
+      const rows = res.data
       if (rows.length === 0) break
 
       for (const rawRow of rows) {
         const row = asRecord(rawRow)
         if (!row) continue
+        const rowAccount = String(row.acctId ?? row.accountId ?? row.acct ?? row.account ?? '').trim()
+        if (rowAccount && rowAccount !== safeAcct) {
+          throw new IbkrClientPortalError('BROKER_API_ERROR', 'IBKR positions do not match the selected account.')
+        }
         const qty = toFiniteNumber(row.position) ?? 0
         if (qty === 0) continue
 
@@ -1203,19 +1217,19 @@ export class IbkrClientPortalClient {
         const safeAcct = assertSafePathSegment(targetAccountId, 'accountId')
         if (this.selectedTradingAccountId !== safeAcct) {
           try {
-            await this.requestJson<unknown>('/v1/api/iserver/account', {
+            const selected = await this.requestJson<unknown>('/v1/api/iserver/account', {
               method: 'POST',
               body: { acctId: safeAcct },
               pinnedTransport: transport
             })
             assertSameGen()
+            if (!selected.ok || asRecord(selected.data)?.set === false || extractIbkrBusinessError(selected.data)) {
+              throw new IbkrClientPortalError('BROKER_API_ERROR', 'IBKR could not select this account.')
+            }
             this.selectedTradingAccountId = safeAcct
           } catch (err) {
-            if (err instanceof IbkrClientPortalError && err.code === 'BROKER_SESSION_CHANGED') {
-              throw err
-            }
-            assertSameGen()
-            // Leave selectedTradingAccountId unset so next call retries selection
+            this.selectedTradingAccountId = null
+            throw err
           }
         }
       }
@@ -1226,6 +1240,19 @@ export class IbkrClientPortalClient {
   }
 
   public async getLiveOrders(targetAccountId?: string): Promise<BrokerLiveWorkingOrder[]> {
+    // Selection is global to the gateway. Keep it exclusive until the response is read.
+    const generation = this.gatewayGeneration
+    const next = this.liveOrdersChain.then(() => {
+      if (generation !== this.gatewayGeneration) {
+        throw new IbkrClientPortalError('BROKER_SESSION_CHANGED', 'IBKR gateway configuration changed.')
+      }
+      return this.readSelectedOrders(targetAccountId)
+    })
+    this.liveOrdersChain = next.then(() => {}, () => {})
+    return next
+  }
+
+  private async readSelectedOrders(targetAccountId?: string): Promise<BrokerLiveWorkingOrder[]> {
     const transport = {
       baseUrl: this.baseUrl,
       allowSelfSignedLoopbackTls: this.allowSelfSignedLoopbackTls,
@@ -1260,6 +1287,8 @@ export class IbkrClientPortalClient {
     for (const item of rawOrders) {
       const row = asRecord(item)
       if (!row) continue
+      const accountId = String(row.acct ?? row.account ?? row.accountId ?? row.acctId ?? '').trim()
+      if (targetAccountId && accountId !== targetAccountId.trim()) continue
       const orderId = String(row.orderId ?? row.id ?? '').trim()
       const symbol = String(row.ticker ?? row.symbol ?? '').trim().toUpperCase()
       if (!orderId || !symbol) continue
@@ -1285,15 +1314,15 @@ export class IbkrClientPortalClient {
         (side === 'BUY' || side === 'SELL') &&
         secTypeRaw === 'STK' &&
         !hasComboOrDerivativeConidex
-      const totalSize = toFiniteNumber(row.totalSize) ?? toFiniteNumber(row.remainingQuantity) ?? 0
       const filled = toFiniteNumber(row.filledQuantity) ?? 0
+      const totalSize = toFiniteNumber(row.totalSize) ?? (toFiniteNumber(row.remainingQuantity) ?? 0) + filled
       const remaining =
         toFiniteNumber(row.remainingQuantity) ?? Math.max(0, totalSize - filled)
       const currency = normalizeBrokerCurrency(String(row.currency ?? 'USD'), 'USD') ?? 'USD'
       out.push({
         orderId,
         provider: 'ibkr',
-        accountId: String(row.acct ?? row.account ?? '').trim(),
+        accountId,
         symbol,
         conid,
         side,
@@ -1333,7 +1362,7 @@ export class IbkrClientPortalClient {
     }
     const rows = Array.isArray(res.data) ? res.data : []
     const nowIso = this.nowProvider().toISOString()
-    const out: BrokerExecutionTradeItem[] = []
+    const executions = new Map<string, BrokerExecutionTradeItem>()
     for (const item of rows) {
       const row = asRecord(item)
       if (!row) continue
@@ -1351,7 +1380,7 @@ export class IbkrClientPortalClient {
       const price = toFiniteNumber(row.price) ?? 0
       const commission = toFiniteNumber(row.commission)
       const currency = normalizeBrokerCurrency(String(row.currency ?? 'USD'), 'USD') ?? 'USD'
-      out.push({
+      const trade: BrokerExecutionTradeItem = {
         executionId,
         orderId:
           row.order_ref !== undefined && row.order_ref !== null && String(row.order_ref).trim()
@@ -1359,7 +1388,7 @@ export class IbkrClientPortalClient {
             : row.order_id !== undefined && row.order_id !== null && String(row.order_id).trim()
               ? String(row.order_id).trim()
               : null,
-        accountId: String(row.account ?? row.acctId ?? '').trim(),
+        accountId: String(row.account ?? row.acctId ?? row.acct ?? row.accountId ?? '').trim(),
         symbol,
         side,
         quantity: qty,
@@ -1373,9 +1402,15 @@ export class IbkrClientPortalClient {
               ? new Date(row.trade_time_r).toISOString()
               : nowIso,
         exchange: typeof row.exchange === 'string' && row.exchange.trim() ? row.exchange.trim() : null
-      })
+      }
+      const key = JSON.stringify([trade.accountId, executionId])
+      const previous = executions.get(key)
+      if (previous && JSON.stringify(previous) !== JSON.stringify(trade)) {
+        throw new IbkrClientPortalError('BROKER_API_ERROR', 'IBKR returned conflicting execution details.')
+      }
+      executions.set(key, trade)
     }
-    return out
+    return [...executions.values()]
   }
 
   public async getFyiNotifications(): Promise<{
@@ -2197,7 +2232,10 @@ export class IbkrClientPortalClient {
       fieldName: string,
       parsed: ParsedIbkrMonetaryField | null
     ): void => {
-      if (!parsed || !parsed.unit || parsed.unit.length !== 3) return
+      if (!parsed || !parsed.unit) return
+      if (parsed.unit.length !== 3 || parsed.unit === 'shs') {
+        throw new IbkrClientPortalError('BROKER_API_ERROR', 'IBKR returned a non-monetary preview field.')
+      }
       const upperUnit = parsed.unit.toUpperCase()
       const normalized = normalizeBrokerCurrency(upperUnit)
       if (!normalized || normalized !== expectedCurrency) {
@@ -2253,7 +2291,7 @@ export class IbkrClientPortalClient {
     const commissionMajor: number | null = parsedCommission ? parsedCommission.value : null
     const totalMajor = parsedTotal
       ? parsedTotal.value
-      : estimatedAmountMajor + (commissionMajor ?? 0)
+      : estimatedAmountMajor + (side === 'BUY' ? 1 : -1) * (commissionMajor ?? 0)
     const marginChangeMajor = parsedMarginChange?.value ?? null
     const equityChangeMajor = parsedEquityChange?.value ?? null
 
@@ -2365,9 +2403,8 @@ export class IbkrClientPortalClient {
       )
     }
 
-    const first = Array.isArray(res.data) ? asRecord(res.data[0]) : asRecord(res.data)
     return classifyIbkrOrderSubmissionResponse(
-      first,
+      res.data,
       'placeOrder',
       'Order submitted to IBKR Client Portal Gateway'
     )
@@ -2393,11 +2430,8 @@ export class IbkrClientPortalClient {
         `IBKR order reply confirmation rejected: ${businessErr}`
       )
     }
-    const first = Array.isArray(confirmRes.data)
-      ? asRecord(confirmRes.data[0])
-      : asRecord(confirmRes.data)
     return classifyIbkrOrderSubmissionResponse(
-      first,
+      confirmRes.data,
       'confirmOrderReply',
       'IBKR order confirmation submitted'
     )
@@ -2461,9 +2495,8 @@ export class IbkrClientPortalClient {
         `IBKR replaceOrder rejected: ${businessErr}`
       )
     }
-    const first = Array.isArray(res.data) ? asRecord(res.data[0]) : asRecord(res.data)
     return classifyIbkrOrderSubmissionResponse(
-      first,
+      res.data,
       'replaceOrder',
       `Order ${safeOrderId} replacement submitted to IBKR Client Portal Gateway`
     )
@@ -2508,10 +2541,10 @@ export class IbkrClientPortalClient {
       String(returnedOrderIdRaw).trim().length > 0 &&
       String(returnedOrderIdRaw).trim() !== safeOrderId
     ) {
-      throw new IbkrClientPortalError(
-        'BROKER_API_ERROR',
-        `IBKR cancelOrder response order_id "${String(returnedOrderIdRaw).trim()}" does not match requested order "${safeOrderId}"`
-      )
+      return {
+        orderId: safeOrderId, status: 'UNKNOWN',
+        message: 'IBKR returned another order ID. Check cancellation status with your broker.'
+      }
     }
 
     const rawMsg = typeof rec.msg === 'string' ? rec.msg.trim() : ''
@@ -2524,17 +2557,14 @@ export class IbkrClientPortalClient {
     const combined = `${rawStatus} ${rawMsg}`.trim()
 
     let honestStatus: 'CANCELLED' | 'CANCEL_REQUESTED' | 'UNKNOWN' = 'UNKNOWN'
-    if (
-      /^(?:cancelled|canceled)$/i.test(rawStatus) ||
-      /^(?:cancelled|canceled)$/i.test(rawMsg) ||
-      /(?:order\s+(?:is\s+|was\s+)?cancell?ed|cancell?ed\s+successfully)/i.test(rawMsg)
-    ) {
+    if (/^(?:cancelled|canceled)$/i.test(rawStatus) ||
+      (!rawStatus && /^(?:order\s+(?:(?:is|was)\s+)?)?cancell?ed(?:\s+successfully)?[.!]?$/i.test(rawMsg))) {
       honestStatus = 'CANCELLED'
     } else if (
+      !/(?:reject|fail|cannot|not |error|denied|unable|filled)/i.test(combined) &&
       /(?:pending\s*cancel|cancel\s*requested|request\s*(?:was\s+)?submitted|order\s+was\s+submitted|cancellation\s+request|submitted)/i.test(
         combined
-      ) ||
-      (rawMsg.length > 0 && /cancel/i.test(rawMsg))
+      )
     ) {
       honestStatus = 'CANCEL_REQUESTED'
     }

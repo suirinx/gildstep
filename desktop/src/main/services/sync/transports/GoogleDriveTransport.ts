@@ -120,6 +120,10 @@ export class GoogleDriveTransport implements SyncTransport, PrunableSyncTranspor
       options.resumableChunkBytes ?? GDRIVE_DEFAULT_RESUMABLE_CHUNK_BYTES
   }
 
+  public get deliveryScope(): string {
+    return this.vaultFolderId ?? this.opaqueVaultId
+  }
+
   public async connect(): Promise<void> {
     this.vaultFolderId = await this.findOrCreateAppDataFolder(this.opaqueVaultId, 'appDataFolder')
     for (const sub of ALL_SUBFOLDERS) {
@@ -193,8 +197,9 @@ export class GoogleDriveTransport implements SyncTransport, PrunableSyncTranspor
       }
     }
 
-    const refs = await this.fullFolderListRescan()
+    // Changes made while listing folders must remain in the next incremental feed.
     const freshStartToken = await this.fetchStartPageToken()
+    const refs = await this.fullFolderListRescan()
     return {
       refs,
       nextChangeToken: freshStartToken,

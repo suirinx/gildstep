@@ -442,9 +442,9 @@ describe('v1.0.1 UI Polish — Auto-Updater, 3-CLI Bind, Risk Form, Pre-Trade Fi
     })
     const readyNsisHtml = renderToStaticMarkup(React.createElement(AppUpdateBanner))
     expect(readyNsisHtml).toContain('data-testid="app-update-verified-badge"')
-    expect(readyNsisHtml).toContain('SHA-256 verified')
+    expect(readyNsisHtml).toContain('Download verified and ready')
     expect(readyNsisHtml).toContain('data-testid="app-update-install-btn"')
-    expect(readyNsisHtml).toContain('Install &amp; Restart')
+    expect(readyNsisHtml).toContain('Open installer')
 
     // Verified ready (Portable)
     applyStoreState({
@@ -465,7 +465,7 @@ describe('v1.0.1 UI Polish — Auto-Updater, 3-CLI Bind, Risk Form, Pre-Trade Fi
     expect(renderToStaticMarkup(React.createElement(AppUpdateBanner))).toBe('')
   })
 
-  it('SettingsView renders App Updater toggles, SHA-256 verified badge, Silent/Wizard/Portable install CTAs, and masks backup path canary 8362517 under Privacy Blur', async () => {
+  it('SettingsView renders App Updater toggles, SHA-256 verified badge, Wizard/Portable install CTAs, and masks backup path canary 8362517 under Privacy Blur', async () => {
     const props = {
       viewScope: 'net_worth' as const,
       groupScopeKey: 'ALL',
@@ -489,8 +489,8 @@ describe('v1.0.1 UI Polish — Auto-Updater, 3-CLI Bind, Risk Form, Pre-Trade Fi
     expect(nsisHtml).toContain('data-testid="updater-auto-check-checkbox"')
     expect(nsisHtml).toContain('data-testid="updater-auto-download-checkbox"')
     expect(nsisHtml).toContain('data-testid="updater-sha256-verified-badge"')
-    expect(nsisHtml).toContain('SHA-256 Verified')
-    expect(nsisHtml).toContain('data-testid="updater-install-silent-btn"')
+    expect(nsisHtml).toContain('File verified')
+    expect(nsisHtml).not.toContain('data-testid="updater-install-silent-btn"')
     expect(nsisHtml).toContain('data-testid="updater-install-wizard-btn"')
     expect(nsisHtml).toContain('data-testid="updater-backup-notice"')
     expect(nsisHtml).toContain('8362517')

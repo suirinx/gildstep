@@ -212,7 +212,7 @@ fun LedgerScreen(
                 val isErrorBanner = banner.startsWith("ERROR:") || banner.contains("失败") || banner.contains("failed", ignoreCase = true)
                 val msg = when {
                     banner == "REVERSED" -> if (isZh) "已原子冲销记录，账本与持仓已重新计算。" else "Entry reversed atomically and ledger recalculated."
-                    banner == "EDITED" -> if (isZh) "已原子更新记录并保留完整审计轨迹。" else "Entry updated atomically with full audit trail."
+                    banner == "EDITED" -> if (isZh) "已保存修改，可在历史记录中查看。" else "Changes saved. View the details in your history."
                     banner.startsWith("CLEARED:") -> {
                         val parts = banner.split(":")
                         val cnt = parts.getOrNull(1) ?: "0"

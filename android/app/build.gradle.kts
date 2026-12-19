@@ -29,6 +29,8 @@ val hasReleaseKeystore = !releaseStorePath.isNullOrBlank() &&
     !releaseKeyAlias.isNullOrBlank() &&
     !releaseKeyPassword.isNullOrBlank()
 
+val labBuild = providers.gradleProperty("gildstepLab").orNull == "true"
+
 android {
     namespace = "io.github.suirinx.gildstep"
     compileSdk = 36
@@ -37,8 +39,12 @@ android {
         applicationId = "io.github.suirinx.gildstep"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10000
-        versionName = "1.0.0"
+        versionCode = 10100
+        versionName = "1.1.0"
+        if (labBuild) applicationIdSuffix = ".lab"
+        buildConfigField("boolean", "LAB_BUILD", labBuild.toString())
+        manifestPlaceholders["deepLinkScheme"] = if (labBuild) "gildstep-lab" else "gildstep"
+        manifestPlaceholders["appLabel"] = if (labBuild) "@string/app_name_lab" else "@string/app_name"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         // Optional build-time Google Drive Android OAuth Client ID (NEVER embeds a secret or Desktop Client ID).
@@ -51,7 +57,7 @@ android {
     }
 
     signingConfigs {
-        if (hasReleaseKeystore) {
+        if (hasReleaseKeystore && !labBuild) {
             create("release") {
                 storeFile = file(releaseStorePath!!)
                 storePassword = releaseStorePassword
@@ -74,7 +80,7 @@ android {
             )
             // Use debug keystore fallback when no local release keystore is configured so
             // community Release APKs remain R8-minified and sideloadable with zero keystores in Git.
-            signingConfig = if (hasReleaseKeystore) {
+            signingConfig = if (hasReleaseKeystore && !labBuild) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")

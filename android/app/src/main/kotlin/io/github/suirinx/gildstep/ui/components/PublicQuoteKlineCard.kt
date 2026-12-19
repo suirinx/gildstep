@@ -213,7 +213,7 @@ fun PublicQuoteKlineCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val badgeText = matchedSnapshot?.sourceBadge(isZh) ?: if (isZh) "公网免费源" else "Public Feed"
+                val badgeText = matchedSnapshot?.sourceBadge(isZh) ?: if (isZh) "市场行情" else "Public Feed"
                 val isOfficial = matchedSnapshot?.isOfficialBroker == true
                 StatusPill(
                     text = badgeText,

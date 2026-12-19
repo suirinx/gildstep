@@ -120,14 +120,18 @@ fun SyncSettingsScreen(
         }
     }
 
-    val pairedPeerConfig = state.transportConfigs.firstOrNull {
-        it.transportId == "tailscale" || it.transportId == "lan"
-    }
-    val pairedEndpoint = pairedPeerConfig?.let { cfg ->
-        runCatching {
-            Json.parseToJsonElement(cfg.configJson).jsonObject["endpointUrl"]?.jsonPrimitive?.content
-        }.getOrNull()
-    }
+    // Status-only rows can coexist with a paired device. An empty row must
+    // never hide an existing connection or make a new install look paired.
+    val peer = state.transportConfigs
+        .filter { it.transportId == "tailscale" || it.transportId == "lan" }
+        .sortedByDescending { it.updatedAt }
+        .firstNotNullOfOrNull { cfg ->
+            runCatching {
+                Json.parseToJsonElement(cfg.configJson).jsonObject["endpointUrl"]?.jsonPrimitive?.content
+            }.getOrNull()?.takeIf { it.isNotBlank() }?.let { cfg to it }
+        }
+    val pairedPeerConfig = peer?.first
+    val pairedEndpoint = peer?.second
 
     Scaffold(
         modifier = Modifier
@@ -286,10 +290,13 @@ fun SyncSettingsScreen(
 
             // Primary Recommended: Tailscale Direct E2EE Peer Sync + QR Pairing
             item {
-                val pendingLabel = if (state.pendingOutboxCount > 0) {
-                    if (isZh) "待同步 ${state.pendingOutboxCount} 条" else "${state.pendingOutboxCount} Local Pending"
-                } else {
-                    if (isZh) "已就绪" else "Ready"
+                val pendingLabel = when {
+                    state.syncAndOAuthLockedByKeystore -> if (isZh) "已暂停" else "Paused"
+                    state.isSyncing -> if (isZh) "同步中" else "Syncing"
+                    peer == null -> if (isZh) "未配对" else "Not paired"
+                    pairedPeerConfig?.lastStatus == "error" -> if (isZh) "未完成" else "Incomplete"
+                    state.pendingOutboxCount > 0 -> if (isZh) "待同步" else "Pending"
+                    else -> if (isZh) "已配对" else "Paired"
                 }
                 SectionCard(
                     title = stringResource(R.string.sync_tailscale_title),
@@ -304,9 +311,9 @@ fun SyncSettingsScreen(
                     },
                 ) {
                     val ledgerLabel = if (isZh) {
-                        "账本编号：${state.ledgerIdShort.ifBlank { "本机" }} · 待同步变动：${state.pendingOutboxCount}"
+                        "账本 ${state.ledgerIdShort.ifBlank { "本机" }} · ${state.pendingOutboxCount} 条本地更改待发送"
                     } else {
-                        "Ledger: ${state.ledgerIdShort.ifBlank { "Local" }} · Pending local changes: ${state.pendingOutboxCount}"
+                        "Ledger ${state.ledgerIdShort.ifBlank { "Local" }} · Pending changes ${state.pendingOutboxCount}"
                     }
                     Text(
                         text = ledgerLabel,
@@ -352,7 +359,7 @@ fun SyncSettingsScreen(
                                 onClick = {
                                     viewModel.syncDirectPeerNow(
                                         endpointUrl = pairedEndpoint,
-                                        isTailscale = pairedPeerConfig.transportId == "tailscale",
+                                        isTailscale = pairedPeerConfig?.transportId == "tailscale",
                                     )
                                 },
                                 enabled = !state.syncAndOAuthLockedByKeystore && !state.isSyncing,
@@ -383,13 +390,9 @@ fun SyncSettingsScreen(
                     title = stringResource(R.string.sync_gdrive_title),
                     trailing = {
                         StatusPill(
-                            text = if (state.googleDriveClientConfigured) {
-                                if (isZh) "已配置" else "Configured"
-                            } else {
-                                if (isZh) "自建授权" else "Self-Build Auth"
-                            },
-                            color = if (state.googleDriveClientConfigured) colors.statusOk else colors.inkSecondary,
-                            backgroundColor = if (state.googleDriveClientConfigured) colors.statusOkSoft else colors.elevated,
+                            text = if (isZh) "暂不支持设置" else "Setup unavailable",
+                            color = colors.inkSecondary,
+                            backgroundColor = colors.elevated,
                         )
                     },
                 ) {
@@ -428,13 +431,11 @@ fun SyncSettingsScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
                             text = if (isZh) {
-                                "• 局域网直连同步（同一无线网络下扫码配对）\n" +
-                                    "• 私人网络磁盘加密同步（支持加密网络磁盘服务）\n" +
-                                    "• 同步文件夹与便携加密备份文件"
+                                "两台设备接入同一局域网，或都连接到 Tailscale 后，即可扫码配对。\n\n" +
+                                    "手机版暂时不能设置 WebDAV 或同步文件夹。如需单独保存账本，请使用下方的加密备份。"
                             } else {
-                                "• Local Wi-Fi Direct Sync (QR pairing on the same network)\n" +
-                                    "• Private Cloud Encrypted Sync (HTTPS WebDAV servers)\n" +
-                                    "• Shared Sync Folder & Portable Encrypted Backups"
+                                "Pair your devices on the same local network or connect both to Tailscale.\n\n" +
+                                    "WebDAV and synced folders cannot be set up on mobile yet. To save a copy of your ledger, create an encrypted backup below."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkSecondary,
@@ -654,7 +655,7 @@ fun SyncSettingsScreen(
 
 internal fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "BACKUP_SAVED" -> if (isZh) "已完成本机快照备份。" else "Local snapshot backup saved."
-    raw.startsWith("SQLITE_SNAPSHOT_SAVED:") -> if (isZh) "已保存本机数据库快照（${raw.substringAfter(":")}）。" else "Local SQLite snapshot saved (${raw.substringAfter(":")})."
+    raw.startsWith("SQLITE_SNAPSHOT_SAVED:") -> if (isZh) "已保存本机快照。" else "Local snapshot saved."
     raw.startsWith("GSBACKUP_SAVED:") -> if (isZh) "已生成口令加密备份（${raw.substringAfter(":")}）。" else "Encrypted .gsbackup archive created (${raw.substringAfter(":")})."
     raw == "GSBACKUP_RESTORED" -> if (isZh) "已从加密备份安全恢复账本。" else "Ledger restored cleanly from encrypted backup."
     raw == "PASSPHRASE_TOO_SHORT" -> if (isZh) "恢复口令至少需要 8 个字符。" else "Passphrase must be at least 8 characters."
@@ -665,6 +666,9 @@ internal fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "GDRIVE_BYO_SAVED" -> if (isZh) "已保存自有云盘配置。" else "Custom Drive client ID saved."
     raw == "PAIRING_FAILED" -> if (isZh) "配对连接失败，请检查网络与二维码后重试。" else "Pairing failed. Check network reachability and retry."
     raw == "SAS_CONFIRM_FAILED" -> if (isZh) "验证码确认未完成，请重新扫码配对。" else "Verification code confirmation failed. Please scan again."
+    raw == "INTEGRITY_ERROR" -> if (isZh) "有些记录未能确认，请检查两端的同步状态后重试。" else "Some changes could not be confirmed. Check both devices and try again."
+    raw == "SYNC_PENDING" -> if (isZh) "还有记录未收齐，请让两台设备保持联网后再次同步。" else "Some changes are still missing. Keep both devices online and sync again."
+    raw == "SYNC_CONFLICTS" -> if (isZh) "部分记录需要你确认，请查看上方的冲突提醒。" else "Some changes need your review. Open the conflicts above."
     raw == "SYNC_FAILED" || raw == "NETWORK_ERROR" || raw == "SERVER_ERROR" -> if (isZh) "同步未完成，请确认电脑端已开启同步服务后重试。" else "Sync did not complete. Ensure your paired peer is online and retry."
     raw == "AUTH_REQUIRED" || raw == "AUTH_REVOKED" || raw == "DEVICE_REVOKED" -> if (isZh) "设备授权已失效，请重新扫码配对。" else "Device authorization expired. Please pair again."
     raw == "DB_READONLY" -> if (isZh) "当前处于只读恢复模式，已暂停写入同步。" else "Read-only recovery mode active; sync writes are paused."
@@ -674,5 +678,5 @@ internal fun localizedSyncNotice(raw: String, isZh: Boolean): String = when {
     raw == "RESTORE_FAILED" -> if (isZh) "备份恢复失败，请检查口令与文件完整性。" else "Backup restore failed. Check your passphrase and archive integrity."
     raw == "GDRIVE_SAVE_FAILED" -> if (isZh) "云盘配置保存失败，请检查输入格式。" else "Could not save Drive client ID."
     raw.startsWith("SYNC_OK:") -> if (isZh) "同步完成。" else "Sync completed."
-    else -> if (isZh) "同步状态已更新，请稍后重试。" else "Sync status updated. Please retry."
+    else -> if (isZh) "同步未完成，请稍后重试。" else "Sync did not finish. Please try again."
 }

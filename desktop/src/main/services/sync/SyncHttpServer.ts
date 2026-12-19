@@ -876,7 +876,11 @@ export class SyncHttpServer {
           operations?: ImmutableLedgerOperation[]
         }
         const ops = Array.isArray(parsed.operations) ? parsed.operations : []
-        let allDuplicates = ops.length > 0
+        if (!ops.length) {
+          rejected.push({ packetHash: batch.packetHash, code: 'EMPTY_BATCH' })
+          continue
+        }
+        let allDuplicates = true
         for (const op of ops) {
           if (!this.deps.operationStore.getOperationById(op.operationId)) {
             allDuplicates = false
@@ -897,10 +901,19 @@ export class SyncHttpServer {
     }
 
     if (incomingOps.length > 0) {
-      this.deps.mergeEngine.ingestOperations(incomingOps, {
+      const result = this.deps.mergeEngine.ingestOperations(incomingOps, {
         transportId: this.deps.transportId,
         remoteObjectRefPrefix: `http-push:${session.deviceId}`
       })
+      if (result.rejectedOperationIds.length || incomingOps.some(
+        (op) => this.deps.operationStore.getOperationById(op.operationId)?.operationHash !== op.operationHash
+      )) {
+        for (const packetHash of [...acceptedHashes, ...duplicateHashes]) {
+          rejected.push({ packetHash, code: 'INCOMPLETE_MERGE' })
+        }
+        acceptedHashes.length = 0
+        duplicateHashes.length = 0
+      }
     }
 
     return {
@@ -990,8 +1003,11 @@ export class SyncHttpServer {
     session: ActiveSyncSession
   ): Record<string, unknown> {
     const appliedVector = (body.appliedVector ?? {}) as Record<string, number>
-    const acknowledgedCheckpointId =
-      typeof body.acknowledgedCheckpointId === 'string' ? body.acknowledgedCheckpointId : null
+    const checkpoint = typeof body.acknowledgedCheckpointId === 'string'
+      ? this.deps.operationStore.getCheckpointRecord(body.acknowledgedCheckpointId) : null
+    const acknowledgedCheckpointId = checkpoint && Object.entries(checkpoint.versionVector).every(
+      ([actor, seq]) => Number.isSafeInteger(appliedVector[actor]) && appliedVector[actor] >= seq
+    ) ? checkpoint.checkpointId : null
 
     for (const [key, seq] of Object.entries(appliedVector)) {
       const sep = key.lastIndexOf(':')

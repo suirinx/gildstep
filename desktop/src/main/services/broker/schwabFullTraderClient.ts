@@ -5,6 +5,7 @@
 // NEVER logs or exposes access/refresh tokens in return values or error messages.
 
 import { APP_USER_AGENT } from '../../appVersion'
+import { BrokerWriteUnknownError } from './brokerWriteError'
 import type {
   BrokerFundamentalItem,
   BrokerLiveAccountSummary,
@@ -257,19 +258,14 @@ const SCHWAB_PENDING_SUBMIT_STATUSES = new Set([
   'PENDING_ACKNOWLEDGEMENT',
   'PENDING_RECALL'
 ])
-const SCHWAB_CANCELLED_STATUSES = new Set([
-  'CANCELED',
-  'CANCELLED',
-  'PENDING_CANCEL',
-  'REPLACED',
-  'PENDING_REPLACE'
-])
+const SCHWAB_CANCELLED_STATUSES = new Set(['CANCELED', 'CANCELLED'])
 const SCHWAB_REJECTED_STATUSES = new Set(['REJECTED', 'EXPIRED'])
 
 function normalizeSchwabOrderStatus(raw: string | undefined): BrokerLiveOrderStatus {
   const upper = (raw ?? '').trim().toUpperCase()
   if (!upper) return 'UNKNOWN'
   if (SCHWAB_CANCELLED_STATUSES.has(upper)) return 'CANCELLED'
+  if (upper === 'PENDING_CANCEL' || upper === 'PENDING_REPLACE' || upper === 'REPLACED') return upper
   if (SCHWAB_REJECTED_STATUSES.has(upper)) return 'REJECTED'
   if (upper === 'FILLED') return 'FILLED'
   if (upper === 'PARTIALLY_FILLED') return 'PARTIALLY_FILLED'
@@ -280,6 +276,9 @@ function normalizeSchwabOrderStatus(raw: string | undefined): BrokerLiveOrderSta
 
 function buildSchwabEquityOrderBody(intent: BrokerOrderIntentInput): Record<string, unknown> {
   const symbol = intent.symbol.trim().toUpperCase()
+  if (intent.currency && intent.currency !== 'USD') {
+    throw new SchwabFullTraderError('VALIDATION_ERROR', 'Schwab equity orders require USD.')
+  }
   if (intent.action === 'REPLACE' && intent.side !== 'BUY' && intent.side !== 'SELL') {
     throw new SchwabFullTraderError(
       'VALIDATION_ERROR',
@@ -454,6 +453,7 @@ export class SchwabFullTraderClient {
             `Blocked HTTP ${res.status} redirect on Charles Schwab official API endpoint`
           )
         }
+        if (init.isMutation && (res.status === 408 || res.status >= 500)) throw new BrokerWriteUnknownError()
 
         const text = await res.text()
         if (Buffer.byteLength(text, 'utf-8') > MAX_SCHWAB_RESPONSE_BYTES) {
@@ -482,6 +482,7 @@ export class SchwabFullTraderClient {
         }
       } catch (err) {
         if (err instanceof SchwabFullTraderError) throw err
+        if (init.isMutation) throw new BrokerWriteUnknownError()
         throw new SchwabFullTraderError(
           'BROKER_API_ERROR',
           `Charles Schwab API request failed (${validatedUrl.pathname}): ${err instanceof Error ? err.message : 'network error'}`,
@@ -498,7 +499,8 @@ export class SchwabFullTraderClient {
       assertMutationStillAuthorized()
       const refreshed = await this.tokenProvider.getValidSchwabAccessToken({ forceRefresh: true })
       assertMutationStillAuthorized()
-      first = await executeOnce(refreshed.accessToken)
+      // Refresh the session for future requests, but never replay a broker write.
+      if (!init.isMutation) first = await executeOnce(refreshed.accessToken)
     }
     return first
   }
@@ -1377,10 +1379,13 @@ export class SchwabFullTraderClient {
     const orderValueMajor =
       parsedOrderValue ??
       (parsedStrategyPrice !== null && quantity > 0 ? quantity * parsedStrategyPrice : 0)
-    const commissionMajor =
-      (toFiniteNumber(commissionRec.commissionLegs) ?? 0) +
-      (toFiniteNumber(feeRec.feeLegs) ?? 0) +
-      (toFiniteNumber(orderBalance?.projectedCommission) ?? 0)
+    if (!rejects.length && (orderValueMajor <= 0 || !Number.isSafeInteger(Math.round(orderValueMajor * 100)))) {
+      throw new SchwabFullTraderError('BROKER_API_ERROR', 'Schwab returned an invalid order amount.')
+    }
+    // Two representations of commission can coexist. Never add the same charge twice.
+    const commission = toFiniteNumber(orderBalance?.projectedCommission) ?? toFiniteNumber(commissionRec.commissionLegs)
+    const fee = toFiniteNumber(feeRec.feeLegs)
+    const commissionMajor = commission === null && fee === null ? null : (commission ?? 0) + (fee ?? 0)
     const marginChangeMajor = toFiniteNumber(orderBalance?.projectedInitialMarginChange)
     const buyingPowerAfterMajor = toFiniteNumber(orderBalance?.projectedAvailableFund)
     const estimatedPrice =
@@ -1402,8 +1407,8 @@ export class SchwabFullTraderClient {
       currency,
       estimatedPrice,
       estimatedAmountMinor: toMinor(orderValueMajor, currency),
-      estimatedCommissionMinor: toMinor(commissionMajor, currency),
-      estimatedTotalCostMinor: toMinor(orderValueMajor + commissionMajor, currency),
+      estimatedCommissionMinor: commissionMajor === null ? null : toMinor(commissionMajor, currency),
+      estimatedTotalCostMinor: toMinor(orderValueMajor + (side === 'BUY' ? 1 : -1) * (commissionMajor ?? 0), currency),
       marginImpactMinor:
         marginChangeMajor !== null ? toMinor(marginChangeMajor, currency) : null,
       equityWithLoanChangeMinor: null,
@@ -1443,17 +1448,10 @@ export class SchwabFullTraderClient {
       )
     }
 
-    const orderIdFromLocation = extractVerifiedSchwabLocationOrderId(res.headers.location, safeHash)
+    const orderId = extractVerifiedSchwabLocationOrderId(res.headers.location, safeHash)
     const rec = asRecord(res.data)
-    const bodyOrderId =
-      typeof rec?.orderId === 'string' && rec.orderId.trim()
-        ? rec.orderId.trim()
-        : typeof rec?.orderId === 'number' && Number.isFinite(rec.orderId)
-          ? String(rec.orderId)
-          : null
-    const orderId = orderIdFromLocation ?? bodyOrderId
 
-    if (!orderId) {
+    if (!orderId || !matchesSchwabSubmission(rec, orderId)) {
       return {
         orderId: '',
         status: 'UNVERIFIED_RECONCILE_REQUIRED',
@@ -1492,7 +1490,7 @@ export class SchwabFullTraderClient {
       )
     }
     const newId = extractVerifiedSchwabLocationOrderId(res.headers.location, safeHash)
-    if (!newId) {
+    if (!newId || !matchesSchwabSubmission(asRecord(res.data), newId)) {
       return {
         orderId: '',
         status: 'UNVERIFIED_RECONCILE_REQUIRED',
@@ -1501,7 +1499,7 @@ export class SchwabFullTraderClient {
     }
     return {
       orderId: newId,
-      status: 'REPLACED',
+      status: 'PENDING_REPLACE',
       message: `Order ${safeOrderId} replacement submitted to Charles Schwab Trader API`
     }
   }
@@ -1522,10 +1520,31 @@ export class SchwabFullTraderClient {
         `Charles Schwab cancelOrder failed for ${safeOrderId} with HTTP ${res.status}`
       )
     }
+    const body = asRecord(res.data)
+    const status = String(body?.status ?? '').trim().toUpperCase()
+    const confirmed = SCHWAB_CANCELLED_STATUSES.has(status)
+    if ((body?.orderId != null && String(body.orderId).trim() !== safeOrderId) ||
+        body?.error || body?.errors || body?.raw ||
+        (status && !confirmed && status !== 'PENDING_CANCEL')) {
+      return {
+        orderId: safeOrderId,
+        status: 'UNVERIFIED_RECONCILE_REQUIRED',
+        message: 'Check the order in your Schwab account before retrying cancellation.'
+      }
+    }
     return {
       orderId: safeOrderId,
-      status: 'CANCELLED',
+      status: confirmed ? 'CANCELLED' : 'CANCEL_REQUESTED',
       message: `Cancellation submitted for Charles Schwab order ${safeOrderId}`
     }
   }
+}
+
+function matchesSchwabSubmission(body: Record<string, unknown> | null, orderId: string): boolean {
+  if (!body) return true // A successful write often has only a Location header.
+  if (body.orderId != null && String(body.orderId).trim() !== orderId) return false
+  if (body.error || body.errors || body.raw) return false
+  if (body.status == null) return true
+  const status = normalizeSchwabOrderStatus(String(body.status))
+  return status === 'WORKING' || status === 'PENDING_SUBMIT' || status === 'FILLED' || status === 'PARTIALLY_FILLED'
 }

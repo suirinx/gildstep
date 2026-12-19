@@ -138,6 +138,7 @@ export class CheckpointService {
    */
   public applyCheckpointPacket(input: {
     packetBytes: Uint8Array
+    remoteObjectRef?: string
     mergeEngine: MergeEngine
     transportId: SyncTransportId
     localDeviceId: string
@@ -151,18 +152,36 @@ export class CheckpointService {
       throw new Error('Checkpoint ledgerId mismatch')
     }
 
-    const payload = JSON.parse(decoded.plaintext.toString('utf8')) as FullHistoryCheckpointPayload
-    if (payload.protocolVersion !== 1 || payload.ledgerId !== ledgerId) {
+    // Android v1.0 checkpoints carried rulesVersion but omitted the optional
+    // protocol/version metadata. They can be read, but cannot authorize pruning.
+    const raw = JSON.parse(decoded.plaintext.toString('utf8')) as FullHistoryCheckpointPayload & {
+      rulesVersion?: number
+    }
+    const legacy = raw.protocolVersion === undefined && raw.rulesVersion === 1
+    if ((!legacy && raw.protocolVersion !== 1) || (raw.rulesVersion ?? 1) !== 1 ||
+        raw.ledgerId !== ledgerId || raw.keyEpoch !== decoded.header.keyEpoch ||
+        !raw.checkpointId || !Array.isArray(raw.operations) || !Array.isArray(raw.appliedOperationIds)) {
       throw new Error('Invalid checkpoint payload envelope')
     }
+    const payload: FullHistoryCheckpointPayload = {
+      ...raw, protocolVersion: 1,
+      createdAtUtc: raw.createdAtUtc || this.nowProvider().toISOString(),
+      coveredChunkRefs: legacy ? [] : (raw.coveredChunkRefs ?? [])
+    }
+    const packetSha256 = crypto.createHash('sha256').update(input.packetBytes).digest('hex')
+    const existing = this.store.getCheckpointRecord(payload.checkpointId)
+    if (existing && existing.packetSha256 !== packetSha256) throw new Error('Conflicting checkpoint ID')
 
     const mergeOutcome = input.mergeEngine.ingestOperations(payload.operations, {
       transportId: input.transportId,
       remoteObjectRefPrefix: `checkpoint:${payload.checkpointId}`
     })
 
-    const packetSha256 = crypto.createHash('sha256').update(input.packetBytes).digest('hex')
+    if (mergeOutcome.rejectedOperationIds.length || payload.operations.some(
+      (op) => this.store.getOperationById(op.operationId)?.operationHash !== op.operationHash
+    )) throw new Error('Checkpoint contains uncommitted operations')
     this.store.recordCheckpointMetadata({
+      remoteObjectRef: input.remoteObjectRef,
       checkpointId: payload.checkpointId,
       ledgerId: payload.ledgerId,
       keyEpoch: decoded.header.keyEpoch,

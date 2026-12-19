@@ -471,8 +471,8 @@ class MarketRadarService(
             oneYearAgoScore = optInt("previous_1_year"),
             factors = factors,
             sourceId = "cnn_fear_greed",
-            sourceLabelZh = "公网免费源 · CNN 市场恐慌贪婪指数",
-            sourceLabelEn = "Public · CNN Fear & Greed Index",
+            sourceLabelZh = "CNN 市场恐慌贪婪指数",
+            sourceLabelEn = "CNN Fear & Greed Index",
             updatedAtUtc = fg["timestamp"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() } ?: updatedAtUtc,
             isLive = true,
         )

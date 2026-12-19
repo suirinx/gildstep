@@ -65,6 +65,7 @@ class GoogleDriveTransport(
     private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.GOOGLE_DRIVE_POLICY),
 ) : SyncTransport {
 
+    override val deliveryScope: String get() = vaultFolderId ?: opaqueVaultId
     override val id: String = "google_drive"
     override val policy: NetworkPolicyId = NetworkPolicyId.GOOGLE_DRIVE_POLICY
     override val capabilities: SyncTransportCapabilities = SyncTransportCapabilities(
@@ -333,26 +334,35 @@ class GoogleDriveTransport(
     }
 
     private suspend fun performFullRescan(): DiscoveredChanges {
+        // Capture before listing: concurrent writes are replayed by the incremental feed.
+        val startToken = fetchStartPageToken()
         val refs = mutableListOf<RemoteObjectRef>()
         for (kind in RemoteObjectKind.entries) {
             val folderId = subfolderIds[kind] ?: continue
             val q = "'$folderId' in parents and trashed = false"
-            val url = "$apiBase/files?spaces=appDataFolder&q=${encode(q)}&fields=files(id,name,size,md5Checksum)"
-            val resp = executeAuthorizedJson("GET", url)
-            resp["files"]?.jsonArray?.forEach { el ->
-                val obj = el.jsonObject
-                val id = obj["id"]?.jsonPrimitive?.content ?: return@forEach
-                val name = obj["name"]?.jsonPrimitive?.content ?: return@forEach
-                if (!name.endsWith(".bin")) return@forEach
-                refs += RemoteObjectRef(
-                    kind = kind,
-                    objectId = id,
-                    etag = obj["md5Checksum"]?.jsonPrimitive?.content,
-                    sizeBytes = obj["size"]?.jsonPrimitive?.longOrNull,
-                )
-            }
+            val base = "$apiBase/files?spaces=appDataFolder&q=${encode(q)}&fields=nextPageToken,files(id,name,size,md5Checksum)"
+            var page: String? = null
+            val visited = mutableSetOf<String>()
+            do {
+                val resp = executeAuthorizedJson("GET", base + (page?.let { "&pageToken=${encode(it)}" } ?: ""))
+                resp["files"]?.jsonArray?.forEach { el ->
+                    val obj = el.jsonObject
+                    val id = obj["id"]?.jsonPrimitive?.content ?: return@forEach
+                    val name = obj["name"]?.jsonPrimitive?.content ?: return@forEach
+                    if (!name.endsWith(".bin")) return@forEach
+                    refs += RemoteObjectRef(
+                        kind = kind,
+                        objectId = id,
+                        etag = obj["md5Checksum"]?.jsonPrimitive?.content,
+                        sizeBytes = obj["size"]?.jsonPrimitive?.longOrNull,
+                    )
+                }
+                page = resp["nextPageToken"]?.jsonPrimitive?.content?.takeIf { it.isNotBlank() }
+                if (page != null && !visited.add(page)) {
+                    throw SyncTransportException(SyncTransportErrorCode.SERVER_ERROR, "Repeated listing page")
+                }
+            } while (page != null)
         }
-        val startToken = fetchStartPageToken()
         return DiscoveredChanges(
             refs = refs,
             nextChangeToken = startToken,

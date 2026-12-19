@@ -935,12 +935,12 @@ internal fun themeLabel(themeKey: String, isZh: Boolean): String = when (themeKe
 private fun formatQuoteSourceLabel(sourceTag: String?, isZh: Boolean): String? = when (sourceTag?.lowercase()) {
     null, "" -> null
     "schwab" -> if (isZh) "嘉信官方" else "Schwab Official"
-    "eastmoney", "eastmoney_otc_nav" -> if (isZh) "公网免费源 · 东方财富" else "Public · EastMoney"
-    "yahoo" -> if (isZh) "公网免费源 · Yahoo" else "Public · Yahoo"
-    "tencent" -> if (isZh) "公网免费源 · 腾讯行情" else "Public · Tencent"
-    "okx" -> if (isZh) "公网免费源 · OKX" else "Public · OKX"
-    "binance" -> if (isZh) "公网免费源 · Binance" else "Public · Binance"
-    "coingecko" -> if (isZh) "公网免费源 · CoinGecko" else "Public · CoinGecko"
+    "eastmoney", "eastmoney_otc_nav" -> if (isZh) "东方财富" else "EastMoney"
+    "yahoo" -> if (isZh) "Yahoo Finance" else "Yahoo Finance"
+    "tencent" -> if (isZh) "腾讯行情" else "Tencent"
+    "okx" -> if (isZh) "OKX" else "OKX"
+    "binance" -> if (isZh) "Binance" else "Binance"
+    "coingecko" -> if (isZh) "CoinGecko" else "CoinGecko"
     "cache" -> if (isZh) "本地缓存价" else "Cached Quote"
-    else -> if (isZh) "公网免费源" else "Public Quote"
+    else -> if (isZh) "市场行情" else "Public Quote"
 }

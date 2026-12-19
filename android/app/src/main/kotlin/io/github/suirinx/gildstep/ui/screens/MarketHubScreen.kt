@@ -395,7 +395,7 @@ fun MarketHubScreen(
                     item {
                         SectionCard(
                             title = if (isZh) "全球主要指数与距高点回撤" else "Major Indices & Drawdown from 52W Peak",
-                            subtitle = if (isZh) "点击任意指数直接查看公网免费实时行情与 K 线" else "Tap any index for free public live quotes & K-line",
+                            subtitle = if (isZh) "点击任意指数直接查看行情与 K 线" else "Tap any index for quotes and charts",
                         ) {
                             state.majorIndices.forEachIndexed { idx, index ->
                                 if (idx > 0) HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
@@ -554,8 +554,8 @@ fun MarketHubScreen(
                 MarketHubSection.QUOTES_AND_KLINE -> {
                     item {
                         SectionCard(
-                            title = if (isZh) "公网免费行情与多周期 K 线" else "Free Public Quotes & Multi-Timeframe K-Line",
-                            subtitle = if (isZh) "无需连接任何券商，免费直连东方财富与 Yahoo 查看 A 股 / 港股 / 美股 / 场外基金 / 全球指数行情。" else "No broker login needed — inspect A-shares, HK, US, CN OTC funds, and global indices via free public feeds.",
+                            title = if (isZh) "行情与 K 线" else "Quotes and charts",
+                            subtitle = if (isZh) "查看股票、基金和全球指数。行情可能有延迟。" else "Browse stocks, funds and global indices. Quotes may be delayed.",
                         ) {
                             OutlinedTextField(
                                 value = state.chartSearchQuery,

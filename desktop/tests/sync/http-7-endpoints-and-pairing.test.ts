@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SqliteEngine } from '../../src/main/db/engine'
 import { initializeFreshDatabase } from '../../src/main/db/migrations'
 import { META_KEYS } from '../../src/main/db/schema'
@@ -241,6 +241,33 @@ describe('Task 11: 7 Bidirectional HTTP Sync Endpoints, Permanent QR/SAS Pairing
     const cp = desktop.bundle.checkpointService.buildFullHistoryCheckpoint({
       localDeviceId: desktop.bundle.identity.deviceId
     })
+    // Exercise the cursor with two real signed/encrypted pages, allowing one
+    // sequence per pull. A summary does not constitute a checkpoint receipt.
+    for (const n of [2, 3]) {
+      desktop.bundle.outboxWriter.emitOperation({
+        opType: 'DEPOSIT', entityType: 'ledger_event', entityId: 'desk-dep-' + n,
+        businessDate: '2026-06-12',
+        payload: { accountId: 'acc-1', grossAmount: '12.34', currency: 'CNY' }
+      })
+    }
+    const starts: number[] = []
+    const post = dailyClient.postAuthenticated.bind(dailyClient)
+    const mock = vi.spyOn(dailyClient, 'postAuthenticated').mockImplementation(async (url, body) => {
+      if (url !== '/v1/sync/pull') return post(url, body)
+      const [range] = body.requestedRanges as Array<{ fromSeq: number; toSeq: number }>
+      starts.push(range.fromSeq)
+      const page = await post(url, {
+        ...body, requestedRanges: [{ ...range, toSeq: range.fromSeq }]
+      })
+      return { ...page, hasMore: range.fromSeq < range.toSeq }
+    })
+    const [paged] = await android.bundle.coordinator.syncNow('tailscale')
+    mock.mockRestore()
+    expect(starts).toEqual([2, 3])
+    expect(paged.downloadedOps).toBe(2)
+    expect(desktop.bundle.operationStore.listCheckpointAckDeviceIds(cp.checkpointId))
+      .not.toContain(android.bundle.identity.deviceId)
+
     await dailyClient.openPermanentSession(android.bundle.identity)
     const pulledCp = await dailyClient.pullCheckpointChunked(
       android.bundle.identity.ledgerId,

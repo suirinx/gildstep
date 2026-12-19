@@ -1,12 +1,12 @@
 {
   "backup": {
-    "snapshotCreated": "Verified VACUUM INTO snapshot created",
+    "snapshotCreated": "Backup created",
     "shortPassphrase": "Enter a passphrase with at least 6 characters.",
     "mismatch": "The passphrases do not match.",
-    "exported": "Encrypted AES-256-GCM backup exported",
+    "exported": "Encrypted backup exported",
     "folderError": "Could not open the backup folder",
     "title": "Back Up and Restore the Ledger",
-    "description": "Automatic snapshots use VACUUM INTO to merge the write-ahead log and are checked for integrity and foreign key errors. Use an encrypted .gsbackup file (AES-256-GCM) to move your ledger to another computer.",
+    "description": "Automatic backups stay on this computer. Export an encrypted copy to move devices or store a copy online.",
     "openFolder": "Open backup folder",
     "done": "Done",
     "tabs": "Backup and restore options",
@@ -38,8 +38,8 @@
     "export": "Choose location and export .gsbackup",
     "restoring": "Verifying and restoring…",
     "restoreFile": "Select and restore backup",
-    "encryption": "The export uses AES-256-GCM authenticated encryption with header authentication (AAD), a unique random 16-byte salt, bounded scrypt key derivation and a random 12-byte IV. Use the file for cloud storage or transfers between computers.",
-    "restoreNotice": "The app decrypts and verifies the file in isolation, pauses writes, preserves the existing ledger and then switches to the restored ledger in one operation. A wrong passphrase or damaged file leaves your ledger and device lock unchanged."
+    "encryption": "Keep the passphrase safe. You’ll need it to restore this backup, and it can’t be recovered.",
+    "restoreNotice": "We check the backup before restoring it. If the passphrase is wrong or the file is damaged, your current ledger stays unchanged."
   },
   "trade": {
     "mode": {

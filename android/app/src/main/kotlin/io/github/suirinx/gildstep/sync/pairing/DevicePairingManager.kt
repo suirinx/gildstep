@@ -277,6 +277,10 @@ class DevicePairingManager(
         keyManager: VaultKeyManager,
         wrapMasterKeyForStorage: (ByteArray) -> Pair<String, String>,
     ): Int {
+        require(bundle.payload.ledgerId == keyManager.ledgerId &&
+            bundle.payload.previousKeyEpoch == keyManager.activeKeyEpoch &&
+            bundle.payload.keyEpoch == keyManager.activeKeyEpoch + 1
+        ) { "Missing sync key update" }
         val unwrapped = SyncCrypto.verifyAndUnwrapEpochBundle(
             bundle = bundle.payload,
             adminSignatureB64 = bundle.adminSignatureB64,
@@ -285,21 +289,24 @@ class DevicePairingManager(
             localX25519PrivRaw = localIdentity.x25519PrivateKeyRaw,
         )
         try {
-            keyManager.setMasterKey(unwrapped.keyEpoch, unwrapped.masterKey, makeActive = true)
             val (wrappedB64, mechanism) = wrapMasterKeyForStorage(unwrapped.masterKey)
-            operationStore.saveWrappedKeyRingEntry(
-                keyEpoch = unwrapped.keyEpoch,
-                ledgerId = bundle.payload.ledgerId,
-                wrappedMasterKeyB64 = wrappedB64,
-                wrapMechanism = mechanism,
-                masterKeyFingerprintSha256 = SyncCrypto.sha256Hex(unwrapped.masterKey),
-                isActive = true,
-            )
-            operationStore.markDevicesRevoked(
-                revokedDeviceIds = unwrapped.revokedDeviceIds,
-                newKeyEpoch = unwrapped.keyEpoch,
-                revocationSignatureB64 = bundle.adminSignatureB64,
-            )
+            operationStore.runInTransaction {
+                operationStore.saveWrappedKeyRingEntry(
+                    keyEpoch = unwrapped.keyEpoch,
+                    ledgerId = bundle.payload.ledgerId,
+                    wrappedMasterKeyB64 = wrappedB64,
+                    wrapMechanism = mechanism,
+                    masterKeyFingerprintSha256 = SyncCrypto.sha256Hex(unwrapped.masterKey),
+                    isActive = true,
+                )
+                operationStore.markDevicesRevoked(
+                    revokedDeviceIds = unwrapped.revokedDeviceIds,
+                    newKeyEpoch = unwrapped.keyEpoch,
+                    revocationSignatureB64 = bundle.adminSignatureB64,
+                )
+                setMetaInTx(dbHelper.writableDatabase, "active_key_epoch", unwrapped.keyEpoch.toString(), Instant.now().toString())
+            }
+            keyManager.setMasterKey(unwrapped.keyEpoch, unwrapped.masterKey, makeActive = true)
             return unwrapped.keyEpoch
         } finally {
             unwrapped.masterKey.fill(0)

@@ -143,8 +143,8 @@ fun MoreScreen(
                 HorizontalDivider(color = colors.border)
                 MoreActionRow(
                     icon = Icons.Rounded.Palette,
-                    title = if (isZh) "主题、涨跌色与桌面小组件" else "Theme, Colors, Lock & Widgets",
-                    subtitle = if (isZh) "5 套预设主题实时预览、隐私锁、常驻估值" else "Live theme presets, PIN/biometric lock & widgets",
+                    title = if (isZh) "设置与软件更新" else "Settings and updates",
+                    subtitle = if (isZh) "主题、涨跌色、隐私锁与桌面小组件" else "Themes, colors, app lock and widgets",
                     onClick = onOpenSettings,
                     testTag = "more_item_settings",
                 )
@@ -181,7 +181,7 @@ fun MoreScreen(
                 MoreActionRow(
                     icon = Icons.Rounded.AccountBalance,
                     title = if (isZh) "券商直连与实盘交易" else "Brokers & Live Trading",
-                    subtitle = if (isZh) "默认只读安全锁（下单限额 = 0），可选解锁嘉信 / 盈透实盘交易" else "Read-only lock ON by default; opt-in Schwab & IBKR live trading",
+                    subtitle = if (isZh) "嘉信与盈透默认只读，可按需开启交易" else "Schwab and IBKR start in read-only mode",
                     onClick = onOpenBrokerConnect,
                     testTag = "more_item_brokers",
                 )
@@ -343,15 +343,15 @@ fun MoreScreen(
                     Icon(Icons.Rounded.Info, contentDescription = null, tint = colors.accent)
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isZh) "星阶 · Gildstep v1.0.0（MIT 开源协议）" else "Gildstep v1.0.0 (MIT Open Source)",
+                            text = if (isZh) "星阶 · Gildstep v${io.github.suirinx.gildstep.BuildConfig.VERSION_NAME}（MIT 开源协议）" else "Gildstep v${io.github.suirinx.gildstep.BuildConfig.VERSION_NAME} (MIT Open Source)",
                             style = MaterialTheme.typography.titleSmall,
                             color = colors.inkPrimary,
                         )
                         Text(
                             text = if (isZh) {
-                                "离线优先、零云端锁定、固定精度 BigInteger 财务核引擎。实时估算仅供参考，正式收益与账本严格以官方确认净值为准。"
+                                "账本保存在本机，离线也能记账。基金盘中估值仅供参考，请以公布的净值为准。"
                             } else {
-                                "Offline-first encrypted wealth ledger with deterministic fixed-scale accounting. Intraday estimates are reference-only; official NAV governs realized P&L."
+                                "Your ledger works offline. Intraday fund estimates are for reference. Check the published net asset value for the final figure."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.inkMuted,

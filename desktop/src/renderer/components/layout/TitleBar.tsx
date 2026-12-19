@@ -102,7 +102,8 @@ export function TitleBar({ minimal = false }: TitleBarProps) {
     }
   }, [quickMenuOpen])
 
-  const brandTitle = t('brand')
+  const isLab = useAppStore((s) => s.appUpdateState?.labBuild === true)
+  const brandTitle = isLab ? t('labBrand') : t('brand')
 
   const handleMinimize = () => {
     void window.folioApi?.minimizeWindow?.()

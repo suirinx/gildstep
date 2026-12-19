@@ -338,13 +338,13 @@ fun localizedPortfolioGroupName(group: PortfolioGroupRecord, isZh: Boolean): Str
     localizedPortfolioGroupName(group.id, group.name, isZh)
 
 fun localizedUsMarketDataSource(source: UsMarketDataSource, isZh: Boolean): String = when (source) {
-    UsMarketDataSource.PUBLIC -> if (isZh) "公网免费源（默认）" else "Public Free Feeds (Default)"
+    UsMarketDataSource.PUBLIC -> if (isZh) "自动选择（默认）" else "Automatic (default)"
     UsMarketDataSource.SCHWAB -> if (isZh) "嘉信官方接口（需授权）" else "Charles Schwab Official API"
 }
 
 fun localizedMarketDataSourcePreference(pref: MarketDataSourcePreference, isZh: Boolean): String = when (pref) {
     MarketDataSourcePreference.AUTO -> if (isZh) "自动" else "Auto"
     MarketDataSourcePreference.TENCENT -> if (isZh) "腾讯" else "Tencent"
-    MarketDataSourcePreference.YAHOO -> "Yahoo"
+    MarketDataSourcePreference.YAHOO -> "Yahoo Finance"
     MarketDataSourcePreference.EASTMONEY -> if (isZh) "东方财富" else "EastMoney"
 }

@@ -232,6 +232,8 @@ fun SettingsScreen(
                 }
             }
 
+            item(key = "software-update") { SoftwareUpdateCard(isZh) }
+
             // 2. Live Quotes, Online Search, Real-Time News Translation & Broker Quote Switch (A06/A15/C01/T24/T25)
             item {
                 SectionCard(title = if (isZh) "行情、翻译与券商连接" else "Market Quotes, Translation & Brokers") {
@@ -310,7 +312,7 @@ fun SettingsScreen(
                     }
                     HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
                     Text(
-                        text = if (isZh) "美股行情数据源（普通持仓默认公网免费源）" else "US Market Data Source (Public by Default)",
+                        text = if (isZh) "美股行情来源" else "US quote source",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )
@@ -323,7 +325,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     SettingToggleRow(
-                        title = if (isZh) "券商只读安全锁（下单限额 = 0，默认开启）" else "Broker Read-Only Lock (Order Limit = 0)",
+                        title = if (isZh) "券商只读模式（默认开启）" else "Read-only broker access (default)",
                         checked = prefs.brokerReadOnlyLock,
                         onCheckedChange = { wantLocked ->
                             if (wantLocked) {
@@ -677,23 +679,23 @@ fun SettingsScreen(
         }
     }
 
-    // Risk confirmation dialog before disabling Broker Read-Only Lock (Order Limit = 0)
+    // Risk confirmation dialog before disabling Read-only broker access (default)
     if (showUnlockBrokerConfirm) {
         AlertDialog(
             onDismissRequest = { showUnlockBrokerConfirm = false },
             containerColor = colors.card,
             title = {
                 Text(
-                    text = if (isZh) "确认解除券商只读安全锁？" else "Disable Broker Read-Only Lock?",
+                    text = if (isZh) "开启实盘交易？" else "Enable live trading?",
                     color = colors.inkPrimary,
                 )
             },
             text = {
                 Text(
                     text = if (isZh) {
-                        "默认情况下「下单限额 = 0」将彻底禁止通过券商接口提交、修改或撤销真实订单（仅允许只读查账、行情、期权链与历史对账导入）。如无必要，建议保持开启。"
+                        "关闭只读模式后，确认的委托和撤单会影响真实账户。如果只想查账、看行情或导入对账单，请保留只读模式。"
                     } else {
-                        "By default, Order Limit = 0 blocks all order submission, replacement, and cancellation through broker APIs while keeping read-only accounts, quotes, option chains, and statement imports fully enabled. Keep this locked unless explicitly needed."
+                        "Turning off read-only access lets you send real orders and cancellations. Keep read-only access for balances, quotes and statement imports."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
@@ -707,7 +709,7 @@ fun SettingsScreen(
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusWarn, contentColor = colors.onAccent),
                 ) {
-                    Text(if (isZh) "确认解除" else "Unlock")
+                    Text(if (isZh) "开启实盘交易" else "Enable live trading")
                 }
             },
             dismissButton = {

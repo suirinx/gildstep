@@ -93,7 +93,7 @@ describe('Round 2 Stream 1: Scheme A Bilingual Purity & Authentic US Stock Namin
     expect(zhV1.nav.brandFull).toBe('星阶')
     expect(zhV1.nav.brandSub).toBe('资产工作台')
     expect(zhV1.translation.viewOriginal).toBe('查看原文')
-    expect(zhV1.brokerData.sourcePublic).toContain('公网免费源')
+    expect(zhV1.brokerData.sourcePublic).toBe('自动选择（默认）')
   })
 
   it('keeps authentic official English names for all US stocks/ETFs while matching Chinese/pinyin search aliases', async () => {
@@ -697,6 +697,21 @@ describe('Round 2 Stream 3: Dual-Broker Full API Parity, Order Limit = 0 & Opt-I
     expect(schwabRes.quotes[0]?.source).toBe('schwab_official')
     expect(schwabRes.quotes[0]?.officialPriceScaled).toBe(141.25 * PRICE_SCALE)
 
+    // Mismatched replies must never populate another asset or convert currencies implicitly.
+    const valid = (await brokerFetcher('schwab'))[0]
+    for (const invalid of [
+      { ...valid, symbol: 'MSFT' }, { ...valid, currency: 'EUR' as const },
+      { ...valid, provider: 'ibkr' as const }, { ...valid, lastPrice: 0.0000001 },
+      { ...valid, lastPrice: Number.MAX_VALUE }, { ...valid, quotedAt: 'not-a-date' }
+    ]) {
+      brokerFetcher.mockResolvedValueOnce([invalid])
+      const batch = await quoteService.refreshQuotes([usAsset], [], { usMarketDataSource: 'schwab' })
+      expect(batch.quotes[0]?.source).toBe('yahoo_public')
+      brokerFetcher.mockResolvedValueOnce([invalid])
+      const one = await quoteService.fetchSingleQuote({ symbol: 'NVDA', market: 'US', baseCurrency: 'USD', usMarketDataSource: 'schwab' })
+      expect(one.isOfficialBroker).toBe(false)
+      expect(one.priceScaled).not.toBe(141.25 * PRICE_SCALE)
+    }
     // 3. Disconnected/failing broker gracefully falls back to public source
     brokerFetcher.mockRejectedValueOnce(new Error('SCHWAB_TOKEN_EXPIRED'))
     const fallbackRes = await quoteService.refreshQuotes([usAsset], [], {

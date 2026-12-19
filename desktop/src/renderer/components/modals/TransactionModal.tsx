@@ -578,9 +578,9 @@ export function TransactionModal({
     if (source === 'eastmoney_push2') return t('v1:tradeCalc.sourcePublicEastmoney')
     if (source === 'eastmoney_otc_nav') return t('v1:tradeCalc.sourcePublicNav')
     if (source === 'tencent_qt') return t('v1:tradeCalc.sourcePublicTencent')
-    if (source === 'okx_v5' || source === 'binance_public' || source === 'coingecko') {
-      return t('v1:tradeCalc.sourcePublicCrypto')
-    }
+    if (source === 'okx_v5') return 'OKX'
+    if (source === 'binance_public') return 'Binance'
+    if (source === 'coingecko') return 'CoinGecko'
     return isOfficialBroker ? t('v1:tradeCalc.sourceSchwab') : t('v1:tradeCalc.sourcePublic')
   }
 

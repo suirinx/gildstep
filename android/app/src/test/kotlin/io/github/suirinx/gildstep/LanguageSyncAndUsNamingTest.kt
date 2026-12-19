@@ -109,6 +109,10 @@ class LanguageSyncAndUsNamingTest {
         assertFalse(localizedSyncNotice("RESTORE_FAILED", isZh = true).contains("Restore failed"))
         assertFalse(UsStockNamePolicy.containsHan(localizedSyncNotice("PAIRING_FAILED", isZh = false)))
         assertFalse(UsStockNamePolicy.containsHan(localizedSyncNotice("SYNC_OK:+2/↑1", isZh = false)))
+        for (code in listOf("SYNC_PENDING", "SYNC_CONFLICTS", "INTEGRITY_ERROR", "UNEXPECTED_ERROR")) {
+            assertFalse(localizedSyncNotice(code, isZh = true).contains("同步完成"))
+            assertFalse(localizedSyncNotice(code, isZh = false).contains("Sync completed"))
+        }
 
         // 4. Every catalog item, QDII quota item, fund disclosure, heatmap tile, and 13F/public disclosure
         //    produces 0 Han characters when rendered in English (`isZh = false`)!

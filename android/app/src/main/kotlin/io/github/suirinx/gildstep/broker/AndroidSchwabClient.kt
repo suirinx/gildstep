@@ -2,6 +2,7 @@ package io.github.suirinx.gildstep.broker
 
 import android.content.Context
 import android.content.SharedPreferences
+import io.github.suirinx.gildstep.BuildConfig
 import io.github.suirinx.gildstep.crypto.SecretCipher
 import io.github.suirinx.gildstep.domain.money.MoneyMath
 import io.github.suirinx.gildstep.sync.NetworkPolicies
@@ -18,6 +19,7 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -92,6 +94,8 @@ class AndroidSchwabClient(
         validateRedirectUri(cleanRedirect)
         synchronized(tokenLock) {
             credentialEpoch.incrementAndGet()
+            cachedAccountNumberToHash.clear()
+            prefs.edit().clear().apply()
             saveEncrypted(KEY_CLIENT_ID, cleanId)
             saveEncrypted(KEY_CLIENT_SECRET, cleanSecret)
             saveEncrypted(KEY_REDIRECT_URI, cleanRedirect)
@@ -149,7 +153,7 @@ class AndroidSchwabClient(
         val host = uri.host?.lowercase(Locale.US)?.trim('[', ']').orEmpty()
         val path = uri.path?.trimEnd('/').orEmpty()
         val isAllowedCallbackTarget = when (scheme) {
-            "gildstep" -> host == "schwab" && path == "/callback"
+            CALLBACK_SCHEME -> host == "schwab" && path == "/callback"
             "https", "http" -> NetworkPolicies.isLoopback(host)
             else -> false
         }
@@ -502,7 +506,7 @@ class AndroidSchwabClient(
             warnings += "Market orders execute at prevailing market price and may experience slippage."
         }
         if (isReadOnlyLocked()) {
-            warnings += "Read-only safety lock (Order Limit = 0) is currently ON."
+            warnings += "Trading is off in read-only mode."
         }
 
         return BrokerOrderPreviewResult(
@@ -629,22 +633,29 @@ class AndroidSchwabClient(
     }
 
     suspend fun fetchAccountNumbers(): Map<String, String> = withContext(Dispatchers.IO) {
+        val epoch = credentialEpoch.get()
         val url = "$normalizedBaseUrl/trader/v1/accounts/accountNumbers"
         val res = executeAuthedRequest(url = url, method = "GET")
         val root = parseJsonElement(res.body, "accountNumbers")
-        val arr = root as? JsonArray ?: return@withContext emptyMap()
+        val arr = root as? JsonArray ?: throw BrokerApiException("INVALID_ACCOUNT_ID", "Invalid account list")
         val mapped = linkedMapOf<String, String>()
         for (el in arr) {
             val obj = el as? JsonObject ?: continue
             val acctNum = obj.stringOrNull("accountNumber") ?: continue
             val hash = obj.stringOrNull("hashValue") ?: continue
+            if (acctNum.isBlank() || hash.isBlank() || hash == acctNum ||
+                (acctNum in mapped && mapped[acctNum] != hash) || mapped.any { it.key != acctNum && it.value == hash }
+            ) throw BrokerApiException("INVALID_ACCOUNT_ID", "Conflicting Schwab account details")
             mapped[acctNum] = hash
-            cachedAccountNumberToHash[acctNum] = hash
         }
-        mapped.entries.firstOrNull()?.let { (acctNum, hash) ->
-            saveEncrypted(KEY_ACCOUNT_HASH, hash)
-            val label = maskAccountLabel(acctNum)
-            saveEncrypted(KEY_ACCOUNT_LABEL, label)
+        synchronized(tokenLock) {
+            if (epoch != credentialEpoch.get()) throw BrokerApiException("SESSION_DISCONNECTED", "Account list expired")
+            cachedAccountNumberToHash.clear()
+            cachedAccountNumberToHash.putAll(mapped)
+            mapped.entries.firstOrNull()?.let { (acctNum, hash) ->
+                saveEncrypted(KEY_ACCOUNT_HASH, hash)
+                saveEncrypted(KEY_ACCOUNT_LABEL, maskAccountLabel(acctNum))
+            }
         }
         mapped
     }
@@ -942,7 +953,8 @@ class AndroidSchwabClient(
         var hasInvalidLeg = false
         var hasDuplicateOrMissingActivityId = false
         val cleanOrderId = orderId.trim()
-        val fallbackDate = Instant.now().atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
+        val returnedId = row.numberStringOrNull("orderId")?.trim()
+        if (returnedId != null && returnedId != cleanOrderId) hasInvalidLeg = true
 
         for (actEl in activities) {
             val act = actEl as? JsonObject ?: continue
@@ -974,7 +986,14 @@ class AndroidSchwabClient(
                     hasInvalidLeg = true
                     return@forEachIndexed
                 }
-                val legDate = BrokerParsingUtils.normalizeBrokerDate(legObj.stringOrNull("time")) ?: fallbackDate
+                val timestamp = legObj.stringOrNull("time")
+                val legDate = runCatching {
+                    Instant.parse(timestamp).atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
+                }.getOrNull() ?: BrokerParsingUtils.normalizeBrokerDate(timestamp)
+                if (legDate == null) {
+                    hasInvalidLeg = true
+                    return@forEachIndexed
+                }
                 val legId = legObj.numberStringOrNull("legId")?.trim()?.takeIf { it.isNotEmpty() } ?: "${legIdx + 1}"
                 val execId = if (actIdUnique && actActivityId != null) {
                     actActivityId
@@ -1892,8 +1911,13 @@ class AndroidSchwabClient(
         }
         val reqEpoch = credentialEpoch.get()
         var token = refreshAccessTokenIfNeeded(force = false)
+        if (credentialEpoch.get() != reqEpoch) {
+            throw BrokerApiException("SESSION_DISCONNECTED", "Schwab session changed before dispatch")
+        }
+        kotlinx.coroutines.currentCoroutineContext().ensureActive()
         var result = performAuthedOnce(url, method, token, jsonBody, isMutation)
-        if (result.code == 401) {
+        // Only repeat reads. A refused write must always return to the user for confirmation.
+        if (!isMutation && result.code == 401) {
             if (credentialEpoch.get() != reqEpoch) {
                 throw BrokerApiException("SESSION_DISCONNECTED", "Schwab session disconnected before 401 retry")
             }
@@ -1904,6 +1928,7 @@ class AndroidSchwabClient(
             result = performAuthedOnce(url, method, token, jsonBody, isMutation)
         }
         if (result.code !in 200..299) {
+            if (isMutation && result.code !in setOf(401, 403, 429)) unknownOrderOutcome()
             throw BrokerApiException(
                 errorCode = when (result.code) {
                     401 -> "UNAUTHORIZED"
@@ -1941,7 +1966,12 @@ class AndroidSchwabClient(
             "DELETE" -> builder.delete()
             else -> throw BrokerApiException("UNSUPPORTED_METHOD", "Unsupported HTTP method: $method")
         }
-        return executeRawHttp(builder.build(), url)
+        val request = builder.build()
+        val outgoing = if (isMutation) {
+            assertKeystoreUnlocked()
+            request.newBuilder().method(method, (request.body ?: "".toRequestBody()).oneShotOrderBody()).build()
+        } else request
+        return brokerDispatch(isMutation) { executeRawHttp(outgoing, url) }
     }
 
     private fun executeRawHttp(request: Request, url: String): HttpCallResult {
@@ -2030,13 +2060,16 @@ class AndroidSchwabClient(
         var bodyOrderId: String? = null
         if (result.body.isNotBlank()) {
             val obj = runCatching { json.parseToJsonElement(result.body) as? JsonObject }.getOrNull()
-            val fromBody = obj?.numberStringOrNull("orderId")
-            if (BrokerParsingUtils.isValidPositiveNumericOrderId(fromBody)) {
-                bodyOrderId = fromBody
-            }
+            if (obj == null || !obj.stringOrNull("error").isNullOrBlank() ||
+                obj.stringOrNull("status")?.trim()?.uppercase(Locale.US) in setOf("REJECTED", "FAILED", "CANCELED", "CANCELLED")
+            ) return null
+            val fromBody = obj.numberStringOrNull("orderId")
+            if ("orderId" in obj && !BrokerParsingUtils.isValidPositiveNumericOrderId(fromBody)) return null
+            bodyOrderId = fromBody
         }
 
         // Conflict between Location orderId and body orderId -> fail closed (unverified reconcile)!
+        if (!rawLoc.isNullOrEmpty() && locationOrderId == null) return null
         if (locationOrderId != null && bodyOrderId != null && locationOrderId != bodyOrderId) {
             return null
         }
@@ -2086,14 +2119,14 @@ class AndroidSchwabClient(
         val scheme = uri.scheme?.lowercase(Locale.US).orEmpty()
         val host = uri.host?.lowercase(Locale.US)?.trim('[', ']').orEmpty()
         val allowed = when (scheme) {
-            "gildstep" -> host.isNotEmpty()
+            CALLBACK_SCHEME -> host == "schwab" && uri.path == "/callback"
             "https", "http" -> NetworkPolicies.isLoopback(host)
             else -> false
         }
         if (!allowed) {
             throw BrokerApiException(
                 errorCode = "INVALID_REDIRECT_URI",
-                message = "Schwab redirectUri must use gildstep:// or loopback https://127.0.0.1",
+                message = "Use the callback for this build or a loopback address",
             )
         }
     }
@@ -2161,7 +2194,8 @@ class AndroidSchwabClient(
 
     companion object {
         const val DEFAULT_BASE_URL = "https://api.schwabapi.com"
-        const val DEFAULT_REDIRECT_URI = "gildstep://schwab/callback"
+        private val CALLBACK_SCHEME = if (BuildConfig.LAB_BUILD) "gildstep-lab" else "gildstep"
+        val DEFAULT_REDIRECT_URI = "$CALLBACK_SCHEME://schwab/callback"
         const val PREFS_NAME = "gildstep_schwab_secrets"
 
         private const val SCHWAB_ALLOWED_HOST = "api.schwabapi.com"

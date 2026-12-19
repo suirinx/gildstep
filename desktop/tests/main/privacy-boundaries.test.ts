@@ -21,7 +21,8 @@ describe('published data boundaries', () => {
       expect(doc).toContain('PRIVACY.md')
       expect(doc).toContain('SECURITY.md')
       expect(doc).toMatch(/(?:offline|离线)/i)
-      expect(doc).toMatch(/(?:AES-256-GCM|scrypt)/i)
+      expect(doc).toMatch(/(?:end-to-end encrypted sync|端到端加密同步)/i)
+      expect(doc).toMatch(/(?:read-only mode|默认只读)/i)
     }
   )
 

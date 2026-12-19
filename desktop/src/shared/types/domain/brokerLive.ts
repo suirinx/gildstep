@@ -193,6 +193,9 @@ export type BrokerLiveOrderTif = (typeof BROKER_LIVE_ORDER_TIFS)[number]
 export const BROKER_LIVE_ORDER_STATUSES = [
   'WORKING',
   'PENDING_SUBMIT',
+  'PENDING_CANCEL',
+  'PENDING_REPLACE',
+  'REPLACED',
   'PRESUBMITTED',
   'PARTIALLY_FILLED',
   'FILLED',

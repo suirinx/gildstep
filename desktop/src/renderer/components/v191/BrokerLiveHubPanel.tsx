@@ -51,6 +51,7 @@ import {
   type IbkrGatewayAuthState
 } from '@shared/types/domain'
 import { currencyMinorFactor } from '@shared/engine/money'
+import { parseOrderDecimal } from '@shared/engine/brokerOrderInput'
 import { getAssetClassLabels } from '@shared/engine/riskExposure'
 import { formatDate, formatNumber, formatPercent } from '@shared/i18n'
 import { formatMoney, useLedgerText, useSystemText } from '../../i18n'
@@ -353,8 +354,11 @@ function orderStatusTone(status: BrokerLiveOrderStatus): BadgeTone {
     case 'FILLED':
       return 'ok'
     case 'PENDING_SUBMIT':
+    case 'PENDING_CANCEL':
+    case 'PENDING_REPLACE':
     case 'PRESUBMITTED':
       return 'warn'
+    case 'REPLACED':
     case 'CANCELLED':
       return 'neutral'
     case 'REJECTED':
@@ -391,6 +395,7 @@ export function BrokerLiveHubPanel() {
   const previewingBrokerOrder = useAppStore((s) => s.previewingBrokerOrder)
   const submittingBrokerTradeApproval = useAppStore((s) => s.submittingBrokerTradeApproval)
   const brokerLiveError = useAppStore((s) => s.brokerLiveError)
+  const awaitingReconciliation = useAppStore((s) => s.lastTradeExecutionReceipt?.status === 'unverified_reconcile_required')
 
   const getBrokerLiveConfig = useAppStore((s) => s.getBrokerLiveConfig)
   const getBrokerLiveSnapshot = useAppStore((s) => s.getBrokerLiveSnapshot)
@@ -462,7 +467,7 @@ export function BrokerLiveHubPanel() {
           tone: nextLocked ? 'ok' : 'warn',
           title: nextLocked
             ? t('v1:brokerData.readOnlyLockedToast', {
-                defaultValue: 'Broker read-only lock enabled (Order Limit = 0)'
+                defaultValue: 'Read-only mode is on'
               })
             : t('v1:brokerData.readOnlyUnlockedToast', {
                 defaultValue: 'Broker order lock unlocked (2-step confirmation remains active)'
@@ -511,9 +516,10 @@ export function BrokerLiveHubPanel() {
   }
 
   useEffect(() => {
+    clearBrokerOrderWhatIfPreview()
     void getBrokerLiveConfig()
     void getBrokerLiveSnapshot({ includeLocalLedgerDiff: true })
-  }, [activeProfile, getBrokerLiveConfig, getBrokerLiveSnapshot])
+  }, [activeProfile, getBrokerLiveConfig, getBrokerLiveSnapshot, clearBrokerOrderWhatIfPreview])
 
   const snapshot = brokerLiveSnapshot
   const analytics = snapshot?.analytics ?? null
@@ -540,8 +546,8 @@ export function BrokerLiveHubPanel() {
     ) {
       return ticketAccountId
     }
-    return accountsForTicketProvider[0]?.accountId ?? ''
-  }, [accountsForTicketProvider, ticketAccountId])
+    return isDemoMode ? accountsForTicketProvider[0]?.accountId ?? '' : ''
+  }, [accountsForTicketProvider, ticketAccountId, isDemoMode])
 
   const providerLabel = (provider: BrokerLiveProviderId): string => {
     switch (provider) {
@@ -618,6 +624,12 @@ export function BrokerLiveHubPanel() {
         return t('brokerLive.orderStatusWorking', { defaultValue: 'Working' })
       case 'PENDING_SUBMIT':
         return t('brokerLive.orderStatusPending', { defaultValue: 'Pending' })
+      case 'PENDING_CANCEL':
+        return t('brokerLive.orderStatusCancelling')
+      case 'PENDING_REPLACE':
+        return t('brokerLive.orderStatusReplacing')
+      case 'REPLACED':
+        return t('brokerLive.orderStatusReplaced')
       case 'PRESUBMITTED':
         return t('brokerLive.orderStatusPresubmitted', { defaultValue: 'Presubmitted' })
       case 'PARTIALLY_FILLED':
@@ -777,9 +789,10 @@ export function BrokerLiveHubPanel() {
   }
 
   const buildOrderIntent = (): BrokerOrderIntentInput | null => {
+    if (privacyBlur || !effectiveTicketAccountId) return null
     const cleanSymbol = ticketSymbol.trim().toUpperCase()
-    const parsedQty = Number.parseFloat(ticketQuantityStr)
-    if (!cleanSymbol || !Number.isFinite(parsedQty) || parsedQty <= 0) {
+    const parsedQty = parseOrderDecimal(ticketQuantityStr, 'quantity')
+    if (!cleanSymbol || parsedQty === null) {
       pushToast({
         tone: 'warn',
         title: t('brokerLive.ticketInvalidInput', {
@@ -791,8 +804,8 @@ export function BrokerLiveHubPanel() {
 
     let limitPrice: number | null = null
     if (ticketOrderType === 'LMT' || ticketOrderType === 'STP_LMT') {
-      const parsedLimit = Number.parseFloat(ticketLimitPriceStr)
-      if (!Number.isFinite(parsedLimit) || parsedLimit <= 0) {
+      const parsedLimit = parseOrderDecimal(ticketLimitPriceStr, 'price')
+      if (parsedLimit === null) {
         pushToast({
           tone: 'warn',
           title: t('brokerLive.ticketInvalidLimit', {
@@ -806,8 +819,8 @@ export function BrokerLiveHubPanel() {
 
     let stopPrice: number | null = null
     if (ticketOrderType === 'STP' || ticketOrderType === 'STP_LMT') {
-      const parsedStop = Number.parseFloat(ticketStopPriceStr)
-      if (!Number.isFinite(parsedStop) || parsedStop <= 0) {
+      const parsedStop = parseOrderDecimal(ticketStopPriceStr, 'price')
+      if (parsedStop === null) {
         pushToast({
           tone: 'warn',
           title: t('brokerLive.ticketInvalidStop', {
@@ -819,13 +832,9 @@ export function BrokerLiveHubPanel() {
       stopPrice = parsedStop
     }
 
-    const accountId =
-      effectiveTicketAccountId ||
-      (ticketProvider === 'ibkr' ? 'IBKR-DEFAULT' : 'SCHWAB-DEFAULT')
-
     return {
       provider: ticketProvider,
-      accountId,
+      accountId: effectiveTicketAccountId,
       action: ticketSide,
       symbol: cleanSymbol,
       side: ticketSide,
@@ -853,6 +862,7 @@ export function BrokerLiveHubPanel() {
 
   const handleSubmitOrderForApproval = async (e: FormEvent) => {
     e.preventDefault()
+    if (isOrderReadOnlyLocked || submittingBrokerTradeApproval) return
     const intent = buildOrderIntent()
     if (!intent) return
     const res = await requestLiveTradeApproval(intent, 'ui')
@@ -860,7 +870,7 @@ export function BrokerLiveHubPanel() {
       pushToast({
         tone: 'danger',
         title: t('brokerLive.approvalRequestFailed', {
-          defaultValue: 'Could not open Plan A confirmation'
+          defaultValue: 'Could not open order review'
         }),
         description: formatErrorMessage(res)
       })
@@ -868,7 +878,7 @@ export function BrokerLiveHubPanel() {
   }
 
   const handleRequestCancelOrder = async (order: BrokerLiveWorkingOrder) => {
-    if (cancellingOrderId) return
+    if (cancellingOrderId || isOrderReadOnlyLocked || privacyBlur) return
     if (
       order.side === 'UNKNOWN' ||
       order.status === 'UNKNOWN' ||
@@ -887,11 +897,6 @@ export function BrokerLiveHubPanel() {
           symbol: order.symbol,
           conid: order.conid ?? null,
           side: order.side,
-          quantity: order.remainingQuantity || order.quantity,
-          orderType: order.orderType,
-          limitPrice: order.limitPrice,
-          stopPrice: order.stopPrice,
-          tif: order.tif,
           currency: order.currency
         },
         'ui'
@@ -900,7 +905,7 @@ export function BrokerLiveHubPanel() {
         pushToast({
           tone: 'danger',
           title: t('brokerLive.approvalRequestFailed', {
-            defaultValue: 'Could not open Plan A confirmation'
+            defaultValue: 'Could not open order review'
           }),
           description: formatErrorMessage(res)
         })
@@ -1014,7 +1019,7 @@ export function BrokerLiveHubPanel() {
               <Badge tone="ok">
                 <ShieldCheck size={11} strokeWidth={1.9} />
                 <span>
-                  {t('brokerLive.planABadge', { defaultValue: 'Plan A 2-Step Trade Gate' })}
+                  {t('brokerLive.planABadge', { defaultValue: 'Review each order' })}
                 </span>
               </Badge>
             </div>
@@ -1022,7 +1027,7 @@ export function BrokerLiveHubPanel() {
             <p className="m-0 text-[11.5px]" style={{ color: 'var(--ink-muted)' }}>
               {t('brokerLive.subtitle', {
                 defaultValue:
-                  'Unified IBKR Dual-Channel & Charles Schwab live portfolio analytics, cross-broker overlap detection, options DTE risk, and Plan A human-confirmed order tickets.'
+                  'See positions, overlapping investments and expiring options across IBKR and Schwab.'
               })}
             </p>
 
@@ -1205,6 +1210,12 @@ export function BrokerLiveHubPanel() {
               )}
             </div>
           </div>
+
+          {isOrderReadOnlyLocked && awaitingReconciliation ? (
+            <div role="alert" className="text-[12px] font-medium" style={{ color: 'var(--status-warn)' }}>
+              {t('brokerLive.reconcileBeforeUnlock')}
+            </div>
+          ) : null}
 
           {isOrderReadOnlyLocked && unlockConfirmOpen ? (
             <div
@@ -2632,7 +2643,7 @@ export function BrokerLiveHubPanel() {
                   style={{ color: 'var(--ink-primary)' }}
                 >
                   {t('brokerLive.ordersPanelTitle', {
-                    defaultValue: 'Working Orders & Plan A Order Ticket'
+                    defaultValue: 'Orders and preview'
                   })}
                 </h3>
                 <Badge tone="neutral">
@@ -2646,7 +2657,7 @@ export function BrokerLiveHubPanel() {
                 <ShieldCheck size={11} strokeWidth={1.9} />
                 <span>
                   {t('brokerLive.planAReminder', {
-                    defaultValue: 'Every order or cancel requires Plan A 2-step confirmation'
+                    defaultValue: 'Review each order, change or cancellation before sending it.'
                   })}
                 </span>
               </Badge>
@@ -2709,7 +2720,7 @@ export function BrokerLiveHubPanel() {
                       </thead>
                       <tbody>
                         {snapshot.workingOrders.map((order, orderIdx) => (
-                          <tr key={order.orderId} className="fv-table-row">
+                          <tr key={JSON.stringify([order.provider, order.accountId, order.orderId])} className="fv-table-row">
                             <td className="px-3 py-2 whitespace-nowrap">
                               <div
                                 className="font-mono-num font-semibold"
@@ -2743,9 +2754,9 @@ export function BrokerLiveHubPanel() {
                             <td className="px-2.5 py-2 text-right font-mono-num whitespace-nowrap">
                               <MaskedValue
                                 value={`${formatNumber(locale, order.filledQuantity, {
-                                  maximumFractionDigits: 4
+                                  maximumFractionDigits: 8
                                 })}/${formatNumber(locale, order.quantity, {
-                                  maximumFractionDigits: 4
+                                  maximumFractionDigits: 8
                                 })}`}
                               />
                             </td>
@@ -2796,8 +2807,10 @@ export function BrokerLiveHubPanel() {
                                 }
                                 disabled={
                                   isOrderReadOnlyLocked ||
+                                  privacyBlur ||
                                   order.side === 'UNKNOWN' ||
-                                  order.status === 'UNKNOWN' ||
+                                  !['WORKING', 'PARTIALLY_FILLED', 'PENDING_SUBMIT', 'PRESUBMITTED'].includes(order.status) ||
+                                  order.remainingQuantity <= 0 ||
                                   order.supportedForSingleLegEquity === false ||
                                   cancellingOrderId === order.orderId ||
                                   submittingBrokerTradeApproval
@@ -2824,6 +2837,7 @@ export function BrokerLiveHubPanel() {
               {/* Compact Order Ticket & What-If Previewer */}
               <form
                 ref={orderTicketRef}
+                onChangeCapture={clearBrokerOrderWhatIfPreview}
                 onSubmit={(e) => void handleSubmitOrderForApproval(e)}
                 className="flex flex-col gap-3 rounded-[8px] border p-3.5 xl:col-span-5"
                 style={{
@@ -2883,7 +2897,7 @@ export function BrokerLiveHubPanel() {
                       value={ticketProvider}
                       onChange={(e) => {
                         setTicketProvider(e.target.value as BrokerLiveProviderId)
-                        clearBrokerOrderWhatIfPreview()
+                        setTicketAccountId('')
                       }}
                       className="fv-select !h-8 !text-[12px]"
                     >
@@ -2900,7 +2914,7 @@ export function BrokerLiveHubPanel() {
                       data-testid="broker-ticket-account"
                       disabled={privacyBlur}
                       value={
-                        accountsForTicketProvider.length === 0
+                        !effectiveTicketAccountId
                           ? ''
                           : String(
                               Math.max(
@@ -2918,19 +2932,14 @@ export function BrokerLiveHubPanel() {
                       }}
                       className="fv-select !h-8 !text-[12px]"
                     >
-                      {accountsForTicketProvider.length === 0 ? (
-                        <option value="">
-                          {t('brokerLive.ticketDefaultAccount', { defaultValue: 'Default Account' })}
-                        </option>
-                      ) : (
-                        accountsForTicketProvider.map((acct, idx) => (
+                      <option value="">{t('brokerLive.ticketDefaultAccount')}</option>
+                      {accountsForTicketProvider.map((acct, idx) => (
                           <option key={idx} value={String(idx)}>
                             {privacyBlur
                               ? `${DEFAULT_MASKED_PLACEHOLDER} #${idx + 1} (${acct.currency})`
                               : `${acct.accountAlias} (${acct.accountId})`}
                           </option>
-                        ))
-                      )}
+                      ))}
                     </select>
                   </label>
 
@@ -3170,7 +3179,7 @@ export function BrokerLiveHubPanel() {
                       <div className="font-semibold" style={{ color: 'var(--ink-primary)' }}>
                         {isOrderReadOnlyLocked
                           ? t('v1:brokerData.orderLimitLockedBadge', {
-                              defaultValue: 'Read-Only Safe Mode (Order Limit = 0)'
+                              defaultValue: 'Read-only mode'
                             })
                           : t('v1:brokerData.orderLimitUnlockedBadge', {
                               defaultValue: 'Order Submission Unlocked (2-Step Confirmation Active)'
@@ -3235,7 +3244,7 @@ export function BrokerLiveHubPanel() {
                   <button
                     type="button"
                     data-testid="broker-whatif-btn"
-                    disabled={previewingBrokerOrder || submittingBrokerTradeApproval}
+                    disabled={privacyBlur || !effectiveTicketAccountId || previewingBrokerOrder || submittingBrokerTradeApproval}
                     onClick={() => void handleRunWhatIf()}
                     className="fv-btn"
                   >
@@ -3250,7 +3259,7 @@ export function BrokerLiveHubPanel() {
                   <button
                     type="submit"
                     data-testid="broker-submit-approval-btn"
-                    disabled={isOrderReadOnlyLocked || submittingBrokerTradeApproval}
+                    disabled={privacyBlur || !effectiveTicketAccountId || isOrderReadOnlyLocked || submittingBrokerTradeApproval}
                     className="fv-btn fv-btn-primary"
                   >
                     <ShieldCheck size={13.5} strokeWidth={1.9} />
@@ -3258,7 +3267,7 @@ export function BrokerLiveHubPanel() {
                       {submittingBrokerTradeApproval
                         ? t('brokerLive.submittingApproval', { defaultValue: 'Preparing…' })
                         : t('brokerLive.submitApprovalBtn', {
-                            defaultValue: 'Submit for Approval (Plan A 2-Step)'
+                            defaultValue: 'Review order'
                           })}
                     </span>
                   </button>

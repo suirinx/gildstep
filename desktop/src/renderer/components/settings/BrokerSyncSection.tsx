@@ -1213,7 +1213,7 @@ export function BrokerSyncSection({
                   <div className="leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
                     {t('brokerSync.ibkrChannelPortalDesc', {
                       defaultValue:
-                        'Loopback-only gateway for real-time positions, margin, options Greeks, What-If preview, and Plan A 2-step confirmed trading.'
+                        'View positions, margin and options risk with your local gateway.'
                     })}
                   </div>
                 </div>

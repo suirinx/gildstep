@@ -167,7 +167,10 @@ function scanContent(rel, raw) {
   const checkAgentHarness = !isLocalAgentCliAllowed(rel)
 
   for (let i = 0; i < lines.length; i += 1) {
-    const line = lines[i]
+    // This Android SDK flag requests public package metadata. Scan the rest of the line normally.
+    const line = rel.startsWith('android/app/src/') && rel.endsWith('.kt')
+      ? lines[i].replace(/\bPackageManager\.GET_SIGNING_CERTIFICATES\b/g, '')
+      : lines[i]
     for (const rule of FORBIDDEN_CONTENT_RULES) {
       if (rule.re.test(line)) {
         found.push({
@@ -192,6 +195,7 @@ function scanContent(rel, raw) {
 
 function runSelfTest() {
   const mustReject = [
+    ['android/app/src/main/kotlin/Sample.kt', 'PackageManager.GET_SIGNING_CERTIFICATES ' + tok('signing ', 'certificate')],
     ['docs/sample.md', tok('wealth', 'folio')],
     ['docs/sample.md', tok('ghost', 'folio')],
     ['docs/sample.md', tok('actual ', 'budget')],
@@ -212,6 +216,7 @@ function runSelfTest() {
   ]
 
   const mustAccept = [
+    ['android/app/src/main/kotlin/Sample.kt', 'val flag = PackageManager.GET_SIGNING_CERTIFICATES'],
     ['docs/sample.md', 'Gildstep local-first portfolio performance summary and QDII reference estimate.'],
     ['android/app/src/main/kotlin/Sample.kt', 'val ledgerPath = "gildstep_ledger.db" // clean-room Kotlin file']
   ]

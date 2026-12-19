@@ -474,6 +474,17 @@ function parseFxPair(pair: string): [CurrencyCode, CurrencyCode] | null {
  * - Preserves `quoteAt` vs `fetchedAt` and preserves existing manual overrides.
  */
 export class QuoteService {
+  private usableBrokerPrice(quote: BrokerLiveQuote | undefined, provider: UsMarketDataSource,
+    symbol: string, currency: CurrencyCode): number | null {
+    if (!quote || quote.provider !== provider || quote.currency !== currency ||
+        quote.symbol.trim().toUpperCase() !== symbol.trim().toUpperCase() ||
+        !Number.isFinite(Date.parse(quote.quotedAt))) return null
+    const price = quote.lastPrice ?? quote.afterHoursPrice ?? quote.preMarketPrice
+    if (price == null || price <= 0) return null
+    const scaled = Math.round(price * PRICE_SCALE)
+    return Number.isSafeInteger(scaled) && scaled > 0 ? price : null
+  }
+
   private readonly sessionClient: QuoteSessionClient
   private readonly adapters: readonly QuoteAdapter[]
   private readonly fxAdapters: readonly FxAdapter[]
@@ -812,8 +823,8 @@ export class QuoteService {
             (activeUsSource === 'schwab' || activeUsSource === 'ibkr')
           ) {
             const bq = brokerUsQuoteMap.get(asset.symbol.trim().toUpperCase())
-            const livePrice =
-              bq?.lastPrice ?? bq?.afterHoursPrice ?? bq?.preMarketPrice ?? null
+            const livePrice = asset.priceUnit === 'share'
+              ? this.usableBrokerPrice(bq, activeUsSource, asset.symbol, asset.currency) : null
             if (bq && livePrice !== null && Number.isFinite(livePrice) && livePrice > 0) {
               const receivedAt = new Date(this.nowProvider()).toISOString()
               const existing = options?.existingQuotes?.get(asset.id)
@@ -2133,7 +2144,7 @@ export class QuoteService {
           ? 'gram'
           : market === 'GOLD_INTL'
             ? 'oz'
-            : 'share'
+            : market === 'CRYPTO' ? 'coin' : 'share'
 
     const fxPromise =
       currency === baseCurrency
@@ -2178,8 +2189,8 @@ export class QuoteService {
           ])
           const bq = brokerQuotes.find(
             (q) => q.symbol.trim().toUpperCase() === symbolTrimmed.toUpperCase()
-          ) ?? brokerQuotes[0]
-          const livePrice = bq?.lastPrice ?? bq?.afterHoursPrice ?? bq?.preMarketPrice ?? null
+          )
+          const livePrice = this.usableBrokerPrice(bq, activeUsSource, symbolTrimmed, currency)
           if (bq && livePrice !== null && Number.isFinite(livePrice) && livePrice > 0) {
             const toScaled = (v: number | null | undefined): number | null =>
               typeof v === 'number' && Number.isFinite(v) && v > 0

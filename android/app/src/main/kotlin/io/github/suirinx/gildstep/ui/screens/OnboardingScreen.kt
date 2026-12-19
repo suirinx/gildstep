@@ -462,7 +462,7 @@ fun OnboardingScreen(
                     OnboardingTaskCard(
                         icon = Icons.Rounded.AccountBalanceWallet,
                         title = stringResource(R.string.onboard_action_add_holding),
-                        subtitle = if (isZh) "直接填当前股数与成本价，不逼你补历史流水" else "Enter current shares & cost without backfilling history",
+                        subtitle = if (isZh) "填写当前股数和成本价，无需补录历史交易" else "Enter current shares & cost without backfilling history",
                         selected = selectedTask == "OPENING_POSITION",
                         onClick = { selectedTask = "OPENING_POSITION" },
                         testTag = "card_onboard_task_holding",

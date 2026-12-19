@@ -122,7 +122,9 @@ data class BrokerOrderReceipt(
      */
     val isVerifiedFilledExecution: Boolean
         get() {
-            if (requiresReconciliation) return false
+            if (requiresReconciliation || provider == BrokerProviderId.IBKR_FLEX ||
+                orderId.isBlank() || accountId.isBlank() || symbol.isBlank() || feeMinor < 0L
+            ) return false
             val st = status.trim().uppercase(Locale.US)
             if (st !in setOf("FILLED", "EXECUTED")) return false
             fun isExecutionId(id: String): Boolean =
@@ -131,19 +133,33 @@ data class BrokerOrderReceipt(
             val fp = BrokerParsingUtils.parseStrictOrderDecimal(avgFillPriceDecimal) ?: return false
             val ordered = BrokerParsingUtils.parseStrictOrderDecimal(quantityDecimal) ?: return false
             if (fq.signum() <= 0 || fp.signum() <= 0 || fq.compareTo(ordered) != 0) return false
-            if (verifiedExecutions.isEmpty()) return isExecutionId(executionId?.trim().orEmpty())
+            if (verifiedExecutions.isEmpty()) {
+                return isExecutionId(executionId?.trim().orEmpty()) &&
+                    runCatching { LocalDate.parse(fillDateIso.orEmpty()) }.isSuccess
+            }
 
             val seenIds = hashSetOf<String>()
-            var total = java.math.BigDecimal.ZERO
+            var total = BigDecimal.ZERO
+            var notional = BigDecimal.ZERO
+            var totalFees = 0L
             for (fill in verifiedExecutions) {
+                if (fill.orderId != orderId || !fill.accountId.equals(accountId, ignoreCase = true) ||
+                    !fill.symbol.equals(symbol, ignoreCase = true) || !fill.side.equals(side.name, ignoreCase = true) ||
+                    (resolvedConid != null && fill.conid != resolvedConid) ||
+                    runCatching { LocalDate.parse(fill.fillDateIso) }.isFailure ||
+                    fill.feeMinor < 0L || fill.feeMinor > Long.MAX_VALUE - totalFees
+                ) return false
                 val id = fill.executionId.trim()
                 if (!fill.authoritative || !isExecutionId(id) || !seenIds.add(id)) return false
                 val qty = BrokerParsingUtils.parseStrictOrderDecimal(fill.filledQuantityDecimal) ?: return false
                 val price = BrokerParsingUtils.parseStrictOrderDecimal(fill.avgFillPriceDecimal) ?: return false
                 if (qty.signum() <= 0 || price.signum() <= 0) return false
                 total = total.add(qty)
+                notional = notional.add(qty.multiply(price))
+                totalFees += fill.feeMinor
             }
-            return total.compareTo(fq) == 0
+            return total.compareTo(fq) == 0 && totalFees == feeMinor &&
+                notional.divide(total, 4, RoundingMode.HALF_EVEN).compareTo(fp) == 0
         }
 }
 
@@ -767,17 +783,18 @@ internal object BrokerParsingUtils {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty()) return null
 
+        fun validated(date: String): String? = runCatching { LocalDate.parse(date).toString() }.getOrNull()
         ISO_DATE_PREFIX_RE.matchEntire(trimmed)?.let { m ->
-            return m.groupValues[1]
+            return validated(m.groupValues[1])
         }
         COMPACT_DATE_PREFIX_RE.matchEntire(trimmed)?.let { m ->
-            return "${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}"
+            return validated("${m.groupValues[1]}-${m.groupValues[2]}-${m.groupValues[3]}")
         }
         US_SLASH_DATE_RE.matchEntire(trimmed)?.let { m ->
             val month = m.groupValues[1].padStart(2, '0')
             val day = m.groupValues[2].padStart(2, '0')
             val year = m.groupValues[3]
-            return "$year-$month-$day"
+            return validated("$year-$month-$day")
         }
         return null
     }

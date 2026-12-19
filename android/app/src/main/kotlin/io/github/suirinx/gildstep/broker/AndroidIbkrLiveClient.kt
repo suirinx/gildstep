@@ -384,7 +384,8 @@ class AndroidIbkrLiveClient(
         if (!scopes.accountsAndBalances) {
             throw BrokerApiException("DISABLED_BY_USER", "IBKR accounts & balances scope is disabled by user")
         }
-        val rawAccounts = executeIbkrRequest("/portfolio/accounts", method = "GET", isMutation = false)
+        val transport = captureTransportSnapshot()
+        val rawAccounts = executeIbkrRequest("/portfolio/accounts", method = "GET", pinnedTransport = transport)
         val arr = parseJsonElement(rawAccounts, "portfolio_accounts") as? JsonArray ?: return@withContext emptyList()
         val fetchedAt = Instant.now().toString()
         val out = mutableListOf<BrokerAccountSnapshot>()
@@ -403,13 +404,15 @@ class AndroidIbkrLiveClient(
             val summaryRaw = executeIbkrRequest(
                 "/portfolio/${BrokerParsingUtils.urlEncode(safeAcct)}/summary",
                 method = "GET",
-                isMutation = false,
+                pinnedTransport = transport,
             )
             val summaryObj = parseJsonElement(summaryRaw, "summary") as? JsonObject
 
             fun summaryMinorOrNull(vararg keys: String): Long? {
                 for (k in keys) {
                     val fieldObj = summaryObj?.get(k) as? JsonObject ?: continue
+                    val returnedCurrency = fieldObj["currency"]?.jsonPrimitive?.contentOrNull
+                    if (!returnedCurrency.isNullOrBlank() && !returnedCurrency.equals(currency, ignoreCase = true)) continue
                     val amt = fieldObj["amount"]?.jsonPrimitive?.contentOrNull
                     val parsed = BrokerParsingUtils.parseMinorUnits(amt, currency)
                     if (parsed != null) return parsed
@@ -433,12 +436,13 @@ class AndroidIbkrLiveClient(
                     val posRaw = executeIbkrRequest(
                         "/portfolio/${BrokerParsingUtils.urlEncode(safeAcct)}/positions/$pageIdx",
                         method = "GET",
-                        isMutation = false,
+                        pinnedTransport = transport,
                     )
                     val pageItems = parseIbkrPositions(posRaw, currency)
                     if (pageItems.isEmpty()) break
                     val pageSig = pageItems.joinToString("|") { "${it.symbol}:${it.quantityScaled}:${it.assetType}" }
                     if (!seenPageSignatures.add(pageSig)) {
+                        truncated = true
                         break
                     }
                     allPositions += pageItems
@@ -651,7 +655,8 @@ class AndroidIbkrLiveClient(
         }
         val clampedDays = days.coerceIn(1, 7)
         val raw = executeIbkrRequest("/iserver/account/trades?days=$clampedDays", method = "GET", isMutation = false)
-        val arr = parseJsonElement(raw, "trades") as? JsonArray ?: return@withContext emptyList()
+        val arr = parseJsonElement(raw, "trades") as? JsonArray
+            ?: throw BrokerApiException("IBKR_EXECUTIONS_PARTIAL", "Invalid executions response")
         val out = mutableListOf<BrokerExecutionFillItem>()
         for (el in arr) {
             val o = el as? JsonObject ?: continue
@@ -676,15 +681,17 @@ class AndroidIbkrLiveClient(
             val priceStr = o["price"]?.jsonPrimitive?.contentOrNull?.trim() ?: continue
             if (BrokerParsingUtils.parseStrictOrderDecimal(qtyStr) == null) continue
             if (BrokerParsingUtils.parseStrictOrderDecimal(priceStr) == null) continue
-            val commMinor = o["commission"]?.jsonPrimitive?.contentOrNull?.let {
-                BrokerParsingUtils.parseMinorUnits(it, "USD")?.let { m -> kotlin.math.abs(m) }
-            } ?: 0L
+            val rawCommission = o["commission"]?.jsonPrimitive?.contentOrNull
+            val commMinor = BrokerParsingUtils.parseMinorUnits(rawCommission, "USD")
+                ?.takeUnless { it == Long.MIN_VALUE }?.let { kotlin.math.abs(it) }
+            val compatibleCurrency = listOf("currency", "commission_currency", "commissionCurrency")
+                .all { k -> o[k]?.jsonPrimitive?.contentOrNull?.trim()?.equals("USD", ignoreCase = true) != false }
             val tradeEpochMs = o["trade_time_r"]?.jsonPrimitive?.longOrNull ?: 0L
             val fillDateIso = if (tradeEpochMs > 0L) {
                 Instant.ofEpochMilli(tradeEpochMs).atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
             } else {
                 BrokerParsingUtils.normalizeBrokerDate(o["trade_time"]?.jsonPrimitive?.contentOrNull)
-                    ?: Instant.now().atZone(BrokerParsingUtils.US_EASTERN_ZONE).toLocalDate().toString()
+                    ?: ""
             }
             out += BrokerExecutionFillItem(
                 executionId = execId,
@@ -694,7 +701,8 @@ class AndroidIbkrLiveClient(
                 side = side,
                 filledQuantityDecimal = qtyStr,
                 avgFillPriceDecimal = priceStr,
-                feeMinor = commMinor,
+                feeMinor = commMinor ?: 0L,
+                authoritative = compatibleCurrency && commMinor != null && fillDateIso.isNotBlank(),
                 fillDateIso = fillDateIso,
                 filledAtEpochMs = tradeEpochMs,
                 conid = conid,
@@ -1065,10 +1073,10 @@ class AndroidIbkrLiveClient(
                 add("IBKR what-if preview did not return a valid order notional amount.")
             }
             if (oauthBlocked) {
-                add("IBKR OAuth 2.0 Direct live order submission requires institutional SSO verification. Use Client Portal Gateway (pinned cert) or Schwab.")
+                add("OAuth Direct is read-only in this version.")
             }
             if (isReadOnlyLocked()) {
-                add("Read-only safety lock (Order Limit = 0) is currently ON.")
+                add("Trading is off in read-only mode.")
             }
         }
         val hasHardError = errText.isNotEmpty() || oauthBlocked || amountUnparseable || currencyMismatch
@@ -1301,7 +1309,7 @@ class AndroidIbkrLiveClient(
             val root = runCatching { parseJsonElement(raw, "cancel_order") }.getOrNull()
             val respObj = when (root) {
                 is JsonObject -> root
-                is JsonArray -> root.firstOrNull() as? JsonObject
+                is JsonArray -> root.singleOrNull() as? JsonObject
                 else -> null
             } ?: return@withContext BrokerOrderCancelResult(
                 status = "UNVERIFIED_RECONCILE_REQUIRED",
@@ -1336,11 +1344,13 @@ class AndroidIbkrLiveClient(
             val statusStr = respObj["order_status"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?: respObj["status"]?.jsonPrimitive?.contentOrNull?.trim()
                 ?: ""
-            val combinedLower = "$statusStr $msg".lowercase(Locale.US)
-            val classified = when {
-                statusStr.equals("Cancelled", ignoreCase = true) || statusStr.equals("Canceled", ignoreCase = true) -> "CANCELLED"
-                combinedLower.contains("cancel") || combinedLower.contains("request was submitted") -> "CANCEL_REQUESTED"
-                else -> "UNVERIFIED_RECONCILE_REQUIRED"
+            // A message such as "cannot cancel" must never be treated as acknowledgement.
+            val classified = when (normalizeIbkrOrderStatus(statusStr)) {
+                "CANCELLED" -> "CANCELLED"
+                "PENDING_CANCEL" -> "CANCEL_REQUESTED"
+                else -> if (statusStr.isBlank() && msg.trimEnd('.').lowercase(Locale.US) in setOf(
+                    "request was submitted to cancel order", "cancel request submitted", "cancellation requested",
+                )) "CANCEL_REQUESTED" else "UNVERIFIED_RECONCILE_REQUIRED"
             }
             BrokerOrderCancelResult(
                 status = classified,
@@ -1435,43 +1445,54 @@ class AndroidIbkrLiveClient(
         accountId: String,
         draft: BrokerOrderDraft,
     ): BrokerOrderReceipt {
-        if (raw.isBlank()) {
-            throw BrokerApiException("INVALID_ORDER_RESPONSE", "Empty IBKR order submission response")
-        }
-        val root = parseJsonElement(raw, "ibkr_order")
-        val firstObj = when (root) {
-            is JsonArray -> root.firstOrNull() as? JsonObject
+        // One stock order must correspond to one unambiguous receipt or a visible warning.
+        val firstObj = when (val root = runCatching { parseJsonElement(raw, "ibkr_order") }.getOrNull()) {
+            is JsonArray -> root.singleOrNull() as? JsonObject
             is JsonObject -> root
             else -> null
-        } ?: throw BrokerApiException("INVALID_ORDER_RESPONSE", "Unexpected IBKR order response")
+        } ?: unknownOrderOutcome()
 
-        val errorMsg = firstObj["error"]?.jsonPrimitive?.contentOrNull?.trim()
-        if (!errorMsg.isNullOrEmpty()) {
-            throw BrokerApiException("IBKR_ORDER_REJECTED", errorMsg)
+        fun field(vararg aliases: String): String? {
+            val values = aliases.mapNotNull { key ->
+                val value = firstObj[key] ?: return@mapNotNull null
+                (value as? JsonPrimitive ?: unknownOrderOutcome()).contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            }.distinct()
+            if (values.size > 1) unknownOrderOutcome()
+            return values.singleOrNull()
         }
+        val account = field("account", "acct", "accountId", "acctId")
+        if (account != null && !account.equals(accountId, ignoreCase = true)) unknownOrderOutcome()
+        val responseSymbol = field("symbol", "ticker")
+        if (responseSymbol != null && !responseSymbol.equals(draft.symbol.trim(), ignoreCase = true)) unknownOrderOutcome()
+        val responseSide = field("side")?.uppercase(Locale.US)
+        if (responseSide != null && responseSide !in setOf(draft.side.name, draft.side.name.take(1))) unknownOrderOutcome()
 
-        val replyId = firstObj["id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-        val msgList = (firstObj["message"] as? JsonArray)
-            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-            ?.filter { it.isNotBlank() }
-            .orEmpty()
-        val singleMsg = firstObj["message"]?.let { (it as? JsonPrimitive)?.contentOrNull }
-        val replyMsg = msgList.joinToString("\n").ifBlank { singleMsg.orEmpty() }.takeIf { it.isNotBlank() }
-
-        val orderId = firstObj["order_id"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-            ?: firstObj["orderId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-
-        if (orderId == null && replyId == null) {
-            throw BrokerApiException("INVALID_ORDER_RESPONSE", "IBKR response contained neither order_id nor reply id")
+        val replyId = field("id")
+        val orderId = field("order_id", "orderId")
+        val statusValue = field("order_status", "status")
+        if (field("error") != null || statusValue?.uppercase(Locale.US) in setOf("REJECTED", "INACTIVE", "FAILED")) {
+            throw BrokerApiException("IBKR_ORDER_REJECTED", "Order rejected by IBKR")
         }
+        if ((orderId == null) == (replyId == null)) unknownOrderOutcome()
+        if (orderId != null && !BrokerParsingUtils.isValidPositiveNumericOrderId(orderId)) unknownOrderOutcome()
+        val replyMsg = when (val message = firstObj["message"]) {
+            is JsonArray -> message.map { (it as? JsonPrimitive)?.contentOrNull ?: unknownOrderOutcome() }.joinToString("\n")
+            is JsonPrimitive -> message.contentOrNull
+            else -> null
+        }?.trim()?.takeIf { it.isNotBlank() }
 
-        val isPendingReply = orderId == null && replyId != null
+        val isPendingReply = replyId != null
         val status = if (isPendingReply) {
+            if (replyMsg == null || statusValue != null ||
+                runCatching { BrokerParsingUtils.assertSafePathSegment(replyId, "replyId") }.isFailure
+            ) unknownOrderOutcome()
             "CONFIRMATION_REQUIRED"
         } else {
-            firstObj["order_status"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: firstObj["status"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Submitted"
+            if (normalizeIbkrOrderStatus(statusValue.orEmpty()) !in setOf(
+                    "SUBMITTED", "PRESUBMITTED", "PENDING_SUBMIT", "ACCEPTED", "QUEUED", "WORKING", "FILLED",
+                )
+            ) unknownOrderOutcome()
+            statusValue!!
         }
 
         return BrokerOrderReceipt(
@@ -1583,19 +1604,25 @@ class AndroidIbkrLiveClient(
             assertTransportSnapshotCurrent(pinnedTransport)
         }
 
-        return httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            val respBody = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw BrokerApiException(
-                    errorCode = when (resp.code) {
-                        401, 403 -> "IBKR_AUTH_REQUIRED"
-                        else -> "IBKR_HTTP_${resp.code}"
-                    },
-                    message = "IBKR request failed with HTTP ${resp.code}",
-                    httpStatus = resp.code,
-                )
+        val request = reqBuilder.build()
+        val outgoing = if (isMutation) {
+            request.newBuilder().method(request.method, (request.body ?: "".toRequestBody()).oneShotOrderBody()).build()
+        } else request
+        return brokerDispatch(isMutation) {
+            httpClient.newCall(outgoing).execute().use { resp ->
+                val respBody = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw BrokerApiException(
+                        errorCode = when (resp.code) {
+                            401, 403 -> "IBKR_AUTH_REQUIRED"
+                            else -> "IBKR_HTTP_${resp.code}"
+                        },
+                        message = "IBKR request failed with HTTP ${resp.code}",
+                        httpStatus = resp.code,
+                    )
+                }
+                respBody
             }
-            respBody
         }
     }
 

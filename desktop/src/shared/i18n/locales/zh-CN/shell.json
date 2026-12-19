@@ -196,7 +196,7 @@
     "custom": "自定义代理",
     "pending": "尚未同步",
     "demo": "示范账本 (demo.db)",
-    "real": "真实账本 (gildstep.db)",
+    "real": "本机账本",
     "base": "基准币：",
     "lock": "设备锁已启用",
     "private": "隐私脱敏生效中",
@@ -243,7 +243,7 @@
     "external": "从外部备份文件恢复（.db / .gsbackup）",
     "decrypt": "若选择高强度认证加密的 .gsbackup 文件，请先输入备份口令；若为明文 .db 快照则留空。",
     "passphrase": ".gsbackup 解密口令（明文 .db 留空）",
-    "verifying": "正在验签与恢复…",
+    "verifying": "正在校验并恢复…",
     "choose": "选择备份文件并恢复"
   },
   "crash": {
@@ -281,8 +281,8 @@
     "restoreLocked": "恢复期间应用已锁定",
     "changed": "账本代际已更新，请重新查看当前状态",
     "restored": "备份恢复成功，已重新核验账本完整性",
-    "checkin": "快速盘点已原子提交（更新 {{total}} 项）",
-    "snapshot": "快速盘点已原子提交（更新 {{total}} 项，已生成今日净值快照）"
+    "checkin": "快速盘点已保存（更新 {{total}} 项）",
+    "snapshot": "快速盘点已保存（更新 {{total}} 项，已生成今日净值快照）"
   },
   "brokerWatcher": {
     "dropBannerAria": "第一证券投递目录新文件提醒",
@@ -297,9 +297,9 @@
     "moreIndices": "查看全部 {{count}} 个全球指数走势"
   },
   "welcomeOnboarding": {
-    "badgeLocal": "100% 本地私密账本",
+    "badgeLocal": "本机账本",
     "title": "欢迎来到星阶 · 本地私人资产工作台",
-    "subtitle": "100% 本地数据库账本，零云端上传。先选好语言和涨跌色习惯，10 秒即可上手。",
+    "subtitle": "账本默认保存在这台电脑上。先选择语言和涨跌配色，随时可以在设置里调整。",
     "languageLabel": "界面语言",
     "langZh": "简体中文",
     "langEn": "English",
@@ -488,25 +488,25 @@
     "brokerOrderIdMeta": "券商委托单号：{{orderId}}",
     "brokerSchwab": "嘉信理财",
     "buyingPowerAfterLabel": "交易后购买力",
-    "checkboxDemoLabel": "我已核对上述委托参数与假设模拟预演影响，同意执行本次方案一演示模拟（不会向任何实盘券商发单）。",
-    "checkboxLiveLabel": "我已逐项核对券商、账户、标的、数量、价格及假设模拟保证金影响，明确授权将此笔指令提交至券商实盘 API。",
-    "confirmBtn": "确认提交至券商实盘 API",
+    "checkboxDemoLabel": "我已核对委托，确认进行模拟交易。",
+    "checkboxLiveLabel": "我已核对券商、账户、代码、数量和价格，确认向券商提交这笔真实委托。",
+    "confirmBtn": "向券商提交",
     "countdownLabel": "剩余 {{seconds}} 秒失效",
     "demoBadge": "演示模拟",
     "demoExecutedToast": "已完成 {{symbol}} 演示模拟执行（未触达实盘券商）",
     "digestLabel": "指令摘要 {{digest}}",
-    "executedToast": "已提交 {{symbol}} 实盘券商指令",
+    "executedToast": "已提交 {{symbol}} 委托，请以券商回报为准",
     "expiredLabel": "已过期",
     "fieldAccount": "账户",
-    "fieldCommission": "假设模拟预估佣金",
+    "fieldCommission": "预估佣金",
     "fieldEstimatedAmount": "预估金额",
     "fieldPriceType": "价格 / 订单类型",
     "fieldQuantity": "数量",
     "fieldSymbol": "标的",
-    "impactHeading": "假设模拟保证金与组合权重影响",
+    "impactHeading": "保证金与仓位变化",
     "marginImpactLabel": "保证金影响",
-    "modalDesc": "任何券商下单或撤单均不会自动执行。请先核对假设模拟影响后再人工确认。",
-    "modalTitle": "方案一实盘交易强制二次确认",
+    "modalDesc": "请核对账户和委托内容。实际成交以券商回报为准。",
+    "modalTitle": "确认委托",
     "orderTypeLmt": "限价单",
     "orderTypeMkt": "市价单",
     "orderTypeStp": "止损单",
@@ -514,15 +514,15 @@
     "originLocalAi": "本地 AI",
     "originMcp": "本地扩展智能体",
     "originUi": "手动界面",
-    "queueCounter": "待审批 {{count}} 笔",
+    "queueCounter": "待确认 {{count}} 笔",
     "reasonLabel": "请求说明：",
-    "rejectBtn": "拒绝 / 取消",
+    "rejectBtn": "取消提交",
     "rejectedToast": "已拒绝 {{symbol}} 的交易请求",
-    "resolveFailedTitle": "交易审批处理失败",
+    "resolveFailedTitle": "未能完成委托确认",
     "submittingBtn": "提交中…",
     "warningsHeading": "风险与执行提示",
     "weightChangeLabel": "交易后仓位权重变化",
-    "demoSimulatedWarning": "演示预览模式：假设模拟预演结果仅在本机模拟计算，不会向任何实盘券商接口发起请求。",
+    "demoSimulatedWarning": "本次仅在本机模拟，不会向券商下单。",
     "concentrationWarning": "交易后 {{symbol}} 单一标的仓位将达 {{pct}}%（触发 ≥ 20% 集中度风控提示）。"
   },
   "healthCenter": {
@@ -639,5 +639,6 @@
     "transactionsBadge": "完整归因",
     "transactionsDesc": "完整收益归因、年化内部收益率与税费明细；适合配合表格文件导入或券商同步记录逐笔交易。",
     "transactionsTitle": "完整逐笔交易模式"
-  }
+  },
+  "labBrand": "星阶 · 测试版"
 }

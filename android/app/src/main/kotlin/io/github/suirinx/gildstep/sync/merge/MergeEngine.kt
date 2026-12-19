@@ -143,6 +143,7 @@ class MergeEngine(
     ): IngestMergeOutcome {
         val trustedMap = loadTrustedAuthMap()
         val rejectedIds = mutableListOf<String>()
+        val insertedIds = linkedSetOf<String>()
         val tamperConflicts = mutableListOf<SyncConflictRecord>()
 
         val outcome = operationStore.runInTransaction {
@@ -158,7 +159,9 @@ class MergeEngine(
                 )
                 when (validation) {
                     is OperationValidationResult.Valid -> {
-                        operationStore.insertOperationIfAbsent(op, applyStatus = "pending")
+                        if (operationStore.insertOperationIfAbsent(op, applyStatus = "pending")) {
+                            insertedIds += op.operationId
+                        }
                     }
                     is OperationValidationResult.Rejected -> {
                         rejectedIds += op.operationId
@@ -234,8 +237,10 @@ class MergeEngine(
             onOperationsEvaluated?.invoke(allOps, eval)
 
             IngestMergeOutcome(
-                appliedOperationIds = incoming.map { it.operationId }.filter { it in eval.appliedOperationIds },
-                pendingOperationIds = incoming.map { it.operationId }.filter { it in eval.pendingOperationIds },
+                // A full checkpoint can overlap newly downloaded batches and local history.
+                // Count a newly stored operation once, even on replay after an interrupted sync.
+                appliedOperationIds = insertedIds.filter { it in eval.appliedOperationIds },
+                pendingOperationIds = incoming.map { it.operationId }.distinct().filter { it in eval.pendingOperationIds },
                 quarantinedConflictIds = eval.conflicts.map { it.conflictId },
                 rejectedOperationIds = rejectedIds,
                 evaluation = eval,

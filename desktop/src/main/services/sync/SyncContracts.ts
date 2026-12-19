@@ -180,6 +180,8 @@ export interface EncryptedProgressHead {
 
 export interface SyncTransport {
   readonly id: SyncTransportId
+  /** Local-only target identity, available after connect. Never sent over the wire. */
+  readonly deliveryScope?: string
   readonly policy: NetworkPolicyId
   readonly capabilities: SyncTransportCapabilities
   connect(): Promise<void>

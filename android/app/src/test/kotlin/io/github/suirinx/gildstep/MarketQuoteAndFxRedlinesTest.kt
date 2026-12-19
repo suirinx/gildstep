@@ -9,6 +9,8 @@ import io.github.suirinx.gildstep.market.CircuitState
 import io.github.suirinx.gildstep.market.FxResolutionResult
 import io.github.suirinx.gildstep.market.MarketQuoteService
 import io.github.suirinx.gildstep.market.models.MarketRedlineException
+import io.github.suirinx.gildstep.market.models.UnifiedQuote
+import io.github.suirinx.gildstep.market.models.UnifiedFxQuote
 import io.github.suirinx.gildstep.market.providers.CnFundOfficialNavProvider
 import io.github.suirinx.gildstep.market.providers.CryptoProvider
 import io.github.suirinx.gildstep.market.providers.EastMoneyProvider
@@ -274,6 +276,44 @@ class MarketQuoteAndFxRedlinesTest {
         val bseQuote = tencent.fetchQuote(InstrumentIdentityResolver.resolve("920001", "CN_A"))!!
         assertEquals("bj920001", bseQuote.originalSymbol)
         assertEquals(12_340000L, bseQuote.priceScaled)
+    }
+
+    @Test
+    fun staleResponsesCannotOverwriteManualPricesOrNewerHistory() = runBlocking {
+        val service = MarketQuoteService(cacheDb)
+        val t = "2026-12-16T15:00:00Z"
+        val next = "2026-12-16T15:00:00.123Z"
+        val quote = UnifiedQuote("US:A", "yahoo", "A", "US", "USD", "share", 100L, priceType = "spot",
+            marketTradeDate = "2026-12-16", observedAt = t, fetchedAt = t)
+        val fx = UnifiedFxQuote("USD/CNY", "USD", "CNY", 7000000, "ecb", observedAt = t, firstAvailableAt = t, fetchedAt = t)
+        assertTrue(service.persistQuoteIfConfirmed(quote))
+        assertTrue(service.persistFx(fx))
+        val db = cacheDb.writableDatabase
+        db.execSQL("UPDATE quote_snapshots SET manual_override_price_scaled = 88")
+        db.execSQL("UPDATE fx_snapshots SET manual_override_micros = 777")
+        assertTrue(service.persistQuoteIfConfirmed(quote.copy(observedAt = next, fetchedAt = next, priceScaled = 120)))
+        assertTrue(service.persistFx(fx.copy(observedAt = next, fetchedAt = next, rateMicros = 7000123)))
+        assertFalse(service.persistQuoteIfConfirmed(quote.copy(fetchedAt = next)))
+        assertFalse(service.persistFx(fx.copy(fetchedAt = next)))
+        fun number(sql: String) = db.rawQuery(sql, null).use { c -> assertTrue(c.moveToFirst()); c.getLong(0) }
+        assertEquals(88L, number("SELECT manual_override_price_scaled FROM quote_snapshots"))
+        assertEquals(777L, number("SELECT manual_override_micros FROM fx_snapshots"))
+        assertEquals(120L, number("SELECT price_scaled FROM quote_history"))
+        assertEquals(7000123L, number("SELECT rate_micros FROM fx_history"))
+        db.execSQL("CREATE TRIGGER force_rollback BEFORE INSERT ON quote_history BEGIN SELECT RAISE(ABORT, 'test'); END")
+        assertTrue(runCatching { service.persistQuoteIfConfirmed(quote.copy(observedAt = next, fetchedAt = next, priceScaled = 140)) }.isFailure)
+        assertEquals(120L, number("SELECT price_scaled FROM quote_snapshots"))
+    }
+
+    @Test
+    fun expiredBatchReportsEveryMissingItemOnce() = runBlocking {
+        val service = MarketQuoteService(cacheDb, batchTimeoutMs = 0)
+        val stock = InstrumentIdentityResolver.resolve("AAPL", "US")
+        val pairs = listOf("USD" to "CNY", "USD" to "CNY")
+        val report = service.refreshBatch(listOf(stock, stock), pairs)
+        assertEquals(listOf(stock.identityKey), report.failedInstrumentIds)
+        assertEquals(listOf("USD/CNY"), report.unavailableFxPairs)
+        assertTrue(report.fetchedFx.isEmpty() && report.fetchedQuotes.isEmpty())
     }
 
     @Test

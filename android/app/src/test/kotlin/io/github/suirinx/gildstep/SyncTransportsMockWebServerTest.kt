@@ -451,6 +451,16 @@ class SyncTransportsMockWebServerTest {
                     val name = body["name"]!!.jsonPrimitive.content
                     return MockResponse().setBody("""{"id":"folder-$name"}""")
                 }
+                if (method == "GET" && path.contains("/files?") && path.contains("folder-operations") &&
+                    path.contains("nextPageToken")
+                ) {
+                    if (force401Once) return MockResponse().setResponseCode(400)
+                    return if (path.contains("pageToken=more")) {
+                        MockResponse().setBody("""{"files":[{"id":"page-two","name":"b.bin"}]}""")
+                    } else {
+                        MockResponse().setBody("""{"files":[{"id":"page-one","name":"a.bin"}],"nextPageToken":"more"}""")
+                    }
+                }
                 if (method == "GET" && path.contains("/files?") && path.contains("in parents")) {
                     return MockResponse().setBody("""{"files":[]}""")
                 }
@@ -500,6 +510,7 @@ class SyncTransportsMockWebServerTest {
         // 1. 410 Gone triggers automatic full rescan + 401 triggers token refresh!
         val changes = gdrive.discoverChanges(TransportCursor(remoteChangeToken = "expired-tok"))
         assertTrue(changes.fullRescanPerformed)
+        assertEquals(listOf("page-one", "page-two"), changes.refs.map { it.objectId })
         assertEquals("tok-fresh-100", changes.nextChangeToken)
         assertEquals("refreshed-access-token", oauth.loadTokens()!!.accessToken)
 
@@ -653,6 +664,30 @@ class SyncTransportsMockWebServerTest {
             // 2. Verify DirectHttpTransport push ACK behavior against MockWebServer across 3 modes
             var pushMode = "REJECTED" // REJECTED -> UNCONFIRMED_VECTOR -> ACCEPTED
             var lastPushedPlaintext = ""
+            val pages = mutableListOf<Int>()
+            var checkpointAck = ""
+            opStore.registerTrustedDevice(
+                io.github.suirinx.gildstep.model.TrustedDeviceRecord(
+                    deviceId = serverIdentity.deviceId, ledgerId = activeLedgerId,
+                    displayName = "Desk", platform = "windows",
+                    ed25519PublicKeyB64 = SyncCrypto.b64Encode(serverIdentity.ed25519PublicKeyRaw),
+                    x25519PublicKeyB64 = SyncCrypto.b64Encode(serverIdentity.x25519PublicKeyRaw),
+                    pairedAt = Instant.now().toString(),
+                ),
+            )
+            var previous = "0".repeat(64)
+            val packets = (1..2).map { seq ->
+                val body = op.copy(
+                    actorId = serverIdentity.deviceId, actorSequence = seq.toLong(), previousHash = previous,
+                    operationId = "remote-$seq", entityId = "remote-event-$seq",
+                )
+                previous = SyncCrypto.computeOperationHash(body.toBodyWithoutHashOrSig())
+                val signed = body.copy(
+                    operationHash = previous,
+                    actorSignatureB64 = SyncCrypto.signOperationHash(previous, serverIdentity.ed25519SeedRaw),
+                )
+                km.encodePacket("op_batch", """{"operations":[${signed.toWireJsonObject()}]}""".toByteArray())
+            }
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val reqObj = json.parseToJsonElement(request.body.readUtf8()).jsonObject
@@ -673,8 +708,19 @@ class SyncTransportsMockWebServerTest {
                             MockResponse().setBody(buildJsonObject { unsigned.forEach { (k, v) -> put(k, v) }; put("signatureB64", JsonPrimitive(sig)) }.toString())
                         }
                         "/v1/sync/summary" -> MockResponse().setBody(
-                            """{"missingForServer":[{"actorId":"${op.actorId}","actorEpoch":${op.actorEpoch},"fromSeq":1,"toSeq":1}],"availableForClient":[],"epochBundlesRequired":[],"latestCheckpoint":null}""",
+                            """{"missingForServer":[{"actorId":"${op.actorId}","actorEpoch":${op.actorEpoch},"fromSeq":1,"toSeq":1}],
+                               "availableForClient":[{"actorId":"${serverIdentity.deviceId}","actorEpoch":1,"fromSeq":1,"toSeq":2}],
+                               "epochBundlesRequired":[],"latestCheckpoint":{"checkpointId":"not-downloaded"}}""",
                         )
+                        "/v1/sync/pull" -> {
+                            val seq = reqObj["requestedRanges"]!!.jsonArray.first().jsonObject["fromSeq"]!!.jsonPrimitive.content.toInt()
+                            pages += seq
+                            val packet = packets[seq - 1]
+                            MockResponse().setBody(
+                                """{"batches":[{"packetHash":"${packet.packetSha256}","packetBase64":"${SyncCrypto.b64Encode(packet.packet)}"}],
+                                    "hasMore":${seq == 1}}""",
+                            )
+                        }
                         "/v1/sync/push" -> {
                             val bObj = reqObj["batches"]!!.jsonArray.first().jsonObject
                             val pHash = bObj["packetHash"]!!.jsonPrimitive.content
@@ -692,7 +738,10 @@ class SyncTransportsMockWebServerTest {
                                 )
                             }
                         }
-                        "/v1/sync/ack" -> MockResponse().setBody("""{"ok":true}""")
+                        "/v1/sync/ack" -> {
+                            checkpointAck = reqObj["acknowledgedCheckpointId"].toString()
+                            MockResponse().setBody("""{"ok":true}""")
+                        }
                         else -> MockResponse().setResponseCode(404)
                     }
                 }
@@ -735,6 +784,9 @@ class SyncTransportsMockWebServerTest {
             pushMode = "ACCEPTED"
             val okOutcome = transport.runDirectBidirectionalSync(activeLedgerId, clientIdentity, opStore, mergeEngine, km)
             assertEquals(1, okOutcome.uploadedOps)
+            assertEquals(listOf(1, 2), pages)
+            assertEquals(2, okOutcome.downloadedOps)
+            assertEquals("null", checkpointAck)
             assertEquals(0, syncRepo.countPendingOutbox())
         } finally {
             dbHelper.close()

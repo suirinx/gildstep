@@ -107,6 +107,10 @@ export class FolderTransport implements SyncTransport, PrunableSyncTransport {
     this.vaultDir = path.join(this.rootDir, this.opaqueVaultId)
   }
 
+  public get deliveryScope(): string {
+    return this.vaultDir
+  }
+
   public async connect(): Promise<void> {
     fs.mkdirSync(this.vaultDir, { recursive: true })
     for (const sub of ALL_FOLDERS) {

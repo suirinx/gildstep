@@ -408,7 +408,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
               <div className="mt-0.5 font-mono-num text-[13px] font-semibold" style={{ color: 'var(--ink-primary)' }}>
                 <MaskedValue
                   value={formatNumber(locale, activeIbkrReply.intent.quantity ?? activeIbkrReply.preview.quantity, {
-                    maximumFractionDigits: 4
+                    maximumFractionDigits: 8
                   })}
                 />
               </div>
@@ -683,7 +683,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
       closeOnBackdrop={false}
       widthClass="max-w-[580px]"
       title={t('brokerTradeApproval.modalTitle', {
-        defaultValue: 'Plan A Mandatory 2-Step Trade Confirmation'
+        defaultValue: 'Review order'
       })}
       description={t('brokerTradeApproval.modalDesc', {
         defaultValue:
@@ -863,7 +863,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
               style={{ color: 'var(--ink-primary)' }}
             >
               <MaskedValue
-                value={formatNumber(locale, preview.quantity, { maximumFractionDigits: 4 })}
+                value={formatNumber(locale, preview.quantity, { maximumFractionDigits: 8 })}
               />
             </div>
           </div>
@@ -941,7 +941,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
                   {pending.originalOrder.side} ·{' '}
                   <MaskedValue
                     value={formatNumber(locale, pending.originalOrder.quantity, {
-                      maximumFractionDigits: 4
+                      maximumFractionDigits: 8
                     })}
                   />{' '}
                   · {orderTypeLabel(pending.originalOrder.orderType)} ({pending.originalOrder.tif})
@@ -981,7 +981,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
                 <div>
                   {pending.intent.side ?? pending.originalOrder.side} ·{' '}
                   <MaskedValue
-                    value={formatNumber(locale, preview.quantity, { maximumFractionDigits: 4 })}
+                    value={formatNumber(locale, preview.quantity, { maximumFractionDigits: 8 })}
                   />{' '}
                   · {orderTypeLabel(preview.orderType)} ({preview.tif})
                 </div>
@@ -1180,7 +1180,7 @@ export function BrokerTradeApprovalModal({ nowMs }: BrokerTradeApprovalModalProp
             {isDemo
               ? t('brokerTradeApproval.checkboxDemoLabel', {
                   defaultValue:
-                    'I have verified the order details and What-If impact above and authorize running this Plan A demo simulation (zero live broker transmission).'
+                    'I reviewed this order and want to simulate it.'
                 })
               : t('brokerTradeApproval.checkboxLiveLabel', {
                   defaultValue:

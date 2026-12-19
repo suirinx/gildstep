@@ -1021,13 +1021,13 @@ export function registerSecurityBackupIpcHandlers(deps: RegisterSecurityBackupIp
 
   register(
     IPC_CHANNELS.APP_UPDATE_INSTALL,
-    { allowWhileLocked: false, allowWhenDbUnhealthy: true, sensitive: false },
+    { allowWhileLocked: false, allowWhenDbUnhealthy: false, sensitive: false },
     async (payload) => {
       const parsed = installAppUpdateSchema.parse(payload)
-      const res = await appUpdaterService.installUpdate(parsed)
+      const res = await appUpdaterService.installUpdate({ ...parsed, silent: false, createBackupBeforeUpgrade: true })
       onSafeLog?.(
         'app_update_install',
-        res.launched ? 'launched' : res.isPortable ? 'portable_opened' : 'not_launched'
+        res.launched ? 'launched' : res.folderOpened ? 'portable_opened' : 'not_launched'
       )
       return res
     }

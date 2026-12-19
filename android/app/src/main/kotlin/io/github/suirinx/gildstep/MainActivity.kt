@@ -173,10 +173,10 @@ class MainActivity : AppCompatActivity() {
     private fun handleIncomingPairingIntent(intent: Intent?) {
         val data = intent?.dataString?.trim() ?: return
         when {
-            data.startsWith("gildstep://pair/v1", ignoreCase = true) -> {
-                container.submitPendingDeepLinkPairingUri(data)
+            data.startsWith(if (BuildConfig.LAB_BUILD) "gildstep-lab://pair/v1" else "gildstep://pair/v1", ignoreCase = true) -> {
+                container.submitPendingDeepLinkPairingUri("gildstep://" + data.substringAfter("://"))
             }
-            data.startsWith("gildstep://schwab/callback", ignoreCase = true) -> {
+            data.startsWith(if (BuildConfig.LAB_BUILD) "gildstep-lab://schwab/callback" else "gildstep://schwab/callback", ignoreCase = true) -> {
                 container.submitPendingSchwabCallbackUri(data)
             }
         }

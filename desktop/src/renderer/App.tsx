@@ -347,10 +347,14 @@ export function AppUpdateBanner() {
       }
       return
     }
+    if (!res.data.launched && !res.data.folderOpened) {
+      pushToast({ tone: 'danger', title: t('settings:update.installFailed') })
+      return
+    }
     if (res.data.backupPath) {
       pushToast({
         tone: 'ok',
-        title: t('settings:update.backupCreatedBeforeUpgrade', { path: res.data.backupPath })
+        title: t('settings:update.backupDone')
       })
     }
   }
@@ -427,7 +431,7 @@ export function AppUpdateBanner() {
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
-        {!isReady && !isDownloading && !isInstalling ? (
+        {!lastCheck?.packageUnavailable && !isReady && !isDownloading && !isInstalling ? (
           <button
             type="button"
             data-testid="app-update-download-btn"
@@ -454,7 +458,7 @@ export function AppUpdateBanner() {
             <button
               type="button"
               data-testid="app-update-install-btn"
-              onClick={() => void handleInstall(true)}
+              onClick={() => void handleInstall(false)}
               className="fv-btn fv-btn-primary !h-6 !px-2.5 !text-[11.5px]"
             >
               <ShieldCheck size={12} strokeWidth={1.85} />
@@ -976,7 +980,7 @@ export default function App({ views, renderModals }: AppProps) {
       if (!updSettings.autoCheckOnStartup) return
       const checkRes = await checkGithubUpdate({ force: false })
       if (cancelled || !checkRes || !checkRes.ok) return
-      if (checkRes.data.updateAvailable && updSettings.autoDownloadUpdates) {
+      if (checkRes.data.updateAvailable && !checkRes.data.packageUnavailable && updSettings.autoDownloadUpdates) {
         const latest = useAppStore.getState()
         if (
           latest.security.isLocked ||

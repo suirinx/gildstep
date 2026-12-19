@@ -933,6 +933,7 @@ describe('v1.9.1 Plan A Trade Approval Gate — TTL, Digest, Replay, Checkbox & 
     ).rejects.toThrow(/Order Limit = 0|ORDER_LIMIT_ZERO_LOCKED/i)
 
     // Explicitly unlock Order Limit = 0 -> Plan A 90s 2-step confirmation remains strictly enforced
+    hub.updateIbkrGatewayConfig({ enabled: true })
     hub.setReadOnlyLock({ readOnlyLock: false })
     expect(hub.getBrokerLiveConfig().readOnlyLock).toBe(false)
 

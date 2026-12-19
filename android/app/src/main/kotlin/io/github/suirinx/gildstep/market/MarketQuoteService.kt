@@ -1,6 +1,10 @@
 package io.github.suirinx.gildstep.market
 
 import android.content.ContentValues
+import androidx.core.database.sqlite.transaction
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import android.database.sqlite.SQLiteDatabase
 import io.github.suirinx.gildstep.data.database.MarketCacheDbHelper
 import io.github.suirinx.gildstep.domain.money.InstrumentIdentity
@@ -160,10 +164,12 @@ class MarketQuoteService(
                 threwException = true
                 null
             }
-            if (quote != null) {
+            currentCoroutineContext().ensureActive()
+            if (quote != null && quote.instrumentId == identity.identityKey && quote.currency == identity.currency &&
+                quote.market == identity.market && quote.priceUnit == identity.quoteUnit && quote.priceScaled > 0 &&
+                (sourceName != "schwab" || quote.originalSymbol.equals(identity.standardSymbol, ignoreCase = true))) {
                 circuitBreaker.recordSuccess(sourceName)
-                persistQuoteIfConfirmed(quote)
-                return quote
+                if (persistQuoteIfConfirmed(quote)) return quote
             } else {
                 // Record failure strictly ONCE per attempt (eliminates double-counting!)
                 circuitBreaker.recordFailure(sourceName)
@@ -224,10 +230,10 @@ class MarketQuoteService(
             } catch (_: Exception) {
                 null
             }
-            if (fx != null) {
+            currentCoroutineContext().ensureActive()
+            if (fx != null && fx.pair == pairLabel && fx.rateMicros > 0) {
                 circuitBreaker.recordSuccess(sourceName)
-                persistFx(fx)
-                return FxResolutionResult.Available(fx)
+                if (persistFx(fx)) return FxResolutionResult.Available(fx)
             } else {
                 circuitBreaker.recordFailure(sourceName)
             }
@@ -252,38 +258,41 @@ class MarketQuoteService(
         instruments: List<InstrumentIdentity>,
         fxPairs: List<Pair<String, String>> = emptyList(),
     ): QuoteBatchRefreshReport {
-        val fetchedQuotes = linkedMapOf<String, UnifiedQuote>()
-        val failedIds = mutableListOf<String>()
-        val fetchedFx = linkedMapOf<String, UnifiedFxQuote>()
-        val unavailableFx = mutableListOf<String>()
-
+        val unique = instruments.distinctBy { it.identityKey }
+        val pairs = fxPairs.distinct()
+        val quotes = ConcurrentHashMap<String, UnifiedQuote>()
+        val rates = ConcurrentHashMap<String, UnifiedFxQuote>()
         withTimeoutOrNull(batchTimeoutMs) {
             coroutineScope {
-                val quoteJobs = instruments.map { inst ->
+                val jobs = unique.map { inst ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
-                            inst.identityKey to runCatching { fetchQuote(inst) }.getOrNull()
+                            val quote = runCatching { fetchQuote(inst) }.getOrNull()
+                            currentCoroutineContext().ensureActive()
+                            if (quote != null) quotes[inst.identityKey] = quote
+                        }
+                    }
+                } + pairs.map { (from, to) ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            val result = runCatching { fetchFxRate(from, to) }.getOrNull()
+                            currentCoroutineContext().ensureActive()
+                            if (result is FxResolutionResult.Available && result.quote.quality != "cached_stale") {
+                                rates["$from/$to"] = result.quote
+                            }
                         }
                     }
                 }
-                val fxJobs = fxPairs.distinct().map { (from, to) ->
-                    async(Dispatchers.IO) {
-                        semaphore.withPermit {
-                            "$from/$to" to fetchFxRate(from, to)
-                        }
-                    }
-                }
-                for ((id, q) in quoteJobs.awaitAll()) {
-                    if (q != null) fetchedQuotes[id] = q else failedIds += id
-                }
-                for ((pair, res) in fxJobs.awaitAll()) {
-                    when (res) {
-                        is FxResolutionResult.Available -> fetchedFx[pair] = res.quote
-                        is FxResolutionResult.Unavailable -> unavailableFx += pair
-                    }
-                }
+                jobs.awaitAll()
             }
         }
+        // Keep completed work on timeout. Every requested symbol or pair must be accounted for.
+        val ids = unique.map { it.identityKey }
+        val labels = pairs.map { (from, to) -> "$from/$to" }
+        val fetchedQuotes = ids.mapNotNull { key -> quotes[key]?.let { key to it } }.toMap()
+        val fetchedFx = labels.mapNotNull { key -> rates[key]?.let { key to it } }.toMap()
+        val failedIds = ids.filterNot { it in fetchedQuotes }
+        val unavailableFx = labels.filterNot { it in fetchedFx }
 
         if (fetchedQuotes.isNotEmpty() || fetchedFx.isNotEmpty()) {
             onCacheUpdated()
@@ -337,10 +346,19 @@ class MarketQuoteService(
         }
     }
 
-    suspend fun persistQuoteIfConfirmed(quote: UnifiedQuote) = withContext(Dispatchers.IO) {
+    // Compare instants, not ISO strings: a trailing Z sorts after a fractional second.
+    private fun older(observed: String?, fetched: String, previous: String, lastFetch: String): Boolean {
+        fun instant(s: String?) = s?.let { runCatching { Instant.parse(it) }.getOrNull() }
+        val old = instant(previous)
+        val next = instant(observed)
+        if (old != null && next != null && old != next) return next < old
+        return (instant(fetched) ?: Instant.MIN) < (instant(lastFetch) ?: Instant.MIN)
+    }
+
+    suspend fun persistQuoteIfConfirmed(quote: UnifiedQuote): Boolean = withContext(Dispatchers.IO) {
         // Redline #7: Intraday estimated NAV is NEVER written into confirmed quote_snapshots / quote_history!
-        if (quote.isEstimatedNav || quote.priceType == "estimated_nav") return@withContext
-        val db = marketCacheDbHelper?.writableDatabase ?: return@withContext
+        if (quote.isEstimatedNav || quote.priceType == "estimated_nav" || quote.priceScaled <= 0) return@withContext false
+        val db = marketCacheDbHelper?.writableDatabase ?: return@withContext true
 
         val snapCv = ContentValues().apply {
             put("instrument_id", quote.instrumentId)
@@ -361,7 +379,6 @@ class MarketQuoteService(
             put("quote_currency_raw", quote.quoteCurrencyRaw)
             put("nav_date", quote.navDate)
         }
-        db.insertWithOnConflict("quote_snapshots", null, snapCv, SQLiteDatabase.CONFLICT_REPLACE)
 
         val histCv = ContentValues().apply {
             put("id", "qh-${UUID.randomUUID().toString().take(12)}")
@@ -379,11 +396,27 @@ class MarketQuoteService(
             put("is_manual", if (quote.priceType == "manual") 1 else 0)
             put("created_at", quote.fetchedAt)
         }
-        db.insertWithOnConflict("quote_history", null, histCv, SQLiteDatabase.CONFLICT_REPLACE)
+        db.transaction {
+            val key = arrayOf(quote.instrumentId)
+            val stale = rawQuery(
+                "SELECT market_trade_date, observed_at, fetched_at FROM quote_snapshots WHERE instrument_id = ?", key,
+            ).use { c ->
+                c.moveToFirst() && (quote.marketTradeDate < c.getString(0) ||
+                    (quote.marketTradeDate == c.getString(0) && older(quote.observedAt, quote.fetchedAt, c.getString(1), c.getString(2))))
+            }
+            if (stale) return@transaction false
+            // Updating only provider columns preserves the user's manual price and its timestamp.
+            if (update("quote_snapshots", snapCv, "instrument_id = ?", key) == 0) {
+                insertOrThrow("quote_snapshots", null, snapCv)
+            }
+            check(insertWithOnConflict("quote_history", null, histCv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+            true
+        }
     }
 
-    suspend fun persistFx(fx: UnifiedFxQuote) = withContext(Dispatchers.IO) {
-        val db = marketCacheDbHelper?.writableDatabase ?: return@withContext
+    suspend fun persistFx(fx: UnifiedFxQuote): Boolean = withContext(Dispatchers.IO) {
+        if (fx.rateMicros <= 0 || fx.quality == "cached_stale") return@withContext false
+        val db = marketCacheDbHelper?.writableDatabase ?: return@withContext true
         val snapCv = ContentValues().apply {
             put("pair", fx.pair)
             put("from_currency", fx.fromCurrency)
@@ -397,7 +430,6 @@ class MarketQuoteService(
             put("fetched_at", fx.fetchedAt)
             put("quality", fx.quality)
         }
-        db.insertWithOnConflict("fx_snapshots", null, snapCv, SQLiteDatabase.CONFLICT_REPLACE)
 
         val rateDate = (fx.observedAt ?: fx.fetchedAt).take(10)
         val histCv = ContentValues().apply {
@@ -410,7 +442,16 @@ class MarketQuoteService(
             put("first_available_at", fx.firstAvailableAt)
             put("is_manual", if (fx.referenceType == "manual") 1 else 0)
         }
-        db.insertWithOnConflict("fx_history", null, histCv, SQLiteDatabase.CONFLICT_REPLACE)
+        db.transaction {
+            val key = arrayOf(fx.pair)
+            val stale = rawQuery("SELECT observed_at, fetched_at FROM fx_snapshots WHERE pair = ?", key).use { c ->
+                c.moveToFirst() && older(fx.observedAt, fx.fetchedAt, c.getString(0), c.getString(1))
+            }
+            if (stale) return@transaction false
+            if (update("fx_snapshots", snapCv, "pair = ?", key) == 0) insertOrThrow("fx_snapshots", null, snapCv)
+            check(insertWithOnConflict("fx_history", null, histCv, SQLiteDatabase.CONFLICT_REPLACE) != -1L)
+            true
+        }
     }
 
     private suspend fun loadCachedFx(pair: String): UnifiedFxQuote? = withContext(Dispatchers.IO) {

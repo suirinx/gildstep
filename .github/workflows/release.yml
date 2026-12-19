@@ -329,7 +329,7 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          VERIFY_LINE="> **Verification:** Verify SHA-256 checksums for all Windows & Android downloads against [\`SHA256SUMS.txt\`](https://github.com/${REPO}/releases/download/${REF_NAME}/SHA256SUMS.txt) and inspect [GitHub Build Provenance Attestations](https://github.com/${REPO}/attestations)."
+          VERIFY_LINE="> [Download checksums · 文件校验](https://github.com/${REPO}/releases/download/${REF_NAME}/SHA256SUMS.txt)"
 
           node - "$PKG_VERSION" "$VERIFY_LINE" <<'EOF'
           const fs = require('node:fs')
@@ -349,17 +349,12 @@ jobs:
             section = `Release **星阶 · Gildstep v${version}** for Windows x64 & Android (see [CHANGELOG.md](CHANGELOG.md) for full details).`
           }
           const body = [
-            `### What's New in v${version} · 本版本核心更新`,
-            '',
             section,
             '',
-            '### Included Artifacts · 包含产物',
-            `- \`Gildstep-Setup-${version}.exe\` — Windows x64 NSIS Installer (\`%APPDATA%\\Gildstep\`)`,
-            `- \`Gildstep-${version}-portable.exe\` — Windows x64 Portable Executable`,
-            `- \`Gildstep-Android-${version}.apk\` — Native Offline-First Android APK (Android 8.0+ / API 26+, R8 minified, Zero-GMS, 16 KB page aligned)`,
-            '- `SHA256SUMS.txt` — Unified SHA-256 Checksums for Windows & Android binaries',
-            '',
             '---',
+            'Windows · Setup 安装版 / Portable 便携版  ',
+            'Android · APK (Android 8.0+)',
+            '',
             verifyLine
           ].join('\n')
           fs.writeFileSync('release-notes.md', body + '\n', 'utf8')

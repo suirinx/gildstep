@@ -276,6 +276,7 @@ export interface GithubUpdateCheckResult {
   checkedAt: string
   status: 'up_to_date' | 'update_available' | 'offline_or_error'
   errorMessage: string | null
+  packageUnavailable?: boolean
   installerAssetName?: string | null
   installerAssetUrl?: string | null
   portableAssetName?: string | null
@@ -317,12 +318,14 @@ export interface AppUpdateDownloadState {
 }
 
 export interface AppUpdateStateSnapshot {
+  labBuild?: boolean
   settings: AppUpdateSettings
   download: AppUpdateDownloadState
   lastCheck: GithubUpdateCheckResult | null
 }
 
 export interface AppUpdateInstallResult {
+  folderOpened?: boolean
   launched: boolean
   isPortable: boolean
   backupPath: string | null

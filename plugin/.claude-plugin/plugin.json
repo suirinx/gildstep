@@ -1,6 +1,6 @@
 {
   "name": "gildstep-analyst",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-API-key personal portfolio analyst skill for 星阶 · Gildstep via its guarded local MCP server (http://127.0.0.1:19450/mcp or mcp-stdio-bridge.js; 32 read-only + 12 opt-in full-control + 2 Plan A human-confirmed live broker trade tools with 5-domain permissions & emergency kill switch) and exported AnalysisContextPack JSON.",
   "author": {
     "name": "Gildstep Contributors",

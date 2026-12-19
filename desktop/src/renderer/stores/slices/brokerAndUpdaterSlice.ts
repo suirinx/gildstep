@@ -307,6 +307,19 @@ export function createBrokerAndUpdaterSlice(
       }
       const seq = seqs.next('updateDownload')
       set({ downloadingUpdate: true })
+      let polling = false
+      const progress = setInterval(async () => {
+        if (polling || seq !== seqs.current('updateDownload') || isSecurityBlocked(get().security) ||
+            typeof api.getAppUpdateState !== 'function') return
+        polling = true
+        try {
+          await runEpochGuarded((a) => a.getAppUpdateState(), (appUpdateState) => {
+            if (get().downloadingUpdate && seq === seqs.current('updateDownload')) set({ appUpdateState })
+          })
+        } finally {
+          polling = false
+        }
+      }, 750)
       try {
         return await runEpochGuarded(
           (a) => a.downloadAppUpdate(input),
@@ -317,6 +330,7 @@ export function createBrokerAndUpdaterSlice(
             }))
         )
       } finally {
+        clearInterval(progress)
         if (seq === seqs.current('updateDownload') || isSecurityBlocked(get().security)) {
           set({ downloadingUpdate: false })
         }
@@ -331,10 +345,13 @@ export function createBrokerAndUpdaterSlice(
       const seq = seqs.next('updateInstall')
       set({ installingUpdate: true })
       try {
-        return await runEpochGuarded(
+        const result = await runEpochGuarded(
           (a) => a.installAppUpdate(input),
           () => {}
         )
+        if (result?.ok && !result.data.launched && !isSecurityBlocked(get().security) &&
+            typeof api.getAppUpdateState === 'function') await get().loadAppUpdateState()
+        return result
       } finally {
         if (seq === seqs.current('updateInstall') || isSecurityBlocked(get().security)) {
           set({ installingUpdate: false })

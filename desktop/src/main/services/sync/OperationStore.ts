@@ -697,11 +697,11 @@ export class OperationStore implements IOperationStore {
     )
   }
 
-  public getRemoteChangeToken(transportId: SyncTransportId): string | null {
+  public getRemoteChangeToken(transportId: SyncTransportId, remoteActorId = '__transport__'): string | null {
     const row = this.engine.get<{ remote_change_token: string | null }>(
       `SELECT remote_change_token FROM sync_cursors
-       WHERE transport_id = ? AND remote_actor_id = '__transport__' AND remote_actor_epoch = 1`,
-      transportId
+       WHERE transport_id = ? AND remote_actor_id = ? AND remote_actor_epoch = 1`,
+      transportId, remoteActorId
     )
     return row?.remote_change_token ?? null
   }
@@ -725,13 +725,13 @@ export class OperationStore implements IOperationStore {
     const rows = transportId
       ? this.engine.all<RawCursorRow>(
           `SELECT * FROM sync_cursors
-           WHERE transport_id = ? AND remote_actor_id != '__transport__'
+           WHERE transport_id = ? AND remote_actor_id NOT GLOB '__transport__*'
            ORDER BY remote_actor_id ASC, remote_actor_epoch ASC`,
           transportId
         )
       : this.engine.all<RawCursorRow>(
           `SELECT * FROM sync_cursors
-           WHERE remote_actor_id != '__transport__'
+           WHERE remote_actor_id NOT GLOB '__transport__*'
            ORDER BY transport_id ASC, remote_actor_id ASC, remote_actor_epoch ASC`
         )
     return rows.map((r) => this.mapCursorRow(r))
@@ -801,6 +801,51 @@ export class OperationStore implements IOperationStore {
       createdAt: r.created_at,
       updatedAt: r.updated_at
     }))
+  }
+
+  /**
+   * The global outbox status only means at least one destination received the
+   * operation. Keep delivery watermarks per destination (including folder path
+   * or Drive vault changes). Replaying older v1 history is idempotent by op ID.
+   */
+  public listUndelivered(scope: string, ledgerId: string): ImmutableLedgerOperation[] {
+    const row = this.engine.get<{ value_json: string }>(
+      'SELECT value_json FROM local_preferences WHERE key = ?', scope
+    )
+    const delivered: Record<string, number> = row ? JSON.parse(row.value_json) : {}
+    const actors = this.engine.all<{ actor_id: string; actor_epoch: number }>(
+      `SELECT DISTINCT l.actor_id, l.actor_epoch FROM ledger_operations l
+       JOIN sync_outbox q ON q.operation_id = l.operation_id WHERE l.ledger_id = ?`, ledgerId
+    )
+    const result: ImmutableLedgerOperation[] = []
+    for (const { actor_id, actor_epoch } of actors) {
+      const seq = delivered[`${actor_id}:${actor_epoch}`] ?? 0
+      const ops = this.engine.all<RawLedgerOpRow>(
+        `SELECT l.* FROM ledger_operations l JOIN sync_outbox q ON q.operation_id = l.operation_id
+         WHERE l.ledger_id = ? AND l.actor_id = ? AND l.actor_epoch = ? AND l.actor_seq > ?
+         ORDER BY l.actor_seq`, ledgerId, actor_id, actor_epoch, seq
+      )
+      for (const op of ops) result.push(this.mapOpRow(op))
+    }
+    return result
+  }
+
+  public recordDelivery(scope: string, ops: readonly ImmutableLedgerOperation[]): void {
+    this.engine.transaction(() => {
+      const row = this.engine.get<{ value_json: string }>(
+        'SELECT value_json FROM local_preferences WHERE key = ?', scope
+      )
+      const vector: Record<string, number> = row ? JSON.parse(row.value_json) : {}
+      for (const op of ops) {
+        const key = `${op.actorId}:${op.actorEpoch}`
+        vector[key] = Math.max(vector[key] ?? 0, op.actorSequence)
+      }
+      this.engine.run(
+        'INSERT OR REPLACE INTO local_preferences(key, value_json, updated_at) VALUES (?, ?, ?)',
+        scope, JSON.stringify(vector), this.nowProvider().toISOString()
+      )
+      this.markOutboxAcked(ops.map((op) => op.operationId))
+    })
   }
 
   public countPendingOutbox(): number {

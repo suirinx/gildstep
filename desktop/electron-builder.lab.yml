@@ -1,0 +1,10 @@
+extends: ./electron-builder.yml
+appId: io.github.suirinx.gildstep.lab
+productName: GildstepLab
+extraMetadata:
+  name: gildstep-lab
+  productName: GildstepLab
+win:
+  executableName: GildstepLab
+nsis:
+  shortcutName: Gildstep Lab

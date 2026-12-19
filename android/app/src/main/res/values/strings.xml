@@ -6,6 +6,7 @@
     <string name="broker_account_conflict_locked">Resolve the outstanding broker conflict in the conflict center before importing again.</string>
     <string name="broker_batch_conflict">The statement contains conflicting rows. Nothing was imported. To correct a record, reverse it first and then import the full statement again.</string>
     <!-- Brand -->
+    <string name="app_name_lab">Gildstep Lab</string>
     <string name="app_name">Gildstep</string>
     <string name="app_tagline">Offline-First Personal Wealth Ledger</string>
 
@@ -49,10 +50,10 @@
     <!-- 3-Step Zero-Demo Onboarding -->
     <string name="onboard_step_indicator">Step %1$d of 3</string>
     <string name="onboard_step1_title">Your Private Wealth Ledger</string>
-    <string name="onboard_step1_subtitle" formatted="false">100% offline-first. No account sign-up, no demo clutter, and zero cloud lock-in.</string>
+    <string name="onboard_step1_subtitle" formatted="false">Start with your current holdings. No sign-up required, even offline.</string>
     <string name="onboard_create_new">Create My Ledger</string>
     <string name="onboard_open_restore">Open or Restore Existing Ledger</string>
-    <string name="onboard_privacy_promise">All balances stay on your device by default and are protected with end-to-end encryption whenever you choose to sync or back up.</string>
+    <string name="onboard_privacy_promise">Your ledger stays on this device by default. Enable encrypted sync to continue on your computer.</string>
     <string name="onboard_step2_title">Quick Preferences</string>
     <string name="onboard_step2_subtitle">Smart defaults are ready — adjust anytime or continue in one tap.</string>
     <string name="onboard_field_timezone">Valuation Timezone</string>
@@ -201,11 +202,11 @@
     <string name="import_paste_card_title">Paste Table or Broker Text</string>
     <string name="import_commit_batch">Import %1$d New Record(s)</string>
     <string name="sync_screen_title">Multi-Device Sync</string>
-    <string name="sync_tailscale_title">Tailscale Private Direct Sync (Recommended)</string>
-    <string name="sync_tailscale_desc">Direct encrypted sync between phone and computer across any network with permanent device trust.</string>
-    <string name="sync_gdrive_title">Google Drive Encrypted Sync</string>
-    <string name="sync_gdrive_prebuilt_note">This standalone build has no bundled Google Cloud project ID. Use Tailscale, LAN, WebDAV, or a synced folder right away, or build with your own Google Cloud Client ID.</string>
-    <string name="sync_more_options">More Sync Options (LAN · WebDAV · Synced Folder)</string>
+    <string name="sync_tailscale_title">Sync with your computer</string>
+    <string name="sync_tailscale_desc">Scan the code on your computer, then check that the six digits match on both devices.</string>
+    <string name="sync_gdrive_title">Google Drive</string>
+    <string name="sync_gdrive_prebuilt_note">You cannot connect a new Google Drive account here yet. To sync now, pair with your computer above.</string>
+    <string name="sync_more_options">Other sync options</string>
     <string name="sync_conflicts_title">Conflicts Needing Review (%1$d)</string>
     <string name="settings_title">Settings</string>
     <string name="settings_appearance">Appearance &amp; Display</string>

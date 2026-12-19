@@ -90,7 +90,7 @@ export class SyncCoordinator implements ISyncCoordinator {
   private readonly nowProvider: () => Date
   private readonly targetBatchBytes: number
   private readonly transports = new Map<SyncTransportId, SyncTransport>()
-  private readonly seenRemoteObjectsByTransport = new Map<SyncTransportId, Set<string>>()
+  private readonly seenRemoteObjectsByTransport = new Map<string, Set<string>>()
   private syncMutex: Promise<void> = Promise.resolve()
 
   constructor(deps: SyncCoordinatorDeps) {
@@ -143,6 +143,9 @@ export class SyncCoordinator implements ISyncCoordinator {
         ? [this.transports.get(transportId)].filter((t): t is SyncTransport => Boolean(t))
         : [...this.transports.values()]
 
+      if (transportId && !targets.length) {
+        throw new SyncTransportError('NOT_FOUND', 'Sync destination is unavailable')
+      }
       const summaries: SyncRunSummary[] = []
       for (const transport of targets) {
         const summary = await this.syncSingleTransport(transport)
@@ -181,22 +184,21 @@ export class SyncCoordinator implements ISyncCoordinator {
     // Object-Store Transport Pipeline (Google Drive / WebDAV / Folder-SAF)
     await transport.connect()
     try {
-      const seenSet =
-        this.seenRemoteObjectsByTransport.get(transport.id) ?? new Set<string>()
-      this.seenRemoteObjectsByTransport.set(transport.id, seenSet)
+      const scope = 'sync.delivery.' + crypto.createHash('sha256')
+        .update(JSON.stringify([identity.ledgerId, transport.id, transport.deliveryScope])).digest('hex')
+      const seenSet = this.seenRemoteObjectsByTransport.get(scope) ?? new Set<string>()
+      this.seenRemoteObjectsByTransport.set(scope, seenSet)
 
-      const changeToken = this.operationStore.getRemoteChangeToken(transport.id)
+      const feed = transport.capabilities.supportsIncrementalChangeFeed ? '__transport__' + scope : '__transport__'
+      const changeToken = this.operationStore.getRemoteChangeToken(transport.id, feed)
       const discovered = await transport.discoverChanges({
         remoteChangeToken: changeToken,
         knownVersionVector: this.operationStore.getVersionVector()
       })
 
-      if (discovered.nextChangeToken !== null) {
-        this.operationStore.updateRemoteChangeToken(transport.id, discovered.nextChangeToken)
-      }
-
       // Download order: bootstrap epoch bundles -> checkpoints -> op_batches -> acks
-      const toDownload = discovered.refs.filter(
+      const uniqueRefs = new Map(discovered.refs.map((ref) => [ref.objectId, ref]))
+      const toDownload = [...uniqueRefs.values()].filter(
         (ref) =>
           ref.kind === 'bootstrap' ||
           ref.kind === 'ack' ||
@@ -210,22 +212,30 @@ export class SyncCoordinator implements ISyncCoordinator {
 
       if (toDownload.length > 0) {
         const downloaded = await transport.download(toDownload)
+        const outstanding = new Map(toDownload.map((ref) => [ref.objectId, ref.kind]))
+        for (const { ref } of downloaded) {
+          if (outstanding.get(ref.objectId) !== ref.kind || !outstanding.delete(ref.objectId)) {
+            throw new SyncTransportError('INTEGRITY_ERROR', 'Unexpected sync download')
+          }
+        }
+        if (outstanding.size > 0) {
+          throw new SyncTransportError('NETWORK_ERROR', 'Incomplete sync download', { retryable: true })
+        }
 
         // 1. Apply any newer bootstrap epoch rotation bundles FIRST so later epochs decrypt cleanly!
-        const bootstrapObjs = downloaded.filter((d) => d.ref.kind === 'bootstrap')
-        for (const b of bootstrapObjs) {
-          try {
-            const bundle = JSON.parse(Buffer.from(b.bytes).toString('utf8')) as EpochRotationBundle
-            if (bundle.payload.keyEpoch > this.keyManager.activeKeyEpoch) {
-              this.deviceRegistry.applySignedEpochBundle({
-                bundle,
-                localDeviceId: identity.deviceId,
-                localX25519PrivateKeyRaw: identity.keys.x25519PrivateKeyRaw,
-                keyManager: this.keyManager
-              })
-            }
-          } catch {
-            // Ignore foreign or already-applied bootstrap bundles
+        const bundles = downloaded
+          .filter((d) => d.ref.kind === 'bootstrap')
+          .map((b) => JSON.parse(Buffer.from(b.bytes).toString('utf8')) as EpochRotationBundle)
+          .filter((bundle) => bundle.payload?.ledgerId === identity.ledgerId)
+          .sort((a, b) => a.payload.keyEpoch - b.payload.keyEpoch)
+        for (const bundle of bundles) {
+          if (bundle.payload.keyEpoch > this.keyManager.activeKeyEpoch) {
+            this.deviceRegistry.applySignedEpochBundle({
+              bundle,
+              localDeviceId: identity.deviceId,
+              localX25519PrivateKeyRaw: identity.keys.x25519PrivateKeyRaw,
+              keyManager: this.keyManager
+            })
           }
         }
 
@@ -233,6 +243,7 @@ export class SyncCoordinator implements ISyncCoordinator {
         for (const cp of downloaded.filter((d) => d.ref.kind === 'checkpoint')) {
           const applied = this.checkpointService.applyCheckpointPacket({
             packetBytes: cp.bytes,
+            remoteObjectRef: cp.ref.objectId,
             mergeEngine: this.mergeEngine,
             transportId: transport.id,
             localDeviceId: identity.deviceId
@@ -248,15 +259,17 @@ export class SyncCoordinator implements ISyncCoordinator {
         const incomingOps: ImmutableLedgerOperation[] = []
         for (const obj of downloaded.filter((d) => d.ref.kind === 'op_batch')) {
           const decoded = this.keyManager.decodePacket(obj.bytes)
-          if (decoded.header.kind !== 'op_batch') continue
+          if (decoded.header.kind !== 'op_batch') {
+            throw new SyncTransportError('INTEGRITY_ERROR', 'Operation batch expected')
+          }
           const parsed = JSON.parse(decoded.plaintext.toString('utf8')) as {
             operations?: ImmutableLedgerOperation[]
           }
-          if (Array.isArray(parsed.operations)) {
-            incomingOps.push(...parsed.operations)
-            downloadedOps += parsed.operations.length
+          if (!Array.isArray(parsed.operations) || parsed.operations.length === 0) {
+            throw new SyncTransportError('INTEGRITY_ERROR', 'Missing operations in batch')
           }
-          seenSet.add(obj.ref.objectId)
+          for (const op of parsed.operations) incomingOps.push(op)
+          downloadedOps += parsed.operations.length
         }
 
         if (incomingOps.length > 0) {
@@ -264,9 +277,18 @@ export class SyncCoordinator implements ISyncCoordinator {
             transportId: transport.id,
             remoteObjectRefPrefix: `${transport.id}`
           })
+          if (mergeOutcome.rejectedOperationIds.length > 0) {
+            throw new SyncTransportError('INTEGRITY_ERROR', 'Some operations could not be applied')
+          }
           appliedOps += mergeOutcome.appliedOperationIds.length
           pendingOps += mergeOutcome.pendingOperationIds.length
           quarantinedConflicts += mergeOutcome.quarantinedConflictIds.length
+        }
+
+        // Advance only after the merge transaction commits. A failed download or
+        // projection must be replayable, including in the same application process.
+        for (const { ref } of downloaded) {
+          if (ref.kind === 'op_batch') seenSet.add(ref.objectId)
         }
 
         // 4. Decode peer acknowledgements to feed ACK-gated pruning!
@@ -276,9 +298,11 @@ export class SyncCoordinator implements ISyncCoordinator {
             if (decoded.header.kind !== 'ack') continue
             const ackPayload = JSON.parse(decoded.plaintext.toString('utf8')) as {
               deviceId?: string
+              ledgerId?: string
               checkpointId?: string | null
             }
-            if (ackPayload.deviceId && ackPayload.checkpointId) {
+            if (ackPayload.deviceId && ackPayload.checkpointId &&
+                (ackPayload.ledgerId === undefined || ackPayload.ledgerId === identity.ledgerId)) {
               this.operationStore.recordCheckpointAck(ackPayload.checkpointId, ackPayload.deviceId)
             }
           } catch {
@@ -287,26 +311,39 @@ export class SyncCoordinator implements ISyncCoordinator {
         }
       }
 
-      // 5. Batch queued outbox ops into 64-256 KiB opaque GSOP1 objects and upload
-      const queued = this.operationStore.listQueuedOutboxPackets(1000)
-      let uploadedOps = 0
-      if (queued.length > 0) {
-        const opsToUpload: ImmutableLedgerOperation[] = []
-        for (const row of queued) {
-          const op = this.operationStore.getOperationById(row.operationId)
-          if (op) opsToUpload.push(op)
-        }
+      if (discovered.nextChangeToken !== null) {
+        this.operationStore.updateRemoteChangeToken(transport.id, discovered.nextChangeToken, feed)
+      }
 
+      // 5. Batch queued outbox ops into 64-256 KiB opaque GSOP1 objects and upload
+      const queued = this.operationStore.listUndelivered(scope, identity.ledgerId)
+      let uploadedOps = 0
+      for (let start = 0; start < queued.length; start += 1000) {
+        if (this.isLocked() || this.engine.isFrozenReadOnly()) {
+          throw new SyncTransportError('LOCKED', 'Sync was paused')
+        }
+        const opsToUpload = queued.slice(start, start + 1000)
         const uploadObjects = this.packOperationsIntoBatches(
           opsToUpload,
           Math.min(this.targetBatchBytes, transport.capabilities.maxBatchBytes)
         )
         const receipts = await transport.upload(uploadObjects)
+        const expected = new Map(uploadObjects.map((o) => [o.objectName, o.packetSha256]))
+        const uploaded = new Set<string>()
         for (const receipt of receipts) {
-          seenSet.add(receipt.objectId)
+          if (!receipt.objectId || uploaded.has(receipt.objectId) ||
+              expected.get(receipt.objectName) !== receipt.packetSha256 ||
+              !expected.delete(receipt.objectName)) {
+            throw new SyncTransportError('INTEGRITY_ERROR', 'Invalid upload confirmation')
+          }
+          uploaded.add(receipt.objectId)
         }
-        this.operationStore.markOutboxAcked(opsToUpload.map((o) => o.operationId))
-        uploadedOps = opsToUpload.length
+        if (expected.size > 0) {
+          throw new SyncTransportError('NETWORK_ERROR', 'Missing upload confirmation', { retryable: true })
+        }
+        for (const objectId of uploaded) seenSet.add(objectId)
+        this.operationStore.recordDelivery(scope, opsToUpload)
+        uploadedOps += opsToUpload.length
       }
 
       // 6. Publish encrypted head & acknowledgement progress
@@ -337,6 +374,7 @@ export class SyncCoordinator implements ISyncCoordinator {
         plaintext: Buffer.from(
           JSON.stringify({
             deviceId: identity.deviceId,
+            ledgerId: identity.ledgerId,
             appliedVector: this.operationStore.getVersionVector(),
             checkpointId: latestCp?.checkpointId ?? null,
             ackedAtUtc: this.nowProvider().toISOString()
@@ -352,10 +390,15 @@ export class SyncCoordinator implements ISyncCoordinator {
       })
 
       // 7. ACK-gated pruning (ONLY when EVERY active device has ACKed latest checkpoint!)
-      if (latestCp && isPrunableTransport(transport)) {
+      // A locally created or differently hosted checkpoint is not proof that the
+      // target contains a recoverable copy. Only prune objects listed on this target.
+      const checkpointRef = latestCp && this.operationStore.getCheckpointRecord(latestCp.checkpointId)?.remoteObjectRef
+      if (latestCp && isPrunableTransport(transport) && !this.isLocked() &&
+          discovered.fullRescanPerformed && checkpointRef && uniqueRefs.get(checkpointRef)?.kind === 'checkpoint') {
         const pruneCheck = this.checkpointService.evaluatePrunableChunks(latestCp.checkpointId)
         if (pruneCheck.eligible && pruneCheck.prunableChunkRefs.length > 0) {
-          await transport.deleteObjects(pruneCheck.prunableChunkRefs)
+          const toDelete = pruneCheck.prunableChunkRefs.filter((id) => uniqueRefs.get(id)?.kind === 'op_batch')
+          if (toDelete.length) await transport.deleteObjects(toDelete)
         }
       }
 
@@ -405,7 +448,7 @@ export class SyncCoordinator implements ISyncCoordinator {
       const epoch = this.keyManager.hasEpochKey(op.keyEpoch)
         ? op.keyEpoch
         : this.keyManager.activeKeyEpoch
-      const est = JSON.stringify(op).length
+      const est = Buffer.byteLength(JSON.stringify(op), 'utf8') + 1
       if (
         currentOps.length > 0 &&
         (epoch !== currentEpoch || approxBytes + est > maxBatchBytes)

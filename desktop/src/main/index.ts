@@ -1,4 +1,3 @@
-import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -140,7 +139,13 @@ let probeTempDir: string | null = null
 
 // Task 11A P1: Set canonical app name BEFORE any app.getPath('userData') call so
 // packaged Windows production builds persist cleanly under `%APPDATA%\Gildstep` (Spec §3.1).
-app.setName('Gildstep')
+const labBuild = (!app.isPackaged && process.env.GILDSTEP_LAB === '1') ||
+  app.getName() === 'GildstepLab' || path.basename(process.execPath).toLowerCase() === 'gildsteplab.exe'
+app.setName(labBuild ? 'GildstepLab' : 'Gildstep')
+if (labBuild) {
+  app.setAppUserModelId('io.github.suirinx.gildstep.lab')
+  app.setPath('userData', path.join(app.getPath('appData'), 'GildstepLab'))
+}
 
 if (isStep0Probe) {
   probeTempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gildstep-step0-'))
@@ -755,11 +760,13 @@ if (isStep0Probe) {
       setBackupDrillReader(() => backupDrillService.getLastDrill())
 
       const updateCheckService = createUpdateCheckService({
+        labBuild,
         getCurrentVersion: () => APP_VERSION,
         getSession: () => intelElectronSession
       })
 
       const appUpdaterService = createAppUpdaterService({
+        labBuild,
         securityDir: storagePaths.securityDir,
         updatesDir: path.join(storagePaths.userDataDir, 'updates'),
         isPortableRuntime: () =>
@@ -779,15 +786,6 @@ if (isStep0Probe) {
             createTriggeredAutoBackup(currentEngine, storagePaths, 'pre_db_upgrade')
           )
           return entry.fullPath
-        },
-        spawnInstaller: (exePath, args) => {
-          const child = spawn(exePath, args, {
-            detached: true,
-            stdio: 'ignore',
-            shell: false,
-            windowsHide: args.includes('/S')
-          })
-          child.unref()
         },
         openFolder: (dirPath) => shell.openPath(dirPath),
         requestQuit: () => {

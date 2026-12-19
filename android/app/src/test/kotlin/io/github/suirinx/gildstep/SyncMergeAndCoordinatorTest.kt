@@ -30,6 +30,11 @@ import io.github.suirinx.gildstep.sync.protocol.VaultKeyManager
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectKind
 import io.github.suirinx.gildstep.sync.transports.RemoteObjectRef
 import io.github.suirinx.gildstep.sync.transports.SafFolderTransport
+import io.github.suirinx.gildstep.sync.transports.SyncTransport
+import io.github.suirinx.gildstep.sync.transports.TransportCursor
+import io.github.suirinx.gildstep.sync.transports.EncryptedSyncObject
+import io.github.suirinx.gildstep.sync.transports.DownloadedSyncObject
+import io.github.suirinx.gildstep.sync.transports.UploadReceipt
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import java.io.File
 import java.time.Instant
@@ -361,6 +366,124 @@ class SyncMergeAndCoordinatorTest {
         assertTrue(out.evaluation.conflicts.any { it.conflictKind == "unknown_op_type" })
     }
 
+    private fun deposit() = signedOp(deviceA, 1L, "DEPOSIT", "deposit", buildJsonObject {
+        put("accountId", JsonPrimitive("acc-1"))
+        put("currency", JsonPrimitive("CNY"))
+        put("grossAmount", JsonPrimitive("12.34"))
+    })
+
+    @Test
+    fun failedProjectionAndPartialDownloadLeaveFeedReplayable(): Unit = runBlocking {
+        val folder = SafFolderTransport(testDir, ledgerId)
+        var fail = true
+        val failing = MergeEngine(opStore, ledgerId, onOperationsEvaluated = { _, _ ->
+            if (fail) error("projection failed")
+        })
+        val coordinator = SyncCoordinator(ledgerId, opStore, failing, syncRepo, guard)
+        val batch = coordinator.chunkOperationsForUpload(listOf(deposit()), keyManager, 65536)
+        val id = folder.upload(batch).single().objectId
+        var incomplete = true
+        val transport = object : SyncTransport by folder {
+            override suspend fun discoverChanges(cursor: TransportCursor) =
+                folder.discoverChanges(cursor).copy(nextChangeToken = "next")
+            override suspend fun download(refs: List<RemoteObjectRef>): List<DownloadedSyncObject> =
+                if (incomplete) emptyList() else folder.download(refs)
+        }
+        assertFalse(coordinator.syncWithTransport(transport, deviceB, keyManager).succeeded)
+        incomplete = false
+        assertFalse(coordinator.syncWithTransport(transport, deviceB, keyManager).succeeded)
+        assertFalse(opStore.isInboxObjectAlreadySeen(folder.id, id))
+        assertTrue(opStore.listAllOperations().isEmpty())
+        assertTrue(opStore.getCursor(folder.id, "__transport_feed__", 1) == null)
+        fail = false
+        assertTrue(coordinator.syncWithTransport(transport, deviceB, keyManager).succeeded)
+        assertTrue(opStore.isInboxObjectAlreadySeen(folder.id, id))
+        assertEquals(1, opStore.listAllOperations().size)
+        assertEquals("next", opStore.getCursor(folder.id, "__transport_feed__", 1)?.remoteChangeToken)
+    }
+
+    @Test
+    fun handlesDesktopProgressAndStoresCheckpointBeforePublishingAck(): Unit = runBlocking {
+        val folder = SafFolderTransport(testDir, ledgerId)
+        val coordinator = SyncCoordinator(ledgerId, opStore, mergeEngine, syncRepo, guard)
+        val ack = keyManager.encodePacket("ack",
+            """{"deviceId":"${deviceA.deviceId}","checkpointId":null,"appliedVector":{},"ackedAtUtc":"now"}""".toByteArray())
+        val cpId = "desktop-checkpoint"
+        val op = deposit()
+        val payload = """{"checkpointId":"$cpId","ledgerId":"$ledgerId","protocolVersion":1,"keyEpoch":1,
+            "versionVector":{"${deviceA.deviceId}:1":1},"appliedOperationIds":["${op.operationId}"],
+            "coveredChunkRefs":[],"createdAtUtc":"2026-01-01T00:00:00Z","operations":[${op.toWireJsonObject()}]}"""
+        val cp = keyManager.encodePacket("checkpoint", payload.toByteArray())
+        folder.upload(listOf(
+            EncryptedSyncObject(RemoteObjectKind.ACK, "1111111111111111.bin", 1, ack.packetSha256, ack.packet),
+            EncryptedSyncObject(RemoteObjectKind.CHECKPOINT, "2222222222222222.bin", 1, cp.packetSha256, cp.packet),
+        ))
+        assertTrue(coordinator.syncWithTransport(folder, deviceB, keyManager).succeeded)
+        assertEquals(cpId, opStore.getLatestCheckpoint()?.checkpointId)
+        assertEquals(1, opStore.listAllOperations().size)
+        opStore.recordCheckpointAck(cpId, deviceA.deviceId)
+        assertTrue(opStore.isCheckpointAckedByAllActiveDevices(cpId))
+        assertTrue(coordinator.syncWithTransport(folder, deviceB, keyManager).succeeded)
+        assertTrue(opStore.isCheckpointAckedByAllActiveDevices(cpId))
+    }
+
+    private fun queueDeposit() {
+        val op = deposit()
+        opStore.insertOperationIfAbsent(op, "applied")
+        val packet = keyManager.encodePacket("op_batch", op.toWireJsonObject().toString().toByteArray(), compression = "none")
+        dbHelper.writableDatabase.execSQL(
+            """INSERT INTO sync_outbox
+                (id, operation_id, key_epoch, packet_hash, encrypted_blob, byte_length, created_at, updated_at)
+                VALUES ('test', ?, 1, ?, ?, ?, 'now', 'now')""",
+            arrayOf(op.operationId, packet.packetSha256, packet.packet, packet.packet.size),
+        )
+    }
+
+    @Test
+    fun overlappingBatchesAreCountedOnceAndManualSyncDoesNotEnableBackgroundSync(): Unit = runBlocking {
+        val coordinator = SyncCoordinator(ledgerId, opStore, mergeEngine, syncRepo, guard)
+        val folder = SafFolderTransport(File(testDir, "overlap"), ledgerId)
+        val op = deposit()
+        repeat(2) { folder.upload(coordinator.chunkOperationsForUpload(listOf(op), keyManager, 65536)) }
+        assertEquals(1, coordinator.syncWithTransport(folder, deviceB, keyManager).appliedOps)
+        assertFalse(syncRepo.listTransportConfigs().single().enabled)
+        folder.upload(coordinator.chunkOperationsForUpload(listOf(op), keyManager, 65536))
+        assertEquals(0, coordinator.syncWithTransport(folder, deviceB, keyManager).appliedOps)
+        assertEquals(1, opStore.listAllOperations().size)
+    }
+
+    @Test
+    fun directAckDoesNotStarveTheSecondFolder(): Unit = runBlocking {
+        queueDeposit()
+        opStore.markOutboxAcked(opStore.listQueuedOutboxOperationIds())
+        val coordinator = SyncCoordinator(ledgerId, opStore, mergeEngine, syncRepo, guard)
+        val first = SafFolderTransport(File(testDir, "first"), ledgerId)
+        val second = SafFolderTransport(File(testDir, "second"), ledgerId)
+        assertEquals(1, coordinator.syncWithTransport(first, deviceA, keyManager).uploadedOps)
+        assertEquals(0, coordinator.syncWithTransport(first, deviceA, keyManager).uploadedOps)
+        assertEquals(1, coordinator.syncWithTransport(second, deviceA, keyManager).uploadedOps)
+        assertEquals(0, coordinator.syncWithTransport(first, deviceA, keyManager).uploadedOps)
+        assertEquals(1, opStore.listAllOperations().size)
+    }
+
+    @Test
+    fun invalidUploadReceiptsKeepOutboxQueued(): Unit = runBlocking {
+        queueDeposit()
+        val coordinator = SyncCoordinator(ledgerId, opStore, mergeEngine, syncRepo, guard)
+        val folder = SafFolderTransport(testDir, ledgerId)
+        var incomplete = true
+        val transport = object : SyncTransport by folder {
+            override suspend fun upload(objects: List<EncryptedSyncObject>): List<UploadReceipt> =
+                if (incomplete) emptyList() else listOf(UploadReceipt("stub", objects.single().objectName, "wrong"))
+        }
+        assertFalse(coordinator.syncWithTransport(transport, deviceA, keyManager).succeeded)
+        incomplete = false
+        assertFalse(coordinator.syncWithTransport(transport, deviceA, keyManager).succeeded)
+        assertEquals(1, syncRepo.countPendingOutbox())
+        assertEquals(1, coordinator.syncWithTransport(folder, deviceA, keyManager).uploadedOps)
+        assertEquals(0, syncRepo.countPendingOutbox())
+    }
+
     @Test
     fun `full-history checkpoint round-trips and ACK-gated pruning refuses until ALL active devices ACK`() = runBlocking {
         val op1 = signedOp(deviceA, 1L, "DEPOSIT", "e-cp-1", buildJsonObject { put("accountId", JsonPrimitive("acc-1")); put("currency", JsonPrimitive("CNY")); put("grossAmount", JsonPrimitive("500.00")) })
@@ -392,7 +515,10 @@ class SyncMergeAndCoordinatorTest {
         // Now deviceB ACKs too -> ALL active devices ACKed -> pruning succeeds!
         opStore.recordCheckpointAck(cpRec.checkpointId, deviceB.deviceId)
         assertTrue(opStore.isCheckpointAckedByAllActiveDevices(cpRec.checkpointId))
-        assertEquals(1, coordinator.pruneRemoteChunksIfAllDevicesAcked(transport, cpRec.checkpointId, listOf(chunkRef)))
+        val uncovered = transport.upload(coordinator.chunkOperationsForUpload(listOf(op1), keyManager, 128 * 1024)).single()
+        val otherRef = RemoteObjectRef(RemoteObjectKind.OP_BATCH, uncovered.objectId)
+        assertEquals(1, coordinator.pruneRemoteChunksIfAllDevicesAcked(transport, cpRec.checkpointId, listOf(chunkRef, otherRef)))
+        assertEquals(1, transport.download(listOf(otherRef)).size)
     }
 
     @Test

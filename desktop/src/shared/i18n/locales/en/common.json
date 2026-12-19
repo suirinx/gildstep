@@ -16,11 +16,11 @@
   "emergencyKit": "Personal Asset Emergency Handover Kit",
   "updateBannerTitle": "Gildstep v{{version}} is available",
   "updateBannerDownload": "Download Update",
-  "updateBannerInstall": "Install & Restart",
+  "updateBannerInstall": "Open installer",
   "updateBannerPortable": "Open Portable Package",
   "updateBannerViewRelease": "View Release",
   "updateBannerDismiss": "Dismiss",
   "updateDownloadingPct": "Downloading update ({{pct}}%)…",
-  "updateVerifiedReady": "SHA-256 verified · Ready to install",
-  "updateBackingUp": "Creating pre-upgrade ledger backup…"
+  "updateVerifiedReady": "Download verified and ready",
+  "updateBackingUp": "Backing up your ledger…"
 }

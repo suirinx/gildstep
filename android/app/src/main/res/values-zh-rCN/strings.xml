@@ -6,6 +6,7 @@
     <string name="broker_account_conflict_locked">该账户存在未决券商冲突，请先前往冲突中心裁决后再导入。</string>
     <string name="broker_batch_conflict">对账单含冲突行，已整批拦截；如需更正请先冲正原记录后重新导入完整对账单</string>
     <!-- 品牌 -->
+    <string name="app_name_lab">星阶 测试版</string>
     <string name="app_name">星阶</string>
     <string name="app_tagline">离线优先的个人加密资产账本</string>
 
@@ -49,12 +50,12 @@
     <!-- 零样本 3 步引导 -->
     <string name="onboard_step_indicator">第 %1$d / 3 步</string>
     <string name="onboard_step1_title">开启您的私人资产账本</string>
-    <string name="onboard_step1_subtitle">无需注册、无需联网、无任何示范假数据，手机端即可完整记账与核算收益。</string>
+    <string name="onboard_step1_subtitle">不用注册，离线也能记账。从已有持仓开始，看看每天的变化。</string>
     <string name="onboard_create_new">新建我的账本</string>
     <string name="onboard_open_restore">打开 / 恢复已有账本</string>
-    <string name="onboard_privacy_promise">您的账本始终优先保存在本机，仅在您主动同步或导出备份时采用端到端加密传输。</string>
+    <string name="onboard_privacy_promise">账本默认保存在这台设备上。需要在电脑上继续使用时，可以开启加密同步。</string>
     <string name="onboard_step2_title">基础偏好设置</string>
-    <string name="onboard_step2_subtitle">已为您预填常用默认值，可一键跳过，日后随时在设置中修改。</string>
+    <string name="onboard_step2_subtitle">先选好币种和涨跌色，其他选项可以稍后在设置里调整。</string>
     <string name="onboard_field_timezone">估值时区</string>
     <string name="onboard_step3_title">记录第一项资产</string>
     <string name="onboard_step3_subtitle">按习惯选择一种方式开始，也可以先进入空白总览页浏览。</string>
@@ -201,11 +202,11 @@
     <string name="import_paste_card_title">剪贴板粘贴记账</string>
     <string name="import_commit_batch">确认导入 %1$d 条新记录</string>
     <string name="sync_screen_title">多端同步与备份</string>
-    <string name="sync_tailscale_title">私有组网直连同步（推荐）</string>
-    <string name="sync_tailscale_desc">永久信任设备后，手机与电脑随时加密直连同步，无需反复扫码。</string>
-    <string name="sync_gdrive_title">谷歌云盘加密同步</string>
-    <string name="sync_gdrive_prebuilt_note">当前公开预编译版未内置官方谷歌云项目凭据，推荐使用私有组网直连、局域网、网络磁盘同步或同步文件夹；自编译用户可配置自有项目。</string>
-    <string name="sync_more_options">更多同步方式（局域网 · 网络磁盘同步 · 同步文件夹）</string>
+    <string name="sync_tailscale_title">与电脑同步</string>
+    <string name="sync_tailscale_desc">扫描电脑端显示的二维码，核对两台设备上的六位数字后完成配对。</string>
+    <string name="sync_gdrive_title">Google Drive</string>
+    <string name="sync_gdrive_prebuilt_note">这里暂时不能连接新的 Google Drive 账号。如需同步，请先扫码与电脑配对。</string>
+    <string name="sync_more_options">其他同步方式</string>
     <string name="sync_conflicts_title">待核对冲突（%1$d）</string>
     <string name="settings_title">外观与安全设置</string>
     <string name="settings_appearance">外观与涨跌配色</string>

@@ -272,6 +272,28 @@ class SyncStateRepository(
         onMutated()
     }
 
+    /** A late sync completion must not overwrite a newly changed endpoint or enable auto-sync. */
+    suspend fun recordTransportStatus(
+        transportId: String,
+        success: Boolean,
+        errorCode: String?,
+        timestampUtc: String,
+    ) = withContext(Dispatchers.IO) {
+        recoveryGuard.ensureWritable()
+        val values = ContentValues().apply {
+            if (success) put("last_sync_at", timestampUtc)
+            put("last_status", if (success) "ok" else "error")
+            put("last_error_code", errorCode)
+            put("updated_at", timestampUtc)
+        }
+        val db = dbHelper.writableDatabase
+        if (db.update("sync_transport_configs", values, "transport_id = ?", arrayOf(transportId)) == 0) {
+            values.put("transport_id", transportId)
+            db.insertWithOnConflict("sync_transport_configs", null, values, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+        onMutated()
+    }
+
     suspend fun listTransportConfigs(): List<SyncTransportConfigRecord> = withContext(Dispatchers.IO) {
         val out = mutableListOf<SyncTransportConfigRecord>()
         dbHelper.readableDatabase.rawQuery(

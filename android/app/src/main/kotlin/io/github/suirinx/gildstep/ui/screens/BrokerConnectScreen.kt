@@ -125,6 +125,7 @@ fun BrokerConnectScreen(
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val revision by viewModel.ledgerRevision.collectAsStateWithLifecycle()
+    val needsOrderCheck by viewModel.orderNeedsCheck.collectAsStateWithLifecycle()
     val provider = when (state.activeTab) {
         BrokerConnectTab.IBKR_FLEX -> BrokerProviderId.IBKR_FLEX
         BrokerConnectTab.SCHWAB -> BrokerProviderId.SCHWAB
@@ -199,7 +200,7 @@ fun BrokerConnectScreen(
 
     // Confirmation Dialog States
     var showUnlockConfirmDialog by rememberSaveable { mutableStateOf(false) }
-    var showSubmitConfirmDialog by rememberSaveable { mutableStateOf(false) }
+    var showSubmitConfirmDialog by remember(state.orderPreview, privacyMasked) { mutableStateOf(false) }
     var pendingCancelOrder by remember { mutableStateOf<PendingCancelDialogState?>(null) }
 
     // P0 #2: Immediately dismiss stale cancel confirmation dialog whenever sessionVersion advances!
@@ -292,20 +293,20 @@ fun BrokerConnectScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = if (state.brokerReadOnlyLock) {
-                                        if (isZh) "只读安全锁已开启（下单限额 = 0）" else "Read-Only Safety Lock Active (Order Limit = 0)"
+                                        if (isZh) "当前为只读模式" else "Read-only mode"
                                     } else {
-                                        if (isZh) "实盘下单已解锁（请谨慎核对每笔委托）" else "Live Order Entry Unlocked (Review Every Order)"
+                                        if (isZh) "已开启实盘交易" else "Live trading is on"
                                     },
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.inkPrimary,
                                 )
                                 Text(
                                     text = if (state.brokerReadOnlyLock) {
-                                        if (isZh) "默认拦截所有真实下单/撤单/改单指令，仅允许查账、行情与订单预演。"
-                                        else "All live order submit/replace/cancel calls are blocked; accounts, quotes, and previews remain enabled."
+                                        if (isZh) "可查账户、看行情和预览订单。下单、改单和撤单已关闭。"
+                                        else "You can check accounts, view quotes and preview orders. Trading is off."
                                     } else {
-                                        if (isZh) "所有实盘委托仍需先预演并经二次确认弹窗后才会发送至券商。"
-                                        else "Every live order still requires explicit preview and 2-step confirmation before submission."
+                                        if (isZh) "确认后会向真实账户发送委托。请核对账户、方向、数量和价格。"
+                                        else "Confirmed orders go to your live account. Review the account, side, quantity and price."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = colors.inkSecondary,
@@ -328,7 +329,7 @@ fun BrokerConnectScreen(
                                 ) {
                                     Icon(Icons.Rounded.LockOpen, null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isZh) "解除只读锁（启用实盘）" else "Unlock Live Trading")
+                                    Text(if (isZh) "开启实盘交易" else "Unlock Live Trading")
                                 }
                             } else {
                                 Button(
@@ -341,7 +342,7 @@ fun BrokerConnectScreen(
                                 ) {
                                     Icon(Icons.Rounded.Lock, null, modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (isZh) "一键重新锁定（只读）" else "Re-Lock Read-Only")
+                                    Text(if (isZh) "切回只读" else "Re-Lock Read-Only")
                                 }
                             }
                         }
@@ -349,6 +350,24 @@ fun BrokerConnectScreen(
                 }
             }
 
+            if (needsOrderCheck) {
+                item {
+                    SectionCard(
+                        title = if (isZh) "上一笔交易需要核对" else "Check your last order",
+                        subtitle = if (isZh) "请先到券商核对委托和成交记录。核对前无法发送新的交易请求。" else
+                            "Check orders and fills with your broker. New trading requests are paused until you review them.",
+                        borderColor = colors.statusWarn,
+                    ) {
+                        OutlinedButton(
+                            onClick = viewModel::acknowledgeOrderCheck,
+                            enabled = !state.isBusy && !privacyMasked,
+                            modifier = Modifier.heightIn(min = 48.dp),
+                        ) {
+                            Text(if (isZh) "我已在券商核对" else "I checked with my broker")
+                        }
+                    }
+                }
+            }
             (block ?: state.statusCode)?.let { code ->
                 item {
                     Surface(
@@ -385,7 +404,9 @@ fun BrokerConnectScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text(
-                            text = localizedBrokerStatusMessage(warnCode, state.importedCount, isZh),
+                            text = warnCode.split("; ").joinToString("\n") { code ->
+                                localizedBrokerStatusMessage(code.substringBefore(':'), state.importedCount, isZh)
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.statusWarn,
                             modifier = Modifier.padding(12.dp),
@@ -413,6 +434,43 @@ fun BrokerConnectScreen(
                 )
             }
 
+            if (provider != null && state.snapshotImportPreview.firstOrNull()?.provider == provider) {
+                item {
+                    val activeSnapProvider = provider
+                    val positiveDeltas = state.snapshotImportPreview.filter { it.deltaQtyScaled > 0L }
+                    SectionCard(
+                        title = if (isZh) "持仓差额校准预演（${positiveDeltas.size} 项需补录）" else "Position Calibration Preview (${positiveDeltas.size} to add)",
+                        borderColor = colors.accentBorder,
+                    ) {
+                        if (positiveDeltas.isEmpty()) {
+                            Text(
+                                text = if (isZh) "本机账本持仓已覆盖全部券商持仓，无需补录差额。" else "Local ledger already covers all broker positions.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = colors.inkMuted,
+                            )
+                        } else {
+                            positiveDeltas.forEach { d ->
+                                Text(
+                                    text = "${if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else d.symbol} · +${PrivacyFormatters.formatQuantityScaled(d.deltaQtyScaled, privacyMasked)}",
+                                    style = GildstepType.tabularLabel,
+                                    color = colors.inkPrimary,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Button(
+                                onClick = { viewModel.importBrokerSnapshotToLedger(activeSnapProvider, allowPositionSnapshot = true) },
+                                enabled = !state.isBusy && !privacyMasked,
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
+                            ) {
+                                Text(if (isZh) "确认导入持仓差额快照" else "Confirm Position Delta Import")
+                            }
+                        }
+                    }
+                }
+            }
+
             when (state.activeTab) {
                 // =============================================================
                 // TAB 1: SCHWAB (100% Standalone Mobile Direct)
@@ -420,11 +478,11 @@ fun BrokerConnectScreen(
                 BrokerConnectTab.SCHWAB -> {
                     item {
                         SectionCard(
-                            title = if (isZh) "嘉信理财官方授权连接" else "Charles Schwab Official OAuth 2.0",
+                            title = if (isZh) "连接嘉信理财" else "Connect Charles Schwab",
                             subtitle = if (isZh) {
-                                "100% 手机独立直连 · 无需外部网关。凭据与令牌经硬件密钥库加密保存在本机。"
+                                "在手机上完成授权，登录信息加密保存在本机。"
                             } else {
-                                "100% Standalone Mobile Direct · No Gateway. Credentials encrypted via Android Keystore."
+                                "Authorize on your phone. Your credentials stay encrypted on this device."
                             },
                             trailing = {
                                 StatusPill(
@@ -439,7 +497,7 @@ fun BrokerConnectScreen(
                             },
                         ) {
                             StatusPill(
-                                text = if (isZh) "100% 手机独立直连 · 无需外部网关" else "100% Standalone Mobile Direct · No Gateway",
+                                text = if (isZh) "嘉信账户授权" else "Authorize your Schwab account",
                                 color = colors.sageAccent,
                                 backgroundColor = colors.statusOkSoft,
                             )
@@ -528,7 +586,7 @@ fun BrokerConnectScreen(
                             }
                             Spacer(modifier = Modifier.height(10.dp))
                             Text(
-                                text = if (isZh) "美股行情来源（默认公网免费源，按需切换官方源）" else "US Quote Source (Public Default, Opt-In Official)",
+                                text = if (isZh) "美股行情来源" else "US quote source",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.inkMuted,
                             )
@@ -622,7 +680,7 @@ fun BrokerConnectScreen(
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
                                 canCancelOrder = { ord ->
-                                    !state.brokerReadOnlyLock &&
+                                    !state.brokerReadOnlyLock && !needsOrderCheck && !state.isBusy &&
                                         ord.accountId.isNotBlank() &&
                                         ord.isSupportedSingleLegEquity
                                 },
@@ -648,11 +706,11 @@ fun BrokerConnectScreen(
                     // Card 1: Dual-Mode Official IBKR Live Trading API
                     item {
                         SectionCard(
-                            title = if (isZh) "盈透实盘交易接口（双通道切换）" else "IBKR Live Trading API (Dual-Mode)",
+                            title = if (isZh) "连接盈透证券" else "Connect Interactive Brokers",
                             subtitle = if (isZh) {
-                                "支持 OAuth 2.0 独立直连（零外物）与个人零售账户 Client Portal Gateway（局域网/Tailscale 严格防 SSRF）。"
+                                "个人账户可通过 Client Portal Gateway 连接。只需导入对账单时，请使用 Flex。"
                             } else {
-                                "Supports OAuth 2.0 Direct (standalone) and Client Portal Gateway over validated local/LAN/Tailscale HTTPS."
+                                "Connect a personal account with Client Portal Gateway. For statements only, use Flex."
                             },
                             borderColor = colors.accentBorder,
                             trailing = {
@@ -683,14 +741,14 @@ fun BrokerConnectScreen(
                             Text(
                                 text = when (ibkrLiveMode) {
                                     IbkrLiveConnectionMode.OAUTH2_DIRECT -> if (isZh) {
-                                        "适用于已获批 IBKR OAuth 2.0 的机构/专业账户：手机直接走 HTTPS api.ibkr.com，RSA 私钥仅加密保存在本机 Keystore。"
+                                        "适用于已开通 OAuth 2.0 的账户，授权信息加密保存在本机。"
                                     } else {
-                                        "For OAuth 2.0-approved institutional/pro accounts: connects directly to https://api.ibkr.com with Keystore-encrypted RSA PKCS#8 private key."
+                                        "For accounts with OAuth 2.0 access. Your credentials stay encrypted on this device."
                                     }
                                     IbkrLiveConnectionMode.CLIENT_PORTAL_GATEWAY -> if (isZh) {
-                                        "适用于普通个人零售账户：连接您自建在电脑/NAS 的官方 Client Portal Gateway（仅放行 localhost、局域网 RFC1918 与 Tailscale，拦截公网防 SSRF）。"
+                                        "请在电脑或 NAS 上启动 Gateway 并登录，再通过本地网络或 Tailscale 连接。"
                                     } else {
-                                        "For personal retail accounts: connects to your own Client Portal Gateway on localhost, RFC1918 LAN, or Tailscale (public hosts strictly blocked)."
+                                        "Sign in to Gateway on your computer or NAS, then connect over your local network or Tailscale."
                                     }
                                 },
                                 style = MaterialTheme.typography.bodySmall,
@@ -707,9 +765,9 @@ fun BrokerConnectScreen(
                                 ) {
                                     Text(
                                         text = if (isZh) {
-                                            "提示：IBKR OAuth 2.0 直连实盘下单仅面向已通过机构 SSO 认证的账号；个人零售用户请优先使用「Client Portal Gateway（证书指纹锁定）」或嘉信理财 / Flex 对账 / IBKR Mobile。"
+                                            "此版本的 OAuth 直连仅供查询。交易请使用 Gateway 或 IBKR Mobile。"
                                         } else {
-                                            "Note: IBKR OAuth 2.0 Direct live order placement requires institutional SSO verification. Retail accounts should use Client Portal Gateway (pinned SHA-256), Schwab Direct, Flex, or IBKR Mobile."
+                                            "OAuth Direct is read-only in this version. Use Gateway or IBKR Mobile to trade."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = colors.statusWarn,
@@ -979,7 +1037,7 @@ fun BrokerConnectScreen(
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
                                 canCancelOrder = { ord ->
-                                    !state.brokerReadOnlyLock &&
+                                    !state.brokerReadOnlyLock && !needsOrderCheck && !state.isBusy &&
                                         ord.accountId.isNotBlank() &&
                                         ord.isSupportedSingleLegEquity &&
                                         ord.secType == "STK" &&
@@ -1063,7 +1121,11 @@ fun BrokerConnectScreen(
                                 }
                                 if (state.ibkrStatus.connected) {
                                     OutlinedButton(
-                                        onClick = { viewModel.disconnectIbkrFlex() },
+                                        onClick = {
+                                            ibkrFlexToken = ""
+                                            ibkrQueryId = ""
+                                            viewModel.disconnectIbkrFlex()
+                                        },
                                         modifier = Modifier.heightIn(min = 48.dp),
                                         shape = RoundedCornerShape(12.dp),
                                     ) {
@@ -1128,47 +1190,6 @@ fun BrokerConnectScreen(
                         }
                     }
 
-                    if (state.snapshotImportPreview.isNotEmpty()) {
-                        item {
-                            val activeSnapProvider = if (state.activeTab == BrokerConnectTab.SCHWAB) {
-                                BrokerProviderId.SCHWAB
-                            } else {
-                                BrokerProviderId.IBKR_FLEX
-                            }
-                            val positiveDeltas = state.snapshotImportPreview.filter { it.deltaQtyScaled > 0L }
-                            SectionCard(
-                                title = if (isZh) "持仓差额校准预演（${positiveDeltas.size} 项需补录）" else "Position Calibration Preview (${positiveDeltas.size} to add)",
-                                borderColor = colors.accentBorder,
-                            ) {
-                                if (positiveDeltas.isEmpty()) {
-                                    Text(
-                                        text = if (isZh) "本机账本持仓已覆盖全部券商持仓，无需补录差额。" else "Local ledger already covers all broker positions.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = colors.inkMuted,
-                                    )
-                                } else {
-                                    positiveDeltas.take(8).forEach { d ->
-                                        Text(
-                                            text = "${d.symbol} · +${PrivacyFormatters.formatQuantityScaled(d.deltaQtyScaled, privacyMasked)}",
-                                            style = GildstepType.tabularLabel,
-                                            color = colors.inkPrimary,
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Button(
-                                        onClick = { viewModel.importBrokerSnapshotToLedger(activeSnapProvider, allowPositionSnapshot = true) },
-                                        enabled = canImport,
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp),
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
-                                    ) {
-                                        Text(if (isZh) "确认导入持仓差额快照" else "Confirm Position Delta Import")
-                                    }
-                                }
-                            }
-                        }
-                    }
-
                     state.ibkrFlexAccounts.ifEmpty { listOfNotNull(state.ibkrAccount) }.forEachIndexed { idx, acc ->
                         item {
                             BrokerAccountSummaryCard(account = acc, accountIndex = idx + 1, privacyMasked = privacyMasked, isZh = isZh)
@@ -1225,9 +1246,8 @@ fun BrokerConnectScreen(
                                 selectedItem = activeProvider,
                                 onSelect = { prov ->
                                     val defaultAcct = when (prov) {
-                                        BrokerProviderId.SCHWAB -> state.schwabAccounts.firstOrNull()?.accountHash.orEmpty()
-                                        BrokerProviderId.IBKR_LIVE -> state.ibkrLiveAccounts.firstOrNull()?.accountId
-                                            ?: state.ibkrLiveConfig.accountId
+                                        BrokerProviderId.SCHWAB -> state.schwabAccounts.singleOrNull { it.accountHash.isNotBlank() }?.accountHash.orEmpty()
+                                        BrokerProviderId.IBKR_LIVE -> state.ibkrOrderAccount().orEmpty()
                                         BrokerProviderId.IBKR_FLEX -> ""
                                     }
                                     viewModel.updateOrderDraft { it.copy(provider = prov, accountId = defaultAcct) }
@@ -1290,7 +1310,7 @@ fun BrokerConnectScreen(
                                     label = {
                                         Text(
                                             if (activeProvider == BrokerProviderId.SCHWAB) {
-                                                if (isZh) "嘉信账户 Hash（连接后自动填充）" else "Schwab Account Hash"
+                                                if (isZh) "嘉信账户标识（刷新后选择）" else "Schwab account ID"
                                             } else {
                                                 if (isZh) "盈透账户编号（如 U1234567）" else "IBKR Account ID"
                                             },
@@ -1543,7 +1563,7 @@ fun BrokerConnectScreen(
                                 Spacer(modifier = Modifier.height(10.dp))
                                 Button(
                                     onClick = { showSubmitConfirmDialog = true },
-                                    enabled = preview.canSubmit && !preview.hasBlockingError && !state.brokerReadOnlyLock && !state.isBusy && !privacyMasked,
+                                    enabled = !needsOrderCheck && viewModel.isCurrentAccount(state, state.orderDraft) && preview.canSubmit && !preview.hasBlockingError && !state.brokerReadOnlyLock && !state.isBusy && !privacyMasked,
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 48.dp)
@@ -1556,7 +1576,10 @@ fun BrokerConnectScreen(
                                     Text(
                                         text = when {
                                             state.brokerReadOnlyLock ->
-                                                if (isZh) "已锁定（请先解除顶部只读锁）" else "Locked (Unlock Read-Only First)"
+                                                if (isZh) "只读模式，无法提交" else "Read-only mode"
+                                            needsOrderCheck -> if (isZh) "请先核对上一笔交易" else "Check your last order first"
+                                            !viewModel.isCurrentAccount(state, state.orderDraft) ->
+                                                if (isZh) "请先刷新并选择券商账户" else "Refresh and select a broker account"
                                             privacyMasked ->
                                                 if (isZh) "请先关闭隐私脱敏核对委托参数" else "Disable Privacy Mask to Confirm"
                                             else ->
@@ -1639,7 +1662,7 @@ fun BrokerConnectScreen(
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
                                 canCancelOrder = { ord ->
-                                    !state.brokerReadOnlyLock &&
+                                    !state.brokerReadOnlyLock && !needsOrderCheck && !state.isBusy &&
                                         ord.accountId.isNotBlank() &&
                                         ord.isSupportedSingleLegEquity
                                 },
@@ -1664,7 +1687,7 @@ fun BrokerConnectScreen(
                                 privacyMasked = privacyMasked,
                                 isZh = isZh,
                                 canCancelOrder = { ord ->
-                                    !state.brokerReadOnlyLock &&
+                                    !state.brokerReadOnlyLock && !needsOrderCheck && !state.isBusy &&
                                         ord.accountId.isNotBlank() &&
                                         ord.isSupportedSingleLegEquity &&
                                         ord.secType == "STK" &&
@@ -1880,13 +1903,13 @@ fun BrokerConnectScreen(
             onDismissRequest = { showUnlockConfirmDialog = false },
             containerColor = colors.card,
             icon = { Icon(Icons.Rounded.WarningAmber, null, tint = colors.statusWarn) },
-            title = { Text(if (isZh) "确认解除只读安全锁？" else "Unlock Live Order Placement?", color = colors.inkPrimary) },
+            title = { Text(if (isZh) "开启实盘交易？" else "Unlock Live Order Placement?", color = colors.inkPrimary) },
             text = {
                 Text(
                     text = if (isZh) {
-                        "解除只读锁后，确认的委托将直接发往您的真实券商账户，请谨慎核对每笔交易参数。您可随时在顶部一键重新锁定。"
+                        "下单和撤单将影响真实账户。请在每次提交前核对委托，网络中断后先到券商查证。你可以随时切回只读。"
                     } else {
-                        "Once unlocked, confirmed orders will be routed directly to your live brokerage account. Review every order carefully. You can re-lock anytime with 1 tap."
+                        "Confirmed orders and cancellations affect your live account. If the connection drops, check with your broker first. You can switch back to read-only at any time."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.inkSecondary,
@@ -1901,7 +1924,7 @@ fun BrokerConnectScreen(
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusWarn, contentColor = colors.onAccent),
                     modifier = Modifier.testTag("btn_confirm_unlock_broker"),
                 ) {
-                    Text(if (isZh) "确认解除" else "Confirm Unlock")
+                    Text(if (isZh) "确认开启" else "Enable live trading")
                 }
             },
             dismissButton = {
@@ -1927,7 +1950,10 @@ fun BrokerConnectScreen(
             BrokerOrderType.STOP -> "Stop $${draft.stopPriceDecimal.orEmpty()}"
             BrokerOrderType.STOP_LIMIT -> "Stop $${draft.stopPriceDecimal.orEmpty()} / Lmt $${draft.limitPriceDecimal.orEmpty()}"
         }
-        val safeAccount = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.accountId
+        val safeAccount = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else {
+            state.schwabAccounts.singleOrNull { draft.provider == BrokerProviderId.SCHWAB && it.accountHash == draft.accountId }
+                ?.let { "${it.accountName} (${it.accountId})" } ?: draft.accountId
+        }
         val safeQty = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else draft.quantityDecimal
         val safePrice = if (privacyMasked) PrivacyFormatters.PRIVACY_MASK else rawPriceDetail
         AlertDialog(
@@ -1965,7 +1991,7 @@ fun BrokerConnectScreen(
                         showSubmitConfirmDialog = false
                         viewModel.submitLiveOrder(privacyMasked = privacyMasked)
                     },
-                    enabled = !privacyMasked && !state.brokerReadOnlyLock && previewSnap != null && previewSnap.canSubmit && !previewSnap.hasBlockingError,
+                    enabled = !privacyMasked && !needsOrderCheck && !state.brokerReadOnlyLock && previewSnap != null && previewSnap.canSubmit && !previewSnap.hasBlockingError,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
                     modifier = Modifier.testTag("btn_confirm_submit_live_order"),
                 ) {
@@ -2020,7 +2046,7 @@ fun BrokerConnectScreen(
             confirmButton = {
                 Button(
                     onClick = { viewModel.confirmIbkrOrderReply(pendingReply.replyId, privacyMasked = privacyMasked) },
-                    enabled = !privacyMasked && !state.brokerReadOnlyLock && !state.isBusy,
+                    enabled = !privacyMasked && !needsOrderCheck && !state.brokerReadOnlyLock && !state.isBusy,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent, contentColor = colors.onAccent),
                 ) {
                     Text(if (isZh) "确认继续提交" else "Confirm & Route")
@@ -2084,7 +2110,7 @@ fun BrokerConnectScreen(
                             expectedSessionVersion = cancelCtx.sessionVersion,
                         )
                     },
-                    enabled = !privacyMasked && !state.brokerReadOnlyLock && !state.isBusy && accountId.isNotBlank(),
+                    enabled = !privacyMasked && !needsOrderCheck && !state.brokerReadOnlyLock && !state.isBusy && accountId.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(containerColor = colors.statusDanger, contentColor = colors.onAccent),
                 ) {
                     Text(if (isZh) "确认撤单" else "Cancel Order")
@@ -2385,11 +2411,11 @@ private fun SchwabReadableScopesCard(
 ) {
     val colors = GildstepThemeTokens.colors
     SectionCard(
-        title = if (isZh) "可读 API 数据权限开关（嘉信理财）" else "Readable API Data Scope Matrix (Schwab)",
+        title = if (isZh) "嘉信数据权限" else "Schwab data access",
         subtitle = if (isZh) {
-            "关闭的权限不会发起任何网络请求。说明：嘉信官方公开 REST API 不提供财经新闻流接口。"
+            "选择你想从嘉信读取的内容。"
         } else {
-            "Disabled scopes make zero network calls. Note: Schwab public REST API does not expose a news feed."
+            "Choose what to read from Schwab."
         },
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2423,7 +2449,7 @@ private fun SchwabReadableScopesCard(
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, colors.accentBorder),
             ) {
-                Text(if (isZh) "拉取已启用可读数据预览" else "Fetch Enabled Readable Feed", color = colors.accent)
+                Text(if (isZh) "预览所选数据" else "Preview selected data", color = colors.accent)
             }
         }
         feed?.let { snap ->
@@ -2472,11 +2498,11 @@ private fun IbkrReadableScopesCard(
 ) {
     val colors = GildstepThemeTokens.colors
     SectionCard(
-        title = if (isZh) "可读 API 数据权限开关（盈透 Gateway / Flex）" else "Readable API Data Scope Matrix (IBKR)",
+        title = if (isZh) "盈透数据权限" else "IBKR data access",
         subtitle = if (isZh) {
-            "关闭的权限不会发起对应接口请求或解析该段落；支持 7 日成交与官方 FYI 通知。"
+            "选择要查看的账户信息和对账单明细。"
         } else {
-            "Disabled scopes make zero API calls or skip corresponding Flex sections."
+            "Choose which account and statement details to read."
         },
     ) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2493,16 +2519,16 @@ private fun IbkrReadableScopesCard(
         Spacer(modifier = Modifier.height(6.dp))
         Text(if (isZh) "Gateway 实盘通道（8 项）" else "Gateway Live Channel (8)", style = MaterialTheme.typography.labelSmall, color = colors.accent)
         ReadableScopeToggleRow(if (isZh) "账户净值与购买力" else "Accounts & Balances", gatewayScopes.accountsAndBalances) { v -> onUpdateGateway { it.copy(accountsAndBalances = v) } }
-        ReadableScopeToggleRow(if (isZh) "分页持仓" else "Positions", gatewayScopes.positions) { v -> onUpdateGateway { it.copy(positions = v) } }
+        ReadableScopeToggleRow(if (isZh) "持仓明细" else "Positions", gatewayScopes.positions) { v -> onUpdateGateway { it.copy(positions = v) } }
         ReadableScopeToggleRow(if (isZh) "在途委托" else "Live Orders", gatewayScopes.orders) { v -> onUpdateGateway { it.copy(orders = v) } }
-        ReadableScopeToggleRow(if (isZh) "7日已成交明细 (/iserver/account/trades)" else "7D Executions", gatewayScopes.executionsAndTrades) { v -> onUpdateGateway { it.copy(executionsAndTrades = v) } }
-        ReadableScopeToggleRow(if (isZh) "盘中实时报价 (/iserver/marketdata)" else "Live Quotes", gatewayScopes.quotes) { v -> onUpdateGateway { it.copy(quotes = v) } }
-        ReadableScopeToggleRow(if (isZh) "历史行情 K 线 (/iserver/marketdata/history)" else "Price History", gatewayScopes.priceHistory) { v -> onUpdateGateway { it.copy(priceHistory = v) } }
-        ReadableScopeToggleRow(if (isZh) "合约与交易所详情 (/iserver/contract/info)" else "Contract Info", gatewayScopes.contractInfo) { v -> onUpdateGateway { it.copy(contractInfo = v) } }
-        ReadableScopeToggleRow(if (isZh) "官方 FYI 账户通知 (/fyi/notifications)" else "FYI Notifications", gatewayScopes.fyiNotifications) { v -> onUpdateGateway { it.copy(fyiNotifications = v) } }
+        ReadableScopeToggleRow(if (isZh) "近 7 日成交" else "7D Executions", gatewayScopes.executionsAndTrades) { v -> onUpdateGateway { it.copy(executionsAndTrades = v) } }
+        ReadableScopeToggleRow(if (isZh) "盘中报价" else "Live Quotes", gatewayScopes.quotes) { v -> onUpdateGateway { it.copy(quotes = v) } }
+        ReadableScopeToggleRow(if (isZh) "历史 K 线" else "Price History", gatewayScopes.priceHistory) { v -> onUpdateGateway { it.copy(priceHistory = v) } }
+        ReadableScopeToggleRow(if (isZh) "合约与交易所详情" else "Contract Info", gatewayScopes.contractInfo) { v -> onUpdateGateway { it.copy(contractInfo = v) } }
+        ReadableScopeToggleRow(if (isZh) "FYI 账户通知" else "FYI Notifications", gatewayScopes.fyiNotifications) { v -> onUpdateGateway { it.copy(fyiNotifications = v) } }
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = if (isZh) "Flex 只读对账单段落（单次 XML 解析按项过滤；5 项全关时跳过网络请求）" else "Flex Statement Sections (filters parsed XML; all 5 off suppresses HTTP)",
+            text = if (isZh) "Flex 对账单内容" else "Flex statement details",
             style = MaterialTheme.typography.labelSmall,
             color = colors.accent,
         )
@@ -2599,7 +2625,7 @@ internal fun localizedBrokerStatusMessage(
 ): String = when (code) {
     "SCHWAB_AUTH_URL_READY" -> if (isZh) "已生成官方授权链接，请在浏览器完成登录后返回。" else "Authorization URL ready. Complete login in browser."
     "SCHWAB_CONNECTED" -> if (isZh) "嘉信理财授权连接成功。" else "Charles Schwab connected cleanly."
-    "SCHWAB_DISCONNECTED" -> if (isZh) "已断开嘉信理财连接并恢复公网行情源。" else "Charles Schwab disconnected; reverted to public quotes."
+    "SCHWAB_DISCONNECTED" -> if (isZh) "已断开嘉信，恢复默认行情来源。" else "Charles Schwab disconnected; reverted to public quotes."
     "SCHWAB_SYNCED" -> if (isZh) "已拉取嘉信最新账户与委托信息。" else "Schwab accounts and orders refreshed."
     "IBKR_FLEX_LOADED" -> if (isZh) "已成功拉取盈透证券对账单。" else "IBKR Flex statement fetched successfully."
     "IBKR_DISCONNECTED" -> if (isZh) "已清除本机加密保存的盈透对账令牌。" else "IBKR Flex credentials cleared."
@@ -2608,31 +2634,34 @@ internal fun localizedBrokerStatusMessage(
     "IBKR_AUTH_REQUIRED" -> if (isZh) "盈透会话未登录或已过期，请先完成登录授权。" else "IBKR session requires authentication."
     "IBKR_LIVE_SYNCED" -> if (isZh) "已拉取盈透实盘账户与在途委托。" else "IBKR live accounts and orders refreshed."
     "IBKR_LIVE_DISCONNECTED" -> if (isZh) "已断开并清除本机盈透实盘配置。" else "IBKR live config cleared."
-    "READ_ONLY_LOCK_ON" -> if (isZh) "已重新开启只读安全锁（下单限额 = 0）。" else "Read-only safety lock re-enabled."
-    "READ_ONLY_LOCK_OFF" -> if (isZh) "已解除只读安全锁，现在可预演并二次确认提交实盘委托。" else "Read-only safety lock disabled. Live order entry enabled."
+    "READ_ONLY_LOCK_ON" -> if (isZh) "已切回只读模式。" else "Read-only safety lock re-enabled."
+    "READ_ONLY_LOCK_OFF" -> if (isZh) "已开启实盘交易，请核对每一笔委托。" else "Read-only safety lock disabled. Live order entry enabled."
     "ORDER_PREVIEW_READY" -> if (isZh) "委托预演完成，请仔细核对后点击确认提交。" else "Order preview ready. Review carefully before submitting."
     "ORDER_PREVIEW_BLOCKED" -> if (isZh) "预演存在风控或参数拦截，请先检查提示。" else "Order preview blocked; check warnings."
     "ORDER_PREVIEW_REQUIRED" -> if (isZh) "请先点击「预演订单」再提交委托。" else "Preview the order before submitting."
     "ORDER_SUBMITTED" -> if (isZh) "实盘委托已发送至券商。" else "Live order submitted to broker."
     "ORDER_REPLACED" -> if (isZh) "实盘改单已发送至券商。" else "Order replacement submitted."
-    "ORDER_CANCELLED" -> if (isZh) "撤单指令已发送至券商。" else "Cancel request sent to broker."
+    "ORDER_CANCEL_REQUESTED" -> if (isZh) "撤单请求已发送，请在券商确认最终状态。" else "Cancellation requested. Check the final status with your broker."
+    "ORDER_CANCELLED" -> if (isZh) "券商已确认撤单。" else "Your broker confirmed the cancellation."
     "ORDER_BOOKED_TO_LEDGER" -> if (isZh) "已将该笔委托记录同步至本机账本。" else "Order recorded to local ledger."
     "ORDER_ALREADY_BOOKED" -> if (isZh) "该笔委托编号已记入过账本，已自动跳过重复记账。" else "Order ID already booked in local ledger; duplicate skipped."
     "ORDER_PREVIEW_EXPIRED" -> if (isZh) "预演快照已过期，请重新点击「预演订单」。" else "Order preview expired; preview again before submitting."
     "ORDER_PREVIEW_STALE" -> if (isZh) "委托参数已变更，请重新预演后再提交。" else "Order draft changed since preview; preview again."
-    "UNVERIFIED_RECONCILE_REQUIRED" -> if (isZh) "券商未返回可验证的委托号，请先刷新在途委托核对状态。" else "Broker returned no verifiable order ID; refresh working orders to reconcile."
+    "UNVERIFIED_RECONCILE_REQUIRED" -> if (isZh) "暂时无法确认结果。请先到券商核对委托和成交记录，避免重复下单。" else "Order status is unclear. Check orders and fills with your broker before placing another order."
+    "UNAUTHORIZED", "FORBIDDEN" -> if (isZh) "授权已过期或权限不足，请重新连接并核对委托。" else "Reconnect your broker and check your orders."
+    "RATE_LIMITED", "IBKR_HTTP_429" -> if (isZh) "券商暂时限制了请求，请稍后核对委托。" else "Your broker is limiting requests. Check the order status later."
     "IBKR_REPLY_REQUIRED" -> if (isZh) "盈透返回风控确认提示，请在弹窗中核对。" else "IBKR returned a confirmation prompt."
     "IBKR_ORDER_REJECTED" -> if (isZh) "盈透拒绝了该笔委托，请检查账户资金与风控限制。" else "IBKR rejected the order; check margin and risk rules."
     "IBKR_GATEWAY_CERT_UNTRUSTED" -> if (isZh) "网关 TLS 证书指纹缺失或不匹配，已拒绝连接。请先探测并确认 64 位 SHA-256 指纹。" else "Gateway TLS certificate fingerprint missing or mismatched; probe and pin SHA-256 first."
     "IBKR_GATEWAY_CERT_PROBED" -> if (isZh) "已读取网关 TLS 证书 SHA-256 指纹，请核对无误后点击「保存配置」。" else "Gateway TLS SHA-256 fingerprint probed; verify and save config."
-    "OAUTH2_DIRECT_UNVERIFIED" -> if (isZh) "盈透 OAuth 2.0 直连下单需机构 SSO 认证，请改用 Client Portal Gateway（指纹锁定）或嘉信理财。" else "IBKR OAuth 2.0 Direct order placement requires institutional SSO; use Client Portal Gateway or Schwab."
+    "OAUTH2_DIRECT_UNVERIFIED" -> if (isZh) "此版本的 OAuth 直连仅供查询。交易请使用 Gateway 或 IBKR Mobile。" else "OAuth Direct is read-only in this version. Use Gateway or IBKR Mobile to trade."
     "OAUTH_STATE_MISMATCH" -> if (isZh) "OAuth 授权状态校验失败或已过期，请重新发起授权。" else "OAuth state check failed or expired; restart authorization."
     "INVALID_ORDER_ID" -> if (isZh) "撤单编号无效（已拦截非法或全撤编号）。" else "Invalid order ID; cancel rejected."
     "CONID_NOT_FOUND", "CONID_AMBIGUOUS" -> if (isZh) "未能唯一匹配该标的的美股合约，已中止下单以防误操作。" else "Could not uniquely resolve US equity contract on IBKR."
-    "MISSING_ACCOUNT_HASH" -> if (isZh) "未获取到已验证的账户 Hash，请先刷新账户列表。" else "Verified account hash missing; refresh accounts first."
-    "SSRF_BLOCKED" -> if (isZh) "安全策略已拦截：Gateway 仅允许 localhost / 局域网 / Tailscale HTTPS 地址。" else "Blocked by SSRF policy: Gateway requires localhost, LAN, or Tailscale HTTPS."
+    "MISSING_ACCOUNT_HASH" -> if (isZh) "暂时无法核对账户，请刷新账户列表。" else "Refresh the account list to verify this account."
+    "SSRF_BLOCKED" -> if (isZh) "请使用本机、局域网或 Tailscale 的 Gateway 安全地址。" else "Use an HTTPS Gateway address on this device, your local network or Tailscale."
     "INVALID_ORDER" -> if (isZh) "委托参数无效，请检查代码、数量与价格。" else "Invalid order parameters."
-    "MISSING_BROKER_ACCOUNT" -> if (isZh) "请先连接并拉取券商账户，或填写交易账户编号。" else "Select or enter a broker account first."
+    "MISSING_BROKER_ACCOUNT" -> if (isZh) "请先刷新账户列表，并选择要交易的账户。" else "Refresh the account list and choose your trading account."
     "MARKET_DATA_LOADED" -> if (isZh) "已更新实时行情、K线与期权链。" else "Quotes, K-lines, and option chain updated."
     "QUOTE_SOURCE_UPDATED" -> if (isZh) "已更新美股行情数据源设置。" else "US market data source updated."
     "IMPORT_OK" -> if (isZh) "已安全导入 $importedCount 条券商记录至本机账本。" else "Imported $importedCount broker record(s) into local ledger."
@@ -2640,7 +2669,7 @@ internal fun localizedBrokerStatusMessage(
     "IMPORT_OVERLAP_RECONCILE_REQUIRED" -> if (isZh) "检测到与实盘已记成交高度重叠的跨通道流水，已暂缓重复入账，请核对流水对账。" else "Cross-channel overlapping broker fill(s) detected and held for reconciliation (no duplicate posted)."
     "IMPORT_NO_NEW_ITEMS" -> if (isZh) "无新增可导入记录（已全部去重）。" else "No new items to import (already deduplicated)."
     "RECONCILE_REQUIRED_AGGREGATE_FILL" -> if (isZh) "该汇总回执缺少逐笔成交编号，请通过官方对账单导入对账。" else "Aggregate fill lacks individual execution IDs; reconcile via statement import."
-    "ORDER_LIMIT_ZERO_LOCKED", "READ_ONLY_LOCKED" -> if (isZh) "已由只读安全锁拦截（下单限额 = 0）。" else "Blocked by Read-Only Lock (Order Limit = 0)."
+    "ORDER_LIMIT_ZERO_LOCKED", "READ_ONLY_LOCKED" -> if (isZh) "当前为只读模式，无法发送委托。" else "Trading is unavailable in read-only mode."
     "KEYSTORE_LOCKED" -> if (isZh) "硬件密钥库不可用，券商授权已锁定保护。" else "Hardware keystore unavailable; broker credentials locked."
     "MISSING_CREDENTIALS" -> if (isZh) "请先完整填写凭据信息。" else "Please enter required credentials first."
     "PRIVACY_MASK_BLOCKS_SUBMIT" -> if (isZh) "隐私脱敏模式已开启，请关闭隐私脱敏核对后再确认交易操作。" else "Privacy Mask active; disable Privacy Mask before confirming."
@@ -2651,10 +2680,17 @@ internal fun localizedBrokerStatusMessage(
     "INVALID_ACCOUNT_ID" -> if (isZh) "缺少有效的券商账户编号，请刷新账户后再试。" else "Valid broker account ID is required."
     "SCHWAB_TX_FETCH_FAILED" -> if (isZh) "部分嘉信账户流水拉取失败，请重新刷新后再导入对账。" else "Schwab transaction history fetch failed; retry before importing."
     "SCHWAB_NO_TXS_USE_SNAPSHOT" -> if (isZh) "未查询到近期成交流水，如需按当前持仓校准请手动确认快照校准。" else "No recent broker fills found; confirm snapshot calibration explicitly if desired."
-    "PARTIAL_SYNC_ORDERS_FAILED" -> if (isZh) "部分在途委托拉取失败，当前列表可能不完整，请稍后刷新。" else "Working orders partially failed to load; refresh to reconcile."
-    "PARTIAL_SYNC_POSITIONS_TRUNCATED" -> if (isZh) "部分账户持仓超过单次拉取页数上限，已截断提示。" else "Account positions reached pagination cap and were truncated."
-    "PARTIAL_SYNC_MISSING_ACCOUNT_HASH" -> if (isZh) "部分嘉信账户未返回有效账户 Hash，已跳过该账户流水拉取。" else "One or more Schwab accounts lacked a valid account hash."
-    "PUBLIC_FALLBACK_USED" -> if (isZh) "券商K线不可用，已自动切换公网免费源展示。" else "Broker K-line unavailable; showing public feed fallback."
+    "SNAPSHOT_STALE" -> if (isZh) "账户或持仓有变动，请重新预览后确认。" else "Your account or positions changed. Preview the adjustment again."
+    "SNAPSHOT_REVIEW_REQUIRED" -> if (isZh) "部分持仓不完整，或含同名分批持仓、期权等，请改用成交流水核对。" else "Some positions are incomplete, split across lots or include options. Reconcile with transaction records."
+    "ORDER_STORAGE_UNAVAILABLE" -> if (isZh) "无法保存委托状态，未发送订单。" else "Could not save the order status. No order was sent."
+    "TX_FETCH_FAILED" -> if (isZh) "部分流水未能更新，请重新同步后再导入。" else "Some transactions are missing. Refresh before importing."
+    "IBKR_FLEX_ACCOUNT_CONFLICT", "IBKR_FLEX_MISSING_ACCOUNT_ID" -> if (isZh) "对账单中的账户信息不一致或缺失，已暂停导入。请先核对账户。" else "Account details are missing or inconsistent. Check your statement before importing."
+    "IBKR_LIVE_PARTIAL_SYNC", "SCHWAB_PARTIAL_SYNC" -> if (isZh) "部分数据未能更新，请核对后再操作。" else "Some data could not be refreshed. Check the details before continuing."
+    "IBKR_EXECUTIONS_PARTIAL" -> if (isZh) "近期成交记录未能刷新，请到券商核对。" else "Recent fills could not be refreshed. Check with your broker."
+    "IBKR_ORDERS_PARTIAL_SYNC_FAILED", "SCHWAB_ORDERS_PARTIAL_SYNC_FAILED", "PARTIAL_SYNC_ORDERS_FAILED" -> if (isZh) "部分在途委托拉取失败，当前列表可能不完整，请稍后刷新。" else "Working orders partially failed to load; refresh to reconcile."
+    "IBKR_POSITIONS_TRUNCATED", "PARTIAL_SYNC_POSITIONS_TRUNCATED" -> if (isZh) "部分账户持仓超过单次拉取页数上限，已截断提示。" else "Account positions reached pagination cap and were truncated."
+    "SCHWAB_UNMAPPED_ACCOUNT_HASH", "PARTIAL_SYNC_MISSING_ACCOUNT_HASH" -> if (isZh) "部分嘉信账户暂时无法核对，已跳过相应流水。" else "Some Schwab accounts could not be verified. Their transactions were skipped."
+    "PUBLIC_FALLBACK_USED" -> if (isZh) "券商 K 线暂时不可用，已切换至备用来源。" else "Broker chart unavailable. Showing an alternate source."
     "QUOTE_UNAVAILABLE", "KLINE_UNAVAILABLE", "OPTION_CHAIN_UNAVAILABLE" -> if (isZh) "该板块数据暂不可用，其余板块不受影响。" else "Section temporarily unavailable; other sections unaffected."
     else -> if (isZh) "券商连接请求未完成，请检查网络与授权后重试。" else "Broker request did not complete. Check credentials and retry."
 }

@@ -106,13 +106,13 @@ data class PublicMarketChartSnapshot(
     fun sourceBadge(isZh: Boolean): String {
         val base = when (sourceId.lowercase(Locale.US)) {
             "schwab" -> if (isZh) "嘉信官方" else "Schwab Official"
-            "eastmoney", "eastmoney_otc_nav" -> if (isZh) "公网免费源 · 东方财富" else "Public · EastMoney"
-            "tencent" -> if (isZh) "公网免费源 · 腾讯行情" else "Public · Tencent"
-            "yahoo" -> if (isZh) "公网免费源 · Yahoo" else "Public · Yahoo"
+            "eastmoney", "eastmoney_otc_nav" -> if (isZh) "东方财富" else "EastMoney"
+            "tencent" -> if (isZh) "腾讯行情" else "Tencent"
+            "yahoo" -> if (isZh) "Yahoo Finance" else "Yahoo Finance"
             else -> if (isOfficialBroker) {
                 if (isZh) "券商官方源" else "Official Broker"
             } else {
-                if (isZh) "公网免费源" else "Public Feed"
+                if (isZh) "市场行情" else "Public Feed"
             }
         }
         return if (isReferenceFutures) {

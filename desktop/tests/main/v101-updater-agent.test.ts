@@ -315,6 +315,59 @@ describe('v1.0.1 appUpdaterService', () => {
     })
   }
 
+  it('never offers draft or prerelease builds, or packages from a different edition', async () => {
+    for (const values of [{ draft: true }, { prerelease: true }, { tag_name: 'v1.1.0-rc.1' }]) {
+      const svc = createUpdateCheckService({
+        getCurrentVersion: () => '1.0.0',
+        fetchJson: async () => ({ status: 200, finalUrl: GITHUB_RELEASES_LATEST_URL,
+          bodyText: JSON.stringify({ tag_name: 'v1.1.0', ...values }) })
+      })
+      expect((await svc.checkForUpdate()).updateAvailable).toBe(false)
+    }
+    const assets = [{ name: SETUP_NAME, browser_download_url: SETUP_URL }]
+    expect(parseReleaseAssets(assets, '1.0.1', true).installerAssetUrl).toBeNull()
+    expect(parseReleaseAssets(assets, '1.1.0').installerAssetUrl).toBeNull()
+    expect(parseReleaseAssets([{ name: SETUP_NAME.replace('Gildstep', 'GildstepLab'),
+      browser_download_url: SETUP_URL.replace('Gildstep-', 'GildstepLab-') }], '1.0.1', true).installerAssetName).toBe('GildstepLab-Setup-1.0.1.exe')
+  })
+
+  it('does not downgrade on a forced refresh or download a mislabeled file', async () => {
+    for (const check of [makeAvailableCheck({ updateAvailable: false, currentVersion: '1.1.0' }),
+      makeAvailableCheck({ installerAssetUrl: PORTABLE_URL }),
+      makeAvailableCheck({ sha256SumsUrl: SUMS_URL.replace('v1.0.1', 'v1.0.0') })]) {
+      const fetchAsset = vi.fn()
+      const svc = makeUpdater({ fetchAsset, checkForUpdate: async () => check })
+      expect((await svc.downloadUpdate({ force: true })).download.sha256Verified).toBe(false)
+      expect(fetchAsset).not.toHaveBeenCalled()
+    }
+  })
+
+  it.each(['missing-backup', 'changed-during-backup', 'folder-refused', 'installer-failed'])(
+    'reports %s without quitting or claiming success', async (issue) => {
+      const portable = issue === 'folder-refused'
+      const name = portable ? PORTABLE_NAME : SETUP_NAME
+      const payload = Buffer.from('MZ-valid-fixture')
+      const quit = vi.fn()
+      const svc = makeUpdater({
+        isPortableRuntime: () => portable,
+        fetchAsset: async url => url === SUMS_URL ? Buffer.from(sha256Hex(payload) + '  ' + name) : payload,
+        createPreUpgradeBackup: async () => {
+          if (issue === 'changed-during-backup') fs.writeFileSync(path.join(updatesDir, name), 'changed')
+          return issue === 'missing-backup' ? null : 'ledger-backup.db'
+        },
+        openFolder: async () => 'could not open',
+        spawnInstaller: async () => { if (issue === 'installer-failed') throw new Error('unavailable') },
+        requestQuit: quit
+      })
+      await svc.downloadUpdate()
+      const res = await svc.installUpdate()
+      expect(res.launched).toBe(false)
+      expect(res.folderOpened).not.toBe(true)
+      expect(quit).not.toHaveBeenCalled()
+      expect(svc.getState().download.errorMessage).toBeTruthy()
+      if (issue === 'changed-during-backup') expect(svc.getState().download.sha256Verified).toBe(false)
+    })
+
   it('persists AppUpdateSettings atomically in <securityDir>/update-settings.json', () => {
     const svc = makeUpdater()
     expect(svc.getState().settings).toEqual(DEFAULT_APP_UPDATE_SETTINGS)
@@ -399,7 +452,7 @@ describe('v1.0.1 appUpdaterService', () => {
     )
   })
 
-  it('downloads installer, verifies SHA-256, runs pre-upgrade hot backup BEFORE NSIS /S spawn, and quits', async () => {
+  it('downloads installer, verifies SHA-256, runs pre-upgrade hot backup BEFORE launching the interactive installer even with a legacy silent flag, and quits', async () => {
     const installerPayload = Buffer.from('MZ-fake-nsis-installer-binary-v1.0.1')
     const expectedHash = sha256Hex(installerPayload)
     // Verify case-insensitive SHA-256 match (uppercase in SHA256SUMS.txt)
@@ -440,6 +493,8 @@ describe('v1.0.1 appUpdaterService', () => {
     expect(fs.existsSync(path.join(updatesDir, SETUP_NAME))).toBe(true)
     expect(fs.existsSync(path.join(updatesDir, `${SETUP_NAME}.part`))).toBe(false)
 
+    await svc.checkForUpdate({ force: true })
+    expect(svc.getState().download.status).toBe('ready_to_install')
     const installRes = await svc.installUpdate({ silent: true })
     expect(installRes.launched).toBe(true)
     expect(installRes.isPortable).toBe(false)
@@ -448,7 +503,7 @@ describe('v1.0.1 appUpdaterService', () => {
     expect(order).toEqual(['backup', 'spawn', 'quit'])
     expect(spawnedArgs).toEqual({
       exePath: path.join(updatesDir, SETUP_NAME),
-      args: ['/S']
+      args: []
     })
     expect(svc.getState().download.backupPathBeforeUpgrade).toBe(installRes.backupPath)
   })
@@ -541,6 +596,8 @@ describe('v1.0.1 appUpdaterService', () => {
     expect(dl.download.assetName).toBe(PORTABLE_NAME)
     expect(requestedUrls).toEqual([SUMS_URL, PORTABLE_URL])
 
+    await svc.checkForUpdate({ force: true })
+    expect(svc.getState().download.status).toBe('ready_to_install')
     const installRes = await svc.installUpdate({ silent: true })
     expect(installRes.launched).toBe(false)
     expect(installRes.isPortable).toBe(true)

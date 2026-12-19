@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 object GildstepConstants {
     const val APP_ID = "io.github.suirinx.gildstep"
-    const val APP_VERSION_NAME = "1.0.0"
+    val APP_VERSION_NAME = io.github.suirinx.gildstep.BuildConfig.VERSION_NAME
     const val SCHEMA_VERSION = 1
     const val SYNC_PROTOCOL_VERSION = 1
     const val RULES_VERSION = 1

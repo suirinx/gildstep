@@ -1,15 +1,17 @@
-# Changelog
+# 更新记录 · What’s new
 
-All notable changes to **星阶 · Gildstep** are documented in this file.
+## [1.1.0] · 测试版 / Lab
 
-## [1.0.0] - 2026-12-16
+- 在设置里查看新版内容，决定何时下载和安装。便携版会打开已校验的文件所在位置。
+- 券商没有给出明确回执时，星阶会提醒你核对订单，减少重复提交的风险。
+- 同步中断后可以继续。手动填写的价格和汇率在刷新后会保留。
 
-### Added
-- **Clean-Room v1.0.0 Identity & Brand System**: Official **星阶 · Gildstep** (`io.github.suirinx.gildstep`) desktop and Android release line with the K2 vector master icon (`16–256px` 9-size Windows `.ico`, 512px PNG, Android 108dp Adaptive with 66dp safe zone, Android 13+ Monochrome, and all-density WebP mipmaps).
-- **Zero-Demo Cold Start & 3-Step Self-Guided Onboarding**: Clean initial install on both Windows and Android with zero fabricated accounts, holdings, or transactions; fail-closed isolated-copy Read-Only Recovery whenever database files or WAL/SHM companions exist.
-- **Unified Fixed-Scale Financial Kernel (`schemaVersion = 1`, `rulesVersion = 1`)**: Deterministic `BigInt` / `BigInteger` (`Half-Even`) accounting shared across TypeScript (Desktop) and Kotlin (Android) with `QTY_SCALE = 1e8`, `PRICE_SCALE = 1e6`, `FX_SCALE = 1e6`, 0-decimal `JPY`/`KRW`, canonical 8-field `InstrumentIdentity` (`920xxx -> BJ`), and clock-free intraday total ordering.
-- **Full-Featured Offline-First Android App**: Standalone `SQLiteOpenHelper` WAL ledger (`gildstep_ledger.db`) and rebuildable market cache (`gildstep_market_cache.db`), 15 independent financial calculations, 5-tab labeled everyday Compose UI, zero-GMS bundled offline Chinese/English OCR (verified 16 KB ELF page alignment), full broker CSV presets, Fail-Closed biometric + mandatory PIN lock, and zero-plaintext Glance widgets.
-- **Peer-to-Peer Operation Log v1 Sync Engine (`syncProtocolVersion = 1`)**: End-to-end encrypted (`scrypt` + HKDF-SHA256 + `AES-256-GCM`) `.gsop` (`GSOP1`) and `.gsbackup` (`GSBACKUP`) envelopes, passphrase-authorized `keyEpoch` rotation and device revocation, 5-state cursors, 14-case bucket-scoped conflict engine, atomic `batchId` transfers, and 5 transports (Tailscale Serve/Direct IP, Google Drive REST v3, LAN, HTTPS WebDAV, SAF Folder).
-- **Everyday-First Windows & Android Polish & Parity**: Default unmasked display with opt-in Privacy Mask (canary `8362517` zero-leak) and opt-in Android screenshot guard, expanded labeled desktop sidebar & slim 44px TitleBar, Android predictive left-edge back stack, `<50ms` local + debounced online multi-market symbol/fund search, first-class `OPENING_POSITION` (zero cash deduction) & atomic `as_of_date` overlap calibration, strictly isolated multi-session QDII reference estimates & deviation review, QDII quota board, fund Top-10 QoQ look-through & overlap matrix, interactive heatmaps, Market Calendar (`.ics` / Android Calendar), DCA historical backtest, 5 curated visual themes, and 25 ordinary-user QA gates (`docs/user-qa-matrix.md`).
-- **Scheme A Bilingual Purity, Authentic US Stock Naming & 3-Layer Real-Time News Translation**: Pure `zh-CN` and zero-Han `en` localization with instant runtime refresh across views, Windows tray, Android Glance widgets, and notifications; canonical official English display names for US stocks and ETFs even when searched via Chinese/pinyin aliases; 3-layer bidirectional news & SEC catalyst translation with SQLite caching, verbatim US ticker/name anchor protection, expandable `查看原文` / `Original` toggle, and Settings kill-switch.
-- **Full Dual-Broker Official APIs (`Order Limit = 0` Read-Only Default)**: Charles Schwab `/quotes` (`extended,fundamental`), `/pricehistory` (`1m/5m/15m/30m/1d/1w/1mo`), option chains, and Android Schwab OAuth 2.0; Interactive Brokers `/iserver/marketdata/history`, `/secdef/strikes` option chains, and Android IBKR Flex Web Service; default read-only lock (`Order Limit = 0`) blocking live orders until explicitly unlocked and opt-in official US quote source switching (ordinary holdings remain on public quotes by default).
+- Review updates in Settings and choose when to download and install. The portable edition opens the folder containing your verified download.
+- If a broker’s response is unclear, Gildstep asks you to check your orders before trying again.
+- Resume interrupted syncs and keep your manual prices and exchange rates when refreshing.
+
+## [1.0.0] · 2026-12-16
+
+星阶首次发布。可以从已有持仓开始，导入对账单，查看收益和待还账单。Windows 与 Android 都能离线使用，也可以开启加密同步。
+
+The first release of Gildstep lets you start with existing holdings, import statements and track investment returns and upcoming bills. Windows and Android both work offline, with optional encrypted sync.

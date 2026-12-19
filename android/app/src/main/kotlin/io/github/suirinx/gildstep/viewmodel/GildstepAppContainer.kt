@@ -260,12 +260,18 @@ class GildstepAppContainer(
         RealtimeTranslationService(cacheDbHelper = marketCacheDbHelper)
     }
 
+    internal val brokerOrderGuard by lazy {
+        io.github.suirinx.gildstep.broker.BrokerOrderGuard(
+            appContext.getSharedPreferences("gildstep_broker_status", Context.MODE_PRIVATE),
+        )
+    }
+
     val schwabClient: AndroidSchwabClient by lazy {
         AndroidSchwabClient(
             context = appContext,
             secretCipher = secretCipher,
             isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
-            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock },
+            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked },
             readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().schwab },
         )
     }
@@ -283,7 +289,7 @@ class GildstepAppContainer(
             context = appContext,
             secretCipher = secretCipher,
             isKeystoreLocked = { lockManager.state.value.syncAndOAuthLocked },
-            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock },
+            isReadOnlyLocked = { preferencesRepo.preferences.value.brokerReadOnlyLock || lockManager.isLocked || recoveryGuard.isWriteBlocked },
             readableScopesProvider = { preferencesRepo.currentBrokerReadableScopesSync().ibkrGateway },
         )
     }
@@ -533,6 +539,19 @@ class GildstepAppContainer(
             recoveryGuard = recoveryGuard,
             lockManager = lockManager,
             executionMutex = SyncExecutionLock.mutex,
+            installEpoch = { bundle, identity, keyManager ->
+                val pinnedKey = ledgerDbHelper.readableDatabase.rawQuery(
+                    "SELECT value_json FROM app_meta WHERE key = 'admin_revocation_public_key_b64'", null,
+                ).use { c -> if (c.moveToFirst()) c.getString(0).trim('"') else null }
+                check(!pinnedKey.isNullOrBlank()) { "Sync setup needs to be refreshed" }
+                pairingManager.applySignedEpochBundle(
+                    bundle, SyncCrypto.b64Decode(pinnedKey), identity, keyManager,
+                ) { raw ->
+                    val wrapped = keyWrapper.wrapMasterKey(raw)
+                    check(wrapped is KeystoreResult.Ok) { "Device storage is locked" }
+                    wrapped.value to "android_keystore"
+                }
+            },
         )
 
     /**
@@ -598,11 +617,11 @@ class GildstepAppContainer(
                     val wrappedB64 = c.getString(1)
                     val isActive = c.getInt(2) == 1
                     val unwrapped = keyWrapper.unwrapMasterKey(wrappedB64)
-                    if (unwrapped is KeystoreResult.Ok) {
-                        mgr.setMasterKey(epoch, unwrapped.value, makeActive = isActive)
-                        unwrapped.value.fill(0)
-                        loadedAny = true
-                    }
+                    // Never replace an existing key with a new one during a temporary lock.
+                    check(unwrapped is KeystoreResult.Ok) { "Device storage is locked" }
+                    mgr.setMasterKey(epoch, unwrapped.value, makeActive = isActive)
+                    unwrapped.value.fill(0)
+                    loadedAny = true
                 }
             }
             if (!loadedAny && !recoveryGuard.isWriteBlocked) {
@@ -610,16 +629,15 @@ class GildstepAppContainer(
                 try {
                     mgr.setMasterKey(1, freshKey, makeActive = true)
                     val wrapped = keyWrapper.wrapMasterKey(freshKey)
-                    if (wrapped is KeystoreResult.Ok) {
-                        operationStore.saveWrappedKeyRingEntry(
-                            keyEpoch = 1,
-                            ledgerId = ledgerId,
-                            wrappedMasterKeyB64 = wrapped.value,
-                            wrapMechanism = "android_keystore",
-                            masterKeyFingerprintSha256 = SyncCrypto.sha256Hex(freshKey),
-                            isActive = true,
-                        )
-                    }
+                    check(wrapped is KeystoreResult.Ok) { "Device storage is locked" }
+                    operationStore.saveWrappedKeyRingEntry(
+                        keyEpoch = 1,
+                        ledgerId = ledgerId,
+                        wrappedMasterKeyB64 = wrapped.value,
+                        wrapMechanism = "android_keystore",
+                        masterKeyFingerprintSha256 = SyncCrypto.sha256Hex(freshKey),
+                        isActive = true,
+                    )
                 } finally {
                     freshKey.fill(0)
                 }

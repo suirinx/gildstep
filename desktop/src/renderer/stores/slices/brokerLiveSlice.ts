@@ -45,6 +45,16 @@ function isWrappedApprovalInput(
 
 export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceActions {
   const { set, get, seqs, runApi } = ctx
+  let previewGeneration = 0
+  const invalidateConnection = () => {
+    previewGeneration++
+    seqs.bump('brokerLiveSnapshot')
+    set({
+      brokerLiveSnapshot: null, brokerOrderWhatIfPreview: null,
+      loadingBrokerLiveSnapshot: false, pendingTradeApprovals: [], pendingIbkrReplies: [],
+      brokerReadableFeedByProvider: {}, brokerLiveQuotes: {}, brokerOptionChain: null
+    })
+  }
 
   return {
     getBrokerLiveConfig: async () =>
@@ -54,7 +64,11 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
         busyFlag: 'loadingBrokerLiveConfig',
         returnNullOnStaleSeq: true,
         invoke: (a) => a.getBrokerLiveConfig(),
-        onSuccess: (brokerLiveConfig) => set({ brokerLiveConfig, brokerLiveError: null })
+        onSuccess: (brokerLiveConfig) => set({
+          brokerLiveConfig,
+          brokerLiveError: null,
+          ...(brokerLiveConfig.readOnlyLock ? { pendingTradeApprovals: [], pendingIbkrReplies: [] } : {})
+        })
       }),
 
     updateIbkrGatewayConfig: async (input) => {
@@ -64,6 +78,7 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
         invoke: (a) => a.updateIbkrGatewayConfig(input),
         onSuccess: (brokerLiveConfig) => {
           seqs.bump('brokerLiveConfig')
+          invalidateConnection()
           set({ brokerLiveConfig, brokerLiveError: null })
         }
       })
@@ -142,12 +157,14 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
       }),
 
     previewBrokerOrderWhatIf: async (input) => {
+      const generation = ++previewGeneration
       const res = await runApi({
         method: 'previewBrokerOrderWhatIf',
         busyFlag: 'previewingBrokerOrder',
         invoke: (a) => a.previewBrokerOrderWhatIf(input),
-        onSuccess: (brokerOrderWhatIfPreview) =>
-          set({ brokerOrderWhatIfPreview, brokerLiveError: null })
+        onSuccess: (brokerOrderWhatIfPreview) => {
+          if (previewGeneration === generation) set({ brokerOrderWhatIfPreview, brokerLiveError: null })
+        }
       })
       if (res && !res.ok) {
         set({ brokerLiveError: res.message })
@@ -157,6 +174,7 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
 
     requestLiveTradeApproval: async (input, source) => {
       const startPurge = ctx.getLocalPurgeSeq()
+      const generation = ++previewGeneration
       const payload: RequestLiveTradeApprovalInput = isWrappedApprovalInput(input)
         ? {
             intent: input.intent,
@@ -171,11 +189,11 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
         method: 'requestLiveTradeApproval',
         busyFlag: 'submittingBrokerTradeApproval',
         invoke: (a) => a.requestLiveTradeApproval(payload),
-        onSuccess: (receipt) =>
-          set({
-            brokerOrderWhatIfPreview: receipt.preview,
-            brokerLiveError: null
-          })
+        onSuccess: (receipt) => {
+          if (generation === previewGeneration && receipt.intent.action !== 'CANCEL') {
+            set({ brokerOrderWhatIfPreview: receipt.preview, brokerLiveError: null })
+          }
+        }
       })
       if (res?.ok && ctx.getLocalPurgeSeq() === startPurge && !isSecurityBlocked(get().security)) {
         void get().listPendingTradeApprovals()
@@ -202,7 +220,9 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
       })
       if (res?.ok && ctx.getLocalPurgeSeq() === startPurge && !isSecurityBlocked(get().security)) {
         void get().listBrokerLiveAudit()
+        if (res.data.status === 'unverified_reconcile_required') void get().getBrokerLiveConfig()
         if (
+          res.data.status === 'unverified_reconcile_required' ||
           res.data.status === 'approved_executed' ||
           res.data.status === 'approved_cancel_requested' ||
           res.data.status === 'approved_demo_simulated'
@@ -214,6 +234,9 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
         }
       } else if (res && !res.ok) {
         set({ brokerLiveError: res.message })
+        if (ctx.getLocalPurgeSeq() === startPurge && !isSecurityBlocked(get().security)) {
+          void get().listPendingTradeApprovals()
+        }
       }
       return res
     },
@@ -250,7 +273,9 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
       if (res?.ok && ctx.getLocalPurgeSeq() === startPurge && !isSecurityBlocked(get().security)) {
         void get().listBrokerLiveAudit()
         void get().listPendingIbkrReplies()
+        if (res.data.status === 'unverified_reconcile_required') void get().getBrokerLiveConfig()
         if (
+          res.data.status === 'unverified_reconcile_required' ||
           res.data.status === 'approved_executed' ||
           res.data.status === 'approved_cancel_requested'
         ) {
@@ -281,7 +306,10 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
       runApi({
         method: 'updateBrokerReadableScopes',
         invoke: (a) => a.updateBrokerReadableScopes(input),
-        onSuccess: (brokerReadableScopes) => set({ brokerReadableScopes })
+        onSuccess: (brokerReadableScopes) => {
+          invalidateConnection()
+          set({ brokerReadableScopes })
+        }
       }),
 
     fetchBrokerReadableFeed: async (input) =>
@@ -316,7 +344,10 @@ export function createBrokerLiveSlice(ctx: StoreSliceContext): BrokerLiveSliceAc
       })
     },
 
-    clearBrokerOrderWhatIfPreview: () => set({ brokerOrderWhatIfPreview: null }),
+    clearBrokerOrderWhatIfPreview: () => {
+      previewGeneration++
+      set({ brokerOrderWhatIfPreview: null })
+    },
 
     clearBrokerOptionChain: () => {
       seqs.bump('brokerOptionChain')

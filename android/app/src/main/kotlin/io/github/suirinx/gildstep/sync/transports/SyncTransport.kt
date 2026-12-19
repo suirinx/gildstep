@@ -102,6 +102,8 @@ data class SyncTransportCapabilities(
 )
 
 interface SyncTransport {
+    /** Local-only target identity, hashed after connection before persisting progress. */
+    val deliveryScope: String get() = id
     val id: String // "google_drive" | "tailscale" | "lan" | "webdav" | "folder_saf"
     val policy: NetworkPolicyId
     val capabilities: SyncTransportCapabilities

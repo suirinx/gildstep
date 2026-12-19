@@ -518,7 +518,7 @@ async function main() {
           bw.center()
         }
       })
-      await win.setViewportSize({ width: 1440, height: 900 })
+      // Keep the renderer coupled to the native window during the narrow-viewport checks.
     }
 
     const captureVerificationScreenshot = async (filename) => {
@@ -821,6 +821,26 @@ async function main() {
     })
     await waitForMainReady(win, 'overview', timeoutMs)
 
+    // Software updates must be accessible without enabling advanced mode or downloading a file.
+    await waitForMainReady(win, 'settings', timeoutMs)
+    await win.getByTestId('settings-updates-shortcut').click()
+    await win.getByTestId('updater-check-btn').waitFor({ state: 'visible', timeout: timeoutMs })
+    if (process.env.GILDSTEP_E2E_CHECK_RELEASE === '1') {
+      await win.getByTestId('updater-check-btn').click()
+      await win.getByTestId('updater-check-btn').evaluate((button) => {
+        if (!button.disabled) return
+        return new Promise((resolve) => {
+          const observer = new MutationObserver(() => {
+            if (!button.disabled) { observer.disconnect(); resolve() }
+          })
+          observer.observe(button, { attributes: true, attributeFilter: ['disabled'] })
+          setTimeout(() => { observer.disconnect(); resolve() }, 12000)
+        })
+      })
+      log('Release check: ' + (await win.getByTestId('settings-app-updater-section').innerText()).slice(0, 420))
+    }
+    await captureVerificationScreenshot('updates.png')
+
     // Pro Mode master toggle ON/OFF + 5 Curated Themes + Density Toggle in Settings -> Appearance
     await waitForMainReady(win, 'settings', timeoutMs)
     await win.locator('[data-testid="settings-nav-appearance"]').click()
@@ -920,6 +940,12 @@ async function main() {
       }
     })
     await waitForMainReady(win, 'overview', timeoutMs)
+    if (verbose) {
+      log('Narrow window bounds: ' + JSON.stringify(await electronApp.evaluate(({ BrowserWindow }) =>
+        BrowserWindow.getAllWindows().map(bw => ({ id: bw.id, visible: bw.isVisible(), bounds: bw.getBounds(), zoom: bw.webContents.getZoomFactor() })))))
+      log('Narrow viewport: ' + JSON.stringify(await win.evaluate(() => [window.innerWidth, document.documentElement.scrollWidth])))
+      await captureVerificationScreenshot('narrow.png')
+    }
     await win.waitForFunction(
       () => window.innerWidth <= 980 && document.documentElement.scrollWidth <= window.innerWidth + 2,
       undefined,

@@ -596,48 +596,72 @@ open class DirectHttpTransport(
             val receivedEpochBundles = mutableListOf<EpochRotationBundle>()
 
             if (availableForClient.isNotEmpty() || epochBundlesRequired.isNotEmpty()) {
-                val pullResp = postAuthenticated(
-                    "/v1/sync/pull",
-                    buildJsonObject {
-                        put("protocolVersion", JsonPrimitive(1))
-                        put("ledgerId", JsonPrimitive(ledgerId))
-                        put(
-                            "requestedRanges",
-                            json.parseToJsonElement(
-                                json.encodeToString(ListSerializer(ActorSeqRange.serializer()), availableForClient),
-                            ),
-                        )
-                        put(
-                            "requestedEpochBundles",
-                            buildJsonArray { epochBundlesRequired.forEach { add(JsonPrimitive(it)) } },
-                        )
-                        put("maxBytes", JsonPrimitive(2 * 1024 * 1024))
-                    },
-                )
-
-                pullResp["epochBundles"]?.jsonArray?.forEach { ebEl ->
-                    val bJson = ebEl.jsonObject["bundleJson"] ?: return@forEach
-                    val bundle = json.decodeFromString(EpochRotationBundle.serializer(), bJson.toString())
-                    receivedEpochBundles += bundle
-                    onEpochBundleReceived(bundle)
-                }
-
                 val incomingOps = mutableListOf<WireLedgerOperation>()
-                pullResp["batches"]?.jsonArray?.forEach { bEl ->
-                    val bObj = bEl.jsonObject
-                    val expectedHash = bObj.reqString("packetHash")
-                    val packetBytes = SyncCrypto.b64Decode(bObj.reqString("packetBase64"))
-                    if (SyncCrypto.sha256Hex(packetBytes) != expectedHash) {
-                        throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Pulled batch SHA-256 mismatch", retryable = true)
+                val remaining = availableForClient.associateBy { it.actorId to it.actorEpoch }.toMutableMap()
+                var epochs = epochBundlesRequired
+                do {
+                    val before = incomingOps.size
+                    val pullResp = postAuthenticated(
+                        "/v1/sync/pull",
+                        buildJsonObject {
+                            put("protocolVersion", JsonPrimitive(1))
+                            put("ledgerId", JsonPrimitive(ledgerId))
+                            put(
+                                "requestedRanges",
+                                json.parseToJsonElement(
+                                    json.encodeToString(ListSerializer(ActorSeqRange.serializer()), remaining.values.toList()),
+                                ),
+                            )
+                            put(
+                                "requestedEpochBundles",
+                                buildJsonArray { epochs.forEach { add(JsonPrimitive(it)) } },
+                            )
+                            put("maxBytes", JsonPrimitive(2 * 1024 * 1024))
+                        },
+                    )
+
+                    pullResp["epochBundles"]?.jsonArray?.forEach { ebEl ->
+                        val bJson = ebEl.jsonObject["bundleJson"] ?: return@forEach
+                        val bundle = json.decodeFromString(EpochRotationBundle.serializer(), bJson.toString())
+                        receivedEpochBundles += bundle
+                        onEpochBundleReceived(bundle)
                     }
-                    val decoded = keyManager.decodePacket(packetBytes)
-                    val env = json.decodeFromString(WireOpsEnvelope.serializer(), String(decoded.plaintext, Charsets.UTF_8))
-                    incomingOps += env.operations
-                    downloadedOps += env.operations.size
-                }
+
+                    epochs = emptyList()
+                    pullResp["batches"]?.jsonArray?.forEach { bEl ->
+                        val bObj = bEl.jsonObject
+                        val expectedHash = bObj.reqString("packetHash")
+                        val packetBytes = SyncCrypto.b64Decode(bObj.reqString("packetBase64"))
+                        if (SyncCrypto.sha256Hex(packetBytes) != expectedHash) {
+                            throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Pulled batch SHA-256 mismatch", retryable = true)
+                        }
+                        val decoded = keyManager.decodePacket(packetBytes)
+                        val env = json.decodeFromString(WireOpsEnvelope.serializer(), String(decoded.plaintext, Charsets.UTF_8))
+                        if (decoded.header.kind != "op_batch") {
+                            throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Operation batch expected")
+                        }
+                        for (op in env.operations) {
+                            val actor = op.actorId to op.actorEpoch
+                            val range = remaining[actor]
+                            if (range == null || range.fromSeq != op.actorSequence) {
+                                throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Unexpected operation sequence")
+                            }
+                            if (range.fromSeq >= range.toSeq) remaining.remove(actor)
+                            else remaining[actor] = range.copy(fromSeq = range.fromSeq + 1)
+                            incomingOps += op
+                        }
+                    }
+                    if (remaining.isNotEmpty() && (pullResp["hasMore"]?.jsonPrimitive?.booleanOrNull != true || before == incomingOps.size)) {
+                        throw SyncTransportException(SyncTransportErrorCode.NETWORK_ERROR, "Incomplete operation range")
+                    }
+                } while (remaining.isNotEmpty())
+                downloadedOps = incomingOps.size
 
                 if (incomingOps.isNotEmpty()) {
                     val outcome = mergeEngine.ingestOperations(incomingOps, transportId = id)
+                    if (outcome.rejectedOperationIds.isNotEmpty()) {
+                        throw SyncTransportException(SyncTransportErrorCode.INTEGRITY_ERROR, "Some operations could not be applied")
+                    }
                     appliedOps = outcome.appliedOperationIds.size
                     pendingOps = outcome.pendingOperationIds.size
                     quarantinedConflicts = outcome.quarantinedConflictIds.size
@@ -646,8 +670,12 @@ open class DirectHttpTransport(
 
             // 4. Send ACK with updated contiguous applied version vector
             val updatedVector = operationStore.computeContiguousVersionVector(onlyApplied = true)
-            val serverLatestCpId = (summary["latestCheckpoint"] as? JsonObject)
-                ?.get("checkpointId")?.jsonPrimitive?.content
+            // Only confirm a checkpoint actually received, never a summary alone.
+            val advertised = summary["latestCheckpoint"] as? JsonObject
+            val serverLatestCpId = operationStore.getLatestCheckpoint()?.takeIf {
+                it.checkpointId == advertised?.get("checkpointId")?.jsonPrimitive?.content &&
+                    it.packetSha256 == advertised?.get("packetSha256")?.jsonPrimitive?.content
+            }?.checkpointId
             postAuthenticated(
                 "/v1/sync/ack",
                 buildJsonObject {

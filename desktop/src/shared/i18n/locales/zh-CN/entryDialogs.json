@@ -1,16 +1,16 @@
 {
   "backup": {
-    "snapshotCreated": "压缩校验快照已创建",
+    "snapshotCreated": "已创建账本备份",
     "shortPassphrase": "加密口令至少需要 6 个字符",
     "mismatch": "两次输入的加密口令不一致",
-    "exported": "高强度认证加密备份已导出",
+    "exported": "已导出加密备份",
     "folderError": "打开备份目录失败",
-    "title": "账本备份与原子安全恢复",
-    "description": "自动快照通过压缩校验合并预写日志，并校验数据完整性和外键。跨设备归档请使用高强度认证加密的 .gsbackup 文件。",
+    "title": "账本备份与恢复",
+    "description": "自动备份保存在这台电脑上。要换设备或保存到网盘，请导出加密备份。",
     "openFolder": "打开备份目录",
     "done": "完成",
     "tabs": "备份与恢复选项卡",
-    "snapshots": "自动在线快照",
+    "snapshots": "本机备份",
     "encrypted": "加密导出 .gsbackup",
     "external": "从外部文件恢复",
     "retention": "滚动保留最近 15 份通过校验的自动快照（迁移前回滚点独立留存）。",
@@ -37,9 +37,9 @@
     "exporting": "加密打包中…",
     "export": "选择路径并导出 .gsbackup",
     "restoring": "正在校验并恢复…",
-    "restoreFile": "选择并原子恢复备份",
-    "encryption": "导出文件使用高强度认证加密（含头部完整性校验）、独立随机 16 字节盐、有界防暴力破解密钥派生和随机 12 字节初始向量，可用于网盘归档或跨机转移。",
-    "restoreNotice": "恢复时先隔离解密并校验文件，再暂停写入，保留当前账本并原子切换至新账本。口令错误或文件损坏时，现有账本与设备锁均保持完好无损。"
+    "restoreFile": "选择备份并恢复",
+    "encryption": "请保管好备份口令。换设备恢复账本时需要输入，忘记后无法找回。",
+    "restoreNotice": "先检查备份，再恢复账本。口令错误或文件损坏时，当前账本保持不变。"
   },
   "trade": {
     "mode": {

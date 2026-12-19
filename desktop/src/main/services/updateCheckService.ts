@@ -35,6 +35,7 @@ export interface UpdateCheckFetchResponse {
 export type UpdateCheckFetchJson = (request: UpdateCheckFetchRequest) => Promise<UpdateCheckFetchResponse>
 
 export interface UpdateCheckServiceOptions {
+  labBuild?: boolean
   /** Injectable transport (tests). Takes precedence over `getSession`. */
   fetchJson?: UpdateCheckFetchJson
   /** Production transport: isolated `persist:market-intel` Electron session. */
@@ -135,6 +136,9 @@ export function summarizeReleaseNotes(body: unknown): string | null {
     .replace(/\r\n?/g, '\n')
     .replace(CONTROL_CHARS_RE, '')
     .replace(/<!--[\s\S]*?-->/g, '')
+    .split(/\n(?:---|### Included Artifacts)/, 1)[0]
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/\*\*/g, '')
     .replace(/\n{3,}/g, '\n\n')
   return cleanText(normalized, RELEASE_NOTES_SUMMARY_MAX_CHARS)
 }
@@ -147,6 +151,7 @@ export function sanitizeReleaseUrl(raw: unknown): string | null {
     if (u.protocol !== 'https:') return null
     if (u.hostname.toLowerCase() !== 'github.com') return null
     if (u.username || u.password || (u.port && u.port !== '443')) return null
+    if (!u.pathname.startsWith('/suirinx/gildstep/releases/tag/')) return null
     return u.toString()
   } catch {
     return null
@@ -198,6 +203,10 @@ export function sanitizeReleaseAssetUrl(raw: unknown): string | null {
   }
 }
 
+export function releaseFileUrl(version: string, name: string): string {
+  return `https://github.com${GITHUB_RELEASE_DOWNLOAD_PATH_PREFIX}v${version}/${name}`
+}
+
 export interface ParsedReleaseAssets {
   installerAssetName: string | null
   installerAssetUrl: string | null
@@ -206,7 +215,7 @@ export interface ParsedReleaseAssets {
   sha256SumsUrl: string | null
 }
 
-export function parseReleaseAssets(rawAssets: unknown): ParsedReleaseAssets {
+export function parseReleaseAssets(rawAssets: unknown, version?: string, labBuild = false): ParsedReleaseAssets {
   const result: ParsedReleaseAssets = {
     installerAssetName: null,
     installerAssetUrl: null,
@@ -225,10 +234,14 @@ export function parseReleaseAssets(rawAssets: unknown): ParsedReleaseAssets {
     const downloadUrl = sanitizeReleaseAssetUrl(asset.browser_download_url)
     if (!downloadUrl) continue
 
-    if (!result.installerAssetUrl && INSTALLER_ASSET_NAME_RE.test(name)) {
+    const prefix = labBuild ? 'GildstepLab' : 'Gildstep'
+    if (version && downloadUrl !== releaseFileUrl(version, name)) continue
+    const installer = version ? name === `${prefix}-Setup-${version}.exe` : INSTALLER_ASSET_NAME_RE.test(name)
+    const portable = version ? name === `${prefix}-${version}-portable.exe` : PORTABLE_ASSET_NAME_RE.test(name)
+    if (!result.installerAssetUrl && installer) {
       result.installerAssetName = name
       result.installerAssetUrl = downloadUrl
-    } else if (!result.portableAssetUrl && PORTABLE_ASSET_NAME_RE.test(name)) {
+    } else if (!result.portableAssetUrl && portable) {
       result.portableAssetName = name
       result.portableAssetUrl = downloadUrl
     } else if (!result.sha256SumsUrl && name === 'SHA256SUMS.txt') {
@@ -451,14 +464,16 @@ export function createUpdateCheckService(options: UpdateCheckServiceOptions): Up
         throw new UpdateCheckError(tShared(getAppLocale(), 'services:updateDraft'))
       }
       const latest = typeof release.tag_name === 'string' ? parseSemver(release.tag_name) : null
-      if (!latest) {
+      if (!latest || release.prerelease === true || latest.prerelease.length ||
+          !/^v?\d+\.\d+\.\d+$/.test(String(release.tag_name))) {
         throw new UpdateCheckError(tShared(getAppLocale(), 'services:updateInvalidTag'))
       }
       const latestVersion = cleanVersionString(String(release.tag_name))
       const current = parseSemver(currentVersion)
 
-      const updateAvailable = current ? compareSemver(latest, current) > 0 : false
-      const parsedAssets = parseReleaseAssets(release.assets)
+      if (!current) throw new UpdateCheckError(tShared(getAppLocale(), 'services:updateCurrentVersion'))
+      const updateAvailable = compareSemver(latest, current) > 0
+      const parsedAssets = parseReleaseAssets(release.assets, latestVersion, options.labBuild)
       return {
         ...base,
         latestVersion,
@@ -468,7 +483,7 @@ export function createUpdateCheckService(options: UpdateCheckServiceOptions): Up
         publishedAt: sanitizePublishedAt(release.published_at),
         releaseNotesSummary: summarizeReleaseNotes(release.body),
         status: updateAvailable ? 'update_available' : 'up_to_date',
-        errorMessage: current ? null : tShared(getAppLocale(), 'services:updateCurrentVersion'),
+        errorMessage: null,
         ...parsedAssets
       }
     } catch (err) {

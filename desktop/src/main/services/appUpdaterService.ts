@@ -19,6 +19,9 @@ import type {
 import {
   UPDATE_CHECK_SESSION_PARTITION,
   cleanVersionString,
+  releaseFileUrl,
+  parseSemver,
+  compareSemver,
   sanitizeReleaseAssetUrl,
   type UpdateCheckSessionLike
 } from './updateCheckService'
@@ -30,7 +33,7 @@ import {
 export const APP_UPDATE_SETTINGS_FILE_NAME = 'update-settings.json' as const
 
 export const DEFAULT_APP_UPDATE_SETTINGS: Readonly<AppUpdateSettings> = {
-  autoCheckOnStartup: true,
+  autoCheckOnStartup: false,
   autoDownloadUpdates: false
 }
 
@@ -49,8 +52,8 @@ export const APP_UPDATE_EXE_TIMEOUT_MS = 10 * 60 * 1000 // 10 min
 const EXPLICIT_PORT_RE = /^https:\/\/[^/?#]*:\d+(?:[/?#]|$)/i
 // eslint-disable-next-line no-control-regex
 const URL_FORBIDDEN_CHARS_RE = /[\u0000-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2066-\u2069\\]/
-const SAFE_INSTALLER_ASSET_RE = /^Gildstep-Setup-[A-Za-z0-9._-]+\.exe$/i
-const SAFE_PORTABLE_ASSET_RE = /^Gildstep-[A-Za-z0-9._-]+-portable\.exe$/i
+const SAFE_INSTALLER_ASSET_RE = /^Gildstep(?:Lab)?-Setup-[A-Za-z0-9._-]+\.exe$/i
+const SAFE_PORTABLE_ASSET_RE = /^Gildstep(?:Lab)?-[A-Za-z0-9._-]+-portable\.exe$/i
 const SHA256_LINE_RE = /^([0-9a-fA-F]{64})[ \t]+\*?(.+?)$/
 const SHA256_HEX_RE = /^[0-9a-f]{64}$/
 
@@ -68,6 +71,7 @@ export type AppUpdateFetchAsset = (
 ) => Promise<Buffer>
 
 export interface AppUpdaterServiceDeps {
+  labBuild?: boolean
   securityDir: string
   updatesDir: string
   isPortableRuntime: () => boolean
@@ -75,7 +79,7 @@ export interface AppUpdaterServiceDeps {
   fetchAsset?: AppUpdateFetchAsset
   getSession?: () => UpdateCheckSessionLike | Promise<UpdateCheckSessionLike>
   createPreUpgradeBackup?: () => Promise<string | null>
-  spawnInstaller?: (exePath: string, args: string[]) => void
+  spawnInstaller?: (exePath: string, args: string[]) => void | Promise<void>
   openFolder?: (dirPath: string) => Promise<string>
   requestQuit?: () => void
   now?: () => Date
@@ -330,12 +334,16 @@ export function createElectronSessionFetchAsset(
   }
 }
 
-function defaultSpawnInstaller(exePath: string, args: string[]): void {
+async function defaultSpawnInstaller(exePath: string, args: string[]): Promise<void> {
   const child = nodeSpawn(exePath, args, {
     detached: true,
     stdio: 'ignore',
     shell: false,
     windowsHide: args.includes('/S')
+  })
+  await new Promise<void>((resolve, reject) => {
+    child.once('error', reject)
+    child.once('spawn', resolve)
   })
   child.unref()
 }
@@ -448,6 +456,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
   }
 
   const snapshot = (): AppUpdateStateSnapshot => ({
+    labBuild: Boolean(deps.labBuild),
     settings: loadSettings(),
     download: {
       ...downloadState,
@@ -475,7 +484,8 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
 
   const checkForUpdate = async (input?: CheckGithubUpdateInput): Promise<GithubUpdateCheckResult> => {
     const isPortable = Boolean(deps.isPortableRuntime())
-    if (downloadState.status !== 'downloading' && downloadState.status !== 'installing') {
+    if (lastCheck && (activeDownloadPromise || installing)) return { ...lastCheck }
+    if (downloadState.status !== 'downloading' && downloadState.status !== 'installing' && downloadState.status !== 'ready_to_install') {
       touchDownloadState({ status: 'checking', errorMessage: null })
     }
     const rawResult = await deps.checkForUpdate(input)
@@ -483,7 +493,18 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
       ...rawResult,
       currentVersion: cleanVersionString(rawResult.currentVersion || '') || APP_VERSION
     }
+    if (activeDownloadPromise || installing) return { ...(lastCheck ?? result) }
+    result.packageUnavailable = result.updateAvailable && (!result.sha256SumsUrl ||
+      !(isPortable ? result.portableAssetUrl : result.installerAssetUrl))
+    if (result.status === 'offline_or_error' && downloadState.status === 'ready_to_install') {
+      return { ...result }
+    }
     lastCheck = { ...result }
+    if (!result.updateAvailable || result.latestVersion !== downloadState.targetVersion || result.packageUnavailable) {
+      verifiedExpectedSha256 = null
+      touchDownloadState({ downloadedPath: null, sha256Verified: false, progressPct: null, assetName: null,
+        targetVersion: result.latestVersion, downloadedBytes: 0, totalBytes: null })
+    }
 
     if (downloadState.status !== 'downloading' && downloadState.status !== 'installing') {
       if (result.status === 'offline_or_error') {
@@ -545,9 +566,14 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
         return snapshot()
       }
 
-      if (!check.updateAvailable && input?.force !== true) {
+      const current = parseSemver(check.currentVersion)
+      const next = parseSemver(check.latestVersion ?? '')
+      if (!check.updateAvailable || !current || !next || next.prerelease.length || compareSemver(next, current) <= 0) {
+        verifiedExpectedSha256 = null
         touchDownloadState({
           status: 'up_to_date',
+          sha256Verified: false,
+          downloadedPath: null,
           targetVersion: check.latestVersion,
           errorMessage: null
         })
@@ -573,7 +599,10 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
       const assetUrl = isPortable ? (check.portableAssetUrl ?? null) : (check.installerAssetUrl ?? null)
       const sha256SumsUrl = check.sha256SumsUrl ?? null
 
-      if (!isSafeTargetAssetName(assetName, isPortable)) {
+      const prefix = deps.labBuild ? 'GildstepLab' : 'Gildstep'
+      const version = check.latestVersion ?? ''
+      const expectedName = isPortable ? `${prefix}-${version}-portable.exe` : `${prefix}-Setup-${version}.exe`
+      if (!isSafeTargetAssetName(assetName, isPortable) || assetName !== expectedName) {
         verifiedExpectedSha256 = null
         touchDownloadState({
           status: 'error',
@@ -589,7 +618,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
       }
 
       const validatedAssetUrl = sanitizeReleaseAssetUrl(assetUrl)
-      if (!validatedAssetUrl) {
+      if (!validatedAssetUrl || validatedAssetUrl !== releaseFileUrl(version, assetName)) {
         verifiedExpectedSha256 = null
         touchDownloadState({
           status: 'error',
@@ -603,7 +632,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
       }
 
       const validatedSumsUrl = sanitizeReleaseAssetUrl(sha256SumsUrl)
-      if (!validatedSumsUrl) {
+      if (!validatedSumsUrl || validatedSumsUrl !== releaseFileUrl(version, 'SHA256SUMS.txt')) {
         verifiedExpectedSha256 = null
         touchDownloadState({
           status: 'error',
@@ -743,6 +772,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
   }
 
   const downloadUpdate = (input?: DownloadAppUpdateInput): Promise<AppUpdateStateSnapshot> => {
+    if (installing || downloadState.status === 'installing') return Promise.resolve(snapshot())
     if (activeDownloadPromise) return activeDownloadPromise
     activeDownloadPromise = executeDownload(input).finally(() => {
       activeDownloadPromise = null
@@ -756,7 +786,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
 
   const installUpdate = async (input?: InstallAppUpdateInput): Promise<AppUpdateInstallResult> => {
     const isPortable = Boolean(deps.isPortableRuntime())
-    if (installing) {
+    if (installing || activeDownloadPromise || downloadState.status === 'installing') {
       return {
         launched: false,
         isPortable,
@@ -846,6 +876,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
       if (input?.createBackupBeforeUpgrade !== false && deps.createPreUpgradeBackup) {
         try {
           backupPath = await deps.createPreUpgradeBackup()
+          if (!backupPath?.trim()) throw new Error('Backup unavailable')
           touchDownloadState({ backupPathBeforeUpgrade: backupPath })
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
@@ -863,9 +894,22 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
         }
       }
 
+      // The backup runs asynchronously. Recheck the bytes after this pause for both editions.
+      try {
+        if (!hashesMatchTimingSafe(computeFileSha256Bounded(targetPath, APP_UPDATE_EXE_MAX_BYTES), verifiedExpectedSha256)) {
+          throw new Error('The downloaded file changed.')
+        }
+      } catch {
+        verifiedExpectedSha256 = null
+        const message = 'Please download the update again.'
+        touchDownloadState({ status: 'error', sha256Verified: false, downloadedPath: null, errorMessage: message })
+        return { launched: false, isPortable, backupPath, targetPath: null, message }
+      }
+
       if (isPortable) {
         try {
-          await openFolder(path.dirname(targetPath))
+          const openError = await openFolder(path.dirname(targetPath))
+          if (openError) throw new Error('Please try again.')
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err)
           touchDownloadState({
@@ -888,6 +932,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
         })
         return {
           launched: false,
+          folderOpened: true,
           isPortable: true,
           backupPath,
           targetPath,
@@ -896,10 +941,9 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
         }
       }
 
-      const silent = input?.silent !== false
-      const args = silent ? ['/S'] : []
+      const args: string[] = []
       try {
-        spawnInstaller(targetPath, args)
+        await spawnInstaller(targetPath, args)
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err)
         touchDownloadState({
@@ -922,9 +966,7 @@ export function createAppUpdaterService(deps: AppUpdaterServiceDeps): AppUpdater
         isPortable: false,
         backupPath,
         targetPath,
-        message: silent
-          ? 'Verified NSIS installer launched in silent mode (/S); Gildstep is closing to complete the upgrade.'
-          : 'Verified NSIS installer launched; Gildstep is closing to complete the upgrade.'
+        message: 'The installer is ready. Follow the steps to finish updating.'
       }
     } finally {
       installing = false

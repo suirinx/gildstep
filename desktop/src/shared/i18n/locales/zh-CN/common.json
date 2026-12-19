@@ -16,11 +16,11 @@
   "emergencyKit": "个人资产应急交接包",
   "updateBannerTitle": "发现新版本星阶 {{version}}",
   "updateBannerDownload": "下载更新",
-  "updateBannerInstall": "安装并重启",
+  "updateBannerInstall": "打开安装向导",
   "updateBannerPortable": "打开便携版更新包",
   "updateBannerViewRelease": "查看发行说明",
   "updateBannerDismiss": "暂不提醒",
   "updateDownloadingPct": "正在下载更新（{{pct}}%）…",
-  "updateVerifiedReady": "安全摘要校验通过 · 已就绪可安装",
-  "updateBackingUp": "正在创建升级前账本热备…"
+  "updateVerifiedReady": "文件已校验，可以安装",
+  "updateBackingUp": "正在备份账本…"
 }

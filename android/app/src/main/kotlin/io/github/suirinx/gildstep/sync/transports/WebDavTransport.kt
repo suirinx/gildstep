@@ -34,6 +34,7 @@ class WebDavTransport(
     private val client: OkHttpClient = NetworkPolicies.buildClient(NetworkPolicyId.WEBDAV_POLICY),
 ) : SyncTransport {
 
+    override val deliveryScope: String get() = credentialBindingKey
     override val id: String = "webdav"
     override val policy: NetworkPolicyId = NetworkPolicyId.WEBDAV_POLICY
     override val capabilities: SyncTransportCapabilities = SyncTransportCapabilities(

@@ -17,17 +17,19 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.content.ContextCompat
 import androidx.core.os.LocaleListCompat
+import androidx.core.view.WindowCompat
 import androidx.glance.appwidget.updateAll
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.suirinx.gildstep.model.AppLocale
 import io.github.suirinx.gildstep.ui.GildstepApp
+import io.github.suirinx.gildstep.ui.theme.usesDarkPalette
 import io.github.suirinx.gildstep.viewmodel.GildstepAppContainer
 import io.github.suirinx.gildstep.widget.GildstepGlanceWidget
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Main entry activity for 星阶 · Gildstep v1.0.0.
+ * Main entry activity for 星阶 · Gildstep.
  *
  * Security & usability invariants enforced:
  * - Edge-to-edge layout + real predictive back (`enableOnBackInvokedCallback="true"`)
@@ -84,6 +86,15 @@ class MainActivity : AppCompatActivity() {
             val marketRevision by container.marketRevision.collectAsStateWithLifecycle()
             val preferencesRevision by container.preferencesRevision.collectAsStateWithLifecycle()
             val bootReady by container.bootReady.collectAsStateWithLifecycle()
+
+            // A user-selected app palette may differ from the device theme.
+            val darkPalette = prefs.themeMode.usesDarkPalette()
+            LaunchedEffect(darkPalette) {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !darkPalette
+                    isAppearanceLightNavigationBars = !darkPalette
+                }
+            }
 
             LaunchedEffect(Unit) {
                 container.boot()

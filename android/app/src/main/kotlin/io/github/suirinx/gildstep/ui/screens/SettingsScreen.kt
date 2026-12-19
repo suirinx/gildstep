@@ -256,7 +256,7 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = colors.border, modifier = Modifier.padding(vertical = 8.dp))
                     Text(
-                        text = if (isZh) "数据源切换与连通性测速" else "Market Data Source & Connectivity Probe",
+                        text = if (isZh) "首选行情来源" else "Preferred quote source",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.inkMuted,
                     )
@@ -284,7 +284,7 @@ fun SettingsScreen(
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
                             Spacer(modifier = Modifier.width(8.dp))
                         }
-                        Text(if (isZh) "一键检测 6 大数据源连通与延迟" else "Probe All 6 Public Sources & Latency")
+                        Text(if (isZh) "检查各来源的连接速度" else "Check connection speeds")
                     }
                     if (state.marketSourceProbes.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(8.dp))

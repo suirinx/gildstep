@@ -286,7 +286,7 @@ fun DataHealthScreen(
                         )
                         Text(
                             text = if (isZh) {
-                                "当前数据源：${localizedMarketDataSourcePreference(state.activeDataSourcePreference, true)}。可一键重新拉取、切换公网源重试，或直接手动录入最新参考价。"
+                                "当前数据源：${localizedMarketDataSourcePreference(state.activeDataSourcePreference, true)}。可以刷新行情、换个来源，或手动填写参考价。"
                             } else {
                                 "Active source: ${localizedMarketDataSourcePreference(state.activeDataSourcePreference, false)}. Retry live fetch, switch provider, or enter a manual price."
                             },

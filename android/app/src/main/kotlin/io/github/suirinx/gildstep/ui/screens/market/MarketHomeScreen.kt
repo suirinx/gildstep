@@ -894,11 +894,11 @@ fun MarketHomeScreen(
         AlertDialog(
             onDismissRequest = { showDataSourceDialog = false },
             containerColor = colors.card,
-            title = { Text(if (isZh) "数据源切换与连通性测速" else "Data Source & Connectivity Probe", color = colors.inkPrimary) },
+            title = { Text(if (isZh) "首选行情来源" else "Preferred quote source", color = colors.inkPrimary) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (isZh) "选择首选公网行情源（不可用时自动无缝回退）：" else "Pick preferred public quote source (auto-fallback active):",
+                        text = if (isZh) "首选来源暂时不可用时，会尝试其他可用来源。" else "If your preferred source is unavailable, we’ll try another one.",
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.inkSecondary,
                     )
@@ -920,7 +920,7 @@ fun MarketHomeScreen(
                             CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accent)
                             Spacer(modifier = Modifier.width(6.dp))
                         }
-                        Text(if (isZh) "一键测速 (6 大公网数据源)" else "Probe 6 Public Endpoints")
+                        Text(if (isZh) "检查各来源的连接速度" else "Check connection speeds")
                     }
                     if (proState.marketSourceProbes.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {

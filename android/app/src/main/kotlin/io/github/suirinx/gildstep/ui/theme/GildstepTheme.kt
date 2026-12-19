@@ -546,17 +546,20 @@ object GildstepThemeTokens {
 }
 
 @Composable
+internal fun ThemeMode.usesDarkPalette(): Boolean = when (this) {
+    ThemeMode.DARK -> true
+    ThemeMode.LIGHT -> false
+    ThemeMode.SYSTEM -> isSystemInDarkTheme()
+}
+
+@Composable
 fun GildstepTheme(
     themeMode: ThemeMode = ThemeMode.DARK,
     themePreset: AppThemePreset = AppThemePreset.K2_CHAMPAGNE,
     colorConvention: ColorConvention = ColorConvention.CN_RED_UP,
     content: @Composable () -> Unit,
 ) {
-    val isDark = when (themeMode) {
-        ThemeMode.DARK -> true
-        ThemeMode.LIGHT -> false
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
-    }
+    val isDark = themeMode.usesDarkPalette()
 
     val tokens = buildGildstepColors(
         isDark = isDark,

@@ -131,13 +131,13 @@ private val MANUAL_CHAPTERS: List<ManualChapter> = listOf(
         summaryZh = "掌握多源实时行情切换、专业技术指标、市场情绪温度计、美股热力图与官方披露。",
         summaryEn = "Multi-source quotes, technical overlays, 8-factor sentiment, treemap & official filings.",
         bulletsZh = listOf(
-            "多源直连与测速：在「设置 → 行情与数据源」可一键检测 6 大公开数据源连通与延迟，并按需切换自动/腾讯/Yahoo/东方财富。",
+            "在「设置 → 首选行情来源」里可以检查连接速度，或选择自动、腾讯、Yahoo 或东方财富。",
             "专业 K 线图：支持日 K 最多 360 根真实历史 K 线、MA5/10/20/60/120/200/250、布林带 BOLL、MACD、RSI 与 KDJ，支持双指缩放与十字准线查值。",
             "8 维综合情绪温度计：基于标普动量、波动率、避险情绪、中概/港股与大宗信号实时计算 0-100 情绪刻度。",
             "公开披露目录：直接同步美股 13F 机构持仓、SEC Form 4 高管增减持与美国国会官方 PTR 申报，绝不捏造任何交易日期或金额。",
         ),
         bulletsEn = listOf(
-            "Probe all 6 public market sources and switch between Auto, Tencent, Yahoo, and EastMoney in Settings.",
+            "In Settings, find Preferred quote source to check connection speeds or choose Auto, Tencent, Yahoo or EastMoney.",
             "K-Line charts load up to 360 real daily bars with MA5-MA250, BOLL, MACD, RSI, and KDJ overlays.",
             "8-factor Market Sentiment gauge computes a transparent 0-100 live score from real market signals.",
             "Public Disclosures fetch official SEC 13F, Form 4 insider filings, and House Clerk PTR records.",
